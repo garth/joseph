@@ -20,6 +20,18 @@ if System.get_env("PHX_SERVER") do
   config :joseph, JosephWeb.Endpoint, server: true
 end
 
+# The Unix socket that `joseph mcp` bridges connect to. Tests start their own
+# listener, and dev uses a different directory so that it can run beside an
+# installed service.
+if config_env() != :test do
+  runtime_dir = System.get_env("XDG_RUNTIME_DIR") || System.tmp_dir!()
+  socket_dir = if config_env() == :prod, do: "joseph", else: "joseph-#{config_env()}"
+
+  config :joseph, Joseph.MCP,
+    socket:
+      System.get_env("JOSEPH_MCP_SOCKET") || Path.join([runtime_dir, socket_dir, "mcp.sock"])
+end
+
 if config_env() == :prod do
   database_path =
     System.get_env("DATABASE_PATH") ||

@@ -4,7 +4,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Status
 
-Pre-MVP. The code is an unmodified `mix phx.new` skeleton (Phoenix 1.8, LiveView, SQLite via `ecto_sqlite3`, no mailer). Nothing from the design is implemented yet. `docs/design-spec.md` is the source of truth for what to build; read the relevant section before implementing anything, and keep to Phase 1 scope ("MVP scope and roadmap") unless asked otherwise.
+Pre-MVP, part way through Phase 1. The app is Phoenix 1.8 with LiveView and SQLite via `ecto_sqlite3`, no mailer. Built so far:
+
+- `Joseph.Sessions`: sessions, the event log and the input queue, with one `Joseph.Sessions.Server` per session.
+- `Joseph.Tasks`: the task and worker-reporting operations. `start_task` does not apply the delegation policy yet.
+- `Joseph.MCP`: the JSON-RPC server on a Unix socket, tools by role, and the stdio bridge (`mix joseph.mcp` in development). Tools only, no resources.
+
+Not started: harness adapter, workspaces, policy engine, coordinator session, LiveView UI, terminal, NixOS module. The web pages are still the generated ones. `docs/design-spec.md` is the source of truth for what to build; read the relevant section before implementing anything, and keep to Phase 1 scope ("MVP scope and roadmap") unless asked otherwise.
 
 ## Commands
 

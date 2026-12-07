@@ -1,0 +1,277 @@
+defmodule Joseph.MCP.Tools do
+  @moduledoc """
+  The MCP tools, the roles that may use each one, and the calls into
+  `Joseph.Tasks` that carry them out.
+
+  A tool that a role may not use is neither listed for it nor callable by
+  it. The coordinator's list holds only task management, so it has no way
+  to run a shell, touch files or browse.
+  """
+
+  alias Joseph.MCP
+  alias Joseph.Sessions.{Event, Input, Session}
+  alias Joseph.Tasks
+
+  @string %{type: "string"}
+  @key %{
+    type: "string",
+    description: "Idempotency key. A retry with the same key has no further effect."
+  }
+
+  @tools [
+    %{
+      name: "start_task",
+      roles: [:coordinator, :ops],
+      description:
+        "Start a new worker session for a piece of work. The brief should give the goal, " <>
+          "context, acceptance criteria and what to report back.",
+      inputSchema: %{
+        type: "object",
+        properties: %{
+          brief: %{type: "string", description: "What the worker should do."},
+          name: %{type: "string", description: "Short name shown in task lists."},
+          harness: %{type: "string", description: "Harness to run the worker in."}
+        },
+        required: ["brief"]
+      }
+    },
+    %{
+      name: "list_tasks",
+      roles: [:coordinator, :ops],
+      description: "List tasks, oldest first. Archived tasks are left out unless asked for.",
+      inputSchema: %{
+        type: "object",
+        properties: %{
+          status: %{type: "string", enum: Session.statuses()},
+          include_archived: %{type: "boolean"}
+        }
+      }
+    },
+    %{
+      name: "get_task",
+      roles: [:coordinator, :ops],
+      description: "Get one task with its most recent events.",
+      inputSchema: %{
+        type: "object",
+        properties: %{
+          task_id: @string,
+          events: %{type: "integer", minimum: 0, description: "How many recent events to return."}
+        },
+        required: ["task_id"]
+      }
+    },
+    %{
+      name: "send_to_task",
+      roles: [:coordinator, :ops],
+      description:
+        "Queue a message for a task. It is delivered when the task's current turn ends.",
+      inputSchema: %{
+        type: "object",
+        properties: %{task_id: @string, body: @string, idempotency_key: @key},
+        required: ["task_id", "body"]
+      }
+    },
+    %{
+      name: "cancel_task",
+      roles: [:coordinator, :ops],
+      description: "Cancel a task and any messages still queued for it.",
+      inputSchema: %{
+        type: "object",
+        properties: %{task_id: @string, reason: @string, idempotency_key: @key},
+        required: ["task_id"]
+      }
+    },
+    %{
+      name: "archive_task",
+      roles: [:coordinator, :ops],
+      description: "Archive a completed, failed or cancelled task.",
+      inputSchema: %{
+        type: "object",
+        properties: %{task_id: @string, idempotency_key: @key},
+        required: ["task_id"]
+      }
+    },
+    %{
+      name: "report_progress",
+      roles: [:worker],
+      description: "Record a progress note on your own task.",
+      inputSchema: %{
+        type: "object",
+        properties: %{message: @string, details: %{type: "object"}},
+        required: ["message"]
+      }
+    },
+    %{
+      name: "request_input",
+      roles: [:worker],
+      description:
+        "Ask a question you cannot answer yourself. Your task waits until a reply is queued for it.",
+      inputSchema: %{
+        type: "object",
+        properties: %{question: @string},
+        required: ["question"]
+      }
+    },
+    %{
+      name: "complete_task",
+      roles: [:worker],
+      description: "Finish your task with a summary.",
+      inputSchema: %{
+        type: "object",
+        properties: %{
+          outcome: %{type: "string", description: "What was achieved."},
+          changes: %{type: "array", items: @string, description: "What changed."},
+          artefacts: %{type: "array", items: @string, description: "Files or links produced."},
+          needs_attention: %{
+            type: "array",
+            items: @string,
+            description: "Anything the user should look at."
+          }
+        },
+        required: ["outcome"]
+      }
+    },
+    %{
+      name: "fail_task",
+      roles: [:worker],
+      description: "End your task as failed, with the reason.",
+      inputSchema: %{
+        type: "object",
+        properties: %{reason: @string},
+        required: ["reason"]
+      }
+    }
+  ]
+
+  @doc "The tool definitions `caller` may use, in the shape `tools/list` returns."
+  def list(%Session{} = caller) do
+    role = MCP.role(caller)
+
+    for tool <- @tools, role in tool.roles, do: Map.delete(tool, :roles)
+  end
+
+  @doc """
+  Runs a tool for `caller`.
+
+  Returns `{:ok, result}`, `{:error, message}` when the tool ran and
+  refused, or `:unknown_tool` when the caller has no tool of that name.
+  """
+  def call(%Session{} = caller, name, args) when is_map(args) do
+    role = MCP.role(caller)
+
+    case Enum.find(@tools, &(&1.name == name and role in &1.roles)) do
+      nil ->
+        :unknown_tool
+
+      tool ->
+        with :ok <- check_required(tool, args) do
+          caller |> run(name, args) |> result()
+        end
+    end
+  end
+
+  def call(_caller, _name, _args), do: {:error, "arguments must be an object"}
+
+  defp check_required(tool, args) do
+    missing =
+      for key <- Map.get(tool.inputSchema, :required, []), not is_binary(args[key]), do: key
+
+    if missing == [],
+      do: :ok,
+      else: {:error, "missing or non-string arguments: " <> Enum.join(missing, ", ")}
+  end
+
+  defp run(caller, "start_task", args) do
+    Tasks.start_task(caller, %{brief: args["brief"], name: args["name"], harness: args["harness"]})
+  end
+
+  defp run(_caller, "list_tasks", args) do
+    {:ok,
+     Tasks.list_tasks(
+       status: args["status"],
+       include_archived: args["include_archived"] == true
+     )}
+  end
+
+  defp run(_caller, "get_task", args) do
+    count = if is_integer(args["events"]) and args["events"] >= 0, do: args["events"]
+    Tasks.get_task(args["task_id"], events: count)
+  end
+
+  defp run(caller, "send_to_task", args) do
+    Tasks.send_to_task(caller, args["task_id"], args["body"], opts(args))
+  end
+
+  defp run(caller, "cancel_task", args),
+    do: Tasks.cancel_task(caller, args["task_id"], opts(args))
+
+  defp run(caller, "archive_task", args),
+    do: Tasks.archive_task(caller, args["task_id"], opts(args))
+
+  defp run(caller, "report_progress", args) do
+    Tasks.report_progress(caller, args["message"], args["details"])
+  end
+
+  defp run(caller, "request_input", args), do: Tasks.request_input(caller, args["question"])
+
+  defp run(caller, "complete_task", args) do
+    Tasks.complete_task(caller, %{
+      outcome: args["outcome"],
+      changes: args["changes"] || [],
+      artefacts: args["artefacts"] || [],
+      needs_attention: args["needs_attention"] || []
+    })
+  end
+
+  defp run(caller, "fail_task", args), do: Tasks.fail_task(caller, args["reason"])
+
+  defp opts(args), do: %{reason: args["reason"], idempotency_key: args["idempotency_key"]}
+
+  defp result({:ok, %Session{} = task, events}) do
+    {:ok, %{task: task(task), events: Enum.map(events, &event/1)}}
+  end
+
+  defp result({:ok, %Session{} = task}), do: {:ok, %{task: task(task)}}
+  defp result({:ok, %Input{} = input}), do: {:ok, %{input: input(input)}}
+  defp result({:ok, %Event{} = event}), do: {:ok, %{event: event(event)}}
+  defp result({:ok, tasks}) when is_list(tasks), do: {:ok, %{tasks: Enum.map(tasks, &task/1)}}
+  defp result({:error, reason}), do: {:error, message(reason)}
+
+  defp task(%Session{} = s) do
+    Map.take(s, [
+      :id,
+      :name,
+      :kind,
+      :status,
+      :harness,
+      :parent_id,
+      :workspace_id,
+      :origin,
+      :priority,
+      :created_at,
+      :archived_at
+    ])
+  end
+
+  defp event(%Event{} = e),
+    do: Map.take(e, [:seq, :type, :sender, :device, :payload, :inserted_at])
+
+  defp input(%Input{} = i), do: Map.take(i, [:seq, :state, :sender, :body, :idempotency_key])
+
+  defp message(:not_found), do: "no such task"
+  defp message(:already_delivered), do: "the input has already been delivered"
+
+  defp message({:invalid_transition, from, to}),
+    do: "a session that is #{from} cannot become #{to}"
+
+  defp message({:not_accepting_input, status}),
+    do: "the task is #{status} and takes no more input"
+
+  defp message(%Ecto.Changeset{} = changeset) do
+    changeset
+    |> Ecto.Changeset.traverse_errors(fn {message, _opts} -> message end)
+    |> Enum.map_join("; ", fn {field, messages} -> "#{field} #{Enum.join(messages, ", ")}" end)
+  end
+
+  defp message(other), do: inspect(other)
+end

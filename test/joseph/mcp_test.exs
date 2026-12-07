@@ -1,0 +1,194 @@
+defmodule Joseph.MCPTest do
+  use Joseph.DataCase
+
+  import Joseph.SessionHelpers
+
+  alias Joseph.MCP
+  alias Joseph.MCP.{Bridge, Protocol}
+  alias Joseph.Sessions
+
+  setup do
+    stop_sessions_on_exit()
+    coordinator = running_session(%{kind: "coordinator", name: "coordinator"})
+    worker = running_session(%{parent_id: coordinator.id})
+    %{coordinator: coordinator, worker: worker}
+  end
+
+  defp rpc(caller, method, params \\ %{}, id \\ 1) do
+    %{jsonrpc: "2.0", id: id, method: method, params: params}
+    |> Jason.encode!()
+    |> Protocol.handle_line(caller)
+    |> IO.iodata_to_binary()
+    |> Jason.decode!()
+  end
+
+  defp call_tool(caller, name, arguments) do
+    rpc(caller, "tools/call", %{name: name, arguments: arguments})
+  end
+
+  defp tool_names(caller) do
+    %{"result" => %{"tools" => tools}} = rpc(caller, "tools/list")
+    Enum.map(tools, & &1["name"])
+  end
+
+  describe "protocol" do
+    test "initialize agrees a version and announces tools", %{worker: worker} do
+      assert %{"id" => 7, "result" => result} =
+               rpc(worker, "initialize", %{protocolVersion: "2025-03-26"}, 7)
+
+      assert result["protocolVersion"] == "2025-03-26"
+      assert result["capabilities"] == %{"tools" => %{"listChanged" => false}}
+      assert result["serverInfo"]["name"] == "joseph"
+
+      assert %{"result" => %{"protocolVersion" => "2025-06-18"}} =
+               rpc(worker, "initialize", %{protocolVersion: "1999-01-01"})
+    end
+
+    test "notifications get no answer", %{worker: worker} do
+      line = Jason.encode!(%{jsonrpc: "2.0", method: "notifications/initialized"})
+      assert Protocol.handle_line(line, worker) == nil
+    end
+
+    test "bad input gets a JSON-RPC error", %{worker: worker} do
+      assert %{"error" => %{"code" => -32_700}, "id" => nil} =
+               "{nope" |> Protocol.handle_line(worker) |> IO.iodata_to_binary() |> Jason.decode!()
+
+      assert %{"error" => %{"code" => -32_601}} = rpc(worker, "resources/list")
+    end
+
+    test "a caller without a session can only ping" do
+      assert %{"result" => %{}} = rpc(nil, "ping")
+      assert %{"error" => %{"code" => -32_001}} = rpc(nil, "tools/list")
+      assert %{"error" => %{"code" => -32_001}} = rpc(nil, "initialize")
+    end
+  end
+
+  describe "tools by role" do
+    test "the coordinator gets task tools only", %{coordinator: coordinator} do
+      assert tool_names(coordinator) ==
+               ~w(start_task list_tasks get_task send_to_task cancel_task archive_task)
+    end
+
+    test "a worker gets reporting tools only", %{worker: worker} do
+      assert tool_names(worker) == ~w(report_progress request_input complete_task fail_task)
+    end
+
+    test "a tool outside the caller's role cannot be called", %{worker: worker} do
+      assert %{"error" => %{"code" => -32_602}} = call_tool(worker, "start_task", %{brief: "x"})
+      assert length(Sessions.list_sessions()) == 2
+    end
+  end
+
+  describe "tool calls" do
+    test "the coordinator starts a task and the worker reports back", %{coordinator: coordinator} do
+      assert %{"result" => %{"isError" => false, "structuredContent" => %{"task" => task}}} =
+               call_tool(coordinator, "start_task", %{brief: "Fix ticket X", name: "fix-x"})
+
+      assert task["status"] == "queued"
+      assert task["parent_id"] == coordinator.id
+
+      {:ok, _} = Sessions.set_status(task["id"], "starting")
+      {:ok, _} = Sessions.set_status(task["id"], "running")
+      new_worker = Sessions.get_session(task["id"])
+
+      assert %{"result" => %{"isError" => false}} =
+               call_tool(new_worker, "complete_task", %{outcome: "Fixed", changes: ["a.ex"]})
+
+      assert %{"result" => %{"structuredContent" => %{"task" => %{"status" => "completed"}}}} =
+               call_tool(coordinator, "get_task", %{task_id: task["id"]})
+
+      assert %{"result" => %{"structuredContent" => %{"tasks" => tasks}}} =
+               call_tool(coordinator, "list_tasks", %{status: "completed"})
+
+      assert Enum.map(tasks, & &1["id"]) == [task["id"]]
+    end
+
+    test "refusals come back as tool errors", %{coordinator: coordinator, worker: worker} do
+      assert %{
+               "result" => %{
+                 "isError" => true,
+                 "content" => [%{"type" => "text", "text" => text}]
+               }
+             } =
+               call_tool(coordinator, "get_task", %{task_id: coordinator.id})
+
+      assert Jason.decode!(text) == %{"error" => "no such task"}
+
+      assert %{"result" => %{"isError" => true}} = call_tool(coordinator, "start_task", %{})
+
+      assert %{"result" => %{"isError" => true}} =
+               call_tool(coordinator, "archive_task", %{task_id: worker.id})
+    end
+  end
+
+  describe "tokens" do
+    test "name the session they were issued for", %{worker: worker} do
+      assert {:ok, session} = worker.id |> MCP.token() |> MCP.authenticate()
+      assert session.id == worker.id
+
+      assert {:error, :unauthorised} = MCP.authenticate("forged")
+      assert {:error, :unauthorised} = Ecto.UUID.generate() |> MCP.token() |> MCP.authenticate()
+    end
+  end
+
+  describe "socket and bridge" do
+    setup do
+      socket = Path.join(System.tmp_dir!(), "joseph-#{System.unique_integer([:positive])}.sock")
+      start_supervised!({MCP.Server, socket: socket})
+      %{socket: socket}
+    end
+
+    defp bridge(socket, token, requests) do
+      {:ok, input} = StringIO.open(Enum.map_join(requests, &(Jason.encode!(&1) <> "\n")))
+      {:ok, output} = StringIO.open("")
+
+      assert :ok = Bridge.run(socket: socket, token: token, input: input, output: output)
+
+      {_, written} = StringIO.contents(output)
+      written |> String.split("\n", trim: true) |> Enum.map(&Jason.decode!/1)
+    end
+
+    test "the socket is private to its owner", %{socket: socket} do
+      assert Bitwise.band(File.stat!(socket).mode, 0o777) == 0o600
+    end
+
+    test "a worker reports progress through the bridge", %{socket: socket, worker: worker} do
+      replies =
+        bridge(socket, MCP.token(worker.id), [
+          %{
+            jsonrpc: "2.0",
+            id: 1,
+            method: "initialize",
+            params: %{protocolVersion: "2025-06-18"}
+          },
+          %{jsonrpc: "2.0", method: "notifications/initialized"},
+          %{jsonrpc: "2.0", id: 2, method: "tools/list"},
+          %{
+            jsonrpc: "2.0",
+            id: 3,
+            method: "tools/call",
+            params: %{name: "report_progress", arguments: %{message: "halfway"}}
+          }
+        ])
+
+      assert [%{"id" => 1}, %{"id" => 2, "result" => %{"tools" => tools}}, %{"id" => 3} = call] =
+               replies
+
+      assert length(tools) == 4
+      assert call["result"]["isError"] == false
+      assert List.last(Sessions.list_events(worker.id)).type == "progress"
+    end
+
+    test "a bad token is refused on every request", %{socket: socket} do
+      assert [%{"id" => 1, "error" => %{"code" => -32_001}}] =
+               bridge(socket, "forged", [%{jsonrpc: "2.0", id: 1, method: "tools/list"}])
+    end
+
+    test "a second server cannot take a socket that is in use", %{socket: socket} do
+      Process.flag(:trap_exit, true)
+
+      assert {:error, {:mcp_socket, ^socket, :in_use}} =
+               MCP.Listener.start_link(socket: socket, connection_supervisor: self())
+    end
+  end
+end

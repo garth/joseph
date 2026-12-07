@@ -1,0 +1,107 @@
+defmodule Joseph.MCP.Protocol do
+  @moduledoc """
+  The MCP protocol layer: JSON-RPC 2.0 messages, one JSON object per line.
+
+  `handle_line/2` takes one line from a client and the session it is acting
+  as (`nil` if it has not presented a valid token) and returns the line to
+  send back, or `nil` when the message needs no answer.
+
+  Only tools are served. Resources and subscriptions are not implemented.
+  """
+
+  alias Joseph.MCP.Tools
+  alias Joseph.Sessions.Session
+
+  @versions ~w(2025-11-25 2025-06-18 2025-03-26 2024-11-05)
+  @default_version "2025-06-18"
+
+  @parse_error -32_700
+  @invalid_request -32_600
+  @method_not_found -32_601
+  @invalid_params -32_602
+  @unauthorised -32_001
+
+  @spec handle_line(String.t(), Session.t() | nil) :: iodata() | nil
+  def handle_line(line, caller) do
+    case Jason.decode(line) do
+      {:ok, %{"jsonrpc" => "2.0", "method" => method, "id" => id} = message}
+      when is_binary(method) and (is_binary(id) or is_integer(id)) ->
+        params = Map.get(message, "params", %{})
+        method |> request(params, caller) |> encode(id)
+
+      # Notifications and responses from the client need no answer.
+      {:ok, %{"jsonrpc" => "2.0", "method" => method}} when is_binary(method) ->
+        nil
+
+      {:ok, %{"jsonrpc" => "2.0", "id" => _} = message}
+      when is_map_key(message, "result") or is_map_key(message, "error") ->
+        nil
+
+      {:ok, _other} ->
+        encode({:error, @invalid_request, "Invalid request"}, nil)
+
+      {:error, _} ->
+        encode({:error, @parse_error, "Parse error"}, nil)
+    end
+  end
+
+  defp request("ping", _params, _caller), do: {:ok, %{}}
+
+  defp request(_method, _params, nil) do
+    {:error, @unauthorised,
+     "Not authorised. The bridge must be started with a valid JOSEPH_MCP_TOKEN."}
+  end
+
+  defp request("initialize", params, _caller) when is_map(params) do
+    requested = params["protocolVersion"]
+
+    {:ok,
+     %{
+       protocolVersion: if(requested in @versions, do: requested, else: @default_version),
+       capabilities: %{tools: %{listChanged: false}},
+       serverInfo: %{name: "joseph", version: to_string(Application.spec(:joseph, :vsn))}
+     }}
+  end
+
+  defp request("tools/list", _params, caller), do: {:ok, %{tools: Tools.list(caller)}}
+
+  defp request("tools/call", %{"name" => name} = params, caller) when is_binary(name) do
+    case Tools.call(caller, name, Map.get(params, "arguments") || %{}) do
+      {:ok, result} ->
+        {:ok, tool_result(result, false)}
+
+      {:error, message} ->
+        {:ok, tool_result(%{error: message}, true)}
+
+      :unknown_tool ->
+        {:error, @invalid_params, "Unknown tool: #{name}"}
+    end
+  end
+
+  defp request("tools/call", _params, _caller) do
+    {:error, @invalid_params, "tools/call needs a tool name"}
+  end
+
+  defp request(method, _params, _caller) do
+    {:error, @method_not_found, "Method not found: #{method}"}
+  end
+
+  defp tool_result(result, error?) do
+    %{
+      content: [%{type: "text", text: Jason.encode!(result)}],
+      structuredContent: result,
+      isError: error?
+    }
+  end
+
+  defp encode({:ok, result}, id) do
+    [Jason.encode_to_iodata!(%{jsonrpc: "2.0", id: id, result: result}), ?\n]
+  end
+
+  defp encode({:error, code, message}, id) do
+    [
+      Jason.encode_to_iodata!(%{jsonrpc: "2.0", id: id, error: %{code: code, message: message}}),
+      ?\n
+    ]
+  end
+end

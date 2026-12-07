@@ -17,6 +17,7 @@ defmodule Joseph.Application do
       {Registry, keys: :unique, name: Joseph.Sessions.Registry},
       {DynamicSupervisor, name: Joseph.Sessions.Supervisor, strategy: :one_for_one},
       Joseph.Sessions.Boot,
+      {Joseph.MCP.Server, socket: Joseph.MCP.socket_path()},
       # Start to serve requests, typically the last entry
       JosephWeb.Endpoint
     ]

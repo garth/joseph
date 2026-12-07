@@ -76,7 +76,20 @@ defmodule Joseph.Sessions do
     query =
       if opts[:include_archived], do: query, else: where(query, [s], s.status != "archived")
 
+    query = if kinds = opts[:kinds], do: where(query, [s], s.kind in ^kinds), else: query
+    query = if status = opts[:status], do: where(query, [s], s.status == ^status), else: query
+
     Repo.all(query)
+  end
+
+  @doc "The coordinator session, or `nil` if none has been created."
+  def coordinator do
+    Repo.one(
+      from s in Session,
+        where: s.kind == "coordinator" and s.status != "archived",
+        order_by: [asc: s.created_at, asc: s.id],
+        limit: 1
+    )
   end
 
   @doc "Moves a session to `status` if the transition is allowed."
@@ -112,6 +125,17 @@ defmodule Joseph.Sessions do
 
     query = if limit = opts[:limit], do: limit(query, ^limit), else: query
     Repo.all(query)
+  end
+
+  @doc "The last `count` events of a session, oldest first."
+  def recent_events(session_id, count) do
+    Repo.all(
+      from e in Event,
+        where: e.session_id == ^session_id,
+        order_by: [desc: e.seq],
+        limit: ^count
+    )
+    |> Enum.reverse()
   end
 
   @doc """
