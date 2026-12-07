@@ -1,0 +1,21 @@
+defmodule Joseph.Paths do
+  @moduledoc """
+  The configured data locations, set under `config :joseph, :paths`.
+
+    * `:runtime` holds per-session files the server writes for a harness,
+      such as its MCP configuration. Nothing in it needs to outlive a reboot.
+    * `:scratch` holds the working directories of tasks.
+  """
+
+  @doc "The configured directory for `key`."
+  def get(key) when key in [:runtime, :scratch] do
+    :joseph |> Application.fetch_env!(:paths) |> Keyword.fetch!(key)
+  end
+
+  @doc "A session's own directory under `key`, created if it does not exist."
+  def session_dir(key, session_id) do
+    dir = Path.join(get(key), session_id)
+    File.mkdir_p!(dir)
+    dir
+  end
+end

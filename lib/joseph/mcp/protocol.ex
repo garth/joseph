@@ -65,6 +65,15 @@ defmodule Joseph.MCP.Protocol do
 
   defp request("tools/list", _params, caller), do: {:ok, %{tools: Tools.list(caller)}}
 
+  # Sent by `joseph signal` from harness hooks. It is not a tool, so agents
+  # are not offered it.
+  defp request("joseph/signal", %{"event" => event} = params, caller) when is_binary(event) do
+    case Joseph.Sessions.signal(caller.id, event, params["data"]) do
+      :ok -> {:ok, %{}}
+      {:error, reason} -> {:error, @invalid_params, "Signal refused: #{inspect(reason)}"}
+    end
+  end
+
   defp request("tools/call", %{"name" => name} = params, caller) when is_binary(name) do
     case Tools.call(caller, name, Map.get(params, "arguments") || %{}) do
       {:ok, result} ->

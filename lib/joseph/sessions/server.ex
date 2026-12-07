@@ -10,18 +10,28 @@ defmodule Joseph.Sessions.Server do
   The process keeps nothing that the database does not also hold. After a
   crash or a server restart it starts again from the stored rows and
   carries on with the queue.
+
+  A session whose `harness` names a registered adapter also has an agent.
+  The server launches it, hands it each delivered input and stops it when
+  the session is cancelled, archived or finished. Adapter calls are made
+  after the transaction that records the change, so a failed call leaves a
+  `harness_error` event and a failed session behind it. A session without
+  an adapter is driven by its callers alone.
   """
 
   use GenServer, restart: :transient
 
   import Ecto.Query
 
+  alias Joseph.Harness
   alias Joseph.Repo
   alias Joseph.Sessions
   alias Joseph.Sessions.{Event, Input, Session}
 
   # Statuses in which the agent is waiting and the next input can be delivered.
   @ready ~w(idle waiting_input)
+
+  @signals ~w(ready turn_started turn_ended notification)
 
   def start_link(session_id) do
     GenServer.start_link(__MODULE__, session_id, name: via(session_id))
@@ -43,14 +53,68 @@ defmodule Joseph.Sessions.Server do
           pending: []
         }
 
-        {:ok, state, {:continue, :deliver}}
+        {:ok, state, {:continue, :recover}}
     end
   end
 
   @impl true
-  def handle_continue(:deliver, state), do: {:noreply, maybe_deliver(state)}
+  def handle_continue(:recover, state), do: {:noreply, state |> recover() |> maybe_deliver()}
 
   @impl true
+  def handle_call({:start, meta}, _from, state) do
+    session = state.session
+
+    cond do
+      session.status != "queued" and not Session.closed?(session) ->
+        reply({:ok, session}, state)
+
+      session.status != "queued" ->
+        reply({:error, {:invalid_transition, session.status, "starting"}}, state)
+
+      Harness.fetch(session.harness) == :error ->
+        reply({:error, {:unknown_harness, session.harness}}, state)
+
+      true ->
+        {_session, state} = transact(state, &change_status!(&1, "starting", meta))
+        state = launch(state)
+        reply({:ok, state.session}, state)
+    end
+  end
+
+  def handle_call({:signal, event, data}, _from, state) do
+    status = state.session.status
+
+    cond do
+      event not in @signals ->
+        reply({:error, {:unknown_signal, event}}, state)
+
+      event == "ready" and status == "starting" ->
+        reply(:ok, signal_status(state, "idle", event))
+
+      event == "turn_started" and status in @ready ->
+        reply(:ok, signal_status(state, "running", event))
+
+      event == "turn_ended" and status in ["starting", "running"] ->
+        reply(:ok, signal_status(state, "idle", event))
+
+      # The agent has finished its last turn, so its process can go.
+      event == "turn_ended" and Session.closed?(state.session) ->
+        reply(:ok, stop_harness(state))
+
+      event == "notification" ->
+        {_event, state} =
+          transact(
+            state,
+            &insert_event!(&1, %{type: "harness_notification", payload: data || %{}})
+          )
+
+        reply(:ok, state)
+
+      true ->
+        reply(:ok, state)
+    end
+  end
+
   def handle_call({:append_event, attrs}, _from, state) do
     changeset = Event.changeset(state.session.id, state.next_seq, attrs)
 
@@ -164,7 +228,7 @@ defmodule Joseph.Sessions.Server do
             change_status!(state, "cancelled", meta)
           end)
 
-        reply({:ok, session}, state)
+        reply({:ok, session}, stop_harness(state))
     end
   end
 
@@ -180,7 +244,7 @@ defmodule Joseph.Sessions.Server do
 
       true ->
         {session, state} = transact(state, &change_status!(&1, "archived", meta))
-        reply({:ok, session}, state)
+        reply({:ok, session}, stop_harness(state))
     end
   end
 
@@ -199,26 +263,133 @@ defmodule Joseph.Sessions.Server do
         state
 
       input ->
-        {_session, state} =
-          transact(state, fn state ->
-            input = input |> Ecto.Changeset.change(state: "delivered") |> Repo.update!()
-
-            {_event, state} =
-              insert_event!(state, %{
-                type: "input_delivered",
-                sender: input.sender,
-                device: input.device,
-                payload: %{input_seq: input.seq, body: input.body}
-              })
-
-            change_status!(state, "running", %{reason: "input_delivered"})
-          end)
-
-        state
+        {_session, state} = transact(state, &mark_delivered!(&1, input))
+        hand_over(state, input)
     end
   end
 
   defp maybe_deliver(state), do: state
+
+  defp mark_delivered!(state, input) do
+    input = input |> Ecto.Changeset.change(state: "delivered") |> Repo.update!()
+
+    {_event, state} =
+      insert_event!(state, %{
+        type: "input_delivered",
+        sender: input.sender,
+        device: input.device,
+        payload: %{input_seq: input.seq, body: input.body}
+      })
+
+    change_status!(state, "running", %{reason: "input_delivered"})
+  end
+
+  ## Harness
+
+  # Starts the agent. The oldest queued input, if there is one, goes with
+  # it as the brief; otherwise the session stays `starting` until the
+  # harness signals that it is ready.
+  defp launch(state) do
+    {:ok, adapter} = Harness.fetch(state.session.harness)
+    brief = Repo.one(state.session.id |> queued_inputs() |> limit(1))
+
+    case adapter.start(state.session, brief && brief.body, Harness.context(state.session)) do
+      {:ok, native_id} ->
+        {_result, state} =
+          transact(state, fn state ->
+            session =
+              state.session
+              |> Ecto.Changeset.change(native_session_id: native_id)
+              |> Repo.update!()
+
+            {event, state} =
+              insert_event!(%{state | session: session}, %{
+                type: "harness_started",
+                payload: %{harness: session.harness, native_session_id: native_id}
+              })
+
+            if brief, do: mark_delivered!(state, brief), else: {event, state}
+          end)
+
+        state
+
+      {:error, reason} ->
+        harness_failed(state, reason)
+    end
+  end
+
+  # Gives a delivered input to the agent. An agent whose process has gone
+  # is resumed with the input as its next message.
+  defp hand_over(state, input) do
+    session = state.session
+
+    with {:ok, adapter} <- Harness.fetch(session.harness) do
+      result =
+        case adapter.status(session) do
+          :exited -> adapter.resume(session, input.body, Harness.context(session))
+          _alive -> adapter.send(session, input.body)
+        end
+
+      case result do
+        :ok -> state
+        {:error, reason} -> harness_failed(state, reason)
+      end
+    else
+      :error -> state
+    end
+  end
+
+  # After a restart: finishes a launch that was cut short, and notes when
+  # an agent that should be working has gone. It is resumed when the next
+  # input is delivered.
+  defp recover(%{session: %Session{status: status} = session} = state)
+       when status in ["starting", "running"] do
+    case Harness.fetch(session.harness) do
+      {:ok, adapter} ->
+        cond do
+          status == "starting" and is_nil(session.native_session_id) ->
+            launch(state)
+
+          adapter.status(session) == :exited ->
+            signal_status(state, "idle", "harness_exited")
+
+          true ->
+            state
+        end
+
+      :error ->
+        state
+    end
+  end
+
+  defp recover(state), do: state
+
+  defp signal_status(state, to, reason) do
+    {_session, state} = transact(state, &change_status!(&1, to, %{reason: reason}))
+    maybe_deliver(state)
+  end
+
+  defp harness_failed(state, reason) do
+    {_result, state} =
+      transact(state, fn state ->
+        {event, state} =
+          insert_event!(state, %{type: "harness_error", payload: %{reason: inspect(reason)}})
+
+        if Session.transition_allowed?(state.session.status, "failed"),
+          do: change_status!(state, "failed", %{reason: "harness_error"}),
+          else: {event, state}
+      end)
+
+    stop_harness(state)
+  end
+
+  defp stop_harness(state) do
+    with {:ok, adapter} <- Harness.fetch(state.session.harness) do
+      adapter.stop(state.session)
+    end
+
+    state
+  end
 
   # Runs `fun` in a transaction. `fun` takes the state and returns
   # `{result, state}`. Events inserted on the way are broadcast, in order,

@@ -1,0 +1,19 @@
+#!/bin/sh
+# Development form of the joseph command line. Agents launched by a server
+# started with `mix phx.server` run this for `joseph mcp` and `joseph signal`.
+# The packaged command replaces it outside development.
+cd "$(dirname "$0")/.." || exit 1
+
+case "$1" in
+  mcp)
+    exec mix joseph.mcp
+    ;;
+  signal)
+    shift
+    exec mix joseph.signal "$@"
+    ;;
+  *)
+    echo "usage: joseph mcp | joseph signal <event>" >&2
+    exit 2
+    ;;
+esac

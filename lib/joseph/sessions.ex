@@ -92,6 +92,23 @@ defmodule Joseph.Sessions do
     )
   end
 
+  @doc """
+  Starts a queued session's agent through its harness adapter. The oldest
+  queued input goes to the agent as its brief. Starting a session that has
+  already started changes nothing.
+
+  A launch that fails leaves the session `failed`, with a `harness_error`
+  event, and still returns `{:ok, session}`.
+  """
+  def start(session_id, meta \\ %{}), do: call(session_id, {:start, meta})
+
+  @doc """
+  Records a signal from a session's harness: `ready`, `turn_started`,
+  `turn_ended` or `notification`. A signal that does not apply to the
+  session's current status is ignored.
+  """
+  def signal(session_id, event, data \\ nil), do: call(session_id, {:signal, event, data})
+
   @doc "Moves a session to `status` if the transition is allowed."
   def set_status(session_id, status, meta \\ %{}) do
     call(session_id, {:set_status, status, meta})

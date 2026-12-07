@@ -1,0 +1,132 @@
+defmodule Joseph.Harness.ClaudeCode do
+  @moduledoc """
+  Runs Claude Code in tmux.
+
+  Each session gets two files in its runtime directory: an MCP
+  configuration that points Claude Code at `joseph mcp`, and a settings
+  file whose hooks call `joseph signal` at turn boundaries. The server
+  chooses the Claude Code session ID at launch and stores it as the native
+  session ID, which is what `--resume` takes later.
+
+  Claude Code asks whether it may trust a directory it has not seen before,
+  and waits at that prompt without running any hook. It treats a directory
+  as trusted when one of its parents is, so before each launch the adapter
+  marks the directory that holds the task working directories as trusted
+  (see `Joseph.Harness.ClaudeCode.Trust`).
+
+  Configuration, under `config :joseph, Joseph.Harness.ClaudeCode`:
+  `:command` (default `claude`), `:args` (extra arguments added to every
+  launch, such as a permission mode), `:trust` (set to `false` to leave
+  Claude Code's trust prompt alone) and `:config_file` (Claude Code's state
+  file, when it is not in the usual place).
+  """
+
+  @behaviour Joseph.Harness
+
+  import Kernel, except: [send: 2]
+
+  alias Joseph.Harness.ClaudeCode.Trust
+  alias Joseph.Harness.Tmux
+  alias Joseph.Paths
+
+  # Claude Code hook events and the signal each one sends.
+  @hooks %{
+    "SessionStart" => "ready",
+    "UserPromptSubmit" => "turn_started",
+    "Stop" => "turn_ended",
+    "Notification" => "notification"
+  }
+
+  @impl true
+  def start(session, brief, context) do
+    native_id = Ecto.UUID.generate()
+
+    with :ok <- launch(session, ["--session-id", native_id], brief, context) do
+      {:ok, native_id}
+    end
+  end
+
+  @impl true
+  def resume(%{native_session_id: native_id} = session, input, context)
+      when is_binary(native_id) do
+    launch(session, ["--resume", native_id], input, context)
+  end
+
+  def resume(_session, _input, _context), do: {:error, :no_native_session_id}
+
+  @impl true
+  def send(session, input) do
+    Tmux.submit(session, input, Paths.session_dir(:runtime, session.id))
+  end
+
+  @impl true
+  def interrupt(session), do: Tmux.send_key(session, "Escape")
+
+  @impl true
+  def stop(session), do: Tmux.kill(session)
+
+  @impl true
+  def status(session), do: if(Tmux.alive?(session), do: :running, else: :exited)
+
+  @impl true
+  def capabilities, do: %{mcp: true, resume: true, structured_output: false}
+
+  defp launch(session, session_args, prompt, context) do
+    config = Application.get_env(:joseph, __MODULE__, [])
+    mcp_file = write_json(context, "mcp.json", mcp_config(context))
+    settings_file = write_json(context, "settings.json", settings(context))
+
+    argv =
+      [Keyword.get(config, :command, "claude")] ++
+        session_args ++
+        [
+          "--mcp-config",
+          mcp_file,
+          "--settings",
+          settings_file,
+          "--append-system-prompt",
+          context.instructions,
+          # Reporting to Joseph never waits for a permission prompt.
+          "--allowedTools",
+          "mcp__joseph"
+        ] ++
+        Keyword.get(config, :args, []) ++
+        if(prompt, do: ["--", prompt], else: [])
+
+    with :ok <- trust(config, context) do
+      Tmux.start(session, argv, context.cwd, context.env)
+    end
+  end
+
+  defp trust(config, context) do
+    if Keyword.get(config, :trust, true) do
+      Trust.ensure(context.trust_dir, Keyword.get(config, :config_file, Trust.config_file()))
+    else
+      :ok
+    end
+  end
+
+  defp mcp_config(context) do
+    %{mcpServers: %{joseph: %{command: context.cli, args: ["mcp"], env: context.env}}}
+  end
+
+  defp settings(context) do
+    hooks =
+      Map.new(@hooks, fn {event, signal} ->
+        command = "#{shell_quote(context.cli)} signal #{signal}"
+        {event, [%{hooks: [%{type: "command", command: command}]}]}
+      end)
+
+    %{hooks: hooks}
+  end
+
+  # The files hold the session's token, so only the owner may read them.
+  defp write_json(context, name, data) do
+    path = Path.join(context.runtime_dir, name)
+    File.write!(path, Jason.encode!(data, pretty: true))
+    File.chmod!(path, 0o600)
+    path
+  end
+
+  defp shell_quote(text), do: "'" <> String.replace(text, "'", "'\\''") <> "'"
+end

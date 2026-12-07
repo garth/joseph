@@ -11,6 +11,13 @@ config :joseph,
   ecto_repos: [Joseph.Repo],
   generators: [timestamp_type: :utc_datetime]
 
+# Harness adapters by name. A session's `harness` must be one of these.
+config :joseph, :harnesses, %{"claude-code" => Joseph.Harness.ClaudeCode}
+
+# The `joseph` command as agents see it. Outside a release this is the
+# development script; runtime.exs lets JOSEPH_CLI override it.
+config :joseph, :cli, Path.expand("../bin/joseph", __DIR__)
+
 # Configures the endpoint
 config :joseph, JosephWeb.Endpoint,
   url: [host: "localhost"],

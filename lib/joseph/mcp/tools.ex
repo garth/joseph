@@ -259,6 +259,7 @@ defmodule Joseph.MCP.Tools do
   defp input(%Input{} = i), do: Map.take(i, [:seq, :state, :sender, :body, :idempotency_key])
 
   defp message(:not_found), do: "no such task"
+  defp message({:unknown_harness, name}), do: "no harness called #{name} is configured"
   defp message(:already_delivered), do: "the input has already been delivered"
 
   defp message({:invalid_transition, from, to}),

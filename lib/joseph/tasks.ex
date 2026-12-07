@@ -25,7 +25,8 @@ defmodule Joseph.Tasks do
   ## Used by the coordinator and `ops`
 
   @doc """
-  Creates a worker session and queues `brief` as its first input.
+  Creates a worker session, queues `brief` as its first input and starts
+  its agent. Only harnesses with a registered adapter are accepted.
   """
   def start_task(%Session{} = caller, %{brief: brief} = attrs) do
     session_attrs = %{
@@ -36,9 +37,10 @@ defmodule Joseph.Tasks do
       origin: sender(caller)
     }
 
-    with {:ok, task} <- Sessions.create_session(session_attrs),
+    with :ok <- check_harness(session_attrs.harness),
+         {:ok, task} <- Sessions.create_session(session_attrs),
          {:ok, _input} <- Sessions.send_input(task.id, %{body: brief, sender: sender(caller)}) do
-      {:ok, task}
+      Sessions.start(task.id, meta(caller))
     end
   end
 
@@ -173,6 +175,13 @@ defmodule Joseph.Tasks do
 
       _ ->
         nil
+    end
+  end
+
+  defp check_harness(name) do
+    case Joseph.Harness.fetch(name) do
+      {:ok, _adapter} -> :ok
+      :error -> {:error, {:unknown_harness, name}}
     end
   end
 

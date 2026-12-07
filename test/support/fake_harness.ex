@@ -1,0 +1,61 @@
+defmodule Joseph.Harness.Fake do
+  @moduledoc """
+  A harness adapter for tests. It launches nothing.
+
+  `observe/0` makes the adapter send each call to the test process as
+  `{:harness, operation, session_id, argument}`. `fail/1` makes the named
+  operations return an error, and `exited/1` sets what `status/1` reports.
+  """
+
+  @behaviour Joseph.Harness
+
+  import Kernel, except: [send: 2]
+
+  def observe do
+    Application.put_env(:joseph, __MODULE__, observer: self())
+    ExUnit.Callbacks.on_exit(fn -> Application.delete_env(:joseph, __MODULE__) end)
+  end
+
+  def fail(operations), do: put(:fail, operations)
+  def exited(exited?), do: put(:exited, exited?)
+
+  @impl true
+  def start(session, brief, _context) do
+    with :ok <- record(:start, session, brief), do: {:ok, "native-" <> session.id}
+  end
+
+  @impl true
+  def resume(session, input, _context), do: record(:resume, session, input)
+
+  @impl true
+  def send(session, input), do: record(:send, session, input)
+
+  @impl true
+  def interrupt(session), do: record(:interrupt, session, nil)
+
+  @impl true
+  def stop(session) do
+    record(:stop, session, nil)
+    :ok
+  end
+
+  @impl true
+  def status(_session), do: if(config()[:exited], do: :exited, else: :running)
+
+  @impl true
+  def capabilities, do: %{mcp: true, resume: true, structured_output: false}
+
+  defp record(operation, session, argument) do
+    if observer = config()[:observer] do
+      Kernel.send(observer, {:harness, operation, session.id, argument})
+    end
+
+    if operation in (config()[:fail] || []), do: {:error, :fake_failure}, else: :ok
+  end
+
+  defp config, do: Application.get_env(:joseph, __MODULE__, [])
+
+  defp put(key, value) do
+    Application.put_env(:joseph, __MODULE__, Keyword.put(config(), key, value))
+  end
+end

@@ -14,26 +14,38 @@ defmodule Joseph.TasksTest do
   end
 
   defp start_running_task(coordinator) do
-    {:ok, task} = Tasks.start_task(coordinator, %{brief: "Fix ticket X", name: "fix-x"})
-    {:ok, _} = Sessions.set_status(task.id, "starting")
-    {:ok, task} = Sessions.set_status(task.id, "running")
+    {:ok, %Session{status: "running"} = task} =
+      Tasks.start_task(coordinator, %{brief: "Fix ticket X", name: "fix-x"})
+
     task
   end
 
   defp last_input(session_id), do: session_id |> Sessions.list_inputs() |> List.last()
 
   describe "start_task/2" do
-    test "creates a worker with the brief queued as its first input", %{coordinator: coordinator} do
+    test "creates a worker and starts its agent with the brief", %{coordinator: coordinator} do
+      Joseph.Harness.Fake.observe()
       {:ok, task} = Tasks.start_task(coordinator, %{brief: "Fix ticket X", name: "fix-x"})
 
-      assert %Session{kind: "worker", status: "queued", harness: "claude-code"} = task
+      assert %Session{kind: "worker", status: "running", harness: "claude-code"} = task
       assert task.parent_id == coordinator.id
       assert task.origin == "session/" <> coordinator.id
+      assert task.native_session_id == "native-" <> task.id
 
-      assert [%Input{body: "Fix ticket X", state: "queued", sender: sender}] =
+      assert [%Input{body: "Fix ticket X", state: "delivered", sender: sender}] =
                Sessions.list_inputs(task.id)
 
       assert sender == "session/" <> coordinator.id
+
+      task_id = task.id
+      assert_received {:harness, :start, ^task_id, "Fix ticket X"}
+    end
+
+    test "refuses a harness that is not configured", %{coordinator: coordinator} do
+      assert {:error, {:unknown_harness, "codex"}} =
+               Tasks.start_task(coordinator, %{brief: "a", harness: "codex"})
+
+      assert Tasks.list_tasks() == []
     end
   end
 
@@ -42,7 +54,7 @@ defmodule Joseph.TasksTest do
       {:ok, task} = Tasks.start_task(coordinator, %{brief: "a"})
 
       assert Enum.map(Tasks.list_tasks(), & &1.id) == [task.id]
-      assert Tasks.list_tasks(status: "running") == []
+      assert Tasks.list_tasks(status: "idle") == []
       assert {:error, :not_found} = Tasks.get_task(coordinator.id)
       assert {:error, :not_found} = Tasks.get_task("not-a-uuid")
     end
@@ -50,7 +62,7 @@ defmodule Joseph.TasksTest do
     test "get_task returns the most recent events", %{coordinator: coordinator} do
       {:ok, task} = Tasks.start_task(coordinator, %{brief: "a"})
 
-      assert {:ok, %Session{}, [%Event{type: "input_queued"}]} =
+      assert {:ok, %Session{}, [%Event{type: "status_changed"}]} =
                Tasks.get_task(task.id, events: 1)
     end
   end
@@ -129,8 +141,8 @@ defmodule Joseph.TasksTest do
       assert %{"type" => "task_failed"} = Jason.decode!(last_input(coordinator.id).body)
     end
 
-    test "a task that has not started cannot complete", %{coordinator: coordinator} do
-      {:ok, task} = Tasks.start_task(coordinator, %{brief: "a"})
+    test "a task that has not started cannot complete" do
+      task = create_session()
 
       assert {:error, {:invalid_transition, "queued", "completed"}} =
                Tasks.complete_task(task, %{outcome: "done"})

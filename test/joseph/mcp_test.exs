@@ -84,11 +84,9 @@ defmodule Joseph.MCPTest do
       assert %{"result" => %{"isError" => false, "structuredContent" => %{"task" => task}}} =
                call_tool(coordinator, "start_task", %{brief: "Fix ticket X", name: "fix-x"})
 
-      assert task["status"] == "queued"
+      assert task["status"] == "running"
       assert task["parent_id"] == coordinator.id
 
-      {:ok, _} = Sessions.set_status(task["id"], "starting")
-      {:ok, _} = Sessions.set_status(task["id"], "running")
       new_worker = Sessions.get_session(task["id"])
 
       assert %{"result" => %{"isError" => false}} =

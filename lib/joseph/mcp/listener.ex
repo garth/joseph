@@ -22,15 +22,7 @@ defmodule Joseph.MCP.Listener do
 
     with :ok <- File.mkdir_p(Path.dirname(path)),
          :ok <- clear_stale_socket(path),
-         {:ok, listen} <-
-           :gen_tcp.listen(0, [
-             :binary,
-             ifaddr: {:local, path},
-             packet: :raw,
-             active: false,
-             # Lets a reply still go out after the bridge has closed its side.
-             exit_on_close: false
-           ]),
+         {:ok, listen} <- listen(path),
          :ok <- File.chmod(path, 0o600) do
       acceptor = spawn_link(fn -> accept(listen, supervisor) end)
       {:ok, %{path: path, listen: listen, acceptor: acceptor}}
@@ -50,6 +42,21 @@ defmodule Joseph.MCP.Listener do
   def terminate(_reason, state) do
     :gen_tcp.close(state.listen)
     File.rm(state.path)
+  end
+
+  # Unix socket paths have a short maximum length (about 100 bytes), and
+  # Erlang raises instead of returning an error when a path is over it.
+  defp listen(path) do
+    :gen_tcp.listen(0, [
+      :binary,
+      ifaddr: {:local, path},
+      packet: :raw,
+      active: false,
+      # Lets a reply still go out after the bridge has closed its side.
+      exit_on_close: false
+    ])
+  rescue
+    ArgumentError -> {:error, :socket_path_too_long}
   end
 
   # A socket file left behind by a server that has gone is removed. One that

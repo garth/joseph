@@ -10,7 +10,9 @@ Pre-MVP, part way through Phase 1. The app is Phoenix 1.8 with LiveView and SQLi
 - `Joseph.Tasks`: the task and worker-reporting operations. `start_task` does not apply the delegation policy yet.
 - `Joseph.MCP`: the JSON-RPC server on a Unix socket, tools by role, and the stdio bridge (`mix joseph.mcp` in development). Tools only, no resources.
 
-Not started: harness adapter, workspaces, policy engine, coordinator session, LiveView UI, terminal, NixOS module. The web pages are still the generated ones. `docs/design-spec.md` is the source of truth for what to build; read the relevant section before implementing anything, and keep to Phase 1 scope ("MVP scope and roadmap") unless asked otherwise.
+- `Joseph.Harness`: the adapter behaviour, and `Joseph.Harness.ClaudeCode`, which runs Claude Code in tmux on the host. The session server starts the agent, hands it each delivered input and stops it. Claude Code hooks run `joseph signal` at turn boundaries (`bin/joseph` in development). Tests use `Joseph.Harness.Fake`; tests tagged `:tmux` need tmux installed.
+
+Not started: the worker container image, workspaces (every session works in a scratch directory for now), policy engine, coordinator session, LiveView UI, terminal, NixOS module. The web pages are still the generated ones. `docs/design-spec.md` is the source of truth for what to build; read the relevant section before implementing anything, and keep to Phase 1 scope ("MVP scope and roadmap") unless asked otherwise.
 
 ## Commands
 

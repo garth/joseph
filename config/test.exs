@@ -10,6 +10,16 @@ config :joseph, Joseph.Repo,
   pool_size: 5,
   pool: Ecto.Adapters.SQL.Sandbox
 
+# Tests use a fake harness, and keep their files and tmux server apart from
+# a development server on the same machine.
+config :joseph, :harnesses, %{"claude-code" => Joseph.Harness.Fake}
+
+config :joseph, :paths,
+  runtime: Path.join(System.tmp_dir!(), "joseph-test/sessions"),
+  scratch: Path.join(System.tmp_dir!(), "joseph-test/scratch")
+
+config :joseph, Joseph.Harness.Tmux, socket: "joseph-test"
+
 # We don't run a server during test. If one is required,
 # you can enable the server option below.
 config :joseph, JosephWeb.Endpoint,

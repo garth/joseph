@@ -32,6 +32,20 @@ if config_env() != :test do
       System.get_env("JOSEPH_MCP_SOCKET") || Path.join([runtime_dir, socket_dir, "mcp.sock"])
 end
 
+# Data locations. JOSEPH_RUNTIME_DIR holds per-session files for harnesses
+# and JOSEPH_SCRATCH_DIR holds task working directories.
+if config_env() != :test do
+  name = if config_env() == :prod, do: "joseph", else: "joseph-#{config_env()}"
+  runtime_dir = System.get_env("XDG_RUNTIME_DIR") || System.tmp_dir!()
+  data_dir = System.get_env("XDG_DATA_HOME") || Path.expand("~/.local/share")
+
+  config :joseph, :paths,
+    runtime: System.get_env("JOSEPH_RUNTIME_DIR") || Path.join([runtime_dir, name, "sessions"]),
+    scratch: System.get_env("JOSEPH_SCRATCH_DIR") || Path.join([data_dir, name, "scratch"])
+
+  if cli = System.get_env("JOSEPH_CLI"), do: config(:joseph, :cli, cli)
+end
+
 if config_env() == :prod do
   database_path =
     System.get_env("DATABASE_PATH") ||
