@@ -14,8 +14,9 @@ defmodule Joseph.Application do
        repos: Application.fetch_env!(:joseph, :ecto_repos), skip: skip_migrations?()},
       {DNSCluster, query: Application.get_env(:joseph, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: Joseph.PubSub},
-      # Start a worker by calling: Joseph.Worker.start_link(arg)
-      # {Joseph.Worker, arg},
+      {Registry, keys: :unique, name: Joseph.Sessions.Registry},
+      {DynamicSupervisor, name: Joseph.Sessions.Supervisor, strategy: :one_for_one},
+      Joseph.Sessions.Boot,
       # Start to serve requests, typically the last entry
       JosephWeb.Endpoint
     ]

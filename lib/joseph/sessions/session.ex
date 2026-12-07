@@ -1,0 +1,75 @@
+defmodule Joseph.Sessions.Session do
+  @moduledoc """
+  The registry row for a session.
+
+  The coordinator, worker tasks and long-running sessions such as `ops` all
+  use this schema. The row is a projection of the session's event log, kept
+  up to date in the same transaction as each event.
+  """
+
+  use Ecto.Schema
+  import Ecto.Changeset
+
+  @kinds ~w(coordinator worker long-running)
+  @statuses ~w(queued starting running waiting_input idle completed failed cancelled archived)
+  @closed ~w(completed failed cancelled archived)
+
+  @transitions %{
+    "queued" => ~w(starting cancelled failed),
+    "starting" => ~w(running idle failed cancelled),
+    "running" => ~w(idle waiting_input completed failed cancelled),
+    "waiting_input" => ~w(running completed failed cancelled),
+    "idle" => ~w(running completed failed cancelled),
+    "completed" => ~w(archived),
+    "failed" => ~w(archived),
+    "cancelled" => ~w(archived),
+    "archived" => []
+  }
+
+  @primary_key {:id, :binary_id, autogenerate: true}
+  @foreign_key_type :binary_id
+
+  schema "sessions" do
+    field :kind, :string
+    field :name, :string
+    field :status, :string, default: "queued"
+    field :harness, :string
+    field :native_session_id, :string
+    field :container_id, :string
+    field :workspace_id, :binary_id
+    field :parent_id, :binary_id
+    field :origin, :string, default: "user"
+    field :priority, :integer, default: 0
+    field :config_version, :string
+    field :archived_at, :utc_datetime_usec
+
+    timestamps(type: :utc_datetime_usec, inserted_at: :created_at)
+  end
+
+  def kinds, do: @kinds
+  def statuses, do: @statuses
+
+  @doc "Statuses in which a session takes no further input."
+  def closed_statuses, do: @closed
+
+  def closed?(%__MODULE__{status: status}), do: status in @closed
+
+  @doc "Whether a session may move from status `from` to status `to`."
+  def transition_allowed?(from, to), do: to in Map.get(@transitions, from, [])
+
+  def create_changeset(session, attrs) do
+    session
+    |> cast(attrs, [
+      :kind,
+      :name,
+      :harness,
+      :workspace_id,
+      :parent_id,
+      :origin,
+      :priority,
+      :config_version
+    ])
+    |> validate_required([:kind, :origin])
+    |> validate_inclusion(:kind, @kinds)
+  end
+end

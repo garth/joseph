@@ -1,0 +1,206 @@
+defmodule Joseph.Sessions do
+  @moduledoc """
+  Sessions, their event logs and their input queues.
+
+  Reads go straight to the database. Every write to an existing session goes
+  through its `Joseph.Sessions.Server`, which is started on demand.
+
+  The functions that change a session take a `meta` map with optional
+  `:sender`, `:device`, `:reason` and `:idempotency_key`, all of which end
+  up on the event that records the change. Repeating a send, cancel or
+  archive returns the first result and writes nothing new.
+  """
+
+  import Ecto.Query
+
+  alias Joseph.Repo
+  alias Joseph.Sessions.{Event, Input, Server, Session}
+
+  @pubsub Joseph.PubSub
+  @supervisor Joseph.Sessions.Supervisor
+  @registry Joseph.Sessions.Registry
+
+  ## Sessions
+
+  @doc """
+  Creates a session in status `queued`, writes its `session_created` event
+  and starts its process.
+  """
+  def create_session(attrs) do
+    changeset = Session.create_changeset(%Session{}, attrs)
+
+    result =
+      Repo.transaction(fn ->
+        with {:ok, session} <- Repo.insert(changeset) do
+          event =
+            session.id
+            |> Event.changeset(1, %{
+              type: "session_created",
+              sender: session.origin,
+              payload:
+                Map.take(session, [
+                  :kind,
+                  :name,
+                  :harness,
+                  :workspace_id,
+                  :parent_id,
+                  :origin,
+                  :priority,
+                  :config_version
+                ])
+            })
+            |> Repo.insert!()
+
+          {session, event}
+        else
+          {:error, changeset} -> Repo.rollback(changeset)
+        end
+      end)
+
+    with {:ok, {session, event}} <- result do
+      broadcast(event)
+      {:ok, _pid} = ensure_started(session.id)
+      {:ok, session}
+    end
+  end
+
+  def get_session(id), do: Repo.get(Session, id)
+
+  @doc """
+  Lists sessions, oldest first. Archived sessions are left out unless
+  `include_archived: true` is given.
+  """
+  def list_sessions(opts \\ []) do
+    query = from s in Session, order_by: [asc: s.created_at, asc: s.id]
+
+    query =
+      if opts[:include_archived], do: query, else: where(query, [s], s.status != "archived")
+
+    Repo.all(query)
+  end
+
+  @doc "Moves a session to `status` if the transition is allowed."
+  def set_status(session_id, status, meta \\ %{}) do
+    call(session_id, {:set_status, status, meta})
+  end
+
+  @doc "Cancels a session and every input still in its queue."
+  def cancel(session_id, meta \\ %{}), do: call(session_id, {:cancel, meta})
+
+  @doc "Archives a completed, failed or cancelled session."
+  def archive(session_id, meta \\ %{}), do: call(session_id, {:archive, meta})
+
+  ## Events
+
+  @doc """
+  Appends an event to a session's log. `attrs` takes `:type`, `:sender`,
+  `:device`, `:chain_id`, `:hop` and `:payload`.
+  """
+  def append_event(session_id, attrs), do: call(session_id, {:append_event, attrs})
+
+  @doc """
+  Lists a session's events in order. Options: `:after_seq` (default 0) and
+  `:limit`.
+  """
+  def list_events(session_id, opts \\ []) do
+    after_seq = Keyword.get(opts, :after_seq, 0)
+
+    query =
+      from e in Event,
+        where: e.session_id == ^session_id and e.seq > ^after_seq,
+        order_by: e.seq
+
+    query = if limit = opts[:limit], do: limit(query, ^limit), else: query
+    Repo.all(query)
+  end
+
+  @doc """
+  Subscribes the calling process to a session and returns the events after
+  `after_seq`, so a reconnecting client passes the last number it saw.
+
+  New events arrive as `{:session_event, %Event{}}`. An event written while
+  this call runs can appear both in the returned list and as a message, so
+  the caller should drop any event whose `seq` is not above the last one it
+  handled.
+  """
+  def subscribe(session_id, after_seq \\ 0) do
+    :ok = Phoenix.PubSub.subscribe(@pubsub, topic(session_id))
+    {:ok, list_events(session_id, after_seq: after_seq)}
+  end
+
+  def unsubscribe(session_id), do: Phoenix.PubSub.unsubscribe(@pubsub, topic(session_id))
+
+  @doc false
+  def broadcast(%Event{} = event) do
+    Phoenix.PubSub.broadcast(@pubsub, topic(event.session_id), {:session_event, event})
+  end
+
+  ## Inputs
+
+  @doc """
+  Queues input for a session. `attrs` takes `:body`, `:sender`, `:device`,
+  `:idempotency_key`, `:chain_id` and `:hop`.
+
+  The input is delivered straight away if the session is `idle` or
+  `waiting_input`, and otherwise when the current turn ends. Sessions that
+  are completed, failed, cancelled or archived refuse input.
+  """
+  def send_input(session_id, attrs), do: call(session_id, {:send_input, attrs})
+
+  @doc "Cancels an input that has not been delivered yet."
+  def cancel_input(session_id, input_seq, meta \\ %{}) do
+    call(session_id, {:cancel_input, input_seq, meta})
+  end
+
+  @doc "Lists a session's inputs in arrival order, optionally only those in `:state`."
+  def list_inputs(session_id, opts \\ []) do
+    query = from i in Input, where: i.session_id == ^session_id, order_by: i.seq
+    query = if state = opts[:state], do: where(query, [i], i.state == ^state), else: query
+    Repo.all(query)
+  end
+
+  ## Processes
+
+  @doc "Starts the session's process unless it is already running."
+  def ensure_started(session_id) do
+    case Registry.lookup(@registry, session_id) do
+      [{pid, _}] ->
+        {:ok, pid}
+
+      [] ->
+        case DynamicSupervisor.start_child(@supervisor, {Server, session_id}) do
+          {:ok, pid} -> {:ok, pid}
+          {:error, {:already_started, pid}} -> {:ok, pid}
+          {:error, {:shutdown, :not_found}} -> {:error, :not_found}
+          {:error, reason} -> {:error, reason}
+        end
+    end
+  end
+
+  @doc """
+  Starts a process for every session that is not completed, failed,
+  cancelled or archived. Runs once when the application boots.
+  """
+  def resume_active do
+    closed = Session.closed_statuses()
+
+    Repo.all(from s in Session, where: s.status not in ^closed, select: s.id)
+    |> Enum.each(&ensure_started/1)
+  end
+
+  # A process that has just died can still be in the registry for a moment.
+  # `:noproc` means the message was never delivered, so trying again is safe.
+  defp call(session_id, message, attempts \\ 5) do
+    with {:ok, _pid} <- ensure_started(session_id) do
+      try do
+        GenServer.call(Server.via(session_id), message)
+      catch
+        :exit, {:noproc, _} when attempts > 1 ->
+          Process.sleep(10)
+          call(session_id, message, attempts - 1)
+      end
+    end
+  end
+
+  defp topic(session_id), do: "session:" <> session_id
+end
