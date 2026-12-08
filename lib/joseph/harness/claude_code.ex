@@ -14,11 +14,22 @@ defmodule Joseph.Harness.ClaudeCode do
   marks the directory that holds the task working directories as trusted
   (see `Joseph.Harness.ClaudeCode.Trust`).
 
+  Agents run in Claude Code's `auto` permission mode, in which a classifier
+  decides each action and the agent is not asked. Whatever does reach a
+  permission prompt goes to the server through a `PermissionRequest` hook
+  that runs `joseph permission`, which waits for
+  `Joseph.Sessions.answer_permission/4`. When there is no decision the
+  prompt stays in the terminal.
+
   Configuration, under `config :joseph, Joseph.Harness.ClaudeCode`:
-  `:command` (default `claude`), `:args` (extra arguments added to every
-  launch, such as a permission mode), `:trust` (set to `false` to leave
-  Claude Code's trust prompt alone) and `:config_file` (Claude Code's state
-  file, when it is not in the usual place).
+
+    * `:command` is the Claude Code command (default `claude`).
+    * `:permission_mode` is the permission mode (default `auto`). `nil`
+      leaves it to Claude Code's own settings.
+    * `:args` are extra arguments added to every launch.
+    * `:trust`, set to `false`, leaves Claude Code's trust prompt alone.
+    * `:config_file` is Claude Code's state file, when it is not in the
+      usual place.
   """
 
   @behaviour Joseph.Harness
@@ -90,6 +101,7 @@ defmodule Joseph.Harness.ClaudeCode do
           "--allowedTools",
           "mcp__joseph"
         ] ++
+        permission_mode(Keyword.get(config, :permission_mode, "auto")) ++
         Keyword.get(config, :args, []) ++
         if(prompt, do: ["--", prompt], else: [])
 
@@ -106,6 +118,9 @@ defmodule Joseph.Harness.ClaudeCode do
     end
   end
 
+  defp permission_mode(nil), do: []
+  defp permission_mode(mode), do: ["--permission-mode", mode]
+
   defp mcp_config(context) do
     %{mcpServers: %{joseph: %{command: context.cli, args: ["mcp"], env: context.env}}}
   end
@@ -117,7 +132,19 @@ defmodule Joseph.Harness.ClaudeCode do
         {event, [%{hooks: [%{type: "command", command: command}]}]}
       end)
 
-    %{hooks: hooks}
+    %{hooks: Map.put(hooks, "PermissionRequest", [%{hooks: [permission_hook(context)]}])}
+  end
+
+  # The hook waits for a person, so it is allowed a little longer than the
+  # server allows a request before giving up on it.
+  defp permission_hook(context) do
+    allowed = Application.get_env(:joseph, :permission_timeout, :timer.hours(24))
+
+    %{
+      type: "command",
+      command: "#{shell_quote(context.cli)} permission",
+      timeout: div(allowed, 1000) + 60
+    }
   end
 
   # The files hold the session's token, so only the owner may read them.

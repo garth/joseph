@@ -109,6 +109,61 @@ defmodule Joseph.Sessions do
   """
   def signal(session_id, event, data \\ nil), do: call(session_id, {:signal, event, data})
 
+  @doc """
+  Asks whether the session's agent may do what `request` describes, and
+  waits for the decision. A harness calls this when its agent reaches a
+  permission prompt; `request` is what the harness says about it, such as
+  the tool's name and input.
+
+  The request is written to the log as a `permission_requested` event,
+  whose number identifies it, and a running session becomes
+  `waiting_input` until it is decided.
+
+  Returns `{:ok, %{behavior: "allow"}}` or
+  `{:ok, %{behavior: "deny", message: message}}` once `answer_permission/4`
+  is called. Returns `{:error, :expired}` when nobody decides before the
+  agent's turn ends, the session is stopped or the time allowed
+  (`config :joseph, :permission_timeout`, a day by default) runs out.
+  """
+  def request_permission(session_id, request) when is_map(request) do
+    call(session_id, {:request_permission, request}, :infinity)
+  catch
+    # The session's process went away while the request was open. When it
+    # starts again it marks the request as expired.
+    :exit, _reason -> {:error, :expired}
+  end
+
+  @doc """
+  Decides open permission request `request` with `:allow` or
+  `{:deny, message}`. `meta` may carry the `:sender` and `:device` that
+  decided. Returns `{:error, :not_pending}` for a request that is unknown
+  or already closed, so a repeated answer changes nothing.
+  """
+  def answer_permission(session_id, request, decision, meta \\ %{})
+
+  def answer_permission(session_id, request, :allow, meta) do
+    call(session_id, {:answer_permission, request, %{behavior: "allow"}, meta})
+  end
+
+  def answer_permission(session_id, request, {:deny, message}, meta) when is_binary(message) do
+    call(session_id, {:answer_permission, request, %{behavior: "deny", message: message}, meta})
+  end
+
+  @doc "The `permission_requested` events that are waiting for a decision."
+  def pending_permissions(session_id) do
+    case call(session_id, :pending_permissions) do
+      requests when is_list(requests) ->
+        Repo.all(
+          from e in Event,
+            where: e.session_id == ^session_id and e.seq in ^requests,
+            order_by: e.seq
+        )
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
   @doc "Moves a session to `status` if the transition is allowed."
   def set_status(session_id, status, meta \\ %{}) do
     call(session_id, {:set_status, status, meta})
@@ -231,14 +286,14 @@ defmodule Joseph.Sessions do
 
   # A process that has just died can still be in the registry for a moment.
   # `:noproc` means the message was never delivered, so trying again is safe.
-  defp call(session_id, message, attempts \\ 5) do
+  defp call(session_id, message, timeout \\ 5_000, attempts \\ 5) do
     with {:ok, _pid} <- ensure_started(session_id) do
       try do
-        GenServer.call(Server.via(session_id), message)
+        GenServer.call(Server.via(session_id), message, timeout)
       catch
         :exit, {:noproc, _} when attempts > 1 ->
           Process.sleep(10)
-          call(session_id, message, attempts - 1)
+          call(session_id, message, timeout, attempts - 1)
       end
     end
   end

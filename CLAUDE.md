@@ -10,7 +10,7 @@ Pre-MVP, part way through Phase 1. The app is Phoenix 1.8 with LiveView and SQLi
 - `Joseph.Tasks`: the task and worker-reporting operations. `start_task` does not apply the delegation policy yet.
 - `Joseph.MCP`: the JSON-RPC server on a Unix socket, tools by role, and the stdio bridge (`mix joseph.mcp` in development). Tools only, no resources.
 
-- `Joseph.Harness`: the adapter behaviour, and `Joseph.Harness.ClaudeCode`, which runs Claude Code in tmux on the host. The session server starts the agent, hands it each delivered input and stops it. Claude Code hooks run `joseph signal` at turn boundaries (`bin/joseph` in development). Tests use `Joseph.Harness.Fake`; tests tagged `:tmux` need tmux installed.
+- `Joseph.Harness`: the adapter behaviour, and `Joseph.Harness.ClaudeCode`, which runs Claude Code in tmux on the host. The session server starts the agent, hands it each delivered input and stops it. Claude Code hooks run `joseph signal` at turn boundaries (`bin/joseph` in development). Agents run in Claude Code's `auto` permission mode. A `PermissionRequest` hook runs `joseph permission`, which holds any prompt that does appear until `Joseph.Sessions.answer_permission/4` decides it; there is no UI for answering yet. Tests use `Joseph.Harness.Fake`; tests tagged `:tmux` need tmux installed.
 
 Workers run on the host, as the user the server runs as. Worker containers were tried and dropped: a container lacks the tools a project needs and is slow to set up, so do not add them back unless asked.
 

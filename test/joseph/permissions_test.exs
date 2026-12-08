@@ -1,0 +1,235 @@
+defmodule Joseph.PermissionsTest do
+  use Joseph.DataCase
+
+  import Joseph.SessionHelpers
+
+  alias Joseph.Harness.{Fake, Permission}
+  alias Joseph.MCP.Protocol
+  alias Joseph.Sessions
+  alias Joseph.Sessions.Server
+
+  @request %{"tool_name" => "Bash", "tool_input" => %{"command" => "git push"}}
+
+  setup do
+    stop_sessions_on_exit()
+    Fake.observe()
+    on_exit(fn -> Application.delete_env(:joseph, :permission_timeout) end)
+    :ok
+  end
+
+  # A session whose agent is in the middle of a turn.
+  defp working_session do
+    session = create_session(%{harness: "claude-code"})
+    {:ok, _} = Sessions.send_input(session.id, %{body: "the brief", sender: "user"})
+    {:ok, _} = Sessions.start(session.id)
+    session
+  end
+
+  # Asks from another process, as a harness hook does, and returns the
+  # task and the number of the request once it is in the log.
+  defp ask(session, request \\ @request) do
+    task = Task.async(fn -> Sessions.request_permission(session.id, request) end)
+
+    [event] =
+      wait_for(fn ->
+        case Sessions.pending_permissions(session.id) do
+          [] -> nil
+          events -> Enum.filter(events, &(&1.payload == request))
+        end
+      end)
+
+    {task, event.seq}
+  end
+
+  defp wait_for(fun, attempts \\ 100) do
+    case fun.() do
+      empty when empty in [nil, false, []] and attempts > 0 ->
+        Process.sleep(10)
+        wait_for(fun, attempts - 1)
+
+      result ->
+        result
+    end
+  end
+
+  defp status(session), do: Sessions.get_session(session.id).status
+  defp last_event(session), do: List.last(Sessions.list_events(session.id))
+
+  defp types(session) do
+    session.id |> Sessions.list_events() |> Enum.map(& &1.type)
+  end
+
+  test "a request waits for a decision and the session waits with it" do
+    session = working_session()
+    {task, request} = ask(session)
+
+    assert status(session) == "waiting_input"
+    assert Task.yield(task, 50) == nil
+
+    assert [%{seq: ^request, type: "permission_requested", payload: @request}] =
+             Sessions.pending_permissions(session.id)
+
+    assert :ok = Sessions.answer_permission(session.id, request, :allow, %{sender: "user"})
+
+    assert Task.await(task) == {:ok, %{behavior: "allow"}}
+    assert status(session) == "running"
+    assert Sessions.pending_permissions(session.id) == []
+
+    assert %{type: "permission_answered", sender: "user", payload: payload} =
+             Enum.find(Sessions.list_events(session.id), &(&1.type == "permission_answered"))
+
+    assert payload == %{"request" => request, "behavior" => "allow"}
+  end
+
+  test "a refusal carries its reason to the agent" do
+    session = working_session()
+    {task, request} = ask(session)
+
+    assert :ok = Sessions.answer_permission(session.id, request, {:deny, "Not on main."})
+    assert Task.await(task) == {:ok, %{behavior: "deny", message: "Not on main."}}
+  end
+
+  test "a request can only be answered once" do
+    session = working_session()
+    {task, request} = ask(session)
+
+    assert :ok = Sessions.answer_permission(session.id, request, :allow)
+    assert {:error, :not_pending} = Sessions.answer_permission(session.id, request, :allow)
+    assert {:error, :not_pending} = Sessions.answer_permission(session.id, 999, :allow)
+    assert Task.await(task) == {:ok, %{behavior: "allow"}}
+  end
+
+  test "the session carries on only when every open request is decided" do
+    session = working_session()
+    {first, one} = ask(session)
+    {second, two} = ask(session, %{"tool_name" => "Write"})
+
+    :ok = Sessions.answer_permission(session.id, one, :allow)
+    assert status(session) == "waiting_input"
+
+    :ok = Sessions.answer_permission(session.id, two, :allow)
+    assert status(session) == "running"
+    assert {:ok, _} = Task.await(first)
+    assert {:ok, _} = Task.await(second)
+  end
+
+  test "input is not delivered while a request is open" do
+    session = working_session()
+    id = session.id
+    {task, request} = ask(session)
+
+    {:ok, _} = Sessions.send_input(id, %{body: "also this", sender: "user"})
+    refute_received {:harness, :send, ^id, "also this"}
+
+    :ok = Sessions.answer_permission(id, request, :allow)
+    {:ok, _} = Task.await(task)
+    refute_received {:harness, :send, ^id, "also this"}
+
+    :ok = Sessions.signal(id, "turn_ended")
+    assert_received {:harness, :send, ^id, "also this"}
+  end
+
+  test "the end of the turn expires an open request" do
+    session = working_session()
+    {task, request} = ask(session)
+
+    :ok = Sessions.signal(session.id, "turn_ended")
+
+    assert Task.await(task) == {:error, :expired}
+    assert status(session) == "idle"
+
+    assert %{payload: %{"request" => ^request, "reason" => "turn_ended"}} =
+             Enum.find(Sessions.list_events(session.id), &(&1.type == "permission_expired"))
+  end
+
+  test "cancelling the session expires an open request" do
+    session = working_session()
+    {task, _request} = ask(session)
+
+    {:ok, _} = Sessions.cancel(session.id)
+
+    assert Task.await(task) == {:error, :expired}
+    assert status(session) == "cancelled"
+  end
+
+  test "a request nobody decides expires after the time allowed" do
+    Application.put_env(:joseph, :permission_timeout, 50)
+    session = working_session()
+
+    assert Sessions.request_permission(session.id, @request) == {:error, :expired}
+    assert status(session) == "running"
+
+    assert %{type: "status_changed", payload: %{"to" => "running"}} = last_event(session)
+
+    assert %{payload: %{"reason" => "timeout"}} =
+             Enum.find(Sessions.list_events(session.id), &(&1.type == "permission_expired"))
+  end
+
+  test "a closed session refuses a request" do
+    session = working_session()
+    {:ok, _} = Sessions.cancel(session.id)
+
+    assert {:error, {:closed, "cancelled"}} = Sessions.request_permission(session.id, @request)
+  end
+
+  test "a request open when the server stopped is expired at restart" do
+    session = working_session()
+    {task, request} = ask(session)
+
+    pid = GenServer.whereis(Server.via(session.id))
+    ref = Process.monitor(pid)
+    Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
+
+    assert Task.await(task) == {:error, :expired}
+
+    assert wait_for(fn -> status(session) == "running" end)
+    assert Sessions.pending_permissions(session.id) == []
+
+    assert %{payload: %{"request" => ^request, "reason" => "server_restarted"}} =
+             Enum.find(Sessions.list_events(session.id), &(&1.type == "permission_expired"))
+
+    assert Enum.count(types(session), &(&1 == "permission_expired")) == 1
+  end
+
+  test "arrives over MCP and the answer goes back as the result" do
+    session = working_session()
+
+    line =
+      Jason.encode!(%{
+        jsonrpc: "2.0",
+        id: 7,
+        method: "joseph/permission",
+        params: Map.put(@request, "transcript_path", "/somewhere")
+      })
+
+    task =
+      Task.async(fn ->
+        line |> Protocol.handle_line(session) |> IO.iodata_to_binary() |> Jason.decode!()
+      end)
+
+    [event] = wait_for(fn -> Sessions.pending_permissions(session.id) end)
+    assert event.payload == @request
+
+    :ok = Sessions.answer_permission(session.id, event.seq, {:deny, "No."})
+
+    assert %{"id" => 7, "result" => result} = Task.await(task)
+    assert result == %{"behavior" => "deny", "message" => "No."}
+
+    assert Permission.hook_output(result) == %{
+             hookSpecificOutput: %{
+               hookEventName: "PermissionRequest",
+               decision: %{"behavior" => "deny", "message" => "No."}
+             }
+           }
+  end
+
+  test "an expired request is an error over MCP" do
+    Application.put_env(:joseph, :permission_timeout, 50)
+    session = working_session()
+    line = Jason.encode!(%{jsonrpc: "2.0", id: 1, method: "joseph/permission", params: @request})
+
+    assert %{"error" => %{"code" => -32_002}} =
+             line |> Protocol.handle_line(session) |> IO.iodata_to_binary() |> Jason.decode!()
+  end
+end

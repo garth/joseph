@@ -17,6 +17,13 @@ defmodule Joseph.Sessions.Server do
   after the transaction that records the change, so a failed call leaves a
   `harness_error` event and a failed session behind it. A session without
   an adapter is driven by its callers alone.
+
+  A harness can ask whether its agent may do something
+  (`{:request_permission, request}`). The caller is not answered until
+  someone decides, the agent's turn ends or the request times out. The
+  callers that are waiting are the one thing the process holds that the
+  database does not, so after a restart any request still open in the log
+  is marked as expired.
   """
 
   use GenServer, restart: :transient
@@ -50,7 +57,9 @@ defmodule Joseph.Sessions.Server do
           session: session,
           next_seq: max_seq(Event, session_id) + 1,
           next_input_seq: max_seq(Input, session_id) + 1,
-          pending: []
+          pending: [],
+          # Callers waiting for a permission decision, by request number.
+          permissions: %{}
         }
 
         {:ok, state, {:continue, :recover}}
@@ -82,6 +91,13 @@ defmodule Joseph.Sessions.Server do
   end
 
   def handle_call({:signal, event, data}, _from, state) do
+    # A turn boundary means the agent is no longer waiting at a permission
+    # prompt, however that came about.
+    state =
+      if event in ["turn_started", "turn_ended"],
+        do: expire_permissions(state, event),
+        else: state
+
     status = state.session.status
 
     cond do
@@ -113,6 +129,48 @@ defmodule Joseph.Sessions.Server do
       true ->
         reply(:ok, state)
     end
+  end
+
+  def handle_call({:request_permission, request}, from, state) do
+    if Session.closed?(state.session) do
+      reply({:error, {:closed, state.session.status}}, state)
+    else
+      {event, state} =
+        transact(state, fn state ->
+          {event, state} = insert_event!(state, %{type: "permission_requested", payload: request})
+
+          if state.session.status == "running" do
+            {_session, state} =
+              change_status!(state, "waiting_input", %{reason: "permission_requested"})
+
+            {event, state}
+          else
+            {event, state}
+          end
+        end)
+
+      timer = Process.send_after(self(), {:permission_timeout, event.seq}, permission_timeout())
+      {:noreply, put_in(state.permissions[event.seq], %{from: from, timer: timer})}
+    end
+  end
+
+  def handle_call({:answer_permission, request, decision, meta}, _from, state) do
+    if Map.has_key?(state.permissions, request) do
+      event = %{
+        type: "permission_answered",
+        sender: meta[:sender] || "server",
+        device: meta[:device],
+        payload: Map.put(decision, :request, request)
+      }
+
+      reply(:ok, close_permission(state, request, event, {:ok, decision}))
+    else
+      reply({:error, :not_pending}, state)
+    end
+  end
+
+  def handle_call(:pending_permissions, _from, state) do
+    reply(state.permissions |> Map.keys() |> Enum.sort(), state)
   end
 
   def handle_call({:append_event, attrs}, _from, state) do
@@ -248,6 +306,15 @@ defmodule Joseph.Sessions.Server do
     end
   end
 
+  @impl true
+  def handle_info({:permission_timeout, request}, state) do
+    if Map.has_key?(state.permissions, request),
+      do: {:noreply, expire_permission(state, request, "timeout")},
+      else: {:noreply, state}
+  end
+
+  def handle_info(_message, state), do: {:noreply, state}
+
   # An archived session has nothing left to do, so its process stops.
   defp reply(reply, %{session: %Session{status: "archived"}} = state) do
     {:stop, :normal, reply, state}
@@ -257,7 +324,10 @@ defmodule Joseph.Sessions.Server do
 
   # Delivers the oldest queued input if the agent is waiting for one. The
   # session goes to `running`, so the next input waits for this turn to end.
-  defp maybe_deliver(%{session: %Session{status: status}} = state) when status in @ready do
+  # Nothing is delivered while a permission request is open: the agent is
+  # in the middle of a turn, waiting for the decision.
+  defp maybe_deliver(%{session: %Session{status: status}, permissions: permissions} = state)
+       when status in @ready and permissions == %{} do
     case Repo.one(state.session.id |> queued_inputs() |> limit(1)) do
       nil ->
         state
@@ -362,7 +432,93 @@ defmodule Joseph.Sessions.Server do
     end
   end
 
+  # A session that was waiting for a permission decision when the server
+  # stopped: the caller that asked has gone, so the request cannot be
+  # answered any more.
+  defp recover(%{session: %Session{status: "waiting_input"}} = state) do
+    case open_permission_requests(state.session.id) do
+      [] ->
+        state
+
+      requests ->
+        {_result, state} =
+          transact(state, fn state ->
+            state =
+              Enum.reduce(requests, state, fn request, state ->
+                {_event, state} = insert_event!(state, expired_event(request, "server_restarted"))
+                state
+              end)
+
+            change_status!(state, "running", %{reason: "permission_expired"})
+          end)
+
+        recover(state)
+    end
+  end
+
   defp recover(state), do: state
+
+  ## Permission requests
+
+  # Records how a request ended, answers the caller that is waiting for it
+  # and, when it was the last one open, lets the turn carry on.
+  defp close_permission(state, request, event, answer) do
+    {waiting, permissions} = Map.pop(state.permissions, request)
+    Process.cancel_timer(waiting.timer)
+
+    {_event, state} =
+      transact(%{state | permissions: permissions}, fn state ->
+        {event, state} = insert_event!(state, event)
+
+        if permissions == %{} and state.session.status == "waiting_input" do
+          {_session, state} = change_status!(state, "running", %{reason: event.type})
+          {event, state}
+        else
+          {event, state}
+        end
+      end)
+
+    GenServer.reply(waiting.from, answer)
+    state
+  end
+
+  defp expire_permission(state, request, reason) do
+    close_permission(state, request, expired_event(request, reason), {:error, :expired})
+  end
+
+  defp expire_permissions(state, reason) do
+    state.permissions
+    |> Map.keys()
+    |> Enum.sort()
+    |> Enum.reduce(state, &expire_permission(&2, &1, reason))
+  end
+
+  defp expired_event(request, reason) do
+    %{type: "permission_expired", payload: %{request: request, reason: reason}}
+  end
+
+  # Requests in the log that were neither answered nor marked as expired.
+  defp open_permission_requests(session_id) do
+    events =
+      Repo.all(
+        from e in Event,
+          where:
+            e.session_id == ^session_id and
+              e.type in ["permission_requested", "permission_answered", "permission_expired"],
+          order_by: e.seq
+      )
+
+    closed =
+      for %{type: type, payload: payload} <- events,
+          type != "permission_requested",
+          do: payload["request"]
+
+    for %{type: "permission_requested", seq: seq} <- events, seq not in closed, do: seq
+  end
+
+  defp permission_timeout do
+    Application.get_env(:joseph, :permission_timeout, :timer.hours(24))
+  end
 
   defp signal_status(state, to, reason) do
     {_session, state} = transact(state, &change_status!(&1, to, %{reason: reason}))
@@ -384,6 +540,8 @@ defmodule Joseph.Sessions.Server do
   end
 
   defp stop_harness(state) do
+    state = expire_permissions(state, "harness_stopped")
+
     with {:ok, adapter} <- Harness.fetch(state.session.harness) do
       adapter.stop(state.session)
     end

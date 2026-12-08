@@ -15,13 +15,15 @@ defmodule Joseph.Harness.Signal do
   Takes the same `:socket` and `:token` options as the bridge.
   """
   def send_signal(event, data \\ nil, opts \\ []) do
-    request = %{
-      jsonrpc: "2.0",
-      id: 1,
-      method: "joseph/signal",
-      params: %{event: event, data: data}
-    }
+    with {:ok, _result} <- request("joseph/signal", %{event: event, data: data}, opts), do: :ok
+  end
 
+  @doc """
+  Sends one request over the MCP socket as the calling session and returns
+  its result. It waits for as long as the server takes to answer.
+  """
+  def request(method, params, opts \\ []) do
+    request = %{jsonrpc: "2.0", id: 1, method: method, params: params}
     {:ok, input} = StringIO.open(Jason.encode!(request) <> "\n")
     {:ok, output} = StringIO.open("")
 
@@ -29,7 +31,7 @@ defmodule Joseph.Harness.Signal do
       {_, written} = StringIO.contents(output)
 
       case Jason.decode(written) do
-        {:ok, %{"result" => _}} -> :ok
+        {:ok, %{"result" => result}} -> {:ok, result}
         {:ok, %{"error" => %{"message" => message}}} -> {:error, message}
         _ -> {:error, :no_answer}
       end

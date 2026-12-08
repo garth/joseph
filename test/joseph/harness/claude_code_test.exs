@@ -79,7 +79,7 @@ defmodule Joseph.Harness.ClaudeCodeTest do
     args = read(dir, "args")
     assert args =~ "--session-id\n#{native_id}\n"
     assert args =~ "--append-system-prompt\nBe a worker.\n"
-    assert args =~ "--extra\n--\nFix it.\nThen test it.\n"
+    assert args =~ "--permission-mode\nauto\n--extra\n--\nFix it.\nThen test it.\n"
 
     assert read(dir, "env") =~ "JOSEPH_MCP_TOKEN=the-token"
 
@@ -99,7 +99,13 @@ defmodule Joseph.Harness.ClaudeCodeTest do
     assert command == "'/opt/joseph/bin/joseph' signal turn_ended"
 
     assert Map.keys(settings["hooks"]) ==
-             ~w(Notification SessionStart Stop UserPromptSubmit)
+             ~w(Notification PermissionRequest SessionStart Stop UserPromptSubmit)
+
+    assert [%{"hooks" => [%{"command" => command, "timeout" => timeout}]}] =
+             settings["hooks"]["PermissionRequest"]
+
+    assert command == "'/opt/joseph/bin/joseph' permission"
+    assert timeout > 60
 
     state = dir |> Path.join("claude.json") |> File.read!() |> Jason.decode!()
     assert state["projects"][dir]["hasTrustDialogAccepted"] == true

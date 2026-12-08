@@ -20,6 +20,7 @@ defmodule Joseph.MCP.Protocol do
   @method_not_found -32_601
   @invalid_params -32_602
   @unauthorised -32_001
+  @no_decision -32_002
 
   @spec handle_line(String.t(), Session.t() | nil) :: iodata() | nil
   def handle_line(line, caller) do
@@ -71,6 +72,17 @@ defmodule Joseph.MCP.Protocol do
     case Joseph.Sessions.signal(caller.id, event, params["data"]) do
       :ok -> {:ok, %{}}
       {:error, reason} -> {:error, @invalid_params, "Signal refused: #{inspect(reason)}"}
+    end
+  end
+
+  # Sent by `joseph permission` from a harness's permission hook. The answer
+  # comes when someone decides, which can be a long time later.
+  defp request("joseph/permission", params, caller) when is_map(params) do
+    request = Map.take(params, ~w(tool_name tool_input permission_suggestions))
+
+    case Joseph.Sessions.request_permission(caller.id, request) do
+      {:ok, decision} -> {:ok, decision}
+      {:error, reason} -> {:error, @no_decision, "No decision: #{inspect(reason)}"}
     end
   end
 
