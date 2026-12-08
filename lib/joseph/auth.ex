@@ -37,10 +37,60 @@ defmodule Joseph.Auth do
     token = random_token()
     expires_at = DateTime.add(DateTime.utc_now(), @link_lifetime)
     Repo.delete_all(from l in LoginLink, where: l.expires_at < ^DateTime.utc_now())
-    Repo.insert!(%LoginLink{token_hash: hash(token), expires_at: expires_at})
+    code = random_code()
+
+    Repo.insert!(%LoginLink{
+      token_hash: hash(token),
+      code_hash: hash(code),
+      expires_at: expires_at
+    })
 
     base = String.trim_trailing(base || JosephWeb.Endpoint.url(), "/")
-    %{url: base <> "/login/link/" <> token, expires_at: expires_at}
+
+    %{
+      url: base <> "/login/link/" <> token,
+      code: String.slice(code, 0, 4) <> "-" <> String.slice(code, 4, 4),
+      expires_at: expires_at
+    }
+  end
+
+  @doc """
+  Logs a browser in with what a person typed or pasted on the login page:
+  the short code from `joseph login`, or the whole link. An installed app
+  keeps its own cookies, so a link opened in the phone's browser does not
+  log the app in; the code does.
+
+  Returns `{:ok, device, device_token}`, `{:error, :invalid}`, or
+  `{:error, {:wait, seconds}}` after too many wrong codes. Wrong codes and
+  wrong passwords are counted together (see `Joseph.Auth.Throttle`).
+  """
+  def log_in_with_code(input, device_name) when is_binary(input) do
+    with :ok <- Throttle.check() do
+      result =
+        case Regex.run(~r{/login/link/([A-Za-z0-9_-]+)}, input) do
+          [_, token] -> redeem_login_link(token, device_name)
+          nil -> redeem(:code_hash, normalise_code(input), device_name)
+        end
+
+      case result do
+        {:ok, _device, _token} -> Throttle.succeeded()
+        {:error, :invalid} -> Throttle.failed()
+      end
+
+      result
+    else
+      {:wait, seconds} -> {:error, {:wait, seconds}}
+    end
+  end
+
+  # Typed codes come in any case, with or without the dash, and people
+  # read 0 as O and 1 as I or L. None of those four letters is in a code.
+  defp normalise_code(input) do
+    input
+    |> String.upcase()
+    |> String.replace(["O"], "0")
+    |> String.replace(["I", "L"], "1")
+    |> String.replace(~r/[^0-9A-Z]/, "")
   end
 
   @doc "Whether `token` is a login link that can still be used."
@@ -57,13 +107,20 @@ defmodule Joseph.Auth do
   Uses a login link and registers the browser as a device. Returns
   `{:ok, device, device_token}` or `{:error, :invalid}`. A link works once.
   """
-  def redeem_login_link(token, device_name) when is_binary(token) do
+  def redeem_login_link(token, device_name) when is_binary(token),
+    do: redeem(:token_hash, token, device_name)
+
+  # The link and the code are two ways to use the same login, which works
+  # once whichever is used.
+  defp redeem(_field, "", _device_name), do: {:error, :invalid}
+
+  defp redeem(field, secret, device_name) do
     now = DateTime.utc_now()
 
     {used, _} =
       Repo.update_all(
         from(l in LoginLink,
-          where: l.token_hash == ^hash(token) and is_nil(l.used_at) and l.expires_at > ^now
+          where: field(l, ^field) == ^hash(secret) and is_nil(l.used_at) and l.expires_at > ^now
         ),
         set: [used_at: now]
       )
@@ -197,6 +254,16 @@ defmodule Joseph.Auth do
   end
 
   defp random_token, do: 32 |> :crypto.strong_rand_bytes() |> Base.url_encode64(padding: false)
+
+  # Eight characters from an alphabet of 32, which is 40 bits: enough for
+  # five minutes behind the throttle. I, L, O and U are left out.
+  @code_alphabet ~c"0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+  defp random_code do
+    for <<index::5 <- :crypto.strong_rand_bytes(5)>>, into: "" do
+      <<Enum.at(@code_alphabet, index)>>
+    end
+  end
 
   defp hash(token), do: :sha256 |> :crypto.hash(token) |> Base.encode16(case: :lower)
 

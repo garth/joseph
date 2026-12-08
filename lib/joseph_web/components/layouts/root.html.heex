@@ -11,6 +11,10 @@
     <link rel="apple-touch-icon" href={~p"/icons/apple-touch-icon.png"} />
     <meta name="theme-color" content="#1d232a" />
     <meta name="mobile-web-app-capable" content="yes" />
+    <%!-- Safari on an iPhone goes by these two when it adds a page to the
+    Home Screen, whether or not it has read the manifest. --%>
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black" />
     <meta name="apple-mobile-web-app-title" content="Joseph" />
     <link phx-track-static rel="stylesheet" href={~p"/assets/css/app.css"} />
     <script defer phx-track-static type="text/javascript" src={~p"/assets/js/app.js"}>

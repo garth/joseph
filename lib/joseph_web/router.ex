@@ -25,6 +25,7 @@ defmodule JosephWeb.Router do
     post "/login", LoginController, :create
     get "/login/link/:token", LoginController, :link
     post "/login/link", LoginController, :redeem
+    post "/login/code", LoginController, :code
   end
 
   # Everything else needs a logged-in device.

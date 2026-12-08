@@ -63,6 +63,8 @@ A session is the unit of everything: the coordinator conversation, each worker t
 Joseph has one user. Every page of the web app needs a logged-in browser, which the server calls a device. There are two ways to log in.
 
 - **A link from the terminal.** Running `joseph login` on the machine the server runs on prints a QR code to scan with a phone, and the same address as text to paste into a desktop browser. Being able to run the command shows that the person can log in to that machine. The link works once and for five minutes. Opening it shows a confirmation button, and only pressing the button uses the link, so a program that fetches the address to preview it does not spend it. `joseph login <address>` puts a different address in the link, for when browsers reach the app by a name the server is not configured with.
+
+  The command also prints a short code of eight characters, which is the same login in a form that can be typed into the login page. An installed app needs it: a phone keeps an installed app's cookies apart from its browser's, so a link opened in the browser does not log the app in. Using the link spends the code and using the code spends the link. Wrong codes are counted with wrong passwords and slowed down in the same way.
 - **An optional password.** There is none until the user sets one in their settings, so that they can log in later without the terminal. It has at least 10 characters and is stored as a salted PBKDF2 hash. After five wrong passwords in a row nobody can try again for 30 seconds, and each further wrong one doubles the wait, up to an hour.
 
 A device holds a random token in its session cookie and the server keeps only the token's hash. The settings page lists the devices and can log any of them out, which also closes its open pages. A device that logged in with a link may set, change or remove the password without giving it; a device that logged in with the password has to give it again. Every action a device takes (a message, a cancel, an answer to a permission request) is recorded with the device's ID.
@@ -345,7 +347,7 @@ Six core tables in SQLite; the event log is the source of truth and everything e
 
 Supporting tables: `schedules` (index of the files in `vault/schedules/`, last and next run, failure count), `approvals` (request, resolved\_by, device, signature), `memory` (key, value, source).
 
-Login and notifications: `devices` (id, name, token\_hash, method (link / password), last\_seen\_at, revoked\_at), `login_links` (token\_hash, expires\_at, used\_at), `credentials` (the password's hash, salt and iteration count; one row at most), `push_subscriptions` (id, device\_id, endpoint, p256dh, auth) and `push_keys` (the server's push key pair; one row at most). These are not rebuilt from the event log.
+Login and notifications: `devices` (id, name, token\_hash, method (link / password), last\_seen\_at, revoked\_at), `login_links` (token\_hash, code\_hash, expires\_at, used\_at), `credentials` (the password's hash, salt and iteration count; one row at most), `push_subscriptions` (id, device\_id, endpoint, p256dh, auth) and `push_keys` (the server's push key pair; one row at most). These are not rebuilt from the event log.
 
 The `container_id` column of `sessions` is unused, since workers do not run in containers.
 

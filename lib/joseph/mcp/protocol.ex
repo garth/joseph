@@ -55,7 +55,7 @@ defmodule Joseph.MCP.Protocol do
   defp request("joseph/login", params, nil) do
     base = if is_map(params) and is_binary(params["base"]), do: params["base"]
     link = Joseph.Auth.create_login_link(base)
-    {:ok, %{url: link.url, expires_at: link.expires_at}}
+    {:ok, %{url: link.url, code: link.code, expires_at: link.expires_at}}
   end
 
   defp request(_method, _params, nil) do

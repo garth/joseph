@@ -75,6 +75,74 @@ defmodule Joseph.AuthTest do
     end
   end
 
+  describe "login codes" do
+    test "a link comes with a short code that logs in instead of it" do
+      link = Auth.create_login_link()
+      assert link.code =~ ~r/\A[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}\z/
+
+      assert {:ok, %Device{method: "link"}, device_token} =
+               Auth.log_in_with_code(link.code, "App")
+
+      assert Auth.get_device_by_token(device_token)
+
+      # The code and the link are one login.
+      assert {:error, :invalid} = Auth.log_in_with_code(link.code, "Again")
+      assert {:error, :invalid} = Auth.redeem_login_link(token(link), "Browser")
+    end
+
+    test "using the link spends the code too" do
+      link = Auth.create_login_link()
+      {:ok, _, _} = Auth.redeem_login_link(token(link), "Browser")
+
+      assert {:error, :invalid} = Auth.log_in_with_code(link.code, "App")
+    end
+
+    test "a code is read as a person would type it" do
+      for write <- [
+            &String.downcase/1,
+            &String.replace(&1, "-", ""),
+            &(" " <> &1 <> " "),
+            &String.replace(&1, "-", " ")
+          ] do
+        link = Auth.create_login_link()
+        assert {:ok, _, _} = Auth.log_in_with_code(write.(link.code), "App")
+      end
+
+      # O for 0, and I or L for 1.
+      {link, code} =
+        Enum.find_value(1..200, fn _ ->
+          link = Auth.create_login_link()
+          if link.code =~ ~r/[01]/, do: {link, link.code}
+        end)
+
+      mistyped = code |> String.replace("0", "o") |> String.replace("1", "l")
+      assert {:ok, _, _} = Auth.log_in_with_code(mistyped, "App")
+      refute Auth.login_link_valid?(token(link))
+    end
+
+    test "the whole link can be pasted in place of the code" do
+      link = Auth.create_login_link()
+      assert {:ok, _, _} = Auth.log_in_with_code("  " <> link.url <> "\n", "App")
+    end
+
+    test "wrong codes are slowed down like wrong passwords" do
+      link = Auth.create_login_link()
+
+      assert {:error, :invalid} = Auth.log_in_with_code("", "x")
+      for _ <- 1..4, do: assert({:error, :invalid} = Auth.log_in_with_code("AAAA-AAAA", "x"))
+
+      assert {:error, {:wait, _seconds}} = Auth.log_in_with_code(link.code, "x")
+    end
+
+    test "an expired code does nothing, and the code is not stored" do
+      link = Auth.create_login_link()
+      refute inspect(Repo.all(Auth.LoginLink)) =~ String.replace(link.code, "-", "")
+
+      Repo.update_all(Auth.LoginLink, set: [expires_at: DateTime.add(DateTime.utc_now(), -1)])
+      assert {:error, :invalid} = Auth.log_in_with_code(link.code, "App")
+    end
+  end
+
   describe "the password" do
     test "there is none until one is set" do
       refute Auth.password_set?()

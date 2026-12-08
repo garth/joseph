@@ -26,14 +26,36 @@
   </.form>
 
   <div class={["text-sm text-base-content/70", @password? && "mt-6 border-t border-base-300 pt-5"]}>
-    <p :if={@password?} class="mb-2 font-medium text-base-content">Or log in with a link</p>
+    <p :if={@password?} class="mb-2 font-medium text-base-content">Or log in from the terminal</p>
     <p :if={!@password?} class="mt-3">
       No password has been set, so logging in starts on the machine Joseph runs on.
     </p>
     <p class="mt-2">Run this there, in a terminal:</p>
     <pre class="mt-2 rounded-lg bg-base-200 px-3 py-2 font-mono text-xs text-base-content">joseph login</pre>
     <p class="mt-2">
-      It shows a QR code to scan with a phone, and an address to paste into this browser. Both work once, for five minutes.
+      It shows a QR code to scan with a phone, an address to open in a browser, and a code. All three are one login, which works once, for five minutes.
     </p>
+
+    <.form for={%{}} as={:login} action={~p"/login/code"} id="code-form" class="mt-4 space-y-3">
+      <label for="login-code" class="block text-sm font-medium text-base-content">Code</label>
+      <input
+        id="login-code"
+        name="login[code]"
+        type="text"
+        inputmode="text"
+        autocomplete="one-time-code"
+        autocapitalize="characters"
+        autocorrect="off"
+        spellcheck="false"
+        placeholder="ABCD-1234"
+        required
+        class="w-full rounded-lg bg-base-200 px-3 py-2 font-mono text-sm uppercase tracking-widest text-base-content outline-none ring-1 ring-base-300 transition placeholder:text-base-content/30 focus:bg-base-100 focus:ring-primary"
+      />
+      <p class="text-xs">
+        In the installed app, type the code here. A link opened in the phone's browser logs in the browser, not the app.
+      </p>
+      <p :if={@code_error} id="code-error" class="text-sm text-error">{@code_error}</p>
+      <.action id="code-submit" type="submit" class="w-full">Log in with the code</.action>
+    </.form>
   </div>
 </Layouts.auth>

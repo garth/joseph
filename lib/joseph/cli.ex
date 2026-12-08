@@ -63,12 +63,18 @@ defmodule Joseph.CLI do
   # argument is the address the browser uses for the web app.
   def run(["login" | rest]) when length(rest) <= 1 do
     case Signal.request("joseph/login", %{base: List.first(rest)}, token: "") do
-      {:ok, %{"url" => url}} ->
+      {:ok, %{"url" => url} = link} ->
         IO.puts("")
         Enum.each(Joseph.Auth.QR.lines(url), &IO.puts("  " <> &1))
         IO.puts("\nScan the code with a phone, or open this address in a browser:\n")
         IO.puts("  " <> url)
-        IO.puts("\nIt works once, for five minutes.\n")
+
+        IO.puts(
+          "\nOr type this code on the login page, which is how to log in the installed app:\n"
+        )
+
+        IO.puts("  " <> to_string(link["code"]))
+        IO.puts("\nThe link and the code are one login. It works once, for five minutes.\n")
         0
 
       {:error, reason} ->

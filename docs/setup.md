@@ -85,7 +85,12 @@ On the machine Joseph runs on, as the user it runs as:
 joseph login
 ```
 
-It prints a QR code and, under it, the same address as text. Scan the code with a phone, or paste the address into a desktop browser, and press **Log in**. The link works once, for five minutes.
+It prints a QR code, the same address as text, and a short code such as `RCNB-C2YG`. The three are one login, which works once, for five minutes.
+
+- Scan the QR code with a phone, or paste the address into a desktop browser, and press **Log in**.
+- Or type the short code into the **Code** box on the login page. Capitals and the dash do not matter, and the whole address can be pasted there too.
+
+Use the short code for the installed app. A phone keeps an installed app's logins apart from its browser's, so a link opened in the browser logs in the browser and leaves the app logged out.
 
 - With the module's default account, run it as that account: `sudo -u joseph joseph login`.
 - The address in the link is the one the server is configured with (`url`, or `host` and `port`). To use another, give it: `joseph login https://joseph.example`.
@@ -103,7 +108,7 @@ Once logged in, open **Settings** and set a password of at least 10 characters. 
 Open **Settings** on the device and choose **Turn on notifications**, then **Send a test**. You are notified when the coordinator says something to you and when a task is waiting for your decision.
 
 - Browsers only allow this on a page loaded over HTTPS or from `localhost`.
-- On an iPhone or iPad, first add Joseph to the Home Screen (Share, then Add to Home Screen) and turn notifications on from the installed app.
+- On an iPhone or iPad, first add Joseph to the Home Screen (Share, then Add to Home Screen, with "Open as Web App" switched on where the sheet offers it), log the installed app in with the short code from `joseph login`, and turn notifications on from there.
 - The server needs to reach the browser makers' push services on the internet.
 
 Any browser that supports it offers to install Joseph as an app.
@@ -176,7 +181,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 
 | Command | Who runs it | What it does |
 | --- | --- | --- |
-| `joseph login [address]` | You | Prints a login link as a QR code and as text. |
+| `joseph login [address]` | You | Prints a one-time login as a QR code, an address and a short code. |
 | `joseph mcp` | Agents | The MCP bridge to the server. |
 | `joseph signal <event>` | Agents' hooks | Tells the server a turn has begun or ended. |
 | `joseph permission` | Agents' hooks | Passes a permission prompt to the server and waits for the decision. |

@@ -55,6 +55,21 @@ defmodule JosephWeb.LoginControllerTest do
   end
 
   @tag :logged_out
+  test "the code from joseph login logs in, for an installed app", %{conn: conn} do
+    assert conn |> get(~p"/login") |> html_response(200) =~ "code-form"
+    link = Auth.create_login_link()
+
+    wrong = post(conn, ~p"/login/code", login: %{code: "AAAA-AAAA"})
+    assert html_response(wrong, 401) =~ "That code does not work"
+    assert Auth.list_devices() == []
+
+    right = post(conn, ~p"/login/code", login: %{code: String.downcase(link.code)})
+    assert redirected_to(right) == "/"
+    assert [%{method: "link"}] = Auth.list_devices()
+    assert right |> get(~p"/") |> html_response(200) =~ "Coordinator"
+  end
+
+  @tag :logged_out
   test "the password logs in, and a wrong one does not", %{conn: conn} do
     :ok = Auth.set_password("correct horse battery")
 
