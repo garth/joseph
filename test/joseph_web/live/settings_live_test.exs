@@ -109,6 +109,15 @@ defmodule JosephWeb.SettingsLiveTest do
 
     assert has_element?(view, "#device-#{device.id}", "this browser")
     refute has_element?(view, "#revoke-#{device.id}")
+    # Logging out this browser is here, and nowhere in the page header.
+    assert has_element?(
+             view,
+             ~s(#device-#{device.id} a#logout[href="/logout"][data-method="delete"])
+           )
+
+    refute has_element?(view, "#nav-logout")
+    assert has_element?(view, ~s(a#nav-settings[href="/settings"]))
+    assert has_element?(view, ~s(a#nav-home[href="/"]))
 
     view |> element("#revoke-#{other.id}") |> render_click()
 

@@ -38,39 +38,26 @@ defmodule JosephWeb.Layouts do
     <div class="flex min-h-dvh flex-col">
       <header class="sticky top-0 z-20 border-b border-base-300 bg-base-100/90 backdrop-blur">
         <div class="mx-auto flex h-12 w-full max-w-7xl items-center gap-4 px-4">
-          <.link navigate={~p"/"} class="group flex items-center gap-2 font-semibold tracking-tight">
+          <.link
+            navigate={~p"/"}
+            id="nav-home"
+            class="group flex items-center gap-2 font-semibold tracking-tight"
+          >
             <img
               src={~p"/icons/icon.svg"}
               alt=""
               class="size-7 transition group-hover:rotate-6"
             /> Joseph
           </.link>
-          <nav class="flex items-center gap-1 text-sm">
-            <.link
-              navigate={~p"/"}
-              class="rounded-md px-2 py-1 text-base-content/70 transition hover:bg-base-200 hover:text-base-content"
-            >
-              Dashboard
-            </.link>
-            <.link
-              navigate={~p"/settings"}
-              id="nav-settings"
-              class="rounded-md px-2 py-1 text-base-content/70 transition hover:bg-base-200 hover:text-base-content"
-            >
-              Settings
-            </.link>
-          </nav>
-          <div class="ml-auto flex items-center gap-3">
-            <.theme_toggle />
-            <.link
-              href={~p"/logout"}
-              method="delete"
-              id="nav-logout"
-              class="rounded-md px-2 py-1 text-sm text-base-content/70 transition hover:bg-base-200 hover:text-base-content"
-            >
-              Log out
-            </.link>
-          </div>
+          <.link
+            navigate={~p"/settings"}
+            id="nav-settings"
+            title="Settings"
+            class="ml-auto grid size-9 place-items-center rounded-md text-base-content/70 transition hover:bg-base-200 hover:text-base-content"
+          >
+            <.icon name="hero-cog-6-tooth" class="size-5" />
+            <span class="sr-only">Settings</span>
+          </.link>
         </div>
       </header>
 
@@ -143,43 +130,6 @@ defmodule JosephWeb.Layouts do
         {gettext("Trying to reconnect")}
         <.icon name="hero-arrow-path" class="ml-1 size-3 motion-safe:animate-spin" />
       </.flash>
-    </div>
-    """
-  end
-
-  @doc """
-  Provides dark vs light theme toggle based on themes defined in app.css.
-
-  See <head> in root.html.heex which applies the theme before page load.
-  """
-  def theme_toggle(assigns) do
-    ~H"""
-    <div class="card relative flex flex-row items-center border-2 border-base-300 bg-base-300 rounded-full">
-      <div class="absolute w-1/3 h-full rounded-full border-1 border-base-200 bg-base-100 brightness-200 left-0 [[data-theme=light]_&]:left-1/3 [[data-theme=dark]_&]:left-2/3 transition-[left]" />
-
-      <button
-        class="flex p-2 cursor-pointer w-1/3"
-        phx-click={JS.dispatch("phx:set-theme")}
-        data-phx-theme="system"
-      >
-        <.icon name="hero-computer-desktop-micro" class="size-4 opacity-75 hover:opacity-100" />
-      </button>
-
-      <button
-        class="flex p-2 cursor-pointer w-1/3"
-        phx-click={JS.dispatch("phx:set-theme")}
-        data-phx-theme="light"
-      >
-        <.icon name="hero-sun-micro" class="size-4 opacity-75 hover:opacity-100" />
-      </button>
-
-      <button
-        class="flex p-2 cursor-pointer w-1/3"
-        phx-click={JS.dispatch("phx:set-theme")}
-        data-phx-theme="dark"
-      >
-        <.icon name="hero-moon-micro" class="size-4 opacity-75 hover:opacity-100" />
-      </button>
     </div>
     """
   end

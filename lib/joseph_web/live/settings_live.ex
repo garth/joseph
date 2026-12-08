@@ -172,6 +172,15 @@ defmodule JosephWeb.SettingsLive do
               >
                 Log out
               </.action>
+              <.link
+                :if={device.id == @current_device.id}
+                href={~p"/logout"}
+                method="delete"
+                id="logout"
+                class="ml-auto inline-flex items-center justify-center gap-1.5 rounded-md bg-base-100 px-3 py-1.5 text-sm font-medium ring-1 ring-base-300 transition duration-150 hover:bg-base-200 active:scale-[0.98]"
+              >
+                <.icon name="hero-arrow-right-start-on-rectangle-mini" class="size-4" /> Log out
+              </.link>
             </li>
           </ul>
         </section>

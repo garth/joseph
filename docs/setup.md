@@ -102,7 +102,7 @@ Once logged in, open **Settings** and set a password of at least 10 characters. 
 
 ### Logging out
 
-**Settings** lists every logged-in browser and can log any of them out. **Log out** in the page header logs out the browser you are using.
+**Settings** (the cog in the page header) lists every logged-in browser and can log any of them out, the one you are using included.
 
 ## Notifications and installing the app
 

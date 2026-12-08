@@ -109,7 +109,7 @@ defmodule JosephWeb.SessionLive do
               phx-update="ignore"
               data-topic={"terminal:#{@session.id}"}
               data-token={@terminal_token}
-              class="overflow-hidden rounded-xl bg-[#16161e] ring-1 ring-base-300 shadow-sm"
+              class="overflow-hidden rounded-xl bg-[#181825] ring-1 ring-base-300 shadow-sm"
             >
               <div class="flex items-center gap-2 border-b border-white/10 px-3 py-1.5 text-xs text-white/70">
                 <span data-terminal-state class="flex items-center gap-1.5">Connecting</span>
