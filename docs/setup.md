@@ -46,6 +46,7 @@ Add the flake as an input of your host's flake and import the module:
 | `listenAddress` | `127.0.0.1` | The address the web app listens on. |
 | `port` | `4000` | The port the web app listens on. |
 | `host` | `localhost` | The host name browsers use. It goes into login links. |
+| `url` | `null` | The address browsers use, when it is not `http://<host>:<port>`, for example `https://joseph.example` behind a reverse proxy that handles HTTPS. Login links are made from it. |
 | `origins` | `[ ]` | Further origins that may open the app's sockets, for when it is reached by more than one name, for example behind a reverse proxy. |
 | `paths.database` | `/var/lib/joseph/joseph.db` | The SQLite database. |
 | `paths.scratch` | `/var/lib/joseph/scratch` | Where scratch areas are made. |
@@ -87,7 +88,7 @@ joseph login
 It prints a QR code and, under it, the same address as text. Scan the code with a phone, or paste the address into a desktop browser, and press **Log in**. The link works once, for five minutes.
 
 - With the module's default account, run it as that account: `sudo -u joseph joseph login`.
-- The address in the link is the one the server is configured with (`host` and `port`). To use another, give it: `joseph login https://joseph.example`.
+- The address in the link is the one the server is configured with (`url`, or `host` and `port`). To use another, give it: `joseph login https://joseph.example`.
 
 ### A password
 
@@ -157,6 +158,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | --- | --- |
 | `PHX_SERVER` | Set to serve the web app from a release. |
 | `PHX_HOST`, `PORT` | The host name browsers use, and the port. |
+| `JOSEPH_URL` | The address browsers use, when a proxy in front of Joseph handles HTTPS. |
 | `JOSEPH_LISTEN_ADDRESS` | The address to listen on. `127.0.0.1` by default. |
 | `JOSEPH_ORIGINS` | Further origins allowed to open the app's sockets, separated by commas. |
 | `SECRET_KEY_BASE` | The key that signs browser sessions and agents' tokens. Required in a release. |
@@ -183,5 +185,5 @@ The NixOS module sets these from its options. Set them yourself when running a r
 ## Where things are kept
 
 - The database holds sessions, their logs, devices and push subscriptions. Back it up with whatever you use.
-- Agents run in a tmux server of Joseph's own. `tmux -L joseph attach` shows them from a terminal.
+- Agents run in a tmux server of Joseph's own. `tmux -L joseph attach` shows them from a terminal (`tmux -L joseph-dev attach` for a server started from a checkout).
 - Claude Code asks before working in a directory it has not seen. Joseph marks the scratch location and each listed repository as trusted in `~/.claude.json`, so workers do not wait at that question.

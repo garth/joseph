@@ -104,6 +104,17 @@ in
       description = "The host name browsers use to reach the web app.";
     };
 
+    url = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "https://joseph.example";
+      description = ''
+        The address browsers use for the web app, when that is not
+        `http://<host>:<port>`: for example behind a reverse proxy that
+        handles HTTPS. Login links are made from it.
+      '';
+    };
+
     origins = mkOption {
       type = types.listOf types.str;
       default = [ ];
@@ -242,6 +253,7 @@ in
         LANG = "C.UTF-8";
       }
       // lib.optionalAttrs (cfg.pushContact != null) { JOSEPH_PUSH_CONTACT = cfg.pushContact; }
+      // lib.optionalAttrs (cfg.url != null) { JOSEPH_URL = cfg.url; }
       // cfg.environment;
 
       serviceConfig = {
@@ -252,6 +264,8 @@ in
         StateDirectoryMode = "0750";
         RuntimeDirectory = "joseph";
         RuntimeDirectoryMode = "0700";
+        # Agents that outlive a restart still read their files here.
+        RuntimeDirectoryPreserve = "yes";
         WorkingDirectory = "%S/joseph";
         Restart = "on-failure";
         RestartSec = 5;

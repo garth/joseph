@@ -114,15 +114,28 @@ if config_env() == :prod and System.get_env("JOSEPH_CLI_COMMAND") == nil do
   # when it is reached by more than one name: https://joseph.example,//10.0.0.5
   host = System.get_env("PHX_HOST") || "localhost"
 
+  # JOSEPH_URL is the address browsers use when that differs from the
+  # address the server listens on, as it does behind a proxy that handles
+  # HTTPS: https://joseph.example. Login links are made from it.
+  public =
+    case System.get_env("JOSEPH_URL") do
+      nil ->
+        [host: host, port: port, scheme: "http"]
+
+      url ->
+        %URI{scheme: scheme, host: url_host, port: url_port} = URI.parse(url)
+        [host: url_host, port: url_port, scheme: scheme]
+    end
+
   origins =
     (System.get_env("JOSEPH_ORIGINS") || "") |> String.split(",", trim: true)
 
   config :joseph, :dns_cluster_query, System.get_env("DNS_CLUSTER_QUERY")
 
   config :joseph, JosephWeb.Endpoint,
-    url: [host: host, port: port, scheme: "http"],
+    url: public,
     http: [ip: ip, port: port],
-    check_origin: ["//" <> host | origins],
+    check_origin: Enum.uniq(["//" <> host, "//" <> public[:host] | origins]),
     secret_key_base: secret_key_base
 
   # ## SSL Support

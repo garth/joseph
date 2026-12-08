@@ -63,6 +63,10 @@ config :joseph, JosephWeb.Endpoint,
 # Enable dev routes for dashboard and mailbox
 config :joseph, dev_routes: true
 
+# A tmux server of its own, so that stopping it does not stop the agents of
+# an installed service on the same machine.
+config :joseph, Joseph.Harness.Tmux, socket: "joseph-dev"
+
 # Do not include metadata nor timestamps in development logs
 config :logger, :default_formatter, format: "[$level] $message\n"
 
