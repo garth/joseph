@@ -54,7 +54,7 @@ A session is the unit of everything: the coordinator conversation, each worker t
 - Sends, cancels and archives carry idempotency keys, so retries and stale clients are harmless.
 - Clients connect *to* the coordinator session; they are never coordinators themselves. One brain, many windows.
 
-**Resume.** The registry stores each session's harness, native session ID, container and workspace. A session is only ever resumed in the harness that started it.
+**Resume.** The registry stores each session's harness, native session ID and workspace. A session is only ever resumed in the harness that started it.
 
 ## Workspaces and the vault
 
@@ -200,7 +200,7 @@ Each harness (Claude Code, Codex, Gemini CLI, OpenCode, a local model) sits behi
 
 | Operation | Purpose |
 | --- | --- |
-| `start(brief, workspace, config)` | Launch in its container; return the native session ID |
+| `start(brief, workspace, config)` | Launch on the host; return the native session ID |
 | `resume(native_id)` | Reattach to the same harness session |
 | `send(input)` | Deliver the next queued message |
 | `interrupt()` / `stop()` | Pause the current turn / end the session |
@@ -211,12 +211,12 @@ Each harness (Claude Code, Codex, Gemini CLI, OpenCode, a local model) sits behi
 
 - Every worker gets the Joseph MCP server, so status arrives through `report_progress` and `complete_task` rather than being scraped from terminal output.
 - The registry stores `harness` and `native_session_id` per task; resume never crosses harnesses.
-- Worker containers are built with Nix from pinned versions, so a task can be re-run with the same toolchain.
+- Workers run on the host as the user the server runs as, so they have the tools and logins that user already has. They do not run in containers: a container lacks what a project needs and is slow to set up.
 - Credentials are injected per harness from the host's secrets, never from the vault.
 
 ## Terminal
 
-The terminal belongs to the task, not to a browser tab. Each worker runs inside tmux in its container; clients attach and detach without affecting the process.
+The terminal belongs to the task, not to a browser tab. Each worker runs inside tmux on the host; clients attach and detach without affecting the process.
 
 **Server side.** A terminal process per session drives tmux in control mode and feeds output through libghostty-vt, so the server always holds the authoritative screen state. It runs as a separate OS process (port), so a native crash cannot take down the server.
 
@@ -253,10 +253,10 @@ Joseph runs anywhere, but a dedicated NixOS host is the reference platform becau
 
 **One host repository, two apply paths.** Each host has its own private repository, separate from the Joseph source, which it uses as a flake input. It holds both the host flake and the runtime config.
 
-- **Host flake** (changes rarely, applied with `nixos-rebuild`): OS, users, Docker, Joseph as `services.joseph.enable = true;` with `services.joseph.paths.*` for data locations, pinned harness versions in `flake.lock`, Nix-built worker images (`dockerTools`), secrets via sops-nix or agenix.
+- **Host flake** (changes rarely, applied with `nixos-rebuild`): OS, users, Joseph as `services.joseph.enable = true;` with `services.joseph.paths.*` for data locations, pinned harness versions in `flake.lock`, secrets via sops-nix or agenix.
 - **Runtime config** (changes often, hot-reloaded): AGENTS.md, policy, schedules, harness profiles, in the repository's `config/` folder. `services.joseph.paths.config` points the service at that folder in a writable checkout of the repository (for example in the user's home), not at the flake's copy in the Nix store, which is read-only and could not take the coordinator's commits.
 
-**Storage.** btrfs subvolumes for `/`, `/home`, `/nix`, `/var` and the vault, mounted with `compress=zstd,noatime`; Docker uses the `overlay2` storage driver; monthly scrub.
+**Storage.** btrfs subvolumes for `/`, `/home`, `/nix`, `/var` and the vault, mounted with `compress=zstd,noatime`; monthly scrub.
 
 **Recovery.** `disko` declares the disk layout and `nixos-anywhere` installs it, so a replacement machine is one command from the laptop. Data directories are restored from the user's own backups.
 
@@ -310,7 +310,7 @@ The MVP proves one loop end to end: "Fix AlbaTicket ticket X and run the e2e tes
 1. **Phase 1 — core loop (MVP)**
    - Phoenix app with session GenServers, event log and input queue in SQLite
    - MCP server (task and worker-reporting tools) over stdio
-   - Claude Code adapter in a Nix-built Docker image with tmux; `repo` and `scratch` workspaces
+   - Claude Code adapter in tmux on the host; `repo` and `scratch` workspaces
    - Coordinator session with AGENTS.md front matter enforced for `reuse`, `when_busy`, `max_concurrent`
    - LiveView dashboard and session view; ghostty-web terminal with multi-attach
    - NixOS module `services.joseph`

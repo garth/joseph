@@ -12,7 +12,9 @@ Pre-MVP, part way through Phase 1. The app is Phoenix 1.8 with LiveView and SQLi
 
 - `Joseph.Harness`: the adapter behaviour, and `Joseph.Harness.ClaudeCode`, which runs Claude Code in tmux on the host. The session server starts the agent, hands it each delivered input and stops it. Claude Code hooks run `joseph signal` at turn boundaries (`bin/joseph` in development). Tests use `Joseph.Harness.Fake`; tests tagged `:tmux` need tmux installed.
 
-Not started: the worker container image, workspaces (every session works in a scratch directory for now), policy engine, coordinator session, LiveView UI, terminal, NixOS module. The web pages are still the generated ones. `docs/design-spec.md` is the source of truth for what to build; read the relevant section before implementing anything, and keep to Phase 1 scope ("MVP scope and roadmap") unless asked otherwise.
+Workers run on the host, as the user the server runs as. Worker containers were tried and dropped: a container lacks the tools a project needs and is slow to set up, so do not add them back unless asked.
+
+Not started: workspaces (every session works in a scratch directory for now), policy engine, coordinator session, LiveView UI, terminal, NixOS module. The web pages are still the generated ones. `docs/design-spec.md` is the source of truth for what to build; read the relevant section before implementing anything, and keep to Phase 1 scope ("MVP scope and roadmap") unless asked otherwise.
 
 ## Commands
 
@@ -47,7 +49,7 @@ Joseph is one coordinating agent that delegates all work to worker sessions, tra
 - **Input queue**: all input (clients, schedules, other sessions) is tagged with sender and device and queued; a session processes one turn at a time.
 - **Policy engine**: `start_task` evaluates the coordinator AGENTS.md front matter (`reuse`, `when_busy`, `max_concurrent`, limits) in code before acting, and logs each decision with the rule that produced it.
 - **MCP interface**: stdio only. Agents launch `joseph mcp`, a thin bridge to the running server over a Unix socket. The protocol layer is hand-written JSON-RPC, not a library. The tools a caller sees depend on its role (coordinator, worker, `ops`). The web UI uses the same operations over a Phoenix Channel.
-- **Harness adapters**: one behaviour (`start`, `resume`, `send`, `interrupt`/`stop`, `status`, `capabilities`) per harness. Phase 1 ships only Claude Code. Workers run in tmux inside a container and report through MCP (`report_progress`, `complete_task`), not by scraping the terminal.
+- **Harness adapters**: one behaviour (`start`, `resume`, `send`, `interrupt`/`stop`, `status`, `capabilities`) per harness. Phase 1 ships only Claude Code. Workers run in tmux on the host and report through MCP (`report_progress`, `complete_task`), not by scraping the terminal.
 - **Workspaces** (`repo` worktree, `scratch`, `named`, `none`) are separate from sessions and are created, mounted and cleaned up by the server.
 - **Terminal**: belongs to the task. A process per session drives tmux in control mode; clients multi-attach with an optional take-control lock. The browser side is ghostty-web over a Phoenix Channel, coded against the xterm.js-compatible API.
 
