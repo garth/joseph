@@ -131,3 +131,10 @@
 .markdown a.file-download { display: inline-flex; align-items: center; gap: 0.375rem; margin: 0.125rem 0; padding: 0.25rem 0.625rem; border-radius: 0.375rem; border: 1px solid var(--color-base-300); background: var(--color-base-100); color: inherit; font-weight: 500; text-decoration: none; transition: background-color 150ms; }
 .markdown a.file-download::before { content: "↓"; opacity: 0.7; }
 .markdown a.file-download:hover { background: var(--color-base-300); }
+
+/* Safari on an iPhone zooms the page when a field with text smaller than
+   16px takes the focus, and does not zoom back. On a touch screen every
+   field is 16px, which also covers the terminal's hidden one. */
+@media (pointer: coarse) {
+  input, textarea, select { font-size: 16px !important; }
+}
