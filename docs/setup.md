@@ -106,7 +106,7 @@ Once logged in, open **Settings** and set a password of at least 10 characters. 
 
 ## Notifications and installing the app
 
-Open **Settings** on the device and choose **Turn on notifications**, then **Send a test**. You are notified when the coordinator says something to you and when a task is waiting for your decision.
+Open **Settings** on the device and choose **Turn on notifications**, then **Send a test**. You are notified when the coordinator says something to you and when a task is waiting for your decision. A device that already has the news on screen is not notified: the dashboard for a message from the coordinator, and the dashboard or the task's own page for a decision. With the page hidden, on another page, or on your other devices, the notification still comes.
 
 - Browsers only allow this on a page loaded over HTTPS or from `localhost`.
 - On an iPhone or iPad, first add Joseph to the Home Screen (Share, then Add to Home Screen, with "Open as Web App" switched on where the sheet offers it), log the installed app in with the short code from `joseph login`, and turn notifications on from there.

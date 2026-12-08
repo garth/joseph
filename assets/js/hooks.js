@@ -37,6 +37,22 @@ export const LocalTime = {
   },
 }
 
+// Tells the server whether this page is on screen, so that it need not
+// send a notification about something the user is looking at.
+export const Visibility = {
+  mounted() {
+    this.report = () => this.pushEvent("visibility", {visible: document.visibilityState === "visible"})
+    document.addEventListener("visibilitychange", this.report)
+    this.report()
+  },
+  reconnected() {
+    this.report()
+  },
+  destroyed() {
+    document.removeEventListener("visibilitychange", this.report)
+  },
+}
+
 // A message box: Enter sends, Shift+Enter starts a new line, and the box
 // grows with what is typed. The server clears it once the message is sent.
 export const Composer = {

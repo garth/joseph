@@ -14,6 +14,7 @@ defmodule Joseph.Application do
        repos: Application.fetch_env!(:joseph, :ecto_repos), skip: skip_migrations?()},
       {DNSCluster, query: Application.get_env(:joseph, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: Joseph.PubSub},
+      JosephWeb.Presence,
       {Registry, keys: :unique, name: Joseph.Sessions.Registry},
       {DynamicSupervisor, name: Joseph.Sessions.Supervisor, strategy: :one_for_one},
       {Registry, keys: :unique, name: Joseph.Terminal.Registry},

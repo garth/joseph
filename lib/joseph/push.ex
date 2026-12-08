@@ -68,7 +68,13 @@ defmodule Joseph.Push do
   in, or only to `opts[:device]`. `notification` has a `:title`, and
   optionally a `:body`, the `:url` to open when it is pressed, and a
   `:tag` (a later notification with the same tag replaces the earlier
-  one). Returns how many were accepted by a push service.
+  one).
+
+  `opts[:seen_in]` lists the views that already show what the notification
+  is about. A device with one of them on screen is not notified, since
+  its user is looking at it (see `JosephWeb.Presence`).
+
+  Returns how many were accepted by a push service.
   """
   def notify(notification, opts \\ []) do
     payload = notification |> Map.take([:title, :body, :url, :tag]) |> Jason.encode!()
@@ -85,7 +91,12 @@ defmodule Joseph.Push do
         nil -> query
       end
 
-    query |> Repo.all() |> Enum.count(&(deliver(&1, payload) == :ok))
+    seen_in = opts[:seen_in] || []
+
+    query
+    |> Repo.all()
+    |> Enum.reject(&JosephWeb.Presence.looking_at?(&1.device_id, seen_in))
+    |> Enum.count(&(deliver(&1, payload) == :ok))
   end
 
   defp deliver(subscription, payload) do

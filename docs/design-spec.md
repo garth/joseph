@@ -77,6 +77,8 @@ The user is notified when the coordinator says something to them and when an age
 
 Notifications are Web Push messages. Each device turns them on for itself in the settings, which gives the server an address at the browser maker's push service and keys to encrypt for that browser; the push service sees who a message is for and nothing of what it says. The server identifies itself with a key pair it makes on first use and a contact address (`JOSEPH_PUSH_CONTACT`). Pressing a notification opens the page it is about.
 
+Each open page tells the server which device it belongs to, what it shows and whether it is on screen (Phoenix.Presence). A device that has the news on screen already is not sent the notification: the dashboard for something the coordinator said, and the dashboard or the session's page for a permission request. The user's other devices are still notified.
+
 The web app is installable: it ships a manifest, icons and a service worker, which shows the notifications. Browsers only offer push to a page loaded over HTTPS or from `localhost`, and an iPhone or iPad only offers it to the installed app.
 
 ## Workspaces and the vault

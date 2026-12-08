@@ -25,7 +25,7 @@ defmodule Joseph.Push.Notifier do
   def handle_info({:session_event, event}, state) do
     case notification(event) do
       nil -> :ok
-      notification -> send_later(notification)
+      notification -> send_later(notification, seen_in(event))
     end
 
     {:noreply, state}
@@ -59,9 +59,22 @@ defmodule Joseph.Push.Notifier do
 
   # Sending waits on the push service, so it happens away from this
   # process.
-  defp send_later(notification) do
-    Task.Supervisor.start_child(Joseph.Push.TaskSupervisor, fn -> Push.notify(notification) end)
+  defp send_later(notification, seen_in) do
+    Task.Supervisor.start_child(Joseph.Push.TaskSupervisor, fn ->
+      Push.notify(notification, seen_in: seen_in)
+    end)
   end
+
+  @doc """
+  The views that already show what an event's notification is about. A
+  device with one of them on screen is not notified.
+  """
+  def seen_in(%{type: "user_notified"}), do: ["dashboard"]
+
+  def seen_in(%{type: "permission_requested"} = event),
+    do: ["dashboard", "session:" <> event.session_id]
+
+  def seen_in(_event), do: []
 
   defp get(event, key) do
     event.payload[key] || event.payload[String.to_existing_atom(key)]

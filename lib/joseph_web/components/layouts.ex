@@ -35,7 +35,7 @@ defmodule JosephWeb.Layouts do
 
   def app(assigns) do
     ~H"""
-    <div class="flex min-h-dvh flex-col">
+    <div id="app" phx-hook="Visibility" class="flex min-h-dvh flex-col">
       <header class="sticky top-0 z-20 border-b border-base-300 bg-base-100/90 backdrop-blur">
         <div class="mx-auto flex h-12 w-full max-w-7xl items-center gap-4 px-4">
           <.link

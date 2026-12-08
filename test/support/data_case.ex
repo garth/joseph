@@ -37,6 +37,8 @@ defmodule Joseph.DataCase do
   """
   def setup_sandbox(tags) do
     pid = Ecto.Adapters.SQL.Sandbox.start_owner!(Joseph.Repo, shared: not tags[:async])
+    # Wrong passwords in one test must not hold up logging in in the next.
+    Joseph.Auth.Throttle.succeeded()
 
     on_exit(fn ->
       # No session process or dispatch may outlive the connection.

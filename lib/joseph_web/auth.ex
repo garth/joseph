@@ -60,15 +60,38 @@ defmodule JosephWeb.Auth do
   end
 
   @doc "`on_mount` for LiveViews that need a logged-in device."
-  def on_mount(:require_device, _params, session, socket) do
+  def on_mount(:require_device, params, session, socket) do
     case Auth.get_device_by_token(session[@session_key]) do
       nil ->
         {:halt, Phoenix.LiveView.redirect(socket, to: ~p"/login")}
 
       device ->
-        {:cont, Phoenix.Component.assign(socket, :current_device, device)}
+        {:cont, socket |> Phoenix.Component.assign(:current_device, device) |> track(params)}
     end
   end
+
+  # Lets the server know that this device has this page open, and takes the
+  # browser's word for whether the page is on screen (the Visibility hook).
+  defp track(socket, params) do
+    device_id = socket.assigns.current_device.id
+
+    if Phoenix.LiveView.connected?(socket) do
+      {:ok, _} = JosephWeb.Presence.track_page(device_id, view_name(socket.view, params))
+    end
+
+    Phoenix.LiveView.attach_hook(socket, :visibility, :handle_event, fn
+      "visibility", %{"visible" => visible?}, socket when is_boolean(visible?) ->
+        JosephWeb.Presence.set_visible(device_id, visible?)
+        {:halt, socket}
+
+      _event, _params, socket ->
+        {:cont, socket}
+    end)
+  end
+
+  defp view_name(JosephWeb.DashboardLive, _params), do: "dashboard"
+  defp view_name(JosephWeb.SessionLive, %{"id" => id}), do: "session:" <> id
+  defp view_name(_view, _params), do: "other"
 
   @doc "A short name for a browser, from its User-Agent header."
   def device_name(conn) do
