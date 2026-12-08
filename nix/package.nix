@@ -27,7 +27,7 @@ let
   mixFodDeps = beamPackages.fetchMixDeps {
     pname = "${pname}-mix-deps";
     inherit src version;
-    hash = "sha256-uBuXdVbnj/3LOHMtydceoNKpaC0HLokcCz4XkEDpfl4=";
+    hash = "sha256-468H4eT5tHeVrK/Q/xjBIcwGd2oRKCXOHT9MQlkuTp8=";
   };
 in
 beamPackages.mixRelease {

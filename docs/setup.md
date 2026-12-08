@@ -109,7 +109,7 @@ Any browser that supports it offers to install Joseph as an app.
 
 ## Tell Joseph what to do
 
-The dashboard is a conversation with the coordinator. It does no work itself: it hands each piece of work to a task and reports back. The list beside the conversation shows every task; a task's page has its terminal, its log, a box for sending it a message, and Cancel and Archive.
+The dashboard is a conversation with the coordinator. It does no work itself: it hands each piece of work to a task and reports back. What it says is shown as formatted Markdown. The list beside the conversation shows every task; a task's page has its terminal, its log, a box for sending it a message, and Cancel and Archive.
 
 If an agent is stopped by a permission prompt, the request appears on the dashboard and on the task's page with **Allow** and **Deny**.
 

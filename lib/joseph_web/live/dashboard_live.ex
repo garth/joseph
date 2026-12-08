@@ -77,7 +77,12 @@ defmodule JosephWeb.DashboardLive do
                 message.who == :user && "rounded-br-sm bg-primary text-primary-content",
                 message.who == :joseph && "rounded-bl-sm bg-base-200"
               ]}>
-                <p class="whitespace-pre-wrap break-words">{message.text}</p>
+                <p :if={message.who == :user} class="whitespace-pre-wrap break-words">
+                  {message.text}
+                </p>
+                <div :if={message.who == :joseph} class="markdown break-words">
+                  {JosephWeb.Markdown.to_html(message.text)}
+                </div>
                 <.clock id={"#{id}-at"} at={message.at} class="mt-1 block text-[10px] opacity-60" />
               </div>
             </div>

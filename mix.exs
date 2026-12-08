@@ -66,7 +66,8 @@ defmodule Joseph.MixProject do
       {:bandit, "~> 1.5"},
       {:yaml_elixir, "~> 2.11"},
       {:eqrcode, "~> 0.2"},
-      {:req, "~> 0.5"}
+      {:req, "~> 0.5"},
+      {:earmark_parser, "~> 1.4"}
     ]
   end
 

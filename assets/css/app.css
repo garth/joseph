@@ -103,3 +103,23 @@
 [data-phx-session], [data-phx-teleported-src] { display: contents }
 
 /* This file is for your main application CSS */
+
+/* Markdown written by an agent, as shown in the conversation. */
+.markdown > :first-child { margin-top: 0; }
+.markdown > :last-child { margin-bottom: 0; }
+.markdown p, .markdown ul, .markdown ol, .markdown pre, .markdown blockquote, .markdown table { margin: 0.5rem 0; }
+.markdown h1, .markdown h2, .markdown h3, .markdown h4, .markdown h5, .markdown h6 { margin: 0.75rem 0 0.25rem; font-weight: 600; }
+.markdown h1 { font-size: 1.125rem; }
+.markdown h2 { font-size: 1rem; }
+.markdown ul { list-style: disc; padding-left: 1.25rem; }
+.markdown ol { list-style: decimal; padding-left: 1.25rem; }
+.markdown li { margin: 0.125rem 0; }
+.markdown li > p { margin: 0; }
+.markdown a { color: var(--color-primary); text-decoration: underline; text-underline-offset: 2px; }
+.markdown code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.85em; background: var(--color-base-300); border-radius: 0.25rem; padding: 0.1em 0.3em; overflow-wrap: anywhere; }
+.markdown pre { background: var(--color-base-300); border-radius: 0.5rem; padding: 0.625rem 0.75rem; overflow-x: auto; }
+.markdown pre code { background: transparent; padding: 0; overflow-wrap: normal; white-space: pre; }
+.markdown blockquote { border-left: 3px solid var(--color-base-300); padding-left: 0.75rem; opacity: 0.85; }
+.markdown hr { border-color: var(--color-base-300); margin: 0.75rem 0; }
+.markdown table { border-collapse: collapse; display: block; overflow-x: auto; }
+.markdown th, .markdown td { border: 1px solid var(--color-base-300); padding: 0.25rem 0.5rem; text-align: left; }

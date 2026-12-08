@@ -39,6 +39,11 @@ defmodule JosephWeb.DashboardLiveTest do
 
     {:ok, _} = Tasks.notify_user(Sessions.get_session(session.id), "On it.")
     assert render(view) =~ "On it."
+
+    # What the coordinator says is Markdown; what the user typed is not.
+    {:ok, _} = Tasks.notify_user(Sessions.get_session(session.id), "The task **finished**.")
+    assert has_element?(view, "#messages .markdown strong", "finished")
+    refute has_element?(view, "#messages .markdown", "Fix ticket X")
   end
 
   test "an empty message is not sent", %{conn: conn} do
