@@ -9,24 +9,36 @@ defmodule Joseph.Tasks do
   the sender of whatever the call writes.
 
   `start_task/2` does not apply the delegation policy yet (`reuse`,
-  `when_busy`, `max_concurrent`); it always creates a new session.
+  `when_busy`, `max_concurrent`); it always creates a new session, and
+  refuses a `repo` workspace that another session is working in.
   """
 
   alias Joseph.Sessions
   alias Joseph.Sessions.Session
+  alias Joseph.Workspaces
+  alias Joseph.Workspaces.Workspace
 
   @task_kinds ~w(worker long-running)
 
   # Until the policy engine reads `delegation.default_harness`.
   @default_harness "claude-code"
 
+  # Until the policy engine reads `workspaces.default`.
+  @default_workspace %{type: "scratch"}
+
   @recent_events 20
 
   ## Used by the coordinator and `ops`
 
   @doc """
-  Creates a worker session, queues `brief` as its first input and starts
-  its agent. Only harnesses with a registered adapter are accepted.
+  Creates a worker session in its workspace, queues `brief` as its first
+  input and starts its agent. Only harnesses with a registered adapter are
+  accepted.
+
+  `:workspace` is `%{type: "scratch"}` (the default) or
+  `%{type: "repo", repo: name}` with an optional `:branch`; see
+  `Joseph.Workspaces.create/2`. A `repo` workspace that a session is
+  working in returns `{:error, {:workspace_in_use, session_id}}`.
   """
   def start_task(%Session{} = caller, %{brief: brief} = attrs) do
     session_attrs = %{
@@ -38,9 +50,28 @@ defmodule Joseph.Tasks do
     }
 
     with :ok <- check_harness(session_attrs.harness),
-         {:ok, task} <- Sessions.create_session(session_attrs),
+         {:ok, workspace} <- workspace(attrs[:workspace] || @default_workspace, attrs[:name]),
+         {:ok, task} <- create_in(workspace, session_attrs),
          {:ok, _input} <- Sessions.send_input(task.id, %{body: brief, sender: sender(caller)}) do
       Sessions.start(task.id, meta(caller))
+    end
+  end
+
+  defp workspace(spec, name) do
+    with {:ok, workspace} <- Workspaces.create(spec, name: name) do
+      case Workspaces.active_session(workspace) do
+        nil -> {:ok, workspace}
+        %Session{id: id} -> {:error, {:workspace_in_use, id}}
+      end
+    end
+  end
+
+  # A workspace made for a session that was then not created is removed.
+  defp create_in(%Workspace{} = workspace, session_attrs) do
+    with {:error, reason} <-
+           Sessions.create_session(Map.put(session_attrs, :workspace_id, workspace.id)) do
+      Workspaces.release(workspace)
+      {:error, reason}
     end
   end
 

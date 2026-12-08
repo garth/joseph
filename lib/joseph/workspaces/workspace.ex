@@ -1,0 +1,29 @@
+defmodule Joseph.Workspaces.Workspace do
+  @moduledoc """
+  A place on disk where sessions work.
+
+  `removed_at` is set once the server has deleted the directory. The row
+  stays, so a session's history still says where it worked.
+  """
+
+  use Ecto.Schema
+
+  @types ~w(repo scratch named none)
+
+  @primary_key {:id, :binary_id, autogenerate: true}
+
+  schema "workspaces" do
+    field :type, :string
+    field :path, :string
+    field :repo, :string
+    field :branch, :string
+    field :vault_path, :string
+    field :ttl, :integer
+    field :promoted_at, :utc_datetime_usec
+    field :removed_at, :utc_datetime_usec
+
+    timestamps(type: :utc_datetime_usec)
+  end
+
+  def types, do: @types
+end

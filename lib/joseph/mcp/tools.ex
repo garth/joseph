@@ -11,6 +11,8 @@ defmodule Joseph.MCP.Tools do
   alias Joseph.MCP
   alias Joseph.Sessions.{Event, Input, Session}
   alias Joseph.Tasks
+  alias Joseph.Workspaces
+  alias Joseph.Workspaces.Workspace
 
   @string %{type: "string"}
   @key %{
@@ -30,7 +32,24 @@ defmodule Joseph.MCP.Tools do
         properties: %{
           brief: %{type: "string", description: "What the worker should do."},
           name: %{type: "string", description: "Short name shown in task lists."},
-          harness: %{type: "string", description: "Harness to run the worker in."}
+          harness: %{type: "string", description: "Harness to run the worker in."},
+          workspace: %{
+            type: "object",
+            description:
+              "Where the worker works. Leave out for an empty scratch directory. " <>
+                "For work on a repository give type repo and the repository's name.",
+            properties: %{
+              type: %{type: "string", enum: ["scratch", "repo"]},
+              repo: %{type: "string", description: "Name of a configured repository."},
+              branch: %{
+                type: "string",
+                description:
+                  "Branch to work on, such as WEB-12-fix-login. It is created if it " <>
+                    "does not exist. Defaults to one named after the task."
+              }
+            },
+            required: ["type"]
+          }
         },
         required: ["brief"]
       }
@@ -182,7 +201,12 @@ defmodule Joseph.MCP.Tools do
   end
 
   defp run(caller, "start_task", args) do
-    Tasks.start_task(caller, %{brief: args["brief"], name: args["name"], harness: args["harness"]})
+    Tasks.start_task(caller, %{
+      brief: args["brief"],
+      name: args["name"],
+      harness: args["harness"],
+      workspace: workspace_spec(args["workspace"])
+    })
   end
 
   defp run(_caller, "list_tasks", args) do
@@ -225,6 +249,13 @@ defmodule Joseph.MCP.Tools do
 
   defp run(caller, "fail_task", args), do: Tasks.fail_task(caller, args["reason"])
 
+  defp workspace_spec(nil), do: nil
+
+  defp workspace_spec(%{} = spec),
+    do: %{type: spec["type"], repo: spec["repo"], branch: spec["branch"]}
+
+  defp workspace_spec(other), do: other
+
   defp opts(args), do: %{reason: args["reason"], idempotency_key: args["idempotency_key"]}
 
   defp result({:ok, %Session{} = task, events}) do
@@ -238,7 +269,8 @@ defmodule Joseph.MCP.Tools do
   defp result({:error, reason}), do: {:error, message(reason)}
 
   defp task(%Session{} = s) do
-    Map.take(s, [
+    s
+    |> Map.take([
       :id,
       :name,
       :kind,
@@ -251,7 +283,13 @@ defmodule Joseph.MCP.Tools do
       :created_at,
       :archived_at
     ])
+    |> Map.put(:workspace, workspace(Workspaces.get(s.workspace_id)))
   end
+
+  defp workspace(nil), do: nil
+
+  defp workspace(%Workspace{} = w),
+    do: Map.take(w, [:id, :type, :path, :repo, :branch, :removed_at])
 
   defp event(%Event{} = e),
     do: Map.take(e, [:seq, :type, :sender, :device, :payload, :inserted_at])
@@ -260,6 +298,22 @@ defmodule Joseph.MCP.Tools do
 
   defp message(:not_found), do: "no such task"
   defp message({:unknown_harness, name}), do: "no harness called #{name} is configured"
+  defp message({:unknown_repo, name}), do: "no repository called #{name} is configured"
+  defp message({:not_a_repository, path}), do: "#{path} is not a git repository"
+  defp message({:invalid_branch, name}), do: "#{name} is not a valid branch name"
+  defp message(:repo_required), do: "a repo workspace needs the repository's name"
+  defp message(:invalid_workspace), do: "workspace must be an object with a type"
+
+  defp message({:unsupported_workspace_type, type}),
+    do: "workspaces of type #{type} are not supported yet"
+
+  defp message({:workspace_in_use, id}),
+    do: "task #{id} is working in that workspace; send the work to it with send_to_task"
+
+  defp message({:workspace_exists, repo, branch}),
+    do: "a workspace for #{branch} in #{repo} was created at the same moment; try again"
+
+  defp message({:git, output}), do: "git failed: #{output}"
   defp message(:already_delivered), do: "the input has already been delivered"
 
   defp message({:invalid_transition, from, to}),

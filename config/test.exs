@@ -16,7 +16,11 @@ config :joseph, :harnesses, %{"claude-code" => Joseph.Harness.Fake}
 
 config :joseph, :paths,
   runtime: Path.join(System.tmp_dir!(), "joseph-test/sessions"),
-  scratch: Path.join(System.tmp_dir!(), "joseph-test/scratch")
+  scratch: Path.join(System.tmp_dir!(), "joseph-test/scratch"),
+  workspaces: Path.join(System.tmp_dir!(), "joseph-test/workspaces")
+
+# Tests call the sweep themselves.
+config :joseph, :workspaces, sweep_interval: nil
 
 config :joseph, Joseph.Harness.Tmux, socket: "joseph-test"
 

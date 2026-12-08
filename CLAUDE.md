@@ -12,9 +12,11 @@ Pre-MVP, part way through Phase 1. The app is Phoenix 1.8 with LiveView and SQLi
 
 - `Joseph.Harness`: the adapter behaviour, and `Joseph.Harness.ClaudeCode`, which runs Claude Code in tmux on the host. The session server starts the agent, hands it each delivered input and stops it. Claude Code hooks run `joseph signal` at turn boundaries (`bin/joseph` in development). Agents run in Claude Code's `auto` permission mode. A `PermissionRequest` hook runs `joseph permission`, which holds any prompt that does appear until `Joseph.Sessions.answer_permission/4` decides it; there is no UI for answering yet. Tests use `Joseph.Harness.Fake`; tests tagged `:tmux` need tmux installed.
 
+- `Joseph.Workspaces`: `scratch` areas and `repo` worktrees. `start_task` takes a `workspace` and defaults to `scratch`. Repositories are listed by name under `config :joseph, :repos` (`JOSEPH_REPOS=name=path:name=path`), and a `repo` workspace is a git worktree of one under the workspaces location, on its own branch. Archiving a task removes its workspace once no other unarchived session uses it; a worktree with uncommitted work is kept and the branch always stays. `Joseph.Workspaces.Sweeper` removes scratch areas after their `ttl`. Until the policy engine exists, `start_task` refuses a `repo` workspace that an active session is working in. Claude Code asks about trust for the repository a worktree belongs to, not the worktree, so the adapter marks the listed repository as trusted.
+
 Workers run on the host, as the user the server runs as. Worker containers were tried and dropped: a container lacks the tools a project needs and is slow to set up, so do not add them back unless asked.
 
-Not started: workspaces (every session works in a scratch directory for now), policy engine, coordinator session, LiveView UI, terminal, NixOS module. The web pages are still the generated ones. `docs/design-spec.md` is the source of truth for what to build; read the relevant section before implementing anything, and keep to Phase 1 scope ("MVP scope and roadmap") unless asked otherwise.
+Not started: `named` and `none` workspaces, `promote_workspace`, artefacts, policy engine, coordinator session, LiveView UI, terminal, NixOS module. The web pages are still the generated ones. `docs/design-spec.md` is the source of truth for what to build; read the relevant section before implementing anything, and keep to Phase 1 scope ("MVP scope and roadmap") unless asked otherwise.
 
 ## Commands
 

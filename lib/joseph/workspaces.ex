@@ -1,0 +1,270 @@
+defmodule Joseph.Workspaces do
+  @moduledoc """
+  Workspaces: where sessions work. The server creates them and removes
+  them; a session only ever refers to one by ID.
+
+  Two types exist so far:
+
+    * `scratch` is an empty directory under the scratch location. It is
+      removed when the last session that used it is archived, or once
+      every session that used it has been finished for `ttl` seconds.
+    * `repo` is a git worktree, on its own branch, of a repository listed
+      under `config :joseph, :repos` (a map of name to the path of a
+      checkout). It is removed when the last session that used it is
+      archived. The branch stays. Listing a repository also lets the
+      server tell a harness to trust it, since agents are going to work
+      on it.
+
+  A repository's branch has one live worktree at a time, so asking for a
+  `repo` workspace that already exists returns the one there is.
+
+  Configuration, under `config :joseph, :workspaces`:
+
+    * `:scratch_ttl` is the `ttl` given to new scratch areas, in seconds
+      (default seven days).
+    * `:sweep_interval` is how often, in milliseconds, expired scratch
+      areas are looked for (default an hour). `nil` turns the sweep off.
+  """
+
+  import Ecto.Query
+
+  alias Joseph.Paths
+  alias Joseph.Repo
+  alias Joseph.Sessions
+  alias Joseph.Sessions.Session
+  alias Joseph.Workspaces.{Git, Workspace}
+
+  @default_scratch_ttl 7 * 24 * 60 * 60
+
+  def get(nil), do: nil
+  def get(id), do: Repo.get(Workspace, id)
+
+  @doc "The path of the configured repository called `name`, or `nil`."
+  def repo_path(name), do: :joseph |> Application.get_env(:repos, %{}) |> Map.get(name)
+
+  @doc "Workspaces whose directories still exist, oldest first."
+  def list do
+    Repo.all(from w in Workspace, where: is_nil(w.removed_at), order_by: [w.inserted_at, w.id])
+  end
+
+  @doc """
+  Creates the workspace that `spec` describes: `%{type: "scratch"}`, or
+  `%{type: "repo", repo: name}` with an optional `:branch`.
+
+  Without a branch, the branch is named after `opts[:name]` (the task's
+  name), or `joseph-` and a few random characters when there is no name
+  that would do.
+  """
+  def create(spec, opts \\ [])
+
+  def create(%{type: "scratch"}, _opts) do
+    id = Ecto.UUID.generate()
+    path = Path.join(Paths.get(:scratch), id)
+
+    with :ok <- make_dir(path) do
+      Repo.insert(%Workspace{id: id, type: "scratch", path: path, ttl: scratch_ttl()})
+    end
+  end
+
+  def create(%{type: "repo", repo: repo} = spec, opts) when is_binary(repo) do
+    with {:ok, source} <- source(repo),
+         {:ok, branch} <- branch(spec[:branch], opts[:name]) do
+      case live_worktree(repo, branch) do
+        %Workspace{} = workspace -> {:ok, workspace}
+        nil -> add_worktree(source, repo, branch)
+      end
+    end
+  end
+
+  def create(%{type: "repo"}, _opts), do: {:error, :repo_required}
+
+  def create(%{type: type}, _opts) when is_binary(type),
+    do: {:error, {:unsupported_workspace_type, type}}
+
+  def create(_spec, _opts), do: {:error, :invalid_workspace}
+
+  @doc "The session that is working in the workspace now, if any."
+  def active_session(%Workspace{id: id}) do
+    closed = Session.closed_statuses()
+
+    Repo.one(
+      from s in Session,
+        where: s.workspace_id == ^id and s.status not in ^closed,
+        order_by: [s.created_at, s.id],
+        limit: 1
+    )
+  end
+
+  @doc """
+  Removes the workspace's directory unless a session that is not archived
+  still refers to it.
+
+  Returns `{:removed, workspace}`, or `{:kept, reason}` when the directory
+  is left alone. A worktree with changes that are not committed is kept,
+  with git's message as the reason.
+  """
+  def release(%Workspace{removed_at: removed_at}) when removed_at != nil,
+    do: {:kept, :already_removed}
+
+  def release(%Workspace{promoted_at: promoted_at}) when promoted_at != nil,
+    do: {:kept, :promoted}
+
+  def release(%Workspace{} = workspace) do
+    in_use? =
+      Repo.exists?(
+        from s in Session, where: s.workspace_id == ^workspace.id and s.status != "archived"
+      )
+
+    if in_use?, do: {:kept, :in_use}, else: remove(workspace)
+  end
+
+  @doc """
+  Removes every scratch area whose sessions have all been finished for
+  longer than its `ttl`, and notes it in each of those sessions' logs.
+  Returns the workspaces removed.
+  """
+  def sweep(now \\ DateTime.utc_now()) do
+    scratch =
+      Repo.all(
+        from w in Workspace,
+          where: w.type == "scratch" and is_nil(w.removed_at) and is_nil(w.promoted_at)
+      )
+
+    for workspace <- scratch, expired?(workspace, now), reduce: [] do
+      removed ->
+        case remove(workspace) do
+          {:removed, workspace} ->
+            note_removal(workspace)
+            [workspace | removed]
+
+          {:kept, _reason} ->
+            removed
+        end
+    end
+    |> Enum.reverse()
+  end
+
+  defp expired?(%Workspace{ttl: nil}, _now), do: false
+
+  defp expired?(%Workspace{} = workspace, now) do
+    sessions = Repo.all(from s in Session, where: s.workspace_id == ^workspace.id)
+
+    if Enum.all?(sessions, &Session.closed?/1) do
+      last_used =
+        sessions
+        |> Enum.map(& &1.updated_at)
+        |> Enum.max(DateTime, fn -> workspace.inserted_at end)
+
+      DateTime.diff(now, last_used) > workspace.ttl
+    else
+      false
+    end
+  end
+
+  defp note_removal(workspace) do
+    for id <- Repo.all(from s in Session, where: s.workspace_id == ^workspace.id, select: s.id) do
+      Sessions.append_event(id, %{
+        type: "workspace_removed",
+        sender: "server",
+        payload: %{workspace_id: workspace.id, path: workspace.path, reason: "scratch_ttl"}
+      })
+    end
+  end
+
+  defp remove(%Workspace{type: "scratch", path: path} = workspace) do
+    case File.rm_rf(path) do
+      {:ok, _} -> mark_removed(workspace)
+      {:error, reason, file} -> {:kept, {:file, file, reason}}
+    end
+  end
+
+  defp remove(%Workspace{type: "repo", repo: repo, path: path} = workspace) do
+    with {:ok, source} <- source(repo),
+         :ok <- Git.remove_worktree(source, path) do
+      mark_removed(workspace)
+    else
+      {:error, reason} -> {:kept, reason}
+    end
+  end
+
+  defp remove(%Workspace{}), do: {:kept, :not_removable}
+
+  defp mark_removed(workspace) do
+    {:removed,
+     workspace |> Ecto.Changeset.change(removed_at: DateTime.utc_now()) |> Repo.update!()}
+  end
+
+  defp add_worktree(source, repo, branch) do
+    id = Ecto.UUID.generate()
+    # The ID keeps apart two branches whose names differ only in a slash.
+    name = String.replace(branch, "/", "-") <> "-" <> String.slice(id, 0, 8)
+    path = Path.join([Paths.get(:workspaces), repo, name])
+
+    with :ok <- make_dir(Path.dirname(path)),
+         :ok <- Git.add_worktree(source, path, branch) do
+      insert_worktree(source, %Workspace{
+        id: id,
+        type: "repo",
+        path: path,
+        repo: repo,
+        branch: branch
+      })
+    end
+  end
+
+  # Another caller can make a worktree for the same branch at the same
+  # moment. The unique index lets one of them through.
+  defp insert_worktree(source, workspace) do
+    changeset =
+      workspace |> Ecto.Changeset.change() |> Ecto.Changeset.unique_constraint([:repo, :branch])
+
+    with {:error, _changeset} <- Repo.insert(changeset) do
+      Git.remove_worktree(source, workspace.path)
+      {:error, {:workspace_exists, workspace.repo, workspace.branch}}
+    end
+  end
+
+  defp live_worktree(repo, branch) do
+    Repo.one(
+      from w in Workspace,
+        where:
+          w.type == "repo" and w.repo == ^repo and w.branch == ^branch and is_nil(w.removed_at)
+    )
+  end
+
+  defp source(repo) do
+    path = repo_path(repo)
+
+    cond do
+      path == nil -> {:error, {:unknown_repo, repo}}
+      Git.repository?(path) -> {:ok, path}
+      true -> {:error, {:not_a_repository, path}}
+    end
+  end
+
+  defp branch(nil, name) do
+    slug = (name || "") |> String.replace(~r/[^A-Za-z0-9._-]+/, "-") |> String.trim("-")
+
+    if slug != "" and Git.valid_branch?(slug) do
+      {:ok, slug}
+    else
+      {:ok, "joseph-" <> (Ecto.UUID.generate() |> String.slice(0, 8))}
+    end
+  end
+
+  defp branch(branch, _name) when is_binary(branch) do
+    if Git.valid_branch?(branch), do: {:ok, branch}, else: {:error, {:invalid_branch, branch}}
+  end
+
+  defp branch(_branch, _name), do: {:error, :invalid_workspace}
+
+  defp make_dir(path) do
+    with {:error, reason} <- File.mkdir_p(path), do: {:error, {:file, path, reason}}
+  end
+
+  defp scratch_ttl do
+    :joseph
+    |> Application.get_env(:workspaces, [])
+    |> Keyword.get(:scratch_ttl, @default_scratch_ttl)
+  end
+end

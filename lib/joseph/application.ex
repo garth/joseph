@@ -17,10 +17,10 @@ defmodule Joseph.Application do
       {Registry, keys: :unique, name: Joseph.Sessions.Registry},
       {DynamicSupervisor, name: Joseph.Sessions.Supervisor, strategy: :one_for_one},
       Joseph.Sessions.Boot,
-      {Joseph.MCP.Server, socket: Joseph.MCP.socket_path()},
-      # Start to serve requests, typically the last entry
-      JosephWeb.Endpoint
+      {Joseph.MCP.Server, socket: Joseph.MCP.socket_path()}
     ]
+
+    children = children ++ sweeper() ++ [JosephWeb.Endpoint]
 
     # See https://hexdocs.pm/elixir/Supervisor.html
     # for other strategies and supported options
@@ -34,6 +34,15 @@ defmodule Joseph.Application do
   def config_change(changed, _new, removed) do
     JosephWeb.Endpoint.config_change(changed, removed)
     :ok
+  end
+
+  defp sweeper do
+    case :joseph
+         |> Application.get_env(:workspaces, [])
+         |> Keyword.get(:sweep_interval, :timer.hours(1)) do
+      nil -> []
+      interval -> [{Joseph.Workspaces.Sweeper, interval}]
+    end
   end
 
   defp skip_migrations?() do

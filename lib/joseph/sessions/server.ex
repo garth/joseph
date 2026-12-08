@@ -34,6 +34,7 @@ defmodule Joseph.Sessions.Server do
   alias Joseph.Repo
   alias Joseph.Sessions
   alias Joseph.Sessions.{Event, Input, Session}
+  alias Joseph.Workspaces
 
   # Statuses in which the agent is waiting and the next input can be delivered.
   @ready ~w(idle waiting_input)
@@ -302,7 +303,7 @@ defmodule Joseph.Sessions.Server do
 
       true ->
         {session, state} = transact(state, &change_status!(&1, "archived", meta))
-        reply({:ok, session}, stop_harness(state))
+        reply({:ok, session}, state |> stop_harness() |> clean_up())
     end
   end
 
@@ -548,6 +549,37 @@ defmodule Joseph.Sessions.Server do
 
     state
   end
+
+  # Removes what an archived session leaves on disk: the files written for
+  # its harness, and its workspace unless another session still uses it.
+  defp clean_up(state) do
+    File.rm_rf(Path.join(Joseph.Paths.get(:runtime), state.session.id))
+
+    case Workspaces.get(state.session.workspace_id) do
+      nil -> state
+      workspace -> release_workspace(state, workspace)
+    end
+  end
+
+  defp release_workspace(state, workspace) do
+    payload = %{workspace_id: workspace.id, path: workspace.path}
+
+    event =
+      case Workspaces.release(workspace) do
+        {:removed, _workspace} ->
+          %{type: "workspace_removed", payload: payload}
+
+        {:kept, reason} ->
+          %{type: "workspace_kept", payload: Map.put(payload, :reason, kept(reason))}
+      end
+
+    {_event, state} = transact(state, &insert_event!(&1, event))
+    state
+  end
+
+  defp kept({:git, output}), do: output
+  defp kept(reason) when is_atom(reason), do: Atom.to_string(reason)
+  defp kept(reason), do: inspect(reason)
 
   # Runs `fun` in a transaction. `fun` takes the state and returns
   # `{result, state}`. Events inserted on the way are broadcast, in order,

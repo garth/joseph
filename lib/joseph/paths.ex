@@ -4,11 +4,13 @@ defmodule Joseph.Paths do
 
     * `:runtime` holds per-session files the server writes for a harness,
       such as its MCP configuration. Nothing in it needs to outlive a reboot.
-    * `:scratch` holds the working directories of tasks.
+    * `:scratch` holds the scratch areas of tasks.
+    * `:workspaces` holds the git worktrees of tasks that work on a
+      repository.
   """
 
   @doc "The configured directory for `key`."
-  def get(key) when key in [:runtime, :scratch] do
+  def get(key) when key in [:runtime, :scratch, :workspaces] do
     :joseph |> Application.fetch_env!(:paths) |> Keyword.fetch!(key)
   end
 

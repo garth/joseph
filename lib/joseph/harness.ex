@@ -15,14 +15,18 @@ defmodule Joseph.Harness do
   alias Joseph.MCP
   alias Joseph.Paths
   alias Joseph.Sessions.Session
+  alias Joseph.Workspaces
+  alias Joseph.Workspaces.Workspace
 
   @typedoc """
   What an adapter needs to launch an agent for a session:
 
     * `:cwd` is the directory the agent works in
-    * `:trust_dir` is a directory of the server's own that holds `:cwd`,
-      which a harness that asks before working in a new directory may be
-      told to trust
+    * `:trust_dir` is the directory to mark as trusted in a harness that
+      asks before it works somewhere new. For a scratch area it is the
+      scratch location, which holds `:cwd`. For a git worktree it is the
+      repository the worktree belongs to, because that is the one Claude
+      Code asks about
     * `:runtime_dir` is where the adapter may write files for this session
     * `:env` identifies the session to the `joseph` command line
     * `:cli` is the path of the `joseph` command as the agent sees it
@@ -79,15 +83,32 @@ defmodule Joseph.Harness do
           into: %{},
           do: {key, value}
 
+    {cwd, trust_dir} = working_dir(session)
+
     %{
-      # Until workspaces exist, every session works in its own scratch directory.
-      cwd: Paths.session_dir(:scratch, session.id),
-      trust_dir: Paths.get(:scratch),
+      cwd: cwd,
+      trust_dir: trust_dir,
       runtime_dir: Paths.session_dir(:runtime, session.id),
       env: env,
       cli: Application.fetch_env!(:joseph, :cli),
       instructions: instructions(session)
     }
+  end
+
+  # A session works in its workspace. One without a workspace gets a
+  # directory of its own under the scratch location.
+  defp working_dir(%Session{} = session) do
+    case Workspaces.get(session.workspace_id) do
+      %Workspace{type: "repo", path: path, repo: repo} ->
+        {path, Workspaces.repo_path(repo) || Paths.get(:workspaces)}
+
+      %Workspace{type: "scratch", path: path} ->
+        File.mkdir_p!(path)
+        {path, Paths.get(:scratch)}
+
+      _ ->
+        {Paths.session_dir(:scratch, session.id), Paths.get(:scratch)}
+    end
   end
 
   defp instructions(%Session{}) do

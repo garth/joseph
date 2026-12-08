@@ -32,8 +32,12 @@ if config_env() != :test do
       System.get_env("JOSEPH_MCP_SOCKET") || Path.join([runtime_dir, socket_dir, "mcp.sock"])
 end
 
-# Data locations. JOSEPH_RUNTIME_DIR holds per-session files for harnesses
-# and JOSEPH_SCRATCH_DIR holds task working directories.
+# Data locations. JOSEPH_RUNTIME_DIR holds per-session files for harnesses,
+# JOSEPH_SCRATCH_DIR holds scratch areas and JOSEPH_WORKSPACES_DIR holds git
+# worktrees.
+#
+# JOSEPH_REPOS lists the repositories tasks may work on, as name=path pairs
+# separated by colons: albaticket=/srv/git/albaticket:joseph=/srv/git/joseph
 if config_env() != :test do
   name = if config_env() == :prod, do: "joseph", else: "joseph-#{config_env()}"
   runtime_dir = System.get_env("XDG_RUNTIME_DIR") || System.tmp_dir!()
@@ -41,7 +45,20 @@ if config_env() != :test do
 
   config :joseph, :paths,
     runtime: System.get_env("JOSEPH_RUNTIME_DIR") || Path.join([runtime_dir, name, "sessions"]),
-    scratch: System.get_env("JOSEPH_SCRATCH_DIR") || Path.join([data_dir, name, "scratch"])
+    scratch: System.get_env("JOSEPH_SCRATCH_DIR") || Path.join([data_dir, name, "scratch"]),
+    workspaces:
+      System.get_env("JOSEPH_WORKSPACES_DIR") || Path.join([data_dir, name, "workspaces"])
+
+  if repos = System.get_env("JOSEPH_REPOS") do
+    config :joseph,
+           :repos,
+           for(
+             pair <- String.split(repos, ":", trim: true),
+             [name, path] <- [String.split(pair, "=", parts: 2)],
+             into: %{},
+             do: {name, Path.expand(path)}
+           )
+  end
 
   if cli = System.get_env("JOSEPH_CLI"), do: config(:joseph, :cli, cli)
 end
