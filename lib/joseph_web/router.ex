@@ -1,6 +1,8 @@
 defmodule JosephWeb.Router do
   use JosephWeb, :router
 
+  import JosephWeb.Auth, only: [fetch_device: 2, require_device: 2, redirect_if_logged_in: 2]
+
   pipeline :browser do
     plug :accepts, ["html"]
     plug :fetch_session
@@ -8,22 +10,35 @@ defmodule JosephWeb.Router do
     plug :put_root_layout, html: {JosephWeb.Layouts, :root}
     plug :protect_from_forgery
     plug :put_secure_browser_headers
+    plug :fetch_device
   end
 
   pipeline :api do
     plug :accepts, ["json"]
   end
 
+  # Logging in.
   scope "/", JosephWeb do
-    pipe_through :browser
+    pipe_through [:browser, :redirect_if_logged_in]
 
-    get "/", PageController, :home
+    get "/login", LoginController, :new
+    post "/login", LoginController, :create
+    get "/login/link/:token", LoginController, :link
+    post "/login/link", LoginController, :redeem
   end
 
-  # Other scopes may use custom stacks.
-  # scope "/api", JosephWeb do
-  #   pipe_through :api
-  # end
+  # Everything else needs a logged-in device.
+  scope "/", JosephWeb do
+    pipe_through [:browser, :require_device]
+
+    delete "/logout", LoginController, :delete
+
+    live_session :device, on_mount: {JosephWeb.Auth, :require_device} do
+      live "/", DashboardLive
+      live "/sessions/:id", SessionLive
+      live "/settings", SettingsLive
+    end
+  end
 
   # Enable LiveDashboard in development
   if Application.compile_env(:joseph, :dev_routes) do

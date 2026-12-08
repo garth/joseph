@@ -214,4 +214,41 @@ defmodule Joseph.HarnessTest do
       assert status(session) == "running"
     end
   end
+
+  describe "an agent that has gone" do
+    defp check_agent(session) do
+      pid = GenServer.whereis(Server.via(session.id))
+      Kernel.send(pid, :check_agent)
+      # A call is answered after the message above has been handled.
+      Sessions.pending_permissions(session.id)
+    end
+
+    test "in the middle of a turn fails the session and tells its parent" do
+      parent = running_session(%{kind: "coordinator", name: "coordinator"})
+      session = create_session(%{harness: "claude-code", parent_id: parent.id})
+      {:ok, _} = Sessions.send_input(session.id, %{body: "the brief", sender: "user"})
+      {:ok, %Session{status: "running"}} = Sessions.start(session.id)
+
+      check_agent(session)
+      assert status(session) == "running"
+
+      Fake.exited(true)
+      check_agent(session)
+
+      assert status(session) == "failed"
+      assert "harness_error" in types(session)
+
+      assert [%Input{body: body}] = Sessions.list_inputs(parent.id)
+      assert body =~ "task_failed"
+      assert body =~ "agent_exited"
+    end
+
+    test "while it waits for input is left for the next input to resume" do
+      session = idle_session()
+      Fake.exited(true)
+      check_agent(session)
+
+      assert status(session) == "idle"
+    end
+  end
 end

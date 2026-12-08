@@ -1,0 +1,175 @@
+defmodule Joseph.AuthTest do
+  use Joseph.DataCase
+
+  alias Joseph.Auth
+  alias Joseph.Auth.{Device, QR, Throttle}
+  alias Joseph.MCP.Protocol
+
+  setup do
+    Throttle.succeeded()
+    :ok
+  end
+
+  defp token(%{url: url}), do: url |> String.split("/") |> List.last()
+
+  describe "login links" do
+    test "a link logs one browser in, once" do
+      link = Auth.create_login_link()
+      assert link.url == JosephWeb.Endpoint.url() <> "/login/link/" <> token(link)
+      assert DateTime.diff(link.expires_at, DateTime.utc_now()) in 295..300
+      assert Auth.login_link_valid?(token(link))
+
+      assert {:ok, %Device{name: "Phone", method: "link"} = device, device_token} =
+               Auth.redeem_login_link(token(link), "Phone")
+
+      assert Auth.get_device_by_token(device_token).id == device.id
+
+      refute Auth.login_link_valid?(token(link))
+      assert {:error, :invalid} = Auth.redeem_login_link(token(link), "Someone else")
+    end
+
+    test "the address can be the one the browser will use" do
+      link = Auth.create_login_link("https://joseph.example/")
+      assert String.starts_with?(link.url, "https://joseph.example/login/link/")
+    end
+
+    test "a link that has expired, or was never made, does nothing" do
+      link = Auth.create_login_link()
+
+      Repo.update_all(Auth.LoginLink,
+        set: [expires_at: DateTime.add(DateTime.utc_now(), -1)]
+      )
+
+      assert {:error, :invalid} = Auth.redeem_login_link(token(link), "Phone")
+      assert {:error, :invalid} = Auth.redeem_login_link("made-up", "Phone")
+      assert Auth.list_devices() == []
+    end
+
+    test "neither the link's token nor the device's is stored" do
+      link = Auth.create_login_link()
+      {:ok, _device, device_token} = Auth.redeem_login_link(token(link), "Phone")
+
+      stored =
+        inspect(Repo.all(Auth.LoginLink)) <> inspect(Repo.all(Device))
+
+      refute stored =~ token(link)
+      refute stored =~ device_token
+    end
+
+    test "the socket gives a link only to a caller with no session" do
+      request =
+        ~s({"jsonrpc":"2.0","id":1,"method":"joseph/login","params":{"base":"http://box:4000"}})
+
+      assert %{"result" => %{"url" => "http://box:4000/login/link/" <> token}} =
+               request |> Protocol.handle_line(nil) |> IO.iodata_to_binary() |> Jason.decode!()
+
+      assert Auth.login_link_valid?(token)
+
+      {:ok, session} = Joseph.Sessions.create_session(%{kind: "worker"})
+
+      assert %{"error" => _} =
+               request
+               |> Protocol.handle_line(session)
+               |> IO.iodata_to_binary()
+               |> Jason.decode!()
+    end
+  end
+
+  describe "the password" do
+    test "there is none until one is set" do
+      refute Auth.password_set?()
+      refute Auth.password_valid?("")
+      assert {:error, :invalid} = Auth.log_in_with_password("anything at all", "Laptop")
+    end
+
+    test "can be set, used, changed and removed" do
+      assert {:error, {:too_short, 10}} = Auth.set_password("too short")
+      assert :ok = Auth.set_password("correct horse battery")
+      assert Auth.password_set?()
+
+      assert {:ok, %Device{method: "password"}, _token} =
+               Auth.log_in_with_password("correct horse battery", "Laptop")
+
+      assert {:error, :invalid} = Auth.log_in_with_password("correct horse", "Laptop")
+
+      assert :ok = Auth.set_password("a different password")
+      refute Auth.password_valid?("correct horse battery")
+      assert Auth.password_valid?("a different password")
+
+      assert :ok = Auth.remove_password()
+      refute Auth.password_valid?("a different password")
+    end
+
+    test "is stored as a salted hash" do
+      :ok = Auth.set_password("correct horse battery")
+      [credential] = Repo.all(Auth.Credential)
+
+      refute inspect(credential) =~ "correct horse"
+      assert byte_size(Base.decode64!(credential.salt)) == 16
+    end
+
+    test "wrong guesses are slowed down, and the right password is held off too" do
+      :ok = Auth.set_password("correct horse battery")
+
+      for _ <- 1..5, do: assert({:error, :invalid} = Auth.log_in_with_password("wrong", "x"))
+
+      assert {:error, {:wait, seconds}} = Auth.log_in_with_password("correct horse battery", "x")
+      assert seconds in 1..30
+    end
+  end
+
+  describe "Throttle" do
+    test "the wait doubles with each further failure and clears on success" do
+      now = ~U[2026-12-09 10:00:00Z]
+
+      for _ <- 1..4, do: Throttle.failed(now)
+      assert Throttle.check(now) == :ok
+
+      Throttle.failed(now)
+      assert Throttle.check(now) == {:wait, 30}
+      assert Throttle.check(DateTime.add(now, 31)) == :ok
+
+      Throttle.failed(now)
+      assert Throttle.check(now) == {:wait, 60}
+
+      for _ <- 1..20, do: Throttle.failed(now)
+      assert Throttle.check(now) == {:wait, 3600}
+
+      Throttle.succeeded()
+      assert Throttle.check(now) == :ok
+    end
+  end
+
+  describe "devices" do
+    test "a revoked device is logged out" do
+      {:ok, device, device_token} =
+        Auth.create_login_link() |> token() |> Auth.redeem_login_link("Phone")
+
+      JosephWeb.Endpoint.subscribe(Auth.live_socket_id(device.id))
+      assert :ok = Auth.revoke_device(device.id)
+
+      assert Auth.get_device_by_token(device_token) == nil
+      assert Auth.list_devices() == []
+      assert_receive %Phoenix.Socket.Broadcast{event: "disconnect"}
+    end
+  end
+
+  describe "QR" do
+    test "draws a square code with a quiet border, black on white" do
+      lines = QR.lines("http://localhost:4000/login/link/abc")
+
+      assert Enum.all?(lines, &String.starts_with?(&1, "\e[30;47m"))
+      assert Enum.all?(lines, &String.ends_with?(&1, "\e[0m"))
+
+      widths =
+        lines
+        |> Enum.map(&(&1 |> String.replace(~r/\e\[[0-9;]*m/, "") |> String.length()))
+        |> Enum.uniq()
+
+      assert [width] = widths
+      # Two rows of the code to a line of text.
+      assert length(lines) == div(width + 1, 2)
+      assert hd(lines) =~ ~r/^\e\[30;47m +\e\[0m$/
+    end
+  end
+end

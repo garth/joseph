@@ -8,61 +8,122 @@ defmodule Joseph.Tasks do
   Every function takes the calling session first. The caller is recorded as
   the sender of whatever the call writes.
 
-  `start_task/2` does not apply the delegation policy yet (`reuse`,
-  `when_busy`, `max_concurrent`); it always creates a new session, and
-  refuses a `repo` workspace that another session is working in.
+  A request for a task goes through the delegation policy
+  (`Joseph.Policy`), which decides whether it becomes a new session, waits,
+  or joins a session that is already working in the same workspace.
   """
 
+  alias Joseph.Policy
   alias Joseph.Sessions
   alias Joseph.Sessions.Session
+  alias Joseph.Tasks.Dispatcher
   alias Joseph.Workspaces
   alias Joseph.Workspaces.Workspace
 
   @task_kinds ~w(worker long-running)
-
-  # Until the policy engine reads `delegation.default_harness`.
-  @default_harness "claude-code"
-
-  # Until the policy engine reads `workspaces.default`.
-  @default_workspace %{type: "scratch"}
 
   @recent_events 20
 
   ## Used by the coordinator and `ops`
 
   @doc """
-  Creates a worker session in its workspace, queues `brief` as its first
-  input and starts its agent. Only harnesses with a registered adapter are
-  accepted.
+  Asks for a task, and lets the delegation policy decide what that does.
 
-  `:workspace` is `%{type: "scratch"}` (the default) or
-  `%{type: "repo", repo: name}` with an optional `:branch`; see
-  `Joseph.Workspaces.create/2`. A `repo` workspace that a session is
-  working in returns `{:error, {:workspace_in_use, session_id}}`.
+  `attrs` takes `:brief`, and optionally `:name`, `:harness`, `:priority`
+  and `:workspace`: `%{type: "scratch"}` or `%{type: "repo", repo: name}`
+  with an optional `:branch` (see `Joseph.Workspaces.create/2`). Harness
+  and workspace default to what the policy says.
+
+  Returns `{:ok, %{task: session, decision: decision, rule: rule}}`, where
+  `rule` is the setting that decided and `decision` is one of:
+
+    * `"started"`: a new session, whose agent has the brief
+    * `"queued"`: a new session that waits for its workspace or for
+      `delegation.max_concurrent`, and starts by itself
+    * `"joined"`: the brief went into the queue of `task`, the session
+      already working in that workspace
+    * `"ask"`: nothing was done, because `task` is busy in that workspace
+      and the policy says to ask the user
+
+  The decision is written to the log of the session it concerns as a
+  `policy_decision` event (for `"ask"`, the caller's log).
   """
-  def start_task(%Session{} = caller, %{brief: brief} = attrs) do
-    session_attrs = %{
-      kind: "worker",
-      name: attrs[:name],
-      harness: attrs[:harness] || @default_harness,
-      parent_id: caller.id,
-      origin: sender(caller)
-    }
+  def delegate(%Session{} = caller, %{brief: brief} = attrs) when is_binary(brief) do
+    with {:ok, policy} <- Policy.load(),
+         harness = attrs[:harness] || policy.default_harness,
+         :ok <- check_harness(harness),
+         spec = attrs[:workspace] || %{type: policy.default_workspace},
+         {:ok, workspace} <-
+           Workspaces.create(spec, name: attrs[:name], scratch_ttl: policy.scratch_ttl) do
+      occupant = Workspaces.active_session(workspace)
 
-    with :ok <- check_harness(session_attrs.harness),
-         {:ok, workspace} <- workspace(attrs[:workspace] || @default_workspace, attrs[:name]),
-         {:ok, task} <- create_in(workspace, session_attrs),
-         {:ok, _input} <- Sessions.send_input(task.id, %{body: brief, sender: sender(caller)}) do
-      Sessions.start(task.id, meta(caller))
+      case Policy.decide(policy, occupant) do
+        {:join, rule} ->
+          with {:ok, _input} <-
+                 Sessions.send_input(occupant.id, %{body: brief, sender: sender(caller)}) do
+            decided(caller, occupant, policy, "joined", rule)
+          end
+
+        {:ask, rule} ->
+          record_decision(caller, caller, policy, "ask", rule, %{task_id: occupant.id})
+          {:ok, %{task: occupant, decision: "ask", rule: rule}}
+
+        {_new_or_behind, rule} ->
+          session_attrs = %{
+            kind: "worker",
+            name: attrs[:name],
+            harness: harness,
+            parent_id: caller.id,
+            origin: sender(caller),
+            priority: attrs[:priority] || 0,
+            config_version: policy.version
+          }
+
+          with {:ok, task} <- create_in(workspace, session_attrs),
+               {:ok, _input} <-
+                 Sessions.send_input(task.id, %{body: brief, sender: sender(caller)}) do
+            :ok = Dispatcher.dispatch()
+            started_or_queued(caller, Sessions.get_session(task.id), policy, rule)
+          end
+      end
     end
   end
 
-  defp workspace(spec, name) do
-    with {:ok, workspace} <- Workspaces.create(spec, name: name) do
-      case Workspaces.active_session(workspace) do
-        nil -> {:ok, workspace}
-        %Session{id: id} -> {:error, {:workspace_in_use, id}}
+  defp started_or_queued(caller, %Session{status: "queued"} = task, policy, rule) do
+    rule =
+      case Dispatcher.waiting_for(task, policy) do
+        :max_concurrent -> "delegation.max_concurrent=#{policy.max_concurrent}"
+        _workspace_or_nil -> rule
       end
+
+    decided(caller, task, policy, "queued", rule)
+  end
+
+  defp started_or_queued(caller, task, policy, rule),
+    do: decided(caller, task, policy, "started", rule)
+
+  defp decided(caller, task, policy, decision, rule) do
+    record_decision(caller, task, policy, decision, rule, %{})
+    {:ok, %{task: Sessions.get_session(task.id), decision: decision, rule: rule}}
+  end
+
+  defp record_decision(caller, session, policy, decision, rule, extra) do
+    Sessions.append_event(session.id, %{
+      type: "policy_decision",
+      sender: sender(caller),
+      payload: Map.merge(extra, %{decision: decision, rule: rule, config_version: policy.version})
+    })
+  end
+
+  @doc """
+  `delegate/2`, returning only the session: `{:ok, task}`. A request the
+  policy answers with `"ask"` returns `{:error, {:ask_user, task_id}}`.
+  """
+  def start_task(%Session{} = caller, attrs) do
+    case delegate(caller, attrs) do
+      {:ok, %{decision: "ask", task: task}} -> {:error, {:ask_user, task.id}}
+      {:ok, %{task: task}} -> {:ok, task}
+      {:error, reason} -> {:error, reason}
     end
   end
 
@@ -110,6 +171,20 @@ defmodule Joseph.Tasks do
     end
   end
 
+  ## Used by the coordinator alone
+
+  @doc """
+  Records `message` for the user as a `user_notified` event in the
+  coordinator's log. Only the coordinator contacts the user.
+  """
+  def notify_user(%Session{kind: "coordinator"} = caller, message) when is_binary(message) do
+    Sessions.append_event(caller.id, %{
+      type: "user_notified",
+      sender: sender(caller),
+      payload: %{message: message}
+    })
+  end
+
   ## Used by workers, about themselves
 
   def report_progress(%Session{} = caller, message, details \\ nil) do
@@ -149,6 +224,15 @@ defmodule Joseph.Tasks do
 
   def fail_task(%Session{} = caller, reason) do
     finish(caller, "failed", "task_failed", %{reason: reason})
+  end
+
+  @doc """
+  Tells the session upstream of `session` that the server has failed it,
+  for a failure the agent could not report itself.
+  """
+  def report_failure(%Session{} = session, reason) do
+    notify_upstream(session, "task_failed", %{reason: reason}, "task_failed:#{session.id}")
+    :ok
   end
 
   defp finish(caller, status, type, payload) do

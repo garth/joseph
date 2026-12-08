@@ -80,6 +80,7 @@ defmodule Joseph.Harness.ClaudeCodeTest do
     assert args =~ "--session-id\n#{native_id}\n"
     assert args =~ "--append-system-prompt\nBe a worker.\n"
     assert args =~ "--permission-mode\nauto\n--extra\n--\nFix it.\nThen test it.\n"
+    refute args =~ "--strict-mcp-config"
 
     assert read(dir, "env") =~ "JOSEPH_MCP_TOKEN=the-token"
 
@@ -109,6 +110,12 @@ defmodule Joseph.Harness.ClaudeCodeTest do
 
     state = dir |> Path.join("claude.json") |> File.read!() |> Jason.decode!()
     assert state["projects"][dir]["hasTrustDialogAccepted"] == true
+  end
+
+  test "a coordinator gets no tools of Claude Code's own",
+       %{dir: dir, session: session, context: context} do
+    assert {:ok, _} = ClaudeCode.start(session, nil, Map.put(context, :role, :coordinator))
+    assert read(dir, "args") =~ "--tools\n\n--strict-mcp-config\n"
   end
 
   test "a state file that cannot be read stops the launch",

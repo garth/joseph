@@ -82,11 +82,11 @@ defmodule Joseph.Sessions do
     Repo.all(query)
   end
 
-  @doc "The coordinator session, or `nil` if none has been created."
+  @doc "The coordinator session that is in use, or `nil` if there is none."
   def coordinator do
     Repo.one(
       from s in Session,
-        where: s.kind == "coordinator" and s.status != "archived",
+        where: s.kind == "coordinator" and s.status not in ^Session.closed_statuses(),
         order_by: [asc: s.created_at, asc: s.id],
         limit: 1
     )
@@ -226,9 +226,45 @@ defmodule Joseph.Sessions do
 
   def unsubscribe(session_id), do: Phoenix.PubSub.unsubscribe(@pubsub, topic(session_id))
 
+  @doc """
+  Subscribes the calling process to the events of every session, which
+  arrive as `{:session_event, %Event{}}`.
+  """
+  def subscribe_all, do: Phoenix.PubSub.subscribe(@pubsub, "sessions")
+
   @doc false
   def broadcast(%Event{} = event) do
     Phoenix.PubSub.broadcast(@pubsub, topic(event.session_id), {:session_event, event})
+    Phoenix.PubSub.broadcast(@pubsub, "sessions", {:session_event, event})
+  end
+
+  @doc """
+  The `permission_requested` events, of every session or of one, that
+  nobody has decided and that have not expired. Read from the log, so it
+  does not disturb the sessions' processes.
+  """
+  def open_permissions(session_id \\ nil) do
+    types = ["permission_requested", "permission_answered", "permission_expired"]
+
+    query =
+      from e in Event,
+        join: s in Session,
+        on: s.id == e.session_id,
+        where: e.type in ^types and s.status not in ^Session.closed_statuses(),
+        order_by: [e.inserted_at, e.session_id, e.seq]
+
+    query = if session_id, do: where(query, [e], e.session_id == ^session_id), else: query
+    events = Repo.all(query)
+
+    closed =
+      for %{type: type} = event <- events,
+          type != "permission_requested",
+          into: MapSet.new(),
+          do: {event.session_id, event.payload["request"]}
+
+    for %{type: "permission_requested"} = event <- events,
+        not MapSet.member?(closed, {event.session_id, event.seq}),
+        do: event
   end
 
   ## Inputs

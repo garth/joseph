@@ -24,18 +24,24 @@ import {Socket} from "phoenix"
 import {LiveSocket} from "phoenix_live_view"
 import {hooks as colocatedHooks} from "phoenix-colocated/joseph"
 import topbar from "../vendor/topbar"
+import {ScrollBottom, Composer, LocalTime} from "./hooks"
+import {TerminalHook} from "./terminal"
+import {Notifications, registerServiceWorker} from "./notifications"
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   params: {_csrf_token: csrfToken},
-  hooks: {...colocatedHooks},
+  hooks: {...colocatedHooks, ScrollBottom, Composer, LocalTime, Notifications, Terminal: TerminalHook},
 })
 
 // Show progress bar on live navigation and form submits
 topbar.config({barColors: {0: "#29d"}, shadowColor: "rgba(0, 0, 0, .3)"})
 window.addEventListener("phx:page-loading-start", _info => topbar.show(300))
 window.addEventListener("phx:page-loading-stop", _info => topbar.hide())
+
+// The service worker shows notifications and makes Joseph installable.
+window.addEventListener("load", () => registerServiceWorker())
 
 // connect if there are any LiveViews on the page
 liveSocket.connect()

@@ -34,7 +34,7 @@ end
 
 # Data locations. JOSEPH_RUNTIME_DIR holds per-session files for harnesses,
 # JOSEPH_SCRATCH_DIR holds scratch areas and JOSEPH_WORKSPACES_DIR holds git
-# worktrees.
+# worktrees. JOSEPH_CONFIG_DIR holds the runtime configuration (AGENTS.md).
 #
 # JOSEPH_REPOS lists the repositories tasks may work on, as name=path pairs
 # separated by colons: albaticket=/srv/git/albaticket:joseph=/srv/git/joseph
@@ -47,7 +47,10 @@ if config_env() != :test do
     runtime: System.get_env("JOSEPH_RUNTIME_DIR") || Path.join([runtime_dir, name, "sessions"]),
     scratch: System.get_env("JOSEPH_SCRATCH_DIR") || Path.join([data_dir, name, "scratch"]),
     workspaces:
-      System.get_env("JOSEPH_WORKSPACES_DIR") || Path.join([data_dir, name, "workspaces"])
+      System.get_env("JOSEPH_WORKSPACES_DIR") || Path.join([data_dir, name, "workspaces"]),
+    config:
+      System.get_env("JOSEPH_CONFIG_DIR") ||
+        Path.join([System.get_env("XDG_CONFIG_HOME") || Path.expand("~/.config"), name])
 
   if repos = System.get_env("JOSEPH_REPOS") do
     config :joseph,
@@ -61,25 +64,34 @@ if config_env() != :test do
   end
 
   if cli = System.get_env("JOSEPH_CLI"), do: config(:joseph, :cli, cli)
+
+  # The address push services may use to reach whoever runs this server:
+  # mailto:you@example.com or an https URL. Some services refuse a
+  # made-up one.
+  if contact = System.get_env("JOSEPH_PUSH_CONTACT"),
+    do: config(:joseph, :push_contact, contact)
+
+  # The coordinator's agent starts with the web server.
+  # JOSEPH_COORDINATOR=0 turns that off.
+  if System.get_env("JOSEPH_COORDINATOR") == "0",
+    do: config(:joseph, :coordinator, autostart: false)
 end
 
-if config_env() == :prod do
+# `joseph mcp`, `joseph signal` and `joseph permission` run from the release
+# with JOSEPH_CLI_COMMAND set. They only talk to the server's socket, so
+# they need none of what follows.
+if config_env() == :prod and System.get_env("JOSEPH_CLI_COMMAND") == nil do
   database_path =
     System.get_env("DATABASE_PATH") ||
       raise """
       environment variable DATABASE_PATH is missing.
-      For example: /etc/joseph/joseph.db
+      For example: /var/lib/joseph/joseph.db
       """
 
   config :joseph, Joseph.Repo,
     database: database_path,
     pool_size: String.to_integer(System.get_env("POOL_SIZE") || "5")
 
-  # The secret key base is used to sign/encrypt cookies and other secrets.
-  # A default value is used in config/dev.exs and config/test.exs but you
-  # want to use a different value for prod and you most likely don't want
-  # to check this value into version control, so we use an environment
-  # variable instead.
   secret_key_base =
     System.get_env("SECRET_KEY_BASE") ||
       raise """
@@ -87,21 +99,30 @@ if config_env() == :prod do
       You can generate one by calling: mix phx.gen.secret
       """
 
-  host = System.get_env("PHX_HOST") || "example.com"
+  # The address and port the web app listens on: this machine only, unless
+  # JOSEPH_LISTEN_ADDRESS says otherwise. Who can reach it is up to the
+  # user's network setup.
   port = String.to_integer(System.get_env("PORT") || "4000")
+
+  {:ok, ip} =
+    (System.get_env("JOSEPH_LISTEN_ADDRESS") || "127.0.0.1")
+    |> String.to_charlist()
+    |> :inet.parse_address()
+
+  # PHX_HOST is the name browsers use for the app. JOSEPH_ORIGINS lists
+  # further origins that may open its sockets, separated by commas, for
+  # when it is reached by more than one name: https://joseph.example,//10.0.0.5
+  host = System.get_env("PHX_HOST") || "localhost"
+
+  origins =
+    (System.get_env("JOSEPH_ORIGINS") || "") |> String.split(",", trim: true)
 
   config :joseph, :dns_cluster_query, System.get_env("DNS_CLUSTER_QUERY")
 
   config :joseph, JosephWeb.Endpoint,
-    url: [host: host, port: 443, scheme: "https"],
-    http: [
-      # Enable IPv6 and bind on all interfaces.
-      # Set it to  {0, 0, 0, 0, 0, 0, 0, 1} for local network only access.
-      # See the documentation on https://hexdocs.pm/bandit/Bandit.html#t:options/0
-      # for details about using IPv6 vs IPv4 and loopback vs public addresses.
-      ip: {0, 0, 0, 0, 0, 0, 0, 0},
-      port: port
-    ],
+    url: [host: host, port: port, scheme: "http"],
+    http: [ip: ip, port: port],
+    check_origin: ["//" <> host | origins],
     secret_key_base: secret_key_base
 
   # ## SSL Support

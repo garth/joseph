@@ -1,0 +1,257 @@
+// The terminal of a session: ghostty-web in the page, fed by the
+// "terminal:<session id>" channel. The code keeps to the part of the API
+// that xterm.js also has, so another renderer can take its place.
+
+import {Socket} from "phoenix"
+import {init, Terminal, FitAddon} from "../vendor/ghostty-web/ghostty-web.js"
+
+let ready = null
+let socket = null
+
+function connect() {
+  if (!socket) {
+    socket = new Socket("/socket")
+    socket.connect()
+  }
+  return socket
+}
+
+function bytes(base64) {
+  const text = atob(base64)
+  const out = new Uint8Array(text.length)
+  for (let i = 0; i < text.length; i++) out[i] = text.charCodeAt(i)
+  return out
+}
+
+function newClientId() {
+  if (window.crypto && crypto.randomUUID) return crypto.randomUUID()
+  return `${Date.now()}-${Math.random().toString(16).slice(2)}`
+}
+
+// What a terminal says back when a program asks it something: device
+// attributes, the cursor position, a mode or a colour. tmux has already
+// answered the program, so a second answer from the browser would reach
+// it as if it had been typed.
+const REPLY = new RegExp(
+  "^(?:" +
+    [
+      "\\x1b\\[[?>]?[\\d;]*c",
+      "\\x1b\\[\\d+;\\d+R",
+      "\\x1b\\[\\??\\d*n",
+      "\\x1b\\[\\?[\\d;]*\\$y",
+      "\\x1b\\[\\?[\\d;]*u",
+      "\\x1bP[^\\x1b]*\\x1b\\\\",
+      "\\x1b\\][^\\x07\\x1b]*(?:\\x07|\\x1b\\\\)",
+    ].join("|") +
+    ")+$"
+)
+
+// F3 with a modifier has the shape of a cursor position report.
+const MODIFIED_F3 = /^\x1b\[1;[2-8]R$/
+
+function isReply(data) {
+  return REPLY.test(data) && !MODIFIED_F3.test(data)
+}
+
+export const TerminalHook = {
+  async mounted() {
+    this.client = newClientId()
+    this.controller = null
+    this.screen = this.el.querySelector("[data-terminal-screen]")
+    this.stateEl = this.el.querySelector("[data-terminal-state]")
+    this.sizeEl = this.el.querySelector("[data-terminal-size]")
+    this.button = this.el.querySelector("[data-terminal-control]")
+
+    ready = ready || init()
+    await ready
+    if (this.gone) return
+
+    this.term = new Terminal({
+      fontSize: 13,
+      fontFamily: "ui-monospace, 'JetBrains Mono', 'Cascadia Code', Menlo, Consolas, monospace",
+      cursorBlink: true,
+      scrollback: 5000,
+      theme: {background: "#16161e", foreground: "#c0caf5", cursor: "#c0caf5"},
+    })
+    this.fit = new FitAddon()
+    this.term.loadAddon(this.fit)
+    this.term.open(this.screen)
+
+    this.term.onData(data => {
+      if (!this.joined || isReply(data) || !this.mayDrive()) return
+      this.channel.push("input", {data})
+    })
+
+    // ghostty-web drops a key that produces a character outside ASCII, such
+    // as é on a keyboard that has it, so those are sent from here.
+    this.term.attachCustomKeyEventHandler(event => {
+      if (event.type !== "keydown" || event.ctrlKey || event.metaKey || event.isComposing) return false
+      const characters = [...event.key]
+      if (characters.length !== 1 || characters[0].codePointAt(0) < 0x80) return false
+      if (this.joined && this.mayDrive()) this.channel.push("input", {data: event.key})
+      event.preventDefault()
+      return true
+    })
+
+    // The same characters can arrive as text with no key press, from an
+    // input method or an on-screen keyboard.
+    this.screen.addEventListener("beforeinput", event => {
+      if (event.inputType !== "insertText" || event.isComposing || !event.data) return
+      if (![...event.data].some(character => character.codePointAt(0) >= 0x80)) return
+      if (this.joined && this.mayDrive()) this.channel.push("input", {data: event.data})
+      event.preventDefault()
+      event.stopPropagation()
+    }, true)
+
+    this.button.addEventListener("click", () => {
+      const mine = this.controller === this.client
+      this.channel.push(mine ? "release_control" : "take_control", {})
+      this.term.focus()
+    })
+
+    this.reportMouse()
+
+    this.observer = new ResizeObserver(() => {
+      clearTimeout(this.resizeTimer)
+      this.resizeTimer = setTimeout(() => this.claimSize(), 150)
+    })
+    this.observer.observe(this.screen)
+
+    this.join()
+  },
+
+  join() {
+    this.channel = connect().channel(this.el.dataset.topic, {
+      token: this.el.dataset.token,
+      client: this.client,
+    })
+
+    this.channel.on("output", ({data}) => this.term.write(bytes(data)))
+    this.channel.on("resized", ({cols, rows}) => this.setSize(cols, rows))
+    this.channel.on("control", ({controller}) => this.setController(controller))
+    this.channel.on("closed", () => this.setState("The session has ended"))
+
+    // The same reply arrives again whenever the connection comes back, and
+    // its snapshot begins by resetting the terminal.
+    this.channel
+      .join()
+      .receive("ok", reply => {
+        this.joined = true
+        this.setSize(reply.cols, reply.rows)
+        this.term.write(bytes(reply.snapshot))
+        this.setController(reply.controller)
+        this.claimSize()
+      })
+      .receive("error", ({reason}) => {
+        this.joined = false
+        this.setState(reason === "not_running" ? "The agent is not running" : "Could not attach")
+        if (reason !== "not_running") this.channel.leave()
+      })
+  },
+
+  // ghostty-web does not tell the program about the mouse, so this does,
+  // in the SGR form, whenever the program has asked for mouse reports.
+  // Holding Shift leaves the mouse to the browser, for selecting text.
+  reportMouse() {
+    const tracking = event => this.joined && this.mayDrive() && this.term.hasMouseTracking() && !event.shiftKey
+
+    const send = (button, event, release = false) => {
+      const canvas = this.screen.querySelector("canvas") || this.screen
+      const box = canvas.getBoundingClientRect()
+      const clamp = (value, max) => Math.min(max, Math.max(1, value))
+      const x = clamp(Math.floor((event.clientX - box.left) / (box.width / this.term.cols)) + 1, this.term.cols)
+      const y = clamp(Math.floor((event.clientY - box.top) / (box.height / this.term.rows)) + 1, this.term.rows)
+      const code = button + (event.altKey ? 8 : 0) + (event.ctrlKey ? 16 : 0)
+      const report = `${code};${x};${y}`
+      if (button >= 32 && button < 64 && report === this.lastMotion) return
+      this.lastMotion = report
+      this.channel.push("input", {data: `\x1b[<${report}${release ? "m" : "M"}`})
+    }
+
+    this.term.attachCustomWheelEventHandler(event => {
+      if (!tracking(event)) return false
+      send(event.deltaY < 0 ? 64 : 65, event)
+      return true
+    })
+
+    this.pressed = null
+
+    this.screen.addEventListener("mousedown", event => {
+      if (!tracking(event) || event.button > 2) return
+      this.pressed = event.button
+      this.term.focus()
+      send(event.button, event)
+      event.stopPropagation()
+      event.preventDefault()
+    }, true)
+
+    this.onMouseUp = event => {
+      if (this.pressed === null) return
+      const button = this.pressed
+      this.pressed = null
+      if (this.joined) send(button, event, true)
+    }
+    window.addEventListener("mouseup", this.onMouseUp, true)
+
+    this.screen.addEventListener("mousemove", event => {
+      if (this.pressed === null || !tracking(event)) return
+      if (!this.term.getMode(1002) && !this.term.getMode(1003)) return
+      send(32 + this.pressed, event)
+      event.stopPropagation()
+    }, true)
+
+    this.screen.addEventListener("contextmenu", event => {
+      if (tracking(event)) event.preventDefault()
+    })
+  },
+
+  mayDrive() {
+    return this.controller === null || this.controller === this.client
+  },
+
+  // Asks for the pane to be the size of this window's terminal area.
+  claimSize() {
+    if (!this.joined || !this.mayDrive()) return
+    const size = this.fit.proposeDimensions()
+    if (!size || !size.cols || !size.rows) return
+    if (size.cols === this.term.cols && size.rows === this.term.rows) return
+    this.channel.push("resize", {cols: size.cols, rows: size.rows})
+  },
+
+  setSize(cols, rows) {
+    if (cols !== this.term.cols || rows !== this.term.rows) this.term.resize(cols, rows)
+    this.sizeEl.textContent = `${cols}×${rows}`
+  },
+
+  setController(controller) {
+    this.controller = controller
+    if (controller === null) {
+      this.setState("Attached")
+      this.button.textContent = "Take control"
+      this.button.disabled = false
+      this.claimSize()
+    } else if (controller === this.client) {
+      this.setState("You have control")
+      this.button.textContent = "Release control"
+      this.button.disabled = false
+      this.claimSize()
+    } else {
+      this.setState("Watching: another window has control")
+      this.button.textContent = "Take control"
+      this.button.disabled = false
+    }
+  },
+
+  setState(text) {
+    this.stateEl.textContent = text
+  },
+
+  destroyed() {
+    this.gone = true
+    clearTimeout(this.resizeTimer)
+    if (this.observer) this.observer.disconnect()
+    if (this.onMouseUp) window.removeEventListener("mouseup", this.onMouseUp, true)
+    if (this.channel) this.channel.leave()
+    if (this.term) this.term.dispose()
+  },
+}

@@ -1,0 +1,103 @@
+defmodule JosephWeb.LoginControllerTest do
+  use JosephWeb.ConnCase
+
+  alias Joseph.Auth
+
+  setup do
+    Auth.Throttle.succeeded()
+    :ok
+  end
+
+  defp link_token, do: Auth.create_login_link().url |> String.split("/") |> List.last()
+
+  @tag :logged_out
+  test "every page sends a browser that is not logged in to the login page", %{conn: conn} do
+    for path <- ["/", "/settings", "/sessions/#{Ecto.UUID.generate()}"] do
+      assert redirected_to(get(conn, path)) == "/login"
+    end
+  end
+
+  @tag :logged_out
+  test "the login page explains the link, and offers the password only when one is set",
+       %{conn: conn} do
+    html = conn |> get(~p"/login") |> html_response(200)
+    assert html =~ "joseph login"
+    refute html =~ "password-form"
+
+    :ok = Auth.set_password("correct horse battery")
+    assert conn |> get(~p"/login") |> html_response(200) =~ "password-form"
+  end
+
+  @tag :logged_out
+  test "a link is used only when the button is pressed", %{conn: conn} do
+    token = link_token()
+
+    assert conn |> get(~p"/login/link/#{token}") |> html_response(200) =~ "link-form"
+    assert Auth.login_link_valid?(token)
+
+    conn = post(conn, ~p"/login/link", login: %{token: token})
+    assert redirected_to(conn) == "/"
+    assert [%{method: "link"}] = Auth.list_devices()
+
+    assert conn |> get(~p"/") |> html_response(200) =~ "Coordinator"
+  end
+
+  @tag :logged_out
+  test "a link that has been used says so", %{conn: conn} do
+    token = link_token()
+    post(conn, ~p"/login/link", login: %{token: token})
+
+    assert conn |> get(~p"/login/link/#{token}") |> html_response(200) =~ "link-invalid"
+
+    html = build_conn() |> post(~p"/login/link", login: %{token: token}) |> html_response(200)
+    assert html =~ "link-invalid"
+    assert length(Auth.list_devices()) == 1
+  end
+
+  @tag :logged_out
+  test "the password logs in, and a wrong one does not", %{conn: conn} do
+    :ok = Auth.set_password("correct horse battery")
+
+    wrong = post(conn, ~p"/login", login: %{password: "nope"})
+    assert html_response(wrong, 401) =~ "That is not the password."
+    assert Auth.list_devices() == []
+
+    right = post(conn, ~p"/login", login: %{password: "correct horse battery"})
+    assert redirected_to(right) == "/"
+    assert [%{method: "password"}] = Auth.list_devices()
+  end
+
+  @tag :logged_out
+  test "too many wrong passwords have to wait", %{conn: conn} do
+    :ok = Auth.set_password("correct horse battery")
+    for _ <- 1..5, do: post(conn, ~p"/login", login: %{password: "nope"})
+
+    html =
+      conn |> post(~p"/login", login: %{password: "correct horse battery"}) |> html_response(401)
+
+    assert html =~ "Too many wrong passwords"
+  end
+
+  test "a logged-in browser skips the login page", %{conn: conn} do
+    assert redirected_to(get(conn, ~p"/login")) == "/"
+  end
+
+  test "logging out revokes the device", %{conn: conn, device: device} do
+    conn = delete(conn, ~p"/logout")
+    assert redirected_to(conn) == "/login"
+    assert Auth.list_devices() == []
+    assert Joseph.Repo.get(Auth.Device, device.id).revoked_at
+
+    assert redirected_to(get(conn, ~p"/")) == "/login"
+  end
+
+  test "names the browser from its user agent", %{conn: conn} do
+    agent =
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 19_0 like Mac OS X) AppleWebKit/605 Version/19.0 Mobile Safari/604"
+
+    assert conn |> put_req_header("user-agent", agent) |> JosephWeb.Auth.device_name() ==
+             "Safari on iPhone"
+
+    assert JosephWeb.Auth.device_name(conn) == "Browser"
+  end
+end

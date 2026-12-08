@@ -1,0 +1,264 @@
+# NixOS module for the Joseph server.
+#
+#   services.joseph.enable = true;
+#
+# Workers run on the host as `services.joseph.user`, with that user's
+# tools and logins. To give them yours, set `user` to your own account.
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+
+let
+  cfg = config.services.joseph;
+  inherit (lib)
+    mkEnableOption
+    mkIf
+    mkOption
+    types
+    ;
+
+  repos = lib.concatStringsSep ":" (lib.mapAttrsToList (name: path: "${name}=${path}") cfg.repos);
+
+  start = pkgs.writeShellScript "joseph-start" ''
+    set -eu
+    umask 077
+
+    # Made once and kept: the key that signs sessions and agents' tokens,
+    # and the cookie the release wants.
+    secret() {
+      if [ ! -s "$STATE_DIRECTORY/$1" ]; then
+        head -c 48 /dev/urandom | base64 | tr -d '\n' > "$STATE_DIRECTORY/$1"
+      fi
+      cat "$STATE_DIRECTORY/$1"
+    }
+
+    ${
+      if cfg.secretKeyBaseFile == null then
+        ''SECRET_KEY_BASE="$(secret secret_key_base)"''
+      else
+        ''SECRET_KEY_BASE="$(cat ${lib.escapeShellArg cfg.secretKeyBaseFile})"''
+    }
+    RELEASE_COOKIE="$(secret release_cookie)"
+    export SECRET_KEY_BASE RELEASE_COOKIE
+
+    # Agents get what the user would have in a login shell.
+    export PATH="$PATH:$HOME/.nix-profile/bin:/etc/profiles/per-user/$USER/bin:/run/wrappers/bin:/run/current-system/sw/bin"
+
+    mkdir -p ${
+      lib.escapeShellArgs [
+        cfg.paths.scratch
+        cfg.paths.workspaces
+        (dirOf cfg.paths.database)
+      ]
+    } "$RELEASE_TMP"
+
+    exec ${cfg.package}/bin/joseph start
+  '';
+in
+{
+  options.services.joseph = {
+    enable = mkEnableOption "Joseph, a coordinating agent that delegates work to sessions";
+
+    package = mkOption {
+      type = types.package;
+      description = "The Joseph package.";
+    };
+
+    user = mkOption {
+      type = types.str;
+      default = "joseph";
+      description = ''
+        The user the server and every agent run as. Agents have this user's
+        tools, files and logins. The default is an account made for
+        Joseph; name your own account to let agents work as you.
+      '';
+    };
+
+    group = mkOption {
+      type = types.str;
+      default = "joseph";
+      description = "The group the server runs as.";
+    };
+
+    listenAddress = mkOption {
+      type = types.str;
+      default = "127.0.0.1";
+      description = ''
+        The address the web app listens on. Joseph has no login of its
+        own, so only open it to a network you trust.
+      '';
+    };
+
+    port = mkOption {
+      type = types.port;
+      default = 4000;
+      description = "The port the web app listens on.";
+    };
+
+    host = mkOption {
+      type = types.str;
+      default = "localhost";
+      description = "The host name browsers use to reach the web app.";
+    };
+
+    origins = mkOption {
+      type = types.listOf types.str;
+      default = [ ];
+      example = [
+        "https://joseph.example"
+        "//10.0.0.5"
+      ];
+      description = "Further origins that may open the web app's sockets.";
+    };
+
+    paths = {
+      database = mkOption {
+        type = types.path;
+        default = "/var/lib/joseph/joseph.db";
+        description = "The SQLite database file.";
+      };
+      scratch = mkOption {
+        type = types.path;
+        default = "/var/lib/joseph/scratch";
+        description = "Where the scratch areas of tasks are made.";
+      };
+      workspaces = mkOption {
+        type = types.path;
+        default = "/var/lib/joseph/workspaces";
+        description = "Where the git worktrees of tasks are made.";
+      };
+      config = mkOption {
+        type = types.path;
+        default = "/var/lib/joseph/config";
+        description = ''
+          The runtime configuration folder, which holds the coordinator's
+          AGENTS.md. Point it at the `config/` folder of a writable
+          checkout of your host repository, not at a copy in the Nix store.
+        '';
+      };
+    };
+
+    repos = mkOption {
+      type = types.attrsOf types.path;
+      default = { };
+      example = {
+        albaticket = "/home/garth/src/albaticket";
+      };
+      description = ''
+        The repositories tasks may work on, by name. Each is a checkout
+        the user can write to; tasks get worktrees of it.
+      '';
+    };
+
+    secretKeyBaseFile = mkOption {
+      type = types.nullOr types.path;
+      default = null;
+      description = ''
+        A file holding the key that signs browser sessions and agents'
+        tokens, for use with sops-nix or agenix. When unset, a key is
+        made on first start and kept in the state directory.
+      '';
+    };
+
+    pushContact = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "mailto:you@example.com";
+      description = ''
+        The address push services may use to reach whoever runs this
+        server, as a `mailto:` or `https:` address. Notifications are
+        sent with it. Some push services refuse a made-up address, which
+        is what is used when this is unset.
+      '';
+    };
+
+    extraPackages = mkOption {
+      type = types.listOf types.package;
+      default = [ ];
+      example = lib.literalExpression "[ pkgs.claude-code ]";
+      description = "Packages added to the PATH of the server and its agents.";
+    };
+
+    environment = mkOption {
+      type = types.attrsOf types.str;
+      default = { };
+      description = "Further environment variables for the server and its agents.";
+    };
+  };
+
+  config = mkIf cfg.enable {
+    users.users = mkIf (cfg.user == "joseph") {
+      joseph = {
+        isSystemUser = true;
+        group = cfg.group;
+        home = "/var/lib/joseph";
+        shell = pkgs.bashInteractive;
+      };
+    };
+
+    users.groups = mkIf (cfg.group == "joseph") { joseph = { }; };
+
+    # `joseph login` for a person at a terminal. It talks to the server's
+    # socket, which only the user the server runs as can open, so run it
+    # as that user: `sudo -u joseph joseph login` with the default account.
+    environment.systemPackages = [
+      (pkgs.writeShellScriptBin "joseph" ''
+        export JOSEPH_MCP_SOCKET="''${JOSEPH_MCP_SOCKET:-/run/joseph/mcp.sock}"
+        exec ${cfg.package}/bin/joseph "$@"
+      '')
+    ];
+
+    systemd.services.joseph = {
+      description = "Joseph";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "network.target" ];
+
+      path = [
+        pkgs.tmux
+        pkgs.git
+        pkgs.coreutils
+      ]
+      ++ cfg.extraPackages;
+
+      environment = {
+        PHX_SERVER = "true";
+        PHX_HOST = cfg.host;
+        PORT = toString cfg.port;
+        JOSEPH_LISTEN_ADDRESS = cfg.listenAddress;
+        JOSEPH_ORIGINS = lib.concatStringsSep "," cfg.origins;
+        DATABASE_PATH = cfg.paths.database;
+        JOSEPH_SCRATCH_DIR = cfg.paths.scratch;
+        JOSEPH_WORKSPACES_DIR = cfg.paths.workspaces;
+        JOSEPH_CONFIG_DIR = cfg.paths.config;
+        JOSEPH_RUNTIME_DIR = "/run/joseph/sessions";
+        JOSEPH_MCP_SOCKET = "/run/joseph/mcp.sock";
+        JOSEPH_CLI = "${cfg.package}/bin/joseph";
+        JOSEPH_REPOS = repos;
+        RELEASE_TMP = "/run/joseph/release";
+        RELEASE_DISTRIBUTION = "none";
+        LANG = "C.UTF-8";
+      }
+      // lib.optionalAttrs (cfg.pushContact != null) { JOSEPH_PUSH_CONTACT = cfg.pushContact; }
+      // cfg.environment;
+
+      serviceConfig = {
+        ExecStart = start;
+        User = cfg.user;
+        Group = cfg.group;
+        StateDirectory = "joseph";
+        StateDirectoryMode = "0750";
+        RuntimeDirectory = "joseph";
+        RuntimeDirectoryMode = "0700";
+        WorkingDirectory = "%S/joseph";
+        Restart = "on-failure";
+        RestartSec = 5;
+        # Stopping the server leaves the agents running in tmux; the server
+        # finds them again when it starts.
+        KillMode = "process";
+      };
+    };
+  };
+}

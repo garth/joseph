@@ -153,17 +153,6 @@ defmodule Joseph.WorkspacesTest do
       assert git!(workspace.path, ["branch", "--show-current"]) == "old-work"
     end
 
-    test "a workspace a session is working in is refused", %{coordinator: coordinator} do
-      spec = %{type: "repo", repo: "app", branch: "one"}
-      {:ok, first} = Tasks.start_task(coordinator, %{brief: "a", workspace: spec})
-
-      assert {:error, {:workspace_in_use, id}} =
-               Tasks.start_task(coordinator, %{brief: "b", workspace: spec})
-
-      assert id == first.id
-      assert length(Tasks.list_tasks()) == 1
-    end
-
     test "a later task joins the worktree, which lasts until both are archived",
          %{source: source, coordinator: coordinator} do
       spec = %{type: "repo", repo: "app", branch: "one"}
@@ -203,6 +192,35 @@ defmodule Joseph.WorkspacesTest do
       assert last_event(task, "workspace_kept").payload["reason"] =~ "modified or untracked"
     end
 
+    test "a kept worktree is removed by a later sweep once its work is committed",
+         %{coordinator: coordinator} do
+      {:ok, task} =
+        Tasks.start_task(coordinator, %{brief: "a", workspace: %{type: "repo", repo: "app"}})
+
+      workspace = Workspaces.get(task.workspace_id)
+      File.write!(Path.join(workspace.path, "README.md"), "changed\n")
+      finish_and_archive(coordinator, task)
+
+      assert Workspaces.sweep() == []
+      assert File.dir?(workspace.path)
+
+      git!(workspace.path, [
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "--quiet",
+        "-am",
+        "second"
+      ])
+
+      assert [%Workspace{id: id}] = Workspaces.sweep()
+      assert id == workspace.id
+      refute File.exists?(workspace.path)
+      assert last_event(task, "workspace_removed").payload["reason"] == "retried"
+    end
+
     test "bad requests create nothing", %{coordinator: coordinator} do
       start = fn spec -> Tasks.start_task(coordinator, %{brief: "a", workspace: spec}) end
 
@@ -235,11 +253,13 @@ defmodule Joseph.WorkspacesTest do
 
       assert File.dir?(path)
 
-      assert {:error, "task " <> _} =
+      assert {:ok, %{task: %{id: id}, decision: "joined", rule: "delegation.when_busy=queue"}} =
                Tools.call(coordinator, "start_task", %{
                  "brief" => "b",
                  "workspace" => %{"type" => "repo", "repo" => "app", "branch" => "two"}
                })
+
+      assert id == task.id
 
       assert {:error, "no repository called nope is configured"} =
                Tools.call(coordinator, "start_task", %{

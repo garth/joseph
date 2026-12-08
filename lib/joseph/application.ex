@@ -16,11 +16,15 @@ defmodule Joseph.Application do
       {Phoenix.PubSub, name: Joseph.PubSub},
       {Registry, keys: :unique, name: Joseph.Sessions.Registry},
       {DynamicSupervisor, name: Joseph.Sessions.Supervisor, strategy: :one_for_one},
+      {Registry, keys: :unique, name: Joseph.Terminal.Registry},
+      {DynamicSupervisor, name: Joseph.Terminal.Supervisor, strategy: :one_for_one},
+      Joseph.Auth.Throttle,
+      Joseph.Tasks.Dispatcher,
       Joseph.Sessions.Boot,
       {Joseph.MCP.Server, socket: Joseph.MCP.socket_path()}
     ]
 
-    children = children ++ sweeper() ++ [JosephWeb.Endpoint]
+    children = children ++ sweeper() ++ notifier() ++ [JosephWeb.Endpoint]
 
     # See https://hexdocs.pm/elixir/Supervisor.html
     # for other strategies and supported options
@@ -34,6 +38,15 @@ defmodule Joseph.Application do
   def config_change(changed, _new, removed) do
     JosephWeb.Endpoint.config_change(changed, removed)
     :ok
+  end
+
+  # Tests call the notifier's functions themselves.
+  defp notifier do
+    if Application.get_env(:joseph, :push_notifier, true) do
+      [{Task.Supervisor, name: Joseph.Push.TaskSupervisor}, Joseph.Push.Notifier]
+    else
+      []
+    end
   end
 
   defp sweeper do

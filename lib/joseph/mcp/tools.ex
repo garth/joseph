@@ -25,14 +25,21 @@ defmodule Joseph.MCP.Tools do
       name: "start_task",
       roles: [:coordinator, :ops],
       description:
-        "Start a new worker session for a piece of work. The brief should give the goal, " <>
-          "context, acceptance criteria and what to report back.",
+        "Delegate a piece of work. The brief should give the goal, context, acceptance " <>
+          "criteria and what to report back. The result's decision says what happened: " <>
+          "started (a new session has the brief), queued (a new session waits and starts " <>
+          "by itself), joined (the brief went to the session already working in that " <>
+          "workspace) or ask (nothing was done; ask the user what they want).",
       inputSchema: %{
         type: "object",
         properties: %{
           brief: %{type: "string", description: "What the worker should do."},
           name: %{type: "string", description: "Short name shown in task lists."},
           harness: %{type: "string", description: "Harness to run the worker in."},
+          priority: %{
+            type: "integer",
+            description: "Tasks that have to wait start in order of priority, highest first."
+          },
           workspace: %{
             type: "object",
             description:
@@ -108,6 +115,18 @@ defmodule Joseph.MCP.Tools do
         type: "object",
         properties: %{task_id: @string, idempotency_key: @key},
         required: ["task_id"]
+      }
+    },
+    %{
+      name: "notify_user",
+      roles: [:coordinator],
+      description:
+        "Say something to the user. This is the only way they read what you write: " <>
+          "answers, questions and summaries all go through it.",
+      inputSchema: %{
+        type: "object",
+        properties: %{message: %{type: "string", description: "Markdown text for the user."}},
+        required: ["message"]
       }
     },
     %{
@@ -201,10 +220,11 @@ defmodule Joseph.MCP.Tools do
   end
 
   defp run(caller, "start_task", args) do
-    Tasks.start_task(caller, %{
+    Tasks.delegate(caller, %{
       brief: args["brief"],
       name: args["name"],
       harness: args["harness"],
+      priority: if(is_integer(args["priority"]), do: args["priority"]),
       workspace: workspace_spec(args["workspace"])
     })
   end
@@ -231,6 +251,8 @@ defmodule Joseph.MCP.Tools do
 
   defp run(caller, "archive_task", args),
     do: Tasks.archive_task(caller, args["task_id"], opts(args))
+
+  defp run(caller, "notify_user", args), do: Tasks.notify_user(caller, args["message"])
 
   defp run(caller, "report_progress", args) do
     Tasks.report_progress(caller, args["message"], args["details"])
@@ -263,6 +285,10 @@ defmodule Joseph.MCP.Tools do
   end
 
   defp result({:ok, %Session{} = task}), do: {:ok, %{task: task(task)}}
+
+  defp result({:ok, %{task: %Session{} = task, decision: decision, rule: rule}}),
+    do: {:ok, %{task: task(task), decision: decision, rule: rule}}
+
   defp result({:ok, %Input{} = input}), do: {:ok, %{input: input(input)}}
   defp result({:ok, %Event{} = event}), do: {:ok, %{event: event(event)}}
   defp result({:ok, tasks}) when is_list(tasks), do: {:ok, %{tasks: Enum.map(tasks, &task/1)}}
@@ -307,8 +333,8 @@ defmodule Joseph.MCP.Tools do
   defp message({:unsupported_workspace_type, type}),
     do: "workspaces of type #{type} are not supported yet"
 
-  defp message({:workspace_in_use, id}),
-    do: "task #{id} is working in that workspace; send the work to it with send_to_task"
+  defp message({:invalid_policy, problems}),
+    do: "the delegation policy in AGENTS.md is not valid: " <> Enum.join(problems, "; ")
 
   defp message({:workspace_exists, repo, branch}),
     do: "a workspace for #{branch} in #{repo} was created at the same moment; try again"

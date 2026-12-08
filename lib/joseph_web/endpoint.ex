@@ -8,12 +8,16 @@ defmodule JosephWeb.Endpoint do
     store: :cookie,
     key: "_joseph_key",
     signing_salt: "qgodERxL",
-    same_site: "Lax"
+    same_site: "Lax",
+    # A browser stays logged in for this long without being used.
+    max_age: 60 * 24 * 60 * 60
   ]
 
   socket "/live", Phoenix.LiveView.Socket,
     websocket: [connect_info: [session: @session_options]],
     longpoll: [connect_info: [session: @session_options]]
+
+  socket "/socket", JosephWeb.UserSocket, websocket: true, longpoll: false
 
   # Serve at "/" the static files from "priv/static" directory.
   #

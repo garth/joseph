@@ -33,6 +33,35 @@ defmodule JosephWeb.ConnCase do
 
   setup tags do
     Joseph.DataCase.setup_sandbox(tags)
-    {:ok, conn: Phoenix.ConnTest.build_conn()}
+    conn = Phoenix.ConnTest.build_conn()
+
+    # Tests act as a logged-in browser unless tagged `:logged_out`.
+    if tags[:logged_out] do
+      {:ok, conn: conn}
+    else
+      {conn, device} = log_in(conn)
+      {:ok, conn: conn, device: device}
+    end
+  end
+
+  @doc "Logs the connection in as a new device, the way a login link does."
+  def log_in(conn, method \\ "link") do
+    {:ok, device, token} =
+      case method do
+        "link" ->
+          "/login/link/" <> link = URI.parse(Joseph.Auth.create_login_link().url).path
+          Joseph.Auth.redeem_login_link(link, "Test browser")
+
+        "password" ->
+          :ok = Joseph.Auth.set_password("correct horse battery")
+          Joseph.Auth.log_in_with_password("correct horse battery", "Test browser")
+      end
+
+    conn =
+      conn
+      |> Phoenix.ConnTest.init_test_session(%{})
+      |> Plug.Conn.put_session("device_token", token)
+
+    {conn, device}
   end
 end

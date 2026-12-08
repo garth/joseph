@@ -1,32 +1,20 @@
 defmodule Mix.Tasks.Joseph.Mcp do
-  @shortdoc "Runs the MCP stdio bridge to a running Joseph server"
+  @shortdoc "Runs `joseph mcp` from a source checkout"
 
   @moduledoc """
-  Connects standard input and output to the MCP socket of a running Joseph
-  server. This is the development form of `joseph mcp`.
-
-      JOSEPH_MCP_TOKEN=... mix joseph.mcp
-
-  `JOSEPH_MCP_SOCKET` overrides the socket path from the configuration. Get
-  a token for a session with `Joseph.MCP.token(session_id)` in the server's
-  shell.
+  The development form of `joseph mcp`. See `Joseph.CLI`.
   """
 
   use Mix.Task
 
   @impl true
-  def run(_args) do
-    # Standard output carries the protocol, so Mix must not print to it.
+  def run(args) do
     Mix.shell(Mix.Shell.Quiet)
     Mix.Task.run("app.config")
 
-    case Joseph.MCP.Bridge.run() do
-      :ok ->
-        :ok
-
-      {:error, reason} ->
-        IO.puts(:stderr, "joseph mcp: #{inspect(reason)}")
-        exit({:shutdown, 1})
+    case Joseph.CLI.run(["mcp" | args]) do
+      0 -> :ok
+      status -> exit({:shutdown, status})
     end
   end
 end

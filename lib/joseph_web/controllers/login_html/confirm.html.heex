@@ -1,0 +1,26 @@
+<Layouts.auth flash={@flash}>
+  <div :if={@valid?} id="link-valid">
+    <h1 class="text-lg font-semibold tracking-tight">Log in on this device?</h1>
+    <p class="mt-2 text-sm text-base-content/70">
+      This browser will stay logged in to Joseph until you log it out.
+    </p>
+    <.form for={%{}} as={:login} action={~p"/login/link"} id="link-form" class="mt-5">
+      <input type="hidden" name="login[token]" value={@token} />
+      <.action id="link-submit" variant="primary" type="submit" class="w-full">
+        Log in
+      </.action>
+    </.form>
+  </div>
+
+  <div :if={!@valid?} id="link-invalid">
+    <h1 class="text-lg font-semibold tracking-tight">This link no longer works</h1>
+    <p class="mt-2 text-sm text-base-content/70">
+      A login link works once, for five minutes. Run
+      <code class="rounded bg-base-200 px-1 py-0.5 text-xs">joseph login</code>
+      again for a new one.
+    </p>
+    <.link navigate={~p"/login"} class="mt-4 inline-block text-sm text-primary hover:underline">
+      Back to the login page
+    </.link>
+  </div>
+</Layouts.auth>

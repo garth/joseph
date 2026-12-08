@@ -2,45 +2,49 @@
 
 Joseph is a self-hosted system with one coordinating agent you talk to. The coordinator delegates all real work to separate worker sessions, tracks them, and reports back with summaries. It is agent-agnostic: any MCP-capable agent can act as coordinator, and any supported harness (Claude Code, Codex, Gemini CLI, …) can run as a worker.
 
-The full design is in [docs/design-spec.md](docs/design-spec.md).
+The full design is in [docs/design-spec.md](docs/design-spec.md). Installing, logging in and configuring are covered in [docs/setup.md](docs/setup.md).
 
 ## Status
 
-Pre-MVP. The repository currently holds the design spec and an unmodified Phoenix application skeleton. Nothing from the spec is implemented yet. Phase 1 (the core loop) is the current target:
+Pre-MVP. Phase 1 (the core loop) is built:
 
 - Session processes with an append-only event log and input queue in SQLite
 - MCP server over stdio (task and worker-reporting tools)
-- Claude Code adapter running in tmux inside a Nix-built Docker image
-- Coordinator session with AGENTS.md delegation policy enforced by the server
-- LiveView dashboard and session view with a multi-attach terminal
+- Claude Code adapter running workers in tmux on the host, in `scratch` areas or git worktrees
+- Coordinator session with the AGENTS.md delegation policy enforced by the server
+- LiveView dashboard and session page with a shared terminal
+- Login by a link from the terminal (QR code or address) or an optional password
+- Web Push notifications, and an installable web app
 - NixOS module `services.joseph`
 
-See [MVP scope and roadmap](docs/design-spec.md#mvp-scope-and-roadmap) for the later phases.
+It has been run in development, not yet as an installed service. See [MVP scope and roadmap](docs/design-spec.md#mvp-scope-and-roadmap) for the later phases.
 
 ## How it fits together
 
 - **Sessions** are the unit of everything. The coordinator conversation, each worker task and long-running sessions such as `ops` share one model: an append-only, numbered event stream plus an input queue, owned by the server.
 - **Clients** (web app, phone, voice, agents over MCP) attach to sessions, replay from a sequence number and send input. They hold no state.
 - **The coordinator** has no shell, file or browser tools. It can only start, message, inspect and cancel sessions, so all work is delegated. Its policy lives in an AGENTS.md whose YAML front matter the server enforces.
-- **Workers** run in containers behind a small harness adapter and report back through the same MCP server.
+- **Workers** run on the host as the user the server runs as, behind a small harness adapter, and report back through the same MCP server.
 - **Workspaces** (`repo`, `scratch`, `named`, `none`) are separate from sessions; outputs worth keeping go to the vault.
 
 ## Tech stack
 
-Elixir/OTP and Phoenix: one GenServer per session, Phoenix.PubSub for fan-out, Phoenix.Presence for who is attached, Ecto with SQLite (WAL mode) for persistence, LiveView for the web UI, tmux for worker terminals. NixOS is the reference host.
+Elixir/OTP and Phoenix: one GenServer per session, Phoenix.PubSub for fan-out, Ecto with SQLite (WAL mode) for persistence, LiveView for the web UI, tmux for worker terminals and ghostty-web to show them in the browser. NixOS is the reference host.
 
 ## Development
 
-Requirements: Elixir 1.15 or later with Erlang/OTP, and SQLite. tmux and Docker are needed once worker sessions exist.
+Requirements: Elixir 1.15 or later with Erlang/OTP, SQLite, tmux and git. Running real workers also needs Claude Code, logged in.
 
 ```sh
 mix setup          # fetch deps, create and migrate the database, build assets
 mix phx.server     # start the app at http://localhost:4000
+bin/joseph login   # print a login link for your browser
 mix test           # run the tests
 mix precommit      # compile with warnings as errors, format, test
+nix build .#joseph # build the release with Nix
 ```
 
-The development database is `joseph_dev.db` in the project root and is ignored by git.
+The development database is `joseph_dev.db` in the project root and is ignored by git. `mix phx.server` starts the coordinator's agent, which is a real Claude Code session; `JOSEPH_COORDINATOR=0` turns that off. After changing dependencies, update the `hash` in `nix/package.nix`.
 
 ## Licence and contributions
 

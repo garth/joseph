@@ -1,0 +1,195 @@
+defmodule Joseph.Policy do
+  @moduledoc """
+  The delegation policy: the YAML front matter of the coordinator's
+  AGENTS.md, which the server enforces, and the markdown body, which goes
+  to the coordinator as guidance.
+
+  The file is `AGENTS.md` in the config location (`Joseph.Paths.get(:config)`).
+  It is read each time it is needed, so an edit takes effect on the next
+  task. Without a file, the starter template that ships with Joseph
+  applies. A file that cannot be read as a policy is an error, and no task
+  starts until it is fixed.
+
+  Enforced so far:
+
+    * `delegation.default_harness`
+    * `delegation.reuse`: `new`, `per-workspace` or `per-topic`. The server
+      has no notion of a topic, so `per-topic` is enforced as
+      `per-workspace` and the rest is left to the coordinator.
+    * `delegation.when_busy`: `queue`, `new-session` or `ask`
+    * `delegation.max_concurrent`: how many tasks may be in a turn at
+      once. `0` means no limit.
+    * `workspaces.default` and `workspaces.scratch_ttl`
+
+  Other keys are accepted and ignored.
+  """
+
+  alias Joseph.Paths
+  alias Joseph.Sessions.Session
+
+  @reuse ~w(new per-workspace per-topic)
+  @when_busy ~w(queue new-session ask)
+
+  defstruct default_harness: "claude-code",
+            reuse: "per-workspace",
+            when_busy: "queue",
+            max_concurrent: 4,
+            default_workspace: "scratch",
+            scratch_ttl: 7 * 24 * 60 * 60,
+            body: "",
+            version: nil
+
+  @type t :: %__MODULE__{}
+
+  def path, do: Path.join(Paths.get(:config), "AGENTS.md")
+
+  @doc "Reads the policy. Returns `{:ok, policy}` or `{:error, {:invalid_policy, problems}}`."
+  def load do
+    case File.read(path()) do
+      {:ok, text} ->
+        parse(text)
+
+      {:error, :enoent} ->
+        parse(File.read!(template()))
+
+      {:error, reason} ->
+        {:error, {:invalid_policy, ["#{path()}: #{:file.format_error(reason)}"]}}
+    end
+  end
+
+  @doc "The starter AGENTS.md that ships with Joseph."
+  def template, do: Application.app_dir(:joseph, "priv/templates/AGENTS.md")
+
+  @doc "Reads a policy from the text of an AGENTS.md."
+  def parse(text) when is_binary(text) do
+    with {:ok, yaml, body} <- split(text),
+         {:ok, data} <- read_yaml(yaml) do
+      delegation = section(data, "delegation")
+      workspaces = section(data, "workspaces")
+      defaults = %__MODULE__{}
+
+      fields = [
+        default_harness:
+          string(delegation, "delegation.default_harness", defaults.default_harness),
+        reuse: one_of(delegation, "delegation.reuse", @reuse, defaults.reuse),
+        when_busy: one_of(delegation, "delegation.when_busy", @when_busy, defaults.when_busy),
+        max_concurrent: count(delegation, "delegation.max_concurrent", defaults.max_concurrent),
+        default_workspace:
+          one_of(workspaces, "workspaces.default", ~w(scratch), defaults.default_workspace),
+        scratch_ttl: duration(workspaces, "workspaces.scratch_ttl", defaults.scratch_ttl)
+      ]
+
+      case for {_field, {:error, problem}} <- fields, do: problem do
+        [] ->
+          values = for {field, {:ok, value}} <- fields, do: {field, value}
+          {:ok, struct(%__MODULE__{body: String.trim(body), version: version(text)}, values)}
+
+        problems ->
+          {:error, {:invalid_policy, problems}}
+      end
+    end
+  end
+
+  @doc """
+  Decides what a request for a task does, given `occupant`: the session
+  that already holds the workspace the task asks for, or `nil`.
+
+  Returns `{action, rule}`, where `rule` names the setting that decided
+  and `action` is one of:
+
+    * `:new`: a new session, started as soon as the limits allow
+    * `:behind`: a new session that waits until the occupant has finished
+    * `:join`: the request goes into the occupant's queue
+    * `:ask`: nothing happens, and the coordinator is told to ask the user
+  """
+  def decide(%__MODULE__{}, nil), do: {:new, "workspace is free"}
+
+  def decide(%__MODULE__{reuse: "new"}, %Session{}), do: {:behind, "delegation.reuse=new"}
+
+  def decide(%__MODULE__{reuse: reuse, when_busy: when_busy}, %Session{status: status}) do
+    cond do
+      status not in ["queued", "starting", "running"] -> {:join, "delegation.reuse=#{reuse}"}
+      when_busy == "queue" -> {:join, "delegation.when_busy=queue"}
+      when_busy == "new-session" -> {:behind, "delegation.when_busy=new-session"}
+      when_busy == "ask" -> {:ask, "delegation.when_busy=ask"}
+    end
+  end
+
+  @doc "Whether another task may start a turn when `running` already are in one."
+  def room?(%__MODULE__{max_concurrent: 0}, _running), do: true
+  def room?(%__MODULE__{max_concurrent: max}, running), do: running < max
+
+  defp split(text) do
+    case Regex.run(~r/\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n(.*))?\z/s, text) do
+      [_, yaml] -> {:ok, yaml, ""}
+      [_, yaml, body] -> {:ok, yaml, body}
+      nil -> {:ok, "", text}
+    end
+  end
+
+  defp read_yaml(yaml) do
+    case YamlElixir.read_from_string(yaml) do
+      {:ok, %{} = data} ->
+        {:ok, data}
+
+      {:ok, nil} ->
+        {:ok, %{}}
+
+      {:ok, _other} ->
+        {:error, {:invalid_policy, ["the front matter must be a mapping"]}}
+
+      {:error, error} ->
+        {:error, {:invalid_policy, ["front matter: " <> Exception.message(error)]}}
+    end
+  end
+
+  defp section(data, key) do
+    case data[key] do
+      %{} = section -> section
+      _ -> %{}
+    end
+  end
+
+  defp key(name), do: name |> String.split(".") |> List.last()
+
+  defp string(section, name, default) do
+    case Map.get(section, key(name), default) do
+      value when is_binary(value) and value != "" -> {:ok, value}
+      other -> {:error, "#{name} must be a string, not #{inspect(other)}"}
+    end
+  end
+
+  defp one_of(section, name, allowed, default) do
+    value = Map.get(section, key(name), default)
+
+    if value in allowed,
+      do: {:ok, value},
+      else: {:error, "#{name} must be one of #{Enum.join(allowed, ", ")}, not #{inspect(value)}"}
+  end
+
+  defp count(section, name, default) do
+    case Map.get(section, key(name), default) do
+      value when is_integer(value) and value >= 0 -> {:ok, value}
+      other -> {:error, "#{name} must be a whole number of 0 or more, not #{inspect(other)}"}
+    end
+  end
+
+  @units %{"s" => 1, "m" => 60, "h" => 3600, "d" => 86_400}
+
+  defp duration(section, name, default) do
+    value = Map.get(section, key(name), default)
+
+    with false <- is_integer(value) and value >= 0,
+         true <- is_binary(value),
+         [_, number, unit] <- Regex.run(~r/\A(\d+)([smhd])\z/, value) do
+      {:ok, String.to_integer(number) * @units[unit]}
+    else
+      true -> {:ok, value}
+      _ -> {:error, "#{name} must be a time such as 7d, 12h or 30m, not #{inspect(value)}"}
+    end
+  end
+
+  defp version(text) do
+    :sha256 |> :crypto.hash(text) |> Base.encode16(case: :lower) |> String.slice(0, 12)
+  end
+end

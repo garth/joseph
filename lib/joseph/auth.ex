@@ -1,0 +1,206 @@
+defmodule Joseph.Auth do
+  @moduledoc """
+  Who may use the web app.
+
+  Joseph has one user. There are two ways to log a browser in:
+
+    * A login link, made by running `joseph login` on the machine the
+      server runs on. Being able to run it shows that the person can log
+      in to that machine. The link works once and for a few minutes, and
+      the command shows it as a QR code as well as text.
+    * The password, if the user has set one in their preferences. There is
+      none until they do.
+
+  A browser that has logged in is a device. It holds a random token in its
+  session cookie; the server keeps the token's hash, so a device can be
+  revoked and a copy of the database does not let anyone in. The device's
+  ID is what events record as the `device` behind an action.
+  """
+
+  import Ecto.Query
+
+  alias Joseph.Auth.{Credential, Device, LoginLink, Throttle}
+  alias Joseph.Repo
+
+  @link_lifetime 5 * 60
+  @min_password 10
+  @default_iterations 600_000
+
+  ## Login links
+
+  @doc """
+  Makes a login link. `base` is the address the browser will use for the
+  web app, when that is not the one the server is configured with.
+  Returns `%{url: url, expires_at: time}`.
+  """
+  def create_login_link(base \\ nil) do
+    token = random_token()
+    expires_at = DateTime.add(DateTime.utc_now(), @link_lifetime)
+    Repo.delete_all(from l in LoginLink, where: l.expires_at < ^DateTime.utc_now())
+    Repo.insert!(%LoginLink{token_hash: hash(token), expires_at: expires_at})
+
+    base = String.trim_trailing(base || JosephWeb.Endpoint.url(), "/")
+    %{url: base <> "/login/link/" <> token, expires_at: expires_at}
+  end
+
+  @doc "Whether `token` is a login link that can still be used."
+  def login_link_valid?(token) when is_binary(token) do
+    now = DateTime.utc_now()
+
+    Repo.exists?(
+      from l in LoginLink,
+        where: l.token_hash == ^hash(token) and is_nil(l.used_at) and l.expires_at > ^now
+    )
+  end
+
+  @doc """
+  Uses a login link and registers the browser as a device. Returns
+  `{:ok, device, device_token}` or `{:error, :invalid}`. A link works once.
+  """
+  def redeem_login_link(token, device_name) when is_binary(token) do
+    now = DateTime.utc_now()
+
+    {used, _} =
+      Repo.update_all(
+        from(l in LoginLink,
+          where: l.token_hash == ^hash(token) and is_nil(l.used_at) and l.expires_at > ^now
+        ),
+        set: [used_at: now]
+      )
+
+    if used == 1, do: create_device(device_name, "link"), else: {:error, :invalid}
+  end
+
+  ## Password
+
+  def password_set?, do: Repo.exists?(Credential)
+
+  @doc "Sets or replaces the password. It must have at least #{@min_password} characters."
+  def set_password(password) when is_binary(password) do
+    if String.length(password) < @min_password do
+      {:error, {:too_short, @min_password}}
+    else
+      salt = :crypto.strong_rand_bytes(16)
+      iterations = Application.get_env(:joseph, :password_iterations, @default_iterations)
+
+      Repo.insert!(
+        %Credential{
+          id: 1,
+          salt: Base.encode64(salt),
+          iterations: iterations,
+          password_hash: derive(password, salt, iterations)
+        },
+        on_conflict: {:replace, [:salt, :iterations, :password_hash, :updated_at]},
+        conflict_target: :id
+      )
+
+      :ok
+    end
+  end
+
+  def remove_password do
+    Repo.delete_all(Credential)
+    :ok
+  end
+
+  @doc "Whether `password` is the password. False when none is set."
+  def password_valid?(password) when is_binary(password) do
+    case Repo.one(Credential) do
+      nil ->
+        # The same work as a real check, so the answer's timing does not
+        # say whether a password is set.
+        derive(password, "no password is set", @default_iterations)
+        false
+
+      credential ->
+        expected = credential.password_hash
+        given = derive(password, Base.decode64!(credential.salt), credential.iterations)
+        Plug.Crypto.secure_compare(given, expected)
+    end
+  end
+
+  @doc """
+  Logs a browser in with the password. Returns `{:ok, device, device_token}`,
+  `{:error, :invalid}`, or `{:error, {:wait, seconds}}` after too many
+  wrong passwords (see `Joseph.Auth.Throttle`).
+  """
+  def log_in_with_password(password, device_name) when is_binary(password) do
+    with :ok <- Throttle.check() do
+      if password_valid?(password) do
+        Throttle.succeeded()
+        create_device(device_name, "password")
+      else
+        Throttle.failed()
+        {:error, :invalid}
+      end
+    else
+      {:wait, seconds} -> {:error, {:wait, seconds}}
+    end
+  end
+
+  ## Devices
+
+  @doc "The device that holds `token`, unless it has been revoked."
+  def get_device_by_token(token) when is_binary(token) do
+    Repo.one(from d in Device, where: d.token_hash == ^hash(token) and is_nil(d.revoked_at))
+  end
+
+  def get_device_by_token(_token), do: nil
+
+  @doc "Notes that a device has just been used, at most once a minute."
+  def touch(%Device{} = device) do
+    now = DateTime.utc_now()
+
+    if device.last_seen_at == nil or DateTime.diff(now, device.last_seen_at) > 60 do
+      Repo.update_all(from(d in Device, where: d.id == ^device.id), set: [last_seen_at: now])
+    end
+
+    :ok
+  end
+
+  @doc "Devices that can still log in, most recently used first."
+  def list_devices do
+    Repo.all(
+      from d in Device,
+        where: is_nil(d.revoked_at),
+        order_by: [desc: coalesce(d.last_seen_at, d.inserted_at), desc: d.id]
+    )
+  end
+
+  @doc "Logs a device out for good and closes any page it has open."
+  def revoke_device(id) do
+    {count, _} =
+      Repo.update_all(
+        from(d in Device, where: d.id == ^id and is_nil(d.revoked_at)),
+        set: [revoked_at: DateTime.utc_now()]
+      )
+
+    if count == 1, do: JosephWeb.Endpoint.broadcast(live_socket_id(id), "disconnect", %{})
+    :ok
+  end
+
+  @doc "The ID that names every live page of a device, for disconnecting them."
+  def live_socket_id(device_id), do: "devices:" <> device_id
+
+  defp create_device(name, method) do
+    token = random_token()
+
+    device =
+      Repo.insert!(%Device{
+        name: name |> to_string() |> String.slice(0, 80),
+        method: method,
+        token_hash: hash(token),
+        last_seen_at: DateTime.utc_now()
+      })
+
+    {:ok, device, token}
+  end
+
+  defp random_token, do: 32 |> :crypto.strong_rand_bytes() |> Base.url_encode64(padding: false)
+
+  defp hash(token), do: :sha256 |> :crypto.hash(token) |> Base.encode16(case: :lower)
+
+  defp derive(password, salt, iterations) do
+    :sha256 |> :crypto.pbkdf2_hmac(password, salt, iterations, 32) |> Base.encode64()
+  end
+end

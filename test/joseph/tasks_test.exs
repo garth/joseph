@@ -62,7 +62,7 @@ defmodule Joseph.TasksTest do
     test "get_task returns the most recent events", %{coordinator: coordinator} do
       {:ok, task} = Tasks.start_task(coordinator, %{brief: "a"})
 
-      assert {:ok, %Session{}, [%Event{type: "status_changed"}]} =
+      assert {:ok, %Session{}, [%Event{type: "policy_decision"}]} =
                Tasks.get_task(task.id, events: 1)
     end
   end

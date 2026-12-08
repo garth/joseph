@@ -35,36 +35,70 @@ defmodule JosephWeb.Layouts do
 
   def app(assigns) do
     ~H"""
-    <header class="navbar px-4 sm:px-6 lg:px-8">
-      <div class="flex-1">
-        <a href="/" class="flex-1 flex w-fit items-center gap-2">
-          <img src={~p"/images/logo.svg"} width="36" />
-          <span class="text-sm font-semibold">v{Application.spec(:phoenix, :vsn)}</span>
-        </a>
-      </div>
-      <div class="flex-none">
-        <ul class="flex flex-column px-1 space-x-4 items-center">
-          <li>
-            <a href="https://phoenixframework.org/" class="btn btn-ghost">Website</a>
-          </li>
-          <li>
-            <a href="https://github.com/phoenixframework/phoenix" class="btn btn-ghost">GitHub</a>
-          </li>
-          <li>
+    <div class="flex min-h-dvh flex-col">
+      <header class="sticky top-0 z-20 border-b border-base-300 bg-base-100/90 backdrop-blur">
+        <div class="mx-auto flex h-12 w-full max-w-7xl items-center gap-4 px-4">
+          <.link navigate={~p"/"} class="group flex items-center gap-2 font-semibold tracking-tight">
+            <span class="grid size-6 place-items-center rounded-md bg-primary text-xs font-bold text-primary-content transition group-hover:rotate-6">
+              J
+            </span>
+            Joseph
+          </.link>
+          <nav class="flex items-center gap-1 text-sm">
+            <.link
+              navigate={~p"/"}
+              class="rounded-md px-2 py-1 text-base-content/70 transition hover:bg-base-200 hover:text-base-content"
+            >
+              Dashboard
+            </.link>
+            <.link
+              navigate={~p"/settings"}
+              id="nav-settings"
+              class="rounded-md px-2 py-1 text-base-content/70 transition hover:bg-base-200 hover:text-base-content"
+            >
+              Settings
+            </.link>
+          </nav>
+          <div class="ml-auto flex items-center gap-3">
             <.theme_toggle />
-          </li>
-          <li>
-            <a href="https://hexdocs.pm/phoenix/overview.html" class="btn btn-primary">
-              Get Started <span aria-hidden="true">&rarr;</span>
-            </a>
-          </li>
-        </ul>
-      </div>
-    </header>
+            <.link
+              href={~p"/logout"}
+              method="delete"
+              id="nav-logout"
+              class="rounded-md px-2 py-1 text-sm text-base-content/70 transition hover:bg-base-200 hover:text-base-content"
+            >
+              Log out
+            </.link>
+          </div>
+        </div>
+      </header>
 
-    <main class="px-4 py-20 sm:px-6 lg:px-8">
-      <div class="mx-auto max-w-2xl space-y-4">
+      <main class="mx-auto w-full max-w-7xl flex-1 px-4 py-4">
         {render_slot(@inner_block)}
+      </main>
+    </div>
+
+    <.flash_group flash={@flash} />
+    """
+  end
+
+  @doc "The layout of the pages a browser sees before it has logged in."
+  attr :flash, :map, required: true
+  slot :inner_block, required: true
+
+  def auth(assigns) do
+    ~H"""
+    <main class="grid min-h-dvh place-items-center px-4 py-10">
+      <div class="w-full max-w-sm">
+        <div class="mb-4 flex items-center gap-2 font-semibold tracking-tight">
+          <span class="grid size-6 place-items-center rounded-md bg-primary text-xs font-bold text-primary-content">
+            J
+          </span>
+          Joseph
+        </div>
+        <div class="rounded-xl bg-base-100 p-6 shadow-sm ring-1 ring-base-300">
+          {render_slot(@inner_block)}
+        </div>
       </div>
     </main>
 
@@ -91,24 +125,24 @@ defmodule JosephWeb.Layouts do
       <.flash
         id="client-error"
         kind={:error}
-        title={gettext("We can't find the internet")}
+        title={gettext("The connection to Joseph was lost")}
         phx-disconnected={show(".phx-client-error #client-error") |> JS.remove_attribute("hidden")}
         phx-connected={hide("#client-error") |> JS.set_attribute({"hidden", ""})}
         hidden
       >
-        {gettext("Attempting to reconnect")}
+        {gettext("Trying to reconnect")}
         <.icon name="hero-arrow-path" class="ml-1 size-3 motion-safe:animate-spin" />
       </.flash>
 
       <.flash
         id="server-error"
         kind={:error}
-        title={gettext("Something went wrong!")}
+        title={gettext("Something went wrong on the server")}
         phx-disconnected={show(".phx-server-error #server-error") |> JS.remove_attribute("hidden")}
         phx-connected={hide("#server-error") |> JS.set_attribute({"hidden", ""})}
         hidden
       >
-        {gettext("Attempting to reconnect")}
+        {gettext("Trying to reconnect")}
         <.icon name="hero-arrow-path" class="ml-1 size-3 motion-safe:animate-spin" />
       </.flash>
     </div>

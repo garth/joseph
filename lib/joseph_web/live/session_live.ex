@@ -1,0 +1,341 @@
+defmodule JosephWeb.SessionLive do
+  @moduledoc """
+  One session: its terminal, its log, anything it is waiting to be allowed
+  to do, and a way to send it a message, cancel it or archive it.
+  """
+
+  use JosephWeb, :live_view
+
+  alias Joseph.Sessions
+  alias Joseph.Sessions.Session
+  alias Joseph.Workspaces
+  alias JosephWeb.TerminalChannel
+
+  # Statuses in which the agent has a terminal to attach to.
+  @live ~w(starting running waiting_input idle)
+
+  @impl true
+  def mount(%{"id" => id}, _session, socket) do
+    with {:ok, id} <- Ecto.UUID.cast(id),
+         %Session{} = session <- Sessions.get_session(id) do
+      events =
+        if connected?(socket) do
+          {:ok, events} = Sessions.subscribe(id)
+          events
+        else
+          Sessions.list_events(id)
+        end
+
+      socket =
+        socket
+        |> assign(:page_title, session.name || session.kind)
+        |> assign(:terminal_token, TerminalChannel.token(id))
+        |> assign(:form, message_form())
+        |> assign(:last_seq, events |> Enum.map(& &1.seq) |> Enum.max(fn -> 0 end))
+        |> stream_configure(:events, dom_id: &"event-#{&1.seq}")
+        |> stream(:events, events)
+        |> load(session)
+
+      {:ok, socket}
+    else
+      _ ->
+        {:ok,
+         socket |> put_flash(:error, "There is no such session.") |> push_navigate(to: ~p"/")}
+    end
+  end
+
+  @impl true
+  def render(assigns) do
+    ~H"""
+    <Layouts.app flash={@flash}>
+      <div class="space-y-4">
+        <header class="flex flex-wrap items-center gap-x-3 gap-y-2">
+          <.link
+            navigate={~p"/"}
+            id="back-link"
+            class="grid size-8 place-items-center rounded-md text-base-content/60 transition hover:bg-base-300 hover:text-base-content"
+          >
+            <.icon name="hero-arrow-left-mini" class="size-5" />
+            <span class="sr-only">Back to the dashboard</span>
+          </.link>
+          <h1 class="text-lg font-semibold tracking-tight">{@session.name || @session.kind}</h1>
+          <.status status={@session.status} />
+          <span class="text-xs text-base-content/60">
+            {@session.kind}<span :if={@session.harness}> · {@session.harness}</span>
+          </span>
+
+          <div class="ml-auto flex items-center gap-2">
+            <.action
+              :if={@session.status not in ~w(completed failed cancelled archived)}
+              id="cancel-session"
+              variant="danger"
+              phx-click="cancel"
+              data-confirm="Cancel this session and stop its agent?"
+            >
+              <.icon name="hero-stop-mini" class="size-4" /> Cancel
+            </.action>
+            <.action
+              :if={@session.status in ~w(completed failed cancelled)}
+              id="archive-session"
+              phx-click="archive"
+              data-confirm="Archive this session? Its workspace is removed if nothing else uses it."
+            >
+              <.icon name="hero-archive-box-mini" class="size-4" /> Archive
+            </.action>
+          </div>
+        </header>
+
+        <p
+          :if={@workspace}
+          id="workspace"
+          class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-base-content/70"
+        >
+          <.icon name="hero-folder-mini" class="size-4" />
+          <span class="font-medium">{workspace_label(@workspace)}</span>
+          <code class="rounded bg-base-300/60 px-1.5 py-0.5">{@workspace.path}</code>
+          <span :if={@workspace.removed_at} class="text-warning">removed</span>
+        </p>
+
+        <section :if={@permissions != []} id="permissions" class="space-y-2">
+          <.permission :for={event <- @permissions} event={event} />
+        </section>
+
+        <div class="grid gap-4 xl:grid-cols-[minmax(0,1fr)_26rem]">
+          <section class="min-w-0 space-y-3">
+            <div
+              :if={@terminal?}
+              id={"terminal-#{@session.id}"}
+              phx-hook="Terminal"
+              phx-update="ignore"
+              data-topic={"terminal:#{@session.id}"}
+              data-token={@terminal_token}
+              class="overflow-hidden rounded-xl bg-[#16161e] ring-1 ring-base-300 shadow-sm"
+            >
+              <div class="flex items-center gap-2 border-b border-white/10 px-3 py-1.5 text-xs text-white/70">
+                <span data-terminal-state class="flex items-center gap-1.5">Connecting</span>
+                <span data-terminal-size class="tabular-nums text-white/40"></span>
+                <button
+                  type="button"
+                  data-terminal-control
+                  class="ml-auto cursor-pointer rounded px-2 py-0.5 ring-1 ring-white/20 transition hover:bg-white/10"
+                >
+                  Take control
+                </button>
+              </div>
+              <div data-terminal-screen class="h-[32rem] overflow-auto p-2"></div>
+            </div>
+            <div
+              :if={not @terminal?}
+              id="terminal-none"
+              class="rounded-xl border border-dashed border-base-300 p-8 text-center text-sm text-base-content/60"
+            >
+              No terminal: the session's agent is not running.
+            </div>
+
+            <.form
+              :if={@session.status not in ~w(completed failed cancelled archived)}
+              for={@form}
+              id="input-form"
+              phx-submit="send"
+              class="flex items-end gap-2"
+            >
+              <textarea
+                id="input-body"
+                name={@form[:body].name}
+                rows="1"
+                phx-hook="Composer"
+                placeholder="Send a message to this session. It is delivered when the current turn ends."
+                class="max-h-40 min-h-10 flex-1 resize-none rounded-lg bg-base-100 px-3 py-2 text-sm outline-none ring-1 ring-base-300 transition focus:ring-primary"
+              >{Phoenix.HTML.Form.normalize_value("textarea", @form[:body].value)}</textarea>
+              <.action id="input-send" variant="primary" type="submit" class="h-10">
+                <.icon name="hero-paper-airplane" class="size-4" /> Send
+              </.action>
+            </.form>
+          </section>
+
+          <section class="min-w-0">
+            <h2 class="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-base-content/60">
+              Log
+            </h2>
+            <ol
+              id="events"
+              phx-update="stream"
+              phx-hook="ScrollBottom"
+              class="max-h-[40rem] space-y-1 overflow-y-auto rounded-xl bg-base-100 p-2 ring-1 ring-base-300"
+            >
+              <li
+                :for={{id, event} <- @streams.events}
+                id={id}
+                class="rounded-md px-2 py-1.5 text-xs transition hover:bg-base-200"
+              >
+                <div class="flex items-baseline gap-2">
+                  <span class="w-7 shrink-0 text-right tabular-nums text-base-content/40">
+                    {event.seq}
+                  </span>
+                  <span class="font-medium">{event_title(event)}</span>
+                  <.clock
+                    id={"#{id}-at"}
+                    at={event.inserted_at}
+                    class="ml-auto shrink-0 text-base-content/40"
+                  />
+                </div>
+                <p
+                  :if={detail = event_detail(event)}
+                  class="ml-9 mt-0.5 whitespace-pre-wrap break-words text-base-content/70"
+                  phx-no-format
+                >{detail}</p>
+              </li>
+            </ol>
+          </section>
+        </div>
+      </div>
+    </Layouts.app>
+    """
+  end
+
+  @impl true
+  def handle_event("send", %{"message" => %{"body" => body}}, socket) do
+    case String.trim(body) do
+      "" ->
+        {:noreply, socket}
+
+      text ->
+        attrs = %{body: text, sender: "user", device: socket.assigns.current_device.id}
+
+        socket =
+          case Sessions.send_input(socket.assigns.session.id, attrs) do
+            {:ok, _input} -> socket
+            {:error, reason} -> put_flash(socket, :error, "Not sent: #{inspect(reason)}")
+          end
+
+        {:noreply, socket |> assign(:form, message_form()) |> push_event("composer:clear", %{})}
+    end
+  end
+
+  def handle_event(action, _params, socket) when action in ["cancel", "archive"] do
+    id = socket.assigns.session.id
+    # One key for each press, so a click that is sent twice acts once.
+    device = socket.assigns.current_device.id
+    meta = %{sender: "user", device: device, idempotency_key: "#{action}:#{id}"}
+
+    result =
+      if action == "cancel", do: Sessions.cancel(id, meta), else: Sessions.archive(id, meta)
+
+    socket =
+      case result do
+        {:ok, session} -> load(socket, session)
+        {:error, reason} -> put_flash(socket, :error, "That did not work: #{inspect(reason)}")
+      end
+
+    {:noreply, socket}
+  end
+
+  def handle_event(decision, params, socket) when decision in ["allow", "deny"] do
+    socket =
+      case answer_permission(decision, params, socket.assigns.current_device) do
+        :ok -> socket
+        {:error, message} -> put_flash(socket, :error, message)
+      end
+
+    {:noreply, load(socket, socket.assigns.session)}
+  end
+
+  @impl true
+  def handle_info({:session_event, %{seq: seq} = event}, socket) do
+    # An event written while the page was subscribing can arrive twice.
+    if seq > socket.assigns.last_seq do
+      socket =
+        socket
+        |> assign(:last_seq, seq)
+        |> stream_insert(:events, event)
+        |> load(Sessions.get_session(event.session_id))
+
+      {:noreply, socket}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  defp load(socket, %Session{} = session) do
+    socket
+    |> assign(:session, session)
+    |> assign(:terminal?, session.status in @live and session.harness != nil)
+    |> assign(:workspace, Workspaces.get(session.workspace_id))
+    |> assign(:permissions, Sessions.open_permissions(session.id))
+  end
+
+  defp message_form, do: to_form(%{"body" => ""}, as: :message)
+
+  ## How an event reads in the log
+
+  defp event_title(%{type: "status_changed"} = event), do: "Status: #{get(event, "to")}"
+  defp event_title(%{type: "input_queued"} = event), do: "Message from #{who(event.sender)}"
+  defp event_title(%{type: "user_notified"}), do: "Said to the user"
+  defp event_title(%{type: "policy_decision"} = event), do: "Policy: #{get(event, "decision")}"
+
+  defp event_title(%{type: "permission_requested"} = event),
+    do: "Asked to use #{get(event, "tool_name")}"
+
+  defp event_title(%{type: "permission_answered"} = event),
+    do: "Permission: #{get(event, "behavior")}"
+
+  defp event_title(%{type: type}), do: type |> String.replace("_", " ") |> String.capitalize()
+
+  defp event_detail(%{type: "status_changed"} = event), do: get(event, "reason")
+
+  defp event_detail(%{type: type} = event) when type in ~w(input_queued input_delivered),
+    do: get(event, "body")
+
+  defp event_detail(%{type: "user_notified"} = event), do: get(event, "message")
+  defp event_detail(%{type: "progress"} = event), do: get(event, "message")
+  defp event_detail(%{type: "input_requested"} = event), do: get(event, "question")
+  defp event_detail(%{type: "policy_decision"} = event), do: get(event, "rule")
+
+  defp event_detail(%{type: type} = event)
+       when type in ~w(task_failed harness_error workspace_kept permission_expired),
+       do: get(event, "reason")
+
+  defp event_detail(%{type: type} = event) when type in ~w(workspace_removed),
+    do: get(event, "path")
+
+  defp event_detail(%{type: "task_completed"} = event) do
+    [
+      get(event, "outcome"),
+      list("Changed", get(event, "changes")),
+      list("Artefacts", get(event, "artefacts")),
+      list("Needs attention", get(event, "needs_attention"))
+    ]
+    |> Enum.reject(&(&1 in [nil, ""]))
+    |> Enum.join("\n")
+  end
+
+  defp event_detail(%{type: "permission_requested"} = event) do
+    case get(event, "tool_input") do
+      %{"command" => command} -> command
+      nil -> nil
+      input -> Jason.encode!(input)
+    end
+  end
+
+  defp event_detail(%{type: "permission_answered"} = event), do: get(event, "message")
+  defp event_detail(%{type: "harness_started"} = event), do: get(event, "native_session_id")
+  defp event_detail(_event), do: nil
+
+  defp list(_label, items) when items in [nil, []], do: nil
+  defp list(label, items), do: "#{label}: " <> Enum.join(items, "; ")
+
+  defp who("user"), do: "you"
+  defp who("session/" <> id), do: "session " <> String.slice(id, 0, 8)
+  defp who(sender), do: sender
+
+  # A payload has string keys when read from the database and atom keys
+  # when the event has just been written.
+  defp get(event, key) do
+    case event.payload do
+      %{^key => value} -> value
+      payload -> Map.get(payload, String.to_existing_atom(key))
+    end
+  rescue
+    ArgumentError -> nil
+  end
+end

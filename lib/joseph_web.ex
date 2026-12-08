@@ -17,7 +17,8 @@ defmodule JosephWeb do
   those modules here.
   """
 
-  def static_paths, do: ~w(assets fonts images favicon.ico robots.txt)
+  def static_paths,
+    do: ~w(assets fonts images icons favicon.ico robots.txt sw.js manifest.webmanifest)
 
   def router do
     quote do
@@ -86,6 +87,7 @@ defmodule JosephWeb do
       import Phoenix.HTML
       # Core UI components
       import JosephWeb.CoreComponents
+      import JosephWeb.JosephComponents
 
       # Common modules used in templates
       alias Phoenix.LiveView.JS

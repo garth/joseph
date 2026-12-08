@@ -4,19 +4,26 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Status
 
-Pre-MVP, part way through Phase 1. The app is Phoenix 1.8 with LiveView and SQLite via `ecto_sqlite3`, no mailer. Built so far:
+Pre-MVP. Every item in the Phase 1 list is built. The exit test passed once by hand in development on 2026-12-08: with the server and the agent both killed, the coordinator came back in its own Claude Code session and remembered the conversation. It has not been run on the installed NixOS service. The app is Phoenix 1.8 with LiveView and SQLite via `ecto_sqlite3`, no mailer. Built so far:
 
-- `Joseph.Sessions`: sessions, the event log and the input queue, with one `Joseph.Sessions.Server` per session.
-- `Joseph.Tasks`: the task and worker-reporting operations. `start_task` does not apply the delegation policy yet.
-- `Joseph.MCP`: the JSON-RPC server on a Unix socket, tools by role, and the stdio bridge (`mix joseph.mcp` in development). Tools only, no resources.
-
-- `Joseph.Harness`: the adapter behaviour, and `Joseph.Harness.ClaudeCode`, which runs Claude Code in tmux on the host. The session server starts the agent, hands it each delivered input and stops it. Claude Code hooks run `joseph signal` at turn boundaries (`bin/joseph` in development). Agents run in Claude Code's `auto` permission mode. A `PermissionRequest` hook runs `joseph permission`, which holds any prompt that does appear until `Joseph.Sessions.answer_permission/4` decides it; there is no UI for answering yet. Tests use `Joseph.Harness.Fake`; tests tagged `:tmux` need tmux installed.
-
-- `Joseph.Workspaces`: `scratch` areas and `repo` worktrees. `start_task` takes a `workspace` and defaults to `scratch`. Repositories are listed by name under `config :joseph, :repos` (`JOSEPH_REPOS=name=path:name=path`), and a `repo` workspace is a git worktree of one under the workspaces location, on its own branch. Archiving a task removes its workspace once no other unarchived session uses it; a worktree with uncommitted work is kept and the branch always stays. `Joseph.Workspaces.Sweeper` removes scratch areas after their `ttl`. Until the policy engine exists, `start_task` refuses a `repo` workspace that an active session is working in. Claude Code asks about trust for the repository a worktree belongs to, not the worktree, so the adapter marks the listed repository as trusted.
+- `Joseph.Sessions`: sessions, the event log and the input queue, with one `Joseph.Sessions.Server` per session. A session whose agent has gone in the middle of a turn fails and tells its parent.
+- `Joseph.Tasks`: the task and worker-reporting operations. `delegate/2` (the `start_task` tool) goes through the policy.
+- `Joseph.Policy`: reads the coordinator's `AGENTS.md` from the config location (`JOSEPH_CONFIG_DIR`), falling back to `priv/templates/AGENTS.md`. It enforces `delegation.default_harness`, `reuse`, `when_busy` and `max_concurrent`, and `workspaces.default` and `scratch_ttl`. `per-topic` is enforced as `per-workspace`. `Joseph.Tasks.Dispatcher` starts tasks that had to wait. Every decision is a `policy_decision` event.
+- `Joseph.Coordinator`: the coordinator session. Its agent is launched with `--tools "" --strict-mcp-config`, so it has Joseph's MCP tools and nothing else, and it talks to the user through `notify_user`. It starts with the web server (`JOSEPH_COORDINATOR=0` turns that off).
+- `Joseph.MCP`: the JSON-RPC server on a Unix socket, tools by role, and the stdio bridge. Tools only, no resources. `Joseph.CLI` is the `joseph mcp | signal | permission` command (`bin/joseph` in development, the packaged `joseph` in a release).
+- `Joseph.Harness`: the adapter behaviour, and `Joseph.Harness.ClaudeCode`, which runs Claude Code in tmux on the host. Claude Code hooks run `joseph signal` at turn boundaries. Agents run in Claude Code's `auto` permission mode. A `PermissionRequest` hook runs `joseph permission`, which holds any prompt that does appear until `Joseph.Sessions.answer_permission/4` decides it. Tests use `Joseph.Harness.Fake`; tests tagged `:tmux` need tmux installed.
+- `Joseph.Workspaces`: `scratch` areas and `repo` worktrees. Repositories are listed by name under `config :joseph, :repos` (`JOSEPH_REPOS=name=path:name=path`), and a `repo` workspace is a git worktree of one under the workspaces location, on its own branch. Archiving a task removes its workspace once no other unarchived session uses it; a worktree with uncommitted work is kept (the sweep tries again later) and the branch always stays. `Joseph.Workspaces.Sweeper` also removes scratch areas after their `ttl`. Claude Code asks about trust for the repository a worktree belongs to, not the worktree, so the adapter marks the listed repository as trusted.
+- `Joseph.Terminal`: one tmux control-mode client per session, shared by every browser attached to it, with a take-control lock. `JosephWeb.TerminalChannel` carries it to ghostty-web (vendored in `assets/vendor/ghostty-web`, driven from `assets/js/terminal.js`). ghostty-web 0.4.0 does not report the mouse or pass keys outside ASCII, so the hook does both. Claude Code's fullscreen renderer works through this path.
+- Web UI: `JosephWeb.DashboardLive` (the conversation with the coordinator, permission requests, tasks) and `JosephWeb.SessionLive` (terminal, log, send, cancel, archive). Every page needs a logged-in device.
+- `Joseph.Auth`: one user, logged-in browsers as devices. `joseph login` (a request on the Unix socket with no session token) makes a one-time, five-minute link and shows it as a QR code and as text. The optional password is set in `JosephWeb.SettingsLive`, stored as a PBKDF2 hash, and guesses are slowed by `Joseph.Auth.Throttle`. A device that logged in by link may change the password freely; one that logged in by password must give it again. Events record the device's ID as `device`.
+- `Joseph.Push`: Web Push written by hand on `:crypto` and Req (`Joseph.Push.Message`), with the VAPID key pair kept in the database. `Joseph.Push.Notifier` sends a notification when the coordinator says something to the user and when a permission request opens. `priv/static/sw.js` and `manifest.webmanifest` make the app installable. Browsers only allow push over HTTPS or on localhost.
+- Nix: `flake.nix`, `nix/package.nix` (the release) and `nix/module.nix` (`services.joseph`). After changing dependencies, update the `hash` in `nix/package.nix`. The flake only sees files git knows about.
 
 Workers run on the host, as the user the server runs as. Worker containers were tried and dropped: a container lacks the tools a project needs and is slow to set up, so do not add them back unless asked.
 
-Not started: `named` and `none` workspaces, `promote_workspace`, artefacts, policy engine, coordinator session, LiveView UI, terminal, NixOS module. The web pages are still the generated ones. `docs/design-spec.md` is the source of truth for what to build; read the relevant section before implementing anything, and keep to Phase 1 scope ("MVP scope and roadmap") unless asked otherwise.
+Not started: `named` and `none` workspaces, `promote_workspace`, artefacts, Presence, and everything in Phases 2 to 4. `docs/design-spec.md` is the source of truth for what to build; read the relevant section before implementing anything, and keep to the current phase unless asked otherwise.
+
+When editing files from a script, do not build the replacement text with Elixir heredocs inside tuples; it has corrupted files here. Use the Edit tool.
 
 ## Commands
 
@@ -31,6 +38,7 @@ mix test --failed                      # re-run failures
 mix precommit                          # compile --warning-as-errors, unlock unused deps, format, test
 mix ecto.gen.migration <name>          # new migration
 mix ecto.reset                         # drop and recreate the dev DB
+nix build .#joseph                     # build the release with Nix
 ```
 
 Run `mix precommit` when a change is finished. The dev and test databases are `joseph_dev.db` and `joseph_test.db` in the project root.
@@ -74,6 +82,14 @@ These come from the design principles and are easy to break by accident:
 
 - The spec uses British spelling and so do identifiers taken from it: `artefacts`, `list_artefacts`, "licence".
 - Use the spec's names for tools, tables, statuses and config keys exactly as written (for example session statuses `queued`, `starting`, `running`, `waiting_input`, `idle`, `completed`, `failed`, `cancelled`, `archived`).
-- Nix is the intended build path for worker images and the host module, but is not required for developing the Phoenix app.
+- Nix builds the release and the host module, but is not required for developing the Phoenix app.
+
+## Writing
+
+Always run any change to content through the `humanizer` skill (`.claude/skills/humanizer/SKILL.md`) before committing it. Content is everything a person reads: text in the web app, what the `joseph` command prints, notifications, the instructions and tool descriptions given to agents, the README and everything under `docs/`, this file, comments, and commit messages. Write in British English. The skill changes prose only: code, commands, paths, data and quoted text stay as they are.
+
+The skill is a copy of [blader/humanizer](https://github.com/blader/humanizer) (MIT) at commit `a32f244`. To update it, replace `SKILL.md` and `LICENSE` in that folder with the upstream files.
+
+When a feature changes how Joseph is installed, configured or used, update `docs/setup.md` and the relevant section of `docs/design-spec.md` in the same change.
 
 @AGENTS.md

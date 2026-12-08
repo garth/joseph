@@ -57,12 +57,13 @@ defmodule Joseph.Workspaces do
   """
   def create(spec, opts \\ [])
 
-  def create(%{type: "scratch"}, _opts) do
+  def create(%{type: "scratch"}, opts) do
     id = Ecto.UUID.generate()
     path = Path.join(Paths.get(:scratch), id)
 
     with :ok <- make_dir(path) do
-      Repo.insert(%Workspace{id: id, type: "scratch", path: path, ttl: scratch_ttl()})
+      ttl = opts[:scratch_ttl] || scratch_ttl()
+      Repo.insert(%Workspace{id: id, type: "scratch", path: path, ttl: ttl})
     end
   end
 
@@ -83,14 +84,17 @@ defmodule Joseph.Workspaces do
 
   def create(_spec, _opts), do: {:error, :invalid_workspace}
 
-  @doc "The session that is working in the workspace now, if any."
+  @doc """
+  The session that holds the workspace now, if any: one whose agent has
+  started, or failing that the oldest one waiting to start.
+  """
   def active_session(%Workspace{id: id}) do
     closed = Session.closed_statuses()
 
     Repo.one(
       from s in Session,
         where: s.workspace_id == ^id and s.status not in ^closed,
-        order_by: [s.created_at, s.id],
+        order_by: [fragment("? = 'queued'", s.status), s.created_at, s.id],
         limit: 1
     )
   end
@@ -120,8 +124,9 @@ defmodule Joseph.Workspaces do
 
   @doc """
   Removes every scratch area whose sessions have all been finished for
-  longer than its `ttl`, and notes it in each of those sessions' logs.
-  Returns the workspaces removed.
+  longer than its `ttl`, and every worktree that was kept at archive and
+  can now be removed. Each removal is noted in the logs of the sessions
+  that used the workspace. Returns the workspaces removed.
   """
   def sweep(now \\ DateTime.utc_now()) do
     scratch =
@@ -134,7 +139,7 @@ defmodule Joseph.Workspaces do
       removed ->
         case remove(workspace) do
           {:removed, workspace} ->
-            note_removal(workspace)
+            note_removal(workspace, "scratch_ttl")
             [workspace | removed]
 
           {:kept, _reason} ->
@@ -142,6 +147,28 @@ defmodule Joseph.Workspaces do
         end
     end
     |> Enum.reverse()
+    |> Kernel.++(sweep_worktrees())
+  end
+
+  # A worktree that was kept when its last session was archived, because
+  # it had work that was not committed, is tried again.
+  defp sweep_worktrees do
+    worktrees =
+      Repo.all(
+        from w in Workspace,
+          where: w.type == "repo" and is_nil(w.removed_at) and is_nil(w.promoted_at)
+      )
+
+    for workspace <- worktrees,
+        ever_used?(workspace),
+        {:removed, workspace} <- [release(workspace)] do
+      note_removal(workspace, "retried")
+      workspace
+    end
+  end
+
+  defp ever_used?(workspace) do
+    Repo.exists?(from s in Session, where: s.workspace_id == ^workspace.id)
   end
 
   defp expired?(%Workspace{ttl: nil}, _now), do: false
@@ -161,12 +188,12 @@ defmodule Joseph.Workspaces do
     end
   end
 
-  defp note_removal(workspace) do
+  defp note_removal(workspace, reason) do
     for id <- Repo.all(from s in Session, where: s.workspace_id == ^workspace.id, select: s.id) do
       Sessions.append_event(id, %{
         type: "workspace_removed",
         sender: "server",
-        payload: %{workspace_id: workspace.id, path: workspace.path, reason: "scratch_ttl"}
+        payload: %{workspace_id: workspace.id, path: workspace.path, reason: reason}
       })
     end
   end

@@ -68,6 +68,19 @@ defmodule Joseph.Harness.Tmux do
     tmux(["capture-pane", "-p", "-t", pane(session)])
   end
 
+  @doc "The path of the tmux binary."
+  def executable do
+    command = Keyword.get(config(), :command, "tmux")
+    System.find_executable(command) || command
+  end
+
+  @doc "The arguments that attach a control-mode client to the session."
+  def control_args(%Session{} = session) do
+    ["-L", Keyword.get(config(), :socket, "joseph"), "-C", "attach", "-t", target(session)]
+  end
+
+  defp config, do: Application.get_env(:joseph, __MODULE__, [])
+
   # The `=` makes tmux match the name exactly instead of by prefix.
   defp target(session), do: "=" <> name(session)
 
@@ -75,9 +88,8 @@ defmodule Joseph.Harness.Tmux do
   defp pane(session), do: target(session) <> ":"
 
   defp tmux(args) do
-    config = Application.get_env(:joseph, __MODULE__, [])
-    command = Keyword.get(config, :command, "tmux")
-    socket = Keyword.get(config, :socket, "joseph")
+    command = Keyword.get(config(), :command, "tmux")
+    socket = Keyword.get(config(), :socket, "joseph")
 
     case System.cmd(command, ["-L", socket | args], stderr_to_stdout: true) do
       {output, 0} -> {:ok, output}

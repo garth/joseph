@@ -1,0 +1,39 @@
+<Layouts.auth flash={@flash}>
+  <h1 class="text-lg font-semibold tracking-tight">Log in to Joseph</h1>
+
+  <.form
+    :if={@password?}
+    for={%{}}
+    as={:login}
+    action={~p"/login"}
+    id="password-form"
+    class="mt-5 space-y-3"
+  >
+    <label for="login-password" class="block text-sm font-medium">Password</label>
+    <input
+      id="login-password"
+      name="login[password]"
+      type="password"
+      autocomplete="current-password"
+      autofocus
+      required
+      class="w-full rounded-lg bg-base-200 px-3 py-2 text-sm outline-none ring-1 ring-base-300 transition focus:bg-base-100 focus:ring-primary"
+    />
+    <p :if={@error} id="login-error" class="text-sm text-error">{@error}</p>
+    <.action id="password-submit" variant="primary" type="submit" class="w-full">
+      Log in
+    </.action>
+  </.form>
+
+  <div class={["text-sm text-base-content/70", @password? && "mt-6 border-t border-base-300 pt-5"]}>
+    <p :if={@password?} class="mb-2 font-medium text-base-content">Or log in with a link</p>
+    <p :if={!@password?} class="mt-3">
+      No password has been set, so logging in starts on the machine Joseph runs on.
+    </p>
+    <p class="mt-2">Run this there, in a terminal:</p>
+    <pre class="mt-2 rounded-lg bg-base-200 px-3 py-2 font-mono text-xs text-base-content">joseph login</pre>
+    <p class="mt-2">
+      It shows a QR code to scan with a phone, and an address to paste into this browser. Both work once, for five minutes.
+    </p>
+  </div>
+</Layouts.auth>

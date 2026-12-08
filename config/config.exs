@@ -30,8 +30,11 @@ config :joseph, JosephWeb.Endpoint,
   live_view: [signing_salt: "X5W/93Yr"]
 
 # Configure esbuild (the version is required)
+# MIX_ESBUILD_PATH and MIX_TAILWIND_PATH name binaries to use in place of the
+# ones Mix downloads, which a build with no network needs.
 config :esbuild,
   version: "0.25.4",
+  path: System.get_env("MIX_ESBUILD_PATH"),
   joseph: [
     args:
       ~w(js/app.js --bundle --target=es2022 --outdir=../priv/static/assets/js --external:/fonts/* --external:/images/* --alias:@=.),
@@ -42,6 +45,8 @@ config :esbuild,
 # Configure tailwind (the version is required)
 config :tailwind,
   version: "4.1.7",
+  path: System.get_env("MIX_TAILWIND_PATH"),
+  version_check: System.get_env("MIX_TAILWIND_PATH") == nil,
   joseph: [
     args: ~w(
       --input=assets/css/app.css

@@ -1,0 +1,187 @@
+# Running Joseph
+
+How to install Joseph, log in, configure it and use it. The design is in [design-spec.md](design-spec.md).
+
+## What it needs
+
+- tmux and git on the `PATH` of the server.
+- Claude Code, installed and logged in for the user the server runs as. Workers run as that user, with that user's tools, files and logins.
+- A browser. Notifications also need the app to be reached over HTTPS, or from `localhost`.
+
+## Install on NixOS
+
+Add the flake as an input of your host's flake and import the module:
+
+```nix
+{
+  inputs.joseph.url = "github:garth/joseph";
+
+  outputs = { nixpkgs, joseph, ... }: {
+    nixosConfigurations.myhost = nixpkgs.lib.nixosSystem {
+      modules = [
+        joseph.nixosModules.default
+        {
+          services.joseph = {
+            enable = true;
+            user = "garth";
+            group = "users";
+            host = "joseph.example";
+            origins = [ "https://joseph.example" ];
+            repos.albaticket = "/home/garth/src/albaticket";
+            pushContact = "mailto:you@example.com";
+            extraPackages = [ ];
+          };
+        }
+      ];
+    };
+  };
+}
+```
+
+| Option | Default | What it is |
+| --- | --- | --- |
+| `enable` | `false` | Runs the server as a systemd service. |
+| `package` | the flake's package | The Joseph release. |
+| `user`, `group` | `joseph` | The account the server and every agent run as. The default is a system account made for Joseph, which has no Claude Code login. Name your own account to let agents work as you. |
+| `listenAddress` | `127.0.0.1` | The address the web app listens on. |
+| `port` | `4000` | The port the web app listens on. |
+| `host` | `localhost` | The host name browsers use. It goes into login links. |
+| `origins` | `[ ]` | Further origins that may open the app's sockets, for when it is reached by more than one name, for example behind a reverse proxy. |
+| `paths.database` | `/var/lib/joseph/joseph.db` | The SQLite database. |
+| `paths.scratch` | `/var/lib/joseph/scratch` | Where scratch areas are made. |
+| `paths.workspaces` | `/var/lib/joseph/workspaces` | Where git worktrees are made. |
+| `paths.config` | `/var/lib/joseph/config` | The folder that holds the coordinator's `AGENTS.md`. |
+| `repos` | `{ }` | The repositories tasks may work on, as name and path of a checkout the user can write to. |
+| `secretKeyBaseFile` | `null` | A file with the key that signs browser sessions and agents' tokens. When unset, a key is made on first start and kept in `/var/lib/joseph`. |
+| `pushContact` | `null` | A `mailto:` or `https:` address sent with notifications, so a push service can reach whoever runs the server. Some services refuse a made-up one. |
+| `extraPackages` | `[ ]` | Packages added to the `PATH` of the server and its agents. |
+| `environment` | `{ }` | Further environment variables. |
+
+The service's `PATH` also takes in the user's own profile, so agents find what the user has installed. Stopping the service leaves agents running in tmux, and the server finds them again when it starts.
+
+The module puts a `joseph` command on the system `PATH` for `joseph login`.
+
+The licence is not a free one. The flake allows its own package; if you build it through the overlay instead, allow it yourself with `nixpkgs.config.allowUnfreePredicate`.
+
+## Run from a checkout
+
+```sh
+mix setup
+mix phx.server
+```
+
+The app is at <http://localhost:4000>. The coordinator's agent starts with the server. In development the `joseph` command is `bin/joseph`.
+
+## Log in
+
+Every page needs a logged-in browser. There are two ways in.
+
+### A link from the terminal
+
+On the machine Joseph runs on, as the user it runs as:
+
+```sh
+joseph login
+```
+
+It prints a QR code and, under it, the same address as text. Scan the code with a phone, or paste the address into a desktop browser, and press **Log in**. The link works once, for five minutes.
+
+- With the module's default account, run it as that account: `sudo -u joseph joseph login`.
+- The address in the link is the one the server is configured with (`host` and `port`). To use another, give it: `joseph login https://joseph.example`.
+
+### A password
+
+Once logged in, open **Settings** and set a password of at least 10 characters. After that the login page also takes the password, so you can log in when you cannot reach the terminal. There is no password until you set one, and you can remove it again. Five wrong passwords in a row start a wait of 30 seconds that doubles with each further one, up to an hour.
+
+### Logging out
+
+**Settings** lists every logged-in browser and can log any of them out. **Log out** in the page header logs out the browser you are using.
+
+## Notifications and installing the app
+
+Open **Settings** on the device and choose **Turn on notifications**, then **Send a test**. You are notified when the coordinator says something to you and when a task is waiting for your decision.
+
+- Browsers only allow this on a page loaded over HTTPS or from `localhost`.
+- On an iPhone or iPad, first add Joseph to the Home Screen (Share, then Add to Home Screen) and turn notifications on from the installed app.
+- The server needs to reach the browser makers' push services on the internet.
+
+Any browser that supports it offers to install Joseph as an app.
+
+## Tell Joseph what to do
+
+The dashboard is a conversation with the coordinator. It does no work itself: it hands each piece of work to a task and reports back. The list beside the conversation shows every task; a task's page has its terminal, its log, a box for sending it a message, and Cancel and Archive.
+
+If an agent is stopped by a permission prompt, the request appears on the dashboard and on the task's page with **Allow** and **Deny**.
+
+The terminal on a task's page is the agent's own. Any number of browsers can watch it. **Take control** makes yours the only one that can type and resize until you release it. Hold Shift to select text with the mouse when the program in the terminal is using the mouse itself.
+
+## Delegation policy: AGENTS.md
+
+The coordinator's policy is `AGENTS.md` in the config folder (`paths.config`, or `JOSEPH_CONFIG_DIR`). Without a file, the starter template in `priv/templates/AGENTS.md` applies. The front matter is enforced by the server and the text below it is guidance for the coordinator. An edit takes effect on the next task.
+
+```markdown
+---
+delegation:
+  default_harness: claude-code
+  reuse: per-workspace     # new | per-workspace | per-topic
+  when_busy: queue         # queue | new-session | ask
+  max_concurrent: 4
+workspaces:
+  default: scratch
+  scratch_ttl: 7d
+---
+
+# How to coordinate
+
+- Never do work yourself; always delegate.
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `reuse: per-workspace` | A repository and branch has one session at a time. More work for that branch goes to the session already there. |
+| `reuse: new` | Every request is its own session. A second one for the same branch waits for the first. |
+| `reuse: per-topic` | Enforced as `per-workspace`. Matching by subject is left to the coordinator. |
+| `when_busy: queue` | Work for a session that is in the middle of a turn waits in its queue. |
+| `when_busy: new-session` | A second session is made, and waits until the first has finished with the workspace. |
+| `when_busy: ask` | Nothing is done and the coordinator asks you. |
+| `max_concurrent` | How many tasks may be in a turn at once. `0` means no limit. Tasks over the limit wait and start by themselves. |
+| `workspaces.scratch_ttl` | How long a scratch area is kept after its task has finished: `7d`, `12h`, `30m`. |
+
+A task works in an empty scratch area unless the coordinator names a repository, in which case it gets a git worktree on its own branch. Archiving a task removes its workspace. A worktree with work that is not committed is kept, and the branch always stays.
+
+## Environment variables
+
+The NixOS module sets these from its options. Set them yourself when running a release or a checkout another way.
+
+| Variable | Meaning |
+| --- | --- |
+| `PHX_SERVER` | Set to serve the web app from a release. |
+| `PHX_HOST`, `PORT` | The host name browsers use, and the port. |
+| `JOSEPH_LISTEN_ADDRESS` | The address to listen on. `127.0.0.1` by default. |
+| `JOSEPH_ORIGINS` | Further origins allowed to open the app's sockets, separated by commas. |
+| `SECRET_KEY_BASE` | The key that signs browser sessions and agents' tokens. Required in a release. |
+| `DATABASE_PATH` | The SQLite database file. Required in a release. |
+| `JOSEPH_SCRATCH_DIR`, `JOSEPH_WORKSPACES_DIR` | Where scratch areas and worktrees are made. |
+| `JOSEPH_CONFIG_DIR` | The folder that holds `AGENTS.md`. |
+| `JOSEPH_RUNTIME_DIR` | Per-session files for harnesses. Nothing in it needs to outlive a reboot. |
+| `JOSEPH_MCP_SOCKET` | The Unix socket that the `joseph` command talks to. |
+| `JOSEPH_CLI` | The path of the `joseph` command as agents see it. |
+| `JOSEPH_REPOS` | Repositories tasks may work on: `name=path:name=path`. |
+| `JOSEPH_PUSH_CONTACT` | The contact address sent with notifications. |
+| `JOSEPH_COORDINATOR` | `0` stops the coordinator from starting with the server. |
+
+## The `joseph` command
+
+| Command | Who runs it | What it does |
+| --- | --- | --- |
+| `joseph login [address]` | You | Prints a login link as a QR code and as text. |
+| `joseph mcp` | Agents | The MCP bridge to the server. |
+| `joseph signal <event>` | Agents' hooks | Tells the server a turn has begun or ended. |
+| `joseph permission` | Agents' hooks | Passes a permission prompt to the server and waits for the decision. |
+| anything else | You | Goes to the release's own script (`start`, `remote`, `eval`). |
+
+## Where things are kept
+
+- The database holds sessions, their logs, devices and push subscriptions. Back it up with whatever you use.
+- Agents run in a tmux server of Joseph's own. `tmux -L joseph attach` shows them from a terminal.
+- Claude Code asks before working in a directory it has not seen. Joseph marks the scratch location and each listed repository as trusted in `~/.claude.json`, so workers do not wait at that question.

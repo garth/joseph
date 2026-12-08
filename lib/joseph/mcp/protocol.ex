@@ -48,6 +48,16 @@ defmodule Joseph.MCP.Protocol do
 
   defp request("ping", _params, _caller), do: {:ok, %{}}
 
+  # `joseph login`, which carries no session token. Whoever can open the
+  # socket is the user the server runs as, on the server's own machine,
+  # and that is what a login link stands for. An agent's session may not
+  # ask for one.
+  defp request("joseph/login", params, nil) do
+    base = if is_map(params) and is_binary(params["base"]), do: params["base"]
+    link = Joseph.Auth.create_login_link(base)
+    {:ok, %{url: link.url, expires_at: link.expires_at}}
+  end
+
   defp request(_method, _params, nil) do
     {:error, @unauthorised,
      "Not authorised. The bridge must be started with a valid JOSEPH_MCP_TOKEN."}

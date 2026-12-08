@@ -17,9 +17,17 @@ config :joseph, :harnesses, %{"claude-code" => Joseph.Harness.Fake}
 config :joseph, :paths,
   runtime: Path.join(System.tmp_dir!(), "joseph-test/sessions"),
   scratch: Path.join(System.tmp_dir!(), "joseph-test/scratch"),
-  workspaces: Path.join(System.tmp_dir!(), "joseph-test/workspaces")
+  workspaces: Path.join(System.tmp_dir!(), "joseph-test/workspaces"),
+  config: Path.join(System.tmp_dir!(), "joseph-test/config")
 
-# Tests call the sweep themselves.
+# Tests call the sweep and the check on an agent themselves.
+config :joseph, :agent_check_interval, nil
+config :joseph, :coordinator, autostart: false
+config :joseph, :push_notifier, false
+config :joseph, :push_req_options, plug: {Req.Test, Joseph.Push}
+
+# Enough work to test with, without slowing every test down.
+config :joseph, :password_iterations, 1_000
 config :joseph, :workspaces, sweep_interval: nil
 
 config :joseph, Joseph.Harness.Tmux, socket: "joseph-test"

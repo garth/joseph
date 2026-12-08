@@ -39,3 +39,6 @@ npm-debug.log
 *.db
 *.db-*
 
+
+# Nix build output
+/result

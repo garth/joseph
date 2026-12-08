@@ -21,6 +21,9 @@ defmodule Joseph.Harness.ClaudeCode do
   `Joseph.Sessions.answer_permission/4`. When there is no decision the
   prompt stays in the terminal.
 
+  A coordinator is launched with `--tools ""` and `--strict-mcp-config`,
+  which leave it Joseph's MCP tools and nothing else.
+
   Configuration, under `config :joseph, Joseph.Harness.ClaudeCode`:
 
     * `:command` is the Claude Code command (default `claude`).
@@ -101,6 +104,7 @@ defmodule Joseph.Harness.ClaudeCode do
           "--allowedTools",
           "mcp__joseph"
         ] ++
+        role_args(context[:role]) ++
         permission_mode(Keyword.get(config, :permission_mode, "auto")) ++
         Keyword.get(config, :args, []) ++
         if(prompt, do: ["--", prompt], else: [])
@@ -117,6 +121,11 @@ defmodule Joseph.Harness.ClaudeCode do
       :ok
     end
   end
+
+  # The coordinator gets none of Claude Code's own tools, and no MCP
+  # server but Joseph's, whatever the user has set up for themselves.
+  defp role_args(:coordinator), do: ["--tools", "", "--strict-mcp-config"]
+  defp role_args(_role), do: []
 
   defp permission_mode(nil), do: []
   defp permission_mode(mode), do: ["--permission-mode", mode]

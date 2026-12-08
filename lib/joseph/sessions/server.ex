@@ -63,6 +63,7 @@ defmodule Joseph.Sessions.Server do
           permissions: %{}
         }
 
+        schedule_agent_check()
         {:ok, state, {:continue, :recover}}
     end
   end
@@ -314,7 +315,32 @@ defmodule Joseph.Sessions.Server do
       else: {:noreply, state}
   end
 
+  # An agent whose process has gone in the middle of a turn will never
+  # report that the turn ended, so the session fails instead of waiting.
+  def handle_info(:check_agent, state) do
+    session = state.session
+    launched? = session.status == "running" or session.native_session_id != nil
+
+    state =
+      with true <- session.status in ["starting", "running"] and launched?,
+           {:ok, adapter} <- Harness.fetch(session.harness),
+           :exited <- adapter.status(session) do
+        harness_failed(state, :agent_exited)
+      else
+        _ -> state
+      end
+
+    unless Session.closed?(state.session), do: schedule_agent_check()
+    {:noreply, state}
+  end
+
   def handle_info(_message, state), do: {:noreply, state}
+
+  defp schedule_agent_check do
+    if interval = Application.get_env(:joseph, :agent_check_interval, 5_000) do
+      Process.send_after(self(), :check_agent, interval)
+    end
+  end
 
   # An archived session has nothing left to do, so its process stops.
   defp reply(reply, %{session: %Session{status: "archived"}} = state) do
@@ -537,7 +563,12 @@ defmodule Joseph.Sessions.Server do
           else: {event, state}
       end)
 
-    stop_harness(state)
+    state = stop_harness(state)
+
+    if state.session.status == "failed",
+      do: Joseph.Tasks.report_failure(state.session, "harness_error: #{inspect(reason)}")
+
+    state
   end
 
   defp stop_harness(state) do
@@ -585,8 +616,11 @@ defmodule Joseph.Sessions.Server do
   # `{result, state}`. Events inserted on the way are broadcast, in order,
   # once the transaction has committed.
   defp transact(state, fun) do
+    before = state.session.status
     {:ok, {result, state}} = Repo.transaction(fn -> fun.(state) end)
     state.pending |> Enum.reverse() |> Enum.each(&Sessions.broadcast/1)
+    # A change of status can make room for a task that is waiting.
+    if state.session.status != before, do: Joseph.Tasks.Dispatcher.kick()
     {result, %{state | pending: []}}
   end
 

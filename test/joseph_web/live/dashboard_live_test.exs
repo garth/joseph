@@ -1,0 +1,110 @@
+defmodule JosephWeb.DashboardLiveTest do
+  use JosephWeb.ConnCase
+
+  import Phoenix.LiveViewTest
+
+  alias Joseph.Coordinator
+  alias Joseph.Sessions
+  alias Joseph.Tasks
+
+  defp coordinator do
+    {:ok, session} = Coordinator.ensure_started()
+    :ok = Sessions.signal(session.id, "ready")
+    session
+  end
+
+  test "offers to start the coordinator when there is none", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    assert has_element?(view, "#coordinator-missing")
+    refute has_element?(view, "#message-form")
+
+    view |> element("#start-coordinator") |> render_click()
+
+    assert has_element?(view, "#message-form")
+    assert %{kind: "coordinator"} = Sessions.coordinator()
+  end
+
+  test "a message goes to the coordinator and its reply appears", %{conn: conn} do
+    session = coordinator()
+    {:ok, view, _html} = live(conn, ~p"/")
+    assert has_element?(view, "#messages-empty")
+
+    view |> form("#message-form", message: %{body: "Fix ticket X"}) |> render_submit()
+
+    assert [%{body: "Fix ticket X", sender: "user"}] =
+             Sessions.list_inputs(session.id)
+
+    assert render(view) =~ "Fix ticket X"
+
+    {:ok, _} = Tasks.notify_user(Sessions.get_session(session.id), "On it.")
+    assert render(view) =~ "On it."
+  end
+
+  test "an empty message is not sent", %{conn: conn} do
+    session = coordinator()
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    view |> form("#message-form", message: %{body: "   "}) |> render_submit()
+    assert Sessions.list_inputs(session.id) == []
+  end
+
+  test "tasks appear, change and go as they do on the server", %{conn: conn} do
+    session = coordinator()
+    {:ok, view, _html} = live(conn, ~p"/")
+    assert has_element?(view, "#tasks-empty")
+
+    {:ok, task} = Tasks.start_task(session, %{brief: "a", name: "fix-login"})
+    assert has_element?(view, "#task-#{task.id}", "fix-login")
+    assert has_element?(view, "#task-#{task.id}", "running")
+    assert has_element?(view, "#task-count", "1")
+
+    {:ok, _} = Tasks.complete_task(task, %{outcome: "done"})
+    assert has_element?(view, "#task-#{task.id}", "completed")
+
+    {:ok, _} = Tasks.archive_task(session, task.id)
+    refute has_element?(view, "#task-#{task.id}")
+    assert has_element?(view, "#task-count", "0")
+  end
+
+  test "a permission request can be allowed from the dashboard", %{conn: conn} do
+    session = coordinator()
+    {:ok, task} = Tasks.start_task(session, %{brief: "a", name: "builder"})
+    {:ok, view, _html} = live(conn, ~p"/")
+    refute has_element?(view, "#permissions")
+
+    asking =
+      Task.async(fn ->
+        Sessions.request_permission(task.id, %{
+          tool_name: "Bash",
+          tool_input: %{command: "make install"}
+        })
+      end)
+
+    [request] = wait_for(fn -> Sessions.open_permissions() end)
+    key = "#{task.id}-#{request.seq}"
+
+    assert has_element?(view, "#permission-#{key}", "make install")
+    assert has_element?(view, "#permission-#{key}", "builder")
+
+    view |> element("#allow-#{key}") |> render_click()
+
+    assert {:ok, %{behavior: "allow"}} = Task.await(asking)
+    refute has_element?(view, "#permissions")
+
+    answered = task.id |> Sessions.list_events() |> Enum.find(&(&1.type == "permission_answered"))
+    assert %{sender: "user", device: device} = answered
+    assert is_binary(device)
+  end
+
+  defp wait_for(fun, attempts \\ 50) do
+    case fun.() do
+      [] when attempts > 0 ->
+        Process.sleep(20)
+        wait_for(fun, attempts - 1)
+
+      result ->
+        result
+    end
+  end
+end

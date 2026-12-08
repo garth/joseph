@@ -1,0 +1,155 @@
+defmodule Joseph.Push do
+  @moduledoc """
+  Notifications to the user's browsers and installed web apps, by Web
+  Push.
+
+  A logged-in device can subscribe, which gives the server an address at
+  the browser maker's push service and keys to encrypt for that browser.
+  `notify/1` sends a message to every subscribed device. The push service
+  sees who the message is for and nothing of what it says.
+
+  The server identifies itself to push services with a key pair (VAPID),
+  made the first time it is needed and kept in the database, and a contact
+  address from `config :joseph, :push_contact`.
+
+  A browser only offers push to a page it loaded securely: over HTTPS, or
+  from `localhost`.
+  """
+
+  import Ecto.Query
+
+  require Logger
+
+  alias Joseph.Auth.Device
+  alias Joseph.Push.{Key, Message, Subscription}
+  alias Joseph.Repo
+
+  @doc "The server's public key, in the form a browser's `subscribe` takes."
+  def public_key, do: key().public_key
+
+  @doc """
+  Records a device's subscription, as the browser's
+  `PushSubscription.toJSON()` gives it. The address must be an HTTPS one.
+  """
+  def subscribe(%Device{id: device_id}, %{
+        "endpoint" => endpoint,
+        "keys" => %{"p256dh" => p256dh, "auth" => auth}
+      })
+      when is_binary(endpoint) and is_binary(p256dh) and is_binary(auth) do
+    with %URI{scheme: "https", host: host} when is_binary(host) <- URI.parse(endpoint),
+         {:ok, <<_::binary-size(65)>>} <- Base.url_decode64(p256dh, padding: false),
+         {:ok, <<_::binary-size(16)>>} <- Base.url_decode64(auth, padding: false) do
+      Repo.insert!(
+        %Subscription{device_id: device_id, endpoint: endpoint, p256dh: p256dh, auth: auth},
+        on_conflict: {:replace, [:device_id, :p256dh, :auth, :updated_at]},
+        conflict_target: :endpoint
+      )
+
+      :ok
+    else
+      _ -> {:error, :invalid_subscription}
+    end
+  end
+
+  def subscribe(_device, _subscription), do: {:error, :invalid_subscription}
+
+  @doc "Forgets a device's subscriptions."
+  def unsubscribe(%Device{id: device_id}) do
+    Repo.delete_all(from s in Subscription, where: s.device_id == ^device_id)
+    :ok
+  end
+
+  def subscribed?(%Device{id: device_id}) do
+    Repo.exists?(from s in Subscription, where: s.device_id == ^device_id)
+  end
+
+  @doc """
+  Sends a notification to every subscribed device that is still logged
+  in, or only to `opts[:device]`. `notification` has a `:title`, and
+  optionally a `:body`, the `:url` to open when it is pressed, and a
+  `:tag` (a later notification with the same tag replaces the earlier
+  one). Returns how many were accepted by a push service.
+  """
+  def notify(notification, opts \\ []) do
+    payload = notification |> Map.take([:title, :body, :url, :tag]) |> Jason.encode!()
+
+    query =
+      from s in Subscription,
+        join: d in Device,
+        on: d.id == s.device_id,
+        where: is_nil(d.revoked_at)
+
+    query =
+      case opts[:device] do
+        %Device{id: id} -> where(query, [s], s.device_id == ^id)
+        nil -> query
+      end
+
+    query |> Repo.all() |> Enum.count(&(deliver(&1, payload) == :ok))
+  end
+
+  defp deliver(subscription, payload) do
+    key = key()
+    public = Base.url_decode64!(key.public_key, padding: false)
+    private = Base.url_decode64!(key.private_key, padding: false)
+    p256dh = Base.url_decode64!(subscription.p256dh, padding: false)
+    auth = Base.url_decode64!(subscription.auth, padding: false)
+
+    request =
+      [
+        url: subscription.endpoint,
+        body: Message.encrypt(payload, p256dh, auth),
+        headers: [
+          {"content-encoding", "aes128gcm"},
+          {"content-type", "application/octet-stream"},
+          {"ttl", "86400"},
+          {"urgency", "high"},
+          {"authorization",
+           Message.authorization(subscription.endpoint, contact(), public, private)}
+        ],
+        retry: false,
+        receive_timeout: 10_000
+      ]
+      |> Keyword.merge(Application.get_env(:joseph, :push_req_options, []))
+
+    case Req.post(request) do
+      {:ok, %Req.Response{status: status}} when status in 200..299 ->
+        :ok
+
+      # The browser has dropped the subscription.
+      {:ok, %Req.Response{status: status}} when status in [404, 410] ->
+        Repo.delete(subscription)
+        {:error, :gone}
+
+      {:ok, %Req.Response{status: status, body: body}} ->
+        Logger.warning("Push refused with status #{status}: #{inspect(body)}")
+        {:error, status}
+
+      {:error, reason} ->
+        Logger.warning("Push not sent: #{inspect(reason)}")
+        {:error, reason}
+    end
+  end
+
+  defp key do
+    case Repo.get(Key, 1) do
+      %Key{} = key ->
+        key
+
+      nil ->
+        {public, private} = Message.generate_key()
+
+        Repo.insert!(
+          %Key{id: 1, public_key: Message.b64(public), private_key: Message.b64(private)},
+          on_conflict: :nothing
+        )
+
+        Repo.get!(Key, 1)
+    end
+  end
+
+  defp contact do
+    Application.get_env(:joseph, :push_contact) ||
+      "mailto:joseph@" <> JosephWeb.Endpoint.config(:url)[:host]
+  end
+end

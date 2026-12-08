@@ -1,4 +1,4 @@
-# Joseph — Design Spec
+# Joseph: design spec
 
 Dec 7, 2026 · @Garth
 
@@ -56,6 +56,27 @@ A session is the unit of everything: the coordinator conversation, each worker t
 
 **Resume.** The registry stores each session's harness, native session ID and workspace. A session is only ever resumed in the harness that started it.
 
+**A lost agent.** The server checks every few seconds that the agent of a session in a turn is still running. If it has gone, the session fails and its parent is told, since the turn would otherwise never end. An agent that has gone while the session is idle is resumed when the next input arrives.
+
+## Authentication and devices
+
+Joseph has one user. Every page of the web app needs a logged-in browser, which the server calls a device. There are two ways to log in.
+
+- **A link from the terminal.** Running `joseph login` on the machine the server runs on prints a QR code to scan with a phone, and the same address as text to paste into a desktop browser. Being able to run the command shows that the person can log in to that machine. The link works once and for five minutes. Opening it shows a confirmation button, and only pressing the button uses the link, so a program that fetches the address to preview it does not spend it. `joseph login <address>` puts a different address in the link, for when browsers reach the app by a name the server is not configured with.
+- **An optional password.** There is none until the user sets one in their settings, so that they can log in later without the terminal. It has at least 10 characters and is stored as a salted PBKDF2 hash. After five wrong passwords in a row nobody can try again for 30 seconds, and each further wrong one doubles the wait, up to an hour.
+
+A device holds a random token in its session cookie and the server keeps only the token's hash. The settings page lists the devices and can log any of them out, which also closes its open pages. A device that logged in with a link may set, change or remove the password without giving it; a device that logged in with the password has to give it again. Every action a device takes (a message, a cancel, an answer to a permission request) is recorded with the device's ID.
+
+`joseph login` talks to the server's Unix socket, which only the user the server runs as can open. The server refuses the request to an agent's own session. A worker has that user's shell and could still run the command; the coordinator has no shell and cannot.
+
+## Notifications
+
+The user is notified when the coordinator says something to them and when an agent is waiting for their decision on a permission request. Everything else reaches them through the coordinator.
+
+Notifications are Web Push messages. Each device turns them on for itself in the settings, which gives the server an address at the browser maker's push service and keys to encrypt for that browser; the push service sees who a message is for and nothing of what it says. The server identifies itself with a key pair it makes on first use and a contact address (`JOSEPH_PUSH_CONTACT`). Pressing a notification opens the page it is about.
+
+The web app is installable: it ships a manifest, icons and a service worker, which shows the notifications. Browsers only offer push to a page loaded over HTTPS or from `localhost`, and an iPhone or iPad only offers it to the installed app.
+
 ## Workspaces and the vault
 
 A workspace is separate from a session: each task declares the workspace it needs, and the server creates, mounts and cleans it up.
@@ -68,6 +89,12 @@ A workspace is separate from a session: each task declares the workspace it need
 | `none` | No filesystem; tool-only tasks such as email or calendar | n/a |
 
 Tasks hand outputs to an artefact store via `complete_task(…, artefacts)` before any scratch area is removed. `promote_workspace` turns a scratch area worth keeping into a named one.
+
+**Repositories.** The repositories tasks may work on are listed by name with the path of a checkout (`JOSEPH_REPOS=name=path:name=path`, or `services.joseph.repos`). A `repo` workspace is a worktree of that checkout under the workspaces location. Its branch is the one the request names, or one named after the task; a branch that does not exist is created from the checkout's current commit, with no fetch first. A branch has one worktree at a time.
+
+**Clean-up.** A workspace is removed when the last session that used it is archived. A worktree with work that is not committed is kept, and tried again hourly; the branch always stays. The row in `workspaces` stays too, marked as removed, so a session's history still says where it worked. The session's log records each removal or the reason a workspace was kept.
+
+**Trust.** Claude Code asks before it works in a directory it has not seen. The server marks the scratch location and each listed repository as trusted in Claude Code's own state, so a worker never waits at that question.
 
 **The vault** is a directory for everything worth keeping. Its location is configurable (default `/var/lib/joseph/vault`), as are the locations of workspaces, scratch areas, artefacts and the database. Sync and backup are up to the user: point any tool (Resilio Sync, Syncthing, restic, filesystem snapshots) at these directories.
 
@@ -124,6 +151,14 @@ interrupts:
 **Enforcement.** `start_task` evaluates the policy before acting. If `reuse: per-workspace` and a session for that workspace is active, the request is routed into that session's queue and the call returns the session it joined. Concurrency limits, allowed harnesses and interrupt rules are applied in code. Every decision is logged with the rule that produced it.
 
 **Reuse by workspace type.** `repo` and `named` workspaces reuse the active session on that workspace or queue behind it. `scratch` and `none` start a new session unless the coordinator explicitly continues a referenced task.
+
+**What the settings mean.** With `reuse: per-workspace`, one workspace (a repository and branch) has one session at a time, and a request for a workspace that a session holds goes to that session. `when_busy` decides what happens when that session is in the middle of a turn: `queue` puts the request in its input queue, `new-session` makes a second session that waits until the first has finished with the workspace, and `ask` does nothing and tells the coordinator to ask the user. With `reuse: new` a request never joins a session; a second one for the same workspace waits for it. `per-topic` means the same for work on one subject that shares no workspace. The server cannot tell what a request is about, so it enforces `per-topic` as `per-workspace` and the rest is left to the coordinator's judgement.
+
+`max_concurrent` is how many tasks may be in a turn at once; idle tasks and tasks waiting for input do not count, and `0` means no limit. A task that has to wait is created in status `queued` and starts by itself, in order of priority and then age. `start_task` answers with what happened (`started`, `queued`, `joined` or `ask`) and the rule that decided, and the same is written to the session's log as a `policy_decision` event.
+
+**Where the file lives.** The server reads `AGENTS.md` from the config location each time a task is requested, so an edit takes effect on the next task. Without a file it uses the starter template that ships with Joseph. A file it cannot read as a policy stops new tasks until it is fixed. Each task records a hash of the file it ran under as its config version.
+
+**The coordinator's agent** is launched with none of its harness's own tools and no MCP server but Joseph's, whatever the user has set up for themselves. The body of AGENTS.md is added to its instructions when it starts. What it says to the user goes through `notify_user`; nobody has to read its terminal.
 
 **Summaries.** Workers finish with `complete_task(outcome, changes, artefacts, needs_attention)`, so every result has the same shape. The coordinator aggregates these for digests and status questions, linking back to each session.
 
@@ -213,12 +248,18 @@ Each harness (Claude Code, Codex, Gemini CLI, OpenCode, a local model) sits behi
 - The registry stores `harness` and `native_session_id` per task; resume never crosses harnesses.
 - Workers run on the host as the user the server runs as, so they have the tools and logins that user already has. They do not run in containers: a container lacks what a project needs and is slow to set up.
 - Credentials are injected per harness from the host's secrets, never from the vault.
+- The harness tells the server where its turns begin and end. For Claude Code these are hooks that run `joseph signal`, which is how the server knows when to deliver the next queued input.
+- Agents run without stopping to ask. Claude Code runs in its `auto` permission mode, in which a classifier decides each action. A permission prompt that still appears is relayed: a hook runs `joseph permission`, the session waits in `waiting_input`, the user is notified, and the user allows or refuses it in the web app. A request nobody decides expires when the turn ends, the session stops or a day passes, and the prompt is left in the terminal.
 
 ## Terminal
 
 The terminal belongs to the task, not to a browser tab. Each worker runs inside tmux on the host; clients attach and detach without affecting the process.
 
 **Server side.** A terminal process per session drives tmux in control mode and feeds output through libghostty-vt, so the server always holds the authoritative screen state. It runs as a separate OS process (port), so a native crash cannot take down the server.
+
+Until libghostty-vt is added (Phase 4), tmux holds the screen state. The terminal process is a control-mode client that starts when the first client attaches. It builds a snapshot from tmux's own record of the pane: the screen with its colours, recent scrollback, the cursor, and the modes a full-screen program has set (alternate screen, mouse reporting, bracketed paste). Output then goes to clients as the raw bytes the program wrote. The pane has one size and every client shows it at that size.
+
+Claude Code's fullscreen renderer works through this path. ghostty-web 0.4.0 does not report the mouse to the program or pass keys outside ASCII, so Joseph's browser code does both, and it drops the terminal's own answers to a program's queries, which tmux has already given.
 
 - New or reconnecting clients receive a screen snapshot plus recent scrollback, then live output. Attaching is instant even for sessions running for hours.
 - The coordinator can read any worker's screen as clean text when a harness has no structured status.
@@ -280,7 +321,10 @@ The server is Elixir/OTP with Phoenix, because supervised processes, PubSub and 
 | Web UI | Phoenix LiveView for dashboard, sessions, config diffs, approvals and schedules |
 | Terminal and voice in the browser | LiveView hooks: ghostty-web over a Phoenix Channel; push-to-talk audio |
 | Rich components | LiveSvelte where Svelte components are a better fit |
-| Notifications | Web Push to the installed PWA |
+| Notifications | Web Push to the browser or the installed PWA; the encryption and signing are written on Erlang's `:crypto`, sent with Req |
+| Login | One-time links from `joseph login` (QR code by `eqrcode`) and an optional password hashed with PBKDF2 from `:crypto` |
+| Policy file | YAML front matter read with `yaml_elixir` |
+| Packaging | A Mix release built by the flake (`nix build .#joseph`), whose `joseph` command also serves agents and `joseph login` |
 
 **Mobile.** The LiveView app is installed on the phone as a PWA and receives Web Push notifications. LiveView needs a live connection and reconnects cleanly; if the PWA cannot cover everything, a native mobile app can be added later over the same Channels without server changes.
 
@@ -295,11 +339,15 @@ Six core tables in SQLite; the event log is the source of truth and everything e
 | `sessions` | id, kind (coordinator / worker / long-running), name, status, harness, native\_session\_id, container\_id, workspace\_id, parent\_id, origin (user / schedule/\<id> / session/\<id>), priority, config\_version, created\_at, archived\_at |
 | `events` | session\_id, seq, type, sender, device, chain\_id, hop, payload (JSON), inserted\_at |
 | `inputs` | session\_id, seq, sender, device, idempotency\_key, body, state (queued / delivered / cancelled) |
-| `workspaces` | id, type (repo / scratch / named / none), path, repo, branch, vault\_path, ttl, promoted\_at |
+| `workspaces` | id, type (repo / scratch / named / none), path, repo, branch, vault\_path, ttl, promoted\_at, removed\_at |
 | `artefacts` | id, session\_id, workspace\_id, path, vault\_path, kind, summary |
 | `config_changes` | id, files, diff, reason, origin\_chain, tier, status (proposed / approved / applied / rolled\_back), approved\_by, git\_sha |
 
 Supporting tables: `schedules` (index of the files in `vault/schedules/`, last and next run, failure count), `approvals` (request, resolved\_by, device, signature), `memory` (key, value, source).
+
+Login and notifications: `devices` (id, name, token\_hash, method (link / password), last\_seen\_at, revoked\_at), `login_links` (token\_hash, expires\_at, used\_at), `credentials` (the password's hash, salt and iteration count; one row at most), `push_subscriptions` (id, device\_id, endpoint, p256dh, auth) and `push_keys` (the server's push key pair; one row at most). These are not rebuilt from the event log.
+
+The `container_id` column of `sessions` is unused, since workers do not run in containers.
 
 **Session status values:** `queued`, `starting`, `running`, `waiting_input`, `idle`, `completed`, `failed`, `cancelled`, `archived`.
 
@@ -307,23 +355,25 @@ Supporting tables: `schedules` (index of the files in `vault/schedules/`, last a
 
 The MVP proves one loop end to end: "Fix AlbaTicket ticket X and run the e2e tests" is delegated, tracked and reported back, with the session reachable from two clients at once.
 
-1. **Phase 1 — core loop (MVP)**
+1. **Phase 1: core loop (MVP)**
    - Phoenix app with session GenServers, event log and input queue in SQLite
-   - MCP server (task and worker-reporting tools) over stdio
+   - MCP server (task and worker-reporting tools, and `notify_user` so the coordinator can answer) over stdio
    - Claude Code adapter in tmux on the host; `repo` and `scratch` workspaces
    - Coordinator session with AGENTS.md front matter enforced for `reuse`, `when_busy`, `max_concurrent`
    - LiveView dashboard and session view; ghostty-web terminal with multi-attach
    - NixOS module `services.joseph`
+   - Login by terminal link or optional password; permission prompts relayed to the user
+   - Web Push notifications in the browser and an installable PWA
    - *Exit:* the loop above works, survives a server restart, and resumes in the right harness
-2. **Phase 2 — everyday use**
+2. **Phase 2: everyday use**
    - Scheduler and schedule files; `ops` long-running session; inter-session messaging with guardrails
    - Vault with configurable paths and inbox events; `named` workspaces and artefacts
-   - PWA push notifications and digests; approvals UI
+   - Digests; approvals UI; `ask_user`; Presence
    - *Exit:* a week of daily use with scheduled runs and no lost sessions
-3. **Phase 3 — self-configuration**
+3. **Phase 3: self-configuration**
    - Config tools, risk tiers, provenance tracking, health check and auto-rollback
    - Coordinator-proposed host changes as flake PRs
-4. **Phase 4 — breadth**
+4. **Phase 4: breadth**
    - Second harness (Codex or Gemini CLI) to prove agent-agnosticism; alternative coordinator harness
    - Email, calendar and AlbaTicket event sources; voice (push-to-talk) and presence signals
    - Server-side libghostty-vt snapshots; native mobile app if the PWA falls short

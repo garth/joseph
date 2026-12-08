@@ -1,0 +1,165 @@
+defmodule JosephWeb.JosephComponents do
+  @moduledoc """
+  Components shared by the dashboard and the session page.
+  """
+
+  use Phoenix.Component
+  use Gettext, backend: JosephWeb.Gettext
+
+  import JosephWeb.CoreComponents, only: [icon: 1]
+
+  @doc "A session's status as a small coloured label."
+  attr :status, :string, required: true
+
+  def status(assigns) do
+    ~H"""
+    <span class={[
+      "inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap",
+      status_colours(@status)
+    ]}>
+      <span class={[
+        "size-1.5 rounded-full bg-current",
+        @status in ~w(starting running) && "motion-safe:animate-pulse"
+      ]} />
+      {status_label(@status)}
+    </span>
+    """
+  end
+
+  defp status_label("waiting_input"), do: "waiting for input"
+  defp status_label(status), do: status
+
+  defp status_colours(status) when status in ~w(starting running),
+    do: "bg-info/15 text-info"
+
+  defp status_colours("waiting_input"), do: "bg-warning/20 text-warning"
+  defp status_colours("completed"), do: "bg-success/15 text-success"
+  defp status_colours(status) when status in ~w(failed cancelled), do: "bg-error/15 text-error"
+  defp status_colours(_status), do: "bg-base-300 text-base-content/70"
+
+  @doc "A button. `variant` is `primary`, `danger` or `quiet`."
+  attr :variant, :string, default: "quiet"
+  attr :class, :any, default: nil
+  attr :rest, :global, include: ~w(disabled type name value form)
+  slot :inner_block, required: true
+
+  def action(assigns) do
+    ~H"""
+    <button
+      class={[
+        "inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium",
+        "transition duration-150 active:scale-[0.98] cursor-pointer",
+        "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
+        "disabled:opacity-50 disabled:pointer-events-none",
+        @variant == "primary" && "bg-primary text-primary-content hover:brightness-110 shadow-sm",
+        @variant == "danger" && "bg-error/10 text-error hover:bg-error/20",
+        @variant == "quiet" &&
+          "bg-base-100 text-base-content ring-1 ring-base-300 hover:bg-base-200",
+        @class
+      ]}
+      {@rest}
+    >
+      {render_slot(@inner_block)}
+    </button>
+    """
+  end
+
+  @doc """
+  A request from an agent to do something, with buttons to allow or refuse
+  it. `event` is the `permission_requested` event.
+  """
+  attr :event, :map, required: true
+  attr :session_name, :string, default: nil
+
+  def permission(assigns) do
+    assigns = assign(assigns, :key, "#{assigns.event.session_id}-#{assigns.event.seq}")
+
+    ~H"""
+    <div
+      id={"permission-#{@key}"}
+      class="rounded-lg bg-warning/10 ring-1 ring-warning/40 p-3 space-y-2"
+    >
+      <div class="flex items-center gap-2 text-sm font-medium">
+        <.icon name="hero-shield-exclamation" class="size-4 text-warning" />
+        <span :if={@session_name} class="truncate">{@session_name}</span>
+        <span class="text-base-content/60 font-normal">wants to use</span>
+        <code class="rounded bg-base-100 px-1.5 py-0.5 text-xs">{@event.payload["tool_name"]}</code>
+      </div>
+      <pre class="max-h-40 overflow-auto rounded-md bg-base-100 p-2 text-xs leading-relaxed whitespace-pre-wrap break-words">{tool_input(@event.payload["tool_input"])}</pre>
+      <div class="flex gap-2">
+        <.action
+          id={"allow-#{@key}"}
+          variant="primary"
+          phx-click="allow"
+          phx-value-session={@event.session_id}
+          phx-value-request={@event.seq}
+        >
+          <.icon name="hero-check" class="size-4" /> Allow
+        </.action>
+        <.action
+          id={"deny-#{@key}"}
+          variant="danger"
+          phx-click="deny"
+          phx-value-session={@event.session_id}
+          phx-value-request={@event.seq}
+        >
+          <.icon name="hero-x-mark" class="size-4" /> Deny
+        </.action>
+      </div>
+    </div>
+    """
+  end
+
+  defp tool_input(%{"command" => command} = input)
+       when map_size(input) <= 2 and is_binary(command),
+       do: command
+
+  defp tool_input(input) when is_map(input), do: Jason.encode!(input, pretty: true)
+  defp tool_input(nil), do: ""
+  defp tool_input(input), do: inspect(input)
+
+  @doc "A workspace in a few words: the repository and branch, or the kind of area."
+  def workspace_label(nil), do: nil
+  def workspace_label(%{type: "repo", repo: repo, branch: branch}), do: "#{repo} · #{branch}"
+  def workspace_label(%{type: type}), do: type
+
+  @doc """
+  A time. It is rendered in UTC and the browser rewrites it in the
+  reader's time zone.
+  """
+  attr :id, :string, required: true
+  attr :at, :any, required: true
+  attr :class, :any, default: nil
+
+  def clock(assigns) do
+    ~H"""
+    <time
+      id={@id}
+      phx-hook="LocalTime"
+      datetime={DateTime.to_iso8601(@at)}
+      class={["tabular-nums", @class]}
+    >
+      {Calendar.strftime(@at, "%H:%M")} UTC
+    </time>
+    """
+  end
+
+  @doc """
+  Answers a permission request from the `allow` and `deny` buttons of
+  `permission/1`, on behalf of the logged-in `device`. Returns `:ok` or
+  `{:error, message}`.
+  """
+  def answer_permission(decision, %{"session" => session_id, "request" => request}, device)
+      when decision in ["allow", "deny"] do
+    answer =
+      if decision == "allow", do: :allow, else: {:deny, "The user refused this in Joseph."}
+
+    meta = %{sender: "user", device: device.id}
+
+    case Joseph.Sessions.answer_permission(session_id, String.to_integer(request), answer, meta) do
+      :ok -> :ok
+      {:error, :not_pending} -> {:error, "That request has already been settled."}
+      {:error, _} -> {:error, "The request could not be answered."}
+    end
+  end
+end

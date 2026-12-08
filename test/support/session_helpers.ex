@@ -22,6 +22,10 @@ defmodule Joseph.SessionHelpers do
       DynamicSupervisor.terminate_child(Joseph.Sessions.Supervisor, pid)
     end
 
+    # Lets the dispatcher finish what the sessions asked of it while the
+    # database connection is still there.
+    Joseph.Tasks.Dispatcher.dispatch()
+
     :ok
   end
 

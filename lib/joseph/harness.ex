@@ -31,6 +31,8 @@ defmodule Joseph.Harness do
     * `:env` identifies the session to the `joseph` command line
     * `:cli` is the path of the `joseph` command as the agent sees it
     * `:instructions` is text to add to the agent's system prompt
+    * `:role` is the session's role as an MCP caller. An adapter must give
+      a `:coordinator` no tools except Joseph's own
   """
   @type context :: %{
           cwd: String.t(),
@@ -38,7 +40,8 @@ defmodule Joseph.Harness do
           runtime_dir: String.t(),
           env: %{String.t() => String.t()},
           cli: String.t(),
-          instructions: String.t()
+          instructions: String.t(),
+          role: :coordinator | :worker | :ops
         }
 
   @doc "Launches the agent, with `brief` as its first message if given."
@@ -91,7 +94,8 @@ defmodule Joseph.Harness do
       runtime_dir: Paths.session_dir(:runtime, session.id),
       env: env,
       cli: Application.fetch_env!(:joseph, :cli),
-      instructions: instructions(session)
+      instructions: instructions(session),
+      role: MCP.role(session)
     }
   end
 
@@ -110,6 +114,8 @@ defmodule Joseph.Harness do
         {Paths.session_dir(:scratch, session.id), Paths.get(:scratch)}
     end
   end
+
+  defp instructions(%Session{kind: "coordinator"}), do: Joseph.Coordinator.instructions()
 
   defp instructions(%Session{}) do
     """

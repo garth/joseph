@@ -1,0 +1,99 @@
+defmodule JosephWeb.Auth do
+  @moduledoc """
+  Ties a browser to its device (`Joseph.Auth`): the plugs that read and
+  require a logged-in device, the same check for LiveViews, and logging in
+  and out.
+  """
+
+  use JosephWeb, :verified_routes
+
+  import Plug.Conn
+  import Phoenix.Controller
+
+  alias Joseph.Auth
+
+  @session_key "device_token"
+
+  @doc "Plug: assigns `:current_device`, or `nil` when the browser is not logged in."
+  def fetch_device(conn, _opts) do
+    device = conn |> get_session(@session_key) |> Auth.get_device_by_token()
+    if device, do: Auth.touch(device)
+    assign(conn, :current_device, device)
+  end
+
+  @doc "Plug: sends a browser that is not logged in to the login page."
+  def require_device(conn, _opts) do
+    if conn.assigns[:current_device] do
+      conn
+    else
+      conn |> redirect(to: ~p"/login") |> halt()
+    end
+  end
+
+  @doc "Plug: sends a browser that is already logged in to the dashboard."
+  def redirect_if_logged_in(conn, _opts) do
+    if conn.assigns[:current_device] do
+      conn |> redirect(to: ~p"/") |> halt()
+    else
+      conn
+    end
+  end
+
+  @doc "Starts a fresh session for `device` and goes to the dashboard."
+  def log_in(conn, device, token) do
+    conn
+    |> configure_session(renew: true)
+    |> clear_session()
+    |> put_session(@session_key, token)
+    |> put_session(:live_socket_id, Auth.live_socket_id(device.id))
+    |> redirect(to: ~p"/")
+  end
+
+  @doc "Revokes the browser's device and clears its session."
+  def log_out(conn) do
+    if device = conn.assigns[:current_device], do: Auth.revoke_device(device.id)
+
+    conn
+    |> configure_session(renew: true)
+    |> clear_session()
+    |> redirect(to: ~p"/login")
+  end
+
+  @doc "`on_mount` for LiveViews that need a logged-in device."
+  def on_mount(:require_device, _params, session, socket) do
+    case Auth.get_device_by_token(session[@session_key]) do
+      nil ->
+        {:halt, Phoenix.LiveView.redirect(socket, to: ~p"/login")}
+
+      device ->
+        {:cont, Phoenix.Component.assign(socket, :current_device, device)}
+    end
+  end
+
+  @doc "A short name for a browser, from its User-Agent header."
+  def device_name(conn) do
+    agent = conn |> get_req_header("user-agent") |> List.first() || ""
+
+    browser =
+      cond do
+        agent =~ "Edg/" -> "Edge"
+        agent =~ "Firefox/" -> "Firefox"
+        agent =~ "Chrome/" -> "Chrome"
+        agent =~ "Safari/" -> "Safari"
+        true -> "Browser"
+      end
+
+    system =
+      cond do
+        agent =~ "iPhone" -> "iPhone"
+        agent =~ "iPad" -> "iPad"
+        agent =~ "Android" -> "Android"
+        agent =~ "Mac OS X" -> "macOS"
+        agent =~ "Windows" -> "Windows"
+        agent =~ "Linux" -> "Linux"
+        true -> nil
+      end
+
+    if system, do: "#{browser} on #{system}", else: browser
+  end
+end
