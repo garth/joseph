@@ -18,7 +18,7 @@ defmodule JosephWeb do
   """
 
   def static_paths,
-    do: ~w(assets fonts images icons favicon.ico robots.txt sw.js manifest.webmanifest)
+    do: ~w(assets fonts images icons robots.txt sw.js manifest.webmanifest)
 
   def router do
     quote do

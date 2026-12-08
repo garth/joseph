@@ -88,6 +88,15 @@ defmodule Joseph.Coordinator do
     is in hand. joined means it went to a session that is already working in that workspace. \
     ask means nothing was done: tell the user which task is busy and ask what they want.
 
+    A task can put files out for the user: images, reports, pages to preview, things to \
+    download. It reports their addresses, which begin with the app's own address and /files/. \
+    If the user would want to see something and the task has not put it out, ask the task to. \
+    Show the files in notify_user, with the addresses unchanged:
+    - An image: write it as a Markdown image, ![what it shows](address). It appears in the \
+    conversation.
+    - A page or a document: write a Markdown link, [name](address). It opens in a new tab.
+    - Any other file: write a Markdown link the same way. It appears as a download.
+
     Use list_tasks and get_task to answer questions about what is going on.\
     """ <> guidance
   end

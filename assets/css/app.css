@@ -123,3 +123,11 @@
 .markdown hr { border-color: var(--color-base-300); margin: 0.75rem 0; }
 .markdown table { border-collapse: collapse; display: block; overflow-x: auto; }
 .markdown th, .markdown td { border: 1px solid var(--color-base-300); padding: 0.25rem 0.5rem; text-align: left; }
+
+/* Files a task has put out, as the coordinator shows them. */
+.markdown .file-image { display: block; margin: 0.5rem 0; }
+.markdown .file-image img { display: block; max-width: 100%; max-height: 24rem; border-radius: 0.5rem; border: 1px solid var(--color-base-300); background: var(--color-base-100); }
+.markdown a.file-open::after { content: " ↗"; text-decoration: none; }
+.markdown a.file-download { display: inline-flex; align-items: center; gap: 0.375rem; margin: 0.125rem 0; padding: 0.25rem 0.625rem; border-radius: 0.375rem; border: 1px solid var(--color-base-300); background: var(--color-base-100); color: inherit; font-weight: 500; text-decoration: none; transition: background-color 150ms; }
+.markdown a.file-download::before { content: "↓"; opacity: 0.7; }
+.markdown a.file-download:hover { background: var(--color-base-300); }

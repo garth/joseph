@@ -47,6 +47,56 @@ defmodule JosephWeb.MarkdownTest do
     end
   end
 
+  describe "files a task has put out" do
+    @id "0b0c4f0e-6a56-4f0e-9d0c-3d1f8a1b2c3d"
+
+    test "a picture is shown in place, by its path on this server" do
+      out = html("![The new icon](http://localhost:4002/files/#{@id}/icon.png)")
+
+      assert out =~ ~s(<img src="/files/#{@id}/icon.png" alt="The new icon" loading="lazy">)
+      assert out =~ ~s(<a class="file-image" href="/files/#{@id}/icon.png" target="_blank")
+    end
+
+    test "a page or a document opens in a new tab" do
+      for name <- ["preview.html", "shots/report.pdf", "notes.txt"] do
+        out = html("[Open it](/files/#{@id}/#{name})")
+
+        assert out =~
+                 ~s(<a class="file-open" href="/files/#{@id}/#{name}" target="_blank" rel="noopener">Open it</a>)
+      end
+    end
+
+    test "any other file is a download" do
+      out = html("[The build](http://localhost:4002/files/#{@id}/build.zip)")
+
+      assert out =~
+               ~s(<a class="file-download" href="/files/#{@id}/build.zip?download=1" download>The build</a>)
+    end
+
+    test "a picture from anywhere else is not loaded" do
+      for src <- [
+            "https://evil.example/pixel.png?data=secret",
+            "http://localhost:4002/other/x.png",
+            "/files/not-a-session/x.png",
+            "/files/#{@id}/../../x.png"
+          ] do
+        refute html("![see](#{src})") =~ "<img", src
+      end
+
+      assert html("![see](https://evil.example/p.png)") =~
+               ~s(<a href="https://evil.example/p.png" target="_blank" rel="noopener noreferrer nofollow">see</a>)
+
+      assert html("![see](javascript:alert(1))") =~ "see"
+      refute html("![see](javascript:alert(1))") =~ "javascript"
+    end
+
+    test "a file address on another host is an ordinary link" do
+      out = html("[x](https://evil.example/files/#{@id}/build.zip)")
+      refute out =~ "file-download"
+      assert out =~ ~s(href="https://evil.example/files/#{@id}/build.zip")
+    end
+  end
+
   test "attributes never come from the text" do
     out = html(~S|<a href="https://example.com" onclick="alert(1)" style="x">go</a>|)
     refute out =~ "onclick"

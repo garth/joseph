@@ -78,10 +78,11 @@ defmodule Joseph.Harness do
   @spec context(Session.t()) :: context()
   def context(%Session{} = session) do
     env =
-      for {key, value} <- [
-            {"JOSEPH_MCP_TOKEN", MCP.token(session.id)},
-            {"JOSEPH_MCP_SOCKET", MCP.socket_path()}
-          ],
+      for {key, value} <-
+            [
+              {"JOSEPH_MCP_TOKEN", MCP.token(session.id)},
+              {"JOSEPH_MCP_SOCKET", MCP.socket_path()}
+            ] ++ files_env(session),
           value != nil,
           into: %{},
           do: {key, value}
@@ -115,9 +116,17 @@ defmodule Joseph.Harness do
     end
   end
 
+  # A session that can write files has a files area. The coordinator
+  # cannot, so it has none.
+  defp files_env(%Session{kind: "coordinator"}), do: []
+
+  defp files_env(%Session{id: id}) do
+    [{"JOSEPH_FILES_DIR", Joseph.Files.dir(id)}, {"JOSEPH_FILES_URL", Joseph.Files.url(id)}]
+  end
+
   defp instructions(%Session{kind: "coordinator"}), do: Joseph.Coordinator.instructions()
 
-  defp instructions(%Session{}) do
+  defp instructions(%Session{} = session) do
     """
     You are running as a worker in Joseph, which delegates tasks to sessions like this one \
     and tracks them. Your first message is the brief for your task.
@@ -129,6 +138,23 @@ defmodule Joseph.Harness do
     - complete_task when the work is done, with the outcome, what changed, any artefacts and \
     anything that needs attention.
     - fail_task if you cannot finish, with the reason.
+
+    You can show the user files: an image, a screenshot, a report, a web page to preview, \
+    something to download. Copy the file into your files folder:
+
+        #{Joseph.Files.dir(session.id)}
+
+    The user's browser can then open it at this address followed by the file's name:
+
+        #{Joseph.Files.url(session.id)}/
+
+    For example, preview.html in that folder is at #{Joseph.Files.url(session.id, "preview.html")}. \
+    A folder inside it works the same way. Whenever you put a file there, print its full \
+    address in your reply, and give it in report_progress or among the artefacts of \
+    complete_task, so that it can be passed on to the user. The same folder and address are \
+    in the JOSEPH_FILES_DIR and JOSEPH_FILES_URL environment variables. The address only answers a \
+    browser the user has logged in, so you cannot fetch it yourself to check it; check the \
+    file in the folder. Put only what is meant to be seen there. The folder is removed when the task is archived.
 
     Always end a task with complete_task or fail_task. Nobody reads your terminal output \
     unless they choose to attach.

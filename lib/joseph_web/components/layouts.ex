@@ -39,10 +39,11 @@ defmodule JosephWeb.Layouts do
       <header class="sticky top-0 z-20 border-b border-base-300 bg-base-100/90 backdrop-blur">
         <div class="mx-auto flex h-12 w-full max-w-7xl items-center gap-4 px-4">
           <.link navigate={~p"/"} class="group flex items-center gap-2 font-semibold tracking-tight">
-            <span class="grid size-6 place-items-center rounded-md bg-primary text-xs font-bold text-primary-content transition group-hover:rotate-6">
-              J
-            </span>
-            Joseph
+            <img
+              src={~p"/icons/icon.svg"}
+              alt=""
+              class="size-7 transition group-hover:rotate-6"
+            /> Joseph
           </.link>
           <nav class="flex items-center gap-1 text-sm">
             <.link
@@ -91,10 +92,7 @@ defmodule JosephWeb.Layouts do
     <main class="grid min-h-dvh place-items-center px-4 py-10">
       <div class="w-full max-w-sm">
         <div class="mb-4 flex items-center gap-2 font-semibold tracking-tight">
-          <span class="grid size-6 place-items-center rounded-md bg-primary text-xs font-bold text-primary-content">
-            J
-          </span>
-          Joseph
+          <img src={~p"/icons/icon.svg"} alt="" class="size-8" /> Joseph
         </div>
         <div class="rounded-xl bg-base-100 p-6 shadow-sm ring-1 ring-base-300">
           {render_slot(@inner_block)}

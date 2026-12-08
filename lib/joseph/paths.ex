@@ -7,12 +7,14 @@ defmodule Joseph.Paths do
     * `:scratch` holds the scratch areas of tasks.
     * `:workspaces` holds the git worktrees of tasks that work on a
       repository.
+    * `:files` holds each session's files area: what its agent wants the
+      user to be able to open. The web app serves it (`Joseph.Files`).
     * `:config` holds the runtime configuration, which so far is the
       coordinator's `AGENTS.md`. The server only reads it.
   """
 
   @doc "The configured directory for `key`."
-  def get(key) when key in [:runtime, :scratch, :workspaces, :config] do
+  def get(key) when key in [:runtime, :scratch, :workspaces, :files, :config] do
     :joseph |> Application.fetch_env!(:paths) |> Keyword.fetch!(key)
   end
 

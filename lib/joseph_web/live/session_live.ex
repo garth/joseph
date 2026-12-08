@@ -1,7 +1,7 @@
 defmodule JosephWeb.SessionLive do
   @moduledoc """
-  One session: its terminal, its log, anything it is waiting to be allowed
-  to do, and a way to send it a message, cancel it or archive it.
+  One session: its terminal, its log, the files its agent has put out,
+  anything it is waiting to be allowed to do, and a way to send it a message, cancel it or archive it.
   """
 
   use JosephWeb, :live_view
@@ -153,39 +153,79 @@ defmodule JosephWeb.SessionLive do
             </.form>
           </section>
 
-          <section class="min-w-0">
-            <h2 class="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-base-content/60">
-              Log
-            </h2>
-            <ol
-              id="events"
-              phx-update="stream"
-              phx-hook="ScrollBottom"
-              class="max-h-[40rem] space-y-1 overflow-y-auto rounded-xl bg-base-100 p-2 ring-1 ring-base-300"
-            >
-              <li
-                :for={{id, event} <- @streams.events}
-                id={id}
-                class="rounded-md px-2 py-1.5 text-xs transition hover:bg-base-200"
+          <section class="min-w-0 space-y-4">
+            <div id="files">
+              <h2 class="mb-2 flex items-center justify-between px-1 text-xs font-semibold uppercase tracking-wide text-base-content/60">
+                Files
+                <button
+                  type="button"
+                  id="files-refresh"
+                  phx-click="refresh_files"
+                  class="cursor-pointer rounded p-1 normal-case transition hover:bg-base-300 hover:text-base-content"
+                >
+                  <.icon name="hero-arrow-path-mini" class="size-4" />
+                  <span class="sr-only">Look again</span>
+                </button>
+              </h2>
+              <p
+                :if={@files == []}
+                id="files-empty"
+                class="rounded-xl border border-dashed border-base-300 p-4 text-center text-xs text-base-content/60"
               >
-                <div class="flex items-baseline gap-2">
-                  <span class="w-7 shrink-0 text-right tabular-nums text-base-content/40">
-                    {event.seq}
-                  </span>
-                  <span class="font-medium">{event_title(event)}</span>
-                  <.clock
-                    id={"#{id}-at"}
-                    at={event.inserted_at}
-                    class="ml-auto shrink-0 text-base-content/40"
-                  />
-                </div>
-                <p
-                  :if={detail = event_detail(event)}
-                  class="ml-9 mt-0.5 whitespace-pre-wrap break-words text-base-content/70"
-                  phx-no-format
-                >{detail}</p>
-              </li>
-            </ol>
+                Nothing yet. What the agent puts out for you to open appears here.
+              </p>
+              <ul :if={@files != []} class="space-y-1 rounded-xl bg-base-100 p-2 ring-1 ring-base-300">
+                <li :for={file <- @files}>
+                  <a
+                    href={Joseph.Files.url(@session.id, file.path)}
+                    target="_blank"
+                    rel="noopener"
+                    class="flex items-center gap-2 rounded-md px-2 py-1.5 text-xs transition hover:bg-base-200"
+                  >
+                    <.icon name="hero-document-mini" class="size-4 shrink-0 text-base-content/50" />
+                    <span class="truncate font-medium">{file.path}</span>
+                    <span class="ml-auto shrink-0 tabular-nums text-base-content/50">
+                      {file_size(file.size)}
+                    </span>
+                  </a>
+                </li>
+              </ul>
+            </div>
+
+            <div>
+              <h2 class="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-base-content/60">
+                Log
+              </h2>
+              <ol
+                id="events"
+                phx-update="stream"
+                phx-hook="ScrollBottom"
+                class="max-h-[40rem] space-y-1 overflow-y-auto rounded-xl bg-base-100 p-2 ring-1 ring-base-300"
+              >
+                <li
+                  :for={{id, event} <- @streams.events}
+                  id={id}
+                  class="rounded-md px-2 py-1.5 text-xs transition hover:bg-base-200"
+                >
+                  <div class="flex items-baseline gap-2">
+                    <span class="w-7 shrink-0 text-right tabular-nums text-base-content/40">
+                      {event.seq}
+                    </span>
+                    <span class="font-medium">{event_title(event)}</span>
+                    <.clock
+                      id={"#{id}-at"}
+                      at={event.inserted_at}
+                      class="ml-auto shrink-0 text-base-content/40"
+                    />
+                  </div>
+                  <p
+                    :if={detail = event_detail(event)}
+                    class="ml-9 mt-0.5 whitespace-pre-wrap break-words text-base-content/70"
+                    phx-no-format
+                  >{detail}</p>
+                </li>
+              </ol>
+            </div>
           </section>
         </div>
       </div>
@@ -230,6 +270,10 @@ defmodule JosephWeb.SessionLive do
     {:noreply, socket}
   end
 
+  def handle_event("refresh_files", _params, socket) do
+    {:noreply, assign(socket, :files, Joseph.Files.list(socket.assigns.session.id))}
+  end
+
   def handle_event(decision, params, socket) when decision in ["allow", "deny"] do
     socket =
       case answer_permission(decision, params, socket.assigns.current_device) do
@@ -262,7 +306,12 @@ defmodule JosephWeb.SessionLive do
     |> assign(:terminal?, session.status in @live and session.harness != nil)
     |> assign(:workspace, Workspaces.get(session.workspace_id))
     |> assign(:permissions, Sessions.open_permissions(session.id))
+    |> assign(:files, Joseph.Files.list(session.id))
   end
+
+  defp file_size(bytes) when bytes < 1024, do: "#{bytes} B"
+  defp file_size(bytes) when bytes < 1024 * 1024, do: "#{Float.round(bytes / 1024, 1)} kB"
+  defp file_size(bytes), do: "#{Float.round(bytes / (1024 * 1024), 1)} MB"
 
   defp message_form, do: to_form(%{"body" => ""}, as: :message)
 

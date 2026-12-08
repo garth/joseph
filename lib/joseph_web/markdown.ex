@@ -7,6 +7,10 @@ defmodule JosephWeb.Markdown do
   listed here are produced. Any other HTML in the text is shown as the
   characters it was written with, and a link is kept only when it goes to
   an `http`, `https` or `mailto` address.
+
+  Files that a task has put out (`Joseph.Files`) get more: a picture among
+  them is shown in place, a page or document opens in a new tab, and any
+  other file is offered as a download.
   """
 
   @blocks ~w(p ul ol li blockquote pre h1 h2 h3 h4 h5 h6 table thead tbody tr th td)
@@ -38,18 +42,40 @@ defmodule JosephWeb.Markdown do
     do: ["<", tag, ">", render(children), "</", tag, ">"]
 
   defp render({"a", attrs, children, _meta}) do
-    case safe_link(attrs) do
-      nil ->
-        render(children)
+    href = attr(attrs, "href")
 
-      href ->
+    cond do
+      file = own_file(href) -> file_link(file, render(children))
+      link = safe_link(href) -> external_link(link, render(children))
+      true -> render(children)
+    end
+  end
+
+  # A picture is loaded by the browser as soon as it is shown, so only
+  # pictures from a task's files area are shown. One from anywhere else
+  # would tell that place the message had been read, and could carry
+  # anything in its address; it becomes an ordinary link.
+  defp render({"img", attrs, _children, _meta}) do
+    src = attr(attrs, "src")
+    alt = attr(attrs, "alt") || ""
+
+    cond do
+      file = own_file(src) ->
         [
-          ~s(<a href="),
-          escape(href),
-          ~s(" target="_blank" rel="noopener noreferrer nofollow">),
-          render(children),
-          "</a>"
+          ~s(<a class="file-image" href="),
+          escape(file),
+          ~s(" target="_blank" rel="noopener"><img src="),
+          escape(file),
+          ~s(" alt="),
+          escape(alt),
+          ~s(" loading="lazy"></a>)
         ]
+
+      link = safe_link(src) ->
+        external_link(link, escape(if(alt == "", do: link, else: alt)))
+
+      true ->
+        escape(alt)
     end
   end
 
@@ -58,12 +84,72 @@ defmodule JosephWeb.Markdown do
   defp render({_tag, _attrs, children, _meta}), do: render(children)
   defp render(_other), do: []
 
-  defp safe_link(attrs) do
-    with {"href", href} <- List.keyfind(attrs, "href", 0),
-         %URI{scheme: scheme} when scheme in ["http", "https", "mailto"] <-
-           URI.parse(String.trim(href)) do
-      href
+  defp external_link(href, inner) do
+    [
+      ~s(<a href="),
+      escape(href),
+      ~s(" target="_blank" rel="noopener noreferrer nofollow">),
+      inner,
+      "</a>"
+    ]
+  end
+
+  # A file a browser can show opens in a new tab. Any other file is
+  # offered as a download.
+  @shown ~w(.html .htm .pdf .txt .md .log .json .csv .xml .png .jpg .jpeg .gif .webp .svg .avif .mp4 .webm .mp3 .wav)
+
+  defp file_link(file, inner) do
+    if String.downcase(Path.extname(file)) in @shown do
+      [
+        ~s(<a class="file-open" href="),
+        escape(file),
+        ~s(" target="_blank" rel="noopener">),
+        inner,
+        "</a>"
+      ]
     else
+      [
+        ~s(<a class="file-download" href="),
+        escape(file <> "?download=1"),
+        ~s(" download>),
+        inner,
+        "</a>"
+      ]
+    end
+  end
+
+  # The address of a file in a task's files area, as a path on this
+  # server, or nil. An address on the app's own host is cut down to its
+  # path, so that it works by whichever name the browser reached the app.
+  defp own_file(nil), do: nil
+
+  defp own_file(address) do
+    uri = URI.parse(String.trim(address))
+    own_host? = uri.host == nil or uri.host == JosephWeb.Endpoint.config(:url)[:host]
+
+    with true <- own_host? and uri.scheme in [nil, "http", "https"],
+         "/files/" <> rest <- uri.path || "",
+         [session_id, _file | _] <- String.split(rest, "/"),
+         {:ok, _} <- Ecto.UUID.cast(session_id),
+         false <- String.contains?(rest, "..") do
+      uri.path
+    else
+      _ -> nil
+    end
+  end
+
+  defp attr(attrs, name) do
+    case List.keyfind(attrs, name, 0) do
+      {^name, value} when is_binary(value) -> value
+      _ -> nil
+    end
+  end
+
+  defp safe_link(nil), do: nil
+
+  defp safe_link(href) do
+    case URI.parse(String.trim(href)) do
+      %URI{scheme: scheme} when scheme in ["http", "https", "mailto"] -> href
       _ -> nil
     end
   end

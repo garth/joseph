@@ -51,6 +51,7 @@ let
       lib.escapeShellArgs [
         cfg.paths.scratch
         cfg.paths.workspaces
+        cfg.paths.files
         (dirOf cfg.paths.database)
       ]
     } "$RELEASE_TMP"
@@ -140,6 +141,14 @@ in
         type = types.path;
         default = "/var/lib/joseph/workspaces";
         description = "Where the git worktrees of tasks are made.";
+      };
+      files = mkOption {
+        type = types.path;
+        default = "/var/lib/joseph/files";
+        description = ''
+          Where each session's files area is made: what its agent puts out
+          for the user to open. The web app serves it at `/files`.
+        '';
       };
       config = mkOption {
         type = types.path;
@@ -243,6 +252,7 @@ in
         DATABASE_PATH = cfg.paths.database;
         JOSEPH_SCRATCH_DIR = cfg.paths.scratch;
         JOSEPH_WORKSPACES_DIR = cfg.paths.workspaces;
+        JOSEPH_FILES_DIR = cfg.paths.files;
         JOSEPH_CONFIG_DIR = cfg.paths.config;
         JOSEPH_RUNTIME_DIR = "/run/joseph/sessions";
         JOSEPH_MCP_SOCKET = "/run/joseph/mcp.sock";

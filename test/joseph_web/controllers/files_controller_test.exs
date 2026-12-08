@@ -1,0 +1,95 @@
+defmodule JosephWeb.FilesControllerTest do
+  use JosephWeb.ConnCase
+
+  import Joseph.SessionHelpers
+  import Phoenix.LiveViewTest
+
+  alias Joseph.Files
+
+  setup do
+    session = create_session(%{harness: "claude-code", name: "builder"})
+    dir = Files.dir(session.id)
+    File.write!(Path.join(dir, "report.html"), "<h1>Done</h1><script>1</script>")
+    File.mkdir_p!(Path.join(dir, "shots"))
+    File.write!(Path.join(dir, "shots/after.png"), "png")
+    on_exit(fn -> Files.remove(session.id) end)
+    %{session: session}
+  end
+
+  test "serves a file, sandboxed", %{conn: conn, session: session} do
+    conn = get(conn, "/files/#{session.id}/report.html")
+
+    assert response(conn, 200) =~ "<h1>Done</h1>"
+    assert ["text/html" <> _] = get_resp_header(conn, "content-type")
+
+    assert get_resp_header(conn, "content-security-policy") == [
+             "sandbox allow-scripts allow-popups"
+           ]
+
+    assert get_resp_header(conn, "x-content-type-options") == ["nosniff"]
+
+    image = get(conn, "/files/#{session.id}/shots/after.png")
+    assert response(image, 200) == "png"
+    assert ["image/png" <> _] = get_resp_header(image, "content-type")
+  end
+
+  test "a file can be asked for as a download", %{conn: conn, session: session} do
+    conn = get(conn, "/files/#{session.id}/report.html?download=1")
+
+    assert response(conn, 200)
+
+    assert get_resp_header(conn, "content-disposition") == [
+             ~s(attachment; filename="report.html")
+           ]
+  end
+
+  test "the coordinator's message shows a task's picture in place", %{
+    conn: conn,
+    session: session
+  } do
+    {:ok, coordinator} = Joseph.Coordinator.ensure_started()
+    address = Files.url(session.id, "shots/after.png")
+    {:ok, _} = Joseph.Tasks.notify_user(coordinator, "Here it is:\n\n![After](#{address})")
+
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    assert has_element?(
+             view,
+             ~s(#messages img[src="/files/#{session.id}/shots/after.png"][alt="After"])
+           )
+  end
+
+  test "what is not a file in the folder is not found", %{conn: conn, session: session} do
+    for path <- ["nope.txt", "shots", "..%2f..%2fjoseph_test.db", "shots/../../x"] do
+      assert conn |> get("/files/#{session.id}/#{path}") |> response(404)
+    end
+
+    assert conn |> get("/files/#{Ecto.UUID.generate()}/report.html") |> response(404)
+  end
+
+  @tag :logged_out
+  test "needs a logged-in browser", %{conn: conn, session: session} do
+    assert redirected_to(get(conn, "/files/#{session.id}/report.html")) == "/login"
+  end
+
+  test "the session page lists the files and finds new ones", %{conn: conn, session: session} do
+    {:ok, view, _html} = live(conn, ~p"/sessions/#{session.id}")
+
+    assert has_element?(
+             view,
+             ~s(#files a[href$="/files/#{session.id}/report.html"]),
+             "report.html"
+           )
+
+    assert has_element?(view, "#files a", "shots/after.png")
+
+    File.write!(Path.join(Files.dir(session.id), "new.txt"), "x")
+    view |> element("#files-refresh") |> render_click()
+    assert has_element?(view, "#files a", "new.txt")
+  end
+
+  test "a session with no files says so", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/sessions/#{create_session().id}")
+    assert has_element?(view, "#files-empty")
+  end
+end

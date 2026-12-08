@@ -18,6 +18,7 @@ config :joseph, :paths,
   runtime: Path.join(System.tmp_dir!(), "joseph-test/sessions"),
   scratch: Path.join(System.tmp_dir!(), "joseph-test/scratch"),
   workspaces: Path.join(System.tmp_dir!(), "joseph-test/workspaces"),
+  files: Path.join(System.tmp_dir!(), "joseph-test/files"),
   config: Path.join(System.tmp_dir!(), "joseph-test/config")
 
 # Tests call the sweep and the check on an agent themselves.

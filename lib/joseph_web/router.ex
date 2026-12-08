@@ -33,6 +33,7 @@ defmodule JosephWeb.Router do
     pipe_through [:browser, :require_device]
 
     delete "/logout", LoginController, :delete
+    get "/files/:session_id/*path", FilesController, :show
 
     live_session :device, on_mount: {JosephWeb.Auth, :require_device} do
       live "/", DashboardLive

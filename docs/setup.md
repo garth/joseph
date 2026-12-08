@@ -51,6 +51,7 @@ Add the flake as an input of your host's flake and import the module:
 | `paths.database` | `/var/lib/joseph/joseph.db` | The SQLite database. |
 | `paths.scratch` | `/var/lib/joseph/scratch` | Where scratch areas are made. |
 | `paths.workspaces` | `/var/lib/joseph/workspaces` | Where git worktrees are made. |
+| `paths.files` | `/var/lib/joseph/files` | Where each task's files area is made. The web app serves it at `/files`. |
 | `paths.config` | `/var/lib/joseph/config` | The folder that holds the coordinator's `AGENTS.md`. |
 | `repos` | `{ }` | The repositories tasks may work on, as name and path of a checkout the user can write to. |
 | `secretKeyBaseFile` | `null` | A file with the key that signs browser sessions and agents' tokens. When unset, a key is made on first start and kept in `/var/lib/joseph`. |
@@ -119,6 +120,12 @@ The dashboard is a conversation with the coordinator. It does no work itself: it
 
 If an agent is stopped by a permission prompt, the request appears on the dashboard and on the task's page with **Allow** and **Deny**.
 
+### Files from a task
+
+A task can put files out for you to open: a screenshot, a report, a web page. The coordinator shows them in the conversation: a picture appears in place, a page or a document is a link that opens in a new tab, and any other file is a download button. They are also listed under **Files** on the task's page. Each has an address of the form `https://<your address>/files/<task id>/<file name>`, which the agent prints in its terminal too. Only logged-in browsers can open them.
+
+The agent has a folder for this, apart from the folder it works in, so nothing is put out by accident. A page among the files is shown sandboxed: its scripts run, but it cannot use your login or reach the rest of the app. Links inside the folder are not served. The folder is removed when the task is archived, so save anything you want to keep first.
+
 The terminal on a task's page is the agent's own. Any number of browsers can watch it. **Take control** makes yours the only one that can type and resize until you release it. Hold Shift to select text with the mouse when the program in the terminal is using the mouse itself.
 
 ## Delegation policy: AGENTS.md
@@ -169,6 +176,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `SECRET_KEY_BASE` | The key that signs browser sessions and agents' tokens. Required in a release. |
 | `DATABASE_PATH` | The SQLite database file. Required in a release. |
 | `JOSEPH_SCRATCH_DIR`, `JOSEPH_WORKSPACES_DIR` | Where scratch areas and worktrees are made. |
+| `JOSEPH_FILES_DIR` | Where each task's files area is made. Agents see their own folder under the same name. |
 | `JOSEPH_CONFIG_DIR` | The folder that holds `AGENTS.md`. |
 | `JOSEPH_RUNTIME_DIR` | Per-session files for harnesses. Nothing in it needs to outlive a reboot. |
 | `JOSEPH_MCP_SOCKET` | The Unix socket that the `joseph` command talks to. |

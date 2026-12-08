@@ -93,6 +93,18 @@ defmodule JosephWeb.LoginControllerTest do
     assert html =~ "Too many wrong passwords"
   end
 
+  @tag :logged_out
+  test "the manifest is linked by an address the server serves", %{conn: conn} do
+    html = conn |> get(~p"/login") |> html_response(200)
+    assert html =~ ~s(<link rel="manifest" href="/manifest.webmanifest")
+
+    manifest = conn |> get("/manifest.webmanifest") |> response(200) |> Jason.decode!()
+    assert %{"display" => "standalone", "start_url" => "/", "scope" => "/"} = manifest
+
+    for %{"src" => src} <- manifest["icons"], do: assert(response(get(conn, src), 200))
+    assert response(get(conn, "/sw.js"), 200)
+  end
+
   test "a logged-in browser skips the login page", %{conn: conn} do
     assert redirected_to(get(conn, ~p"/login")) == "/"
   end

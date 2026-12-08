@@ -582,9 +582,11 @@ defmodule Joseph.Sessions.Server do
   end
 
   # Removes what an archived session leaves on disk: the files written for
-  # its harness, and its workspace unless another session still uses it.
+  # its harness, its files area, and its workspace unless another session
+  # still uses it.
   defp clean_up(state) do
     File.rm_rf(Path.join(Joseph.Paths.get(:runtime), state.session.id))
+    Joseph.Files.remove(state.session.id)
 
     case Workspaces.get(state.session.workspace_id) do
       nil -> state

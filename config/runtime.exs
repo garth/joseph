@@ -48,6 +48,8 @@ if config_env() != :test do
     scratch: System.get_env("JOSEPH_SCRATCH_DIR") || Path.join([data_dir, name, "scratch"]),
     workspaces:
       System.get_env("JOSEPH_WORKSPACES_DIR") || Path.join([data_dir, name, "workspaces"]),
+    # What agents put out for the user to open, served at /files.
+    files: System.get_env("JOSEPH_FILES_DIR") || Path.join([data_dir, name, "files"]),
     config:
       System.get_env("JOSEPH_CONFIG_DIR") ||
         Path.join([System.get_env("XDG_CONFIG_HOME") || Path.expand("~/.config"), name])
