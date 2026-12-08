@@ -70,6 +70,27 @@ defmodule JosephWeb.DashboardLiveTest do
     {:ok, _} = Tasks.archive_task(session, task.id)
     refute has_element?(view, "#task-#{task.id}")
     assert has_element?(view, "#task-count", "0")
+
+    # Archived tasks can be shown, so their pages and files stay in reach.
+    view |> element("#toggle-archived") |> render_click()
+    assert has_element?(view, "#task-#{task.id}", "archived")
+
+    view |> element("#toggle-archived") |> render_click()
+    refute has_element?(view, "#task-#{task.id}")
+  end
+
+  test "a new conversation replaces the coordinator", %{conn: conn} do
+    session = coordinator()
+    {:ok, _} = Coordinator.send_message("the word is marmalade")
+    {:ok, view, _html} = live(conn, ~p"/")
+    assert render(view) =~ "the word is marmalade"
+
+    view |> element("#new-conversation") |> render_click()
+
+    assert Sessions.coordinator().id != session.id
+    assert Sessions.get_session(session.id).status == "cancelled"
+    refute render(view) =~ "the word is marmalade"
+    assert has_element?(view, "#messages-empty")
   end
 
   test "a permission request can be allowed from the dashboard", %{conn: conn} do

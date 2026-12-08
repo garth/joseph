@@ -78,7 +78,7 @@ defmodule JosephWeb.SessionLive do
               :if={@session.status in ~w(completed failed cancelled)}
               id="archive-session"
               phx-click="archive"
-              data-confirm="Archive this session? Its workspace is removed if nothing else uses it."
+              data-confirm="Archive this session? Its workspace is removed if nothing else uses it. The files it put out are kept."
             >
               <.icon name="hero-archive-box-mini" class="size-4" /> Archive
             </.action>
@@ -157,15 +157,28 @@ defmodule JosephWeb.SessionLive do
             <div id="files">
               <h2 class="mb-2 flex items-center justify-between px-1 text-xs font-semibold uppercase tracking-wide text-base-content/60">
                 Files
-                <button
-                  type="button"
-                  id="files-refresh"
-                  phx-click="refresh_files"
-                  class="cursor-pointer rounded p-1 normal-case transition hover:bg-base-300 hover:text-base-content"
-                >
-                  <.icon name="hero-arrow-path-mini" class="size-4" />
-                  <span class="sr-only">Look again</span>
-                </button>
+                <span class="flex items-center gap-1">
+                  <button
+                    :if={@files != []}
+                    type="button"
+                    id="files-delete"
+                    phx-click="delete_files"
+                    data-confirm="Delete every file this task has put out? Pictures and links to them in the conversation will stop working."
+                    class="cursor-pointer rounded p-1 normal-case transition hover:bg-error/15 hover:text-error"
+                  >
+                    <.icon name="hero-trash-mini" class="size-4" />
+                    <span class="sr-only">Delete the files</span>
+                  </button>
+                  <button
+                    type="button"
+                    id="files-refresh"
+                    phx-click="refresh_files"
+                    class="cursor-pointer rounded p-1 normal-case transition hover:bg-base-300 hover:text-base-content"
+                  >
+                    <.icon name="hero-arrow-path-mini" class="size-4" />
+                    <span class="sr-only">Look again</span>
+                  </button>
+                </span>
               </h2>
               <p
                 :if={@files == []}
@@ -222,7 +235,7 @@ defmodule JosephWeb.SessionLive do
                     :if={detail = event_detail(event)}
                     class="ml-9 mt-0.5 whitespace-pre-wrap break-words text-base-content/70"
                     phx-no-format
-                  >{detail}</p>
+                  >{linkify(detail)}</p>
                 </li>
               </ol>
             </div>
@@ -268,6 +281,11 @@ defmodule JosephWeb.SessionLive do
       end
 
     {:noreply, socket}
+  end
+
+  def handle_event("delete_files", _params, socket) do
+    Joseph.Files.remove(socket.assigns.session.id)
+    {:noreply, assign(socket, :files, [])}
   end
 
   def handle_event("refresh_files", _params, socket) do

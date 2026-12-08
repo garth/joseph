@@ -88,6 +88,62 @@ defmodule JosephWeb.FilesControllerTest do
     assert has_element?(view, "#files a", "new.txt")
   end
 
+  test "part of a file can be asked for, as a browser does with a video", %{
+    conn: conn,
+    session: session
+  } do
+    File.write!(Path.join(Files.dir(session.id), "clip.mp4"), "0123456789")
+
+    get_range = fn range ->
+      conn |> put_req_header("range", range) |> get("/files/#{session.id}/clip.mp4")
+    end
+
+    whole = get(conn, "/files/#{session.id}/clip.mp4")
+    assert response(whole, 200) == "0123456789"
+    assert get_resp_header(whole, "accept-ranges") == ["bytes"]
+
+    part = get_range.("bytes=2-5")
+    assert response(part, 206) == "2345"
+    assert get_resp_header(part, "content-range") == ["bytes 2-5/10"]
+
+    assert response(get_range.("bytes=7-"), 206) == "789"
+    assert response(get_range.("bytes=-3"), 206) == "789"
+    assert response(get_range.("bytes=4-999"), 206) == "456789"
+
+    beyond = get_range.("bytes=10-")
+    assert response(beyond, 416)
+    assert get_resp_header(beyond, "content-range") == ["bytes */10"]
+
+    assert response(get_range.("bytes=0-1,4-5"), 200) == "0123456789"
+    assert response(get_range.("lines=1-2"), 200) == "0123456789"
+  end
+
+  test "the files can be deleted from the session page", %{conn: conn, session: session} do
+    {:ok, view, _html} = live(conn, ~p"/sessions/#{session.id}")
+
+    view |> element("#files-delete") |> render_click()
+
+    assert has_element?(view, "#files-empty")
+    refute has_element?(view, "#files-delete")
+    assert Files.list(session.id) == []
+  end
+
+  test "addresses in the log are links", %{conn: conn, session: session} do
+    address = Files.url(session.id, "report.html")
+
+    {:ok, _} =
+      Joseph.Sessions.append_event(session.id, %{
+        type: "progress",
+        sender: "session/" <> session.id,
+        payload: %{message: "See #{address}. <b>Done</b>"}
+      })
+
+    {:ok, view, _html} = live(conn, ~p"/sessions/#{session.id}")
+
+    assert has_element?(view, ~s(#events a[href="#{address}"][target="_blank"]))
+    refute has_element?(view, "#events b")
+  end
+
   test "a session with no files says so", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/sessions/#{create_session().id}")
     assert has_element?(view, "#files-empty")

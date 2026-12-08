@@ -74,6 +74,13 @@ defmodule Joseph.Harness do
     :joseph |> Application.get_env(:harnesses, %{}) |> Map.fetch(name)
   end
 
+  @doc """
+  The first message for an agent that starts with no brief, or `nil`. The
+  coordinator gets one from the server.
+  """
+  def opening(%Session{kind: "coordinator"}), do: Joseph.Coordinator.opening()
+  def opening(%Session{}), do: nil
+
   @doc "Builds the launch context for a session."
   @spec context(Session.t()) :: context()
   def context(%Session{} = session) do
@@ -154,7 +161,7 @@ defmodule Joseph.Harness do
     complete_task, so that it can be passed on to the user. The same folder and address are \
     in the JOSEPH_FILES_DIR and JOSEPH_FILES_URL environment variables. The address only answers a \
     browser the user has logged in, so you cannot fetch it yourself to check it; check the \
-    file in the folder. Put only what is meant to be seen there. The folder is removed when the task is archived.
+    file in the folder. Put only what is meant to be seen there.
 
     Always end a task with complete_task or fail_task. Nobody reads your terminal output \
     unless they choose to attach.

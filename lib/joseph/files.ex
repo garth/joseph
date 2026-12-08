@@ -7,7 +7,9 @@ defmodule Joseph.Files do
   The folder is in the files location (`Joseph.Paths.get(:files)`), apart
   from the session's workspace, so nothing is published by accident. The
   agent finds it in `JOSEPH_FILES_DIR` and its address in
-  `JOSEPH_FILES_URL`. It is removed when the session is archived.
+  `JOSEPH_FILES_URL`. It outlives the session: an archived task's files can
+  still be opened, and still appear where the conversation shows them,
+  until the user deletes them from the session's page.
   """
 
   alias Joseph.Paths

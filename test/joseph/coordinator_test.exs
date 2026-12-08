@@ -20,7 +20,10 @@ defmodule Joseph.CoordinatorTest do
              Coordinator.ensure_started()
 
     id = session.id
-    assert_received {:harness, :start, ^id, nil}
+    # It starts with the server's opening message.
+    assert_received {:harness, :start, ^id, opening}
+    assert opening == Coordinator.opening()
+    assert opening =~ "notify_user"
     assert session.harness == "claude-code"
     assert session.config_version
 
@@ -64,6 +67,80 @@ defmodule Joseph.CoordinatorTest do
     assert context.role == :coordinator
     assert context.instructions =~ "You are the coordinator in Joseph"
     assert context.instructions =~ "Prefer short briefs."
+  end
+
+  describe "a reply written in the terminal" do
+    defp notes(session) do
+      for %{type: "user_notified", payload: payload} <- Sessions.list_events(session.id),
+          do: {payload["message"], payload["source"]}
+    end
+
+    defp turn(session, text, said) do
+      {:ok, _} = Coordinator.send_message(text)
+      said.()
+      :ok = Sessions.signal(session.id, "turn_ended", %{"last_assistant_message" => "Hello!"})
+    end
+
+    setup do
+      {:ok, session} = Coordinator.ensure_started()
+      :ok = Sessions.signal(session.id, "ready")
+      %{session: session}
+    end
+
+    test "is passed on to the user when the coordinator did not use notify_user",
+         %{session: session} do
+      turn(session, "Hi", fn -> :ok end)
+      assert notes(session) == [{"Hello!", "reply"}]
+    end
+
+    test "is left alone when the coordinator spoke to the user in that turn", %{session: session} do
+      turn(session, "Hi", fn ->
+        {:ok, _} = Joseph.Tasks.notify_user(Sessions.get_session(session.id), "Hello from notify")
+      end)
+
+      assert notes(session) == [{"Hello from notify", nil}]
+
+      # The next turn is judged on its own.
+      turn(session, "And again", fn -> :ok end)
+      assert notes(session) == [{"Hello from notify", nil}, {"Hello!", "reply"}]
+    end
+
+    test "its answer to the server's opening message is not passed on" do
+      {:ok, session} = Coordinator.restart()
+      :ok = Sessions.signal(session.id, "ready")
+      :ok = Sessions.signal(session.id, "turn_started")
+      :ok = Sessions.signal(session.id, "turn_ended", %{"last_assistant_message" => "ready"})
+
+      assert notes(session) == []
+    end
+
+    test "is not passed on when there is nothing in it", %{session: session} do
+      {:ok, _} = Coordinator.send_message("Hi")
+      :ok = Sessions.signal(session.id, "turn_ended", %{"last_assistant_message" => "  "})
+      :ok = Sessions.signal(session.id, "turn_ended", nil)
+      assert notes(session) == []
+    end
+
+    test "a worker's reply is not passed on", %{session: session} do
+      {:ok, task} = Joseph.Tasks.start_task(session, %{brief: "a"})
+      :ok = Sessions.signal(task.id, "turn_ended", %{"last_assistant_message" => "Done."})
+      assert notes(task) == []
+    end
+  end
+
+  test "restart ends the conversation and starts another" do
+    {:ok, first} = Coordinator.ensure_started()
+    {:ok, task} = Joseph.Tasks.start_task(first, %{brief: "a"})
+
+    assert {:ok, %Session{} = second} = Coordinator.restart()
+    assert second.id != first.id
+    assert Sessions.get_session(first.id).status == "cancelled"
+    assert Sessions.coordinator().id == second.id
+
+    # A task of the old conversation reports to the new one.
+    {:ok, _} = Joseph.Tasks.complete_task(task, %{outcome: "done"})
+    assert [%Input{body: body}] = Sessions.list_inputs(second.id)
+    assert body =~ "task_completed"
   end
 
   test "only the coordinator can notify the user, and has no worker tools" do

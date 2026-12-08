@@ -16,13 +16,14 @@ defmodule JosephWeb.DashboardLive do
   def mount(_params, _session, socket) do
     if connected?(socket), do: Sessions.subscribe_all()
 
-    tasks = [include_archived: false] |> Tasks.list_tasks() |> Enum.reverse()
+    tasks = Enum.reverse(Tasks.list_tasks())
 
     socket =
       socket
       |> assign(:page_title, "Dashboard")
       |> assign(:form, message_form())
       |> assign(:task_count, length(tasks))
+      |> assign(:show_archived?, false)
       |> stream_configure(:tasks, dom_id: &("task-" <> &1.session.id))
       |> stream(:tasks, Enum.map(tasks, &task/1))
       |> stream(:messages, [])
@@ -44,11 +45,21 @@ defmodule JosephWeb.DashboardLive do
           <header class="flex items-center gap-3 border-b border-base-300 px-4 py-2.5">
             <h1 class="text-sm font-semibold">Coordinator</h1>
             <.status :if={@coordinator} status={@coordinator.status} />
+            <button
+              :if={@coordinator}
+              type="button"
+              id="new-conversation"
+              phx-click="new_conversation"
+              data-confirm="Start a new conversation? The coordinator will not remember this one. Tasks carry on."
+              class="ml-auto cursor-pointer text-xs text-base-content/60 transition hover:text-base-content"
+            >
+              <.icon name="hero-arrow-path-mini" class="size-3.5" /> New conversation
+            </button>
             <.link
               :if={@coordinator}
               id="coordinator-session-link"
               navigate={~p"/sessions/#{@coordinator.id}"}
-              class="ml-auto text-xs text-base-content/60 transition hover:text-base-content"
+              class="text-xs text-base-content/60 transition hover:text-base-content"
             >
               Terminal and log <.icon name="hero-arrow-right-mini" class="size-3.5" />
             </.link>
@@ -142,6 +153,14 @@ defmodule JosephWeb.DashboardLive do
             <h2 class="flex items-center justify-between px-1 text-xs font-semibold uppercase tracking-wide text-base-content/60">
               Tasks <span id="task-count" class="tabular-nums">{@task_count}</span>
             </h2>
+            <button
+              type="button"
+              id="toggle-archived"
+              phx-click="toggle_archived"
+              class="cursor-pointer px-1 text-xs text-base-content/60 transition hover:text-base-content"
+            >
+              {if @show_archived?, do: "Hide archived tasks", else: "Show archived tasks"}
+            </button>
             <div id="tasks" phx-update="stream" class="space-y-2">
               <div
                 id="tasks-empty"
@@ -188,6 +207,28 @@ defmodule JosephWeb.DashboardLive do
 
         {:noreply, socket |> assign(:form, message_form()) |> push_event("composer:clear", %{})}
     end
+  end
+
+  def handle_event("new_conversation", _params, socket) do
+    socket =
+      case Coordinator.restart(%{device: socket.assigns.current_device.id}) do
+        {:ok, _session} -> socket
+        {:error, reason} -> put_flash(socket, :error, "Not started: #{inspect(reason)}")
+      end
+
+    {:noreply, load_coordinator(socket)}
+  end
+
+  def handle_event("toggle_archived", _params, socket) do
+    show? = not socket.assigns.show_archived?
+    tasks = [include_archived: show?] |> Tasks.list_tasks() |> Enum.reverse()
+
+    socket =
+      socket
+      |> assign(:show_archived?, show?)
+      |> stream(:tasks, Enum.map(tasks, &task/1), reset: true)
+
+    {:noreply, socket}
   end
 
   def handle_event("start_coordinator", _params, socket) do
@@ -254,7 +295,12 @@ defmodule JosephWeb.DashboardLive do
         socket
 
       %Session{status: "archived"} = session ->
-        socket |> stream_delete(:tasks, task(session)) |> count_tasks()
+        socket =
+          if socket.assigns.show_archived?,
+            do: stream_insert(socket, :tasks, task(session)),
+            else: stream_delete(socket, :tasks, task(session))
+
+        count_tasks(socket)
 
       %Session{} = session when event.type in ["session_created", "status_changed"] ->
         socket |> stream_insert(:tasks, task(session), at: 0) |> count_tasks()

@@ -118,6 +118,33 @@ defmodule JosephWeb.JosephComponents do
   defp tool_input(nil), do: ""
   defp tool_input(input), do: inspect(input)
 
+  @doc """
+  Text with the web addresses in it made into links that open in a new
+  tab. Everything else is escaped, so the text may come from an agent.
+  """
+  def linkify(text) do
+    parts =
+      ~r{https?://[^\s<>"'`]+[^\s<>"'`.,;:!?)\]]}
+      |> Regex.split(to_string(text), include_captures: true)
+      |> Enum.map(fn part ->
+        escaped = part |> Phoenix.HTML.html_escape() |> Phoenix.HTML.safe_to_string()
+
+        if String.starts_with?(part, ["http://", "https://"]) do
+          [
+            ~s(<a class="underline underline-offset-2 hover:text-primary" href="),
+            escaped,
+            ~s(" target="_blank" rel="noopener noreferrer">),
+            escaped,
+            "</a>"
+          ]
+        else
+          escaped
+        end
+      end)
+
+    {:safe, parts}
+  end
+
   @doc "A workspace in a few words: the repository and branch, or the kind of area."
   def workspace_label(nil), do: nil
   def workspace_label(%{type: "repo", repo: repo, branch: branch}), do: "#{repo} · #{branch}"

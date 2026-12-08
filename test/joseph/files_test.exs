@@ -77,7 +77,7 @@ defmodule Joseph.FilesTest do
     assert :error = Files.resolve(session.id, ["folder", "key"])
   end
 
-  test "archiving the session removes its files", %{dir: _dir} do
+  test "the files outlive the session, until they are deleted", %{dir: _dir} do
     coordinator = running_session(%{kind: "coordinator"})
     {:ok, task} = Joseph.Tasks.start_task(coordinator, %{brief: "a"})
     dir = Files.dir(task.id)
@@ -87,6 +87,11 @@ defmodule Joseph.FilesTest do
     assert File.exists?(Path.join(dir, "out.txt"))
 
     {:ok, _} = Joseph.Tasks.archive_task(coordinator, task.id)
+    assert [%{path: "out.txt"}] = Files.list(task.id)
+    assert {:ok, _} = Files.resolve(task.id, ["out.txt"])
+
+    assert :ok = Files.remove(task.id)
     refute File.exists?(dir)
+    assert Files.list(task.id) == []
   end
 end

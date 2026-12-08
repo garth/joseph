@@ -100,6 +100,7 @@ defmodule Joseph.Sessions.Server do
         do: expire_permissions(state, event),
         else: state
 
+    state = if event == "turn_ended", do: relay_reply(state, data), else: state
     status = state.session.status
 
     cond do
@@ -381,6 +382,54 @@ defmodule Joseph.Sessions.Server do
     change_status!(state, "running", %{reason: "input_delivered"})
   end
 
+  # The coordinator is meant to speak to the user through `notify_user`,
+  # and sometimes answers in its terminal without it. Nobody reads the
+  # terminal, so when its turn ends with nothing said to the user, what it
+  # wrote last is passed on in the same form. The harness gives that text
+  # with the signal (Claude Code's `last_assistant_message`).
+  defp relay_reply(%{session: %Session{kind: "coordinator"}} = state, %{} = data) do
+    text = data["last_assistant_message"]
+
+    if is_binary(text) and String.trim(text) != "" and not said_enough?(state) do
+      {_event, state} =
+        transact(
+          state,
+          &insert_event!(&1, %{
+            type: "user_notified",
+            sender: "session/" <> state.session.id,
+            payload: %{message: text, source: "reply"}
+          })
+        )
+
+      state
+    else
+      state
+    end
+  end
+
+  defp relay_reply(state, _data), do: state
+
+  # Whether there is nothing to pass on: the session has said something
+  # to the user since its last input was delivered, or no input has been
+  # delivered yet and the turn was its answer to the server's opening
+  # message.
+  defp said_enough?(state) do
+    id = state.session.id
+
+    turn_began =
+      Repo.one(
+        from e in Event,
+          where: e.session_id == ^id and e.type == "input_delivered",
+          select: max(e.seq)
+      )
+
+    turn_began == nil or
+      Repo.exists?(
+        from e in Event,
+          where: e.session_id == ^id and e.type == "user_notified" and e.seq > ^turn_began
+      )
+  end
+
   ## Harness
 
   # Starts the agent. The oldest queued input, if there is one, goes with
@@ -390,7 +439,10 @@ defmodule Joseph.Sessions.Server do
     {:ok, adapter} = Harness.fetch(state.session.harness)
     brief = Repo.one(state.session.id |> queued_inputs() |> limit(1))
 
-    case adapter.start(state.session, brief && brief.body, Harness.context(state.session)) do
+    # With no brief, a session may have something to be told first.
+    prompt = (brief && brief.body) || Harness.opening(state.session)
+
+    case adapter.start(state.session, prompt, Harness.context(state.session)) do
       {:ok, native_id} ->
         {_result, state} =
           transact(state, fn state ->
@@ -582,11 +634,11 @@ defmodule Joseph.Sessions.Server do
   end
 
   # Removes what an archived session leaves on disk: the files written for
-  # its harness, its files area, and its workspace unless another session
-  # still uses it.
+  # its harness, and its workspace unless another session still uses it.
+  # Its files area stays, since the conversation may still show what is in
+  # it; the user deletes that from the session's page.
   defp clean_up(state) do
     File.rm_rf(Path.join(Joseph.Paths.get(:runtime), state.session.id))
-    Joseph.Files.remove(state.session.id)
 
     case Workspaces.get(state.session.workspace_id) do
       nil -> state
