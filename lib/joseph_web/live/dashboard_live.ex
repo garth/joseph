@@ -68,7 +68,7 @@ defmodule JosephWeb.DashboardLive do
               title="Terminal and log"
               class={header_button_class()}
             >
-              <.icon name="hero-arrow-right-mini" class="size-5 sm:size-4" />
+              <.icon name="hero-command-line-mini" class="size-5 sm:size-4" />
               <span class="hidden sm:inline">Terminal and log</span>
             </.link>
           </header>
@@ -186,8 +186,16 @@ defmodule JosephWeb.DashboardLive do
                 navigate={~p"/sessions/#{task.session.id}"}
                 class="group block rounded-xl bg-base-100 p-3 ring-1 ring-base-300 transition hover:-translate-y-px hover:shadow-md hover:ring-primary/40"
               >
-                <div class="flex items-start justify-between gap-2">
-                  <p class="truncate text-sm font-medium">{task.session.name || "Untitled task"}</p>
+                <%!-- The terminal icon marks the card as the way to the task's
+                terminal, as on the link to Joseph's own. --%>
+                <div class="flex items-center gap-2">
+                  <.icon
+                    name="hero-command-line-mini"
+                    class="size-4 shrink-0 text-base-content/50 transition group-hover:text-primary"
+                  />
+                  <p class="min-w-0 flex-1 truncate text-sm font-medium">
+                    {task.session.name || "Untitled task"}
+                  </p>
                   <.status status={task.session.status} />
                 </div>
                 <p class="mt-1 flex items-center gap-1.5 truncate text-xs text-base-content/60">

@@ -70,6 +70,15 @@ defmodule JosephWeb.DashboardLiveTest do
            )
   end
 
+  test "what opens a terminal carries the terminal icon", %{conn: conn} do
+    session = coordinator()
+    {:ok, task} = Tasks.start_task(session, %{brief: "a", name: "fix-login"})
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    assert has_element?(view, "#coordinator-session-link .hero-command-line-mini")
+    assert has_element?(view, "a#task-#{task.id} .hero-command-line-mini")
+  end
+
   test "an empty message is not sent", %{conn: conn} do
     session = coordinator()
     {:ok, view, _html} = live(conn, ~p"/")
