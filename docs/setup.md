@@ -117,7 +117,9 @@ Any browser that supports it offers to install Joseph as an app.
 
 ## Tell Joseph what to do
 
-The dashboard is a conversation with the coordinator. It does no work itself: it hands each piece of work to a task and reports back. What it says is shown as formatted Markdown. The list beside the conversation shows every task; a task's page has its terminal, its log, a box for sending it a message, and Cancel and Archive. Web addresses in the log are links. **Show archived tasks** above the list brings archived ones back into view.
+The dashboard is a conversation with the coordinator. It does no work itself: it hands each piece of work to a task and reports back. What it says is shown as formatted Markdown. The list beside the conversation shows the tasks, newest first and twenty to a page; a task's page has its terminal, its log, a box for sending it a message, and Cancel and Archive. Web addresses in the log are links. **Show archived tasks** above the list brings archived ones back into view.
+
+**Previous** and **Next** under the list turn the page, and between them the list says which tasks it shows, such as `21 to 40 of 57`. The page is in the address (`/?page=2`), so a reload or the back button returns to it. A task that waits for someone and is on another page is also listed above the page you are reading, so none of those is out of sight. A task on the page changes where it stands. A new task joins the first page at once; on a later page the list stays as you have it, and a line above it offers the new tasks.
 
 On a phone, and on any screen narrower than 1024 pixels, the task list is in a panel that slides in from the right. The button with the list icon at the top of the page opens it, and it shows a number when tasks are waiting for you. The cross, a tap outside the panel or Escape closes it. A request for your decision is shown above the conversation.
 
@@ -140,7 +142,7 @@ Every session runs in a harness (Claude Code is the only one so far), with a mod
 | `model claude-opus-5-5 (default)` | The choice was left to the harness, which reports this one. |
 | `model opus (claude-opus-5-5 in use)` | Launched with `opus`; the harness reports the full name. |
 
-Effort reads the same way. Claude Code reports what it is using at the end of each turn, so a session shows `default` until its first turn has ended. If you change the model in a session's terminal, the page follows at the end of the next turn.
+Effort reads the same way. Joseph reads both from the transcript Claude Code keeps, where each reply is written with the model and the effort it was made with. It looks every few seconds while a turn runs, so a session shows `default` only until its agent's first reply. If you change the model or the effort in a session's terminal, the page follows about half a minute after the next reply. When Joseph starts, it also fills in sessions that closed without these recorded, for as long as Claude Code still has their transcripts.
 
 To choose for one piece of work, say so in the conversation: "run this one on opus at high effort". The coordinator passes that to `start_task`. Claude Code takes the models `fable`, `opus`, `sonnet` and `haiku`, or a full model name beginning `claude-`, and the effort levels `low`, `medium`, `high`, `xhigh` and `max`. Anything else is refused before a session is made, and the coordinator tells you what the choices are. Joseph does not know which effort levels each model supports. Where a model lacks the level asked for, Claude Code picks its own, and the page shows both.
 
@@ -302,6 +304,16 @@ To change the rule, set `workspaces.repo_finish` in the front matter of AGENTS.m
 With `none`, say in the text of AGENTS.md, or in the conversation, what you want done with a task's branch, and the coordinator will put it in the brief. Rules that add to the standing one, such as a naming scheme for branches or who should review, go in the text too. If AGENTS.md cannot be read as a policy, `pull-request` applies, so a slip in the file does not switch the check off.
 
 Agents open pull requests with `gh`, so it has to be installed and logged in (`gh auth login`, or a `GH_TOKEN` in the service's environment) for the user the service runs as, and that user has to be able to push to `origin`.
+
+## Health check
+
+`GET /health` answers `200` with `{"status":"ok"}` when the app is up and its database answers a query, and `503` with `{"status":"unavailable"}` when the database does not. It needs no login and says nothing about you, your sessions or the configuration, so a monitor or a script run after a deploy can call it:
+
+```sh
+curl -fsS http://127.0.0.1:4000/health
+```
+
+It is answered ahead of the request log, so a monitor that calls it every few seconds fills no log. There are no other names for it: `/healthz` and `/up` are not answered.
 
 ## Environment variables
 
