@@ -578,7 +578,7 @@ defmodule JosephWeb.DashboardLive do
         <%!-- The short label, with the full one in its title. The line
         wraps: cut short, it lost the effort, which comes last. --%>
         <p
-          :if={@task.session.harness && short_settings_label(@task.session)}
+          :if={@task.session.harness}
           id={"#{@id}-settings"}
           title={settings_label(@task.session)}
           class="mt-1 flex items-start gap-1.5 text-xs text-base-content/60"

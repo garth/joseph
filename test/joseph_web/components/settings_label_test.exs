@@ -32,7 +32,7 @@ defmodule JosephWeb.SettingsLabelTest do
   describe "short_settings_label/1" do
     defp session(fields) do
       Map.merge(
-        %{model: nil, effort: nil, model_in_use: nil, effort_in_use: nil},
+        %{harness: "claude-code", model: nil, effort: nil, model_in_use: nil, effort_in_use: nil},
         Map.new(fields)
       )
     end
@@ -45,25 +45,35 @@ defmodule JosephWeb.SettingsLabelTest do
                  model_in_use: "claude-opus-5-5",
                  effort_in_use: "medium"
                )
-             ) == "opus 5.5 · medium"
+             ) == "claude-code · opus 5.5 · medium"
     end
 
     test "falls back to what the session was launched with" do
-      assert short_settings_label(session(model: "opus", effort: "high")) == "opus · high"
+      assert short_settings_label(session(model: "opus", effort: "high")) ==
+               "claude-code · opus · high"
 
       assert short_settings_label(session(model: "claude-fable-5-2", effort: "high")) ==
-               "fable 5.2 · high"
+               "claude-code · fable 5.2 · high"
     end
 
     test "leaves out a part that is not known" do
-      assert short_settings_label(session(model_in_use: "claude-fable-5-2")) == "fable 5.2"
-      assert short_settings_label(session(effort: "default", effort_in_use: "low")) == "low"
-      assert short_settings_label(session(model: "default", effort: "medium")) == "medium"
+      assert short_settings_label(session(model_in_use: "claude-fable-5-2")) ==
+               "claude-code · fable 5.2"
+
+      assert short_settings_label(session(effort: "default", effort_in_use: "low")) ==
+               "claude-code · low"
+
+      assert short_settings_label(session(model: "default", effort: "medium")) ==
+               "claude-code · medium"
     end
 
-    test "is nil when nothing is known" do
-      assert short_settings_label(session([])) == nil
-      assert short_settings_label(session(model: "default", effort: "default")) == nil
+    test "is the harness alone when neither model nor effort is known" do
+      assert short_settings_label(session([])) == "claude-code"
+      assert short_settings_label(session(model: "default", effort: "default")) == "claude-code"
+    end
+
+    test "is nil for a session with no harness" do
+      assert short_settings_label(session(harness: nil, model: "opus", effort: "high")) == nil
     end
   end
 end
