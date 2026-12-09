@@ -37,7 +37,7 @@ defmodule Joseph.MCPTest do
                rpc(worker, "initialize", %{protocolVersion: "2025-03-26"}, 7)
 
       assert result["protocolVersion"] == "2025-03-26"
-      assert result["capabilities"] == %{"tools" => %{"listChanged" => false}}
+      assert result["capabilities"] == %{"tools" => %{"listChanged" => true}}
       assert result["serverInfo"]["name"] == "joseph"
 
       assert %{"result" => %{"protocolVersion" => "2025-06-18"}} =
