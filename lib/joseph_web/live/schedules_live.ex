@@ -1,7 +1,9 @@
 defmodule JosephWeb.SchedulesLive do
   @moduledoc """
-  The schedules: when each fires next and fired last, the time zone it
-  keeps, and buttons to pause it or move it to another zone.
+  The schedules: when each fires, in words (`JosephWeb.ScheduleWords`)
+  with the expression from its file below them, when it fires next and
+  fired last, the time zone it keeps, and buttons to pause it or move it
+  to another zone.
 
   Times are instants in UTC on the server, and the browser shows them in
   its own zone (the `LocalTime` hook). A schedule that names times on the
@@ -14,6 +16,7 @@ defmodule JosephWeb.SchedulesLive do
 
   alias Joseph.Schedules
   alias Joseph.Schedules.{Schedule, Scheduler, Zone}
+  alias JosephWeb.ScheduleWords
 
   @refresh :timer.seconds(30)
 
@@ -76,15 +79,32 @@ defmodule JosephWeb.SchedulesLive do
                   </span>
                 </p>
                 <p class="mt-0.5 text-sm text-base-content/70">
-                  <code class="rounded bg-base-200 px-1 py-0.5 text-xs">
-                    {trigger(entry.schedule)}
-                  </code>
+                  <%= if ScheduleWords.described?(entry.schedule) do %>
+                    <span
+                      id={"#{dom_id}-when"}
+                      title={ScheduleWords.raw(entry.schedule)}
+                      class="text-base-content"
+                    >
+                      {ScheduleWords.describe(entry.schedule)}
+                    </span>
+                  <% else %>
+                    <code id={"#{dom_id}-when"} class="rounded bg-base-200 px-1 py-0.5 text-xs">
+                      {ScheduleWords.raw(entry.schedule)}
+                    </code>
+                  <% end %>
                   <span :if={entry.zone} id={"#{dom_id}-zone"} class="ml-1">
                     in <span class="font-medium text-base-content">{entry.zone}</span>
                   </span>
                   <span :if={!entry.zone} class="ml-1">
                     no time zone: it does not go by the clock
                   </span>
+                </p>
+                <p
+                  :if={ScheduleWords.described?(entry.schedule)}
+                  id={"#{dom_id}-raw"}
+                  class="mt-0.5 font-mono text-xs text-base-content/50"
+                >
+                  {ScheduleWords.raw(entry.schedule)}
                 </p>
               </div>
               <.action
@@ -367,15 +387,6 @@ defmodule JosephWeb.SchedulesLive do
   defp lane(%{mode: "direct"}), do: "direct lane, as the repository's mode has it"
   defp lane(%{mode: nil}), do: "a repository that is not listed"
   defp lane(%{mode: _branch_or_mixed}), do: "branch lane, as the repository's mode has it"
-
-  defp trigger(%Schedule{trigger: {:cron, cron}}), do: cron
-  defp trigger(%Schedule{trigger: {:every, seconds}}), do: "every " <> Schedules.interval(seconds)
-
-  defp trigger(%Schedule{trigger: {:at, %DateTime{} = at}}),
-    do: "once at " <> DateTime.to_iso8601(at)
-
-  defp trigger(%Schedule{trigger: {:at, at}}),
-    do: "once at " <> Calendar.strftime(at, "%Y-%m-%d %H:%M")
 
   # An instant as the clock shows it in the schedule's own zone.
   defp there(at, zone) do

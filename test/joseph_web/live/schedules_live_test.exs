@@ -136,6 +136,34 @@ defmodule JosephWeb.SchedulesLiveTest do
       refute has_element?(view, "#schedule-remind-settings")
     end
 
+    test "says when each schedule fires in words, with its expression beside them",
+         %{conn: conn} do
+      write("weekly", ~s(when: "30 7 * * 1"\ntz: Europe/London))
+      write("often", "every: 6h")
+      write("once", ~s(at: "2027-01-01T09:00:00"\ntz: Europe/London))
+      write("odd", ~s(when: "*/7 * * * *"\ntz: Europe/London))
+      {:ok, view, _html} = live(conn, ~p"/schedules")
+
+      assert has_element?(
+               view,
+               ~s(#schedule-weekly-when[title="30 7 * * 1"]),
+               "Every Monday at 07:30"
+             )
+
+      assert has_element?(view, "#schedule-weekly-raw", "30 7 * * 1")
+      assert has_element?(view, "#schedule-weekly-zone", "Europe/London")
+
+      assert has_element?(view, ~s(#schedule-often-when[title="every 6h"]), "Every 6 hours")
+      assert has_element?(view, "#schedule-often-raw", "every 6h")
+
+      assert has_element?(view, "#schedule-once-when", "Once on Fri 1 Jan 2027 at 09:00")
+      assert has_element?(view, "#schedule-once-raw", "once at 2027-01-01T09:00:00")
+
+      # One the words do not cover is shown as its expression, once.
+      assert has_element?(view, "code#schedule-odd-when", "*/7 * * * *")
+      refute has_element?(view, "#schedule-odd-raw")
+    end
+
     test "pauses and resumes", %{conn: conn} do
       write("evening", ~s(when: "0 21 * * *"\ntz: Europe/London))
       {:ok, view, _html} = live(conn, ~p"/schedules")
