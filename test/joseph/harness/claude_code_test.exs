@@ -11,7 +11,34 @@ defmodule Joseph.Harness.ClaudeCodeTest do
   #!/bin/sh
   printf '%s\\n' "$@" > "$OUT/args"
   env | grep '^JOSEPH_' > "$OUT/env"
+  [ -f "$OUT/screen" ] && cat "$OUT/screen"
   exec cat > "$OUT/input"
+  """
+
+  @rule String.duplicate("─", 60)
+
+  # What Claude Code shows while it works: its empty prompt, between rules.
+  @working """
+  ● Running the tests
+
+  ✻ Cooking… (12s)
+
+  #{@rule}
+  ❯ 
+  #{@rule}
+    ⏵⏵ auto mode on (shift+tab to cycle) · esc to interrupt
+  """
+
+  @permission_prompt """
+  ● Write(/tmp/outside.txt)
+
+  #{@rule}
+   Create file
+   Do you want to create outside.txt?
+   ❯ 1. Yes
+     2. No
+
+   Esc to cancel · Tab to amend
   """
 
   setup do
@@ -157,5 +184,49 @@ defmodule Joseph.Harness.ClaudeCodeTest do
 
   test "sending to an agent that has gone is an error", %{session: session} do
     assert {:error, {:tmux, _}} = ClaudeCode.send(session, "anyone there?")
+  end
+
+  describe "interject/2" do
+    defp start_showing(screen, %{dir: dir, session: session, context: context}) do
+      File.write!(Path.join(dir, "screen"), screen)
+      {:ok, _} = ClaudeCode.start(session, nil, context)
+      read(dir, "args")
+      assert wait_for(fn -> match?({:ok, text} when text != "", shown(session)) end)
+    end
+
+    defp shown(session) do
+      with {:ok, text} <- Tmux.capture(session), do: {:ok, String.trim(text)}
+    end
+
+    test "types a message into the prompt of a working agent, whole", %{dir: dir} = context do
+      start_showing(@working, context)
+
+      assert :ok = ClaudeCode.interject(context.session, "One more thing.\n\nOn three lines.")
+      assert read(dir, "input") == "One more thing.\n\nOn three lines.\n"
+    end
+
+    test "types nothing while a permission prompt is showing", %{dir: dir} = context do
+      start_showing(@permission_prompt, context)
+
+      assert {:hold, :dialog} = ClaudeCode.interject(context.session, "One more thing.")
+      Process.sleep(500)
+      assert File.read!(Path.join(dir, "input")) == ""
+    end
+
+    test "types nothing into a prompt that has text in it", %{dir: dir} = context do
+      start_showing(String.replace(@working, "❯ ", "❯ half a thought"), context)
+
+      assert {:hold, :draft} = ClaudeCode.interject(context.session, "One more thing.")
+      Process.sleep(500)
+      assert File.read!(Path.join(dir, "input")) == ""
+    end
+
+    test "is an error when the agent has gone", %{session: session} do
+      assert {:error, {:tmux, _}} = ClaudeCode.interject(session, "anyone there?")
+    end
+  end
+
+  test "says that it takes input in the middle of a turn" do
+    assert Joseph.Harness.mid_turn_input?(ClaudeCode)
   end
 end

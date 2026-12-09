@@ -21,6 +21,11 @@ defmodule Joseph.Harness.ClaudeCode do
   `Joseph.Sessions.answer_permission/4`. When there is no decision the
   prompt stays in the terminal.
 
+  A message for an agent in the middle of a turn is typed into its prompt
+  straight away (`interject/2`), and Claude Code gives it to the agent at
+  its next step. It is held back while the screen shows anything but the
+  empty prompt (see `Joseph.Harness.ClaudeCode.Screen`).
+
   A coordinator is launched with `--tools ""` and `--strict-mcp-config`,
   which leave it Joseph's MCP tools and nothing else.
 
@@ -39,7 +44,7 @@ defmodule Joseph.Harness.ClaudeCode do
 
   import Kernel, except: [send: 2]
 
-  alias Joseph.Harness.ClaudeCode.Trust
+  alias Joseph.Harness.ClaudeCode.{Screen, Trust}
   alias Joseph.Harness.Tmux
   alias Joseph.Paths
 
@@ -73,6 +78,23 @@ defmodule Joseph.Harness.ClaudeCode do
     Tmux.submit(session, input, Paths.session_dir(:runtime, session.id))
   end
 
+  # Claude Code takes a message typed while it works and reads it at its
+  # next step. The message is typed only when the prompt is on the screen
+  # and empty; in a dialog the Enter that sends it would answer the dialog.
+  @impl true
+  def interject(session, input) do
+    case Tmux.capture(session) do
+      {:ok, screen} ->
+        case Screen.state(screen) do
+          :prompt -> send(session, input)
+          other -> {:hold, other}
+        end
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
   @impl true
   def interrupt(session), do: Tmux.send_key(session, "Escape")
 
@@ -83,7 +105,8 @@ defmodule Joseph.Harness.ClaudeCode do
   def status(session), do: if(Tmux.alive?(session), do: :running, else: :exited)
 
   @impl true
-  def capabilities, do: %{mcp: true, resume: true, structured_output: false}
+  def capabilities,
+    do: %{mcp: true, resume: true, structured_output: false, mid_turn_input: true}
 
   defp launch(session, session_args, prompt, context) do
     config = Application.get_env(:joseph, __MODULE__, [])
