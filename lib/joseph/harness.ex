@@ -88,6 +88,39 @@ defmodule Joseph.Harness do
               optional(:mid_turn_input) => boolean()
             }
 
+  @typedoc """
+  The models and effort levels a harness can be launched with:
+
+    * `:models` are the model names it takes
+    * `:model_pattern`, if set, matches other model names it takes, such
+      as a full model name where `:models` holds the short ones
+    * `:model_hint` says in a few words what `:model_pattern` allows
+    * `:efforts` are the effort levels it takes, lowest first
+  """
+  @type options :: %{
+          required(:models) => [String.t()],
+          required(:efforts) => [String.t()],
+          optional(:model_pattern) => Regex.t() | nil,
+          optional(:model_hint) => String.t() | nil
+        }
+
+  @doc """
+  The models and effort levels the harness can be launched with. A harness
+  without this callback takes neither, and runs with its own settings.
+  """
+  @callback options() :: options()
+
+  @doc """
+  The model and effort the agent is running with, as far as `data` (what
+  the harness sent with a signal) shows. Leave out what cannot be told.
+  """
+  @callback in_use(Session.t(), data :: map()) :: %{
+              optional(:model) => String.t(),
+              optional(:effort) => String.t()
+            }
+
+  @optional_callbacks options: 0, in_use: 2
+
   @doc "The adapter registered for a harness name."
   def fetch(nil), do: :error
 
@@ -97,6 +130,117 @@ defmodule Joseph.Harness do
 
   @doc "Whether `adapter` can give its agent a message in the middle of a turn."
   def mid_turn_input?(adapter), do: Map.get(adapter.capabilities(), :mid_turn_input, false)
+
+  @doc "The names of the registered harnesses, in order."
+  def names, do: :joseph |> Application.get_env(:harnesses, %{}) |> Map.keys() |> Enum.sort()
+
+  @doc """
+  The `t:options/0` of a harness: `{:ok, options}`, or `:error` if there
+  is no harness of that name.
+  """
+  def options(name) do
+    with {:ok, adapter} <- fetch(name) do
+      if exports?(adapter, :options, 0),
+        do: {:ok, adapter.options()},
+        else: {:ok, %{models: [], efforts: []}}
+    end
+  end
+
+  @doc """
+  A model or effort as a person or an agent gave it, tidied. `nil`, an
+  empty string and `"default"` all mean that the harness chooses, and come
+  back as `nil`.
+  """
+  def setting(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      text -> if String.downcase(text) == "default", do: nil, else: text
+    end
+  end
+
+  def setting(_value), do: nil
+
+  @doc """
+  Whether the harness can be launched with `model` and `effort`. `nil` for
+  either leaves it to the harness and is always allowed.
+
+  Returns `:ok`, `{:error, {:unknown_harness, name}}` or
+  `{:error, {:unsupported, :model | :effort, name, value, options}}`.
+  """
+  def check(name, model, effort) do
+    case options(name) do
+      {:ok, options} ->
+        cond do
+          model != nil and not model?(options, model) ->
+            {:error, {:unsupported, :model, name, model, options}}
+
+          effort != nil and effort not in options.efforts ->
+            {:error, {:unsupported, :effort, name, effort, options}}
+
+          true ->
+            :ok
+        end
+
+      :error ->
+        {:error, {:unknown_harness, name}}
+    end
+  end
+
+  defp model?(options, model) do
+    pattern = options[:model_pattern]
+    model in options.models or (pattern != nil and Regex.match?(pattern, model))
+  end
+
+  @doc "What `check/3` refused, in words that say what is allowed."
+  def refusal({:unsupported, :model, name, model, options}) do
+    "the #{name} harness has no model called #{model}. " <> allowed(:model, options)
+  end
+
+  def refusal({:unsupported, :effort, name, effort, options}) do
+    "the #{name} harness has no effort level called #{effort}. " <> allowed(:effort, options)
+  end
+
+  @doc "One line for each harness, saying which models and effort levels it takes."
+  def summary do
+    Enum.map_join(names(), "\n", fn name ->
+      {:ok, options} = options(name)
+      "- #{name}. #{allowed(:model, options)} #{allowed(:effort, options)}"
+    end)
+  end
+
+  defp allowed(:model, options) do
+    hint = options[:model_hint]
+
+    case {Enum.join(options.models, ", "), hint} do
+      {"", nil} -> "It does not take a model."
+      {"", hint} -> "Models: #{hint}."
+      {models, nil} -> "Models: #{models}."
+      {models, hint} -> "Models: #{models}, #{hint}."
+    end
+  end
+
+  defp allowed(:effort, %{efforts: []}), do: "It does not take an effort level."
+  defp allowed(:effort, %{efforts: efforts}), do: "Effort levels: #{Enum.join(efforts, ", ")}."
+
+  @doc """
+  The model and effort the session's agent is running with, as far as
+  `data` from one of its signals shows: a map with `:model`, `:effort`,
+  both or neither.
+  """
+  def in_use(%Session{harness: harness} = session, %{} = data) do
+    with {:ok, adapter} <- fetch(harness),
+         true <- exports?(adapter, :in_use, 2) do
+      session |> adapter.in_use(data) |> Map.take([:model, :effort])
+    else
+      _ -> %{}
+    end
+  end
+
+  def in_use(_session, _data), do: %{}
+
+  defp exports?(adapter, name, arity) do
+    Code.ensure_loaded?(adapter) and function_exported?(adapter, name, arity)
+  end
 
   @doc """
   The first message for an agent that starts with no brief, or `nil`. The
@@ -155,7 +299,8 @@ defmodule Joseph.Harness do
     [{"JOSEPH_FILES_DIR", Joseph.Files.dir(id)}, {"JOSEPH_FILES_URL", Joseph.Files.url(id)}]
   end
 
-  defp instructions(%Session{kind: "coordinator"}), do: Joseph.Coordinator.instructions()
+  defp instructions(%Session{kind: "coordinator"} = session),
+    do: Joseph.Coordinator.instructions(session)
 
   defp instructions(%Session{} = session) do
     """

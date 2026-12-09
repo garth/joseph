@@ -65,6 +65,25 @@ defmodule Joseph.Harness.Fake do
     }
   end
 
+  @impl true
+  def options do
+    %{
+      models: ~w(fable opus sonnet haiku),
+      model_pattern: ~r/\Aclaude-/,
+      model_hint: "or a full model name beginning claude-",
+      efforts: ~w(low medium high xhigh max)
+    }
+  end
+
+  # A test's signal says outright what is in use.
+  @impl true
+  def in_use(_session, data) do
+    for {key, name} <- [model: "model", effort: "effort"],
+        is_binary(data[name]),
+        into: %{},
+        do: {key, data[name]}
+  end
+
   defp record(operation, session, argument) do
     if observer = config()[:observer] do
       Kernel.send(observer, {:harness, operation, session.id, argument})

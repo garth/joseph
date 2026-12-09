@@ -23,6 +23,34 @@ defmodule JosephWeb.SessionLiveTest do
     assert has_element?(view, "#terminal-#{task.id}[phx-hook=Terminal][data-token]")
   end
 
+  test "shows the harness, model and effort, and what the harness reports",
+       %{conn: conn, coordinator: coordinator, task: task} do
+    {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
+    assert has_element?(view, "#session-settings", "claude-code · default model · default effort")
+
+    :ok =
+      Sessions.signal(task.id, "turn_ended", %{"model" => "claude-opus-5-5", "effort" => "high"})
+
+    assert has_element?(
+             view,
+             "#session-settings",
+             "claude-code · model claude-opus-5-5 (default) · effort high (default)"
+           )
+
+    assert has_element?(view, "#events", "model claude-opus-5-5 · effort high")
+
+    {:ok, chosen} = Tasks.start_task(coordinator, %{brief: "a", model: "haiku", effort: "low"})
+    :ok = Sessions.signal(chosen.id, "turn_ended", %{"model" => "claude-haiku-5-5"})
+
+    {:ok, view, _html} = live(conn, ~p"/sessions/#{chosen.id}")
+
+    assert has_element?(
+             view,
+             "#session-settings",
+             "claude-code · model haiku (claude-haiku-5-5 in use) · effort low"
+           )
+  end
+
   test "the log grows as things happen", %{conn: conn, task: task} do
     {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
 

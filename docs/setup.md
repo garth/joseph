@@ -122,6 +122,25 @@ The dashboard is a conversation with the coordinator. It does no work itself: it
 
 If an agent is stopped by a permission prompt, the request appears on the dashboard and on the task's page with **Allow** and **Deny**.
 
+### Harness, model and effort
+
+Every session runs in a harness (Claude Code is the only one so far), with a model and an effort level. Each task in the list shows all three, and so do the top of a task's page and the header above the conversation, for the coordinator itself. You can also ask the coordinator what a task is running with.
+
+| Shown | Meaning |
+| --- | --- |
+| `model opus` | The session was launched with that model. |
+| `default model` | The choice was left to the harness, and the harness has not yet said what it chose. |
+| `model claude-opus-5-5 (default)` | The choice was left to the harness, which reports this one. |
+| `model opus (claude-opus-5-5 in use)` | Launched with `opus`; the harness reports the full name. |
+
+Effort reads the same way. Claude Code reports what it is using at the end of each turn, so a session shows `default` until its first turn has ended. If you change the model in a session's terminal, the page follows at the end of the next turn.
+
+To choose for one piece of work, say so in the conversation: "run this one on opus at high effort". The coordinator passes that to `start_task`. Claude Code takes the models `fable`, `opus`, `sonnet` and `haiku`, or a full model name beginning `claude-`, and the effort levels `low`, `medium`, `high`, `xhigh` and `max`. Anything else is refused before a session is made, and the coordinator tells you what the choices are. Joseph does not know which effort levels each model supports. Where a model lacks the level asked for, Claude Code picks its own, and the page shows both.
+
+A session keeps what it was launched with. When work for a branch would go to the session already on it and you have asked for a different model or effort, nothing is started: the coordinator tells you what that session is running with and asks what you want. You can send the work to that session as it is, or cancel or finish it first.
+
+For rules that always apply, and for the defaults, see the next section.
+
 ### Files from a task
 
 A task can put files out for you to open: a screenshot, a report, a web page. The coordinator shows them in the conversation: a picture appears in place, a page or a document is a link that opens in a new tab, and any other file is a download button. They are also listed under **Files** on the task's page. Each has an address of the form `https://<your address>/files/<task id>/<file name>`, which the agent prints in its terminal too. Only logged-in browsers can open them.
@@ -132,15 +151,20 @@ The terminal on a task's page is the agent's own. Any number of browsers can wat
 
 ## Delegation policy: AGENTS.md
 
-The coordinator's policy is `AGENTS.md` in the config folder (`paths.config`, or `JOSEPH_CONFIG_DIR`). Without a file, the starter template in `priv/templates/AGENTS.md` applies. The front matter is enforced by the server and the text below it is guidance for the coordinator. An edit takes effect on the next task.
+The coordinator's policy is `AGENTS.md` in the config folder (`paths.config`, or `JOSEPH_CONFIG_DIR`). Without a file, the starter template in `priv/templates/AGENTS.md` applies. The front matter is enforced by the server and the text below it is guidance for the coordinator. An edit to the front matter takes effect on the next task. A file the server cannot read as a policy, or one that names a model or effort its harness does not take, stops new tasks until it is fixed.
 
 ```markdown
 ---
 delegation:
   default_harness: claude-code
+  default_model: sonnet    # left out, the harness chooses
+  default_effort: medium   # left out, the harness chooses
   reuse: per-workspace     # new | per-workspace | per-topic
   when_busy: queue         # queue | new-session | ask
   max_concurrent: 4
+coordinator:
+  model: opus              # the coordinator's own session
+  effort: high
 workspaces:
   default: scratch
   scratch_ttl: 7d
@@ -149,10 +173,20 @@ workspaces:
 # How to coordinate
 
 - Never do work yourself; always delegate.
+
+# Which harness, model and effort
+
+- When the user names a model or effort, use it.
+- Use haiku at low effort for README and other documentation edits.
+- Use opus at max effort for anything that touches the scheduler.
 ```
+
+Standing rules about which harness, model and effort to use for which kind of work go in the text, in plain language, as in the last section above. The coordinator reads the text when it starts, and its instructions list the harnesses, the models and effort levels each takes, and the defaults, so it can apply a rule when it calls `start_task`. A rule is guidance for the coordinator's judgement. The defaults in the front matter are applied by the server whenever the coordinator names nothing, and what you ask for in a message comes before both. An edit to the text reaches the coordinator the next time it starts, so use **New conversation** after changing the rules.
 
 | Setting | Meaning |
 | --- | --- |
+| `default_model`, `default_effort` | What a task in the default harness is launched with when the coordinator names neither. Left out, or set to `default`, the harness chooses. They are not carried over to a task started in another harness. |
+| `coordinator.harness`, `coordinator.model`, `coordinator.effort` | The same for the coordinator's own session. The harness is `default_harness` unless set. A change applies to the next conversation. |
 | `reuse: per-workspace` | A repository and branch has one session at a time. More work for that branch goes to the session already there. |
 | `reuse: new` | Every request is its own session. A second one for the same branch waits for the first. |
 | `reuse: per-topic` | Enforced as `per-workspace`. Matching by subject is left to the coordinator. |

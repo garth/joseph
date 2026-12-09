@@ -115,6 +115,47 @@ defmodule Joseph.PolicyTest do
       assert {:error, {:invalid_policy, [_]}} = Policy.parse("---\n: : :\n  - [\n---\n")
     end
 
+    test "reads the default model and effort, and the coordinator's own" do
+      text = """
+      ---
+      delegation:
+        default_model: sonnet
+        default_effort: medium
+      coordinator:
+        model: opus
+        effort: default
+      ---
+      """
+
+      assert {:ok,
+              %Policy{
+                default_model: "sonnet",
+                default_effort: "medium",
+                coordinator_harness: "claude-code",
+                coordinator_model: "opus",
+                coordinator_effort: nil
+              }} = Policy.parse(text)
+
+      assert {:ok, %Policy{default_model: nil, default_effort: nil, coordinator_model: nil}} =
+               Policy.parse("Just guidance.\n")
+    end
+
+    test "refuses a model or effort its harness does not take" do
+      text =
+        "---\ndelegation:\n  default_effort: extreme\ncoordinator:\n  model: gpt-9\n---\n"
+
+      assert {:error, {:invalid_policy, [default, coordinator]}} = Policy.parse(text)
+      assert default =~ "delegation.default_model and default_effort"
+      assert default =~ "no effort level called extreme"
+      assert coordinator =~ "coordinator.model and effort"
+      assert coordinator =~ "no model called gpt-9"
+
+      assert {:error, {:invalid_policy, [problem]}} =
+               Policy.parse("---\ndelegation:\n  default_model: 5\n---\n")
+
+      assert problem =~ "delegation.default_model must be a string"
+    end
+
     test "the starter template is a valid policy" do
       assert {:ok, %Policy{max_concurrent: 4, body: "# How to coordinate" <> _}} = Policy.load()
     end
@@ -138,6 +179,32 @@ defmodule Joseph.PolicyTest do
 
       %{task: task} = delegate(coordinator, %{harness: "claude-code"})
       assert Joseph.Workspaces.get(task.workspace_id).ttl == 7_200
+    end
+
+    test "takes its model and effort from the policy unless the request names them",
+         %{coordinator: coordinator} do
+      write_policy("delegation:\n  default_model: sonnet\n  default_effort: medium")
+
+      assert %{task: %Session{model: "sonnet", effort: "medium"}} = delegate(coordinator, %{})
+
+      assert %{task: %Session{model: "opus", effort: "medium"}} =
+               delegate(coordinator, %{model: "opus"})
+
+      # The word default asks for the harness's own choice, not the policy's.
+      assert %{task: %Session{model: "sonnet", effort: nil}} =
+               delegate(coordinator, %{effort: "default"})
+    end
+
+    test "keeps the policy's model and effort for its default harness",
+         %{coordinator: coordinator} do
+      harnesses = Application.fetch_env!(:joseph, :harnesses)
+      Application.put_env(:joseph, :harnesses, Map.put(harnesses, "other", Joseph.Harness.Fake))
+      on_exit(fn -> Application.put_env(:joseph, :harnesses, harnesses) end)
+
+      write_policy("delegation:\n  default_model: sonnet\n  default_effort: medium")
+
+      assert %{task: %Session{harness: "other", model: nil, effort: nil}} =
+               delegate(coordinator, %{harness: "other"})
     end
 
     test "is refused while the policy file is not valid", %{coordinator: coordinator} do
@@ -206,6 +273,49 @@ defmodule Joseph.PolicyTest do
       assert [_, %Input{body: "and this", state: "delivered"}] = Sessions.list_inputs(first.id)
       assert {"joined", "delegation.reuse=per-workspace"} in decisions(first)
       assert length(Tasks.list_tasks()) == 1
+    end
+
+    test "a request that names the settings of the session there joins it",
+         %{coordinator: coordinator} do
+      %{task: first} = delegate(coordinator, Map.merge(on_branch("one"), %{model: "opus"}))
+
+      assert %{task: joined, decision: "joined"} =
+               delegate(
+                 coordinator,
+                 Map.merge(on_branch("one"), %{harness: "claude-code", model: "opus"})
+               )
+
+      assert joined.id == first.id
+    end
+
+    test "a request that names other settings than the session there is turned back",
+         %{coordinator: coordinator} do
+      %{task: first} = delegate(coordinator, Map.merge(on_branch("one"), %{model: "opus"}))
+
+      assert %{task: there, decision: "ask", rule: rule} =
+               delegate(
+                 coordinator,
+                 Map.merge(on_branch("one"), %{model: "haiku", effort: "low", brief: "and this"})
+               )
+
+      assert rule == "the session there has another model and effort"
+      assert %Session{model: "opus", effort: nil} = there
+      assert there.id == first.id
+      assert [%Input{}] = Sessions.list_inputs(first.id)
+      assert length(Tasks.list_tasks()) == 1
+      assert decisions(coordinator) == [{"ask", rule}]
+
+      # Asking for the harness's own choice differs from a session given a model.
+      assert %{decision: "ask", rule: "the session there has another model"} =
+               delegate(coordinator, Map.merge(on_branch("one"), %{model: "default"}))
+    end
+
+    test "the policy's defaults never keep a request from joining", %{coordinator: coordinator} do
+      %{task: first} = delegate(coordinator, Map.merge(on_branch("one"), %{model: "opus"}))
+      write_policy("delegation:\n  default_model: sonnet")
+
+      assert %{task: joined, decision: "joined"} = delegate(coordinator, on_branch("one"))
+      assert joined.id == first.id
     end
 
     test "when_busy: queue puts the request behind the current turn",

@@ -139,6 +139,56 @@ defmodule Joseph.Harness.ClaudeCodeTest do
     assert state["projects"][dir]["hasTrustDialogAccepted"] == true
   end
 
+  test "start and resume pass the session's model and effort",
+       %{dir: dir, session: session, context: context} do
+    assert {:ok, _} = ClaudeCode.start(session, "Fix it.", context)
+    args = read(dir, "args")
+    refute args =~ "--model"
+    refute args =~ "--effort"
+    :ok = ClaudeCode.stop(session)
+    File.rm!(Path.join(dir, "args"))
+
+    session = %{session | model: "opus", effort: "high"}
+    assert {:ok, native_id} = ClaudeCode.start(session, "Fix it.", context)
+    assert read(dir, "args") =~ "--model\nopus\n--effort\nhigh\n--permission-mode\nauto\n"
+    :ok = ClaudeCode.stop(session)
+    File.rm!(Path.join(dir, "args"))
+
+    assert :ok = ClaudeCode.resume(%{session | native_session_id: native_id}, "More.", context)
+    args = read(dir, "args")
+    assert args =~ "--resume\n#{native_id}\n"
+    assert args =~ "--model\nopus\n--effort\nhigh\n"
+  end
+
+  test "in_use reads the effort from the hook and the model from the transcript",
+       %{dir: dir, session: session} do
+    transcript = Path.join(dir, "transcript.jsonl")
+
+    lines = [
+      %{type: "user", message: %{role: "user", content: "hi"}},
+      %{type: "assistant", message: %{model: "claude-haiku-5-5", role: "assistant"}},
+      %{type: "assistant", isSidechain: true, message: %{model: "claude-sonnet-5-5"}},
+      %{type: "assistant", message: %{model: "claude-opus-5-5", role: "assistant"}},
+      %{type: "assistant", message: %{model: "<synthetic>", role: "assistant"}},
+      %{type: "last-prompt", lastPrompt: ~s(say "assistant")}
+    ]
+
+    File.write!(transcript, Enum.map_join(lines, "\n", &Jason.encode!/1) <> "\n")
+
+    assert ClaudeCode.in_use(session, %{
+             "transcript_path" => transcript,
+             "effort" => %{"level" => "xhigh"}
+           }) == %{model: "claude-opus-5-5", effort: "xhigh"}
+
+    # Whatever cannot be read is left out.
+    assert ClaudeCode.in_use(session, %{"transcript_path" => transcript}) ==
+             %{model: "claude-opus-5-5"}
+
+    assert ClaudeCode.in_use(session, %{"transcript_path" => Path.join(dir, "none.jsonl")}) == %{}
+    assert ClaudeCode.in_use(session, %{"transcript_path" => Path.join(dir, "claude")}) == %{}
+    assert ClaudeCode.in_use(session, %{"effort" => "high"}) == %{}
+  end
+
   test "a coordinator gets no tools of Claude Code's own",
        %{dir: dir, session: session, context: context} do
     assert {:ok, _} = ClaudeCode.start(session, nil, Map.put(context, :role, :coordinator))
