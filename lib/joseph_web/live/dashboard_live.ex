@@ -163,14 +163,18 @@ defmodule JosephWeb.DashboardLive do
               class={["flex", message.who == :user && "justify-end"]}
             >
               <%!-- A message from Joseph has its left edge in the colour of
-              the project it is about, and the project's name above it. --%>
+              the project it is about, and the project's name above it. Its
+              fill is close to the panel's, so an outline marks where it ends,
+              and the grey edge of a message about no project takes the
+              outline's colour. --%>
               <div
                 data-projects={message.who == :joseph && Enum.join(message.projects, " ")}
                 style={project_bar_style(message.projects)}
                 class={[
                   "max-w-[85%] rounded-2xl py-2 pr-3.5 text-sm leading-relaxed shadow-xs",
                   message.who == :user && "rounded-br-sm bg-primary pl-3.5 text-primary-content",
-                  message.who == :joseph && "project-bar rounded-bl-sm bg-base-200 pl-4.5"
+                  message.who == :joseph &&
+                    "project-bar rounded-bl-sm bg-base-200 pl-4.5 ring-1 ring-base-content/45 [--project-none:var(--tw-ring-color)] dark:ring-base-content/30"
                 ]}
               >
                 <p
