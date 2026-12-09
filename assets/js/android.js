@@ -1,0 +1,120 @@
+// The Android app (android/ in the repository) shows these pages in a
+// WebView and gives them window.JosephAndroid, on the server's own pages
+// and nowhere else. Messages go both ways through it as JSON text. In a
+// browser there is no such object and nothing here does anything.
+//
+// So far it carries one thing: what another app shared to Joseph. The app
+// keeps a share until a page takes it.
+//
+//   page -> app   {type: "hello"}       the page has loaded, or a message
+//                                       box has just been drawn
+//   app -> page   {type: "share", id, text, files: [{url, name, type, size}]}
+//                                       sent after a hello while a share
+//                                       waits, and when one arrives
+//   page -> app   {type: "taken", id}   the page has the share's contents
+//
+// A file's url is an address on this server that the app answers itself,
+// so the bytes come straight from the phone and are then uploaded like
+// any other attachment.
+
+// Marks the app in the browser's name for itself. JosephWeb.Auth.device_name/1
+// looks for the same words.
+const APP = /\bJosephAndroid\//
+
+// Whether this page is shown by the Android app.
+export const inApp = (agent = navigator.userAgent) => APP.test(agent)
+
+// What to do with a share on this page. With a message box here, its
+// files go to that box. On any other page that needs a login (settings,
+// schedules) the app goes to the conversation, whose box takes them. The
+// conversation while it is still being drawn, and the login page, wait:
+// the box says hello when it is there.
+export const shareStep = ({forms, path}) => {
+  if (forms > 0) return "take"
+  if (path === "/" || path === "/login" || path.startsWith("/login/")) return "wait"
+  return "home"
+}
+
+// Shared text joins what is already in the box, after it.
+export const withText = (current, text) => {
+  const shared = (text || "").trim()
+  if (shared === "") return current
+  const before = current.replace(/\s+$/, "")
+  return before === "" ? shared : `${before}\n\n${shared}`
+}
+
+// The attach forms on the page (the Attach hook, in attachments.js).
+let forms = []
+// The id of the share being taken, so that a second offer of it is ignored.
+let taking = null
+
+const bridge = () => (typeof window === "undefined" ? null : window.JosephAndroid)
+
+const say = message => {
+  const app = bridge()
+  if (app) app.postMessage(JSON.stringify(message))
+}
+
+async function fetched(file) {
+  try {
+    const response = await fetch(file.url, {cache: "no-store"})
+    if (!response.ok) return null
+    return new File([await response.blob()], file.name, {type: file.type})
+  } catch (_error) {
+    // The app tells the user which file it could not read.
+    return null
+  }
+}
+
+async function take(share) {
+  const step = shareStep({forms: forms.length, path: window.location.pathname})
+  if (step === "home") return window.location.assign("/")
+  if (step !== "take" || taking === share.id) return
+
+  taking = share.id
+  try {
+    const form = forms[0]
+    const files = (await Promise.all((share.files || []).map(fetched))).filter(Boolean)
+    // The form may have gone while the files were read. The share then
+    // stays with the app for the next page.
+    if (!forms.includes(form)) return
+
+    if (files.length > 0) form.upload(form.el.dataset.upload, files)
+
+    const box = document.getElementById(form.el.dataset.box)
+    if (box && share.text) {
+      box.value = withText(box.value, share.text)
+      // The message box's own hook hears this and grows the box.
+      box.dispatchEvent(new Event("input", {bubbles: true}))
+    }
+    say({type: "taken", id: share.id})
+  } finally {
+    taking = null
+  }
+}
+
+// Called once for each page load.
+export function watchAndroid() {
+  const app = bridge()
+  if (!app) return
+  app.onmessage = event => {
+    let message
+    try {
+      message = JSON.parse(event.data)
+    } catch (_error) {
+      return
+    }
+    if (message && message.type === "share") take(message)
+  }
+  say({type: "hello"})
+}
+
+// An attach form was drawn: it can take a share that was waiting for one.
+export function attachMounted(hook) {
+  forms.push(hook)
+  say({type: "hello"})
+}
+
+export function attachDestroyed(hook) {
+  forms = forms.filter(form => form !== hook)
+}

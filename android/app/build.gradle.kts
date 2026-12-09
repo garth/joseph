@@ -1,0 +1,184 @@
+import java.net.URI
+import java.util.Properties
+
+plugins {
+    id("com.android.application")
+}
+
+// Settings that belong to one installation, not to the repository: the
+// server's address, its private CA and the signing key. Each is read from
+// the command line (-Pjoseph.url=...) and failing that from
+// local.properties, which git ignores.
+val local = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.isFile) file.inputStream().use { load(it) }
+}
+
+fun setting(name: String): String? =
+    (providers.gradleProperty(name).orNull ?: local.getProperty(name))?.trim()?.ifEmpty { null }
+
+val serverUrl = setting("joseph.url")
+val serverCa = setting("joseph.ca")
+val keystore = setting("joseph.keystore")
+
+android {
+    namespace = "io.github.garth.joseph"
+    // Keep these two in step with platform and buildTools in ../shell.nix.
+    // The libraries need the Android 17 platform to compile against. The
+    // app still targets Android 16 (targetSdk below), so it keeps that
+    // version's behaviour until Android 17's has been checked on a phone.
+    compileSdk = 37
+    buildToolsVersion = "37.0.0"
+
+    defaultConfig {
+        applicationId = "io.github.garth.joseph"
+        // Android 14, the first with Health Connect built in.
+        minSdk = 34
+        targetSdk = 36
+        versionCode = 1
+        versionName = "0.1.0"
+
+        buildConfigField("String", "SERVER_URL", "\"${serverUrl.orEmpty()}\"")
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    signingConfigs {
+        if (keystore != null) {
+            create("release") {
+                storeFile = file(keystore)
+                storePassword = setting("joseph.keystore.password")
+                keyAlias = setting("joseph.key.alias")
+                keyPassword = setting("joseph.key.password")
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            // A debug build is a different app to the phone, so it can sit
+            // beside a release build and be removed without touching it.
+            applicationIdSuffix = ".debug"
+        }
+        release {
+            isMinifyEnabled = false
+            // Without a key the release build comes out unsigned.
+            signingConfig = signingConfigs.findByName("release")
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation("androidx.activity:activity:1.13.0")
+    implementation("androidx.core:core:1.19.1")
+    implementation("androidx.webkit:webkit:1.18.0")
+
+    testImplementation("junit:junit:4.13.2")
+}
+
+// Resources made from this installation's settings and from the web app's
+// own files, so that neither is kept twice in the repository:
+//
+//   * xml/network_security_config.xml, which says whom the app trusts. For
+//     the server's host that is the CA given in joseph.ca and no other, or
+//     the system's CAs when none is given. An http address is allowed for
+//     that host alone, which is how a development server is reached.
+//   * raw/joseph_ca, the CA's certificate.
+//   * drawable-nodpi/icon_art.png, the web app's icon, for the launcher.
+abstract class ServerResources : DefaultTask() {
+    @get:Input
+    @get:Optional
+    abstract val url: Property<String>
+
+    @get:InputFile
+    @get:Optional
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val ca: RegularFileProperty
+
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val icon: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val output: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val address = url.orNull ?: throw GradleException(
+            "The app needs the server's address. Pass -Pjoseph.url=https://joseph.example " +
+                "or put joseph.url in android/local.properties. See docs/setup.md."
+        )
+        val uri = try {
+            URI(address)
+        } catch (error: Exception) {
+            throw GradleException("joseph.url is not an address: $address")
+        }
+        val host = uri.host
+        if (host == null || uri.scheme !in setOf("http", "https")) {
+            throw GradleException("joseph.url has to be an http or https address with a host: $address")
+        }
+        val cleartext = uri.scheme == "http"
+        val certificate = ca.orNull?.asFile
+        if (certificate != null && cleartext) {
+            throw GradleException("joseph.ca is for an https address, and joseph.url is $address")
+        }
+
+        val root = output.get().asFile
+        root.deleteRecursively()
+
+        val anchors = if (certificate != null) "@raw/joseph_ca" else "system"
+        val config = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <network-security-config>
+                <base-config cleartextTrafficPermitted="false">
+                    <trust-anchors>
+                        <certificates src="system" />
+                    </trust-anchors>
+                </base-config>
+                <domain-config cleartextTrafficPermitted="$cleartext">
+                    <domain includeSubdomains="false">$host</domain>
+                    <trust-anchors>
+                        <certificates src="$anchors" />
+                    </trust-anchors>
+                </domain-config>
+            </network-security-config>
+        """.trimIndent() + "\n"
+
+        root.resolve("xml").mkdirs()
+        root.resolve("xml/network_security_config.xml").writeText(config)
+
+        if (certificate != null) {
+            val text = certificate.readText()
+            if ("BEGIN CERTIFICATE" !in text) {
+                throw GradleException("joseph.ca is not a PEM certificate: $certificate")
+            }
+            if ("PRIVATE KEY" in text) {
+                throw GradleException("joseph.ca holds a private key. Give the certificate alone: $certificate")
+            }
+            root.resolve("raw").mkdirs()
+            root.resolve("raw/joseph_ca").writeText(text)
+        }
+
+        root.resolve("drawable-nodpi").mkdirs()
+        icon.get().asFile.copyTo(root.resolve("drawable-nodpi/icon_art.png"))
+    }
+}
+
+val serverResources = tasks.register<ServerResources>("serverResources") {
+    if (serverUrl != null) url.set(serverUrl)
+    if (serverCa != null) ca.set(file(serverCa))
+    icon.set(rootProject.file("../priv/static/icons/icon-512.png"))
+}
+
+androidComponents {
+    onVariants { variant ->
+        variant.sources.res?.addGeneratedSourceDirectory(serverResources, ServerResources::output)
+    }
+}

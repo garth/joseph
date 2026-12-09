@@ -225,6 +225,11 @@ defmodule JosephWeb.SettingsLiveTest do
     assert has_element?(view, "#push-state", "HTTPS")
     refute has_element?(view, "#push-enable")
 
+    # The Android app's WebView has no Web Push.
+    render_hook(view, "push_state", %{state: "app"})
+    assert has_element?(view, "#push-state", "Android app")
+    refute has_element?(view, "#push-enable")
+
     render_hook(view, "push_state", %{state: "off"})
     view |> element("#push-enable") |> render_click()
     assert_push_event view, "push:enable", %{key: key}

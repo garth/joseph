@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Joseph</string>
+    <string name="unreachable_title">Joseph cannot be reached</string>
+    <string name="unreachable_detail">The app could not load %1$s. Check that the phone is on the network the server is on, then try again.</string>
+    <string name="unreachable_retry">Try again</string>
+    <string name="chooser_title">Attach to the message</string>
+    <string name="download_saved">Saved %1$s to Downloads</string>
+    <string name="download_failed">Could not download %1$s</string>
+    <string name="share_unreadable">Could not read %1$s</string>
+    <string name="share_nothing">There was nothing in that share that Joseph can take</string>
+    <string name="link_no_app">No app on this phone opens that link</string>
+</resources>

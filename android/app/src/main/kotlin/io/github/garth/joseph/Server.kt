@@ -1,0 +1,86 @@
+package io.github.garth.joseph
+
+import java.net.URI
+import java.net.URISyntaxException
+
+/** Where a link the page asks for is opened. */
+enum class Destination {
+    /** In the app: it is the server's own. */
+    APP,
+
+    /** In whichever other app takes it: the browser, the mail app, the dialler. */
+    OUTSIDE,
+
+    /** Nowhere. */
+    NOWHERE,
+}
+
+/**
+ * The Joseph server this build of the app belongs to, from the address it
+ * was built with. Nothing here needs Android, so it is tested on its own.
+ */
+class Server(address: String) {
+    private val uri = URI(address)
+
+    /** The page the app opens on. */
+    val start: String = address.trimEnd('/') + "/"
+
+    /** Scheme, host and port, as a browser writes an origin. */
+    val origin: String = originOf(uri) ?: throw IllegalArgumentException("not a web address: $address")
+
+    val host: String = uri.host
+
+    /**
+     * Only the server's own pages are shown in the app. Any other web
+     * page, and links that belong to another app, are handed over, and
+     * what is left (`javascript:`, `file:`, `intent:` and so on) is
+     * dropped.
+     */
+    fun destination(link: String): Destination {
+        val target = try {
+            URI(link)
+        } catch (_: URISyntaxException) {
+            return Destination.NOWHERE
+        }
+        return when (target.scheme?.lowercase()) {
+            "http", "https" -> if (originOf(target) == origin) Destination.APP else Destination.OUTSIDE
+            "mailto", "tel", "sms", "geo" -> Destination.OUTSIDE
+            else -> Destination.NOWHERE
+        }
+    }
+
+    /** The address the page fetches a shared file from. The app answers it itself. */
+    fun shareUrl(share: String, index: Int): String = "$origin$SHARE_PATH$share/$index"
+
+    /**
+     * The share and the file a path names, when it is one of [shareUrl]'s.
+     * The path is all that is looked at: the caller has checked the host.
+     */
+    fun shareRequest(path: String?): Pair<String, Int>? {
+        if (path == null || !path.startsWith(SHARE_PATH)) return null
+        val parts = path.removePrefix(SHARE_PATH).split("/")
+        if (parts.size != 2 || parts[0].isEmpty()) return null
+        val index = parts[1].toIntOrNull() ?: return null
+        return if (index >= 0) parts[0] to index else null
+    }
+
+    private fun originOf(uri: URI): String? {
+        val scheme = uri.scheme?.lowercase() ?: return null
+        val host = uri.host?.lowercase() ?: return null
+        val standard = when (scheme) {
+            "http" -> 80
+            "https" -> 443
+            else -> return null
+        }
+        val port = if (uri.port == -1 || uri.port == standard) "" else ":${uri.port}"
+        return "$scheme://$host$port"
+    }
+
+    companion object {
+        /** No page of the server's begins like this. */
+        const val SHARE_PATH = "/.joseph-app/share/"
+
+        /** Added to the browser's name for itself, so the server can tell the app from a browser. */
+        fun userAgent(browser: String, version: String): String = "$browser JosephAndroid/$version"
+    }
+}

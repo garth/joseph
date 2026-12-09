@@ -2,6 +2,8 @@
 // page, which is also what lets a browser offer to install Joseph as an
 // app. The hook is the switch on the settings page.
 
+import {inApp} from "./android"
+
 export function registerServiceWorker() {
   if (!("serviceWorker" in navigator)) return Promise.resolve(null)
   return navigator.serviceWorker.register("/sw.js").catch(() => null)
@@ -15,6 +17,9 @@ function keyBytes(base64url) {
 
 // Why notifications cannot be turned on here, or null when they can.
 function obstacle() {
+  // The Android app's WebView has no Web Push, and the app does not have
+  // notifications of its own yet.
+  if (inApp()) return "app"
   if (!window.isSecureContext) return "insecure"
   if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
     // An iPhone or iPad offers push only to an app on the home screen.
