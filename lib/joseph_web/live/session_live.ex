@@ -49,7 +49,18 @@ defmodule JosephWeb.SessionLive do
     ~H"""
     <Layouts.app flash={@flash}>
       <div class="space-y-4">
-        <header class="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <%!-- A session with a project has the project's colour down the left
+        of its header. The workspace line below names the project. --%>
+        <header
+          id="session-header"
+          data-project={@project}
+          title={project_title(@project)}
+          style={project_bar_style(@project)}
+          class={[
+            "flex flex-wrap items-center gap-x-3 gap-y-2",
+            @project && "project-bar rounded-sm pl-3"
+          ]}
+        >
           <.link
             navigate={~p"/"}
             id="back-link"
@@ -90,7 +101,9 @@ defmodule JosephWeb.SessionLive do
           id="workspace"
           class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-base-content/70"
         >
-          <.icon name="hero-folder-mini" class="size-4" />
+          <span class="inline-flex" style={@project && "color: #{project_colour(@project)}"}>
+            <.icon name="hero-folder-mini" class="size-4" />
+          </span>
           <span class="font-medium">{workspace_label(@workspace)}</span>
           <code :if={@workspace.path} class="rounded bg-base-300/60 px-1.5 py-0.5">
             {@workspace.path}
@@ -348,6 +361,7 @@ defmodule JosephWeb.SessionLive do
     |> assign(:terminal?, session.status in @live and session.harness != nil)
     |> assign(:attention_message, attention_message(session))
     |> assign(:workspace, Workspaces.get(session.workspace_id))
+    |> assign(:project, Joseph.Projects.of(session))
     |> assign(:permissions, Sessions.open_permissions(session.id))
     |> assign(:files, Joseph.Files.list(session.id))
   end

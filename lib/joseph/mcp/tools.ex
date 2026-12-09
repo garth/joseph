@@ -245,7 +245,18 @@ defmodule Joseph.MCP.Tools do
           "answers, questions and summaries all go through it.",
       inputSchema: %{
         type: "object",
-        properties: %{message: %{type: "string", description: "Markdown text for the user."}},
+        properties: %{
+          message: %{type: "string", description: "Markdown text for the user."},
+          about: %{
+            type: "array",
+            items: @string,
+            description:
+              "What the message is about: the task_id of each task it concerns, or the " <>
+                "name of the repository or named workspace when there is no task yet. " <>
+                "The user sees the message in that project's colour. Give an empty list " <>
+                "for a message about no project."
+          }
+        },
         required: ["message"]
       }
     },
@@ -471,7 +482,8 @@ defmodule Joseph.MCP.Tools do
   defp run(caller, "archive_task", args),
     do: Tasks.archive_task(caller, args["task_id"], opts(args))
 
-  defp run(caller, "notify_user", args), do: Tasks.notify_user(caller, args["message"])
+  defp run(caller, "notify_user", args),
+    do: Tasks.notify_user(caller, args["message"], args["about"])
 
   defp run(_caller, "list_artefacts", args) do
     with {:ok, artefacts} <- Tasks.list_artefacts(args["task_id"]) do

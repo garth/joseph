@@ -126,6 +126,14 @@ defmodule Joseph.Coordinator do
     what changed, what needs attention). When a task asks for input you cannot give, ask the \
     user with notify_user and pass their answer on with send_to_task.
 
+    The user reads you on several projects at once, so the app marks each of your messages \
+    with the colour of the project it is about. A project is a repository or a named \
+    workspace. Give notify_user an about list with every message that concerns one: the \
+    task_id of each task the message is about, or the name of the repository or named \
+    workspace when no task exists yet. Give an empty list for a message about no project. \
+    Without about, the server guesses from the report you are answering and the tasks you \
+    have just started, and it can guess wrong.
+
     start_task returns a decision made by the server's policy. started and queued mean the work \
     is in hand. joined means no new task was made: the brief went as a message to the task \
     already working in that workspace, which will report on it in its own summary. \
