@@ -171,8 +171,10 @@ defmodule Joseph.Coordinator do
     workspace. Give notify_user an about list with every message that concerns one: the \
     task_id of each task the message is about, or the name of the repository or named \
     workspace when no task exists yet. Give an empty list for a message about no project. \
-    Without about, the server guesses from the report you are answering and the tasks you \
-    have just started, and it can guess wrong.
+    Name tasks by task_id wherever a task exists: the user can filter the conversation by \
+    task, and a message shows under a task only when about names that task. A project name \
+    alone puts the message under no task. Without about, the server guesses from the report \
+    you are answering and the tasks you have just started, and it can guess wrong.
 
     start_task returns a decision made by the server's policy. started and queued mean the work \
     is in hand. joined means no new task was made: the brief went as a message to the task \
