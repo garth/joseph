@@ -1,5 +1,7 @@
 // Small hooks for the dashboard and session pages.
 
+import {searchKey, matchZones} from "./zone_search"
+
 // Keeps a scrolling list at its end as items arrive, unless the reader
 // has scrolled back to look at something. It also stays at its end when
 // the list itself changes height, as it does when an on-screen keyboard
@@ -572,5 +574,203 @@ export const ImageViewer = {
     document.removeEventListener("click", this.open)
     window.removeEventListener("keydown", this.keys, true)
     if (this.dialog.open) this.dialog.close()
+  },
+}
+
+// A time zone field that searches the zones as the user types, on the
+// ARIA combobox pattern: the input keeps the focus, the list below it
+// shows the matches, Up and Down move through them, Enter takes one,
+// Escape closes the list, and a tap takes one too. The zones come from a
+// <datalist> rendered once for the page (named by data-zones), so the
+// cards share one copy; each option's label is the zone's offset now.
+//
+// The list lives in a phx-update="ignore" element, so a change from the
+// server leaves it alone, and updated() puts back the aria attributes the
+// server's copy of the input resets. Only a name from the list passes the
+// browser's check before the form is sent. The server checks it again.
+const zoneLists = new Map()
+const zonesFrom = id => {
+  if (!zoneLists.has(id)) {
+    const list = document.getElementById(id)
+    if (!list) return []
+    zoneLists.set(
+      id,
+      [...list.options].map(o => ({name: o.value, offset: o.label, key: searchKey(o.value)})),
+    )
+  }
+  return zoneLists.get(id)
+}
+
+export const ZonePicker = {
+  mounted() {
+    this.input = this.el.querySelector("input[role=combobox]")
+    this.zones = zonesFrom(this.el.dataset.zones)
+    this.known = new Set(this.zones.map(zone => zone.name))
+    this.matches = []
+    this.active = -1
+    this.expanded = false
+    this.typed = false
+
+    this.list = document.createElement("ul")
+    this.list.id = this.input.getAttribute("aria-controls")
+    this.list.setAttribute("role", "listbox")
+    this.list.setAttribute("aria-label", "Time zones")
+    this.list.className =
+      "absolute inset-x-0 top-full z-20 mt-1 max-h-64 overflow-y-auto overscroll-contain " +
+      "rounded-lg bg-base-100 p-1 text-sm shadow-lg ring-1 ring-base-300"
+    this.list.hidden = true
+    this.status = document.createElement("p")
+    this.status.className = "sr-only"
+    this.status.setAttribute("aria-live", "polite")
+    this.el.querySelector("[data-zone-options]").append(this.list, this.status)
+
+    this.input.addEventListener("input", () => {
+      this.typed = true
+      this.check()
+      this.show()
+    })
+    this.input.addEventListener("keydown", event => this.key(event))
+    this.input.addEventListener("blur", () => this.close())
+    // A press on the list would take the focus from the input and close it.
+    this.list.addEventListener("mousedown", event => event.preventDefault())
+    this.list.addEventListener("click", event => {
+      const option = event.target.closest("[data-index]")
+      if (option) this.choose(Number(option.dataset.index))
+    })
+    this.check()
+  },
+
+  updated() {
+    this.input.setAttribute("aria-expanded", String(this.expanded))
+    if (this.expanded && this.active >= 0) {
+      this.input.setAttribute("aria-activedescendant", this.optionId(this.active))
+    }
+    this.check()
+  },
+
+  key(event) {
+    switch (event.key) {
+      case "ArrowDown":
+        event.preventDefault()
+        if (this.expanded) this.move(1)
+        else this.show()
+        break
+      case "ArrowUp":
+        if (!this.expanded) return
+        event.preventDefault()
+        this.move(-1)
+        break
+      case "Enter":
+        if (!this.expanded || this.active < 0) return
+        event.preventDefault()
+        this.choose(this.active)
+        break
+      case "Escape":
+        if (!this.expanded) return
+        event.preventDefault()
+        event.stopPropagation()
+        this.close()
+        break
+    }
+  },
+
+  // Until the user types, the list is every zone with the current one
+  // marked, so it opens on where the schedule is now.
+  show() {
+    const value = this.input.value
+    this.matches = matchZones(this.zones, this.typed ? value : "")
+    this.active = this.typed ? -1 : this.matches.findIndex(zone => zone.name === value.trim())
+    this.render()
+    this.expanded = true
+    this.list.hidden = false
+    this.input.setAttribute("aria-expanded", "true")
+    this.status.textContent =
+      this.matches.length === 0
+        ? "No time zone matches."
+        : `${this.matches.length} time ${this.matches.length === 1 ? "zone matches" : "zones match"}.`
+    this.mark()
+  },
+
+  render() {
+    if (this.matches.length === 0) {
+      const none = document.createElement("li")
+      none.className = "px-3 py-2 text-base-content/60"
+      none.setAttribute("aria-hidden", "true")
+      none.textContent = "No time zone matches"
+      this.list.replaceChildren(none)
+      return
+    }
+    this.list.replaceChildren(
+      ...this.matches.map((zone, index) => {
+        const option = document.createElement("li")
+        option.id = this.optionId(index)
+        option.dataset.index = index
+        option.setAttribute("role", "option")
+        option.setAttribute("aria-selected", "false")
+        option.className =
+          "flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-md px-3 py-2 " +
+          "hover:bg-base-200 aria-selected:bg-primary/15 sm:min-h-0"
+        const name = document.createElement("span")
+        name.className = "min-w-0 break-words"
+        // A long name may break after a slash before it breaks in a word.
+        zone.name.split("/").forEach((part, at) => {
+          if (at > 0) name.append("/", document.createElement("wbr"))
+          name.append(part)
+        })
+        const offset = document.createElement("span")
+        offset.className = "shrink-0 text-xs tabular-nums text-base-content/60"
+        offset.textContent = zone.offset
+        option.append(name, offset)
+        return option
+      }),
+    )
+  },
+
+  move(by) {
+    if (this.matches.length === 0) return
+    const last = this.matches.length - 1
+    this.active = this.active < 0 ? (by > 0 ? 0 : last) : Math.min(last, Math.max(0, this.active + by))
+    this.mark()
+  },
+
+  mark() {
+    for (const selected of this.list.querySelectorAll("[aria-selected=true]")) {
+      selected.setAttribute("aria-selected", "false")
+    }
+    const option = this.active >= 0 && document.getElementById(this.optionId(this.active))
+    if (option) {
+      option.setAttribute("aria-selected", "true")
+      option.scrollIntoView({block: "nearest"})
+      this.input.setAttribute("aria-activedescendant", option.id)
+    } else {
+      this.input.removeAttribute("aria-activedescendant")
+    }
+  },
+
+  choose(index) {
+    const zone = this.matches[index]
+    if (!zone) return
+    this.input.value = zone.name
+    this.typed = false
+    this.check()
+    this.close()
+  },
+
+  close() {
+    this.expanded = false
+    this.active = -1
+    this.list.hidden = true
+    this.input.setAttribute("aria-expanded", "false")
+    this.input.removeAttribute("aria-activedescendant")
+  },
+
+  check() {
+    const value = this.input.value.trim()
+    const known = this.known.size === 0 || this.known.has(value)
+    this.input.setCustomValidity(known ? "" : "Pick a time zone from the list, such as Europe/London.")
+  },
+
+  optionId(index) {
+    return `${this.list.id}-${index}`
   },
 }

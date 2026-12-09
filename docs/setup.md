@@ -413,6 +413,8 @@ tz: America/Toronto
 action: new-session        # new-session | send-to-session
 workspace: { type: repo, repo: albaticket }
 harness: claude-code
+model: opus                # or default; leave out for the configured default
+effort: high
 overlap: skip              # skip | queue | parallel
 missed: run-once           # skip | run-once | run-all
 report: digest             # digest | interrupt | silent-unless-attention
@@ -428,6 +430,7 @@ versions, run the tests, and open a PR if they pass.
 | `action` | `new-session` | `new-session` starts a task with the text as its brief. `send-to-session` sends the text to the session named by `session`. |
 | `session` | | The session to send to. Needed with `send-to-session`, and only allowed there. |
 | `workspace`, `harness` | what `AGENTS.md` says | Where and in what a new session runs, as for any task. Only with `new-session`. A `repo` workspace takes `repo` and an optional `branch`, and may name a `lane`; see [The lane of a scheduled task](#the-lane-of-a-scheduled-task). |
+| `model`, `effort` | the configured default | What each task the schedule starts runs with, as `start_task`'s `model` and `effort`: they come before the model and effort chosen under **Settings** and in `AGENTS.md`, and `default` leaves the choice to the harness. Only with `new-session`. A value the harness (the schedule's own, or the default harness) does not take is refused when the schedule is written, and a file that has one is listed with the problem and fails each run. When Joseph changes a schedule, it keeps the model and effort the schedule has unless you ask for others or ask for them to be cleared. |
 | `id` | the file's name | May be left out. If given, it has to match the file's name. |
 | `overlap` | `skip` | What to do when the last run is still going. |
 | `missed` | `run-once` | What to do about runs that fell while the server was down. |
@@ -438,7 +441,7 @@ Add, edit or delete a file at any time. The server reads the folder again every 
 
 A file that cannot be read as a schedule is left out, and the server's log says why, with every problem found in the file (`journalctl -u joseph` on NixOS). The Schedules page lists such files too. The other schedules are not affected, and the file is taken up again once it is mended. Any other key in the front matter counts as a problem, so a misspelt one is caught. Every `.md` file in the folder is taken for a schedule; files of other kinds, and names that begin with a dot, are ignored.
 
-You do not have to write the files yourself. Ask Joseph: "run the dependency check every weekday at 07:30", "remind me at nine tonight to call the vet", "in two hours, look at the build again". Joseph makes the schedule with its `create_schedule` tool and tells you when it will next run. It can also list, pause, resume and delete schedules. The Schedules page (the clock in the header) shows them all, with a button to pause each.
+You do not have to write the files yourself. Ask Joseph: "run the dependency check every weekday at 07:30", "remind me at nine tonight to call the vet", "in two hours, look at the build again". Joseph makes the schedule with its `create_schedule` tool and tells you when it will next run. It can also list, pause, resume and delete schedules. The Schedules page (the clock in the header) shows them all, with a button to pause each. It says when each one runs in words, such as "Every Monday at 07:30" or "Every 6 hours", with the expression from the file in small type below; one it cannot put in words is shown as the expression.
 
 ### Time zones
 
