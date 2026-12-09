@@ -467,7 +467,12 @@ defmodule JosephWeb.SessionLive do
   ## How an event reads in the log
 
   defp event_title(%{type: "status_changed"} = event), do: "Status: #{get(event, "to")}"
+
+  defp event_title(%{type: "input_queued", payload: %{"reaction" => %{}}}),
+    do: "Reaction from the user"
+
   defp event_title(%{type: "input_queued"} = event), do: "Message from #{who(event.sender)}"
+  defp event_title(%{type: "reacted_to_user"}), do: "Reacted to the user's message"
   defp event_title(%{type: "input_sent"}), do: "Message typed in during the turn"
   defp event_title(%{type: "input_held"}), do: "Message waiting"
   defp event_title(%{type: "input_undelivered"}), do: "Message not delivered"
@@ -508,6 +513,10 @@ defmodule JosephWeb.SessionLive do
     do: get(event, "reason")
 
   defp event_detail(%{type: "user_notified"} = event), do: get(event, "message")
+
+  defp event_detail(%{type: "reacted_to_user"} = event),
+    do: "#{get(event, "emoji")} on: #{get(event, "quote")}"
+
   defp event_detail(%{type: "progress"} = event), do: get(event, "message")
   defp event_detail(%{type: "input_requested"} = event), do: get(event, "question")
   defp event_detail(%{type: "policy_decision"} = event), do: get(event, "rule")

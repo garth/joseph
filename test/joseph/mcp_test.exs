@@ -67,7 +67,7 @@ defmodule Joseph.MCPTest do
     test "Joseph gets task and schedule tools only", %{coordinator: coordinator} do
       assert tool_names(coordinator) ==
                ~w(start_task list_tasks get_task read_task_log send_to_task cancel_task archive_task
-                  notify_user
+                  notify_user react_to_user
                   promote_workspace list_repos list_artefacts
                   create_schedule list_schedules pause_schedule delete_schedule)
     end
@@ -241,7 +241,9 @@ defmodule Joseph.MCPTest do
     # requests on its standard input.
     defp bridge_process(socket, token, requests) do
       file = Path.join(System.tmp_dir!(), "joseph-bridge-#{System.unique_integer([:positive])}")
-      File.write!(file, Enum.map_join(requests, &(Jason.encode!(&1) <> "\n")))
+      # A request that is already a line of JSON goes in as it is.
+      lines = Enum.map(requests, &if(is_binary(&1), do: &1, else: Jason.encode!(&1)))
+      File.write!(file, Enum.map_join(lines, &(&1 <> "\n")))
       on_exit(fn -> File.rm(file) end)
 
       paths =
@@ -285,6 +287,85 @@ defmodule Joseph.MCPTest do
       assert [%{"text" => text}] = result["content"]
       assert text =~ message
       assert List.last(Sessions.list_events(worker.id)).payload["message"] == message
+    end
+
+    # Emoji are four bytes each in UTF-8, far outside Latin-1, and some
+    # are several code points held together by joiners.
+    test "emoji pass through the bridge in a tool call and in its result",
+         %{socket: socket, coordinator: coordinator} do
+      {:ok, _} = Sessions.set_status(coordinator.id, "idle")
+
+      {:ok, %{state: "delivered"}} =
+        Sessions.send_input(coordinator.id, %{body: "Ship it 🚀 at once", sender: "user"})
+
+      call = fn id, name, arguments ->
+        %{
+          jsonrpc: "2.0",
+          id: id,
+          method: "tools/call",
+          params: %{name: name, arguments: arguments}
+        }
+      end
+
+      question = "Merge it? 👨‍👩‍👧 are waiting 🏳️‍🌈"
+      options = [%{emoji: "👍🏽", label: "Yes ✅"}, "👎"]
+
+      replies =
+        bridge_process(socket, MCP.token(coordinator.id), [
+          call.(1, "react_to_user", %{emoji: "👍🏽"}),
+          call.(2, "notify_user", %{message: question, reactions: options}),
+          # An agent may also write an emoji as a pair of escapes.
+          Jason.encode!(call.(3, "react_to_user", %{emoji: "🎉"}), escape: :unicode_safe),
+          call.(4, "react_to_user", %{emoji: "not an emoji 🙂"}),
+          %{jsonrpc: "2.0", id: 5, method: "tools/list"}
+        ])
+
+      assert [
+               %{"id" => 1, "result" => reacted},
+               %{"id" => 2, "result" => asked},
+               %{"id" => 3, "result" => escaped},
+               %{"id" => 4, "result" => refused},
+               %{"id" => 5, "result" => %{"tools" => tools}}
+             ] = replies
+
+      # The call arrived whole, and the result came back whole.
+      assert reacted["isError"] == false
+
+      assert %{"emoji" => "👍🏽", "quote" => "Ship it 🚀 at once"} =
+               reacted["structuredContent"]["event"]["payload"]
+
+      assert [%{"text" => text}] = reacted["content"]
+      assert text =~ "👍🏽"
+      assert text =~ "Ship it 🚀 at once"
+
+      assert asked["isError"] == false
+
+      assert %{
+               "message" => ^question,
+               "reactions" => [
+                 %{"emoji" => "👍🏽", "label" => "Yes ✅"},
+                 %{"emoji" => "👎", "label" => nil}
+               ]
+             } = asked["structuredContent"]["event"]["payload"]
+
+      assert escaped["structuredContent"]["event"]["payload"]["emoji"] == "🎉"
+
+      assert refused["isError"] == true
+      assert refused["structuredContent"]["error"] =~ ~s("not an emoji 🙂" is not one)
+
+      # A tool's description holds an emoji too.
+      assert Enum.find(tools, &(&1["name"] == "react_to_user"))["inputSchema"]["properties"][
+               "emoji"
+             ]["description"] =~ "👍"
+
+      # What the server stored is what the agent sent.
+      events = Sessions.list_events(coordinator.id)
+
+      assert ["👍🏽", "🎉"] ==
+               for(%{type: "reacted_to_user", payload: payload} <- events, do: payload["emoji"])
+
+      assert [%{payload: %{"message" => ^question}}] =
+               Enum.filter(events, &(&1.type == "user_notified"))
     end
 
     test "a bad token is refused on every request", %{socket: socket} do
