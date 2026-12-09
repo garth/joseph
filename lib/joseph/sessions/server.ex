@@ -206,6 +206,27 @@ defmodule Joseph.Sessions.Server do
     end
   end
 
+  def handle_call({:set_pr_url, url, _meta}, _from, %{session: %{pr_url: url}} = state),
+    do: reply({:ok, state.session}, state)
+
+  def handle_call({:set_pr_url, url, meta}, _from, state) do
+    {session, state} =
+      transact(state, fn state ->
+        session = state.session |> Ecto.Changeset.change(pr_url: url) |> Repo.update!()
+
+        {_event, state} =
+          insert_event!(%{state | session: session}, %{
+            type: "pr_recorded",
+            sender: meta[:sender] || "server",
+            payload: %{pr_url: url}
+          })
+
+        {session, state}
+      end)
+
+    reply({:ok, session}, state)
+  end
+
   def handle_call({:send_input, attrs}, _from, state) do
     session = state.session
     changeset = Input.changeset(session.id, state.next_input_seq, attrs)

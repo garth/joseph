@@ -96,6 +96,10 @@ defmodule JosephWeb.SessionLive do
           <span :if={@workspace.removed_at} class="text-warning">removed</span>
         </p>
 
+        <p :if={@session.pr_url} class="flex">
+          <.pr_link id="pull-request" url={@session.pr_url} />
+        </p>
+
         <section :if={@permissions != []} id="permissions" class="space-y-2">
           <.permission :for={event <- @permissions} event={event} />
         </section>
@@ -346,6 +350,15 @@ defmodule JosephWeb.SessionLive do
   defp event_title(%{type: "permission_answered"} = event),
     do: "Permission: #{get(event, "behavior")}"
 
+  defp event_title(%{type: "pr_recorded"}), do: "Pull request"
+
+  defp event_title(%{type: "completion_refused"} = event) do
+    case get(event, "reason") do
+      "work_not_saved" -> "Completion refused: work not committed and pushed"
+      _ -> "Completion refused"
+    end
+  end
+
   defp event_title(%{type: type}), do: type |> String.replace("_", " ") |> String.capitalize()
 
   defp event_detail(%{type: "status_changed"} = event), do: get(event, "reason")
@@ -365,9 +378,21 @@ defmodule JosephWeb.SessionLive do
   defp event_detail(%{type: type} = event) when type in ~w(workspace_removed),
     do: get(event, "path")
 
+  defp event_detail(%{type: "pr_recorded"} = event), do: get(event, "pr_url")
+
+  defp event_detail(%{type: "completion_refused"} = event) do
+    [{get(event, "uncommitted"), "file"}, {get(event, "unpushed"), "commit"}]
+    |> Enum.filter(fn {count, _noun} -> is_integer(count) and count > 0 end)
+    |> Enum.map_join(", ", fn
+      {count, "file"} -> "#{Joseph.Tasks.count(count, "file")} not committed"
+      {count, "commit"} -> "#{Joseph.Tasks.count(count, "commit")} not pushed"
+    end)
+  end
+
   defp event_detail(%{type: "task_completed"} = event) do
     [
       get(event, "outcome"),
+      get(event, "pr_url") && "Pull request: #{get(event, "pr_url")}",
       list("Changed", get(event, "changes")),
       list("Artefacts", get(event, "artefacts")),
       list("Needs attention", get(event, "needs_attention"))

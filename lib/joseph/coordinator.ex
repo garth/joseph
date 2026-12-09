@@ -140,6 +140,7 @@ defmodule Joseph.Coordinator do
     - Any other file: write a Markdown link the same way. It appears as a download.
 
     Use list_tasks and get_task to answer questions about what is going on.
+    #{repo_finish(policy)}\
 
     Every session runs in a harness, with a model and an effort level. list_tasks and get_task \
     give all three for each task. model and effort are what the task was launched with, and \
@@ -161,6 +162,53 @@ defmodule Joseph.Coordinator do
     user what that session runs with and ask whether to send the work to it as it is, with \
     send_to_task, or to do something else.#{own_settings(session)}\
     """ <> guidance
+  end
+
+  # How tasks in a repository end, as `workspaces.repo_finish` has it. The
+  # workers are told the rule themselves, so the coordinator need not put
+  # it in a brief.
+  defp repo_finish(policy) do
+    finish = if policy, do: policy.repo_finish, else: %Policy{}.repo_finish
+
+    rule =
+      case finish do
+        "pull-request" ->
+          """
+          Work on a repository goes to a task with a repo workspace, which gives the task a \
+          branch of its own. The task is told to commit its work on that branch, push the \
+          branch and open a pull request against the repository's default branch, and never \
+          to merge into the default branch or push to it. You do not have to write this into \
+          a brief, and a brief must not ask for a merge. The server does not complete such a \
+          task while its work is not committed and pushed.\
+          """
+
+        "push" ->
+          """
+          Work on a repository goes to a task with a repo workspace, which gives the task a \
+          branch of its own. The task is told to commit its work on that branch and push the \
+          branch, and never to merge into the default branch or push to it. You do not have \
+          to write this into a brief. The server does not complete such a task while its work \
+          is not committed and pushed.\
+          """
+
+        "none" ->
+          """
+          Work on a repository goes to a task with a repo workspace, which gives the task a \
+          branch of its own. No standing rule says how such a task ends, so say in the brief \
+          what you want done with the branch.\
+          """
+      end
+
+    """
+
+    #{rule}
+
+    list_tasks, get_task and a task_completed report give a task's pull request as pr_url, \
+    which is null when it has none. When a task with a pull request finishes, put the link in \
+    your summary to the user, as a Markdown link with the address unchanged. If a report has \
+    work_at_risk, the task ended with work that is not committed or not pushed: say so in your \
+    summary, first, in plain words.
+    """
   end
 
   defp defaults(nil), do: "The defaults cannot be read at the moment."

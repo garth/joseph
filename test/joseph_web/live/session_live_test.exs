@@ -112,6 +112,22 @@ defmodule JosephWeb.SessionLiveTest do
     refute has_element?(view, "#permissions")
   end
 
+  test "a task's pull request is a link, once it has one", %{conn: conn, task: task} do
+    {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
+    refute has_element?(view, "#pull-request")
+
+    url = "https://github.com/example/app/pull/12"
+    {:ok, _} = Tasks.complete_task(task, %{outcome: "All fixed", pr_url: url})
+
+    assert has_element?(
+             view,
+             ~s(#pull-request[href="#{url}"][target="_blank"]),
+             "Pull request #12"
+           )
+
+    assert has_element?(view, "#events", "Pull request: #{url}")
+  end
+
   test "the coordinator has a page too", %{conn: conn, coordinator: coordinator} do
     {:ok, view, _html} = live(conn, ~p"/sessions/#{coordinator.id}")
     assert has_element?(view, "h1", "coordinator")

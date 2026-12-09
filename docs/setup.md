@@ -168,6 +168,7 @@ coordinator:
 workspaces:
   default: scratch
   scratch_ttl: 7d
+  repo_finish: pull-request # pull-request | push | none
 ---
 
 # How to coordinate
@@ -195,8 +196,40 @@ Standing rules about which harness, model and effort to use for which kind of wo
 | `when_busy: ask` | Nothing is done and the coordinator asks you. |
 | `max_concurrent` | How many tasks may be in a turn at once. `0` means no limit. Tasks over the limit wait and start by themselves. |
 | `workspaces.scratch_ttl` | How long a scratch area is kept after its task has finished: `7d`, `12h`, `30m`. |
+| `workspaces.repo_finish` | How a task in a repository has to end: `pull-request` (the default), `push` or `none`. See below. |
 
 A task works in an empty scratch area unless the coordinator names a repository, in which case it gets a git worktree on its own branch. Archiving a task removes its workspace. A worktree with work that is not committed is kept, and the branch always stays.
+
+### How a task in a repository ends
+
+Work that exists only in a task's worktree can be lost, so there is a standing rule for every task in a repository. The task commits all of its work on its own branch, pushes the branch to `origin`, and opens a pull request against the repository's default branch, or updates the one the branch already has. It never merges into the default branch or pushes to it. Merging is yours to do, from the pull request.
+
+The server tells each such task the rule when it starts it, so the coordinator does not have to write it into a brief, and the server checks the worktree when the task calls `complete_task`:
+
+| The worktree has | What happens |
+| --- | --- |
+| Nothing new, or everything committed and pushed | The task completes. A task that only read needs no commit, push or pull request. |
+| Changes that are not committed, or files git neither tracks nor ignores | The task is not completed. It is told which files, and to commit and push them. |
+| Commits that are on no remote | The task is not completed. It is told to push the branch. |
+| Commits, in a repository with no remote | The task completes, and its report says that only this machine has the commits. |
+
+A commit counts as not pushed when no remote has it and no other local branch has it either. A branch that holds only what it was made from is therefore clean, even when your own checkout is ahead of the remote. The check fetches nothing: it goes by what the machine last saw of the remote, which a push brings up to date.
+
+A task that really cannot commit or push (the remote refuses it, say) can complete by giving its reason. Its report then begins with what is left in the worktree and why, the coordinator is told to put that first in its summary to you, and the session's log has a `Completion refused` entry for each attempt that was turned back.
+
+The pull request's address is kept on the task. The task gives it when it completes. If it gives none and the branch has been pushed, the server asks `gh pr view` for it, which needs `gh` installed and logged in for the user the service runs as; if `gh` is missing or has no answer within ten seconds, the task has no pull request recorded. The address is shown as a link on the task in the dashboard's list and at the top of the task's page, the coordinator includes it in its summary, and `list_tasks` and `get_task` return it as `pr_url`.
+
+To change the rule, set `workspaces.repo_finish` in the front matter of AGENTS.md. It applies to tasks started after the edit, and to every completion from then on:
+
+| Value | The task is told to | Completion with work not committed or pushed |
+| --- | --- | --- |
+| `pull-request` | Commit, push the branch and open a pull request | Refused |
+| `push` | Commit and push the branch | Refused |
+| `none` | Nothing | Allowed, and named in the report |
+
+With `none`, say in the text of AGENTS.md, or in the conversation, what you want done with a task's branch, and the coordinator will put it in the brief. Rules that add to the standing one, such as a naming scheme for branches or who should review, go in the text too. If AGENTS.md cannot be read as a policy, `pull-request` applies, so a slip in the file does not switch the check off.
+
+Agents open pull requests with `gh`, so it has to be installed and logged in (`gh auth login`, or a `GH_TOKEN` in the service's environment) for the user the service runs as, and that user has to be able to push to `origin`.
 
 ## Environment variables
 

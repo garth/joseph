@@ -115,6 +115,27 @@ defmodule Joseph.PolicyTest do
       assert {:error, {:invalid_policy, [_]}} = Policy.parse("---\n: : :\n  - [\n---\n")
     end
 
+    test "reads how a task in a repository ends, which is with a pull request by default" do
+      assert {:ok, %Policy{repo_finish: "pull-request"}} = Policy.parse("Just guidance.\n")
+
+      for finish <- ~w(pull-request push none) do
+        assert {:ok, %Policy{repo_finish: ^finish}} =
+                 Policy.parse("---\nworkspaces:\n  repo_finish: #{finish}\n---\n")
+      end
+
+      assert {:error, {:invalid_policy, [problem]}} =
+               Policy.parse("---\nworkspaces:\n  repo_finish: merge\n---\n")
+
+      assert problem =~ "workspaces.repo_finish must be one of pull-request, push, none"
+    end
+
+    test "the starter template asks for a pull request" do
+      assert {:ok, %Policy{repo_finish: "pull-request", body: body}} =
+               Policy.parse(File.read!(Policy.template()))
+
+      assert body =~ "# Work on a repository"
+    end
+
     test "reads the default model and effort, and the coordinator's own" do
       text = """
       ---

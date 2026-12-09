@@ -123,6 +123,10 @@ vault/
 
 The coordinator is one long-running session, owned by the server, running whichever harness the user configures for it; the MVP ships a Claude Code adapter. Its tools are limited to task management, messaging, memory, configuration and notifying the user.
 
+**How a repo task ends.** `workspaces.repo_finish` is `pull-request` (the default), `push` or `none`. Under the first two, a worker in a `repo` workspace is told in its instructions to commit its work on its branch, push the branch and, for `pull-request`, open a pull request against the default branch, and never to merge into the default branch or push to it. The rule is the server's and does not depend on the brief. `complete_task` checks the worktree: changes that are not committed, and commits that are on no remote and no other local branch, make the server refuse the completion with a message that says what to commit and push, and write a `completion_refused` event. So that a worker cannot get stuck, the task completes all the same when it gives `unpushed_reason`, when everything is committed and the repository has no remote, or when git cannot answer; the report then carries `work_at_risk` and the same sentences at the head of `needs_attention`. With `none`, nothing is refused and the report still carries them. A task that changed nothing completes with no commit, push or pull request.
+
+**Pull requests.** A session has a `pr_url`. `complete_task` takes it; without one, the server asks `gh pr view` for the branch if the branch has been pushed, and records nothing if `gh` is missing or does not answer. A `pr_recorded` event marks the change. `list_tasks`, `get_task` and the `task_completed` report return `pr_url`, and the web UI shows it as a link.
+
 **AGENTS.md** holds both layers: YAML front matter the server enforces, and a markdown body that guides the coordinator's judgement.
 
 ```markdown
@@ -141,6 +145,7 @@ workspaces:
   default: scratch
   scratch_ttl: 7d
   repo_mode: worktree      # worktree | clone
+  repo_finish: pull-request # pull-request | push | none
 harnesses:
   code: claude-code
   research: claude-code
@@ -179,7 +184,7 @@ Standing rules about which harness, model and effort suit which kind of work are
 
 **The coordinator's agent** is launched with none of its harness's own tools and no MCP server but Joseph's, whatever the user has set up for themselves. The body of AGENTS.md is added to its instructions when it starts. What it says to the user goes through `notify_user`; nobody has to read its terminal. The server tells it so twice, in its instructions and in a first message of its own when it starts. If it still ends a turn having answered only in its terminal, the server passes that answer on to the user in the same form, using the text the harness reports when the turn ends. The user can start a new conversation, which ends the coordinator's session and starts another; tasks carry on and report to the new one.
 
-**Summaries.** Workers finish with `complete_task(outcome, changes, artefacts, needs_attention)`, so every result has the same shape. The coordinator aggregates these for digests and status questions, linking back to each session.
+**Summaries.** Workers finish with `complete_task(outcome, changes, artefacts, needs_attention)`, so every result has the same shape. A task in a repository adds `pr_url`. The coordinator aggregates these for digests and status questions, linking back to each session.
 
 **Configuration layers.**
 

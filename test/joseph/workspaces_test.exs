@@ -58,8 +58,10 @@ defmodule Joseph.WorkspacesTest do
     session.id |> Sessions.list_events() |> Enum.filter(&(&1.type == type)) |> List.last()
   end
 
+  # The summary gives a reason for leaving work in the worktree, so that a
+  # test can finish a task whose work is not committed.
   defp finish_and_archive(coordinator, task) do
-    {:ok, _} = Tasks.complete_task(task, %{outcome: "done"})
+    {:ok, _} = Tasks.complete_task(task, %{outcome: "done", unpushed_reason: "a test"})
     {:ok, _} = Tasks.archive_task(coordinator, task.id)
   end
 

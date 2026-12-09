@@ -175,30 +175,40 @@ defmodule JosephWeb.DashboardLive do
               >
                 No tasks yet.
               </div>
-              <.link
+              <%!-- The pull request is a link of its own, so it sits beside
+                    the link to the session and not inside it. --%>
+              <div
                 :for={{id, task} <- @streams.tasks}
                 id={id}
-                navigate={~p"/sessions/#{task.session.id}"}
-                class="group block rounded-xl bg-base-100 p-3 ring-1 ring-base-300 transition hover:-translate-y-px hover:shadow-md hover:ring-primary/40"
+                class="group rounded-xl bg-base-100 ring-1 ring-base-300 transition hover:-translate-y-px hover:shadow-md hover:ring-primary/40"
               >
-                <div class="flex items-start justify-between gap-2">
-                  <p class="truncate text-sm font-medium">{task.session.name || "Untitled task"}</p>
-                  <.status status={task.session.status} />
-                </div>
-                <p class="mt-1 flex items-center gap-1.5 truncate text-xs text-base-content/60">
-                  <.icon name="hero-folder-mini" class="size-3.5 shrink-0" />
-                  <span class="truncate">{task.workspace || "no workspace"}</span>
-                  <.clock id={"#{id}-at"} at={task.session.created_at} class="ml-auto shrink-0" />
-                </p>
-                <p
-                  :if={task.session.harness}
-                  id={"#{id}-settings"}
-                  class="mt-1 flex items-center gap-1.5 truncate text-xs text-base-content/60"
+                <.link
+                  id={"#{id}-link"}
+                  navigate={~p"/sessions/#{task.session.id}"}
+                  class="block rounded-xl p-3"
                 >
-                  <.icon name="hero-cpu-chip-mini" class="size-3.5 shrink-0" />
-                  <span class="truncate">{settings_label(task.session)}</span>
+                  <div class="flex items-start justify-between gap-2">
+                    <p class="truncate text-sm font-medium">{task.session.name || "Untitled task"}</p>
+                    <.status status={task.session.status} />
+                  </div>
+                  <p class="mt-1 flex items-center gap-1.5 truncate text-xs text-base-content/60">
+                    <.icon name="hero-folder-mini" class="size-3.5 shrink-0" />
+                    <span class="truncate">{task.workspace || "no workspace"}</span>
+                    <.clock id={"#{id}-at"} at={task.session.created_at} class="ml-auto shrink-0" />
+                  </p>
+                  <p
+                    :if={task.session.harness}
+                    id={"#{id}-settings"}
+                    class="mt-1 flex items-center gap-1.5 truncate text-xs text-base-content/60"
+                  >
+                    <.icon name="hero-cpu-chip-mini" class="size-3.5 shrink-0" />
+                    <span class="truncate">{settings_label(task.session)}</span>
+                  </p>
+                </.link>
+                <p :if={task.session.pr_url} class="flex border-t border-base-300 px-3 py-2">
+                  <.pr_link id={"#{id}-pr"} url={task.session.pr_url} />
                 </p>
-              </.link>
+              </div>
             </div>
           </section>
         </aside>
@@ -323,7 +333,7 @@ defmodule JosephWeb.DashboardLive do
         socket |> stream_insert(:tasks, task(session), at: 0) |> count_tasks()
 
       # The task stays where it is in the list, with what it now runs with.
-      %Session{} = session when event.type == "settings_in_use" ->
+      %Session{} = session when event.type in ["settings_in_use", "pr_recorded"] ->
         stream_insert(socket, :tasks, task(session))
 
       _ ->

@@ -269,10 +269,177 @@ defmodule Joseph.Tasks do
   @doc """
   Finishes the calling session with a summary of the same shape for every
   task: `:outcome`, `:changes`, `:artefacts` and `:needs_attention`.
+
+  `summary` may also carry `:pr_url`, the pull request the task opened. It
+  is recorded on the session and goes into the report. Without one, the
+  server asks `gh` whether the branch of a `repo` workspace has a pull
+  request (`Joseph.Workspaces.pull_request/1`).
+
+  A task in a `repo` workspace is checked for work that exists only in its
+  worktree: changes that are not committed, and commits that are on no
+  remote. Unless the policy's `workspaces.repo_finish` is `none`, the task
+  is then not completed and the answer is
+  `{:error, {:work_not_saved, details}}`, which tells the agent what to
+  commit and push. So that an agent cannot get stuck, the task completes
+  all the same, with the problem written into `:needs_attention` and
+  `:work_at_risk` of the report, when:
+
+    * `summary` has `:unpushed_reason`, the agent's word on why the work
+      cannot be committed and pushed
+    * everything is committed and the repository has no remote
+    * git could not answer
   """
   def complete_task(%Session{} = caller, summary) do
-    summary = Map.take(summary, [:outcome, :changes, :artefacts, :needs_attention])
-    finish(caller, "completed", "task_completed", summary)
+    case Sessions.get_session(caller.id) do
+      # A repeated call after the session has finished writes nothing.
+      %Session{status: "completed"} = session ->
+        {:ok, session}
+
+      _ ->
+        workspace = Workspaces.get(caller.workspace_id)
+
+        with {:ok, given} <- given_pr_url(summary[:pr_url]),
+             {:ok, at_risk} <- check_saved(caller, workspace, summary[:unpushed_reason]),
+             pr_url = given || caller.pr_url || Workspaces.pull_request(workspace),
+             {:ok, _session} <- record_pr_url(caller, pr_url) do
+          payload =
+            summary
+            |> Map.take([:outcome, :changes, :artefacts, :needs_attention])
+            |> Map.put(:pr_url, pr_url)
+            |> flag(at_risk)
+
+          finish(caller, "completed", "task_completed", payload)
+        end
+    end
+  end
+
+  defp given_pr_url(url) when url in [nil, ""], do: {:ok, nil}
+
+  defp given_pr_url(url) do
+    case Workspaces.web_address(url) do
+      nil -> {:error, {:invalid_pr_url, url}}
+      url -> {:ok, url}
+    end
+  end
+
+  defp record_pr_url(caller, nil), do: {:ok, caller}
+  defp record_pr_url(caller, url), do: Sessions.set_pr_url(caller.id, url, meta(caller))
+
+  # Work at risk goes first among what needs attention, and under a key of
+  # its own so that it can be told apart from what the agent wrote.
+  defp flag(payload, []), do: payload
+
+  defp flag(payload, at_risk) do
+    payload
+    |> Map.update(:needs_attention, at_risk, &(at_risk ++ List.wrap(&1)))
+    |> Map.put(:work_at_risk, at_risk)
+  end
+
+  # Returns `{:ok, notes}`, where the notes say what the worktree holds
+  # that exists nowhere else, or refuses.
+  defp check_saved(caller, workspace, reason) do
+    case Workspaces.unsaved(workspace) do
+      nil ->
+        {:ok, []}
+
+      {:ok, %{uncommitted: [], unpushed: 0}} ->
+        {:ok, []}
+
+      {:ok, unsaved} ->
+        finish = Policy.repo_finish()
+        reason = if is_binary(reason) and String.trim(reason) != "", do: String.trim(reason)
+
+        cond do
+          finish == "none" ->
+            {:ok, at_risk(workspace, unsaved)}
+
+          reason != nil ->
+            {:ok,
+             at_risk(workspace, unsaved) ++ ["The task's reason for leaving it so: #{reason}"]}
+
+          unsaved.uncommitted == [] and not unsaved.remote? ->
+            {:ok, at_risk(workspace, unsaved)}
+
+          true ->
+            refuse_completion(caller, workspace, unsaved, finish)
+        end
+
+      {:error, {:git, output}} ->
+        {:ok,
+         [
+           "Joseph could not check #{workspace.path} for work that is not committed " <>
+             "and pushed. git said: #{output}"
+         ]}
+    end
+  end
+
+  defp refuse_completion(caller, workspace, unsaved, finish) do
+    Sessions.append_event(caller.id, %{
+      type: "completion_refused",
+      sender: sender(caller),
+      payload: %{
+        reason: "work_not_saved",
+        uncommitted: length(unsaved.uncommitted),
+        unpushed: unsaved.unpushed
+      }
+    })
+
+    details =
+      Map.merge(unsaved, %{path: workspace.path, branch: workspace.branch, finish: finish})
+
+    {:error, {:work_not_saved, details}}
+  end
+
+  defp at_risk(workspace, unsaved) do
+    uncommitted =
+      case unsaved.uncommitted do
+        [] ->
+          []
+
+        files ->
+          [
+            "#{count(files, "file")} in #{workspace.path} #{has(files)} changes that are " <>
+              "not committed, and nothing else has them: #{some(files)}"
+          ]
+      end
+
+    unpushed =
+      cond do
+        unsaved.unpushed == 0 ->
+          []
+
+        unsaved.remote? ->
+          [
+            "#{count(unsaved.unpushed, "commit")} on the branch #{workspace.branch} " <>
+              "#{has(unsaved.unpushed)} not been pushed, and only this machine has them."
+          ]
+
+        true ->
+          [
+            "#{count(unsaved.unpushed, "commit")} on the branch #{workspace.branch} " <>
+              "#{has(unsaved.unpushed)} not been pushed, because the repository has no " <>
+              "remote. Only this machine has them."
+          ]
+      end
+
+    uncommitted ++ unpushed
+  end
+
+  @doc "`3 files`, `1 commit`: a count, or the length of a list, with its noun."
+  def count(list, noun) when is_list(list), do: count(length(list), noun)
+  def count(1, noun), do: "1 #{noun}"
+  def count(n, noun), do: "#{n} #{noun}s"
+
+  defp has(list) when is_list(list), do: has(length(list))
+  defp has(1), do: "has"
+  defp has(_n), do: "have"
+
+  @doc "The first few of `files`, and how many more there are."
+  def some(files) do
+    case Enum.split(files, 10) do
+      {shown, []} -> Enum.join(shown, ", ")
+      {shown, rest} -> Enum.join(shown, ", ") <> " and #{length(rest)} more"
+    end
   end
 
   def fail_task(%Session{} = caller, reason) do

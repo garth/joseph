@@ -35,6 +35,7 @@ defmodule Joseph.Workspaces do
   alias Joseph.Workspaces.{Git, Workspace}
 
   @default_scratch_ttl 7 * 24 * 60 * 60
+  @gh_timeout 10_000
 
   def get(nil), do: nil
   def get(id), do: Repo.get(Workspace, id)
@@ -98,6 +99,70 @@ defmodule Joseph.Workspaces do
         limit: 1
     )
   end
+
+  @doc """
+  What a `repo` workspace's worktree holds that exists nowhere else: see
+  `Joseph.Workspaces.Git.unsaved/2`. Returns `nil` for any other workspace
+  and for a worktree that is no longer there, which have nothing to check.
+  """
+  def unsaved(%Workspace{type: "repo", removed_at: nil, path: path, branch: branch}) do
+    if File.dir?(path), do: Git.unsaved(path, branch)
+  end
+
+  def unsaved(_workspace), do: nil
+
+  @doc """
+  The address of the pull request for a `repo` workspace's branch, as the
+  `gh` command reports it, or `nil`. It is `nil` whenever there is nothing
+  to ask or no answer comes: no `gh`, `gh` not logged in, no pull request,
+  or no reply within a few seconds.
+
+  `config :joseph, :gh` names the command, and `false` turns the lookup
+  off.
+  """
+  def pull_request(%Workspace{type: "repo", removed_at: nil, path: path, branch: branch})
+      when is_binary(branch) do
+    with command when is_binary(command) <- Application.get_env(:joseph, :gh, "gh"),
+         gh when is_binary(gh) <- System.find_executable(command),
+         true <- File.dir?(path),
+         # A branch that was never pushed has no pull request to find.
+         true <- Git.pushed?(path, branch) do
+      task = Task.async(fn -> gh_pr_url(gh, path, branch) end)
+
+      case Task.yield(task, @gh_timeout) || Task.shutdown(task, :brutal_kill) do
+        {:ok, {output, 0}} -> web_address(String.trim(output))
+        _ -> nil
+      end
+    else
+      _ -> nil
+    end
+  end
+
+  def pull_request(_workspace), do: nil
+
+  defp gh_pr_url(gh, path, branch) do
+    System.cmd(gh, ["pr", "view", branch, "--json", "url", "--jq", ".url"],
+      cd: path,
+      stderr_to_stdout: true,
+      env: [{"GH_PROMPT_DISABLED", "1"}, {"NO_COLOR", "1"}]
+    )
+  rescue
+    error in ErlangError -> {Exception.message(error), 1}
+  end
+
+  @doc "`url` if it is an `http` or `https` address, or `nil`."
+  def web_address(url) when is_binary(url) do
+    case URI.parse(url) do
+      %URI{scheme: scheme, host: host}
+      when scheme in ["http", "https"] and host not in [nil, ""] ->
+        if String.match?(url, ~r/\s/), do: nil, else: url
+
+      _ ->
+        nil
+    end
+  end
+
+  def web_address(_url), do: nil
 
   @doc """
   Removes the workspace's directory unless a session that is not archived

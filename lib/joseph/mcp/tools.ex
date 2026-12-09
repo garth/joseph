@@ -87,7 +87,8 @@ defmodule Joseph.MCP.Tools do
         "List tasks, oldest first. Archived tasks are left out unless asked for. Each " <>
           "task gives its harness, and the model and effort it was launched with, where " <>
           "default means the harness chose. model_in_use and effort_in_use are what the " <>
-          "harness last reported, and are null until it has.",
+          "harness last reported, and are null until it has. pr_url is the task's pull " <>
+          "request, or null when it has none.",
       inputSchema: %{
         type: "object",
         properties: %{
@@ -178,7 +179,11 @@ defmodule Joseph.MCP.Tools do
     %{
       name: "complete_task",
       roles: [:worker],
-      description: "Finish your task with a summary.",
+      description:
+        "Finish your task with a summary. In a repository, commit and push your work " <>
+          "first: if the worktree holds changes that are not committed or commits that " <>
+          "are not pushed, the task is not completed and the answer says what is left " <>
+          "to do.",
       inputSchema: %{
         type: "object",
         properties: %{
@@ -189,6 +194,18 @@ defmodule Joseph.MCP.Tools do
             type: "array",
             items: @string,
             description: "Anything the user should look at."
+          },
+          pr_url: %{
+            type: "string",
+            description:
+              "The address of the pull request for your branch, if you opened or " <>
+                "updated one."
+          },
+          unpushed_reason: %{
+            type: "string",
+            description:
+              "Only when your work cannot be committed and pushed at all: why not. " <>
+                "The task then completes with the problem recorded for the user."
           }
         },
         required: ["outcome"]
@@ -304,7 +321,9 @@ defmodule Joseph.MCP.Tools do
       outcome: args["outcome"],
       changes: args["changes"] || [],
       artefacts: args["artefacts"] || [],
-      needs_attention: args["needs_attention"] || []
+      needs_attention: args["needs_attention"] || [],
+      pr_url: text(args["pr_url"]),
+      unpushed_reason: text(args["unpushed_reason"])
     })
   end
 
@@ -347,6 +366,7 @@ defmodule Joseph.MCP.Tools do
       :harness,
       :model_in_use,
       :effort_in_use,
+      :pr_url,
       :parent_id,
       :workspace_id,
       :origin,
@@ -372,6 +392,54 @@ defmodule Joseph.MCP.Tools do
   defp input(%Input{} = i), do: Map.take(i, [:seq, :state, :sender, :body, :idempotency_key])
 
   defp message(:not_found), do: "no such task"
+
+  defp message({:invalid_pr_url, url}),
+    do: "pr_url must be the http or https address of a pull request, not #{inspect(url)}"
+
+  # Read by the worker, which has to be able to act on it without looking
+  # anything up.
+  defp message({:work_not_saved, %{path: path, branch: branch} = details}) do
+    uncommitted =
+      case details.uncommitted do
+        [] ->
+          []
+
+        files ->
+          [
+            "- #{Tasks.count(files, "file")} with changes that are not committed: " <>
+              Tasks.some(files)
+          ]
+      end
+
+    unpushed =
+      if details.unpushed > 0,
+        do: [
+          "- #{Tasks.count(details.unpushed, "commit")} on the branch #{branch} that " <>
+            "#{if details.unpushed == 1, do: "is", else: "are"} on no remote"
+        ],
+        else: []
+
+    push =
+      if details.remote?,
+        do: "push the branch with git push -u origin #{branch}",
+        else: "leave it there, since this repository has no remote to push to"
+
+    pull_request =
+      if details.finish == "pull-request" and details.remote?,
+        do:
+          " Then open a pull request against the repository's default branch, or " <>
+            "update the one the branch already has, and give its address as pr_url.",
+        else: ""
+
+    "The task is not completed, because #{path} holds work that exists nowhere else:\n" <>
+      Enum.join(uncommitted ++ unpushed, "\n") <>
+      "\n\nCommit everything that belongs to the task on #{branch}, delete or ignore " <>
+      "what does not, and #{push}.#{pull_request} Do not merge into the default " <>
+      "branch or push to it. Then call complete_task again.\n\n" <>
+      "If the work cannot be committed and pushed at all, call complete_task again " <>
+      "with unpushed_reason saying why. The task then completes with the problem " <>
+      "recorded for the user."
+  end
 
   defp message({:unknown_harness, name}) do
     "no harness called #{name} is configured. The harnesses are: " <>

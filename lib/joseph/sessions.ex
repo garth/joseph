@@ -171,6 +171,14 @@ defmodule Joseph.Sessions do
     call(session_id, {:set_status, status, meta})
   end
 
+  @doc """
+  Records `url` as the session's pull request, with a `pr_recorded` event.
+  Nothing is written when the session already has that address.
+  """
+  def set_pr_url(session_id, url, meta \\ %{}) when is_binary(url) do
+    call(session_id, {:set_pr_url, url, meta})
+  end
+
   @doc "Cancels a session and every input still in its queue."
   def cancel(session_id, meta \\ %{}), do: call(session_id, {:cancel, meta})
 
