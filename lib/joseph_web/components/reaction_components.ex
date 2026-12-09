@@ -45,10 +45,9 @@ defmodule JosephWeb.ReactionComponents do
   not the text, and pops into place when it arrives. The bubble needs the
   room `bubble_room/1` gives it.
 
-  The chip's look (`reaction-chip` in `assets/css/app.css`) reads against
-  both the bubble and the panel behind it: a fill tinted with the theme's
-  primary colour, an edge in the primary colour, and a ring of the
-  panel's colour round that.
+  The chip (`reaction-chip` in `assets/css/app.css`) is a plain pill of a
+  surface of its own, set apart from the bubble and the panel by its fill
+  and a soft shadow, with no border.
   """
   attr :id, :string, required: true
   attr :emoji, :string, required: true
@@ -58,7 +57,7 @@ defmodule JosephWeb.ReactionComponents do
     <span
       id={@id}
       title={"Joseph reacted with #{@emoji}"}
-      class="reaction-chip reaction-in absolute -top-4 -left-4 inline-flex h-7 min-w-7 items-center justify-center rounded-full px-1 text-base leading-none text-base-content"
+      class="reaction-chip reaction-in absolute -top-4 -left-4 inline-flex h-6.5 min-w-6.5 items-center justify-center rounded-full px-1.5 text-sm leading-none text-base-content"
     >
       <span class="sr-only">Joseph reacted with</span>
       <span class="emoji">{@emoji}</span>
@@ -76,7 +75,7 @@ defmodule JosephWeb.ReactionComponents do
   Each button is a 44 pixel square to tap, round a smaller chip drawn like
   Joseph's own reaction (`reaction-chip`). The user chooses once. After
   that `chosen` is the emoji they chose: its button is marked as pressed
-  and filled, the others are greyed, none can be pressed, and a line for
+  and filled with the primary colour, the others are greyed, none can be pressed, and a line for
   screen readers says what the answer was.
   """
   attr :id, :string, required: true
@@ -106,7 +105,7 @@ defmodule JosephWeb.ReactionComponents do
         data-state={state(@chosen, option.emoji)}
         class="reaction-option group inline-flex size-11 cursor-pointer items-center justify-center rounded-full outline-none disabled:cursor-default phx-click-loading:opacity-60"
       >
-        <span class="reaction-chip inline-flex h-8 min-w-10 items-center justify-center rounded-full px-2 text-lg leading-none transition duration-150 motion-reduce:transition-none">
+        <span class="reaction-chip inline-flex h-7 min-w-9 items-center justify-center rounded-full px-2 text-base leading-none transition duration-150 motion-reduce:transition-none">
           <span class="emoji">{option.emoji}</span>
         </span>
       </button>
