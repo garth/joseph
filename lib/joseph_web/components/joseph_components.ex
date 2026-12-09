@@ -440,6 +440,37 @@ defmodule JosephWeb.JosephComponents do
   end
 
   @doc """
+  A file box with a plus in it, for putting something into a box. Heroicons
+  has no such icon, so this is its outline `archive-box` with the handle
+  replaced by a plus, drawn to the same rules: a 24 by 24 view box, a 1.5
+  stroke with round ends, and the colour of the text around it. Its outer
+  shape is the same as `hero-archive-box-solid`, so the two can stand in
+  for each other in one place.
+  """
+  attr :class, :any, default: "size-4"
+
+  def archive_box_plus_icon(assigns) do
+    ~H"""
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      fill="none"
+      viewBox="0 0 24 24"
+      stroke-width="1.5"
+      stroke="currentColor"
+      aria-hidden="true"
+      data-icon="archive-box-plus"
+      class={@class}
+    >
+      <path
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        d="m20.25 7.5-.625 10.632a2.25 2.25 0 0 1-2.247 2.118H6.622a2.25 2.25 0 0 1-2.247-2.118L3.75 7.5M12 10.75v6M9 13.75h6M3.375 7.5h17.25c.621 0 1.125-.504 1.125-1.125v-1.5c0-.621-.504-1.125-1.125-1.125H3.375c-.621 0-1.125.504-1.125 1.125v1.5c0 .621.504 1.125 1.125 1.125Z"
+      />
+    </svg>
+    """
+  end
+
+  @doc """
   Answers a permission request from the `allow` and `deny` buttons of
   `permission/1`, on behalf of the logged-in `device`. Returns `:ok` or
   `{:error, message}`.
