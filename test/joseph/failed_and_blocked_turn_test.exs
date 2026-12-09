@@ -148,7 +148,7 @@ defmodule Joseph.FailedAndBlockedTurnTest do
 
     test "is reported upstream, with what the harness said and the end of the screen",
          %{coordinator: coordinator, task: task} do
-      Fake.screen(@screen)
+      Fake.tail(@screen)
       assert :ok = Sessions.signal(task.id, "notification", @prompt)
 
       assert [report] = reports(coordinator)
@@ -226,7 +226,7 @@ defmodule Joseph.FailedAndBlockedTurnTest do
       on_exit(fn -> Application.put_env(:joseph, :stall_after, nil) end)
 
       Fake.output_at(DateTime.add(DateTime.utc_now(), -900, :second))
-      Fake.screen(" Do you trust the files in this folder?")
+      Fake.tail(" Do you trust the files in this folder?")
       Process.sleep(60)
 
       [{pid, _}] = Registry.lookup(Joseph.Sessions.Registry, task.id)

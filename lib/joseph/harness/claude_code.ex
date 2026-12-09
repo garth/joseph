@@ -54,6 +54,11 @@ defmodule Joseph.Harness.ClaudeCode do
   only fails on an unknown model once it is running, so both are checked
   against `options/0` before a session is created.
 
+  The conversation can be read back (`transcript/2`) from the transcript
+  Claude Code keeps, which is found by the session ID (see
+  `Joseph.Harness.ClaudeCode.Transcript`), and the terminal as it stands
+  from tmux (`screen/1`).
+
   What is in use is read back at the end of each turn: the effort from
   the `Stop` hook, which gives it, and the model from the last reply in
   the transcript the hook names. Neither is documented as stable, so a
@@ -74,13 +79,16 @@ defmodule Joseph.Harness.ClaudeCode do
     * `:trust`, set to `false`, leaves Claude Code's trust prompt alone.
     * `:config_file` is Claude Code's state file, when it is not in the
       usual place.
+    * `:projects_dir` is the folder Claude Code keeps its transcripts
+      under, when it is not `projects` in `CLAUDE_CONFIG_DIR` or in
+      `.claude` in the home directory.
   """
 
   @behaviour Joseph.Harness
 
   import Kernel, except: [send: 2]
 
-  alias Joseph.Harness.ClaudeCode.{Screen, Trust}
+  alias Joseph.Harness.ClaudeCode.{Screen, Transcript, Trust}
   alias Joseph.Harness.Tmux
   alias Joseph.Paths
 
@@ -158,6 +166,30 @@ defmodule Joseph.Harness.ClaudeCode do
   @impl true
   def capabilities,
     do: %{mcp: true, resume: true, structured_output: false, mid_turn_input: true}
+
+  @impl true
+  def transcript(session, opts), do: Transcript.read(session, opts)
+
+  # The screen is what a person attached to the terminal would see, which
+  # is where a permission prompt or a question shows and the transcript
+  # has nothing.
+  @impl true
+  def screen(session) do
+    case Tmux.capture(session) do
+      {:ok, screen} ->
+        text =
+          screen
+          |> String.split("\n")
+          |> Enum.map(&String.trim_trailing/1)
+          |> Enum.join("\n")
+          |> String.trim("\n")
+
+        {:ok, %{text: text, state: Atom.to_string(Screen.state(screen))}}
+
+      {:error, _reason} ->
+        {:error, :gone}
+    end
+  end
 
   @models ~w(fable opus sonnet haiku)
   @efforts ~w(low medium high xhigh max)
