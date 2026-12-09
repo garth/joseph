@@ -65,7 +65,7 @@ defmodule Joseph.CoordinatorTest do
     context = Harness.context(session)
 
     assert context.role == :coordinator
-    assert context.instructions =~ "You are the coordinator in Joseph"
+    assert context.instructions =~ "You are Joseph, the one agent the user talks to"
     assert context.instructions =~ "Prefer short briefs."
   end
 

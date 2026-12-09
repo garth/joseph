@@ -613,7 +613,7 @@ defmodule Joseph.Tasks do
       {:error, {:git, output}} ->
         {:ok,
          [
-           "Joseph could not check #{workspace.path} for work that is not committed " <>
+           "The server could not check #{workspace.path} for work that is not committed " <>
              "and pushed. git said: #{output}"
          ]}
     end

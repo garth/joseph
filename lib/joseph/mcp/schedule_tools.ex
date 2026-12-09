@@ -104,7 +104,8 @@ defmodule Joseph.MCP.ScheduleTools do
             type: "string",
             description:
               "With send-to-session: the name or ID of the session. The word " <>
-                "coordinator sends the prompt to you as a schedule_fired report, which " <>
+                "coordinator, the name of your own session, sends the prompt to you as " <>
+                "a schedule_fired report, which " <>
                 "is how to remind the user of something at a set time."
           },
           workspace: %{
