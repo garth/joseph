@@ -45,9 +45,9 @@ defmodule JosephWeb.ReactionComponents do
   not the text, and pops into place when it arrives. The bubble needs the
   room `bubble_room/1` gives it.
 
-  The chip (`reaction-chip` in `assets/css/app.css`) is a plain pill of a
-  surface of its own, set apart from the bubble and the panel by its fill
-  and a soft shadow, with no border.
+  The chip (`reaction-chip` in `assets/css/app.css`) is a pill of the
+  panel's colour tinted with the primary, lifted off the bubble and the panel by a
+  soft shadow, with no border.
   """
   attr :id, :string, required: true
   attr :emoji, :string, required: true
@@ -72,11 +72,12 @@ defmodule JosephWeb.ReactionComponents do
   message's event and `options` a list of maps with `:emoji` and `:label`.
   A button sends `react` with the message and the emoji.
 
-  Each button is a 44 pixel square to tap, round a smaller chip drawn like
-  Joseph's own reaction (`reaction-chip`). The user chooses once. After
-  that `chosen` is the emoji they chose: its button is marked as pressed
-  and filled with the primary colour, the others are greyed, none can be pressed, and a line for
-  screen readers says what the answer was.
+  Each button is a 44 pixel square to tap, round a smaller chip
+  (`reaction-chip`) tinted with the primary colour. The user chooses
+  once. After that `chosen` is the emoji they chose: its button is marked
+  as pressed and filled with the primary colour, the others go flat and
+  grey, none can be pressed, and a line for screen readers says what the
+  answer was.
   """
   attr :id, :string, required: true
   attr :message, :integer, required: true
