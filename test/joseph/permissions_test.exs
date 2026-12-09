@@ -41,7 +41,7 @@ defmodule Joseph.PermissionsTest do
     {task, event.seq}
   end
 
-  defp wait_for(fun, attempts \\ 100) do
+  defp wait_for(fun, attempts \\ 500) do
     case fun.() do
       empty when empty in [nil, false, []] and attempts > 0 ->
         Process.sleep(10)

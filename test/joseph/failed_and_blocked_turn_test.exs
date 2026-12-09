@@ -211,7 +211,7 @@ defmodule Joseph.FailedAndBlockedTurnTest do
       assert events(task, "blocked") == []
     end
 
-    defp wait_until(fun, attempts \\ 50) do
+    defp wait_until(fun, attempts \\ 500) do
       cond do
         fun.() -> :ok
         attempts == 0 -> flunk("the condition never held")

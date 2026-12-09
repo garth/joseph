@@ -135,8 +135,7 @@ defmodule JosephWeb.SessionLiveTest do
       end)
 
     # The page hears of the request as an event.
-    Process.sleep(100)
-    [request] = Sessions.open_permissions(task.id)
+    [request] = wait_for(fn -> Sessions.open_permissions(task.id) end)
     key = "#{task.id}-#{request.seq}"
     assert has_element?(view, "#permission-#{key}", "rm -rf build")
 
@@ -174,5 +173,17 @@ defmodule JosephWeb.SessionLiveTest do
              live(conn, ~p"/sessions/#{Ecto.UUID.generate()}")
 
     assert {:error, {:live_redirect, %{to: "/"}}} = live(conn, ~p"/sessions/nonsense")
+  end
+
+  # Polls for up to five seconds, which only a failing test waits out.
+  defp wait_for(fun, attempts \\ 250) do
+    case fun.() do
+      [] when attempts > 0 ->
+        Process.sleep(20)
+        wait_for(fun, attempts - 1)
+
+      result ->
+        result
+    end
   end
 end
