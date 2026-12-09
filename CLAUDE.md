@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Status
 
-Pre-MVP. Every item in the Phase 1 list is built. The exit test passed once by hand in development on 2026-12-08: with the server and the agent both killed, the coordinator came back in its own Claude Code session and remembered the conversation. It has not been run on the installed NixOS service. The app is Phoenix 1.8 with LiveView and SQLite via `ecto_sqlite3`, no mailer. Built so far:
+Pre-MVP. Every item in the Phase 1 list is built. The exit test passed once by hand in development on 2026-12-08: with the server and the agent both killed, the coordinator came back in its own Claude Code session and remembered the conversation. Joseph now runs as an installed NixOS service (`services.joseph`), but the exit test has not been recorded as run there. The app is Phoenix 1.8 with LiveView and SQLite via `ecto_sqlite3`, no mailer. Built so far:
 
 - `Joseph.Sessions`: sessions, the event log and the input queue, with one `Joseph.Sessions.Server` per session. A session whose agent has gone in the middle of a turn fails and tells its parent.
 - `Joseph.Tasks`: the task and worker-reporting operations. `delegate/2` (the `start_task` tool) goes through the policy.
