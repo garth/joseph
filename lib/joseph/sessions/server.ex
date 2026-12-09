@@ -101,6 +101,7 @@ defmodule Joseph.Sessions.Server do
         else: state
 
     state = if event == "turn_ended", do: relay_reply(state, data), else: state
+    state = if event in @signals, do: note_in_use(state, data), else: state
     status = state.session.status
 
     cond do
@@ -409,6 +410,36 @@ defmodule Joseph.Sessions.Server do
 
   defp relay_reply(state, _data), do: state
 
+  # Records the model and effort the harness says the agent is running
+  # with, when a signal shows them and they are not what the row holds.
+  defp note_in_use(state, %{} = data) do
+    session = state.session
+
+    changes =
+      for {key, field} <- [model: :model_in_use, effort: :effort_in_use],
+          value = Harness.in_use(session, data)[key],
+          value != Map.fetch!(session, field),
+          do: {field, value}
+
+    if changes == [] do
+      state
+    else
+      {_event, state} =
+        transact(state, fn state ->
+          session = state.session |> Ecto.Changeset.change(changes) |> Repo.update!()
+
+          insert_event!(%{state | session: session}, %{
+            type: "settings_in_use",
+            payload: %{model: session.model_in_use, effort: session.effort_in_use}
+          })
+        end)
+
+      state
+    end
+  end
+
+  defp note_in_use(state, _data), do: state
+
   # Whether there is nothing to pass on: the session has said something
   # to the user since its last input was delivered, or no input has been
   # delivered yet and the turn was its answer to the server's opening
@@ -454,7 +485,12 @@ defmodule Joseph.Sessions.Server do
             {event, state} =
               insert_event!(%{state | session: session}, %{
                 type: "harness_started",
-                payload: %{harness: session.harness, native_session_id: native_id}
+                payload: %{
+                  harness: session.harness,
+                  model: session.model,
+                  effort: session.effort,
+                  native_session_id: native_id
+                }
               })
 
             if brief, do: mark_delivered!(state, brief), else: {event, state}

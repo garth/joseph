@@ -42,6 +42,8 @@ defmodule Joseph.Sessions do
                   :kind,
                   :name,
                   :harness,
+                  :model,
+                  :effort,
                   :workspace_id,
                   :parent_id,
                   :origin,

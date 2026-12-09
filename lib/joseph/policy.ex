@@ -13,6 +13,12 @@ defmodule Joseph.Policy do
   Enforced so far:
 
     * `delegation.default_harness`
+    * `delegation.default_model` and `delegation.default_effort`: what a
+      task in the default harness is launched with when the request names
+      neither. Left out, or `default`, the harness chooses.
+    * `coordinator.harness`, `coordinator.model` and `coordinator.effort`:
+      the same for the coordinator's own session. The harness defaults to
+      `delegation.default_harness`.
     * `delegation.reuse`: `new`, `per-workspace` or `per-topic`. The server
       has no notion of a topic, so `per-topic` is enforced as
       `per-workspace` and the rest is left to the coordinator.
@@ -21,9 +27,13 @@ defmodule Joseph.Policy do
       once. `0` means no limit.
     * `workspaces.default` and `workspaces.scratch_ttl`
 
+  A model or effort its harness does not take makes the file invalid, so a
+  slip is found when the file is read and not when a task is launched.
+
   Other keys are accepted and ignored.
   """
 
+  alias Joseph.Harness
   alias Joseph.Paths
   alias Joseph.Sessions.Session
 
@@ -31,6 +41,11 @@ defmodule Joseph.Policy do
   @when_busy ~w(queue new-session ask)
 
   defstruct default_harness: "claude-code",
+            default_model: nil,
+            default_effort: nil,
+            coordinator_harness: nil,
+            coordinator_model: nil,
+            coordinator_effort: nil,
             reuse: "per-workspace",
             when_busy: "queue",
             max_concurrent: 4,
@@ -66,11 +81,18 @@ defmodule Joseph.Policy do
          {:ok, data} <- read_yaml(yaml) do
       delegation = section(data, "delegation")
       workspaces = section(data, "workspaces")
+      coordinator = section(data, "coordinator")
       defaults = %__MODULE__{}
 
+      default_harness = string(delegation, "delegation.default_harness", defaults.default_harness)
+
       fields = [
-        default_harness:
-          string(delegation, "delegation.default_harness", defaults.default_harness),
+        default_harness: default_harness,
+        default_model: setting(delegation, "delegation.default_model"),
+        default_effort: setting(delegation, "delegation.default_effort"),
+        coordinator_harness: string(coordinator, "coordinator.harness", elem(default_harness, 1)),
+        coordinator_model: setting(coordinator, "coordinator.model"),
+        coordinator_effort: setting(coordinator, "coordinator.effort"),
         reuse: one_of(delegation, "delegation.reuse", @reuse, defaults.reuse),
         when_busy: one_of(delegation, "delegation.when_busy", @when_busy, defaults.when_busy),
         max_concurrent: count(delegation, "delegation.max_concurrent", defaults.max_concurrent),
@@ -82,7 +104,12 @@ defmodule Joseph.Policy do
       case for {_field, {:error, problem}} <- fields, do: problem do
         [] ->
           values = for {field, {:ok, value}} <- fields, do: {field, value}
-          {:ok, struct(%__MODULE__{body: String.trim(body), version: version(text)}, values)}
+          policy = struct(%__MODULE__{body: String.trim(body), version: version(text)}, values)
+
+          case unsupported(policy) do
+            [] -> {:ok, policy}
+            problems -> {:error, {:invalid_policy, problems}}
+          end
 
         problems ->
           {:error, {:invalid_policy, problems}}
@@ -157,6 +184,29 @@ defmodule Joseph.Policy do
       value when is_binary(value) and value != "" -> {:ok, value}
       other -> {:error, "#{name} must be a string, not #{inspect(other)}"}
     end
+  end
+
+  # A model or effort: a string, or nothing for the harness's own choice.
+  defp setting(section, name) do
+    case Map.get(section, key(name)) do
+      nil -> {:ok, nil}
+      value when is_binary(value) -> {:ok, Harness.setting(value)}
+      other -> {:error, "#{name} must be a string, not #{inspect(other)}"}
+    end
+  end
+
+  # The models and efforts the policy names that their harness does not
+  # take. A harness that is not configured is reported when it is asked
+  # for, as it was before these settings existed.
+  defp unsupported(%__MODULE__{} = policy) do
+    for {where, harness, model, effort} <- [
+          {"delegation.default_model and default_effort", policy.default_harness,
+           policy.default_model, policy.default_effort},
+          {"coordinator.model and effort", policy.coordinator_harness, policy.coordinator_model,
+           policy.coordinator_effort}
+        ],
+        {:error, {:unsupported, _, _, _, _} = refusal} <- [Harness.check(harness, model, effort)],
+        do: "#{where}: #{Harness.refusal(refusal)}"
   end
 
   defp one_of(section, name, allowed, default) do

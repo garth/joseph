@@ -1,6 +1,8 @@
 ---
 delegation:
   default_harness: claude-code
+  # default_model: sonnet  # left out, the harness chooses
+  # default_effort: medium # left out, the harness chooses
   reuse: per-workspace     # new | per-workspace | per-topic
   when_busy: queue         # queue | new-session | ask
   max_concurrent: 4
@@ -18,3 +20,9 @@ workspaces:
 - Briefs include goal, context, acceptance criteria and
   what to report back.
 - Summaries: outcome, what changed, what needs attention.
+
+# Which harness, model and effort
+
+- When the user names a harness, model or effort for a piece
+  of work, pass it to start_task.
+- Otherwise leave them out, so the defaults apply.

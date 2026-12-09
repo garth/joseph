@@ -47,6 +47,48 @@ defmodule Joseph.TasksTest do
 
       assert Tasks.list_tasks() == []
     end
+
+    test "launches the worker with the model and effort asked for", %{coordinator: coordinator} do
+      {:ok, task} = Tasks.start_task(coordinator, %{brief: "a", model: " opus ", effort: "high"})
+
+      assert %Session{harness: "claude-code", model: "opus", effort: "high"} = task
+
+      assert [%Event{type: "session_created", payload: created} | _] =
+               Sessions.list_events(task.id)
+
+      assert %{"model" => "opus", "effort" => "high"} = created
+
+      assert %Event{payload: %{"model" => "opus", "effort" => "high"}} =
+               Enum.find(Sessions.list_events(task.id), &(&1.type == "harness_started"))
+    end
+
+    test "leaves to the harness what is not asked for", %{coordinator: coordinator} do
+      {:ok, task} = Tasks.start_task(coordinator, %{brief: "a", effort: "low"})
+      assert %Session{model: nil, effort: "low"} = task
+
+      {:ok, task} = Tasks.start_task(coordinator, %{brief: "a", model: "default", effort: ""})
+      assert %Session{model: nil, effort: nil} = task
+    end
+
+    test "takes a full model name", %{coordinator: coordinator} do
+      {:ok, task} = Tasks.start_task(coordinator, %{brief: "a", model: "claude-opus-5-5"})
+      assert task.model == "claude-opus-5-5"
+    end
+
+    test "refuses a model or an effort the harness does not take", %{coordinator: coordinator} do
+      assert {:error, {:unsupported, :model, "claude-code", "gpt-9", _options} = refusal} =
+               Tasks.start_task(coordinator, %{brief: "a", model: "gpt-9"})
+
+      assert Joseph.Harness.refusal(refusal) =~ "Models: fable, opus, sonnet, haiku"
+
+      assert {:error, {:unsupported, :effort, "claude-code", "extreme", _options} = refusal} =
+               Tasks.start_task(coordinator, %{brief: "a", model: "opus", effort: "extreme"})
+
+      assert Joseph.Harness.refusal(refusal) =~ "Effort levels: low, medium, high, xhigh, max"
+
+      assert Tasks.list_tasks() == []
+      assert Joseph.Repo.aggregate(Joseph.Workspaces.Workspace, :count) == 0
+    end
   end
 
   describe "list_tasks/1 and get_task/2" do

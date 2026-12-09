@@ -79,6 +79,43 @@ defmodule JosephWeb.DashboardLiveTest do
     refute has_element?(view, "#task-#{task.id}")
   end
 
+  test "each task and the coordinator show their harness, model and effort", %{conn: conn} do
+    session = coordinator()
+    {:ok, plain} = Tasks.start_task(session, %{brief: "a", name: "plain"})
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    assert has_element?(
+             view,
+             "#coordinator-settings",
+             "claude-code · default model · default effort"
+           )
+
+    assert has_element?(
+             view,
+             "#task-#{plain.id}-settings",
+             "claude-code · default model · default effort"
+           )
+
+    {:ok, chosen} = Tasks.start_task(session, %{brief: "a", model: "opus", effort: "high"})
+
+    assert has_element?(
+             view,
+             "#task-#{chosen.id}-settings",
+             "claude-code · model opus · effort high"
+           )
+
+    :ok = Sessions.signal(plain.id, "turn_ended", %{"model" => "claude-fable-5-2"})
+
+    assert has_element?(
+             view,
+             "#task-#{plain.id}-settings",
+             "model claude-fable-5-2 (default) · default effort"
+           )
+
+    :ok = Sessions.signal(session.id, "turn_ended", %{"effort" => "medium"})
+    assert has_element?(view, "#coordinator-settings", "effort medium (default)")
+  end
+
   test "a new conversation replaces the coordinator", %{conn: conn} do
     session = coordinator()
     {:ok, _} = Coordinator.send_message("the word is marmalade")

@@ -27,6 +27,76 @@ defmodule Joseph.HarnessTest do
   defp status(session), do: Sessions.get_session(session.id).status
   defp types(session), do: session.id |> Sessions.list_events() |> Enum.map(& &1.type)
 
+  describe "models and effort levels" do
+    test "check/3 allows what the harness takes, and nothing for either" do
+      assert :ok = Joseph.Harness.check("claude-code", nil, nil)
+      assert :ok = Joseph.Harness.check("claude-code", "opus", "max")
+      assert :ok = Joseph.Harness.check("claude-code", "claude-opus-5-5", nil)
+
+      assert {:error, {:unsupported, :model, "claude-code", "gpt-9", _}} =
+               Joseph.Harness.check("claude-code", "gpt-9", "max")
+
+      assert {:error, {:unsupported, :effort, "claude-code", "extreme", _}} =
+               Joseph.Harness.check("claude-code", "opus", "extreme")
+
+      assert {:error, {:unknown_harness, "codex"}} = Joseph.Harness.check("codex", nil, nil)
+    end
+
+    test "setting/1 reads default and nothing as the harness's own choice" do
+      assert Joseph.Harness.setting(" Opus ") == "Opus"
+      assert Joseph.Harness.setting("Default") == nil
+      assert Joseph.Harness.setting("  ") == nil
+      assert Joseph.Harness.setting(nil) == nil
+    end
+
+    test "summary/0 says what each harness takes" do
+      assert Joseph.Harness.summary() ==
+               "- claude-code. Models: fable, opus, sonnet, haiku, or a full model name " <>
+                 "beginning claude-. Effort levels: low, medium, high, xhigh, max."
+    end
+
+    test "Claude Code takes its short model names, full names and effort levels" do
+      options = Joseph.Harness.ClaudeCode.options()
+
+      assert options.models == ~w(fable opus sonnet haiku)
+      assert options.efforts == ~w(low medium high xhigh max)
+      assert Regex.match?(options.model_pattern, "claude-opus-5-5")
+      assert Regex.match?(options.model_pattern, "claude-sonnet-5-5[1m]")
+      refute Regex.match?(options.model_pattern, "gpt-9")
+      refute Regex.match?(options.model_pattern, "claude-opus; rm -rf")
+    end
+  end
+
+  describe "what is in use" do
+    test "is recorded when a signal shows it, and once for each change" do
+      session = idle_session()
+      assert %Session{model_in_use: nil, effort_in_use: nil} = session
+
+      :ok = Sessions.signal(session.id, "turn_started", %{"prompt" => "go"})
+      refute "settings_in_use" in types(session)
+
+      data = %{"model" => "claude-opus-5-5", "effort" => "high"}
+      :ok = Sessions.signal(session.id, "turn_ended", data)
+
+      assert %Session{model_in_use: "claude-opus-5-5", effort_in_use: "high", status: "idle"} =
+               Sessions.get_session(session.id)
+
+      assert %{payload: %{"model" => "claude-opus-5-5", "effort" => "high"}} =
+               Enum.find(Sessions.list_events(session.id), &(&1.type == "settings_in_use"))
+
+      :ok = Sessions.signal(session.id, "turn_started", %{})
+      :ok = Sessions.signal(session.id, "turn_ended", data)
+      assert Enum.count(types(session), &(&1 == "settings_in_use")) == 1
+
+      # A signal that shows only one of them leaves the other as it was.
+      :ok = Sessions.signal(session.id, "turn_started", %{})
+      :ok = Sessions.signal(session.id, "turn_ended", %{"effort" => "low"})
+
+      assert %Session{model_in_use: "claude-opus-5-5", effort_in_use: "low"} =
+               Sessions.get_session(session.id)
+    end
+  end
+
   describe "start/2" do
     test "launches the agent with the oldest queued input as its brief" do
       session = harness_session()
