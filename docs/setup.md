@@ -105,6 +105,31 @@ Use the short code for the installed app. A phone keeps an installed app's login
 
 Once logged in, open **Settings** and set a password of at least 10 characters. After that the login page also takes the password, so you can log in when you cannot reach the terminal. There is no password until you set one, and you can remove it again. Five wrong passwords in a row start a wait of 30 seconds that doubles with each further one, up to an hour.
 
+### Model and effort
+
+**Settings** has a **Model and effort** section with two groups: **Joseph**, for the agent you talk to, and **Session agents**, for the agents it starts for tasks. Each has a model and an effort level, chosen from what the harness takes. For Claude Code, **Another model** takes a full model name beginning `claude-`. A name the harness does not take is refused, with the choices.
+
+What you choose is kept in the database and comes before `AGENTS.md`. **Default** means what `AGENTS.md` says (`coordinator.model` and `coordinator.effort`, `delegation.default_model` and `default_effort`), or the harness's own choice where it says nothing; the entry tells you which. **Back to the defaults** clears a group. The harness itself is still set in `AGENTS.md`.
+
+- Session agents: the next task started without a model or effort of its own uses the new values. Tasks already running are not changed. A task you ask Joseph to run on a particular model or effort still gets that, and so does one that a rule in `AGENTS.md` covers.
+- Joseph: a conversation keeps what it was started with, so a change applies from the next one. **Reset conversation** on the front page starts it.
+
+If the harness in `AGENTS.md` is changed to one that does not take a saved value, the value is passed over and the page says so.
+
+The page sets defaults. Two things come before them for a task:
+
+- What you ask for in the conversation: "run this one on opus at high effort". Joseph passes that model and effort to `start_task` for that task alone.
+- A rule in the text of `AGENTS.md`, below the front matter. Joseph reads the text when a conversation starts and passes the model and effort a rule names when it starts work of that kind. For example:
+
+  ```markdown
+  # Which harness, model and effort
+
+  - Use haiku at low effort for documentation.
+  - Use opus at high effort for coding.
+  ```
+
+A rule is plain language, so it holds as far as Joseph can tell which kind of work a request is. The order for a task is: what you ask for in a message, a rule in `AGENTS.md`, the choice on this page, `default_model` and `default_effort` in the front matter of `AGENTS.md`, then the harness's own choice. See [Delegation policy: AGENTS.md](#delegation-policy-agentsmd) for more on rules.
+
 ### Logging out
 
 **Settings** (the cog in the page header) lists every logged-in browser and can log any of them out, the one you are using included.
@@ -152,7 +177,7 @@ To choose for one piece of work, say so in the conversation: "run this one on op
 
 A session keeps what it was launched with. When work for a branch would go to the session already on it and you have asked for a different model or effort, nothing is started: the coordinator tells you what that session is running with and asks what you want. You can send the work to that session as it is, or cancel or finish it first.
 
-For rules that always apply, and for the defaults, see the next section.
+The defaults, for tasks and for the coordinator, are chosen under **Settings** (see [Model and effort](#model-and-effort)) or in `AGENTS.md`. For rules that always apply, see the next section.
 
 ### Files from a task
 
@@ -226,8 +251,8 @@ Standing rules about which harness, model and effort to use for which kind of wo
 
 | Setting | Meaning |
 | --- | --- |
-| `default_model`, `default_effort` | What a task in the default harness is launched with when the coordinator names neither. Left out, or set to `default`, the harness chooses. They are not carried over to a task started in another harness. |
-| `coordinator.harness`, `coordinator.model`, `coordinator.effort` | The same for the coordinator's own session. The harness is `default_harness` unless set. A change applies to the next conversation. |
+| `default_model`, `default_effort` | What a task in the default harness is launched with when the coordinator names neither. Left out, or set to `default`, the harness chooses. They are not carried over to a task started in another harness. A value chosen under **Settings** in the web app comes before these. |
+| `coordinator.harness`, `coordinator.model`, `coordinator.effort` | The same for the coordinator's own session. The harness is `default_harness` unless set. A change applies to the next conversation. A model or effort chosen under **Settings** comes before these. |
 | `reuse: per-workspace` | A repository and branch, or a named workspace, has one session at a time. More work for it goes to the session already there. |
 | `reuse: new` | Every request is its own session. A second one for the same branch waits for the first. |
 | `reuse: per-topic` | Enforced as `per-workspace`. Matching by subject is left to the coordinator. |
