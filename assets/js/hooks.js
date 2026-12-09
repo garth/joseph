@@ -408,40 +408,84 @@ export const Composer = {
 
 // Shows a picture from the conversation full screen, in the same window.
 //
-// A picture in a message is a link to its file (a.file-image). A plain
-// click or Enter on it opens the dialog here; a click with Ctrl, Cmd or
-// Shift, or with the middle button, is left to the browser, which opens the
-// file as it would any link. The pictures come and go with the messages, so
-// the click is caught on the document.
+// A picture in a message is a link to its file (a.file-image), and so is a
+// link to a picture (a.file-view). A plain click or Enter on either opens
+// the dialog here; a click with Ctrl, Cmd or Shift, or with the middle
+// button, is left to the browser, which opens the file as it would any
+// link. The pictures come and go with the messages, so the click is caught
+// on the document.
 //
 // The dialog is a native modal one: the browser keeps the focus inside it
 // and the page behind out of reach. Its parent has phx-update="ignore", so
 // a change from the server leaves it open. It closes by its button, by
 // Escape and by a click on the dark part, and the focus goes back to the
-// picture that opened it. Escape is taken before LiveView hears of it, so
+// link that opened it. Escape is taken before LiveView hears of it, so
 // that it closes only the picture and not the tasks panel as well.
+//
+// The buttons at the sides and the left and right arrow keys step through
+// the pictures and picture links of the same message, in the order they
+// come in it. The message may change while the dialog is open, so they are
+// looked up again at each step.
+const PICTURE_LINKS = "a.file-image, a.file-view"
+
 export const ImageViewer = {
   mounted() {
     const dialog = this.el.querySelector("dialog")
     const image = dialog.querySelector("img")
     const original = dialog.querySelector("a")
     const stage = dialog.querySelector("[data-image-viewer-stage]")
+    const count = dialog.querySelector("[data-image-viewer-count]")
+    const steps = [...dialog.querySelectorAll("[data-image-viewer-step]")]
+    const closer = dialog.querySelector("[data-image-viewer-close]")
     this.dialog = dialog
+
+    // The links of the message the picture on show belongs to. A link that
+    // has left the page has no message, and stands alone.
+    const links = () => {
+      const link = this.current
+      const message = link && link.isConnected && link.closest(".markdown")
+      return message ? [...message.querySelectorAll(PICTURE_LINKS)] : [link]
+    }
+
+    const show = link => {
+      const picture = link.querySelector("img")
+      this.current = link
+      image.alt = picture ? picture.alt : link.textContent.trim()
+      image.src = link.href
+      original.href = link.href
+
+      const all = links()
+      const at = all.indexOf(link)
+      const focused = document.activeElement
+      count.hidden = all.length < 2
+      count.textContent = `${at + 1} / ${all.length}`
+      steps.forEach(button => {
+        button.hidden = all.length < 2
+        button.disabled = !all[at + Number(button.dataset.imageViewerStep)]
+      })
+      // A button that has just gone out of use cannot keep the focus.
+      if (steps.includes(focused) && (focused.disabled || focused.hidden)) {
+        (steps.find(button => !button.disabled && !button.hidden) || closer).focus()
+      }
+    }
+
+    const step = by => {
+      const all = links()
+      const next = all[all.indexOf(this.current) + by]
+      if (next) show(next)
+    }
 
     this.open = event => {
       if (event.defaultPrevented || event.button !== 0) return
       if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
-      const link = event.target.closest && event.target.closest("a.file-image")
+      const link = event.target.closest && event.target.closest(PICTURE_LINKS)
       // A browser without modal dialogs follows the link.
       if (!link || typeof dialog.showModal !== "function") return
       event.preventDefault()
       if (dialog.open) return
 
-      const picture = link.querySelector("img")
       this.opener = link
-      image.alt = picture ? picture.alt : ""
-      image.src = link.href
-      original.href = link.href
+      show(link)
       dialog.showModal()
     }
     document.addEventListener("click", this.open)
@@ -451,6 +495,7 @@ export const ImageViewer = {
     const closed = () => {
       const opener = this.opener
       this.opener = null
+      this.current = null
       image.removeAttribute("src")
       if (opener && opener.isConnected) opener.focus({preventScroll: true})
     }
@@ -468,18 +513,24 @@ export const ImageViewer = {
         event.stopPropagation()
         close()
       } else if (event.key === "Tab") {
-        const stops = [...dialog.querySelectorAll("a[href], button")]
+        const stops = [...dialog.querySelectorAll("a[href], button:not([disabled], [hidden])")]
         const edge = event.shiftKey ? stops[0] : stops[stops.length - 1]
         if (document.activeElement !== edge && dialog.contains(document.activeElement)) return
         event.preventDefault()
         stops[event.shiftKey ? stops.length - 1 : 0].focus()
+      } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+        event.preventDefault()
+        event.stopPropagation()
+        step(event.key === "ArrowLeft" ? -1 : 1)
       }
     }
     window.addEventListener("keydown", this.keys, true)
 
     dialog.addEventListener("click", event => {
       const button = event.target.closest("button")
-      if (button || event.target === dialog || event.target === stage) close()
+      if (button && button.dataset.imageViewerStep) step(Number(button.dataset.imageViewerStep))
+      else if (button || event.target === dialog || event.target === stage) close()
     })
 
     // The browser closes the dialog itself at times, as a phone's back

@@ -79,6 +79,45 @@ defmodule JosephWeb.MarkdownTest do
       end
     end
 
+    test "a link to a picture opens it over the page, as a picture does" do
+      for name <- ~w(desktop.png shots/phone.JPG a.jpeg b.gif c.webp d.svg e.avif) do
+        out = html("[The page](http://localhost:4002/files/#{@id}/#{name})")
+
+        # The hook takes a plain click. The target is for a click it leaves
+        # alone, and for a page without the hook.
+        assert out =~
+                 ~s(<a class="file-view" href="/files/#{@id}/#{name}" target="_blank" rel="noopener" aria-haspopup="dialog">The page</a>)
+
+        refute out =~ "<img"
+        refute out =~ "file-open"
+      end
+    end
+
+    test "audio and video still open in a new tab" do
+      for name <- ["demo.mp4", "demo.webm", "note.mp3", "note.wav"] do
+        assert html("[Play it](/files/#{@id}/#{name})") =~
+                 ~s(<a class="file-open" href="/files/#{@id}/#{name}" target="_blank" rel="noopener">Play it</a>)
+      end
+    end
+
+    test "a link to a picture anywhere else is an ordinary link" do
+      for href <- [
+            "https://example.com/shot.png",
+            "https://example.com/files/#{@id}/shot.png",
+            "http://localhost:4002/other/shot.png",
+            "http://localhost:4002/files/not-a-session/shot.png"
+          ] do
+        out = html("[A shot](#{href})")
+
+        assert out =~
+                 ~s(<a href="#{href}" target="_blank" rel="noopener noreferrer nofollow">A shot</a>),
+               href
+
+        refute out =~ "file-view", href
+        refute out =~ "aria-haspopup", href
+      end
+    end
+
     test "any other file is a download" do
       out = html("[The build](http://localhost:4002/files/#{@id}/build.zip)")
 
