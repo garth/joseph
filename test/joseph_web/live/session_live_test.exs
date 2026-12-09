@@ -106,6 +106,43 @@ defmodule JosephWeb.SessionLiveTest do
     refute has_element?(view, "#input-form")
   end
 
+  test "the latest progress note is at the top of the page while the task is open",
+       %{conn: conn, task: task} do
+    {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
+    refute has_element?(view, "#progress-note")
+
+    {:ok, _} = Tasks.report_progress(task, "Half way there")
+    assert has_element?(view, "#progress-note", "Half way there")
+    refute has_element?(view, "#progress-note[data-important]")
+
+    {:ok, _} = Tasks.report_progress(task, "Building the importer too", nil, important: true)
+    assert has_element?(view, "#progress-note[data-important]", "Building the importer too")
+    refute has_element?(view, "#progress-note", "Half way there")
+
+    {:ok, _} = Tasks.complete_task(task, %{outcome: "All fixed"})
+    refute has_element?(view, "#progress-note")
+  end
+
+  test "an important note is marked in the log, and a long turn with no note is shown",
+       %{conn: conn, task: task} do
+    Application.put_env(:joseph, :progress_reminder_after, 40)
+    on_exit(fn -> Application.put_env(:joseph, :progress_reminder_after, nil) end)
+
+    {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
+    {:ok, routine} = Tasks.report_progress(task, "Tests written")
+    {:ok, important} = Tasks.report_progress(task, "Scope grew", nil, important: true)
+
+    assert has_element?(view, "#event-#{routine.seq}", "Progress note")
+    refute has_element?(view, "#event-#{routine.seq} .hero-flag-mini")
+    assert has_element?(view, "#event-#{important.seq}", "Important progress note")
+    assert has_element?(view, "#event-#{important.seq} .hero-flag-mini")
+
+    Process.sleep(60)
+    {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
+    assert has_element?(view, "#no-note[phx-hook=NoteAge]", "No progress note for 0 min")
+    refute has_element?(view, "#no-note[hidden]")
+  end
+
   test "the log has a button back to its end", %{conn: conn, task: task} do
     {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
 
