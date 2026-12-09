@@ -8,7 +8,7 @@ Joseph is a self-hosted system with one agent the user talks to. That agent is c
 
 **Names.** In this document *Joseph* is the agent the user talks to, except where the word plainly names the product, as in installing it or its licence. The program that runs is *the server*, and what it shows in a browser is *the web app*. A *task* is a piece of work Joseph hands out, a *worker* is the agent that does it, and a *session* is one agent's conversation with its log and terminal: each task is a session and so is Joseph's own. The agent was first called the coordinator, and identifiers keep that word: the session kind `coordinator`, the `coordinator:` section of the policy, the module `Joseph.Coordinator`, the variable `JOSEPH_COORDINATOR`. Each of them names Joseph.
 
-**What is built.** This document describes the whole design. Parts that are not built yet are marked *planned*, and [MVP scope and roadmap](#mvp-scope-and-roadmap) says where each phase stands.
+**What is built.** This document describes the whole design. Parts that are not built yet are marked *planned*, and [MVP scope and roadmap](#mvp-scope-and-roadmap) says where each phase stands. Joseph is now developed in Joseph: work on its repository is done by tasks that Joseph starts from a brief and reports on, each on a task branch with a pull request that is then merged, as pull requests #8 to #17 were on 2026-12-09.
 
 **Goals**
 

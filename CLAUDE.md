@@ -6,6 +6,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Pre-MVP. Every item in the Phase 1 list is built, and so is part of Phase 2 (the vault, `named` and `none` workspaces, artefacts, schedules). The exit test passed once by hand in development on 2026-12-08: with the server and the agent both killed, Joseph came back in its own Claude Code session and remembered the conversation. The app now runs as an installed NixOS service (`services.joseph`), but the exit test has not been recorded as run there. The app is Phoenix 1.8 with LiveView and SQLite via `ecto_sqlite3`, no mailer.
 
+Joseph is now developed in Joseph: work on this repository is done by tasks that Joseph starts from a brief and reports on, each on a task branch with a pull request that is then merged, as pull requests #8 to #17 were on 2026-12-09. So an agent reading this is most likely a worker on such a task, and the installed service on this machine is the one in use: tests and trial runs must not touch its socket, database, port or folders.
+
 Names: Joseph is the agent the user talks to. It was first called the coordinator, and identifiers keep that word (`Joseph.Coordinator`, the session kind and name `coordinator`, the `:coordinator` role, `coordinator.model` in the policy, `JOSEPH_COORDINATOR`, DOM ids such as `coordinator-settings`). Do not rename them: stored settings and configuration depend on them. In prose the software is "the server" or "the web app", so that "Joseph" can mean the agent. A task is a piece of work, a worker is the agent that does it (the settings page says "session agents"), and a session is one agent's conversation: Joseph's own, or a task's.
 
 Built so far:

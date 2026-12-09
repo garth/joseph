@@ -6,7 +6,9 @@ The full design is in [docs/design-spec.md](docs/design-spec.md). Installing, lo
 
 ## Status
 
-Pre-MVP. Phase 1 (the core loop) is built:
+Pre-MVP, and in daily use on its own development: Joseph is now developed in Joseph. Work on this repository is done by tasks that Joseph starts from a brief and reports on, each on a task branch with a pull request that is then merged, as pull requests #8 to #17 were on 2026-12-09.
+
+Phase 1 (the core loop) is built:
 
 - Session processes with an append-only event log and input queue in SQLite
 - MCP server over stdio (task and worker-reporting tools)
