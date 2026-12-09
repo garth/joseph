@@ -406,7 +406,14 @@ defmodule Joseph.Harness.ClaudeCode do
 
     hooks = Map.put(hooks, "PermissionRequest", [%{hooks: [permission_hook(context)]}])
 
-    %{hooks: Map.merge(hooks, dialog_hooks(context[:role]))}
+    # The web app's terminal sends a wheel report for each line the wheel
+    # moves. Claude Code would scroll up to six lines for a report that
+    # comes soon after another, which made a trackpad run away, so its ramp
+    # is turned off and it scrolls one line a report.
+    %{
+      hooks: Map.merge(hooks, dialog_hooks(context[:role])),
+      wheelScrollAccelerationEnabled: false
+    }
   end
 
   defp dialog_hooks(:coordinator), do: %{}

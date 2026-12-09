@@ -130,7 +130,7 @@ Any browser that supports it offers to install Joseph as an app.
 
 ## Tell Joseph what to do
 
-The dashboard is a conversation with Joseph. Joseph does no work itself: it hands each piece of work to a task and reports back. What it says is shown as formatted Markdown. The conversation stays at its end as messages arrive. While you are scrolled back it stays where you are, and a button at the bottom goes to the latest message and counts what has arrived since. A task's log does the same. The list beside the conversation shows the tasks, newest first and twenty to a page; a task's page has its terminal, its log, a box for sending it a message, and Cancel and Archive. Web addresses in the log are links. **Show archived tasks** above the list brings archived ones back into view.
+The dashboard is a conversation with Joseph. Joseph does no work itself: it hands each piece of work to a task and reports back. What it says is shown as formatted Markdown. The conversation stays at its end as messages arrive. While you are scrolled back it stays where you are, and a button at the bottom goes to the latest message and counts what has arrived since. A task's log does the same. The list beside the conversation shows the tasks, newest first and twenty to a page; a task's page has its terminal, its log, a box for sending it a message, and Cancel and Archive. Each task in the list shows how long it has run, or how long it took once it has ended, and when it started, in your time zone. The time is time on the clock from the start to the end, so time a task spent waiting for an answer counts. A task that is still in the queue says **waiting to start**. The task's page gives the start and the end to the second, and how long the task was queued if it had to wait. Web addresses in the log are links. **Show archived tasks** above the list brings archived ones back into view.
 
 **Previous** and **Next** under the list turn the page, and between them the list says which tasks it shows, such as `21 to 40 of 57`. The page is in the address (`/?page=2`), so a reload or the back button returns to it. A task that waits for someone and is on another page is also listed above the page you are reading, so none of those is out of sight. A task on the page changes where it stands. A new task joins the first page at once; on a later page the list stays as you have it, and a line above it offers the new tasks.
 
@@ -194,9 +194,23 @@ The page sets defaults. Two things come before them for a task:
 
 A rule is plain language, so it holds as far as Joseph can tell which kind of work a request is. The order for a task is: what you ask for in a message, a rule in `AGENTS.md`, the choice on this page, `default_model` and `default_effort` in the front matter of `AGENTS.md`, then the harness's own choice. The first two reach the server as what Joseph passes to `start_task`. For Joseph's own session the order is the choice on this page, `coordinator.model` and `coordinator.effort` in `AGENTS.md`, then the harness's own choice. See [Delegation policy: AGENTS.md](#delegation-policy-agentsmd) for more on rules.
 
+### Progress of tasks
+
+A worker writes progress notes as it goes. The latest one of an open task is on its card on the front page and at the top of its page, and a note the worker marked as important has a flag there and in the task's log. A task that has been working for 15 minutes with no note shows "No progress note for 15 min" instead, counting up. At that point the server also reminds the worker, once, to write one. If another 15 minutes pass with nothing, Joseph is told, looks at what the task is doing and gives you a line. A task that has gone quiet altogether is reported as stalled instead, never as both.
+
+**Settings** has a **Progress of tasks** section with three choices:
+
+- **Off**: Joseph is told nothing of progress. You still hear when a task ends or needs you, and the card still shows the notes.
+- **Important only**, the default: Joseph passes on notes a task marks as important, such as a change of plan, and tells you when a task has worked a long time with no note.
+- **Everything**: as important only, and Joseph also gets the routine notes, at most a batch every five minutes for each task, and gives you a line when they say something new.
+
+A change applies at once, to tasks already running too. To treat one task differently, say so when you ask for it ("keep me posted on every step of this one", or "don't tell me about this one until it's done"); Joseph passes `progress` to `start_task` for that task alone. Schedules do not take this yet.
+
+The waits are set in the server's configuration, in milliseconds or `nil` to turn a step off: `config :joseph, :progress_reminder_after` (15 minutes, for the line and the reminder), `:no_progress_report_after` (15 minutes after the reminder), `:no_progress_report_every` (at most one report an hour for a task) and `:progress_batch_every` (5 minutes, for **Everything**).
+
 ### Files from a task
 
-A task can put files out for you to open: a screenshot, a report, a web page. Joseph shows them in the conversation: a picture appears in place and opens full screen over the conversation when you click or tap it (close it with the cross, Escape or a tap on the dark part; **Open original** there opens the file itself), a page or a document is a link that opens in a new tab, and any other file is a download button. They are also listed under **Files** on the task's page. Each has an address of the form `https://<your address>/files/<task id>/<file name>`, which the agent prints in its terminal too. Only logged-in browsers can open them.
+A task can put files out for you to open: a screenshot, a report, a web page. Joseph shows them in the conversation: a picture appears in place and opens full screen over the conversation when you click or tap it (close it with the cross, Escape or a tap on the dark part; **Open original** there opens the file itself), a link to a picture opens it the same way, a page or a document is a link that opens in a new tab, and any other file is a download button. When a message has several pictures or links to pictures, the arrows at the sides and the left and right arrow keys step through them. Ctrl, Cmd or Shift with a click, or the middle button, opens a picture in a new tab. They are also listed under **Files** on the task's page. Each has an address of the form `https://<your address>/files/<task id>/<file name>`, which the agent prints in its terminal too. Only logged-in browsers can open them.
 
 The agent has a folder for this, apart from the folder it works in, so nothing is put out by accident. A page among the files is shown sandboxed: its scripts run, but it cannot use your login or reach the rest of the app. Links inside the folder are not served. The files stay after the task is archived, so the conversation can go on showing them; the bin beside **Files** on the task's page deletes them. A video among them can be moved about in as it plays.
 
@@ -219,6 +233,8 @@ The task's page in the web app does not show this log. It shows the terminal and
 ### The terminal
 
 The terminal on a task's page is the agent's own. Any number of browsers can watch it. **Take control** makes yours the only one that can type and resize until you release it. Hold Shift to select text with the mouse when the program in the terminal is using the mouse itself.
+
+The wheel or a trackpad scrolls the terminal one line for each line's height of movement, about as far as it would scroll the page. Where the program uses the mouse, as Claude Code does in its fullscreen mode, the scrolling is sent to the program and it scrolls its own history; hold Shift to keep it from the program. Otherwise it moves the scrollback the page holds, or is sent as arrow keys to a full-screen program that does not use the mouse. A hard flick is held to a page at once and five pages a second. The server starts Claude Code with `wheelScrollAccelerationEnabled` set to `false`, so that it scrolls one line for each step and does not speed up on top of that; an agent started before this was added keeps the faster scrolling until it is started again. Another program may scroll several lines for each step, as `less` and Vim do.
 
 Copy and paste work with the browser's clipboard:
 
@@ -491,7 +507,7 @@ In each case the run is in the log and on the Schedules page, and the next run c
 | `/` | The dashboard: the conversation with Joseph, requests for your decision and the task list. |
 | `/sessions/<id>` | One session's page: its terminal, log and files. Joseph's own session has one too. |
 | `/schedules` | The schedules. |
-| `/settings` | Notifications, the password, model and effort, and logged-in browsers. |
+| `/settings` | Notifications, the password, model and effort, how much you hear of tasks' progress, and logged-in browsers. |
 | `/login` | The login page. |
 | `/files/<session id>/<file>` | A file a task put out. |
 | `/health` | The health check, the only address that needs no login besides the login page. |

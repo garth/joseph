@@ -111,9 +111,60 @@ defmodule JosephWeb.SessionLive do
           <span :if={@workspace.path && @workspace.removed_at} class="text-warning">removed</span>
         </p>
 
+        <%!-- The start, the end and the time between them, written out so
+        that they can be read without a pointer. The time is time on the
+        clock: waiting for input and sitting idle count. --%>
+        <p
+          id="session-times"
+          class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-base-content/70"
+        >
+          <.icon name="hero-clock-mini" class="size-4" />
+          <%= if @session.started_at do %>
+            <span>Started <.clock id="session-started-at" at={@session.started_at} full /></span>
+            <span :if={queued_for(@session)} id="session-queued-for">
+              queued for {duration_label(queued_for(@session))}
+            </span>
+          <% else %>
+            <span>Created <.clock id="session-created-at" at={@session.created_at} full /></span>
+          <% end %>
+          <span :if={@session.ended_at}>
+            Ended <.clock id="session-ended-at" at={@session.ended_at} full />
+          </span>
+          <%= cond do %>
+            <% @session.started_at -> %>
+              <span>
+                {if @session.ended_at, do: "Took", else: "Running for"}
+                <.elapsed
+                  id="session-elapsed"
+                  from={@session.started_at}
+                  to={@session.ended_at}
+                  class="font-medium text-base-content"
+                />
+              </span>
+            <% @session.ended_at -> %>
+              <span id="session-never-started">never started</span>
+            <% true -> %>
+              <span id="session-waiting">waiting to start</span>
+          <% end %>
+        </p>
+
         <p :if={@session.pr_url} class="flex">
           <.pr_link id="pull-request" url={@session.pr_url} />
         </p>
+
+        <.progress_note
+          :if={@note}
+          id="progress-note"
+          note={@note}
+          class="rounded-xl bg-base-100 p-3 ring-1 ring-base-300"
+        />
+        <.no_note_line
+          :if={@quiet_since && no_note_after()}
+          id="no-note"
+          since={@quiet_since}
+          show_after={no_note_after()}
+          class="px-3"
+        />
 
         <section
           :if={@session.attention}
@@ -281,6 +332,11 @@ defmodule JosephWeb.SessionLive do
                     <span class="w-7 shrink-0 text-right tabular-nums text-base-content/40">
                       {event.seq}
                     </span>
+                    <.icon
+                      :if={important?(event)}
+                      name="hero-flag-mini"
+                      class="size-3.5 shrink-0 self-center text-warning"
+                    />
                     <span class="font-medium">{event_title(event)}</span>
                     <.clock
                       id={"#{id}-at"}
@@ -376,16 +432,43 @@ defmodule JosephWeb.SessionLive do
     end
   end
 
+  # A wait in the queue is only worth a mention when it was a real wait:
+  # a task that starts at once still starts a moment after it is created.
+  @queued_worth_saying 5
+
+  defp queued_for(%Session{} = session) do
+    case Session.queued_for(session) do
+      seconds when is_integer(seconds) and seconds > @queued_worth_saying -> seconds
+      _ -> nil
+    end
+  end
+
   defp load(socket, %Session{} = session) do
     socket
     |> assign(:session, session)
     |> assign(:terminal?, session.status in @live and session.harness != nil)
     |> assign(:attention_message, attention_message(session))
+    |> assign(:note, latest_note(session))
+    |> assign(:quiet_since, session_quiet_since(session))
     |> assign(:workspace, Workspaces.get(session.workspace_id))
     |> assign(:project, Joseph.Projects.of(session))
     |> assign(:permissions, Sessions.open_permissions(session.id))
     |> assign(:files, Joseph.Files.list(session.id))
   end
+
+  # The latest progress note of a session that is still open.
+  defp latest_note(%Session{id: id} = session) do
+    note = Sessions.latest_progress([id])[id]
+    if progress_note?(session, note), do: note
+  end
+
+  # When a session in a turn was last heard of, for the line that says it
+  # has gone a while with no progress note.
+  defp session_quiet_since(%Session{id: id, status: "running"} = session) do
+    quiet_since(session, Sessions.latest_progress([id])[id], Sessions.turns_began([id])[id])
+  end
+
+  defp session_quiet_since(_session), do: nil
 
   # What a worker that stopped without a report wrote last, which is what
   # the person looking at it most wants to read.
@@ -466,6 +549,10 @@ defmodule JosephWeb.SessionLive do
 
   ## How an event reads in the log
 
+  # A progress note the worker marked as important.
+  defp important?(%{type: "progress"} = event), do: get(event, "important") in [true, "true"]
+  defp important?(_event), do: false
+
   defp event_title(%{type: "status_changed"} = event), do: "Status: #{get(event, "to")}"
   defp event_title(%{type: "input_queued"} = event), do: "Message from #{who(event.sender)}"
   defp event_title(%{type: "input_sent"}), do: "Message typed in during the turn"
@@ -483,6 +570,13 @@ defmodule JosephWeb.SessionLive do
 
   defp event_title(%{type: "pr_recorded"}), do: "Pull request"
 
+  defp event_title(%{type: "progress"} = event),
+    do: if(important?(event), do: "Important progress note", else: "Progress note")
+
+  defp event_title(%{type: "progress_reminded"}), do: "Reminded to write a progress note"
+  defp event_title(%{type: "no_progress"}), do: "Reported: no progress note"
+  defp event_title(%{type: "progress_relayed"}), do: "Progress notes passed on"
+
   defp event_title(%{type: "completion_refused"} = event) do
     case get(event, "reason") do
       "work_not_saved" -> "Completion refused: work not committed and pushed"
@@ -494,6 +588,13 @@ defmodule JosephWeb.SessionLive do
   defp event_title(%{type: type}), do: type |> String.replace("_", " ") |> String.capitalize()
 
   defp event_detail(%{type: "status_changed"} = event), do: get(event, "reason")
+
+  defp event_detail(%{type: type} = event) when type in ~w(progress_reminded no_progress) do
+    case get(event, "minutes") do
+      minutes when is_integer(minutes) -> "#{minutes} min with no note"
+      _ -> nil
+    end
+  end
 
   defp event_detail(%{type: type} = event)
        when type in ~w(input_queued input_sent input_undelivered),
