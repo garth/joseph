@@ -120,7 +120,11 @@ Once logged in, open **Settings** and set a password of at least 10 characters. 
 
 ## Notifications and installing the app
 
-Open **Settings** on the device and choose **Turn on notifications**, then **Send a test**. You are notified when Joseph says something to you and when a task is waiting for your decision. A device that already has the news on screen is not notified: the dashboard for a message from Joseph, and the dashboard or the task's own page for a decision. With the page hidden, on another page, or on your other devices, the notification still comes.
+Open **Settings** on the device and choose **Turn on notifications**, then **Send a test**. You are notified when Joseph says something to you and when a task is waiting for your decision, but only while you are away. As long as you are using Joseph on any device, no device is notified. A page counts as in use while it is open, on screen, and you touched it (a click, a key, a touch, the mouse or the scroll wheel) within the last two minutes; `JOSEPH_IDLE_WINDOW` changes that. A page that is hidden behind another tab or app, a locked phone, or a window left untouched for longer does not count, and neither does a page whose browser has closed or lost its connection.
+
+When the last page in use stops counting, you get one notification for what arrived in the meantime and you have not seen: the messages from Joseph that came while no page in use showed the conversation, and the decisions that are still waiting. A single item comes as it would have; several come as one notification that opens the dashboard.
+
+Even while you are away, a device that has the news on screen is not notified: the dashboard for a message from Joseph, and the dashboard or the task's own page for a decision.
 
 - Browsers only allow this on a page loaded over HTTPS or from `localhost`.
 - On an iPhone or iPad, first add Joseph to the Home Screen (Share, then Add to Home Screen, with "Open as Web App" switched on where the sheet offers it), log the installed app in with the short code from `joseph login`, and turn notifications on from there.
@@ -550,6 +554,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_REPOS` | Repositories tasks may work on: `name=path:name=path`. |
 | `JOSEPH_REPO_MODES` | The git mode of any of those repositories that names one: `name=mode:name=mode`, where a mode is `branch`, `direct` or `mixed`. The server does not start with a mode it does not know or a name `JOSEPH_REPOS` does not list. |
 | `JOSEPH_PUSH_CONTACT` | The contact address sent with notifications. |
+| `JOSEPH_IDLE_WINDOW` | How many seconds a page of the app counts as in use after you last touched it. No notification is pushed while one is. `120` by default. |
 | `JOSEPH_COORDINATOR` | `0` stops Joseph's agent from starting with the server. The variable keeps an earlier name for Joseph. |
 
 ## The `joseph` command

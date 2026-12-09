@@ -45,6 +45,8 @@ defmodule JosephWeb.Layouts do
       phx-hook="Visibility"
       class={["flex flex-col", if(@fill, do: "app-fill overflow-hidden", else: "min-h-dvh")]}
     >
+      <%!-- Tells the server whether the user is using this page (assets/js/activity.js). --%>
+      <div id="activity" phx-hook="Activity" hidden></div>
       <header class="sticky top-0 z-20 shrink-0 border-b border-base-300 bg-base-100/90 backdrop-blur">
         <div class="mx-auto flex h-12 w-full max-w-7xl items-center gap-4 px-4">
           <.link
