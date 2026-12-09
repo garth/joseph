@@ -86,6 +86,23 @@ defmodule JosephWeb.SessionLiveTest do
     refute has_element?(view, "#input-form")
   end
 
+  test "the latest progress note is at the top of the page while the task is open",
+       %{conn: conn, task: task} do
+    {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
+    refute has_element?(view, "#progress-note")
+
+    {:ok, _} = Tasks.report_progress(task, "Half way there")
+    assert has_element?(view, "#progress-note", "Half way there")
+    refute has_element?(view, "#progress-note[data-important]")
+
+    {:ok, _} = Tasks.report_progress(task, "Building the importer too", nil, important: true)
+    assert has_element?(view, "#progress-note[data-important]", "Building the importer too")
+    refute has_element?(view, "#progress-note", "Half way there")
+
+    {:ok, _} = Tasks.complete_task(task, %{outcome: "All fixed"})
+    refute has_element?(view, "#progress-note")
+  end
+
   test "the log has a button back to its end", %{conn: conn, task: task} do
     {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
 

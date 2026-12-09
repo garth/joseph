@@ -329,10 +329,24 @@ defmodule Joseph.MCP.Tools do
     %{
       name: "report_progress",
       roles: [:worker],
-      description: "Record a progress note on your own task.",
+      description:
+        "Record a progress note on your own task: one or two plain sentences on where " <>
+          "the work stands. The user sees the latest note on the task's card and page. " <>
+          "A routine note is sent to nobody and nobody answers it. Set important to true " <>
+          "for a note the user should hear about now: a change of scope or approach, a " <>
+          "blocker you worked around, a risk, or a decision of yours they might want to " <>
+          "overrule. An important note goes at once to whoever started your task.",
       inputSchema: %{
         type: "object",
-        properties: %{message: @string, details: %{type: "object"}},
+        properties: %{
+          message: @string,
+          details: %{type: "object"},
+          important: %{
+            type: "boolean",
+            description:
+              "True sends the note upstream at once. Leave it out for a routine step or a milestone."
+          }
+        },
         required: ["message"]
       }
     },
@@ -539,7 +553,9 @@ defmodule Joseph.MCP.Tools do
     do: Tasks.promote_workspace(caller, args["task_id"], args["name"])
 
   defp run(caller, "report_progress", args) do
-    Tasks.report_progress(caller, args["message"], args["details"])
+    Tasks.report_progress(caller, args["message"], args["details"],
+      important: args["important"] == true
+    )
   end
 
   defp run(caller, "request_input", args), do: Tasks.request_input(caller, args["question"])

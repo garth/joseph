@@ -115,6 +115,13 @@ defmodule JosephWeb.SessionLive do
           <.pr_link id="pull-request" url={@session.pr_url} />
         </p>
 
+        <.progress_note
+          :if={@note}
+          id="progress-note"
+          note={@note}
+          class="rounded-xl bg-base-100 p-3 ring-1 ring-base-300"
+        />
+
         <section
           :if={@session.attention}
           id="attention"
@@ -381,10 +388,17 @@ defmodule JosephWeb.SessionLive do
     |> assign(:session, session)
     |> assign(:terminal?, session.status in @live and session.harness != nil)
     |> assign(:attention_message, attention_message(session))
+    |> assign(:note, latest_note(session))
     |> assign(:workspace, Workspaces.get(session.workspace_id))
     |> assign(:project, Joseph.Projects.of(session))
     |> assign(:permissions, Sessions.open_permissions(session.id))
     |> assign(:files, Joseph.Files.list(session.id))
+  end
+
+  # The latest progress note of a session that is still open.
+  defp latest_note(%Session{id: id} = session) do
+    note = Sessions.latest_progress([id])[id]
+    if progress_note?(session, note), do: note
   end
 
   # What a worker that stopped without a report wrote last, which is what
