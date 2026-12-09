@@ -74,7 +74,11 @@ defmodule Joseph.Sessions do
 
   Other options: `:kinds` and `:status` keep the sessions of those kinds
   and that status, and `attention: true` the ones that wait for someone
-  (status `waiting_input`, or an `attention` set). `order: :newest` lists
+  (status `waiting_input`, or an `attention` set). `:id` keeps the one
+  session with that ID, which tells whether a session is in a filtered
+  list. `search: text` keeps the sessions where every word of the text is
+  in the name, the workspace's repository or branch, or the name of a
+  named workspace, whatever the case. `order: :newest` lists
   the newest first. `:limit` and `:offset` take one page of the list, which
   the database cuts out, so a long list is never read whole.
   """
@@ -106,10 +110,44 @@ defmodule Joseph.Sessions do
     query = if kinds = opts[:kinds], do: where(query, [s], s.kind in ^kinds), else: query
     query = if status = opts[:status], do: where(query, [s], s.status == ^status), else: query
 
-    if opts[:attention],
-      do: where(query, [s], s.status == "waiting_input" or not is_nil(s.attention)),
-      else: query
+    query = if id = opts[:id], do: where(query, [s], s.id == ^id), else: query
+
+    query =
+      if opts[:attention],
+        do: where(query, [s], s.status == "waiting_input" or not is_nil(s.attention)),
+        else: query
+
+    opts[:search] |> search_terms() |> Enum.reduce(query, &search_term/2)
   end
+
+  # The words of a search. Each has to be found in the session's name or in
+  # what its card says of its workspace: the repository, the branch or the
+  # name of a named workspace. Case does not matter (SQLite's LIKE folds
+  # ASCII), and `%`, `_` and `\` in the text are plain characters.
+  defp search_terms(text) when is_binary(text), do: String.split(text)
+  defp search_terms(_none), do: []
+
+  defp search_term(term, query) do
+    pattern = "%" <> escape_like(term) <> "%"
+    named = "workspaces/" <> pattern
+
+    workspaces =
+      from w in Joseph.Workspaces.Workspace,
+        where:
+          fragment("? LIKE ? ESCAPE '\\'", w.repo, ^pattern) or
+            fragment("? LIKE ? ESCAPE '\\'", w.branch, ^pattern) or
+            (w.type == "named" and fragment("? LIKE ? ESCAPE '\\'", w.vault_path, ^named)),
+        select: w.id
+
+    where(
+      query,
+      [s],
+      fragment("? LIKE ? ESCAPE '\\'", s.name, ^pattern) or
+        s.workspace_id in subquery(workspaces)
+    )
+  end
+
+  defp escape_like(text), do: String.replace(text, ["\\", "%", "_"], &("\\" <> &1))
 
   @doc "Joseph's session that is in use, or `nil` if there is none."
   def coordinator do
@@ -277,6 +315,11 @@ defmodule Joseph.Sessions do
     Repo.all(query)
   end
 
+  @doc "Event number `seq` of a session, or `nil`."
+  def get_event(session_id, seq) when is_integer(seq) do
+    Repo.get_by(Event, session_id: session_id, seq: seq)
+  end
+
   @doc "The last `count` events of a session, oldest first."
   def recent_events(session_id, count) do
     Repo.all(
@@ -286,6 +329,52 @@ defmodule Joseph.Sessions do
         limit: ^count
     )
     |> Enum.reverse()
+  end
+
+  @doc """
+  The latest `progress` event of each of the sessions `session_ids` that
+  has one, as a map from session ID to event, read in one query.
+  """
+  def latest_progress([]), do: %{}
+
+  def latest_progress(session_ids) when is_list(session_ids) do
+    latest =
+      from e in Event,
+        where: e.type == "progress" and e.session_id in ^session_ids,
+        group_by: e.session_id,
+        select: %{session_id: e.session_id, seq: max(e.seq)}
+
+    Repo.all(
+      from e in Event,
+        join: l in subquery(latest),
+        on: e.session_id == l.session_id and e.seq == l.seq
+    )
+    |> Map.new(&{&1.session_id, &1})
+  end
+
+  @doc """
+  When each of the sessions `session_ids` last went to `running`, as a map
+  from session ID to time, read in one query. For a session in a turn it
+  is when the turn began.
+  """
+  def turns_began([]), do: %{}
+
+  def turns_began(session_ids) when is_list(session_ids) do
+    latest =
+      from e in Event,
+        where:
+          e.type == "status_changed" and e.session_id in ^session_ids and
+            fragment("json_extract(?, '$.to')", e.payload) == "running",
+        group_by: e.session_id,
+        select: %{session_id: e.session_id, seq: max(e.seq)}
+
+    Repo.all(
+      from e in Event,
+        join: l in subquery(latest),
+        on: e.session_id == l.session_id and e.seq == l.seq,
+        select: {e.session_id, e.inserted_at}
+    )
+    |> Map.new()
   end
 
   @doc "When the session's last event was written, or `nil` for a session with none."

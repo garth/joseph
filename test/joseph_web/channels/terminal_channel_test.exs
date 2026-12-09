@@ -67,6 +67,90 @@ defmodule JosephWeb.TerminalChannelTest do
     assert_reply ref, :error, %{reason: :locked}
   end
 
+  describe "the number of windows attached" do
+    # Each window has a transport process of its own, which passes on to
+    # the test what the window is sent, marked with the window's ID.
+    defp window(id, client) do
+      test = self()
+      relay = spawn_link(fn -> relay(test, client) end)
+      {:ok, socket} = connect(UserSocket, %{})
+      params = %{"token" => TerminalChannel.token(id), "client" => client}
+
+      {:ok, reply, channel} =
+        Phoenix.ChannelTest.join(
+          %{socket | transport_pid: relay},
+          TerminalChannel,
+          "terminal:" <> id,
+          params
+        )
+
+      # A window that goes must not take the test with it.
+      Process.unlink(channel.channel_pid)
+      {channel, reply}
+    end
+
+    defp relay(test, client) do
+      receive do
+        %Phoenix.Socket.Message{event: event, payload: payload} ->
+          send(test, {:window, client, event, payload})
+
+        # Replies are passed on as they are, for assert_reply.
+        %Phoenix.Socket.Reply{} = reply ->
+          send(test, reply)
+
+        _other ->
+          :ok
+      end
+
+      relay(test, client)
+    end
+
+    test "two windows, the controller leaving, the watcher leaving and a third joining",
+         %{id: id} do
+      {a_channel, %{clients: 1, controller: nil}} = window(id, "a")
+      {b_channel, %{clients: 2, controller: nil}} = window(id, "b")
+      assert_receive {:window, "a", "clients", %{count: 2}}, 2_000
+
+      # Without a controller either window may type.
+      ref = push(a_channel, "input", %{"data" => ":\r"})
+      assert_reply ref, :ok
+      ref = push(b_channel, "input", %{"data" => ":\r"})
+      assert_reply ref, :ok
+
+      # a takes control; b is locked out of typing and resizing.
+      ref = push(a_channel, "take_control", %{})
+      assert_reply ref, :ok
+      assert_receive {:window, "b", "control", %{controller: "a"}}, 2_000
+      ref = push(b_channel, "input", %{"data" => "x"})
+      assert_reply ref, :error, %{reason: :locked}
+      ref = push(b_channel, "resize", %{"cols" => 80, "rows" => 20})
+      assert_reply ref, :error, %{reason: :locked}
+
+      # A third window is told who has control and how many are attached.
+      {c_channel, %{clients: 3, controller: "a"}} = window(id, "c")
+      assert_receive {:window, "a", "clients", %{count: 3}}, 2_000
+      assert_receive {:window, "b", "clients", %{count: 3}}, 2_000
+
+      # The controller leaves: control goes, and the others are told.
+      close(a_channel)
+      assert_receive {:window, "b", "clients", %{count: 2}}, 2_000
+      assert_receive {:window, "b", "control", %{controller: nil}}, 2_000
+      assert_receive {:window, "c", "control", %{controller: nil}}, 2_000
+
+      # b takes control; then the watcher c leaves, and b is alone.
+      ref = push(b_channel, "take_control", %{})
+      assert_reply ref, :ok
+      assert_receive {:window, "c", "control", %{controller: "b"}}, 2_000
+      close(c_channel)
+      assert_receive {:window, "b", "clients", %{count: 1}}, 2_000
+      assert_receive {:window, "b", "control", %{controller: nil}}, 2_000
+
+      # Alone, b may type and resize as before.
+      ref = push(b_channel, "resize", %{"cols" => 80, "rows" => 20})
+      assert_reply ref, :ok
+    end
+  end
+
   test "what a program copies is pushed, and a paste is typed", %{id: id, socket: socket} do
     {:ok, _, socket} = attach(socket, id)
 

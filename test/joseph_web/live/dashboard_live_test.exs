@@ -76,7 +76,7 @@ defmodule JosephWeb.DashboardLiveTest do
     {:ok, view, _html} = live(conn, ~p"/")
 
     assert has_element?(view, "#coordinator-session-link .hero-command-line-mini")
-    assert has_element?(view, "a#task-#{task.id}-link .hero-command-line-mini")
+    assert has_element?(view, "a#task-#{task.id}-session .hero-command-line-mini")
   end
 
   test "the conversation has a button back to its end", %{conn: conn} do
@@ -181,6 +181,34 @@ defmodule JosephWeb.DashboardLiveTest do
              dialog <> " a#image-viewer-original[target=_blank]",
              "Open original"
            )
+
+    # Next and previous are the hook's to show, when a message has more
+    # than one picture.
+    assert has_element?(view, dialog <> " button#image-viewer-previous[hidden][aria-label]")
+    assert has_element?(view, dialog <> " button#image-viewer-next[hidden][aria-label]")
+    assert has_element?(view, dialog <> " #image-viewer-count[hidden]")
+  end
+
+  test "a link to a picture in a message opens in the viewer too", %{conn: conn} do
+    session = coordinator()
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    file = "/files/#{session.id}/phone.png"
+
+    {:ok, _} =
+      Tasks.notify_user(
+        Sessions.get_session(session.id),
+        "More: [phone](#{file}), [report](/files/#{session.id}/report.pdf)"
+      )
+
+    # Without the hook, and on a modified click, it opens in a new tab.
+    assert has_element?(
+             view,
+             "#messages .markdown a.file-view[href='#{file}'][aria-haspopup=dialog][target=_blank]",
+             "phone"
+           )
+
+    assert has_element?(view, "#messages a.file-open[target=_blank]:not([aria-haspopup])")
   end
 
   test "tasks appear, change and go as they do on the server", %{conn: conn} do
@@ -316,9 +344,8 @@ defmodule JosephWeb.DashboardLiveTest do
     refute has_element?(view, "#tasks-attention")
   end
 
-  test "each task and Joseph show their harness, model and effort", %{conn: conn} do
+  test "Joseph shows its harness, model and effort", %{conn: conn} do
     session = coordinator()
-    {:ok, plain} = Tasks.start_task(session, %{brief: "a", name: "plain"})
     {:ok, view, _html} = live(conn, ~p"/")
 
     assert has_element?(
@@ -327,30 +354,124 @@ defmodule JosephWeb.DashboardLiveTest do
              "claude-code · default model · default effort"
            )
 
-    assert has_element?(
-             view,
-             "#task-#{plain.id}-settings",
-             "claude-code · default model · default effort"
-           )
+    :ok = Sessions.signal(session.id, "turn_ended", %{"effort" => "medium"})
+    assert has_element?(view, "#coordinator-settings", "effort medium (default)")
+  end
+
+  test "a task card shows its harness, with its model and effort in short", %{conn: conn} do
+    session = coordinator()
+    {:ok, plain} = Tasks.start_task(session, %{brief: "a", name: "plain"})
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    # Left to the harness, with nothing reported, the harness is shown alone.
+    assert settings_text(view, plain.id) == "claude-code"
 
     {:ok, chosen} = Tasks.start_task(session, %{brief: "a", model: "opus", effort: "high"})
+    assert settings_text(view, chosen.id) == "claude-code · opus · high"
 
     assert has_element?(
              view,
-             "#task-#{chosen.id}-settings",
-             "claude-code · model opus · effort high"
+             "#task-#{chosen.id}-settings[title='claude-code · model opus · effort high']"
            )
 
     :ok = Sessions.signal(plain.id, "turn_ended", %{"model" => "claude-fable-5-2"})
+    assert settings_text(view, plain.id) == "claude-code · fable 5.2"
+
+    :ok =
+      Sessions.signal(chosen.id, "turn_ended", %{
+        "model" => "claude-opus-5-5",
+        "effort" => "medium"
+      })
+
+    assert settings_text(view, chosen.id) == "claude-code · opus 5.5 · medium"
 
     assert has_element?(
              view,
-             "#task-#{plain.id}-settings",
-             "model claude-fable-5-2 (default) · default effort"
+             "#task-#{chosen.id}-settings[title='claude-code · model opus (claude-opus-5-5 in use) · effort high (medium in use)']"
            )
+  end
 
-    :ok = Sessions.signal(session.id, "turn_ended", %{"effort" => "medium"})
-    assert has_element?(view, "#coordinator-settings", "effort medium (default)")
+  defp settings_text(view, id) do
+    view
+    |> element("#task-#{id}-settings")
+    |> render()
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.text()
+    |> String.trim()
+  end
+
+  test "a task's card shows its latest progress note while it is open", %{conn: conn} do
+    session = coordinator()
+    {:ok, quiet} = Tasks.start_task(session, %{brief: "a", name: "quiet"})
+    {:ok, task} = Tasks.start_task(session, %{brief: "b", name: "busy"})
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    refute has_element?(view, "#task-#{task.id}-note")
+
+    # The note arrives live, and the next one takes its place.
+    {:ok, _} = Tasks.report_progress(task, "Schema migrated")
+    assert has_element?(view, "#task-#{task.id}-note", "Schema migrated")
+    refute has_element?(view, "#task-#{task.id}-note[data-important]")
+
+    long = "Rewriting " <> String.duplicate("averyveryverylongword", 20)
+    {:ok, _} = Tasks.report_progress(task, long, nil, important: true)
+    assert has_element?(view, "#task-#{task.id}-note[data-important]", long)
+    refute has_element?(view, "#task-#{task.id}-note", "Schema migrated")
+
+    # A long note is cut to two lines and breaks inside a word, so the
+    # card keeps its width.
+    assert has_element?(view, "#task-#{task.id}-note span.line-clamp-2.break-words")
+    assert has_element?(view, "#task-#{task.id}-note time[phx-hook=LocalTime]")
+    refute has_element?(view, "#task-#{quiet.id}-note")
+
+    # A page opened later shows it too.
+    {:ok, later, _html} = live(conn, ~p"/")
+    assert has_element?(later, "#task-#{task.id}-note[data-important]", long)
+
+    # A finished task has its report, so the note goes.
+    {:ok, _} = Tasks.complete_task(task, %{outcome: "done"})
+    refute has_element?(view, "#task-#{task.id}-note")
+  end
+
+  test "a task in a turn with no recent progress note says so on its card", %{conn: conn} do
+    Application.put_env(:joseph, :progress_reminder_after, 40)
+    on_exit(fn -> Application.put_env(:joseph, :progress_reminder_after, nil) end)
+
+    session = coordinator()
+    {:ok, task} = Tasks.start_task(session, %{brief: "b", name: "busy"})
+    {:ok, idle} = Tasks.start_task(session, %{brief: "c", name: "idle"})
+    :ok = Sessions.signal(idle.id, "turn_ended", %{})
+
+    # Fresh: the line is there for the browser to show later, hidden.
+    {:ok, view, _html} = live(conn, ~p"/")
+    line = "#task-#{task.id}-no-note"
+    assert has_element?(view, "#{line}[phx-hook=NoteAge][hidden]")
+
+    Process.sleep(60)
+    {:ok, view, _html} = live(conn, ~p"/")
+    assert has_element?(view, line, "No progress note for 0 min")
+    refute has_element?(view, "#{line}[hidden]")
+    assert has_element?(view, "#{line}[data-since][data-after=\"40\"]")
+
+    # Only a task in a turn has it.
+    refute has_element?(view, "#task-#{idle.id}-no-note")
+
+    # A note starts the count again, live.
+    {:ok, note} = Tasks.report_progress(task, "Parser done")
+    since = DateTime.to_iso8601(note.inserted_at)
+    assert has_element?(view, "#{line}[data-since=\"#{since}\"]")
+
+    # With the reminder off there is no line.
+    Application.put_env(:joseph, :progress_reminder_after, nil)
+    {:ok, view, _html} = live(conn, ~p"/")
+    refute has_element?(view, line)
+  end
+
+  test "the words of the no-note line" do
+    assert JosephWeb.JosephComponents.no_note_text(25 * 60_000) == "No progress note for 25 min"
+
+    assert JosephWeb.JosephComponents.no_note_text(65 * 60_000) ==
+             "No progress note for 1 h 5 min"
   end
 
   test "a task with a pull request shows it as a link beside the task", %{conn: conn} do
@@ -370,9 +491,10 @@ defmodule JosephWeb.DashboardLiveTest do
              "Pull request #7"
            )
 
-    # The link to the session does not hold the link to the pull request.
-    assert has_element?(view, ~s(#task-#{task.id}-link[href="/sessions/#{task.id}"]))
+    # The links on the card do not hold the link to the pull request.
+    assert has_element?(view, ~s(#task-#{task.id}-session[href="/sessions/#{task.id}"]))
     refute has_element?(view, "#task-#{task.id}-link #task-#{task.id}-pr")
+    refute has_element?(view, "#task-#{task.id}-session #task-#{task.id}-pr")
     refute has_element?(view, "#task-#{plain.id}-pr")
 
     # A page opened later shows it too.
