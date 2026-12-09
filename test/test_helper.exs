@@ -1,8 +1,9 @@
-# Tests tagged :tmux start real tmux sessions.
-exclude = if System.find_executable("tmux"), do: [], else: [:tmux]
-
-# The test tagged :node runs the JavaScript tests in assets/test.
-exclude = if System.find_executable("node"), do: exclude, else: [:node | exclude]
+# Tests tagged :tmux start real tmux sessions, and those tagged :node run
+# the JavaScript tests in assets/test with node.
+exclude =
+  for {tag, program} <- [tmux: "tmux", node: "node"],
+      System.find_executable(program) == nil,
+      do: tag
 
 # A message a test waits for can take longer than ExUnit's 100 ms when the
 # machine is busy. The wait ends when the message arrives, so a longer one
