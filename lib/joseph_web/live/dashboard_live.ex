@@ -88,9 +88,13 @@ defmodule JosephWeb.DashboardLive do
                 message.who == :user && "rounded-br-sm bg-primary text-primary-content",
                 message.who == :joseph && "rounded-bl-sm bg-base-200"
               ]}>
-                <p :if={message.who == :user} class="whitespace-pre-wrap break-words">
-                  {message.text}
-                </p>
+                <%!-- The text stays on one line with its tags: the paragraph keeps
+                white space, so a line break here would show as padding. --%>
+                <p
+                  :if={message.who == :user}
+                  class="whitespace-pre-wrap break-words"
+                  phx-no-format
+                >{message.text}</p>
                 <div :if={message.who == :joseph} class="markdown break-words">
                   {JosephWeb.Markdown.to_html(message.text)}
                 </div>

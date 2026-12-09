@@ -37,6 +37,9 @@ defmodule JosephWeb.DashboardLiveTest do
 
     assert render(view) =~ "Fix ticket X"
 
+    # The paragraph keeps white space, so there must be none around the text.
+    assert view |> element("#messages p", "Fix ticket X") |> render() =~ ">Fix ticket X</p>"
+
     {:ok, _} = Tasks.notify_user(Sessions.get_session(session.id), "On it.")
     assert render(view) =~ "On it."
 
