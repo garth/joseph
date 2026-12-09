@@ -32,9 +32,12 @@ defmodule Joseph.Policy do
       end. `pull-request` (the default) and `push` put the rule in the
       worker's instructions and make `complete_task` refuse while the
       worktree holds work that is not committed and pushed.
-      `pull-request` also asks for a pull request. `none` gives no rule
-      and refuses nothing; work left in the worktree is still named in
-      the report.
+      `pull-request` also asks a task on a branch of its own for a pull
+      request. `none` gives no rule and refuses nothing; work left in the
+      worktree is still named in the report.
+    * `workspaces.git_mode`: the git mode of a repository that names none
+      in the server's configuration: `branch`, `direct` or `mixed` (the
+      default). See `Joseph.Workspaces`.
 
   A model or effort its harness does not take makes the file invalid, so a
   slip is found when the file is read and not when a task is launched.
@@ -49,6 +52,7 @@ defmodule Joseph.Policy do
   @reuse ~w(new per-workspace per-topic)
   @when_busy ~w(queue new-session ask)
   @repo_finish ~w(pull-request push none)
+  @git_modes ~w(branch direct mixed)
 
   defstruct default_harness: "claude-code",
             default_model: nil,
@@ -62,6 +66,7 @@ defmodule Joseph.Policy do
             default_workspace: "scratch",
             scratch_ttl: 7 * 24 * 60 * 60,
             repo_finish: "pull-request",
+            git_mode: "mixed",
             body: "",
             version: nil
 
@@ -111,7 +116,8 @@ defmodule Joseph.Policy do
           one_of(workspaces, "workspaces.default", ~w(scratch none), defaults.default_workspace),
         scratch_ttl: duration(workspaces, "workspaces.scratch_ttl", defaults.scratch_ttl),
         repo_finish:
-          one_of(workspaces, "workspaces.repo_finish", @repo_finish, defaults.repo_finish)
+          one_of(workspaces, "workspaces.repo_finish", @repo_finish, defaults.repo_finish),
+        git_mode: one_of(workspaces, "workspaces.git_mode", @git_modes, defaults.git_mode)
       ]
 
       case for {_field, {:error, problem}} <- fields, do: problem do
@@ -168,6 +174,19 @@ defmodule Joseph.Policy do
     case load() do
       {:ok, %__MODULE__{repo_finish: repo_finish}} -> repo_finish
       _ -> %__MODULE__{}.repo_finish
+    end
+  end
+
+  @doc """
+  The git mode of a repository that names none: `"branch"`, `"direct"` or
+  `"mixed"`. A policy that cannot be read counts as `"branch"`, the one
+  mode that keeps every task off the default branch, so a slip in
+  AGENTS.md does not open it.
+  """
+  def git_mode do
+    case load() do
+      {:ok, %__MODULE__{git_mode: git_mode}} -> git_mode
+      _ -> "branch"
     end
   end
 
