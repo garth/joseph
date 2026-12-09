@@ -57,3 +57,8 @@ config :phoenix, :plug_init_mode, :runtime
 # Enable helpful, but potentially expensive runtime checks
 config :phoenix_live_view,
   enable_expensive_runtime_checks: true
+
+# A worker that stops without a report is left alone, and no session is
+# checked for a stall, except in the tests of those two.
+config :joseph, :unreported_stop_grace, nil
+config :joseph, :stall_after, nil

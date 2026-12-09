@@ -8,23 +8,55 @@ defmodule JosephWeb.JosephComponents do
 
   import JosephWeb.CoreComponents, only: [icon: 1]
 
-  @doc "A session's status as a small coloured label."
+  @doc """
+  A session's status as a small coloured label.
+
+  A session that needs looking at (`attention`) says why in place of its
+  status, in the colour of one that waits for input: a worker that stopped
+  without a report, or a session whose turn has gone quiet.
+  """
   attr :status, :string, required: true
+  attr :attention, :string, default: nil
 
   def status(assigns) do
     ~H"""
-    <span class={[
-      "inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap",
-      status_colours(@status)
-    ]}>
+    <span
+      data-attention={@attention}
+      title={attention_title(@attention)}
+      class={[
+        "inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap",
+        if(@attention, do: "bg-warning/20 text-warning", else: status_colours(@status))
+      ]}
+    >
       <span class={[
         "size-1.5 rounded-full bg-current",
-        @status in ~w(starting running) && "motion-safe:animate-pulse"
+        @status in ~w(starting running) && !@attention && "motion-safe:animate-pulse"
       ]} />
-      {status_label(@status)}
+      {attention_label(@attention) || status_label(@status)}
     </span>
     """
   end
+
+  defp attention_label("stopped_without_report"), do: "stopped, no report"
+  defp attention_label("stalled"), do: "running, gone quiet"
+  defp attention_label("turn_failed"), do: "stopped on an error"
+  defp attention_label("blocked"), do: "waiting at a prompt"
+  defp attention_label(_attention), do: nil
+
+  defp attention_title("stopped_without_report"),
+    do:
+      "The task's turn ended and it neither asked for input nor finished. It waits for a message."
+
+  defp attention_title("stalled"),
+    do: "The task is in a turn, but its terminal has shown nothing new for a long time."
+
+  defp attention_title("turn_failed"),
+    do: "The task's turn ended in an error and it reported nothing. It waits for a message."
+
+  defp attention_title("blocked"),
+    do: "The task's agent was waiting at a prompt in its terminal when Joseph last heard from it."
+
+  defp attention_title(_attention), do: nil
 
   defp status_label("waiting_input"), do: "waiting for input"
   defp status_label(status), do: status
