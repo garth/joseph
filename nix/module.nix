@@ -304,9 +304,14 @@ in
       example = lib.literalExpression ''{ JOSEPH_DEFAULT_TIME_ZONE = "America/Toronto"; }'';
       description = ''
         Further environment variables for the server and its agents.
-        `JOSEPH_DEFAULT_TIME_ZONE`, which has no option of its own, is
+        These have no option of their own: `JOSEPH_DEFAULT_TIME_ZONE`,
         the IANA zone a schedule is made in when no browser has reported
-        one.
+        one; `JOSEPH_IDLE_WINDOW`, the seconds a page of the app counts as
+        in use after it was last touched (120), while which no
+        notification is pushed; and `JOSEPH_UPLOAD_MAX_MB` (25),
+        `JOSEPH_UPLOAD_MAX_FILES` (10) and `JOSEPH_UPLOAD_TYPES` (any
+        type; extensions such as `.png,.pdf`), the limits on files
+        attached to a message.
       '';
     };
   };

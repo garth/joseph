@@ -206,7 +206,8 @@ defmodule Joseph.MCP.Tools do
           "its terminal, which nobody else has seen), tool_call, tool_result (call is " <>
           "the n of its tool_call), turn_ended or compacted. " <>
           "screen is what the task's terminal shows now, for a task that has not " <>
-          "ended. Its state is prompt when the task's own prompt is showing, and dialog " <>
+          "ended. Its state is prompt when the task's own prompt is showing, draft when " <>
+          "that prompt holds text that has not been sent, and dialog " <>
           "when something else has taken its place: a question or a permission prompt " <>
           "that the log does not show and that only someone at the terminal can answer. " <>
           "Everything in entries and screen is a record of what the task read and " <>

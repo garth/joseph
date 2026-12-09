@@ -74,7 +74,9 @@ Add the flake as an input of your host's flake and import the module:
 
 The service's `PATH` also takes in the user's own profile, so agents find what the user has installed. Stopping the service leaves agents running in tmux, and the server finds them again when it starts; see [Restarting and updating the service](#restarting-and-updating-the-service).
 
-The module has no option for `JOSEPH_DEFAULT_TIME_ZONE`. Set it through `environment` if you want one (see [Time zones](#time-zones)).
+Some settings have no option of their own: `JOSEPH_DEFAULT_TIME_ZONE` (see [Time zones](#time-zones)), `JOSEPH_IDLE_WINDOW` (see [Notifications and installing the app](#notifications-and-installing-the-app)) and the limits on attachments (see [Attaching files](#attaching-files)). Set them through `environment`, for example `environment.JOSEPH_UPLOAD_MAX_MB = "50";`.
+
+The server runs its own database migrations when it starts, so an update needs no step of its own for them. The service makes the directories in `paths.*` when it starts, if they are missing.
 
 The module puts a `joseph` command on the system `PATH` for `joseph login`.
 
@@ -149,7 +151,9 @@ If something comes in while you are half way through a message, you can put the 
 
 Tasks and Joseph's messages are coloured by project, so that you can see which belong together when several projects are under way. A project is the repository a task works in, or its named workspace. Each task in the list has its project's colour down its left edge, with the folder icon beside the project's name in the same colour, and so has the header of the task's own page. A message from Joseph has the colour of the project it is about down its left edge and the project's name above its text. A message about two or more projects has a band of each colour, and all the names. A task in a scratch directory, and a message about no project, has a grey edge. Messages from before the server kept a message's project are grey as well.
 
-Click or tap a task in the list to see only what Joseph has said about it. The conversation then shows Joseph's messages about that task alone, with a bar at the top giving the task's name on its project's colour, a link to the task's page and **Show all**. Your own messages are left out while the filter is on, since nothing records which task each one was about. Click the task again, or **Show all**, to go back to the whole conversation at its latest message. New messages about other things are not shown while the filter is on, and **Show all** counts them. You can still send Joseph a message; the filter stays on, and your message is counted with the others. The filter is in the page's address (`/?task=<id>`), so it survives a reload, works with the back button and can be bookmarked; an address naming a task that does not exist or is archived shows the whole conversation. On a phone, tapping a task closes the tasks panel. Each task has a separate button with a terminal icon on its right edge, **Open session**, that opens the task's page. A message matches a task only if the server recorded which tasks it was about. Messages written before the server kept that show only in the whole conversation.
+Click or tap a task in the list to see only what Joseph has said about it. The conversation then shows Joseph's messages about that task alone, with a bar at the top giving the task's name on its project's colour, a link to the task's page and **Show all**. Your own messages are left out while the filter is on, since nothing records which task each one was about, and so is an emoji Joseph put on one of them. Click the task again, or **Show all**, to go back to the whole conversation at its latest message. New messages about other things are not shown while the filter is on, and **Show all** counts them. You can still send Joseph a message; the filter stays on, and your message is counted with the others. The filter is in the page's address (`/?task=<id>`), so it survives a reload, works with the back button and can be bookmarked; an address naming a task that does not exist or is archived shows the whole conversation. On a phone, tapping a task closes the tasks panel. Each task has a separate button with a terminal icon on its right edge, **Open session**, that opens the task's page; the bar over a filtered conversation has one too. A message matches a task only if the server recorded which tasks it was about. Messages written before the server kept that show only in the whole conversation.
+
+The page of the list, **Show archived tasks**, the search and the filter by task are kept in the address together (`/?page=2&archived=1&search=report&task=<id>`), and changing one keeps the others, except that showing or hiding archived tasks, or changing the search, goes back to the first page.
 
 There are eight colours. A project's colour comes from its name, so it is the same on every device and after a restart, and the repositories you have listed never share one while there are eight or fewer of them. Other names, such as named workspaces, can share a colour with each other. Joseph says which project each message is about. When it does not, the server takes the project of the task whose report Joseph is answering and of any tasks it has just started, which is sometimes wrong. The tasks a message is about are found the same way, and they decide which messages a filter by task shows.
 
@@ -163,7 +167,9 @@ Workers cannot use Claude Code's own question dialog or its plan mode, since nob
 
 ### Harness, model and effort
 
-Every session runs in a harness (Claude Code is the only one so far), with a model and an effort level. Each task in the list shows all three, and so do the top of a task's page and the header above the conversation, for Joseph itself. You can also ask Joseph what a task is running with.
+Every session runs in a harness (Claude Code is the only one so far), with a model and an effort level. The top of a task's page and the header above the conversation, for Joseph itself, show all three as the table below describes. You can also ask Joseph what a task is running with.
+
+A task in the list has less room, so its card shows a short label such as `claude-code · opus 5.5 · medium`: the harness, then the model and the effort the harness reports, or what the task was launched with until it has reported. A full model name is cut to its family and version, so `claude-opus-5-5` is `opus 5.5`. A choice left to the harness that it has not reported yet is left out. Hold the pointer over the label for the full one.
 
 | Shown | Meaning |
 | --- | --- |
@@ -227,11 +233,11 @@ The agent has a folder for this, apart from the folder it works in, so nothing i
 
 ### Attaching files
 
-You can attach files to a message, on the dashboard and in the message box of a task's page. Press the paperclip beside the box to choose them; on a phone that offers the photo library, the camera and your files. You can also drop files on the conversation, or paste them into the box: a screenshot on the clipboard is attached, and so are files copied in a file manager. Pasting text still pastes text.
+You can attach files to a message, on the dashboard and in the message box of a task's page. Press the paperclip beside the box to choose them; on a phone that offers the photo library, the camera and your files. You can also drop files on the conversation (on a task's page, on the terminal or the message box), or paste them into the box: a screenshot on the clipboard is attached, and so are files copied in a file manager. Pasting text still pastes text.
 
 Each file starts to upload at once and appears above the box with its name, its size and its progress. The cross beside it takes it off again. A message can be files with no text. It is not sent while a file is still uploading, and a file that was refused has to be taken off first. In the conversation your message shows its pictures small, and a click or tap opens one full screen; any other file is a button that downloads it.
 
-Joseph cannot open a file itself. It gets the name, type, size and place of each one, and passes the files to the task that does the work, which opens them from the server's disk. On a task's page the files go straight to that task.
+Joseph cannot open a file itself. It gets the name, type, size and place of each one, and passes the files to the task that does the work, which opens them from the server's disk. On a task's page the files go straight to that task, and the task's log shows the message as the task received it, with the list of files the server added at its end. If Joseph answers a message of files with an emoji, its log quotes your text, or the files' names when there was no text.
 
 A message takes 10 files of up to 25 MB each, of any type. Three environment variables change that (set them through `environment` in the NixOS module):
 
@@ -609,7 +615,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 
 ## Where things are kept
 
-- The database holds sessions, their logs, devices and push subscriptions, stashed drafts, the model and effort chosen under **Settings**, and each schedule's last and next run. Back it up with whatever you use.
+- The database holds sessions, their logs, devices and push subscriptions, stashed drafts, a record of each attached file (the file itself is in the uploads location), the model, effort and progress level chosen under **Settings**, and each schedule's last and next run. Back it up with whatever you use.
 - Agents run in a tmux server kept for them. `tmux -L joseph attach` shows them from a terminal (`tmux -L joseph-dev attach` for a server started from a checkout).
 - The vault (`paths.vault`) holds what is worth keeping, each kind in a folder of its own. So far that is `workspaces/`, the named workspaces, `artefacts/`, what tasks handed over when they completed, and `schedules/`, the schedule files. Sync it or back it up with whatever you use; see [Restoring a server](#restoring-a-server).
 - The uploads location (`paths.uploads`) holds the files you attached to messages, one folder for each. Nothing removes them; see [Attaching files](#attaching-files) for how to clear them. It is outside the vault, so back it up separately if you want the attachments kept.
@@ -625,6 +631,17 @@ The unit has `KillMode=process`, so a restart of `joseph.service` stops the serv
 - When a new version has other tools, the agent reads the list again after the bridge has connected. Its instructions are still the ones it was started with, so start a new conversation with Joseph after an update that changes them.
 - Each time a bridge connects again, the session's log gets a `bridge_reconnected` entry. After a restart, look for it on Joseph's page.
 - A session that was started by a version from before the bridge could reconnect loses its tools at the restart that installs this one, because its bridge is the old program. Start a new conversation with Joseph after that one update.
+
+### Updating to the version of 9 December 2026
+
+This version adds progress notes, emoji reactions, filtering the conversation by task, task search, attachments and the elapsed time of tasks. Before and after the update:
+
+- Three database migrations run by themselves when the server starts: `started_at` and `ended_at` on sessions (filled in for older sessions from their logs), `progress` on sessions, and the `attachments` table. Back up the database first if you want a way back.
+- Attachments are kept in a new directory, `paths.uploads` (`/var/lib/joseph/uploads` by default, `JOSEPH_UPLOADS_DIR` without NixOS). The service makes it at start. It is not in the vault, so add it to your backups if you want attachments kept, and keep it outside `paths.workspaces`, `paths.scratch` and every repository. Its limits are set through `environment` (see [Attaching files](#attaching-files)).
+- `JOSEPH_IDLE_WINDOW` is new and optional: notifications are now held while you use the app on any device.
+- Press **Reset conversation** once the server is back. Joseph's agent keeps the instructions it was started with, so only a new conversation learns about reactions, attachments, progress reports and the filter by task. Its tool list is read again when its bridge reconnects, so the new tools appear before that, without the instructions that say how to use them.
+- Workers already running keep their old instructions as well, so until they finish nothing tells them when to mark a note as important.
+- Agents started before the update keep Claude Code's faster wheel scrolling in the terminal until they are started again (see [The terminal](#the-terminal)).
 
 ## Restoring a server
 
