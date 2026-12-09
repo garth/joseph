@@ -160,8 +160,17 @@ defmodule JosephWeb.DashboardReactionsTest do
 
       # The choice is marked, the other is greyed, and neither can be pressed.
       assert has_element?(view, "#{options}[aria-label='Your answer']")
-      assert has_element?(view, "button#{options}-0[aria-pressed=true][disabled]")
-      assert has_element?(view, "button#{options}-1[aria-pressed=false][disabled].grayscale")
+
+      assert has_element?(
+               view,
+               "button#{options}-0[aria-pressed=true][disabled][data-state=chosen]"
+             )
+
+      assert has_element?(
+               view,
+               "button#{options}-1[aria-pressed=false][disabled][data-state=off]"
+             )
+
       assert has_element?(view, "#{options}-answer[role=status]", "You answered 👍 Yes.")
 
       # It is no message of the user's: the conversation still has one bubble.
@@ -171,7 +180,12 @@ defmodule JosephWeb.DashboardReactionsTest do
 
       # After a reload it is as it was.
       {:ok, again, _html} = live(conn, ~p"/")
-      assert has_element?(again, "button#{options}-0[aria-pressed=true][disabled]")
+
+      assert has_element?(
+               again,
+               "button#{options}-0[aria-pressed=true][disabled][data-state=chosen]"
+             )
+
       assert has_element?(again, "button#{options}-1[aria-pressed=false][disabled]")
       assert has_element?(again, "#{options}-answer", "You answered 👍 Yes.")
       refute render(again) =~ "user_reaction"

@@ -171,7 +171,7 @@ defmodule JosephWeb.DashboardLive do
                 data-projects={message.who == :joseph && Enum.join(message.projects, " ")}
                 style={project_bar_style(message.projects)}
                 class={[
-                  message.who == :user && message.reaction && "relative mb-5",
+                  bubble_room(message),
                   "max-w-[85%] rounded-2xl py-2 pr-3.5 text-sm leading-relaxed shadow-xs",
                   message.who == :user && "rounded-br-sm bg-primary pl-3.5 text-primary-content",
                   message.who == :joseph && "project-bar rounded-bl-sm bg-base-200 pl-4.5"
@@ -194,8 +194,9 @@ defmodule JosephWeb.DashboardLive do
                 <div :if={message.who == :joseph} class="markdown break-words">
                   {JosephWeb.Markdown.to_html(message.text)}
                 </div>
-                <%!-- The answers Joseph offers to this message, and under
-                the user's own message the emoji Joseph answered it with. --%>
+                <%!-- The answers Joseph offers to this message, on its bottom
+                right corner, and on the top left corner of the user's own
+                message the emoji Joseph answered it with. --%>
                 <.reaction_options
                   :if={message.options != []}
                   id={"#{id}-reactions"}
