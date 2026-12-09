@@ -30,13 +30,19 @@ defmodule Joseph.Terminal do
 
   The pane has one size, and every client shows it at that size. Any
   client may type and resize until one of them takes control; then only
-  that client can, until it lets go or leaves.
+  that client can, until it lets go or leaves. Control only means
+  something while more than one client is attached, so the process lets
+  it go when the clients come down to one, and tells them all how many
+  are attached whenever that changes. Clients are counted by their IDs,
+  so one client with two connections counts once.
 
   Messages to an attached process:
 
     * `{:terminal_output, session_id, bytes}`
     * `{:terminal_resized, session_id, cols, rows}`
     * `{:terminal_control, session_id, client_id | nil}`
+    * `{:terminal_clients, session_id, count}` when the number of clients
+      attached changes (the client that has just attached is not sent it)
     * `{:terminal_clipboard, session_id, text}` when a program has copied text
     * `{:terminal_clipboard_refused, session_id, :too_large}` when it copied
       more than a client is sent
@@ -76,8 +82,9 @@ defmodule Joseph.Terminal do
 
   @doc """
   Attaches the calling process as `client_id`. Returns
-  `{:ok, %{snapshot: bytes, cols: cols, rows: rows, controller: client_id | nil}}`,
-  or `{:error, :not_running}` when the session has no terminal.
+  `{:ok, %{snapshot: bytes, cols: cols, rows: rows, controller: client_id | nil,
+  clients: count}}`, where `clients` is the number of clients attached,
+  this one included, or `{:error, :not_running}` when the session has no terminal.
   """
   def attach(session_id, client_id) do
     with {:ok, pid} <- ensure_started(session_id) do
@@ -291,11 +298,19 @@ defmodule Joseph.Terminal do
         {:noreply, state}
 
       {{client_id, _monitor}, clients} ->
+        before = attached(state.clients)
         state = %{state | clients: clients}
         still_here? = Enum.any?(clients, fn {_pid, {id, _}} -> id == client_id end)
+        count = attached(clients)
+
+        if count != before, do: notify(state, {:terminal_clients, state.session_id, count})
+
+        # A lock with nobody else to keep out is let go, so that the one
+        # client left is back where it would be on its own.
+        controller_gone? = state.controller == client_id and not still_here?
 
         state =
-          if state.controller == client_id and not still_here?,
+          if state.controller != nil and (controller_gone? or count <= 1),
             do: set_controller(state, nil),
             else: state
 
@@ -383,14 +398,26 @@ defmodule Joseph.Terminal do
     cols = String.to_integer(modes["pane_width"])
     rows = String.to_integer(modes["pane_height"])
     monitor = Process.monitor(pid)
+    before = attached(state.clients)
+    clients = Map.put(state.clients, pid, {client_id, monitor})
+    count = attached(clients)
+
+    # The others hear of the new client; it learns the count from the reply.
+    if count != before, do: notify(state, {:terminal_clients, state.session_id, count})
 
     GenServer.reply(
       from,
       {:ok,
-       %{snapshot: snapshot(lines, modes), cols: cols, rows: rows, controller: state.controller}}
+       %{
+         snapshot: snapshot(lines, modes),
+         cols: cols,
+         rows: rows,
+         controller: state.controller,
+         clients: count
+       }}
     )
 
-    %{state | clients: Map.put(state.clients, pid, {client_id, monitor}), size: {cols, rows}}
+    %{state | clients: clients, size: {cols, rows}}
   end
 
   defp answered(state, {:capture, from, _client_id, _pid}, _error) do
@@ -469,6 +496,11 @@ defmodule Joseph.Terminal do
   end
 
   ## Helpers
+
+  # The number of clients attached, counted by ID.
+  defp attached(clients) do
+    clients |> Map.values() |> Enum.uniq_by(fn {id, _monitor} -> id end) |> length()
+  end
 
   defp may_drive?(%{controller: nil}, _client_id), do: true
   defp may_drive?(%{controller: controller}, client_id), do: controller == client_id

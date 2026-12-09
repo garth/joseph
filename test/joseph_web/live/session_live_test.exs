@@ -23,6 +23,26 @@ defmodule JosephWeb.SessionLiveTest do
     assert has_element?(view, "#terminal-#{task.id}[phx-hook=Terminal][data-token]")
   end
 
+  test "the terminal shows no control button until another window attaches, and the message box says what it is for",
+       %{conn: conn, task: task} do
+    {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
+
+    # The Terminal hook unhides the button when a second window attaches.
+    assert has_element?(view, "#terminal-#{task.id} [data-terminal-control][hidden]")
+
+    assert has_element?(
+             view,
+             "#input-body[aria-describedby=input-help][placeholder*='delivered when it is ready']"
+           )
+
+    assert has_element?(view, "#input-help", "never dropped")
+    assert has_element?(view, "#input-help", "not recorded")
+
+    view |> element("#cancel-session") |> render_click()
+    refute has_element?(view, "#input-form")
+    refute has_element?(view, "#input-help")
+  end
+
   test "shows the harness, model and effort, and what the harness reports",
        %{conn: conn, coordinator: coordinator, task: task} do
     {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
