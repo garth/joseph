@@ -54,6 +54,22 @@ defmodule JosephWeb.DashboardLiveTest do
     refute has_element?(view, "#messages .markdown", "Fix ticket X")
   end
 
+  test "the conversation's buttons have names when they are only icons", %{conn: conn} do
+    session = coordinator()
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    assert has_element?(
+             view,
+             "button#new-conversation[aria-label='New conversation'][title='New conversation']"
+           )
+
+    assert has_element?(
+             view,
+             "a#coordinator-session-link[aria-label='Terminal and log'][title='Terminal and log']" <>
+               "[href='/sessions/#{session.id}']"
+           )
+  end
+
   test "an empty message is not sent", %{conn: conn} do
     session = coordinator()
     {:ok, view, _html} = live(conn, ~p"/")

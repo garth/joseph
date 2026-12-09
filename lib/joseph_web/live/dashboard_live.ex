@@ -42,7 +42,9 @@ defmodule JosephWeb.DashboardLive do
           id="conversation"
           class="flex min-h-[60dvh] flex-col overflow-hidden rounded-xl bg-base-100 ring-1 ring-base-300 lg:min-h-0"
         >
-          <header class="flex items-center gap-3 border-b border-base-300 px-4 py-2.5">
+          <%!-- On a narrow screen the two buttons are icons only, so that they
+          stay on one line. Their names are in aria-label and title. --%>
+          <header class="flex h-12 items-center gap-1 border-b border-base-300 pl-4 pr-2">
             <h1 class="sr-only">Conversation with Joseph</h1>
             <.status :if={@coordinator} status={@coordinator.status} />
             <button
@@ -51,17 +53,23 @@ defmodule JosephWeb.DashboardLive do
               id="new-conversation"
               phx-click="new_conversation"
               data-confirm="Start a new conversation? Joseph will not remember this one. Tasks carry on."
-              class="ml-auto cursor-pointer text-xs text-base-content/60 transition hover:text-base-content"
+              aria-label="New conversation"
+              title="New conversation"
+              class={["ml-auto", header_button_class()]}
             >
-              <.icon name="hero-arrow-path-mini" class="size-3.5" /> New conversation
+              <.icon name="hero-arrow-path-mini" class="size-5 sm:size-4" />
+              <span class="hidden sm:inline">New conversation</span>
             </button>
             <.link
               :if={@coordinator}
               id="coordinator-session-link"
               navigate={~p"/sessions/#{@coordinator.id}"}
-              class="text-xs text-base-content/60 transition hover:text-base-content"
+              aria-label="Terminal and log"
+              title="Terminal and log"
+              class={header_button_class()}
             >
-              Terminal and log <.icon name="hero-arrow-right-mini" class="size-3.5" />
+              <.icon name="hero-arrow-right-mini" class="size-5 sm:size-4" />
+              <span class="hidden sm:inline">Terminal and log</span>
             </.link>
           </header>
 
@@ -369,4 +377,15 @@ defmodule JosephWeb.DashboardLive do
   end
 
   defp message_form, do: to_form(%{"body" => ""}, as: :message)
+
+  # A button in the conversation's header: a square with an icon on a narrow
+  # screen, and the icon with its words from `sm` up.
+  defp header_button_class do
+    [
+      "inline-flex h-9 min-w-9 shrink-0 cursor-pointer items-center justify-center gap-1.5",
+      "rounded-md px-2 text-xs whitespace-nowrap text-base-content/60 transition",
+      "hover:bg-base-200 hover:text-base-content active:scale-[0.97]",
+      "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+    ]
+  end
 end
