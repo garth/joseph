@@ -368,7 +368,7 @@ defmodule JosephWeb.DashboardLive do
         title="Stash draft (Ctrl+S)"
         class={draft_button_class()}
       >
-        <.icon name="hero-archive-box-arrow-down-mini" class="size-5" />
+        <.archive_box_plus_icon class="size-5" />
         <span :if={@count > 0} id="draft-stash-count" aria-hidden="true" class={draft_count_class()}>
           {@count}
         </span>
@@ -385,7 +385,7 @@ defmodule JosephWeb.DashboardLive do
         title="Restore a stashed draft"
         class={draft_button_class()}
       >
-        <.icon name="hero-inbox-stack-mini" class="size-5" />
+        <.icon name="hero-archive-box-solid" class="size-5" />
         <span id="drafts-count" aria-hidden="true" class={draft_count_class()}>
           {@count}
         </span>
