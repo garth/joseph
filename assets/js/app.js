@@ -24,7 +24,7 @@ import {Socket} from "phoenix"
 import {LiveSocket} from "phoenix_live_view"
 import {hooks as colocatedHooks} from "phoenix-colocated/joseph"
 import topbar from "../vendor/topbar"
-import {ScrollBottom, Composer, LocalTime, Visibility} from "./hooks"
+import {ScrollBottom, Composer, ImageViewer, LocalTime, Visibility} from "./hooks"
 import {TerminalHook} from "./terminal"
 import {Notifications, registerServiceWorker} from "./notifications"
 import {watchViewport} from "./viewport"
@@ -33,7 +33,7 @@ const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   params: {_csrf_token: csrfToken},
-  hooks: {...colocatedHooks, ScrollBottom, Composer, LocalTime, Visibility, Notifications, Terminal: TerminalHook},
+  hooks: {...colocatedHooks, ScrollBottom, Composer, ImageViewer, LocalTime, Visibility, Notifications, Terminal: TerminalHook},
 })
 
 // Show progress bar on live navigation and form submits

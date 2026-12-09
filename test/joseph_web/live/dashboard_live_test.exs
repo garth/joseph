@@ -127,6 +127,42 @@ defmodule JosephWeb.DashboardLiveTest do
     assert has_element?(view, "#message-form [phx-update=ignore] > #message-body")
   end
 
+  test "a picture in a message opens over the page, in the same window", %{conn: conn} do
+    session = coordinator()
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    file = "/files/#{session.id}/shot.png"
+    {:ok, _} = Tasks.notify_user(Sessions.get_session(session.id), "![The new page](#{file})")
+
+    # The picture is a link to its file, so the keyboard reaches it and it
+    # can still be opened in a new tab by hand. It does not ask for one.
+    picture = "#messages a.file-image[href='#{file}'][aria-haspopup=dialog]"
+    assert has_element?(view, picture <> " > img[src='#{file}'][alt='The new page']")
+    refute has_element?(view, "#messages a.file-image[target]")
+
+    # Any other link in a message still opens in a new tab.
+    {:ok, _} = Tasks.notify_user(Sessions.get_session(session.id), "[docs](https://example.com)")
+    assert has_element?(view, "#messages a[href='https://example.com'][target=_blank]")
+
+    # The browser opens and closes the dialog, so the server must leave it
+    # alone when it sends a change to the page.
+    assert has_element?(view, "#image-viewer[phx-hook=ImageViewer][phx-update=ignore]")
+    dialog = "#image-viewer > dialog[role=dialog][aria-modal=true][aria-label]"
+    assert has_element?(view, dialog <> ":not([open])")
+    assert has_element?(view, dialog <> " img#image-viewer-image[alt]")
+
+    assert has_element?(
+             view,
+             dialog <> " button#image-viewer-close[aria-label='Close the image']"
+           )
+
+    assert has_element?(
+             view,
+             dialog <> " a#image-viewer-original[target=_blank]",
+             "Open original"
+           )
+  end
+
   test "tasks appear, change and go as they do on the server", %{conn: conn} do
     session = coordinator()
     {:ok, view, _html} = live(conn, ~p"/")

@@ -291,6 +291,7 @@ defmodule JosephWeb.DashboardLive do
           </section>
         </aside>
       </div>
+      <.image_viewer />
     </Layouts.app>
     """
   end

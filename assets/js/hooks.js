@@ -144,3 +144,93 @@ export const Composer = {
     this.el.style.overflowY = wanted > limit ? "auto" : "hidden"
   },
 }
+
+// Shows a picture from the conversation full screen, in the same window.
+//
+// A picture in a message is a link to its file (a.file-image). A plain
+// click or Enter on it opens the dialog here; a click with Ctrl, Cmd or
+// Shift, or with the middle button, is left to the browser, which opens the
+// file as it would any link. The pictures come and go with the messages, so
+// the click is caught on the document.
+//
+// The dialog is a native modal one: the browser keeps the focus inside it
+// and the page behind out of reach. Its parent has phx-update="ignore", so
+// a change from the server leaves it open. It closes by its button, by
+// Escape and by a click on the dark part, and the focus goes back to the
+// picture that opened it. Escape is taken before LiveView hears of it, so
+// that it closes only the picture and not the tasks panel as well.
+export const ImageViewer = {
+  mounted() {
+    const dialog = this.el.querySelector("dialog")
+    const image = dialog.querySelector("img")
+    const original = dialog.querySelector("a")
+    const stage = dialog.querySelector("[data-image-viewer-stage]")
+    this.dialog = dialog
+
+    this.open = event => {
+      if (event.defaultPrevented || event.button !== 0) return
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+      const link = event.target.closest && event.target.closest("a.file-image")
+      // A browser without modal dialogs follows the link.
+      if (!link || typeof dialog.showModal !== "function") return
+      event.preventDefault()
+      if (dialog.open) return
+
+      const picture = link.querySelector("img")
+      this.opener = link
+      image.alt = picture ? picture.alt : ""
+      image.src = link.href
+      original.href = link.href
+      dialog.showModal()
+    }
+    document.addEventListener("click", this.open)
+
+    // A tap does not always give a link the focus, so the browser's own
+    // return of the focus is not relied on.
+    const closed = () => {
+      const opener = this.opener
+      this.opener = null
+      image.removeAttribute("src")
+      if (opener && opener.isConnected) opener.focus({preventScroll: true})
+    }
+    const close = () => {
+      dialog.close()
+      closed()
+    }
+
+    // The browser lets Tab leave a modal dialog for its own toolbar. Here it
+    // goes round the dialog's controls.
+    this.keys = event => {
+      if (!dialog.open) return
+      if (event.key === "Escape") {
+        event.preventDefault()
+        event.stopPropagation()
+        close()
+      } else if (event.key === "Tab") {
+        const stops = [...dialog.querySelectorAll("a[href], button")]
+        const edge = event.shiftKey ? stops[0] : stops[stops.length - 1]
+        if (document.activeElement !== edge && dialog.contains(document.activeElement)) return
+        event.preventDefault()
+        stops[event.shiftKey ? stops.length - 1 : 0].focus()
+      }
+    }
+    window.addEventListener("keydown", this.keys, true)
+
+    dialog.addEventListener("click", event => {
+      const button = event.target.closest("button")
+      if (button || event.target === dialog || event.target === stage) close()
+    })
+
+    // The browser closes the dialog itself at times, as a phone's back
+    // gesture may, and says so a moment after. If another picture has been
+    // opened by then, the news is no longer about the one on show.
+    dialog.addEventListener("close", () => {
+      if (!dialog.open) closed()
+    })
+  },
+  destroyed() {
+    document.removeEventListener("click", this.open)
+    window.removeEventListener("keydown", this.keys, true)
+    if (this.dialog.open) this.dialog.close()
+  },
+}
