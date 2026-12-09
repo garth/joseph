@@ -111,6 +111,43 @@ defmodule JosephWeb.SessionLive do
           <span :if={@workspace.path && @workspace.removed_at} class="text-warning">removed</span>
         </p>
 
+        <%!-- The start, the end and the time between them, written out so
+        that they can be read without a pointer. The time is time on the
+        clock: waiting for input and sitting idle count. --%>
+        <p
+          id="session-times"
+          class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-base-content/70"
+        >
+          <.icon name="hero-clock-mini" class="size-4" />
+          <%= if @session.started_at do %>
+            <span>Started <.clock id="session-started-at" at={@session.started_at} full /></span>
+            <span :if={queued_for(@session)} id="session-queued-for">
+              queued for {duration_label(queued_for(@session))}
+            </span>
+          <% else %>
+            <span>Created <.clock id="session-created-at" at={@session.created_at} full /></span>
+          <% end %>
+          <span :if={@session.ended_at}>
+            Ended <.clock id="session-ended-at" at={@session.ended_at} full />
+          </span>
+          <%= cond do %>
+            <% @session.started_at -> %>
+              <span>
+                {if @session.ended_at, do: "Took", else: "Running for"}
+                <.elapsed
+                  id="session-elapsed"
+                  from={@session.started_at}
+                  to={@session.ended_at}
+                  class="font-medium text-base-content"
+                />
+              </span>
+            <% @session.ended_at -> %>
+              <span id="session-never-started">never started</span>
+            <% true -> %>
+              <span id="session-waiting">waiting to start</span>
+          <% end %>
+        </p>
+
         <p :if={@session.pr_url} class="flex">
           <.pr_link id="pull-request" url={@session.pr_url} />
         </p>
@@ -373,6 +410,17 @@ defmodule JosephWeb.SessionLive do
       {:noreply, socket}
     else
       {:noreply, socket}
+    end
+  end
+
+  # A wait in the queue is only worth a mention when it was a real wait:
+  # a task that starts at once still starts a moment after it is created.
+  @queued_worth_saying 5
+
+  defp queued_for(%Session{} = session) do
+    case Session.queued_for(session) do
+      seconds when is_integer(seconds) and seconds > @queued_worth_saying -> seconds
+      _ -> nil
     end
   end
 
