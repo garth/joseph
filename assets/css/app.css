@@ -217,31 +217,31 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
 
 /* Reactions in the conversation (JosephWeb.ReactionComponents): Joseph's
    chip on a message from the user and the options it offers on its own.
-   A chip is a plain pill of its own surface, the theme's third base colour,
-   which differs from the panel and from both kinds of bubble in either
-   theme, and the emoji carries the colour. A thin ring of the panel's
-   colour cuts it out of the bubble it overlaps, and a soft shadow lifts it
-   off the panel. */
+   A chip is a pill of the panel's colour with a little of the primary
+   mixed in, lifted off what it sits on by a soft shadow, with no border or
+   ring. It is far paler than the user's primary bubble in the light theme
+   and far darker in the dark one, so Joseph's reaction on that bubble
+   stands apart from it as well as from the panel. */
 .reaction-chip {
-  background-color: var(--color-base-300);
+  background-color: color-mix(in oklab, var(--color-primary) 18%, var(--color-base-100));
   box-shadow:
-    0 0 0 2px var(--color-base-100),
-    0 1px 3px 1px rgb(0 0 0 / 0.14);
+    0 1px 2px rgb(0 0 0 / 0.12),
+    0 2px 6px -1px rgb(0 0 0 / 0.18);
 }
 
-/* An option that can be tapped grows a little and darkens under the
-   pointer, and shrinks when pressed. The chosen one is filled with the
-   primary colour. The others go flat and grey. A keyboard's focus is the
-   one outline a chip ever has. */
+/* An option that can be tapped grows a little and takes more of the
+   primary under the pointer, and shrinks when pressed. The chosen one is
+   filled with the primary colour. The others go flat and grey, with no
+   shadow. A keyboard's focus is the one outline a chip ever has. */
 .reaction-option[data-state="open"]:hover .reaction-chip {
-  background-color: color-mix(in oklab, var(--color-base-content) 10%, var(--color-base-300));
+  background-color: color-mix(in oklab, var(--color-primary) 28%, var(--color-base-100));
   transform: scale(1.06);
 }
 .reaction-option[data-state="open"]:active .reaction-chip { transform: scale(0.94); }
 .reaction-option[data-state="chosen"] .reaction-chip { background-color: var(--color-primary); }
 .reaction-option[data-state="off"] .reaction-chip {
-  background-color: color-mix(in oklab, var(--color-base-300) 45%, var(--color-base-200));
-  box-shadow: 0 0 0 2px var(--color-base-100);
+  background-color: var(--color-base-200);
+  box-shadow: none;
 }
 .reaction-option[data-state="off"] .emoji { filter: grayscale(1); opacity: 0.4; }
 .reaction-option:focus-visible .reaction-chip {
