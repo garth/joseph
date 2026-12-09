@@ -199,6 +199,10 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
 #message-composer.has-text ~ #drafts :is([data-restore], #drafts-list),
 #message-composer:not(.has-text) ~ #drafts [data-stash] { display: none; }
 
+/* While the task list is searched, the line for an empty list stays hidden:
+   another says that nothing matches. */
+#tasks[data-searching] > #tasks-empty { display: none; }
+
 /* A picture shown full screen (the image_viewer component). It fades in,
    unless the device asks for less motion. */
 @keyframes image-viewer-in { from { opacity: 0; } }

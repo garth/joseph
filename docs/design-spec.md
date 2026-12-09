@@ -119,6 +119,7 @@ Every page needs a logged-in device, except the login page.
 | `/health` | The health check, which is outside the router and needs no login |
 
 - The task list is newest first and twenty to a page, with the page in the address (`?page=2`, and `archived=1` to include archived tasks). A task that waits for someone and is not on the page shown is listed above it. A new task joins the first page at once; any other page stays as it is and offers the new ones.
+- The task list has a search (`search=` in the address, alongside `page` and `archived`). It is done in the database across all tasks: every word of the text has to be in the task's name, its workspace's repository or branch, or a named workspace's name, case aside, with LIKE wildcards in the text taken as plain characters. Status is not searched, since its words are common enough to flood a search for a name. The search respects the archived setting, pages within its results, starts again at the first page when the text changes, and filters the waiting tasks shown above the page too.
 - The conversation and a session's log stay at their end as items arrive. While the reader is scrolled back they stay put, and a button goes to the end and counts what has arrived since, leaving out the reader's own messages.
 - The conversation's message box can stash a draft and take one back (see `drafts` in the [Data model](#data-model)).
 - Tasks and Joseph's messages are coloured by project (see [Projects and their colours](#joseph-and-the-delegation-policy)).
