@@ -219,10 +219,12 @@ defmodule JosephWeb.SessionLive do
                   >
                     Paste
                   </button>
+                  <%!-- Shown by the Terminal hook only while another window is attached. --%>
                   <button
                     type="button"
                     data-terminal-control
-                    class="cursor-pointer rounded px-2 py-0.5 ring-1 ring-white/20 transition hover:bg-white/10"
+                    hidden
+                    class="cursor-pointer whitespace-nowrap rounded px-2 py-0.5 ring-1 ring-white/20 transition hover:bg-white/10"
                   >
                     Take control
                   </button>
@@ -250,13 +252,21 @@ defmodule JosephWeb.SessionLive do
                 name={@form[:body].name}
                 rows="1"
                 phx-hook="Composer"
-                placeholder="Send a message to this session. It is delivered when the current turn ends."
+                aria-describedby="input-help"
+                placeholder="Message the agent: logged, and delivered when it is ready"
                 class="max-h-40 min-h-10 flex-1 resize-none rounded-lg bg-base-100 px-3 py-2 text-sm outline-none ring-1 ring-base-300 transition focus:ring-primary"
               >{Phoenix.HTML.Form.normalize_value("textarea", @form[:body].value)}</textarea>
               <.action id="input-send" variant="primary" type="submit" class="h-10">
                 <.icon name="hero-paper-airplane" class="size-4" /> Send
               </.action>
             </.form>
+            <p
+              :if={@session.status not in ~w(completed failed cancelled archived)}
+              id="input-help"
+              class="px-1 text-xs text-base-content/60"
+            >
+              A message here is queued, recorded in the log and never dropped. Typing in the terminal goes straight to the program as keystrokes and is not recorded.
+            </p>
           </section>
 
           <section class="min-w-0 space-y-4">
