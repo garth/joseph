@@ -137,7 +137,7 @@ defmodule Joseph.CoordinatorTest do
       Harness.context(session).instructions |> String.split() |> Enum.join(" ")
 
     # What the user asks for in a message.
-    assert instructions =~ "start_task takes harness, model and effort."
+    assert instructions =~ "start_task and create_schedule take harness, model and effort."
     assert instructions =~ "Give them when the user asks for them"
 
     # A rule in AGENTS.md, which comes with the instructions.
