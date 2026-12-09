@@ -31,12 +31,21 @@ defmodule JosephWeb.Layouts do
     default: nil,
     doc: "the current [scope](https://hexdocs.pm/phoenix/scopes.html)"
 
+  attr :fill, :boolean,
+    default: false,
+    doc: "makes the page as tall as the screen, for a page that scrolls inside itself"
+
+  slot :actions, doc: "a page's own buttons, shown in the header before the settings link"
   slot :inner_block, required: true
 
   def app(assigns) do
     ~H"""
-    <div id="app" phx-hook="Visibility" class="flex min-h-dvh flex-col">
-      <header class="sticky top-0 z-20 border-b border-base-300 bg-base-100/90 backdrop-blur">
+    <div
+      id="app"
+      phx-hook="Visibility"
+      class={["flex flex-col", if(@fill, do: "app-fill overflow-hidden", else: "min-h-dvh")]}
+    >
+      <header class="sticky top-0 z-20 shrink-0 border-b border-base-300 bg-base-100/90 backdrop-blur">
         <div class="mx-auto flex h-12 w-full max-w-7xl items-center gap-4 px-4">
           <.link
             navigate={~p"/"}
@@ -49,19 +58,22 @@ defmodule JosephWeb.Layouts do
               class="size-7 transition group-hover:rotate-6"
             /> Joseph
           </.link>
-          <.link
-            navigate={~p"/settings"}
-            id="nav-settings"
-            title="Settings"
-            class="ml-auto grid size-9 place-items-center rounded-md text-base-content/70 transition hover:bg-base-200 hover:text-base-content"
-          >
-            <.icon name="hero-cog-6-tooth" class="size-5" />
-            <span class="sr-only">Settings</span>
-          </.link>
+          <div class="ml-auto flex items-center gap-1">
+            {render_slot(@actions)}
+            <.link
+              navigate={~p"/settings"}
+              id="nav-settings"
+              title="Settings"
+              class="grid size-9 place-items-center rounded-md text-base-content/70 transition hover:bg-base-200 hover:text-base-content"
+            >
+              <.icon name="hero-cog-6-tooth" class="size-5" />
+              <span class="sr-only">Settings</span>
+            </.link>
+          </div>
         </div>
       </header>
 
-      <main class="mx-auto w-full max-w-7xl flex-1 px-4 py-4">
+      <main class={["mx-auto w-full max-w-7xl flex-1 px-4 py-4", @fill && "flex min-h-0 flex-col"]}>
         {render_slot(@inner_block)}
       </main>
     </div>

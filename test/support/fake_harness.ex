@@ -19,6 +19,12 @@ defmodule Joseph.Harness.Fake do
   def fail(operations), do: put(:fail, operations)
   def exited(exited?), do: put(:exited, exited?)
 
+  @doc "Makes the adapter one that takes a message in the middle of a turn."
+  def mid_turn(mid_turn?), do: put(:mid_turn, mid_turn?)
+
+  @doc "Makes `interject/2` answer `{:hold, reason}`, or stops that with `nil`."
+  def hold(reason), do: put(:hold, reason)
+
   @impl true
   def start(session, brief, _context) do
     with :ok <- record(:start, session, brief), do: {:ok, "native-" <> session.id}
@@ -29,6 +35,13 @@ defmodule Joseph.Harness.Fake do
 
   @impl true
   def send(session, input), do: record(:send, session, input)
+
+  @impl true
+  def interject(session, input) do
+    with :ok <- record(:interject, session, input) do
+      if reason = config()[:hold], do: {:hold, reason}, else: :ok
+    end
+  end
 
   @impl true
   def interrupt(session), do: record(:interrupt, session, nil)
@@ -43,7 +56,14 @@ defmodule Joseph.Harness.Fake do
   def status(_session), do: if(config()[:exited], do: :exited, else: :running)
 
   @impl true
-  def capabilities, do: %{mcp: true, resume: true, structured_output: false}
+  def capabilities do
+    %{
+      mcp: true,
+      resume: true,
+      structured_output: false,
+      mid_turn_input: config()[:mid_turn] == true
+    }
+  end
 
   @impl true
   def options do

@@ -28,7 +28,7 @@ defmodule JosephWeb.SessionLive do
 
       socket =
         socket
-        |> assign(:page_title, session.name || session.kind)
+        |> assign(:page_title, session_title(session))
         |> assign(:terminal_token, TerminalChannel.token(id))
         |> assign(:form, message_form())
         |> assign(:last_seq, events |> Enum.map(& &1.seq) |> Enum.max(fn -> 0 end))
@@ -58,10 +58,10 @@ defmodule JosephWeb.SessionLive do
             <.icon name="hero-arrow-left-mini" class="size-5" />
             <span class="sr-only">Back to the dashboard</span>
           </.link>
-          <h1 class="text-lg font-semibold tracking-tight">{@session.name || @session.kind}</h1>
+          <h1 class="text-lg font-semibold tracking-tight">{session_title(@session)}</h1>
           <.status status={@session.status} />
           <span class="text-xs text-base-content/60">
-            {@session.kind}<span :if={@session.harness} id="session-settings"> · {settings_label(@session)}</span>
+            {session_kind(@session)}<span :if={@session.harness} id="session-settings">{if session_kind(@session), do: " · "}{settings_label(@session)}</span>
           </span>
 
           <div class="ml-auto flex items-center gap-2">
@@ -331,6 +331,12 @@ defmodule JosephWeb.SessionLive do
     |> assign(:files, Joseph.Files.list(session.id))
   end
 
+  # The kind of session, shown before its harness, model and effort. The
+  # coordinator's kind is left out, because the heading already says it is
+  # Joseph.
+  defp session_kind(%Session{kind: "coordinator"}), do: nil
+  defp session_kind(%Session{kind: kind}), do: kind
+
   defp file_size(bytes) when bytes < 1024, do: "#{bytes} B"
   defp file_size(bytes) when bytes < 1024 * 1024, do: "#{Float.round(bytes / 1024, 1)} kB"
   defp file_size(bytes), do: "#{Float.round(bytes / (1024 * 1024), 1)} MB"
@@ -341,6 +347,10 @@ defmodule JosephWeb.SessionLive do
 
   defp event_title(%{type: "status_changed"} = event), do: "Status: #{get(event, "to")}"
   defp event_title(%{type: "input_queued"} = event), do: "Message from #{who(event.sender)}"
+  defp event_title(%{type: "input_sent"}), do: "Message typed in during the turn"
+  defp event_title(%{type: "input_held"}), do: "Message waiting"
+  defp event_title(%{type: "input_undelivered"}), do: "Message not delivered"
+  defp event_title(%{type: "input_requeued"}), do: "Message queued again"
   defp event_title(%{type: "user_notified"}), do: "Said to the user"
   defp event_title(%{type: "policy_decision"} = event), do: "Policy: #{get(event, "decision")}"
 
@@ -355,6 +365,7 @@ defmodule JosephWeb.SessionLive do
   defp event_title(%{type: "completion_refused"} = event) do
     case get(event, "reason") do
       "work_not_saved" -> "Completion refused: work not committed and pushed"
+      "unread_input" -> "Completion refused: unread messages"
       _ -> "Completion refused"
     end
   end
@@ -363,8 +374,17 @@ defmodule JosephWeb.SessionLive do
 
   defp event_detail(%{type: "status_changed"} = event), do: get(event, "reason")
 
-  defp event_detail(%{type: type} = event) when type in ~w(input_queued input_delivered),
-    do: get(event, "body")
+  defp event_detail(%{type: type} = event)
+       when type in ~w(input_queued input_sent input_undelivered),
+       do: get(event, "body")
+
+  # An input that was delivered when the turn ended has no body here: the
+  # event that says it was typed in has it.
+  defp event_detail(%{type: "input_delivered"} = event),
+    do: get(event, "body") || get(event, "reason")
+
+  defp event_detail(%{type: type} = event) when type in ~w(input_held input_requeued),
+    do: get(event, "reason")
 
   defp event_detail(%{type: "user_notified"} = event), do: get(event, "message")
   defp event_detail(%{type: "progress"} = event), do: get(event, "message")

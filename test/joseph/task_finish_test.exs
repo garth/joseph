@@ -10,7 +10,7 @@ defmodule Joseph.TaskFinishTest do
   alias Joseph.Paths
   alias Joseph.Policy
   alias Joseph.Sessions
-  alias Joseph.Sessions.Session
+  alias Joseph.Sessions.{Input, Session}
   alias Joseph.Tasks
   alias Joseph.Workspaces
 
@@ -156,6 +156,38 @@ defmodule Joseph.TaskFinishTest do
       assert status(task) == "running"
 
       push(workspace)
+      assert {:ok, %Session{status: "completed"}} = Tasks.complete_task(task, %{outcome: "done"})
+    end
+
+    test "a message the task has not read stops it after the worktree is in order",
+         %{coordinator: coordinator} = context do
+      add_remote(context)
+      {task, workspace} = repo_task(coordinator)
+      commit(workspace)
+      {:ok, %Input{state: "queued"}} = Tasks.send_to_task(coordinator, task.id, "one more thing")
+
+      # The worktree is checked first, and the message stays unread.
+      assert {:error, {:work_not_saved, %{unpushed: 1}}} =
+               Tasks.complete_task(task, %{outcome: "done"})
+
+      assert [_brief, %Input{body: "one more thing", state: "queued"}] =
+               Sessions.list_inputs(task.id)
+
+      # With the work pushed, the session server refuses for the message.
+      push(workspace)
+
+      assert {:error, {:unread_input, [%Input{body: "one more thing"}]}} =
+               Tasks.complete_task(task, %{outcome: "done"})
+
+      assert status(task) == "running"
+      refute "task_completed" in types(task)
+
+      reasons =
+        for %{type: "completion_refused", payload: payload} <- Sessions.list_events(task.id),
+            do: payload["reason"] || payload[:reason]
+
+      assert reasons == ["work_not_saved", "unread_input"]
+
       assert {:ok, %Session{status: "completed"}} = Tasks.complete_task(task, %{outcome: "done"})
     end
 
