@@ -420,6 +420,58 @@ defmodule JosephWeb.JosephComponents do
   end
 
   @doc """
+  The latest progress note of a task: the `progress` event a worker wrote
+  with `report_progress`. A note marked as important has a flag and a
+  stronger colour. With `clamp` the note is cut to two lines, for a card.
+  A long word or address breaks, so the note never grows wider than what
+  holds it.
+  """
+  attr :id, :string, required: true
+  attr :note, :map, required: true
+  attr :clamp, :boolean, default: false
+  attr :class, :any, default: nil
+
+  def progress_note(assigns) do
+    assigns = assign(assigns, :important?, assigns.note.payload["important"] == true)
+
+    ~H"""
+    <p
+      id={@id}
+      data-important={@important? && "true"}
+      class={["flex items-start gap-1.5 text-xs text-base-content/60", @class]}
+    >
+      <.icon
+        name={if(@important?, do: "hero-flag-mini", else: "hero-chat-bubble-left-ellipsis-mini")}
+        class={
+          if(@important?,
+            do: "mt-px size-3.5 shrink-0 text-warning",
+            else: "mt-px size-3.5 shrink-0"
+          )
+        }
+      />
+      <span class="sr-only">{if(@important?, do: "Important note:", else: "Latest note:")}</span>
+      <span
+        phx-no-format
+        class={[
+          "min-w-0 flex-1 break-words [overflow-wrap:anywhere]",
+          @clamp && "line-clamp-2",
+          !@clamp && "whitespace-pre-wrap",
+          @important? && "text-base-content/90"
+        ]}
+      >{@note.payload["message"]}</span>
+      <.clock id={"#{@id}-at"} at={@note.inserted_at} class="shrink-0" />
+    </p>
+    """
+  end
+
+  @doc """
+  Whether a session's latest progress note is still news: it is while the
+  session is open. A closed one has its report, which says more.
+  """
+  def progress_note?(%{status: status}, note),
+    do: note != nil and status in ~w(starting running waiting_input idle)
+
+  @doc """
   A time. It is rendered in UTC and the browser rewrites it in the
   reader's time zone.
   """

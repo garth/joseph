@@ -353,6 +353,39 @@ defmodule JosephWeb.DashboardLiveTest do
     assert has_element?(view, "#coordinator-settings", "effort medium (default)")
   end
 
+  test "a task's card shows its latest progress note while it is open", %{conn: conn} do
+    session = coordinator()
+    {:ok, quiet} = Tasks.start_task(session, %{brief: "a", name: "quiet"})
+    {:ok, task} = Tasks.start_task(session, %{brief: "b", name: "busy"})
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    refute has_element?(view, "#task-#{task.id}-note")
+
+    # The note arrives live, and the next one takes its place.
+    {:ok, _} = Tasks.report_progress(task, "Schema migrated")
+    assert has_element?(view, "#task-#{task.id}-note", "Schema migrated")
+    refute has_element?(view, "#task-#{task.id}-note[data-important]")
+
+    long = "Rewriting " <> String.duplicate("averyveryverylongword", 20)
+    {:ok, _} = Tasks.report_progress(task, long, nil, important: true)
+    assert has_element?(view, "#task-#{task.id}-note[data-important]", long)
+    refute has_element?(view, "#task-#{task.id}-note", "Schema migrated")
+
+    # A long note is cut to two lines and breaks inside a word, so the
+    # card keeps its width.
+    assert has_element?(view, "#task-#{task.id}-note span.line-clamp-2.break-words")
+    assert has_element?(view, "#task-#{task.id}-note time[phx-hook=LocalTime]")
+    refute has_element?(view, "#task-#{quiet.id}-note")
+
+    # A page opened later shows it too.
+    {:ok, later, _html} = live(conn, ~p"/")
+    assert has_element?(later, "#task-#{task.id}-note[data-important]", long)
+
+    # A finished task has its report, so the note goes.
+    {:ok, _} = Tasks.complete_task(task, %{outcome: "done"})
+    refute has_element?(view, "#task-#{task.id}-note")
+  end
+
   test "a task with a pull request shows it as a link beside the task", %{conn: conn} do
     session = coordinator()
     {:ok, plain} = Tasks.start_task(session, %{brief: "a", name: "plain"})

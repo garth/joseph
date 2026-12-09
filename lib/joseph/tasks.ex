@@ -416,12 +416,31 @@ defmodule Joseph.Tasks do
 
   ## Used by workers, about themselves
 
-  def report_progress(%Session{} = caller, message, details \\ nil) do
-    Sessions.append_event(caller.id, %{
-      type: "progress",
-      sender: sender(caller),
-      payload: %{message: message, details: details}
-    })
+  @doc """
+  Records a progress note on the caller's own log, where the web app shows
+  the latest one on the task's card and page.
+
+  A routine note goes no further, so it costs the session upstream no
+  turn. With `important: true` the note is also sent upstream at once as a
+  `task_progress` report, once for each note.
+  """
+  def report_progress(%Session{} = caller, message, details \\ nil, opts \\ []) do
+    important? = opts[:important] == true
+
+    with {:ok, event} <-
+           Sessions.append_event(caller.id, %{
+             type: "progress",
+             sender: sender(caller),
+             payload: %{message: message, details: details, important: important?}
+           }) do
+      if important? do
+        payload = %{message: message, details: details}
+        key = "task_progress:#{caller.id}:#{event.seq}"
+        notify_upstream(caller, "task_progress", payload, key)
+      end
+
+      {:ok, event}
+    end
   end
 
   @doc """

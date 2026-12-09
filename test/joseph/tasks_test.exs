@@ -135,6 +135,91 @@ defmodule Joseph.TasksTest do
                Tasks.report_progress(task, "halfway")
     end
 
+    test "a routine progress note is sent to nobody", %{coordinator: coordinator} do
+      task = start_running_task(coordinator)
+      before = Sessions.list_inputs(coordinator.id)
+
+      assert {:ok, %Event{payload: %{"important" => false}}} =
+               Tasks.report_progress(task, "tests written")
+
+      assert {:ok, _} =
+               Joseph.MCP.Tools.call(task, "report_progress", %{"message" => "tests pass"})
+
+      assert Sessions.list_inputs(coordinator.id) == before
+    end
+
+    test "an important progress note goes upstream at once, once for each note",
+         %{coordinator: coordinator} do
+      task = start_running_task(coordinator)
+      before = length(Sessions.list_inputs(coordinator.id))
+
+      assert {:ok, %{event: %{seq: seq, payload: %{"important" => true}}}} =
+               Joseph.MCP.Tools.call(task, "report_progress", %{
+                 "message" => "The brief's importer does not exist, so I am building it.",
+                 "details" => %{"files" => 12},
+                 "important" => true
+               })
+
+      input = last_input(coordinator.id)
+      assert input.sender == "session/" <> task.id
+      assert input.idempotency_key == "task_progress:#{task.id}:#{seq}"
+
+      assert %{
+               "type" => "task_progress",
+               "task" => %{"id" => task_id, "name" => "fix-x"},
+               "payload" => %{
+                 "message" => "The brief's importer does not exist, so I am building it.",
+                 "details" => %{"files" => 12}
+               }
+             } = Jason.decode!(input.body)
+
+      assert task_id == task.id
+      assert length(Sessions.list_inputs(coordinator.id)) == before + 1
+
+      # The task carries on: the note asks for nothing.
+      assert %Session{status: "running", attention: nil} = Sessions.get_session(task.id)
+
+      # A second important note is a report of its own.
+      assert {:ok, _} = Tasks.report_progress(task, "Importer built.", nil, important: true)
+      assert length(Sessions.list_inputs(coordinator.id)) == before + 2
+    end
+
+    test "latest_progress gives the last note of each session that has one",
+         %{coordinator: coordinator} do
+      one = start_running_task(coordinator)
+      {:ok, two} = Tasks.start_task(coordinator, %{brief: "b", name: "two"})
+      {:ok, silent} = Tasks.start_task(coordinator, %{brief: "c", name: "silent"})
+
+      {:ok, _} = Tasks.report_progress(one, "first")
+      {:ok, _} = Tasks.report_progress(one, "second")
+      {:ok, _} = Tasks.report_progress(two, "only", nil, important: true)
+
+      notes = Sessions.latest_progress([one.id, two.id, silent.id])
+
+      assert %{payload: %{"message" => "second"}} = notes[one.id]
+      assert %{payload: %{"message" => "only", "important" => true}} = notes[two.id]
+      refute Map.has_key?(notes, silent.id)
+      assert Sessions.latest_progress([]) == %{}
+    end
+
+    test "the instructions say where a progress note goes", %{coordinator: coordinator} do
+      task = start_running_task(coordinator)
+
+      joseph = Joseph.Coordinator.instructions()
+      assert joseph =~ "task_stalled or task_progress"
+      assert joseph =~ "A task_progress report is a progress note"
+      assert joseph =~ ~r/one\s+or two lines/
+      assert joseph =~ "Stay quiet"
+
+      worker = Joseph.Harness.context(task).instructions
+      assert worker =~ "Set important to true"
+      assert worker =~ "latest note on the task's card and page"
+
+      tool = Enum.find(Joseph.MCP.Tools.list(task), &(&1.name == "report_progress"))
+      assert tool.description =~ "Set important to true"
+      assert tool.inputSchema.properties.important.type == "boolean"
+    end
+
     test "request_input waits and passes the question to Joseph",
          %{coordinator: coordinator} do
       task = start_running_task(coordinator)
