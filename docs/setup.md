@@ -172,6 +172,16 @@ The task's page in the web app does not show this log. It shows the terminal and
 
 The terminal on a task's page is the agent's own. Any number of browsers can watch it. **Take control** makes yours the only one that can type and resize until you release it. Hold Shift to select text with the mouse when the program in the terminal is using the mouse itself.
 
+Copy and paste work with the browser's clipboard:
+
+- Claude Code uses the mouse itself. Drag over text in it and it copies the selection when you let go; Joseph passes the copy on to your browser's clipboard, and the bar above the terminal says how many characters were copied. Anything else a program in the terminal copies, to a tmux buffer or with an OSC 52 sequence, arrives the same way.
+- Shift and drag selects in the browser instead, and copies when you let go. So does a double click on a word where the program is not using the mouse. A selection made this way covers what is on screen and the scrollback the page holds; a full-screen program such as Claude Code keeps its own history, so scroll and select inside it without Shift.
+- Paste with the keyboard (Ctrl+V, or Cmd+V on a Mac), the browser's menu or the **Paste** button. A paste of several lines goes in as one piece when the program has asked for bracketed paste, as Claude Code and most shells do, so nothing runs until you press Enter. One paste can be up to 1 MB.
+- **Copy** on the bar copies the selection if there is one and otherwise the whole screen as it shows. On a phone, where you cannot drag over the terminal, use **Copy** for the screen and **Paste** for the clipboard.
+- Some browsers, Safari on an iPhone among them, only let a page write to the clipboard right after a tap. When that happens the button reads **Copy ready**: tap it and the text is on the clipboard. The same happens when the page was in the background at the time of the copy.
+
+A program in the terminal can put text on your clipboard but cannot read it. The clipboard is read only when you paste. tmux's paste buffers belong to Joseph's whole tmux server, so a copy made in one task's terminal also reaches the terminal of any other task you have open.
+
 ## Delegation policy: AGENTS.md
 
 The coordinator's policy is `AGENTS.md` in the config folder (`paths.config`, or `JOSEPH_CONFIG_DIR`). Without a file, the starter template in `priv/templates/AGENTS.md` applies. The front matter is enforced by the server and the text below it is guidance for the coordinator. An edit to the front matter takes effect on the next task. A file the server cannot read as a policy, or one that names a model or effort its harness does not take, stops new tasks until it is fixed.
