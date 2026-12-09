@@ -210,6 +210,46 @@ defmodule JosephWeb.JosephComponents do
     {:safe, parts}
   end
 
+  @doc """
+  A link to a task's pull request, which opens in a new tab. Only an
+  `http` or `https` address is made into a link.
+  """
+  attr :url, :string, required: true
+  attr :id, :string, required: true
+  attr :class, :any, default: nil
+
+  def pr_link(assigns) do
+    ~H"""
+    <a
+      :if={Joseph.Workspaces.web_address(@url)}
+      id={@id}
+      href={@url}
+      target="_blank"
+      rel="noopener noreferrer"
+      title={@url}
+      class={[
+        "inline-flex min-w-0 items-center gap-1.5 text-xs text-primary transition hover:underline hover:underline-offset-2",
+        @class
+      ]}
+    >
+      <.icon name="hero-arrow-top-right-on-square-mini" class="size-3.5 shrink-0" />
+      <span class="truncate">{pr_label(@url)}</span>
+    </a>
+    """
+  end
+
+  @doc """
+  A pull request's address in a few words: `Pull request #12` when the
+  address ends in a number, as GitHub's and most others do, and
+  `Pull request` otherwise.
+  """
+  def pr_label(url) do
+    case Regex.run(~r{/(?:pull|pulls|merge_requests|pull-requests)/(\d+)/?(?:[?#].*)?$}, url) do
+      [_, number] -> "Pull request ##{number}"
+      nil -> "Pull request"
+    end
+  end
+
   @doc "A workspace in a few words: the repository and branch, or the kind of area."
   def workspace_label(nil), do: nil
   def workspace_label(%{type: "repo", repo: repo, branch: branch}), do: "#{repo} · #{branch}"

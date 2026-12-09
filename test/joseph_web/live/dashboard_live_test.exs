@@ -76,7 +76,7 @@ defmodule JosephWeb.DashboardLiveTest do
     {:ok, view, _html} = live(conn, ~p"/")
 
     assert has_element?(view, "#coordinator-session-link .hero-command-line-mini")
-    assert has_element?(view, "a#task-#{task.id} .hero-command-line-mini")
+    assert has_element?(view, "a#task-#{task.id}-link .hero-command-line-mini")
   end
 
   test "an empty message is not sent", %{conn: conn} do
@@ -300,6 +300,33 @@ defmodule JosephWeb.DashboardLiveTest do
 
     :ok = Sessions.signal(session.id, "turn_ended", %{"effort" => "medium"})
     assert has_element?(view, "#coordinator-settings", "effort medium (default)")
+  end
+
+  test "a task with a pull request shows it as a link beside the task", %{conn: conn} do
+    session = coordinator()
+    {:ok, plain} = Tasks.start_task(session, %{brief: "a", name: "plain"})
+    {:ok, task} = Tasks.start_task(session, %{brief: "b", name: "with-pr"})
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    refute has_element?(view, "#task-#{task.id}-pr")
+
+    url = "https://github.com/example/app/pull/7"
+    {:ok, _} = Tasks.complete_task(task, %{outcome: "done", pr_url: url})
+
+    assert has_element?(
+             view,
+             ~s(#task-#{task.id}-pr[href="#{url}"][target="_blank"]),
+             "Pull request #7"
+           )
+
+    # The link to the session does not hold the link to the pull request.
+    assert has_element?(view, ~s(#task-#{task.id}-link[href="/sessions/#{task.id}"]))
+    refute has_element?(view, "#task-#{task.id}-link #task-#{task.id}-pr")
+    refute has_element?(view, "#task-#{plain.id}-pr")
+
+    # A page opened later shows it too.
+    {:ok, view, _html} = live(conn, ~p"/")
+    assert has_element?(view, "#task-#{task.id}-pr", "Pull request #7")
   end
 
   test "a new conversation replaces the coordinator", %{conn: conn} do

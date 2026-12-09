@@ -14,6 +14,7 @@ Pre-MVP. Phase 1 (the core loop) is built:
 - Coordinator session with the AGENTS.md delegation policy enforced by the server
 - LiveView dashboard and session page with a shared terminal. The coordinator's replies are shown as Markdown, and the app follows the device's light or dark setting
 - The harness, model and effort of every session, shown in the app and in the task tools. You can choose them for one task in conversation, set defaults in the policy, and write standing rules for the coordinator in AGENTS.md
+- A standing rule for tasks in a repository: commit on the task's branch, push it, open a pull request and leave the merging to you. The server does not complete a task whose work is not committed and pushed, and each task's pull request is a link in the app. `workspaces.repo_finish` in AGENTS.md changes the rule
 - A files area for each task, where a worker puts what you should open (a screenshot, a report, a page), served to logged-in browsers and shown in the conversation
 - Login by a link from the terminal (a QR code, an address, or a short code to type, which an installed app needs) or an optional password
 - Web Push notifications, held back from a device that already has the news on screen, and an installable web app

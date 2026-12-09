@@ -26,6 +26,13 @@ defmodule Joseph.Policy do
     * `delegation.max_concurrent`: how many tasks may be in a turn at
       once. `0` means no limit.
     * `workspaces.default` and `workspaces.scratch_ttl`
+    * `workspaces.repo_finish`: how a task in a `repo` workspace has to
+      end. `pull-request` (the default) and `push` put the rule in the
+      worker's instructions and make `complete_task` refuse while the
+      worktree holds work that is not committed and pushed.
+      `pull-request` also asks for a pull request. `none` gives no rule
+      and refuses nothing; work left in the worktree is still named in
+      the report.
 
   A model or effort its harness does not take makes the file invalid, so a
   slip is found when the file is read and not when a task is launched.
@@ -39,6 +46,7 @@ defmodule Joseph.Policy do
 
   @reuse ~w(new per-workspace per-topic)
   @when_busy ~w(queue new-session ask)
+  @repo_finish ~w(pull-request push none)
 
   defstruct default_harness: "claude-code",
             default_model: nil,
@@ -51,6 +59,7 @@ defmodule Joseph.Policy do
             max_concurrent: 4,
             default_workspace: "scratch",
             scratch_ttl: 7 * 24 * 60 * 60,
+            repo_finish: "pull-request",
             body: "",
             version: nil
 
@@ -98,7 +107,9 @@ defmodule Joseph.Policy do
         max_concurrent: count(delegation, "delegation.max_concurrent", defaults.max_concurrent),
         default_workspace:
           one_of(workspaces, "workspaces.default", ~w(scratch), defaults.default_workspace),
-        scratch_ttl: duration(workspaces, "workspaces.scratch_ttl", defaults.scratch_ttl)
+        scratch_ttl: duration(workspaces, "workspaces.scratch_ttl", defaults.scratch_ttl),
+        repo_finish:
+          one_of(workspaces, "workspaces.repo_finish", @repo_finish, defaults.repo_finish)
       ]
 
       case for {_field, {:error, problem}} <- fields, do: problem do
@@ -145,6 +156,18 @@ defmodule Joseph.Policy do
   @doc "Whether another task may start a turn when `running` already are in one."
   def room?(%__MODULE__{max_concurrent: 0}, _running), do: true
   def room?(%__MODULE__{max_concurrent: max}, running), do: running < max
+
+  @doc """
+  How a task in a `repo` workspace has to end: `"pull-request"`, `"push"`
+  or `"none"`. A policy that cannot be read counts as the default, so a
+  slip in AGENTS.md does not switch the safeguard off.
+  """
+  def repo_finish do
+    case load() do
+      {:ok, %__MODULE__{repo_finish: repo_finish}} -> repo_finish
+      _ -> %__MODULE__{}.repo_finish
+    end
+  end
 
   defp split(text) do
     case Regex.run(~r/\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n(.*))?\z/s, text) do
