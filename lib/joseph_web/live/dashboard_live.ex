@@ -74,13 +74,13 @@ defmodule JosephWeb.DashboardLive do
               type="button"
               id="new-conversation"
               phx-click="new_conversation"
-              data-confirm="Start a new conversation? Joseph will not remember this one. Tasks carry on."
-              aria-label="New conversation"
-              title="New conversation"
+              data-confirm="Reset the conversation? Joseph will not remember this one. Tasks carry on."
+              aria-label="Reset conversation"
+              title="Reset conversation"
               class={["ml-auto", header_button_class()]}
             >
               <.icon name="hero-arrow-path-mini" class="size-5 sm:size-4" />
-              <span class="hidden sm:inline">New conversation</span>
+              <span class="hidden sm:inline">Reset conversation</span>
             </button>
             <.link
               :if={@coordinator}

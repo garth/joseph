@@ -60,7 +60,7 @@ defmodule JosephWeb.DashboardLiveTest do
 
     assert has_element?(
              view,
-             "button#new-conversation[aria-label='New conversation'][title='New conversation']"
+             "button#new-conversation[aria-label='Reset conversation'][title='Reset conversation']"
            )
 
     assert has_element?(
