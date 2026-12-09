@@ -13,6 +13,21 @@ defmodule Joseph.Terminal do
   pane's output as it arrives. Output goes to clients as raw bytes, the
   way the program wrote them.
 
+  Copying. A program that takes the mouse, as Claude Code does, makes its
+  own selection and copies it on the host: into a tmux paste buffer
+  (`tmux load-buffer`) or with an OSC 52 sequence. With `set-clipboard on`
+  tmux turns the sequence into a paste buffer too, and tells its
+  control-mode clients about every new buffer. The process reads the
+  buffer and sends the text to its clients, whose pages put it on the
+  browser's clipboard. Paste buffers belong to the tmux server, not to a
+  session, so a copy made in one session reaches the open terminal of
+  every session. Nothing goes the other way: a program can read tmux's
+  buffers, as any process on the host can, but never the browser's
+  clipboard.
+
+  Pasting. `paste/3` types text a client pasted, between the bracketed
+  paste marks when the program in the pane has asked for them.
+
   The pane has one size, and every client shows it at that size. Any
   client may type and resize until one of them takes control; then only
   that client can, until it lets go or leaves.
@@ -22,6 +37,9 @@ defmodule Joseph.Terminal do
     * `{:terminal_output, session_id, bytes}`
     * `{:terminal_resized, session_id, cols, rows}`
     * `{:terminal_control, session_id, client_id | nil}`
+    * `{:terminal_clipboard, session_id, text}` when a program has copied text
+    * `{:terminal_clipboard_refused, session_id, :too_large}` when it copied
+      more than a client is sent
     * `{:terminal_closed, session_id}` when the tmux session has ended
   """
 
@@ -41,6 +59,14 @@ defmodule Joseph.Terminal do
 
   # Characters of input in one send-keys command.
   @input_chunk 256
+
+  # The most text, in bytes, that is passed on as one copy or taken as one
+  # paste.
+  @clipboard_limit 1_000_000
+
+  # Claude Code copies the same text twice, once by each route. A second
+  # copy of the same text within this many milliseconds is not passed on.
+  @same_copy 2_000
 
   @formats ~w(pane_id pane_width pane_height alternate_on cursor_x cursor_y cursor_flag
               mouse_standard_flag mouse_button_flag mouse_any_flag mouse_all_flag mouse_sgr_flag
@@ -64,6 +90,35 @@ defmodule Joseph.Terminal do
   @doc "Types `data` into the terminal. `{:error, :locked}` when another client has control."
   def input(session_id, client_id, data) when is_binary(data),
     do: call(session_id, {:input, client_id, data})
+
+  @doc """
+  Pastes `text` into the terminal, on the same terms as `input/3`. It
+  goes in as a bracketed paste when the program in the pane has asked for
+  that. `{:error, :too_large}` for more than #{@clipboard_limit} bytes.
+  """
+  def paste(session_id, client_id, text) when is_binary(text),
+    do: call(session_id, {:paste, client_id, text})
+
+  @doc """
+  The bytes that type `text` as a paste. Line ends become carriage
+  returns, as a terminal sends them. A bracketed paste is wrapped in the
+  marks, and an end mark inside the text is taken out, so that pasted text
+  cannot end the paste early and have the rest read as typing.
+  """
+  def paste_frame(text, bracketed?) do
+    text = String.replace(text, ["\r\n", "\n"], "\r")
+
+    if bracketed?,
+      do: "\e[200~" <> without_end_mark(text) <> "\e[201~",
+      else: text
+  end
+
+  defp without_end_mark(text) do
+    case String.replace(text, "\e[201~", "") do
+      ^text -> text
+      shorter -> without_end_mark(shorter)
+    end
+  end
 
   @doc "Sets the size of the pane, on the same terms as `input/3`."
   def resize(session_id, client_id, cols, rows) when is_integer(cols) and is_integer(rows),
@@ -111,6 +166,7 @@ defmodule Joseph.Terminal do
 
       state = %{
         session_id: session_id,
+        session: session,
         port: port,
         # The part of the stream after the last line break.
         partial: "",
@@ -123,10 +179,14 @@ defmodule Joseph.Terminal do
         controller: nil,
         pane: nil,
         size: nil,
-        linger: nil
+        linger: nil,
+        # The last text passed on as a copy, as {text, time}.
+        copied: nil
       }
 
-      {:ok, state}
+      # A server option, set here so that it does not depend on the tmux
+      # configuration of the user the server runs as.
+      {:ok, command(state, "set-option -s set-clipboard on", :ignore)}
     else
       _ -> {:stop, :not_running}
     end
@@ -148,15 +208,23 @@ defmodule Joseph.Terminal do
   end
 
   def handle_call({:input, client_id, data}, _from, state) do
-    if may_drive?(state, client_id) and state.pane do
-      state =
-        for keys <- send_keys(data), reduce: state do
-          state -> command(state, "send-keys -t #{state.pane} " <> keys, :ignore)
-        end
+    if may_drive?(state, client_id) and state.pane,
+      do: {:reply, :ok, type(state, data)},
+      else: {:reply, {:error, :locked}, state}
+  end
 
-      {:reply, :ok, state}
-    else
-      {:reply, {:error, :locked}, state}
+  def handle_call({:paste, client_id, text}, _from, state) do
+    cond do
+      not may_drive?(state, client_id) or state.pane == nil ->
+        {:reply, {:error, :locked}, state}
+
+      byte_size(text) > @clipboard_limit ->
+        {:reply, {:error, :too_large}, state}
+
+      true ->
+        # tmux is asked here and now, so that the paste keeps its place
+        # among what is typed before and after it.
+        {:reply, :ok, type(state, paste_frame(text, Tmux.bracketed_paste?(state.session)))}
     end
   end
 
@@ -253,6 +321,8 @@ defmodule Joseph.Terminal do
     state
   end
 
+  defp line("%paste-buffer-changed " <> name, state), do: copied(state, String.trim(name))
+
   defp line(_notification, state), do: state
 
   # A block with flag 1 answers a command this client sent.
@@ -313,6 +383,41 @@ defmodule Joseph.Terminal do
     Port.command(state.port, text <> "\n")
     %{state | waiting: :queue.in(waiting, state.waiting)}
   end
+
+  defp type(state, data) do
+    for keys <- send_keys(data), reduce: state do
+      state -> command(state, "send-keys -t #{state.pane} " <> keys, :ignore)
+    end
+  end
+
+  ## Copies
+
+  # A paste buffer is new or has changed. The buffers Joseph makes itself
+  # to type a message into a session (`Joseph.Harness.Tmux.submit/3`) are
+  # not copies.
+  defp copied(state, "joseph-" <> _), do: state
+
+  defp copied(%{clients: clients} = state, _name) when clients == %{}, do: state
+
+  defp copied(state, name) do
+    now = System.monotonic_time(:millisecond)
+
+    with true <- name =~ ~r/\A[\w.-]+\z/,
+         {:ok, text} when text != "" <- Tmux.buffer(name),
+         true <- String.valid?(text),
+         false <- same_copy?(state.copied, text, now) do
+      if byte_size(text) > @clipboard_limit,
+        do: notify(state, {:terminal_clipboard_refused, state.session_id, :too_large}),
+        else: notify(state, {:terminal_clipboard, state.session_id, text})
+
+      %{state | copied: {text, now}}
+    else
+      _ -> state
+    end
+  end
+
+  defp same_copy?({text, at}, text, now), do: now - at < @same_copy
+  defp same_copy?(_copied, _text, _now), do: false
 
   ## Snapshots
 
