@@ -131,7 +131,7 @@ defmodule Joseph.Sessions.Server do
 
       true ->
         {_session, state} = transact(state, &change_status!(&1, "starting", meta))
-        state = launch(state)
+        state = prepare_and_launch(state)
         reply({:ok, state.session}, state)
     end
   end
@@ -422,6 +422,10 @@ defmodule Joseph.Sessions.Server do
     unless Session.closed?(state.session), do: schedule_agent_check()
     # Input the agent could not take a moment ago is tried again.
     {:noreply, maybe_deliver(state)}
+  end
+
+  def handle_info({:workspace_prepared, workspace_id, result}, state) do
+    {:noreply, workspace_prepared(state, workspace_id, result)}
   end
 
   def handle_info(_message, state), do: {:noreply, state}
@@ -1066,6 +1070,81 @@ defmodule Joseph.Sessions.Server do
 
   ## Harness
 
+  # A workspace on a repository's direct lane is brought up to date with
+  # the remote before the agent starts in it. That talks to the network,
+  # so it runs in a process of its own while the session stays `starting`,
+  # and the answer comes back as a `:workspace_prepared` message. Any
+  # other session is launched at once.
+  defp prepare_and_launch(state) do
+    workspace = Workspaces.get(state.session.workspace_id)
+
+    if Workspaces.needs_preparing?(workspace) do
+      server = self()
+
+      Task.start(fn ->
+        result =
+          try do
+            Workspaces.prepare(workspace)
+          rescue
+            error -> {:error, Exception.message(error)}
+          end
+
+        send(server, {:workspace_prepared, workspace.id, result})
+      end)
+
+      state
+    else
+      launch(state)
+    end
+  end
+
+  defp workspace_prepared(
+         %{session: %Session{status: "starting", native_session_id: nil}} = state,
+         workspace_id,
+         result
+       ) do
+    workspace = Workspaces.get(workspace_id)
+
+    with {:ok, branch} <- result,
+         {:ok, workspace} <- Workspaces.set_branch(workspace, branch) do
+      {_event, state} =
+        transact(
+          state,
+          &insert_event!(&1, %{
+            type: "workspace_prepared",
+            payload: %{workspace_id: workspace.id, path: workspace.path, branch: branch}
+          })
+        )
+
+      launch(state)
+    else
+      {:error, reason} -> workspace_failed(state, reason)
+    end
+  end
+
+  # The session was cancelled, or launched some other way, in the meantime.
+  defp workspace_prepared(state, _workspace_id, _result), do: state
+
+  # The workspace could not be made ready, so the agent is never started.
+  # The session upstream is told why in words it can pass on.
+  defp workspace_failed(state, reason) do
+    text = Workspaces.explain(reason) || inspect(reason)
+
+    {lost, state} =
+      transact(state, fn state ->
+        {_event, state} =
+          insert_event!(state, %{type: "workspace_not_ready", payload: %{reason: text}})
+
+        {lost, state} = lose_inputs!(state, "failed")
+        {_session, state} = change_status!(state, "failed", %{reason: "workspace_not_ready"})
+        {lost, state}
+      end)
+
+    Joseph.Tasks.report_failure(state.session, text)
+    Joseph.Tasks.report_undelivered(state.session, lost, "failed")
+    state
+  end
+
   # Starts the agent. The oldest queued input, if there is one, goes with
   # it as the brief; otherwise the session stays `starting` until the
   # harness signals that it is ready.
@@ -1135,7 +1214,7 @@ defmodule Joseph.Sessions.Server do
       {:ok, adapter} ->
         cond do
           status == "starting" and is_nil(session.native_session_id) ->
-            launch(state)
+            prepare_and_launch(state)
 
           # Nobody can say whether the agent read what was typed in before
           # it went, so that goes back in the queue for when it is resumed.
@@ -1349,6 +1428,10 @@ defmodule Joseph.Sessions.Server do
       %Workspace{type: "none"} = workspace ->
         Workspaces.release(workspace)
         remove_private_dir(state)
+
+      # The direct lane's checkout is kept for the next task.
+      %Workspace{lane: "direct"} ->
+        state
 
       %Workspace{type: "named"} ->
         state
