@@ -108,9 +108,18 @@ defmodule Joseph.Harness.Fake do
     }
   end
 
-  # A test's signal says outright what is in use.
+  @doc """
+  Sets what the agent runs with, as the harness would find it for itself
+  with no signal to go by: a map with `"model"`, `"effort"` or both.
+  """
+  def runs_with(settings), do: put(:in_use, settings)
+
+  # A test's signal says outright what is in use. Without one, it is what
+  # `runs_with/1` set.
   @impl true
   def in_use(_session, data) do
+    data = Map.merge(config()[:in_use] || %{}, data)
+
     for {key, name} <- [model: "model", effort: "effort"],
         is_binary(data[name]),
         into: %{},
