@@ -357,8 +357,19 @@ defmodule Joseph.Harness.ClaudeCode do
         if(prompt, do: ["--", prompt], else: [])
 
     with :ok <- trust(config, context) do
-      Tmux.start(session, argv, context.cwd, context.env)
+      Tmux.start(session, launcher(context, argv), context.cwd, context.env)
     end
+  end
+
+  # tmux refuses a command longer than about 16 kB ("command too long"),
+  # and the instructions with a long AGENTS.md or a long brief are more
+  # than that. So the command goes in a file, and tmux is given only the
+  # file's name.
+  defp launcher(context, argv) do
+    path = Path.join(context.runtime_dir, "launch.sh")
+    File.write!(path, "exec " <> Enum.map_join(argv, " ", &shell_quote/1) <> "\n")
+    File.chmod!(path, 0o600)
+    [System.find_executable("sh") || "/bin/sh", path]
   end
 
   defp trust(config, context) do
