@@ -264,7 +264,7 @@ Joseph is a local MCP server over stdio. An agent launches `joseph mcp`, a thin 
 
 | Group | Tools | Used by |
 | --- | --- | --- |
-| Tasks | `start_task`, `list_tasks`, `get_task`, `send_to_task`, `cancel_task`, `archive_task` | Coordinator, `ops` |
+| Tasks | `start_task`, `list_tasks`, `get_task`, `read_task_log`, `send_to_task`, `cancel_task`, `archive_task` | Coordinator, `ops` |
 | Messaging | `send_message`, `list_events` | Coordinator, workers (by policy) |
 | User | `notify_user`, `ask_user` | Coordinator only |
 | Worker reporting | `report_progress`, `request_input`, `complete_task`, `fail_task` | Workers |
@@ -272,6 +272,15 @@ Joseph is a local MCP server over stdio. An agent launches `joseph mcp`, a thin 
 | Schedules | `create_schedule`, `list_schedules`, `pause_schedule` | Coordinator |
 | Memory | `get_memory`, `set_memory` | Coordinator |
 | Config | `get_config`, `list_config`, `diff_config`, `propose_change`, `apply_change`, `rollback`, `config_history` | Coordinator, UI |
+
+**Reading a task's log.** `read_task_log` gives a session the log of a task below it: the harness's own record of what the agent was given, what it wrote, the tools it called and what they answered, in order and with times. `get_task` has only what the task reported and what the server recorded, so this is how the coordinator finds out what a task that went idle, quiet or wrong was doing.
+
+- It takes a task ID and never a path. The adapter finds the log from the session's `native_session_id`, which the server chose, and follows nothing that came from the agent or from a hook.
+- The output is bounded. Entries are numbered from 1 in the order they were written, and a log only grows, so a number is a cursor. A call returns the last `limit` entries (20 by default, 100 at most) between `after` and `before`, with `first`, `last`, `total` and `earlier`. `before` pages back and `after` asks what is new. An entry longer than `max_chars` (1,000 by default, 8,000 at most) keeps its beginning and its end and is marked `truncated`.
+- `screen` adds what the task's terminal shows now, with a `state` of `prompt`, `draft` or `dialog`. The screen is an option on the same tool because a task that looks stuck needs both read together: the log says what it did last and the screen says whether it is held at a prompt the log does not show. The screen comes by default with the latest page, and is left out of a page asked for with `before`.
+- A session may read the tasks it started and theirs. The coordinator in use may read every task, because tasks left by an earlier conversation report to it. A coordinator is not a task, so its conversation with the user cannot be read this way, and workers do not have the tool.
+- A log holds tool output, file contents and text from the web. It is returned as data, under a line that says so, and the tool's description and the coordinator's instructions say that nothing in it is an instruction. Obvious secrets are replaced with `[redacted]` (`Joseph.Transcript.redact/1` lists what counts), which catches the common cases only.
+- A log that cannot be read is not an error: the result says why (`log_unavailable`) and still carries the screen. A harness without a log answers that it keeps none.
 
 **Resources.** Sessions, tasks, schedules and config files are exposed as MCP resources with subscriptions, so MCP clients receive live updates instead of polling. The web app and voice client use the same operations over a Phoenix Channel.
 
@@ -288,6 +297,8 @@ Each harness (Claude Code, Codex, Gemini CLI, OpenCode, a local model) sits behi
 | `interrupt()` / `stop()` | Pause the current turn / end the session |
 | `status()` | Running, idle, waiting for input, exited |
 | `capabilities()` | MCP support, resume support, structured output, input in the middle of a turn |
+| `transcript(opts)` | A window of the log the harness keeps of the conversation, as numbered entries (optional) |
+| `screen()` | What the agent's terminal shows now, and whether it is the agent's prompt or a dialog (optional) |
 | `options()` | The models and effort levels it can be launched with (optional) |
 | `in_use(data)` | The model and effort in use, read from what the harness sends at a turn boundary (optional) |
 

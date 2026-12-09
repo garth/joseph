@@ -276,6 +276,29 @@ defmodule Joseph.Harness.ClaudeCodeTest do
     end
   end
 
+  describe "screen/1" do
+    test "gives what the terminal shows, and says a prompt is a prompt", context do
+      start_showing(@working, context)
+
+      assert {:ok, %{state: "prompt", text: text}} = ClaudeCode.screen(context.session)
+      assert text =~ "● Running the tests"
+      assert text =~ "auto mode on"
+      refute text =~ ~r/ \n/
+      refute String.ends_with?(text, "\n")
+    end
+
+    test "says a permission prompt is a dialog, and shows it", context do
+      start_showing(@permission_prompt, context)
+
+      assert {:ok, %{state: "dialog", text: text}} = ClaudeCode.screen(context.session)
+      assert text =~ "Do you want to create outside.txt?"
+    end
+
+    test "is gone when the agent has", %{session: session} do
+      assert {:error, :gone} = ClaudeCode.screen(session)
+    end
+  end
+
   test "says that it takes input in the middle of a turn" do
     assert Joseph.Harness.mid_turn_input?(ClaudeCode)
   end
