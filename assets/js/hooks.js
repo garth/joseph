@@ -154,13 +154,36 @@ export const Visibility = {
 // has phx-update="ignore", so a change from the server leaves the text, the
 // cursor and the height alone. The server asks for the box to be cleared
 // once it has taken the message.
+//
+// A box with data-keep remembers its text in the browser's local storage
+// under that name, so a reload or a visit to another page does not lose
+// what was being typed.
+//
+// A box whose form has a [data-stash] button can put its text aside as a
+// stashed draft, with the button or with Ctrl+S (Cmd+S on a Mac). The
+// server keeps the drafts. The box is cleared only once the server says it
+// has the text, so a lost connection loses nothing. The hook keeps the
+// class has-text on the box's parent while the box holds more than white
+// space, and the style sheet uses it to show the button that stashes or
+// the one that opens the list of drafts. A draft is taken back (the
+// joseph:take-draft event, sent by the list) only into an empty box.
 const touch = window.matchMedia("(pointer: coarse)")
+
+// Ctrl+S, or Cmd+S on a Mac, and nothing else held.
+const isStashChord = event =>
+  (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "s"
 
 export const Composer = {
   mounted() {
     const form = this.el.form
 
     this.el.addEventListener("keydown", event => {
+      if (this.stashes && isStashChord(event)) {
+        // The browser would offer to save the page.
+        event.preventDefault()
+        this.stash()
+        return
+      }
       // Enter that ends an input method's composition is not a send.
       if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return
       const chord = event.ctrlKey || event.metaKey
@@ -168,7 +191,7 @@ export const Composer = {
       event.preventDefault()
       form.requestSubmit()
     })
-    this.el.addEventListener("input", () => this.grow())
+    this.el.addEventListener("input", () => this.changed())
 
     // White space alone is not a message. This runs before LiveView hears
     // of the submit, so nothing is sent.
@@ -187,6 +210,27 @@ export const Composer = {
     }
     if (this.button) this.button.addEventListener("mousedown", this.keepFocus)
 
+    // The stash buttons are the server's to draw again, so the presses on
+    // them are heard from the form.
+    this.stashes = form.querySelector("[data-stash]") !== null
+    if (this.stashes) {
+      this.stashPress = event => {
+        if (event.target.closest("[data-stash]")) this.keepFocus(event)
+      }
+      this.stashClick = event => {
+        if (event.target.closest("[data-stash]")) this.stash()
+      }
+      form.addEventListener("mousedown", this.stashPress)
+      form.addEventListener("click", this.stashClick)
+      this.el.addEventListener("joseph:take-draft", event => this.take(event.detail.id))
+      // After a change to the list of drafts, the server says where the
+      // focus goes. If that has gone from the page, it goes to the box.
+      this.handleEvent("composer:focus", ({to}) => {
+        const target = (to && document.querySelector(to)) || this.el
+        target.focus()
+      })
+    }
+
     // The width decides where the lines wrap, so the height follows it.
     this.width = this.el.clientWidth
     this.resized = new ResizeObserver(() => {
@@ -196,16 +240,87 @@ export const Composer = {
     })
     this.resized.observe(this.el)
 
-    this.handleEvent("composer:clear", () => {
-      this.el.value = ""
-      this.grow()
-    })
-    this.grow()
+    this.handleEvent("composer:clear", () => this.set(""))
+
+    const kept = this.el.value === "" ? this.kept() : null
+    if (kept) this.set(kept)
+    else this.changed()
   },
   destroyed() {
     this.resized.disconnect()
-    if (this.el.form) this.el.form.removeEventListener("submit", this.submit, true)
+    if (this.el.form) {
+      this.el.form.removeEventListener("submit", this.submit, true)
+      if (this.stashes) {
+        this.el.form.removeEventListener("mousedown", this.stashPress)
+        this.el.form.removeEventListener("click", this.stashClick)
+      }
+    }
     if (this.button) this.button.removeEventListener("mousedown", this.keepFocus)
+  },
+  // After a lost connection the page is drawn again, and the box still has
+  // its text.
+  reconnected() {
+    this.changed()
+  },
+  // White space alone is an empty box.
+  empty() {
+    return this.el.value.trim() === ""
+  },
+  // The text has changed, by typing or from here.
+  changed() {
+    this.grow()
+    this.el.parentElement.classList.toggle("has-text", !this.empty())
+    // The list of drafts is for an empty box. The style sheet has hidden
+    // it already, and the server is told so that it stays closed.
+    if (this.stashes && !this.empty() && document.getElementById("drafts-list")) {
+      this.pushEvent("close_drafts", {}, () => {})
+    }
+    this.keep()
+  },
+  set(text) {
+    this.el.value = text
+    this.changed()
+  },
+  // Local storage may be full or switched off, and the box works without.
+  kept() {
+    try {
+      return this.el.dataset.keep ? localStorage.getItem(this.el.dataset.keep) : null
+    } catch (_error) {
+      return null
+    }
+  },
+  keep() {
+    if (!this.el.dataset.keep) return
+    try {
+      if (this.el.value === "") localStorage.removeItem(this.el.dataset.keep)
+      else localStorage.setItem(this.el.dataset.keep, this.el.value)
+    } catch (_error) {}
+  },
+  stash() {
+    const text = this.el.value
+    this.el.focus()
+    if (this.empty()) return
+    this.pushEvent("stash_draft", {body: text}, reply => {
+      // More may have been typed since. Then the box keeps all of it, and
+      // the draft holds what there was when it was stashed.
+      if (reply.ok && this.el.value === text) this.set("")
+    })
+  },
+  take(id) {
+    // The server refuses when the box is not empty, and closes the list.
+    this.pushEvent("take_draft", {id, empty: this.empty()}, reply => {
+      if (typeof reply.body !== "string") return
+      // Something was typed while the server answered. It stays in the
+      // box, and the draft goes back in the list.
+      if (!this.empty()) {
+        this.pushEvent("stash_draft", {body: reply.body}, () => {})
+        return
+      }
+      this.set(reply.body)
+      this.el.focus()
+      this.el.setSelectionRange(reply.body.length, reply.body.length)
+      this.el.scrollTop = this.el.scrollHeight
+    })
   },
   grow() {
     const style = getComputedStyle(this.el)

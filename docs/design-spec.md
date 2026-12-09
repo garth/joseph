@@ -451,6 +451,8 @@ Choices made in the web app: `preferences` (key, value), which holds the model a
 
 Login and notifications: `devices` (id, name, token\_hash, method (link / password), last\_seen\_at, revoked\_at), `login_links` (token\_hash, code\_hash, expires\_at, used\_at), `credentials` (the password's hash, salt and iteration count; one row at most), `push_subscriptions` (id, device\_id, endpoint, p256dh, auth) and `push_keys` (the server's push key pair; one row at most). These are not rebuilt from the event log.
 
+Stashed drafts: `drafts` (id, body, device, inserted\_at) holds messages the user began in the web app's conversation and put aside. There is one user and one conversation with the coordinator, so there is one list, shared by every device. A draft does not belong to a coordinator session, because resetting the conversation makes a new session and the user's unsent text should stay. A draft is not an event and is not rebuilt from the log: nothing has been said to any session until it is sent. A draft is only taken back into an empty message box, so taking one never has to stash what was being typed: the web app offers the list of drafts while the box is empty and the stash button while it has text, one button at a time, and the server refuses a take from a browser that does not say its box is empty.
+
 The `container_id` column of `sessions` is unused, since workers do not run in containers.
 
 **Session status values:** `queued`, `starting`, `running`, `waiting_input`, `idle`, `completed`, `failed`, `cancelled`, `archived`.
