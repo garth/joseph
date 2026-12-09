@@ -35,7 +35,7 @@ defmodule JosephWeb.Layouts do
     default: false,
     doc: "makes the page as tall as the screen, for a page that scrolls inside itself"
 
-  slot :actions, doc: "a page's own buttons, shown in the header before the settings link"
+  slot :actions, doc: "a page's own buttons, shown in the header after the settings link"
   slot :inner_block, required: true
 
   def app(assigns) do
@@ -59,7 +59,6 @@ defmodule JosephWeb.Layouts do
             /> Joseph
           </.link>
           <div class="ml-auto flex items-center gap-1">
-            {render_slot(@actions)}
             <.link
               navigate={~p"/settings"}
               id="nav-settings"
@@ -69,6 +68,9 @@ defmodule JosephWeb.Layouts do
               <.icon name="hero-cog-6-tooth" class="size-5" />
               <span class="sr-only">Settings</span>
             </.link>
+            <%!-- After the settings link, so that the dashboard's tasks button
+            is at the edge its panel slides in from. --%>
+            {render_slot(@actions)}
           </div>
         </div>
       </header>
