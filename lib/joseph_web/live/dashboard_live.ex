@@ -260,8 +260,11 @@ defmodule JosephWeb.DashboardLive do
 
         <%!-- Below the lg width the aside is not a box of its own: a request
         for a decision goes above the conversation, and the tasks are in a
-        panel that slides in from the right. --%>
-        <aside class="contents lg:flex lg:min-h-0 lg:flex-col lg:gap-4 lg:overflow-y-auto">
+        panel that slides in from the right. At the lg width it scrolls, and
+        a box that scrolls cuts off what is drawn outside it, so the padding
+        leaves room for the cards' rings, hover shadows and focus outlines.
+        The margin takes the same room back, and the cards stay in line. --%>
+        <aside class="contents lg:-m-2 lg:flex lg:min-h-0 lg:flex-col lg:gap-4 lg:overflow-y-auto lg:p-2">
           <%!-- On a narrow screen the requests take no more than two fifths of
           its height and scroll past that, so the conversation keeps its
           room. The padding leaves space for the cards' outlines. --%>
@@ -548,7 +551,7 @@ defmodule JosephWeb.DashboardLive do
       data-project={@task.project}
       title={project_title(@task.project)}
       style={project_bar_style(@task.project)}
-      class="project-bar group rounded-xl bg-base-100 ring-1 ring-base-300 transition hover:-translate-y-px hover:shadow-md hover:ring-primary/40"
+      class="project-bar group rounded-xl bg-base-100 ring-1 ring-base-300 transition hover:shadow-md hover:ring-primary/40"
     >
       <.link
         id={"#{@id}-link"}
