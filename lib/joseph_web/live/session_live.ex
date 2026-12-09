@@ -364,10 +364,34 @@ defmodule JosephWeb.SessionLive do
     end)
   end
 
+  # The error a turn ended in.
+  defp attention_message(%Session{attention: "turn_failed", id: id}) do
+    last_event(id, "turn_failed", fn event ->
+      [get(event, "error"), get(event, "message")] |> Enum.reject(&is_nil/1) |> Enum.join("\n")
+    end)
+  end
+
+  # The end of the agent's screen, where the prompt it waits at is.
+  defp attention_message(%Session{attention: "blocked", id: id}) do
+    last_event(id, "blocked", fn event -> get(event, "screen") || get(event, "message") end)
+  end
+
   defp attention_message(_session), do: nil
+
+  defp last_event(id, type, fun) do
+    id
+    |> Sessions.recent_events(20)
+    |> Enum.reverse()
+    |> Enum.find_value(fn
+      %{type: ^type} = event -> fun.(event)
+      _ -> nil
+    end)
+  end
 
   defp attention_heading("stopped_without_report"), do: "Stopped without a report"
   defp attention_heading("stalled"), do: "Running, but gone quiet"
+  defp attention_heading("turn_failed"), do: "Stopped on an error"
+  defp attention_heading("blocked"), do: "Waiting at a prompt in its terminal"
   defp attention_heading(_attention), do: "Needs a look"
 
   defp attention_advice("stopped_without_report"),
@@ -379,6 +403,17 @@ defmodule JosephWeb.SessionLive do
     do:
       "The task is in a turn, but its log and its terminal have shown nothing new " <>
         "for a long time. It may be stuck at a prompt. Look at the terminal."
+
+  defp attention_advice("turn_failed"),
+    do:
+      "The task's turn ended in an error, so it reported nothing. Joseph has been told. " <>
+        "The task does nothing until it gets a message, and a message makes it try again."
+
+  defp attention_advice("blocked"),
+    do:
+      "The task's agent put up a prompt that only someone at its terminal can answer. " <>
+        "Joseph has been told. Answer it in the terminal. This note stays until the turn " <>
+        "ends, even after the prompt has been answered."
 
   defp attention_advice(_attention), do: nil
 
@@ -498,6 +533,23 @@ defmodule JosephWeb.SessionLive do
       end
 
     [action, get(event, "last_message")] |> Enum.reject(&is_nil/1) |> Enum.join("\n")
+  end
+
+  defp event_detail(%{type: "turn_failed"} = event) do
+    action =
+      if get(event, "action") == "reported",
+        do: "The turn ended in an error. Reported upstream.",
+        else: "The turn ended in an error again. Already reported, so only written down."
+
+    [action, get(event, "error"), get(event, "message")]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join("\n")
+  end
+
+  defp event_detail(%{type: "blocked"} = event) do
+    ["Waiting at a prompt in the terminal. Reported upstream.", get(event, "message")]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join("\n")
   end
 
   defp event_detail(%{type: "stalled"} = event) do

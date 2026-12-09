@@ -441,7 +441,8 @@ defmodule JosephWeb.DashboardLive do
 
       # The task stays where it is in the list, with what it now runs with.
       %Session{} = session
-      when event.type in ~w(settings_in_use pr_recorded stopped_without_report stalled stall_over) ->
+      when event.type in ~w(settings_in_use pr_recorded stopped_without_report stalled stall_over
+                            turn_failed blocked) ->
         socket |> stream_insert(:tasks, task(session)) |> count_tasks()
 
       _ ->

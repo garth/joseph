@@ -51,8 +51,10 @@ defmodule Joseph.Sessions.Session do
     field :pr_url, :string
     # Why the session needs someone to look at it, if it does:
     # `stopped_without_report` for a worker whose turn ended with nothing
-    # said through the task tools, `stalled` for a session in a turn whose
-    # agent shows no sign of life. Any change of status clears it.
+    # said through the task tools, `turn_failed` for one whose turn ended
+    # in an error, `blocked` for one whose agent waits at a prompt in its
+    # terminal, `stalled` for a session in a turn whose agent shows no
+    # sign of life. Any change of status clears it.
     field :attention, :string
     field :archived_at, :utc_datetime_usec
 

@@ -135,7 +135,42 @@ defmodule Joseph.Harness do
   """
   @callback last_output(Session.t()) :: DateTime.t() | nil
 
-  @optional_callbacks options: 0, in_use: 2, last_message: 2, last_output: 1
+  @doc """
+  What `data` from a signal that a turn failed says went wrong: a map
+  with `:error`, the harness's name for the kind of error, and `:message`,
+  its text, either of which may be `nil`. Without this callback the server
+  looks for `error` and `last_assistant_message` in `data`.
+  """
+  @callback turn_failure(Session.t(), data :: map()) :: %{
+              error: String.t() | nil,
+              message: String.t() | nil
+            }
+
+  @doc """
+  Whether `data` from a notification says the agent is waiting in its
+  terminal for a person: at a permission prompt, a form, or any other
+  dialog. Returns a map with `:kind`, the harness's name for what it waits
+  at, and `:message`, what the harness says about it, or `nil` when the
+  notification means nothing of the sort. A harness without this callback
+  is never taken to be waiting.
+  """
+  @callback waiting_at(Session.t(), data :: map()) ::
+              %{kind: String.t(), message: String.t() | nil} | nil
+
+  @doc """
+  The last lines on the agent's screen as text, or `nil`. They go with a
+  report that the agent is waiting or has stalled, so that whoever reads
+  it can see the question.
+  """
+  @callback screen_tail(Session.t()) :: String.t() | nil
+
+  @optional_callbacks options: 0,
+                      in_use: 2,
+                      last_message: 2,
+                      last_output: 1,
+                      turn_failure: 2,
+                      waiting_at: 2,
+                      screen_tail: 1
 
   @doc "The adapter registered for a harness name."
   def fetch(nil), do: :error
@@ -286,6 +321,54 @@ defmodule Joseph.Harness do
     end
   end
 
+  @doc """
+  What went wrong in a turn that failed, from the `data` of its signal: a
+  map with `:error` and `:message`, each a string or `nil`.
+  """
+  def turn_failure(%Session{harness: harness} = session, %{} = data) do
+    failure =
+      with {:ok, adapter} <- fetch(harness),
+           true <- exports?(adapter, :turn_failure, 2) do
+        adapter.turn_failure(session, data)
+      else
+        _ -> %{error: data["error"], message: data["last_assistant_message"]}
+      end
+
+    %{error: text(failure[:error]), message: text(failure[:message])}
+  end
+
+  def turn_failure(_session, _data), do: %{error: nil, message: nil}
+
+  @doc """
+  What the session's agent is waiting at in its terminal, as far as the
+  `data` of a notification shows: a map with `:kind` and `:message`, or
+  `nil`.
+  """
+  def waiting_at(%Session{harness: harness} = session, %{} = data) do
+    with {:ok, adapter} <- fetch(harness),
+         true <- exports?(adapter, :waiting_at, 2),
+         %{kind: kind} = waiting when is_binary(kind) <- adapter.waiting_at(session, data) do
+      %{kind: kind, message: text(waiting[:message])}
+    else
+      _ -> nil
+    end
+  end
+
+  def waiting_at(_session, _data), do: nil
+
+  @doc "The last lines on the agent's screen, or `nil` when its harness cannot show them."
+  def screen_tail(%Session{harness: harness} = session) do
+    with {:ok, adapter} <- fetch(harness),
+         true <- exports?(adapter, :screen_tail, 1) do
+      text(adapter.screen_tail(session))
+    else
+      _ -> nil
+    end
+  end
+
+  defp text(value) when is_binary(value), do: if(String.trim(value) != "", do: value)
+  defp text(_value), do: nil
+
   defp exports?(adapter, name, arity) do
     Code.ensure_loaded?(adapter) and function_exported?(adapter, name, arity)
   end
@@ -366,7 +449,8 @@ defmodule Joseph.Harness do
     you also send it through one of the joseph MCP tools. Every turn of yours has to end with \
     request_input, complete_task or fail_task. A turn that ends with only text, such as a \
     question, a summary or "let me know how to proceed", leaves the task sitting with nobody \
-    told.
+    told. A question dialog or a plan put up for approval in the terminal is answered by \
+    nobody either, so do not use one.
 
     Report through the joseph MCP tools:
     - report_progress when you reach a milestone or change approach. It does not end a turn \
