@@ -360,7 +360,14 @@ defmodule Joseph.Sessions do
 
   @doc """
   Queues input for a session. `attrs` takes `:body`, `:sender`, `:device`,
-  `:idempotency_key`, `:chain_id` and `:hop`.
+  `:idempotency_key`, `:chain_id` and `:hop`, and `:attachments`, the
+  files that go with it (`Joseph.Attachments.Attachment` structs).
+
+  The body the agent is given is the one `Joseph.Attachments.prepare/1`
+  makes: the text, with anything in it that imitates a list of attachments
+  taken out, and then the server's own list of the attachments, if there
+  are any. The `input_queued` event keeps the text as it was written, as
+  `text`, when the two differ, and the attachments.
 
   Returns the input as it stands once the session has done what it can
   with it. Its `state` is `delivered` if the session was `idle` or
@@ -374,7 +381,8 @@ defmodule Joseph.Sessions do
   and one that fails or is cancelled with such input reports it upstream
   (`Joseph.Tasks.report_undelivered/4`).
   """
-  def send_input(session_id, attrs), do: call(session_id, {:send_input, attrs})
+  def send_input(session_id, attrs),
+    do: call(session_id, {:send_input, Joseph.Attachments.prepare(attrs)})
 
   @doc "Cancels an input that has not been delivered yet."
   def cancel_input(session_id, input_seq, meta \\ %{}) do

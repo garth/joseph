@@ -107,6 +107,7 @@ let
         cfg.paths.scratch
         cfg.paths.workspaces
         cfg.paths.files
+        cfg.paths.uploads
         cfg.paths.vault
         (dirOf cfg.paths.database)
       ]
@@ -208,6 +209,18 @@ in
         description = ''
           Where each session's files area is made: what its agent puts out
           for the user to open. The web app serves it at `/files`.
+        '';
+      };
+      uploads = mkOption {
+        type = types.path;
+        default = "/var/lib/joseph/uploads";
+        description = ''
+          Where the files the user attaches to messages are kept, each in
+          a folder of its own. The web app serves them at `/uploads` and
+          gives their paths to agents. It must be outside `workspaces`,
+          `scratch` and every repository, so that a task cannot commit an
+          attachment by accident. It is not part of the vault: back it up
+          yourself if you want the attachments kept.
         '';
       };
       vault = mkOption {
@@ -342,6 +355,7 @@ in
         JOSEPH_SCRATCH_DIR = cfg.paths.scratch;
         JOSEPH_WORKSPACES_DIR = cfg.paths.workspaces;
         JOSEPH_FILES_DIR = cfg.paths.files;
+        JOSEPH_UPLOADS_DIR = cfg.paths.uploads;
         JOSEPH_VAULT_DIR = cfg.paths.vault;
         JOSEPH_CONFIG_DIR = cfg.paths.config;
         JOSEPH_RUNTIME_DIR = "/run/joseph/sessions";
