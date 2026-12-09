@@ -28,7 +28,7 @@ defmodule JosephWeb.SessionLive do
 
       socket =
         socket
-        |> assign(:page_title, session.name || session.kind)
+        |> assign(:page_title, session_title(session))
         |> assign(:terminal_token, TerminalChannel.token(id))
         |> assign(:form, message_form())
         |> assign(:last_seq, events |> Enum.map(& &1.seq) |> Enum.max(fn -> 0 end))
@@ -58,10 +58,10 @@ defmodule JosephWeb.SessionLive do
             <.icon name="hero-arrow-left-mini" class="size-5" />
             <span class="sr-only">Back to the dashboard</span>
           </.link>
-          <h1 class="text-lg font-semibold tracking-tight">{@session.name || @session.kind}</h1>
+          <h1 class="text-lg font-semibold tracking-tight">{session_title(@session)}</h1>
           <.status status={@session.status} />
           <span class="text-xs text-base-content/60">
-            {@session.kind}<span :if={@session.harness} id="session-settings"> · {settings_label(@session)}</span>
+            {session_kind(@session)}<span :if={@session.harness} id="session-settings">{if session_kind(@session), do: " · "}{settings_label(@session)}</span>
           </span>
 
           <div class="ml-auto flex items-center gap-2">
@@ -326,6 +326,12 @@ defmodule JosephWeb.SessionLive do
     |> assign(:permissions, Sessions.open_permissions(session.id))
     |> assign(:files, Joseph.Files.list(session.id))
   end
+
+  # The kind of session, shown before its harness, model and effort. The
+  # coordinator's kind is left out, because the heading already says it is
+  # Joseph.
+  defp session_kind(%Session{kind: "coordinator"}), do: nil
+  defp session_kind(%Session{kind: kind}), do: kind
 
   defp file_size(bytes) when bytes < 1024, do: "#{bytes} B"
   defp file_size(bytes) when bytes < 1024 * 1024, do: "#{Float.round(bytes / 1024, 1)} kB"
