@@ -183,14 +183,32 @@
 /* A page that fills the screen and scrolls inside itself (the dashboard).
    The document does not scroll, so the header and the message box stay
    where they are. The height is the dynamic viewport's, which leaves out
-   the browser's bars; --viewport-height is set by viewport.js while an
-   on-screen keyboard covers part of the page. An installed app on an
-   iPhone may draw under the home indicator, hence the padding. */
+   the browser's bars. An installed app on an iPhone may draw under the
+   home indicator, hence the padding. */
 html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
 .app-fill { height: 100vh; padding-bottom: env(safe-area-inset-bottom, 0px); }
 @supports (height: 100dvh) {
   .app-fill { height: var(--viewport-height, 100dvh); }
 }
+
+/* The on-screen keyboard. An iPhone draws it over the page and no unit of
+   height follows it, so viewport.js measures what is left and, while a
+   keyboard is open, puts `keyboard-open` on <html> with --viewport-height,
+   --keyboard-inset and --viewport-offset-top (how far the browser has
+   moved the visible part down the page). The rules below need that class,
+   so nothing changes where the browser resizes the page itself.
+
+   A page that fills the screen takes the height above, and viewport.js
+   scrolls it back to the top. If the browser keeps the visible part lower
+   all the same, the page moves down to it. */
+html.keyboard-open .app-fill { position: relative; top: var(--viewport-offset-top, 0px); }
+
+/* Any other page scrolls as a document. Its header sticks to the top of
+   the visible part, which may be lower than the top of the window, and the
+   page gets as much room at its end as the keyboard takes, so that its
+   last field can be scrolled above the keyboard. */
+html.keyboard-open #app:not(.app-fill) > header { top: var(--viewport-offset-top, 0px); }
+html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0px); }
 
 /* The message box shows one stash button at a time. The Composer hook puts
    `has-text` on the box while it holds more than white space. Then the
