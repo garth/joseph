@@ -277,6 +277,11 @@ defmodule Joseph.Sessions do
     Repo.all(query)
   end
 
+  @doc "Event number `seq` of a session, or `nil`."
+  def get_event(session_id, seq) when is_integer(seq) do
+    Repo.get_by(Event, session_id: session_id, seq: seq)
+  end
+
   @doc "The last `count` events of a session, oldest first."
   def recent_events(session_id, count) do
     Repo.all(

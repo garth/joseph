@@ -16,8 +16,11 @@ defmodule JosephWeb.DashboardLive do
 
   use JosephWeb, :live_view
 
+  import JosephWeb.ReactionComponents
+
   alias Joseph.Coordinator
   alias Joseph.Drafts
+  alias Joseph.Reactions
   alias Joseph.Sessions
   alias Joseph.Sessions.Session
   alias Joseph.Tasks
@@ -171,6 +174,7 @@ defmodule JosephWeb.DashboardLive do
                 data-projects={message.who == :joseph && Enum.join(message.projects, " ")}
                 style={project_bar_style(message.projects)}
                 class={[
+                  bubble_room(message),
                   "max-w-[85%] rounded-2xl py-2 pr-3.5 text-sm leading-relaxed shadow-xs",
                   message.who == :user && "rounded-br-sm bg-primary pl-3.5 text-primary-content",
                   message.who == :joseph &&
@@ -194,7 +198,22 @@ defmodule JosephWeb.DashboardLive do
                 <div :if={message.who == :joseph} class="markdown break-words">
                   {JosephWeb.Markdown.to_html(message.text)}
                 </div>
+                <%!-- The answers Joseph offers to this message, on its bottom
+                right corner, and on the top left corner of the user's own
+                message the emoji Joseph answered it with. --%>
+                <.reaction_options
+                  :if={message.options != []}
+                  id={"#{id}-reactions"}
+                  message={message.id}
+                  options={message.options}
+                  chosen={message.reaction}
+                />
                 <.clock id={"#{id}-at"} at={message.at} class="mt-1 block text-[10px] opacity-60" />
+                <.reaction
+                  :if={message.who == :user && message.reaction}
+                  id={"#{id}-reaction"}
+                  emoji={message.reaction}
+                />
               </div>
             </div>
           </div>
@@ -769,6 +788,28 @@ defmodule JosephWeb.DashboardLive do
     end
   end
 
+  # The user answers one of Joseph's messages with an emoji it offers. The
+  # choice is checked against the message itself, so a request made by
+  # hand cannot send an emoji that was not offered, or a second answer.
+  def handle_event("react", %{"message" => message, "emoji" => emoji}, socket)
+      when is_binary(message) and is_binary(emoji) do
+    answer =
+      with %Session{} = coordinator <- socket.assigns.coordinator,
+           {seq, ""} <- Integer.parse(message) do
+        Reactions.choose(coordinator, seq, emoji, %{device: socket.assigns.current_device.id})
+      else
+        _ -> {:error, :not_offered}
+      end
+
+    case answer do
+      {:ok, _input} -> {:noreply, socket}
+      {:error, reason} -> {:noreply, put_flash(socket, :error, Reactions.explain(reason))}
+    end
+  end
+
+  def handle_event("react", _params, socket),
+    do: {:noreply, put_flash(socket, :error, Reactions.explain(:not_offered))}
+
   def handle_event("new_conversation", _params, socket) do
     socket =
       case Coordinator.restart(%{device: socket.assigns.current_device.id}) do
@@ -835,9 +876,10 @@ defmodule JosephWeb.DashboardLive do
          %{session_id: id} = event
        ) do
     socket =
-      case message(event) do
-        nil -> socket
-        message -> stream_insert(socket, :messages, message)
+      case {message(event, %{}), Reactions.target(event)} do
+        {nil, nil} -> socket
+        {nil, reaction} -> show_reaction(socket, id, reaction)
+        {message, _} -> stream_insert(socket, :messages, message)
       end
 
     if event.type in ["status_changed", "settings_in_use"],
@@ -846,6 +888,17 @@ defmodule JosephWeb.DashboardLive do
   end
 
   defp coordinator_event(socket, _event), do: socket
+
+  # A reaction changes a message that is already in the conversation, so
+  # that message is drawn again where it stands.
+  defp show_reaction(socket, session_id, {seq, reaction}) do
+    with %{} = event <- Sessions.get_event(session_id, seq),
+         %{} = message <- message(event, %{seq => reaction}) do
+      stream_insert(socket, :messages, message)
+    else
+      _ -> socket
+    end
+  end
 
   # The events that change what a task's card shows.
   @task_events ~w(session_created status_changed settings_in_use pr_recorded
@@ -980,10 +1033,9 @@ defmodule JosephWeb.DashboardLive do
         stream(socket, :messages, [], reset: true)
 
       true ->
-        messages =
-          for event <- Sessions.list_events(coordinator.id),
-              message = message(event),
-              do: message
+        events = Sessions.list_events(coordinator.id)
+        reactions = Reactions.of(events)
+        messages = for event <- events, message = message(event, reactions), do: message
 
         stream(socket, :messages, messages, reset: true)
     end
@@ -1000,26 +1052,41 @@ defmodule JosephWeb.DashboardLive do
   end
 
   # The parts of Joseph's log that are the conversation: what the
-  # user sent and what Joseph said to the user.
-  defp message(%{type: "input_queued", sender: "user"} = event),
-    do: %{
-      id: event.seq,
-      who: :user,
-      text: payload(event, "body"),
-      at: event.inserted_at,
-      projects: []
-    }
+  # user sent and what Joseph said to the user. `reactions` has the emoji
+  # each message was answered with, by the number of its event: Joseph's
+  # reaction to a message from the user, and the user's choice among the
+  # options a message from Joseph offers. A reaction the user chose is an
+  # input too, and is shown on the message it answers and not as a message.
+  defp message(%{type: "input_queued", sender: "user"} = event, reactions) do
+    if Reactions.reaction?(event) do
+      nil
+    else
+      %{
+        id: event.seq,
+        who: :user,
+        text: payload(event, "body"),
+        at: event.inserted_at,
+        projects: [],
+        options: [],
+        reaction: reaction(reactions, event)
+      }
+    end
+  end
 
-  defp message(%{type: "user_notified"} = event),
+  defp message(%{type: "user_notified"} = event, reactions),
     do: %{
       id: event.seq,
       who: :joseph,
       text: payload(event, "message"),
       at: event.inserted_at,
-      projects: projects(event)
+      projects: projects(event),
+      options: Reactions.offered(event),
+      reaction: reaction(reactions, event)
     }
 
-  defp message(_event), do: nil
+  defp message(_event, _reactions), do: nil
+
+  defp reaction(reactions, event), do: get_in(reactions, [event.seq, :emoji])
 
   # The projects a message from Joseph is about. A message from before
   # messages carried them has none.
