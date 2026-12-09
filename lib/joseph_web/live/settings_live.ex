@@ -42,8 +42,9 @@ defmodule JosephWeb.SettingsLive do
           <h2 class="text-sm font-semibold">Model and effort</h2>
           <p class="mt-1 text-sm text-base-content/70">
             Which model the agents run on and how hard they think. What you choose here comes
-            before AGENTS.md. A task you ask Joseph to run on a particular model or effort
-            still gets what you asked for.
+            before the defaults in AGENTS.md. It does not override a request or a rule: a task
+            you ask Joseph to run on a particular model or effort still gets what you asked
+            for, and so does one that a rule written in AGENTS.md names a model or effort for.
           </p>
           <p :if={@agents_error} id="agents-error" class="mt-3 text-sm text-error">
             {@agents_error}
@@ -456,7 +457,7 @@ defmodule JosephWeb.SettingsLive do
   defp other, do: @other
 
   @groups [
-    {:coordinator, "coordinator", "Operator"},
+    {:coordinator, "coordinator", "Joseph"},
     {:tasks, "tasks", "Session agents"}
   ]
 
@@ -553,9 +554,9 @@ defmodule JosephWeb.SettingsLive do
 
   defp note(:coordinator),
     do:
-      "Joseph itself, the agent you talk to. A conversation keeps the model and effort it " <>
-        "was started with, so a change here applies from the next conversation. Use Reset " <>
-        "conversation on the front page to start one."
+      "The agent you talk to, as opposed to the agents it starts for tasks. A conversation " <>
+        "keeps the model and effort it was started with, so a change here applies from the " <>
+        "next conversation. Use Reset conversation on the front page to start one."
 
   defp note(:tasks),
     do:

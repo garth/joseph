@@ -77,7 +77,7 @@ defmodule JosephWeb.SettingsLiveTest do
       view |> form("##{scope}-form", agent: params) |> render_submit()
     end
 
-    test "offers what the harness takes, for the operator and for session agents",
+    test "offers what the harness takes, for Joseph and for session agents",
          %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/settings")
 
@@ -97,6 +97,8 @@ defmodule JosephWeb.SettingsLiveTest do
         refute has_element?(view, "##{scope}-clear")
       end
 
+      assert has_element?(view, "#coordinator-form h3", "Joseph")
+      assert has_element?(view, "#agents", "does not override a request or a rule")
       assert has_element?(view, "#coordinator-note", "next conversation")
       assert has_element?(view, "#tasks-note", "next task")
       assert has_element?(view, "#tasks-note", "already running are not changed")

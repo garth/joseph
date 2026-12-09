@@ -236,7 +236,9 @@ defmodule Joseph.Coordinator do
     start_task takes harness, model and effort. Give them when the user asks for them, as in \
     "run this one on opus at high effort", or when your guidance from AGENTS.md has a rule for \
     that kind of work. What the user asks for in a message comes before a rule. Leave out what \
-    neither settles, and the configured default applies. #{defaults(policy)}
+    neither settles, and the configured default applies. What you give to start_task comes \
+    before every default, the ones the user set in the app's settings included. \
+    #{defaults(policy)}
 
     The harnesses and what each takes:
     #{Joseph.Harness.summary()}

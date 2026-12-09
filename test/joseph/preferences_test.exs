@@ -174,6 +174,22 @@ defmodule Joseph.PreferencesTest do
                Tasks.start_task(coordinator, %{brief: "f", model: "default"})
     end
 
+    # The two ways to give one task something else both end in a request
+    # that names it: the user asks Joseph for it, or a rule in the text of
+    # AGENTS.md tells Joseph to. Neither is overridden by the settings page.
+    test "takes the model and effort start_task names, whatever settings and AGENTS.md say",
+         %{coordinator: coordinator} do
+      write_policy(@configured)
+      {:ok, _} = Preferences.put(:tasks, %{model: "haiku", effort: "medium"})
+
+      assert {:ok, %Session{model: "opus", effort: "high"}} =
+               Tasks.start_task(coordinator, %{brief: "a", model: "opus", effort: "high"})
+
+      # The next one, which names nothing, is back on the settings page's choice.
+      assert {:ok, %Session{model: "haiku", effort: "medium"}} =
+               Tasks.start_task(coordinator, %{brief: "b"})
+    end
+
     test "that is already running keeps what it was launched with", %{coordinator: coordinator} do
       {:ok, task} = Tasks.start_task(coordinator, %{brief: "a"})
       {:ok, _} = Preferences.put(:tasks, %{model: "opus", effort: "high"})
