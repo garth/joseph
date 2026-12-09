@@ -50,9 +50,43 @@ defmodule Joseph.Schedules do
   """
   def write(id, text) when is_binary(id) and is_binary(text) do
     with {:ok, schedule} <- parse(id, text),
-         {:ok, _path} <- Vault.write(:schedules, id <> ".md", text) do
+         :ok <- allowed(schedule),
+         do: put(schedule, text)
+  end
+
+  defp put(schedule, text) do
+    with {:ok, _path} <- Vault.write(:schedules, schedule.id <> ".md", text) do
       Store.reload()
       {:ok, schedule}
+    end
+  end
+
+  @doc """
+  What stops the schedule's tasks from starting, as the repositories' git
+  modes stand now, in the words `start_task` uses: a lane that the
+  repository's mode does not allow, or a branch in a repository whose mode
+  is `direct`. `nil` when nothing does, and for a repository that is not
+  listed, which a firing reports.
+
+  `write/2` refuses a schedule that has one. A file can still come to have
+  one, written by hand or because the repository's mode was changed
+  later. Such a schedule stays in use, each firing fails and is reported,
+  and the Schedules page and `list_schedules` show this text.
+  """
+  def problem(%Schedule{workspace: %{type: "repo"} = spec}) do
+    case Joseph.Workspaces.check_lane(spec) do
+      {:ok, _lane} -> nil
+      {:error, {:unknown_repo, _repo}} -> nil
+      {:error, reason} -> Joseph.Workspaces.explain(reason)
+    end
+  end
+
+  def problem(%Schedule{}), do: nil
+
+  defp allowed(schedule) do
+    case problem(schedule) do
+      nil -> :ok
+      problem -> {:error, {:invalid_schedule, [problem]}}
     end
   end
 
@@ -78,24 +112,53 @@ defmodule Joseph.Schedules do
 
   @doc """
   Changes one setting of the schedule `id` in its file and leaves the rest
-  of the file as it is: `"tz"` to a zone's name, or `"paused"` to `true`
-  or `false`. Returns what `write/2` does, or `{:error, :not_found}`.
+  of the file as it is: `"tz"` to a zone's name, `"paused"` to `true` or
+  `false`, or `"lane"` to `"branch"`, `"direct"` or `nil`, which leaves
+  the lane to the repository's git mode. Returns what `write/2` does, or
+  `{:error, :not_found}`.
 
   Changing `tz` moves the schedule: the same times on the clock, in the
-  new zone.
+  new zone. Changing `"lane"` writes the file's `workspace` again on one
+  line, and is refused for a schedule whose workspace is not a repository
+  and for a lane the repository's mode does not allow.
   """
   def set(id, key, value) when key in ~w(tz paused) do
-    with %Schedule{} <- get(id) || {:error, :not_found},
-         {:ok, path} <- Vault.resolve(:schedules, id <> ".md"),
-         {:ok, text} <- File.read(path) do
-      write(id, put_key(text, key, value))
-    else
-      {:error, reason} when is_atom(reason) and reason != :not_found -> {:error, :not_found}
-      error -> error
+    # The lane is not checked here: a schedule whose lane the repository's
+    # mode has since closed can still be paused, which the scheduler does
+    # after three failures.
+    with {:ok, _schedule, text} <- read(id),
+         text = put_key(text, key, value),
+         {:ok, schedule} <- parse(id, text),
+         do: put(schedule, text)
+  end
+
+  def set(id, "lane", lane) when lane in [nil, "branch", "direct"] do
+    with {:ok, schedule, text} <- read(id) do
+      case schedule.workspace do
+        %{type: "repo"} = spec ->
+          spec = Map.put(spec, :lane, lane)
+          pairs = for key <- [:type, :repo, :branch, :lane], spec[key], do: {key, spec[key]}
+          write(id, put_key(text, "workspace", Jason.encode!(Jason.OrderedObject.new(pairs))))
+
+        _other ->
+          {:error,
+           {:invalid_schedule, ["only a schedule whose workspace is a repository has a lane"]}}
+      end
     end
   end
 
-  # Replaces the key's line in the front matter, or adds one at its end.
+  defp read(id) do
+    with %Schedule{} = schedule <- get(id),
+         {:ok, path} <- Vault.resolve(:schedules, id <> ".md"),
+         {:ok, text} <- File.read(path) do
+      {:ok, schedule, text}
+    else
+      _ -> {:error, :not_found}
+    end
+  end
+
+  # Replaces the key in the front matter, or adds a line at its end. The
+  # key's value may run over indented lines below it, which go with it.
   defp put_key(text, key, value) do
     line = "#{key}: #{value}"
 
@@ -105,9 +168,14 @@ defmodule Joseph.Schedules do
         mine? = &Regex.match?(~r/\A#{key}[ \t]*:/, &1)
 
         lines =
-          if Enum.any?(lines, mine?),
-            do: Enum.map(lines, &if(mine?.(&1), do: line, else: &1)),
-            else: lines ++ [line]
+          case Enum.split_while(lines, &(not mine?.(&1))) do
+            {_all, []} ->
+              lines ++ [line]
+
+            {before, [_old | later]} ->
+              later = Enum.drop_while(later, &Regex.match?(~r/\A[ \t]+\S/, &1))
+              before ++ [line] ++ Enum.reject(later, mine?)
+          end
 
         open <> Enum.join(lines, "\n") <> rest
 
@@ -119,8 +187,9 @@ defmodule Joseph.Schedules do
   @doc """
   The schedules with what the scheduler knows of each: a list of
   `%{schedule: schedule, next_run_at: instant or nil, last_run_at:
-  instant or nil, last_outcome: text or nil}`, ordered by ID. The
-  instants are UTC.
+  instant or nil, last_outcome: text or nil, problem: text or nil}`,
+  ordered by ID. The instants are UTC, and `problem` is what `problem/1`
+  says.
   """
   def overview(now \\ DateTime.utc_now()) do
     states = Joseph.Schedules.State |> Joseph.Repo.all() |> Map.new(&{&1.id, &1})
@@ -132,7 +201,8 @@ defmodule Joseph.Schedules do
         schedule: schedule,
         next_run_at: Joseph.Schedules.Scheduler.next_run(schedule, state, now),
         last_run_at: state && state.last_run_at,
-        last_outcome: state && state.last_outcome
+        last_outcome: state && state.last_outcome,
+        problem: problem(schedule)
       }
     end
   end

@@ -34,6 +34,15 @@ defmodule Joseph.Schedules.Scheduler do
       whether it waits.
     * `report` is for the coordinator, which is told what it means.
 
+  A schedule's workspace may name a lane. On the direct lane one session
+  works at a time for each repository, so a firing can find the lane
+  taken, by the schedule's own last task or by any other. The first case
+  is `overlap`'s. In the second the delegation policy decides, as it does
+  for any busy workspace: the brief goes to the session there
+  (`joined`), a new session waits behind it (`queued`), or, under
+  `when_busy: ask`, nothing starts (`skipped_busy`) and the coordinator
+  gets a `schedule_skipped` report that names the task in the way.
+
   A firing that fails is reported to the coordinator as `schedule_failed`,
   and after three in a row the schedule is paused in its file.
   """
@@ -190,10 +199,17 @@ defmodule Joseph.Schedules.Scheduler do
              origin: origin(schedule)
            }) do
       case result.decision do
-        # Nothing was done: the workspace is busy and the policy says to ask.
-        "ask" -> {:ok, "skipped_busy", nil}
-        "joined" -> {:ok, "joined", nil}
-        decision -> {:ok, decision, result.task.id}
+        # Nothing was done: the workspace is busy and the policy says to
+        # ask. The coordinator did not make the request, so it is told.
+        "ask" ->
+          busy(schedule, result)
+          {:ok, "skipped_busy", nil}
+
+        "joined" ->
+          {:ok, "joined", nil}
+
+        decision ->
+          {:ok, decision, result.task.id}
       end
     end
   end
@@ -291,23 +307,41 @@ defmodule Joseph.Schedules.Scheduler do
     Logger.warning("Schedule #{schedule.id} could not fire: #{error}")
     if pause?, do: Schedules.set(schedule.id, "paused", true)
 
+    report(schedule, "schedule_failed", %{error: error, failures: failures, paused: pause?})
+    "failed"
+  end
+
+  # A firing that found its workspace busy, under `when_busy: ask`. On the
+  # direct lane that is any session at work on the repository's default
+  # branch.
+  defp busy(schedule, %{task: task, rule: rule}) do
+    report(schedule, "schedule_skipped", %{
+      reason: "busy",
+      rule: rule,
+      task: %{id: task.id, name: task.name},
+      message:
+        "This firing started nothing: the workspace it asked for is in use by the task " <>
+          "named here, and the policy says to ask the user. Ask them whether to send " <>
+          "the work to that task with send_to_task or to leave it until the next firing."
+    })
+  end
+
+  defp report(schedule, type, payload) do
     with %Session{} = coordinator <- Sessions.coordinator(),
          false <- Session.closed?(coordinator) do
       Sessions.send_input(coordinator.id, %{
         body:
           Jason.encode!(
             %{
-              type: "schedule_failed",
-              schedule: %{id: schedule.id},
-              payload: %{error: error, failures: failures, paused: pause?}
+              type: type,
+              schedule: %{id: schedule.id, report: schedule.report},
+              payload: payload
             },
             pretty: true
           ),
         sender: origin(schedule)
       })
     end
-
-    "failed"
   end
 
   # Every firing and every firing that was dropped is an event in the
@@ -332,5 +366,5 @@ defmodule Joseph.Schedules.Scheduler do
 
   defp error({:no_session, name}), do: "no open session is called #{name}"
   defp error(reason) when is_binary(reason), do: reason
-  defp error(reason), do: inspect(reason)
+  defp error(reason), do: Joseph.Workspaces.explain(reason) || inspect(reason)
 end

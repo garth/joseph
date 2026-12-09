@@ -37,6 +37,13 @@ defmodule Joseph.Schedules.Schedule do
   given, and then it has to match the file's name. A key that is not
   listed here is a mistake, so a misspelt one does not pass unnoticed.
 
+  A `repo` workspace may name a `lane`, `branch` or `direct`, as
+  `start_task` does: `workspace: { type: repo, repo: notes, lane: direct }`.
+  Without one, the schedule's tasks take the lane the repository's git
+  mode gives a task that names none, which in `mixed` is the branch lane.
+  The direct lane takes no `branch`, and no other type of workspace has a
+  lane.
+
   A `when` has to be an expression cron understands and a `tz` a zone the
   time zone database has (`Joseph.Schedules.Zone`), so a file that passes
   here can be given a next firing (`Joseph.Schedules.Timing`).
@@ -47,6 +54,7 @@ defmodule Joseph.Schedules.Schedule do
   @missed ~w(skip run-once run-all)
   @report ~w(digest interrupt silent-unless-attention)
   @workspace_types ~w(scratch repo named none)
+  @lanes ~w(branch direct)
   @keys ~w(id when every at tz action session workspace harness overlap missed report paused)
 
   @enforce_keys [:id, :trigger, :prompt]
@@ -270,9 +278,10 @@ defmodule Joseph.Schedules.Schedule do
         {:ok, nil}
 
       %{"type" => "repo", "repo" => repo} = spec when is_binary(repo) and repo != "" ->
-        with :ok <- workspace_keys(spec, ~w(type repo branch)),
-             {:ok, branch} <- workspace_string(spec, "branch") do
-          {:ok, compact(%{type: "repo", repo: repo, branch: branch})}
+        with :ok <- workspace_keys(spec, ~w(type repo branch lane)),
+             {:ok, branch} <- workspace_string(spec, "branch"),
+             {:ok, lane} <- lane(spec["lane"], branch) do
+          {:ok, compact(%{type: "repo", repo: repo, branch: branch, lane: lane})}
         end
 
       %{"type" => "repo"} ->
@@ -295,6 +304,18 @@ defmodule Joseph.Schedules.Schedule do
         {:error, "workspace must be a mapping with a type, not #{inspect(other)}"}
     end
   end
+
+  # Whether the repository's git mode allows the lane is not for the file
+  # to say, since the mode can change: see `Joseph.Schedules.problem/1`.
+  defp lane(nil, _branch), do: {:ok, nil}
+
+  defp lane("direct", branch) when branch != nil,
+    do: {:error, "workspace: " <> Joseph.Workspaces.explain(:branch_on_direct_lane)}
+
+  defp lane(lane, _branch) when lane in @lanes, do: {:ok, lane}
+
+  defp lane(other, _branch),
+    do: {:error, "workspace." <> Joseph.Workspaces.explain({:invalid_lane, other})}
 
   defp workspace_keys(spec, allowed) do
     case Map.keys(spec) -- allowed do
