@@ -56,23 +56,37 @@ defmodule JosephWeb.CoreComponents do
       id={@id}
       phx-click={JS.push("lv:clear-flash", value: %{key: @kind}) |> hide("##{@id}")}
       role="alert"
-      class="toast toast-bottom toast-end z-50"
+      class="fixed right-[max(0.5rem,env(safe-area-inset-right))] top-(--app-bar-space) z-50 cursor-pointer"
       {@rest}
     >
+      <%!-- A toast of thick glass under the header, with its edge in the
+      colour of its kind. --%>
       <div class={[
-        "alert w-80 sm:w-96 max-w-80 sm:max-w-96 text-wrap",
-        @kind == :info && "alert-info",
-        @kind == :error && "alert-error"
+        "glass glass-thick flex w-80 max-w-[calc(100vw-1rem)] items-start gap-3 rounded-2xl p-3.5 text-sm text-wrap sm:w-96",
+        "border-l-4",
+        @kind == :info && "border-info",
+        @kind == :error && "border-error"
       ]}>
-        <.icon :if={@kind == :info} name="hero-information-circle" class="size-5 shrink-0" />
-        <.icon :if={@kind == :error} name="hero-exclamation-circle" class="size-5 shrink-0" />
-        <div>
+        <.icon
+          :if={@kind == :info}
+          name="hero-information-circle"
+          class="size-5 shrink-0 text-info"
+        />
+        <.icon
+          :if={@kind == :error}
+          name="hero-exclamation-circle"
+          class="size-5 shrink-0 text-error"
+        />
+        <div class="min-w-0 flex-1 break-words">
           <p :if={@title} class="font-semibold">{@title}</p>
           <p>{msg}</p>
         </div>
-        <div class="flex-1" />
-        <button type="button" class="group self-start cursor-pointer" aria-label={gettext("close")}>
-          <.icon name="hero-x-mark" class="size-5 opacity-40 group-hover:opacity-70" />
+        <button
+          type="button"
+          class="group -m-1 grid size-7 shrink-0 cursor-pointer place-items-center rounded-full text-ink-muted transition hover:bg-fill hover:text-ink"
+          aria-label={gettext("close")}
+        >
+          <.icon name="hero-x-mark" class="size-5" />
         </button>
       </div>
     </div>

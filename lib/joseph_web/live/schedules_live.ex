@@ -39,11 +39,11 @@ defmodule JosephWeb.SchedulesLive do
     ~H"""
     <Layouts.app flash={@flash}>
       <div class="mx-auto max-w-2xl space-y-6">
-        <div>
-          <h1 class="text-lg font-semibold tracking-tight">Schedules</h1>
-          <p id="viewer-zone" class="mt-1 text-sm text-base-content/70">
+        <div class="glass glass-card p-5">
+          <h1 class="text-lg font-bold tracking-tight">Schedules</h1>
+          <p id="viewer-zone" class="mt-1 text-sm text-ink-muted">
             <%= if @viewer_zone do %>
-              Times are shown in this browser's time zone, <span class="font-medium">{@viewer_zone}</span>.
+              Times are shown in this browser's time zone, <span class="font-semibold text-ink">{@viewer_zone}</span>.
             <% else %>
               Times are shown in this browser's time zone.
             <% end %>
@@ -54,50 +54,55 @@ defmodule JosephWeb.SchedulesLive do
         <ul id="schedules" phx-update="stream" class="space-y-3">
           <li
             id="schedules-empty"
-            class="hidden rounded-xl bg-base-100 p-5 text-sm text-base-content/70 ring-1 ring-base-300 only:block"
+            class="glass glass-card hidden p-5 text-sm text-ink-muted only:block"
           >
             There are no schedules. Ask Joseph for one, such as "check the build every weekday at 07:30".
           </li>
           <li
             :for={{dom_id, entry} <- @streams.schedules}
             id={dom_id}
-            class="rounded-xl bg-base-100 p-5 ring-1 ring-base-300 transition hover:ring-base-content/20"
+            class="glass glass-card p-5 has-[[aria-expanded=true]]:z-10"
           >
             <div class="flex items-start gap-3">
               <div class="min-w-0 flex-1">
-                <p class="flex flex-wrap items-center gap-2 font-medium">
+                <p class="flex flex-wrap items-center gap-2 font-semibold">
                   <span class="truncate">{entry.schedule.id}</span>
                   <span
                     :if={entry.schedule.paused}
                     id={"#{dom_id}-paused"}
-                    class="rounded-full bg-warning/15 px-2 py-0.5 text-xs font-normal text-warning"
+                    data-tone="warning"
+                    class="glass-chip"
                   >
                     paused
                   </span>
                   <span
                     :if={entry.problem}
                     id={"#{dom_id}-invalid"}
-                    class="rounded-full bg-error/15 px-2 py-0.5 text-xs font-normal text-error"
+                    data-tone="danger"
+                    class="glass-chip"
                   >
                     cannot run
                   </span>
                 </p>
-                <p class="mt-0.5 text-sm text-base-content/70">
+                <p class="mt-0.5 text-sm text-ink-muted">
                   <%= if ScheduleWords.described?(entry.schedule) do %>
                     <span
                       id={"#{dom_id}-when"}
                       title={ScheduleWords.raw(entry.schedule)}
-                      class="text-base-content"
+                      class="text-ink"
                     >
                       {ScheduleWords.describe(entry.schedule)}
                     </span>
                   <% else %>
-                    <code id={"#{dom_id}-when"} class="rounded bg-base-200 px-1 py-0.5 text-xs">
+                    <code
+                      id={"#{dom_id}-when"}
+                      class="rounded-md bg-well px-1.5 py-0.5 text-xs text-ink"
+                    >
                       {ScheduleWords.raw(entry.schedule)}
                     </code>
                   <% end %>
                   <span :if={entry.zone} id={"#{dom_id}-zone"} class="ml-1">
-                    in <span class="font-medium text-base-content">{entry.zone}</span>
+                    in <span class="font-semibold text-ink">{entry.zone}</span>
                   </span>
                   <span :if={!entry.zone} class="ml-1">
                     no time zone: it does not go by the clock
@@ -106,7 +111,7 @@ defmodule JosephWeb.SchedulesLive do
                 <p
                   :if={ScheduleWords.described?(entry.schedule)}
                   id={"#{dom_id}-raw"}
-                  class="mt-0.5 font-mono text-xs text-base-content/50"
+                  class="mt-0.5 font-mono text-xs text-ink-faint"
                 >
                   {ScheduleWords.raw(entry.schedule)}
                 </p>
@@ -122,50 +127,50 @@ defmodule JosephWeb.SchedulesLive do
             </div>
 
             <dl class="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
-              <dt class="text-base-content/60">Next</dt>
+              <dt class="text-ink-muted">Next</dt>
               <dd id={"#{dom_id}-next"}>
                 <%= if entry.next_run_at do %>
                   <.clock id={"#{dom_id}-next-at"} at={entry.next_run_at} />
                   <span
                     :if={entry.zone && entry.zone != @viewer_zone}
                     id={"#{dom_id}-next-there"}
-                    class="text-base-content/60"
+                    class="text-ink-muted"
                   >
                     · {there(entry.next_run_at, entry.zone)}
                   </span>
                 <% else %>
-                  <span class="text-base-content/60">
+                  <span class="text-ink-muted">
                     {if entry.schedule.paused, do: "not while paused", else: "never again"}
                   </span>
                 <% end %>
               </dd>
-              <dt class="text-base-content/60">Last</dt>
+              <dt class="text-ink-muted">Last</dt>
               <dd id={"#{dom_id}-last"}>
                 <%= if entry.last_run_at do %>
                   <.clock id={"#{dom_id}-last-at"} at={entry.last_run_at} />
                   <span
                     :if={entry.zone && entry.zone != @viewer_zone}
-                    class="text-base-content/60"
+                    class="text-ink-muted"
                   >
                     · {there(entry.last_run_at, entry.zone)}
                   </span>
-                  <span :if={entry.last_outcome} class="text-base-content/60">
+                  <span :if={entry.last_outcome} class="text-ink-muted">
                     · {entry.last_outcome}
                   </span>
                 <% else %>
-                  <span class="text-base-content/60">not yet</span>
+                  <span class="text-ink-muted">not yet</span>
                 <% end %>
               </dd>
-              <dt :if={entry.repo} class="text-base-content/60">Works in</dt>
+              <dt :if={entry.repo} class="text-ink-muted">Works in</dt>
               <dd :if={entry.repo} id={"#{dom_id}-workspace"}>
-                <span class="font-medium">{entry.repo}</span>
-                <span class="text-base-content/60">· {lane(entry)}</span>
+                <span class="font-semibold">{entry.repo}</span>
+                <span class="text-ink-muted">· {lane(entry)}</span>
               </dd>
-              <dt :if={entry.schedule.action == "new-session"} class="text-base-content/60">
+              <dt :if={entry.schedule.action == "new-session"} class="text-ink-muted">
                 Runs with
               </dt>
               <dd :if={entry.schedule.action == "new-session"} id={"#{dom_id}-settings"}>
-                <span :if={entry.schedule.harness} class="font-medium">
+                <span :if={entry.schedule.harness} class="font-semibold">
                   {entry.schedule.harness} ·
                 </span>
                 <span id={"#{dom_id}-model"}>{setting("model", entry.schedule.model)}</span>
@@ -176,12 +181,12 @@ defmodule JosephWeb.SchedulesLive do
             <p
               :if={entry.problem}
               id={"#{dom_id}-problem"}
-              class="mt-3 rounded-lg bg-error/10 px-3 py-2 text-sm text-error"
+              class="mt-3 rounded-xl bg-error/10 px-3 py-2 text-sm text-error ring-1 ring-error/25"
             >
               Each run will fail as things stand: {entry.problem}.
             </p>
 
-            <p class="mt-3 line-clamp-3 whitespace-pre-line text-sm text-base-content/80">
+            <p class="mt-3 line-clamp-3 whitespace-pre-line text-sm text-ink">
               {entry.schedule.prompt}
             </p>
 
@@ -190,17 +195,17 @@ defmodule JosephWeb.SchedulesLive do
               for={entry.lane_form}
               id={"#{dom_id}-lane-form"}
               phx-submit="set_lane"
-              class="mt-4 flex flex-wrap items-end gap-2 border-t border-base-300 pt-3"
+              class="mt-4 flex flex-wrap items-end gap-2 border-t border-rim pt-3"
             >
               <input type="hidden" name={entry.lane_form[:id].name} value={entry.schedule.id} />
               <div class="min-w-0 flex-[1_1_16rem]">
-                <label for={"#{dom_id}-lane-input"} class="block text-xs text-base-content/60">
+                <label for={"#{dom_id}-lane-input"} class="block text-xs text-ink-muted">
                   Lane
                 </label>
                 <select
                   id={"#{dom_id}-lane-input"}
                   name={entry.lane_form[:lane].name}
-                  class="mt-1 min-h-11 w-full sm:min-h-0 rounded-lg bg-base-200 px-3 py-2 text-base outline-none ring-1 ring-base-300 transition focus:bg-base-100 focus:ring-primary sm:text-sm"
+                  class="glass-input mt-1"
                 >
                   <option
                     :for={{label, value} <- lanes()}
@@ -211,7 +216,7 @@ defmodule JosephWeb.SchedulesLive do
                   </option>
                 </select>
               </div>
-              <.action id={"#{dom_id}-lane-save"} type="submit" class="min-h-11 sm:min-h-0">
+              <.action id={"#{dom_id}-lane-save"} type="submit">
                 Change lane
               </.action>
             </.form>
@@ -221,11 +226,11 @@ defmodule JosephWeb.SchedulesLive do
               for={entry.form}
               id={"#{dom_id}-zone-form"}
               phx-submit="set_zone"
-              class="mt-4 flex flex-wrap items-end gap-2 border-t border-base-300 pt-3"
+              class="mt-4 flex flex-wrap items-end gap-2 border-t border-rim pt-3"
             >
               <input type="hidden" name={entry.form[:id].name} value={entry.schedule.id} />
               <div class="min-w-0 flex-[1_1_16rem]">
-                <label for={"#{dom_id}-zone-input"} class="block text-xs text-base-content/60">
+                <label for={"#{dom_id}-zone-input"} class="block text-xs text-ink-muted">
                   Time zone
                 </label>
                 <%!-- A search of the zones in the shared #time-zones list. --%>
@@ -248,19 +253,18 @@ defmodule JosephWeb.SchedulesLive do
                     autocapitalize="off"
                     spellcheck="false"
                     placeholder="Search, such as London"
-                    class="min-h-11 w-full rounded-lg bg-base-200 px-3 py-2 text-base outline-none ring-1 ring-base-300 transition focus:bg-base-100 focus:ring-primary sm:min-h-0 sm:text-sm"
+                    class="glass-input"
                   />
                   <div id={"#{dom_id}-zone-popup"} phx-update="ignore" data-zone-options></div>
                 </div>
               </div>
-              <.action id={"#{dom_id}-zone-save"} type="submit" class="min-h-11 sm:min-h-0">
+              <.action id={"#{dom_id}-zone-save"} type="submit">
                 Change zone
               </.action>
               <.action
                 :if={@viewer_zone && @viewer_zone != entry.zone}
                 id={"#{dom_id}-zone-mine"}
                 type="button"
-                class="min-h-11 sm:min-h-0"
                 phx-click="set_zone"
                 phx-value-id={entry.schedule.id}
                 phx-value-tz={@viewer_zone}
@@ -280,13 +284,13 @@ defmodule JosephWeb.SchedulesLive do
         <section
           :if={@problems != []}
           id="schedule-problems"
-          class="rounded-xl bg-error/10 p-5 text-sm ring-1 ring-error/30"
+          class="glass glass-card p-5 text-sm"
         >
           <h2 class="font-semibold text-error">Files that are not in use</h2>
           <ul class="mt-2 space-y-2">
             <li :for={{file, reasons} <- @problems} id={"problem-#{file}"}>
-              <code class="rounded bg-base-100 px-1 py-0.5 text-xs">{file}</code>
-              <span class="text-base-content/80">{Enum.join(reasons, "; ")}</span>
+              <code class="rounded-md bg-well px-1.5 py-0.5 text-xs">{file}</code>
+              <span class="text-ink">{Enum.join(reasons, "; ")}</span>
             </li>
           </ul>
         </section>

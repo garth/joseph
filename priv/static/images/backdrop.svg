@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMid slice">
+  <!-- The picture behind the web app's glass: soft colour fields from
+       Catppuccin's palette with a few sharp shapes, so that blur and
+       refraction have edges to show. Drawn for Joseph. -->
+  <defs>
+    <filter id="soft" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="70"/>
+    </filter>
+    <linearGradient id="sky" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8bd5ff"/>
+      <stop offset="0.45" stop-color="#c6a0f6"/>
+      <stop offset="1" stop-color="#f5a97f"/>
+    </linearGradient>
+    <linearGradient id="band" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#ed8796"/>
+      <stop offset="0.5" stop-color="#eed49f"/>
+      <stop offset="1" stop-color="#a6da95"/>
+    </linearGradient>
+    <pattern id="stripes" width="28" height="28" patternUnits="userSpaceOnUse" patternTransform="rotate(-30)">
+      <rect width="28" height="28" fill="#f4dbd6"/>
+      <rect width="14" height="28" fill="#f5bde6"/>
+    </pattern>
+  </defs>
+  <rect width="1600" height="1000" fill="url(#sky)"/>
+  <g filter="url(#soft)" opacity="0.9">
+    <circle cx="260" cy="220" r="260" fill="#7dc4e4"/>
+    <circle cx="1350" cy="180" r="300" fill="#f5bde6"/>
+    <circle cx="900" cy="760" r="320" fill="#8aadf4"/>
+    <circle cx="180" cy="880" r="260" fill="#eed49f"/>
+    <circle cx="1480" cy="860" r="240" fill="#a6da95"/>
+  </g>
+  <!-- Sharp shapes. -->
+  <circle cx="1180" cy="330" r="150" fill="url(#band)"/>
+  <circle cx="1180" cy="330" r="96" fill="none" stroke="#fff" stroke-width="10" opacity="0.7"/>
+  <rect x="120" y="430" width="420" height="230" rx="40" fill="url(#stripes)" transform="rotate(-8 330 545)"/>
+  <path d="M600 980 C 760 760, 1000 960, 1160 760 S 1500 700, 1600 620 L1600 1000 Z" fill="#c6a0f6" opacity="0.85"/>
+  <path d="M0 120 C 200 60, 380 200, 620 110 S 900 40, 1000 0 L0 0 Z" fill="#91d7e3" opacity="0.8"/>
+  <circle cx="760" cy="300" r="46" fill="#f0c6c6"/>
+  <circle cx="1450" cy="560" r="70" fill="#8bd5ca"/>
+  <g fill="#ffffff" opacity="0.65">
+    <circle cx="520" cy="240" r="8"/><circle cx="560" cy="270" r="5"/><circle cx="1020" cy="620" r="9"/>
+    <circle cx="1060" cy="600" r="5"/><circle cx="300" cy="760" r="7"/><circle cx="1380" cy="420" r="6"/>
+  </g>
+</svg>
