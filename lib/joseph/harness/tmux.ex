@@ -68,6 +68,21 @@ defmodule Joseph.Harness.Tmux do
     tmux(["capture-pane", "-p", "-t", pane(session)])
   end
 
+  @doc """
+  When the session's window last showed anything new, as tmux has it, or
+  `nil` if tmux cannot say.
+  """
+  def last_output(%Session{} = session) do
+    with {:ok, output} <-
+           tmux(["display-message", "-p", "-t", pane(session), "\#{window_activity}"]),
+         {seconds, _rest} <- Integer.parse(String.trim(output)),
+         {:ok, at} <- DateTime.from_unix(seconds) do
+      at
+    else
+      _ -> nil
+    end
+  end
+
   @doc "The path of the tmux binary."
   def executable do
     command = Keyword.get(config(), :command, "tmux")

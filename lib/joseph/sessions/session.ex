@@ -49,6 +49,13 @@ defmodule Joseph.Sessions.Session do
     field :config_version, :string
     # The pull request the task opened for its branch, if it opened one.
     field :pr_url, :string
+    # Why the session needs someone to look at it, if it does:
+    # `stopped_without_report` for a worker whose turn ended with nothing
+    # said through the task tools, `turn_failed` for one whose turn ended
+    # in an error, `blocked` for one whose agent waits at a prompt in its
+    # terminal, `stalled` for a session in a turn whose agent shows no
+    # sign of life. Any change of status clears it.
+    field :attention, :string
     field :archived_at, :utc_datetime_usec
 
     timestamps(type: :utc_datetime_usec, inserted_at: :created_at)
