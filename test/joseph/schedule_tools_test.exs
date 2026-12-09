@@ -268,7 +268,7 @@ defmodule Joseph.ScheduleToolsTest do
       assert_in_delta DateTime.diff(now, DateTime.utc_now()), 0, 5
     end
 
-    test "are the coordinator's alone", %{coordinator: coordinator} do
+    test "are Joseph's alone", %{coordinator: coordinator} do
       worker = running_session(%{parent_id: coordinator.id})
 
       for tool <- ~w(create_schedule list_schedules pause_schedule delete_schedule) do

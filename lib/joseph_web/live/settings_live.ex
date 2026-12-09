@@ -1,6 +1,6 @@
 defmodule JosephWeb.SettingsLive do
   @moduledoc """
-  The user's preferences: the model and effort of the coordinator and of
+  The user's preferences: the model and effort of Joseph and of
   tasks (`Joseph.Preferences`), the optional password, and the browsers
   that are logged in.
 

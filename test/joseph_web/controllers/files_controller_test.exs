@@ -43,7 +43,7 @@ defmodule JosephWeb.FilesControllerTest do
            ]
   end
 
-  test "the coordinator's message shows a task's picture in place", %{
+  test "Joseph's message shows a task's picture in place", %{
     conn: conn,
     session: session
   } do

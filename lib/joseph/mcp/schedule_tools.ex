@@ -1,16 +1,16 @@
 defmodule Joseph.MCP.ScheduleTools do
   @moduledoc """
-  The coordinator's tools for schedules: `create_schedule`,
+  Joseph's tools for schedules: `create_schedule`,
   `list_schedules`, `pause_schedule` and `delete_schedule`.
   `Joseph.MCP.Tools` lists them with the others and passes their calls
   here.
 
-  The coordinator has no clock and no time zone of its own, so these
+  Joseph has no clock and no time zone of its own, so these
   tools carry both. A time the user gives is written down as the user
   said it, and the server places it: in the zone the call names, or else
   in the zone of the user's browser (`Joseph.Schedules.Zone.of_user/1`).
   Every result says the time now and each next firing as the clock shows
-  it in that zone and in UTC, so the coordinator can tell the user when
+  it in that zone and in UTC, so Joseph can tell the user when
   something will happen without converting anything.
   """
 
@@ -104,7 +104,8 @@ defmodule Joseph.MCP.ScheduleTools do
             type: "string",
             description:
               "With send-to-session: the name or ID of the session. The word " <>
-                "coordinator sends the prompt to you as a schedule_fired report, which " <>
+                "coordinator, the name of your own session, sends the prompt to you as " <>
+                "a schedule_fired report, which " <>
                 "is how to remind the user of something at a set time."
           },
           workspace: %{
@@ -211,7 +212,7 @@ defmodule Joseph.MCP.ScheduleTools do
 
   @doc """
   Runs one of the tools for `caller`. Returns `{:ok, result}` or
-  `{:error, message}`, the message being text for the coordinator.
+  `{:error, message}`, the message being text for Joseph.
   """
   def run(%Session{} = caller, "create_schedule", args) do
     now = DateTime.utc_now()

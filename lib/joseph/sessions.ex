@@ -111,7 +111,7 @@ defmodule Joseph.Sessions do
       else: query
   end
 
-  @doc "The coordinator session that is in use, or `nil` if there is none."
+  @doc "Joseph's session that is in use, or `nil` if there is none."
   def coordinator do
     Repo.one(
       from s in Session,

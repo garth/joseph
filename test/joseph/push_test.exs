@@ -189,7 +189,7 @@ defmodule Joseph.PushTest do
   end
 
   describe "Notifier" do
-    test "what the coordinator says to the user is a notification" do
+    test "what Joseph says to the user is a notification" do
       event = %Joseph.Sessions.Event{
         session_id: "s",
         seq: 4,

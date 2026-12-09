@@ -124,7 +124,7 @@
 .markdown table { border-collapse: collapse; display: block; overflow-x: auto; }
 .markdown th, .markdown td { border: 1px solid var(--color-base-300); padding: 0.25rem 0.5rem; text-align: left; }
 
-/* Files a task has put out, as the coordinator shows them. */
+/* Files a task has put out, as Joseph shows them. */
 .markdown .file-image { display: block; width: fit-content; max-width: 100%; margin: 0.5rem 0; border-radius: 0.5rem; cursor: zoom-in; }
 .markdown .file-image:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
 .markdown .file-image img { display: block; max-width: 100%; max-height: 24rem; border-radius: 0.5rem; border: 1px solid var(--color-base-300); background: var(--color-base-100); }

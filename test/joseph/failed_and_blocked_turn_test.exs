@@ -118,7 +118,7 @@ defmodule Joseph.FailedAndBlockedTurnTest do
       assert report["payload"] == %{"error" => nil, "message" => nil, "times" => 1}
     end
 
-    test "of the coordinator's shows the user the error", %{coordinator: coordinator} do
+    test "of Joseph's shows the user the error", %{coordinator: coordinator} do
       :ok = Sessions.signal(coordinator.id, "turn_ended", %{})
       {:ok, _} = Sessions.send_input(coordinator.id, %{body: "How are things?", sender: "user"})
       assert Sessions.get_session(coordinator.id).status == "running"
@@ -245,7 +245,7 @@ defmodule Joseph.FailedAndBlockedTurnTest do
       assert instructions =~ "A question dialog or a plan put up for approval"
     end
 
-    test "the coordinator is told what the new reports mean" do
+    test "Joseph is told what the new reports mean" do
       instructions = Joseph.Coordinator.instructions()
 
       assert instructions =~ "A turn_failed report means"

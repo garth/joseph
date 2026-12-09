@@ -162,7 +162,7 @@ defmodule JosephWeb.SessionLiveTest do
     assert has_element?(view, "#events", "Pull request: #{url}")
   end
 
-  test "the coordinator has a page too", %{conn: conn, coordinator: coordinator} do
+  test "Joseph has a page too", %{conn: conn, coordinator: coordinator} do
     {:ok, view, _html} = live(conn, ~p"/sessions/#{coordinator.id}")
     assert has_element?(view, "h1", "Joseph")
     refute has_element?(view, "header", "coordinator")

@@ -1,25 +1,29 @@
 # Joseph
 
-Joseph is a self-hosted system with one coordinating agent you talk to. The coordinator delegates all real work to separate worker sessions, tracks them, and reports back with summaries. It is agent-agnostic: any MCP-capable agent can act as coordinator, and any supported harness (Claude Code, Codex, Gemini CLI, …) can run as a worker.
+Joseph is a self-hosted system with one agent you talk to, which is called Joseph too. Joseph delegates all real work to separate worker sessions, tracks them, and reports back with summaries. The design is agent-agnostic: any MCP-capable agent can be Joseph, and any supported harness can run a worker. Claude Code is the only harness built so far.
 
 The full design is in [docs/design-spec.md](docs/design-spec.md). Installing, logging in and configuring are covered in [docs/setup.md](docs/setup.md).
 
 ## Status
 
-Pre-MVP. Phase 1 (the core loop) is built:
+Pre-MVP, and in daily use on its own development: Joseph is now developed in Joseph. Work on this repository is done by tasks that Joseph starts from a brief and reports on, each on a task branch with a pull request that is then merged, as pull requests #8 to #17 were on 2026-12-09.
+
+Phase 1 (the core loop) is built:
 
 - Session processes with an append-only event log and input queue in SQLite
 - MCP server over stdio (task and worker-reporting tools)
 - Claude Code adapter running workers in tmux on the host, in `scratch` areas or git worktrees, with permission prompts passed to the web app to allow or deny
-- Coordinator session with the AGENTS.md delegation policy enforced by the server
-- LiveView dashboard and session page with a shared terminal. The coordinator's replies are shown as Markdown, and the app follows the device's light or dark setting
-- The harness, model and effort of every session, shown in the app and in the task tools. You can choose them for one task in conversation, set defaults in the policy, and write standing rules for the coordinator in AGENTS.md
+- Joseph's own session, with the AGENTS.md delegation policy enforced by the server
+- LiveView dashboard and session page. The dashboard has the conversation with Joseph, shown as Markdown, and a paged task list; tasks and messages are coloured by project, and a message you are half way through can be stashed as a draft. The app follows the device's light or dark setting
+- A terminal for each session, shared by every browser that has it open, with copy and paste through the browser's clipboard
+- The harness, model and effort of every session, shown in the app and in the task tools as launched and as the harness reports them. You can choose them for one task in conversation, set defaults in the app's settings or in the policy, and write standing rules for Joseph in AGENTS.md
 - A standing rule for tasks in a repository: commit on the task's branch, push it, open a pull request and leave the merging to you. The server does not complete a task whose work is not committed and pushed, and each task's pull request is a link in the app. `workspaces.repo_finish` in AGENTS.md changes the rule
-- A git mode for each repository. In `branch`, every task works on a branch of its own and ends with a pull request. In `direct`, every task works on the default branch, one task at a time, in a clone that Joseph keeps and brings up to date before each task, and ends with a push. In `mixed`, the default, the coordinator chooses for each task and a task gets a branch unless it says otherwise
+- A git mode for each repository. In `branch`, every task works on a branch of its own and ends with a pull request. In `direct`, every task works on the default branch, one task at a time, in a clone that Joseph keeps and brings up to date before each task, and ends with a push. In `mixed`, the default, Joseph chooses for each task and a task gets a branch unless Joseph says otherwise
 - A files area for each task, where a worker puts what you should open (a screenshot, a report, a page), served to logged-in browsers and shown in the conversation
 - Login by a link from the terminal (a QR code, an address, or a short code to type, which an installed app needs) or an optional password
 - Web Push notifications, held back from a device that already has the news on screen, and an installable web app
-- NixOS module `services.joseph`, with a `url` option for running behind a proxy that handles HTTPS
+- NixOS module `services.joseph`, with a `url` option for running behind a proxy that handles HTTPS. A restart of the service leaves the agents running, and they reconnect to the server when it is back
+- `GET /health`, a health check that needs no login
 
 It runs in development and as an installed NixOS service. The Phase 1 exit test (the loop works, survives a server restart and resumes in the right harness) passed once by hand in development on 2026-12-08, and has not been recorded as run on an installed service.
 
@@ -28,15 +32,15 @@ The first part of Phase 2 (everyday use) is built too:
 - The vault, a directory for everything worth keeping, with atomic writes and one writer per folder
 - `named` workspaces, which live in the vault so that a later task finds the files an earlier one left, and `none` workspaces for tasks that keep no files. `promote_workspace` turns a finished task's scratch area into a named workspace
 - An artefact store in the vault: what a task names as artefacts when it completes is copied there, and `list_artefacts` shows it
-- Schedules: files in the vault that the server reads, checks and fires. The coordinator makes them from what you say ("every weekday at 07:30"), in the time zone your browser reports, and a schedule keeps its zone through daylight-saving changes
+- Schedules: files in the vault that the server reads, checks and fires. Joseph makes them from what you say ("every weekday at 07:30"), in the time zone your browser reports, and a schedule keeps its zone through daylight-saving changes. A page in the app lists them
 
-Claude Code is the only harness so far. The rest of Phase 2 is not built: the `ops` session, messaging between sessions, inbox events, digests, the approvals UI and `ask_user`. The next section describes the design as a whole, including those parts. See [MVP scope and roadmap](docs/design-spec.md#mvp-scope-and-roadmap) for the later phases.
+The rest of Phase 2 is not built: the `ops` session, messaging between sessions, inbox events, digests, the approvals UI and `ask_user`. The next section describes the design as a whole, including those parts. See [MVP scope and roadmap](docs/design-spec.md#mvp-scope-and-roadmap) for the later phases.
 
 ## How it fits together
 
-- **Sessions** are the unit of everything. The coordinator conversation, each worker task and long-running sessions such as `ops` share one model: an append-only, numbered event stream plus an input queue, owned by the server.
+- **Sessions** are the unit of everything. Joseph's conversation with you, each worker task and long-running sessions such as `ops` share one model: an append-only, numbered event stream plus an input queue, owned by the server.
 - **Clients** (web app, phone, voice, agents over MCP) attach to sessions, replay from a sequence number and send input. They hold no state.
-- **The coordinator** has no shell, file or browser tools. It can only start, message, inspect and cancel sessions, so all work is delegated. Its policy lives in an AGENTS.md whose YAML front matter the server enforces.
+- **Joseph**, the agent, has no shell, file or browser tools. It can only start, message, inspect and cancel sessions, so all work is delegated. Its policy lives in an AGENTS.md whose YAML front matter the server enforces.
 - **Workers** run on the host as the user the server runs as, behind a small harness adapter, and report back through the same MCP server.
 - **Workspaces** (`repo`, `scratch`, `named`, `none`) are separate from sessions; outputs worth keeping go to the vault.
 
@@ -57,7 +61,7 @@ mix precommit      # compile with warnings as errors, format, test
 nix build .#joseph # build the release with Nix
 ```
 
-The development database is `joseph_dev.db` in the project root and is ignored by git. `mix phx.server` starts the coordinator's agent, which is a real Claude Code session; `JOSEPH_COORDINATOR=0` turns that off. After changing dependencies, update the `hash` in `nix/package.nix`.
+The development database is `joseph_dev.db` in the project root and is ignored by git. `mix phx.server` starts Joseph's agent, which is a real Claude Code session; `JOSEPH_COORDINATOR=0` turns that off. After changing dependencies, update the `hash` in `nix/package.nix`.
 
 ## Licence and contributions
 

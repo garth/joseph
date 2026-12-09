@@ -256,7 +256,7 @@ defmodule Joseph.ArtefactsTest do
       assert {:error, :not_found} = Tasks.list_artefacts(Ecto.UUID.generate())
     end
 
-    test "the coordinator has the tool, with where each copy is",
+    test "Joseph has the tool, with where each copy is",
          %{coordinator: coordinator, task: task} do
       assert {:ok, %{artefacts: [link, file]}} =
                Tools.call(coordinator, "list_artefacts", %{"task_id" => task.id})

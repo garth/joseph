@@ -218,7 +218,7 @@ defmodule Joseph.Schedules.SchedulerTest do
   end
 
   describe "send-to-session" do
-    test "the coordinator gets a report that says when it was due, in the schedule's zone",
+    test "Joseph gets a report that says when it was due, in the schedule's zone",
          %{coordinator: coordinator} do
       write("call", @nine <> "\naction: send-to-session\nsession: coordinator", "Call the vet.")
       Scheduler.run(utc("2027-07-01T12:00:00Z"))
@@ -249,7 +249,7 @@ defmodule Joseph.Schedules.SchedulerTest do
   end
 
   describe "a firing that fails" do
-    test "is reported to the coordinator, and the third in a row pauses the schedule",
+    test "is reported to Joseph, and the third in a row pauses the schedule",
          %{coordinator: coordinator} do
       write("poke", "every: 1h\naction: send-to-session\nsession: nobody")
       Scheduler.run(utc("2027-07-01T10:00:00Z"))

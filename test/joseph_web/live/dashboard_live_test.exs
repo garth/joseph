@@ -13,7 +13,7 @@ defmodule JosephWeb.DashboardLiveTest do
     session
   end
 
-  test "offers to start the coordinator when there is none", %{conn: conn} do
+  test "offers to start Joseph when there is none", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/")
 
     assert has_element?(view, "#coordinator-missing", "Joseph is not running")
@@ -25,12 +25,12 @@ defmodule JosephWeb.DashboardLiveTest do
     assert %{kind: "coordinator"} = Sessions.coordinator()
   end
 
-  test "a message goes to the coordinator and its reply appears", %{conn: conn} do
+  test "a message goes to Joseph and its reply appears", %{conn: conn} do
     session = coordinator()
     {:ok, view, _html} = live(conn, ~p"/")
     assert has_element?(view, "#messages-empty")
 
-    # The coordinator is Joseph to the user, and its area has no label that
+    # The conversation is with Joseph, and its area has no label that
     # calls it anything else.
     assert has_element?(view, "#conversation h1", "Joseph")
     refute has_element?(view, "#conversation header", "Coordinator")
@@ -48,7 +48,7 @@ defmodule JosephWeb.DashboardLiveTest do
     {:ok, _} = Tasks.notify_user(Sessions.get_session(session.id), "On it.")
     assert render(view) =~ "On it."
 
-    # What the coordinator says is Markdown; what the user typed is not.
+    # What Joseph says is Markdown; what the user typed is not.
     {:ok, _} = Tasks.notify_user(Sessions.get_session(session.id), "The task **finished**.")
     assert has_element?(view, "#messages .markdown strong", "finished")
     refute has_element?(view, "#messages .markdown", "Fix ticket X")
@@ -316,7 +316,7 @@ defmodule JosephWeb.DashboardLiveTest do
     refute has_element?(view, "#tasks-attention")
   end
 
-  test "each task and the coordinator show their harness, model and effort", %{conn: conn} do
+  test "each task and Joseph show their harness, model and effort", %{conn: conn} do
     session = coordinator()
     {:ok, plain} = Tasks.start_task(session, %{brief: "a", name: "plain"})
     {:ok, view, _html} = live(conn, ~p"/")
@@ -380,7 +380,7 @@ defmodule JosephWeb.DashboardLiveTest do
     assert has_element?(view, "#task-#{task.id}-pr", "Pull request #7")
   end
 
-  test "a new conversation replaces the coordinator", %{conn: conn} do
+  test "a new conversation replaces Joseph's session", %{conn: conn} do
     session = coordinator()
     {:ok, _} = Coordinator.send_message("the word is marmalade")
     {:ok, view, _html} = live(conn, ~p"/")

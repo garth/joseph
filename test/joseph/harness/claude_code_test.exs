@@ -254,7 +254,7 @@ defmodule Joseph.Harness.ClaudeCodeTest do
     assert ClaudeCode.in_use(session, %{}) == %{model: "claude-haiku-5-5"}
   end
 
-  test "a coordinator gets no tools of Claude Code's own",
+  test "Joseph gets no tools of Claude Code's own",
        %{dir: dir, session: session, context: context} do
     assert {:ok, _} = ClaudeCode.start(session, nil, Map.put(context, :role, :coordinator))
     args = read(dir, "args")

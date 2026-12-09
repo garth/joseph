@@ -146,7 +146,7 @@ defmodule Joseph.Sessions.Server do
 
     # Whatever was typed in during the turn has been read by its end: Claude
     # Code makes a message it has not taken up the start of its next turn. A
-    # coordinator's turn that failed is passed on the same way, and what
+    # turn of Joseph's that failed is passed on the same way, and what
     # the harness wrote last is then the error.
     state =
       if event in ["turn_ended", "turn_failed"],
@@ -655,7 +655,7 @@ defmodule Joseph.Sessions.Server do
     )
   end
 
-  # The coordinator is meant to speak to the user through `notify_user`,
+  # Joseph is meant to speak to the user through `notify_user`,
   # and sometimes answers in its terminal without it. Nobody reads the
   # terminal, so when its turn ends with nothing said to the user, what it
   # wrote last is passed on in the same form. The harness gives that text
@@ -773,7 +773,8 @@ defmodule Joseph.Sessions.Server do
   ## A worker that stops without a report
 
   @nudge """
-  This message is from the Joseph server, not from the user or the coordinator. Your turn \
+  This message is from the Joseph server, not from the user and not from Joseph, the agent \
+  that gave you your task. Your turn \
   ended, but you did not report through the joseph tools, so nobody has seen what you wrote: \
   nobody reads this terminal. Do one of these now:
   - If you asked a question or need a decision, call request_input with the whole question.

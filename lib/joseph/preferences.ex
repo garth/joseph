@@ -1,6 +1,6 @@
 defmodule Joseph.Preferences do
   @moduledoc """
-  The model and effort the user chose in the web app, for the coordinator
+  The model and effort the user chose in the web app, for Joseph
   and for tasks.
 
   They are kept in the database, one row for each, under the name of the

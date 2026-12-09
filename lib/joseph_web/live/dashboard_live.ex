@@ -1,7 +1,7 @@
 defmodule JosephWeb.DashboardLive do
   @moduledoc """
-  The front page: the conversation with the coordinator (shown to the user
-  as Joseph), what is waiting for the user's decision, and the tasks.
+  The front page: the conversation with Joseph, what is waiting for the
+  user's decision, and the tasks.
 
   The tasks are listed newest first, twenty to a page, and the database
   cuts the page out. The page is in the address (`?page=2`, with
@@ -778,7 +778,7 @@ defmodule JosephWeb.DashboardLive do
     {:noreply, socket}
   end
 
-  # A new coordinator replaces the conversation; events of the current one
+  # A new session for Joseph replaces the conversation; events of the current one
   # add to it.
   defp coordinator_event(socket, %{type: "session_created", payload: %{"kind" => "coordinator"}}),
     do: load_coordinator(socket)
@@ -955,8 +955,8 @@ defmodule JosephWeb.DashboardLive do
     assign(socket, :permissions, permissions)
   end
 
-  # The parts of the coordinator's log that are the conversation: what the
-  # user sent and what the coordinator said to the user.
+  # The parts of Joseph's log that are the conversation: what the
+  # user sent and what Joseph said to the user.
   defp message(%{type: "input_queued", sender: "user"} = event),
     do: %{
       id: event.seq,

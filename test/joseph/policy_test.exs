@@ -136,7 +136,7 @@ defmodule Joseph.PolicyTest do
       assert body =~ "# Work on a repository"
     end
 
-    test "reads the default model and effort, and the coordinator's own" do
+    test "reads the default model and effort, and Joseph's own" do
       text = """
       ---
       delegation:
