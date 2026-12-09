@@ -121,6 +121,8 @@ The dashboard is a conversation with the coordinator. It does no work itself: it
 
 On a phone, and on any screen narrower than 1024 pixels, the task list is in a panel that slides in from the right. The button with the list icon at the top of the page opens it, and it shows a number when tasks are waiting for you. The cross, a tap outside the panel or Escape closes it. A request for your decision is shown above the conversation.
 
+If something comes in while you are half way through a message, you can put the message aside. The button inside the message box, or Ctrl+S (Cmd+S on a Mac) while typing, stashes what is in the box and clears it. A button with a number then appears beside the box and opens the list of stashed drafts, newest first. Choose a draft to put it back in the box; if the box has text in it at that moment, that text is stashed in its place, so nothing is lost. The bin beside a draft deletes it after a second press. Drafts are kept on the server, so they are the same on every device you are logged in on, and they stay when the conversation is reset. The box also remembers what you were typing if the page is reloaded, on that device only.
+
 **Reset conversation**, above the conversation, ends the coordinator's session and starts another that remembers nothing of this one. Use it when the conversation has grown long or gone astray. Tasks carry on and report to the new one.
 
 If an agent is stopped by a permission prompt, the request appears on the dashboard and on the task's page with **Allow** and **Deny**.
