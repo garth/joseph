@@ -774,3 +774,52 @@ export const ZonePicker = {
     return `${this.list.id}-${index}`
   },
 }
+
+// The search in the tasks panel's header. The magnifying glass turns into
+// the search box at once, in the browser, so that the box takes the focus
+// inside the tap: a phone shows its keyboard only then. The server is told,
+// and draws the header the same way from then on. Closing, by the button or
+// Escape, empties the box, tells the server (which shows the whole list
+// again) and gives the focus back to the magnifying glass. Escape is taken
+// here, so that it closes the search and not the tasks panel as well.
+export const TaskSearch = {
+  mounted() {
+    const opener = () => this.el.querySelector("#tasks-search-open")
+    const input = () => this.el.querySelector("#tasks-search-input")
+
+    this.open = () => {
+      this.el.dataset.open = "true"
+      opener().setAttribute("aria-expanded", "true")
+      input().focus()
+      this.pushEvent("open_search", {})
+    }
+
+    this.close = () => {
+      input().value = ""
+      delete this.el.dataset.open
+      opener().setAttribute("aria-expanded", "false")
+      opener().focus()
+      this.pushEvent("close_search", {})
+    }
+
+    this.clicks = event => {
+      if (event.target.closest("#tasks-search-open")) this.open()
+      else if (event.target.closest("#tasks-search-close")) this.close()
+    }
+
+    this.keys = event => {
+      if (event.key !== "Escape" || !event.target.closest("#tasks-search")) return
+      event.preventDefault()
+      event.stopPropagation()
+      this.close()
+    }
+
+    this.el.addEventListener("click", this.clicks)
+    this.el.addEventListener("keydown", this.keys)
+  },
+
+  destroyed() {
+    this.el.removeEventListener("click", this.clicks)
+    this.el.removeEventListener("keydown", this.keys)
+  }
+}
