@@ -20,6 +20,12 @@ defmodule Joseph.Preferences do
 
   `policy/0` is `Joseph.Policy.load/0` with these choices put in, and is
   what launches a session.
+
+  It also holds how much the user hears about the progress of tasks
+  (`progress/0`, under the key `progress`): `off`, `important` (the
+  default) or `all`. It is read each time a note is written or a task is
+  checked, so a change takes effect without a restart. A task started
+  with its own `progress` keeps that instead (`progress/1`).
   """
 
   alias Joseph.Harness
@@ -136,6 +142,45 @@ defmodule Joseph.Preferences do
       {:ok, %{model: model, effort: effort}}
     end
   end
+
+  @progress_levels Joseph.Sessions.Session.progress_levels()
+  @default_progress "important"
+
+  @doc """
+  How much the user hears about the progress of tasks, as chosen in the
+  web app: `"off"`, `"important"` or `"all"`. `"important"` when nothing
+  has been chosen.
+  """
+  def progress do
+    case Repo.get(Preference, "progress") do
+      %Preference{value: value} when value in @progress_levels -> value
+      _ -> @default_progress
+    end
+  end
+
+  @doc """
+  The progress level that applies to `session`: its own, given when it was
+  started, or else the user's choice (`progress/0`).
+  """
+  def progress(%{progress: level}) when level in @progress_levels, do: level
+  def progress(_session), do: progress()
+
+  @doc """
+  Saves how much the user hears about progress. `nil`, an empty string and
+  `"default"` go back to the default, `"important"`. Returns `{:ok, level}`
+  or `{:error, :invalid}`.
+  """
+  def put_progress(level) when level in [nil, "", "default"] do
+    store("progress", nil)
+    {:ok, @default_progress}
+  end
+
+  def put_progress(level) when level in @progress_levels do
+    store("progress", level)
+    {:ok, level}
+  end
+
+  def put_progress(_level), do: {:error, :invalid}
 
   defp key(scope, what), do: elem(@scopes[scope][what], 1)
 

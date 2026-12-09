@@ -618,6 +618,16 @@ defmodule JosephWeb.DashboardLive do
           <.icon name="hero-cpu-chip-mini" class="mt-px size-3.5 shrink-0" />
           <span class="min-w-0 break-words">{short_settings_label(@task.session)}</span>
         </p>
+        <%!-- What the worker last said of its progress, while the task is open. --%>
+        <.progress_note :if={@task.note} id={"#{@id}-note"} note={@task.note} clamp class="mt-1" />
+        <%!-- A task in a turn that has said nothing of its progress for a while. --%>
+        <.no_note_line
+          :if={@task.quiet_since && no_note_after()}
+          id={"#{@id}-no-note"}
+          since={@task.quiet_since}
+          show_after={no_note_after()}
+          class="mt-1"
+        />
       </.link>
       <p :if={@task.session.pr_url} class="flex border-t border-base-300 py-2 pl-4 pr-3">
         <.pr_link id={"#{@id}-pr"} url={@task.session.pr_url} />
@@ -839,7 +849,7 @@ defmodule JosephWeb.DashboardLive do
 
   # The events that change what a task's card shows.
   @task_events ~w(session_created status_changed settings_in_use pr_recorded
-                  stopped_without_report stalled stall_over turn_failed blocked)
+                  stopped_without_report stalled stall_over turn_failed blocked progress)
 
   defp task_event(socket, %{type: type} = event) when type in @task_events do
     case Sessions.get_session(event.session_id) do
@@ -857,7 +867,7 @@ defmodule JosephWeb.DashboardLive do
           gone? and (on_page? or first_page?) -> load_tasks(socket)
           gone? -> count_tasks(socket)
           # The task stays where it is on the page, with its news.
-          on_page? -> socket |> stream_insert(:tasks, task(session)) |> count_tasks()
+          on_page? -> socket |> stream_insert(:tasks, hd(tasks([session]))) |> count_tasks()
           true -> count_tasks(socket)
         end
 
@@ -888,7 +898,7 @@ defmodule JosephWeb.DashboardLive do
     |> assign(:page_ids, MapSet.new(tasks, & &1.id))
     |> assign(:shown_count, length(tasks))
     |> assign(:new_count, 0)
-    |> stream(:tasks, Enum.map(tasks, &task/1), reset: true)
+    |> stream(:tasks, tasks(tasks), reset: true)
     |> count_tasks(listed)
   end
 
@@ -914,7 +924,7 @@ defmodule JosephWeb.DashboardLive do
     |> assign(:task_count, Tasks.count_tasks())
     |> assign(:attention_count, Tasks.count_tasks(attention: true))
     |> assign(:waiting_count, length(waiting))
-    |> stream(:waiting, Enum.map(waiting, &task/1), reset: true)
+    |> stream(:waiting, tasks(waiting), reset: true)
   end
 
   defp tasks_path(page, archived?) do
@@ -1026,13 +1036,26 @@ defmodule JosephWeb.DashboardLive do
     event.payload[key] || event.payload[String.to_existing_atom(key)] || ""
   end
 
-  defp task(%Session{} = session) do
+  # What the cards of `sessions` show. The latest progress notes are read
+  # in one query for all of them.
+  defp tasks(sessions) do
+    ids = Enum.map(sessions, & &1.id)
+    notes = Sessions.latest_progress(ids)
+    began = ids |> Enum.filter(&running?(sessions, &1)) |> Sessions.turns_began()
+    Enum.map(sessions, &task(&1, notes[&1.id], began[&1.id]))
+  end
+
+  defp running?(sessions, id), do: Enum.any?(sessions, &(&1.id == id and &1.status == "running"))
+
+  defp task(%Session{} = session, note, turn_began) do
     workspace = Workspaces.get(session.workspace_id)
 
     %{
       session: session,
       workspace: workspace_label(workspace),
-      project: Joseph.Projects.of(workspace)
+      project: Joseph.Projects.of(workspace),
+      note: if(progress_note?(session, note), do: note),
+      quiet_since: quiet_since(session, note, turn_began)
     }
   end
 

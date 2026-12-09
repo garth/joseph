@@ -65,6 +65,16 @@ defmodule Joseph.MCP.Tools do
             type: "integer",
             description: "Tasks that have to wait start in order of priority, highest first."
           },
+          progress: %{
+            type: "string",
+            enum: Session.progress_levels(),
+            description:
+              "How much you hear of this task's progress notes, in place of the user's " <>
+                "setting. off: nothing. important: notes the task marks as important, and " <>
+                "a report if it works long with no note. all: those, and its routine notes " <>
+                "in batches. Leave it out to follow the setting; give it only when the " <>
+                "user asks for more or less news of this task."
+          },
           workspace: %{
             type: "object",
             description:
@@ -137,7 +147,8 @@ defmodule Joseph.MCP.Tools do
           "cancelled, both in UTC and null until it has happened. duration_seconds is " <>
           "the time on the clock from the start to the end, or to now for a task that " <>
           "is still open, with time spent waiting for input or idle counted. It is null " <>
-          "for a task that never started.",
+          "for a task that never started. progress is the task's own progress level " <>
+          "(off, important or all), or default for one that follows the user's setting.",
       inputSchema: %{
         type: "object",
         properties: %{
@@ -335,10 +346,24 @@ defmodule Joseph.MCP.Tools do
     %{
       name: "report_progress",
       roles: [:worker],
-      description: "Record a progress note on your own task.",
+      description:
+        "Record a progress note on your own task: one or two plain sentences on where " <>
+          "the work stands. The user sees the latest note on the task's card and page. " <>
+          "A routine note is sent to nobody and nobody answers it. Set important to true " <>
+          "for a note the user should hear about now: a change of scope or approach, a " <>
+          "blocker you worked around, a risk, or a decision of yours they might want to " <>
+          "overrule. An important note goes at once to whoever started your task.",
       inputSchema: %{
         type: "object",
-        properties: %{message: @string, details: %{type: "object"}},
+        properties: %{
+          message: @string,
+          details: %{type: "object"},
+          important: %{
+            type: "boolean",
+            description:
+              "True sends the note upstream at once. Leave it out for a routine step or a milestone."
+          }
+        },
         required: ["message"]
       }
     },
@@ -484,6 +509,7 @@ defmodule Joseph.MCP.Tools do
       model: text(args["model"]),
       effort: text(args["effort"]),
       priority: if(is_integer(args["priority"]), do: args["priority"]),
+      progress: text(args["progress"]),
       workspace: workspace_spec(args["workspace"])
     })
   end
@@ -545,7 +571,9 @@ defmodule Joseph.MCP.Tools do
     do: Tasks.promote_workspace(caller, args["task_id"], args["name"])
 
   defp run(caller, "report_progress", args) do
-    Tasks.report_progress(caller, args["message"], args["details"])
+    Tasks.report_progress(caller, args["message"], args["details"],
+      important: args["important"] == true
+    )
   end
 
   defp run(caller, "request_input", args), do: Tasks.request_input(caller, args["question"])
@@ -678,6 +706,7 @@ defmodule Joseph.MCP.Tools do
     # harness chose, and the record says so in a word.
     |> Map.put(:model, s.model || "default")
     |> Map.put(:effort, s.effort || "default")
+    |> Map.put(:progress, s.progress || "default")
     |> Map.put(:attention, s.attention)
     |> Map.put(:last_activity_at, Tasks.last_activity_at(s))
     |> Map.put(:workspace, workspace(Workspaces.get(s.workspace_id)))
@@ -811,6 +840,10 @@ defmodule Joseph.MCP.Tools do
   defp message({:unknown_repo, name}), do: "no repository called #{name} is configured"
   defp message({:not_a_repository, path}), do: "#{path} is not a git repository"
   defp message({:invalid_branch, name}), do: "#{name} is not a valid branch name"
+
+  defp message({:invalid_progress, level}),
+    do: "progress must be off, important or all, not #{inspect(level)}"
+
   defp message(:repo_required), do: "a repo workspace needs the repository's name"
   defp message(:invalid_workspace), do: "workspace must be an object with a type"
   defp message(:name_required), do: "a named workspace needs a name"

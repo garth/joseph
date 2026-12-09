@@ -400,6 +400,80 @@ defmodule JosephWeb.DashboardLiveTest do
     |> String.trim()
   end
 
+  test "a task's card shows its latest progress note while it is open", %{conn: conn} do
+    session = coordinator()
+    {:ok, quiet} = Tasks.start_task(session, %{brief: "a", name: "quiet"})
+    {:ok, task} = Tasks.start_task(session, %{brief: "b", name: "busy"})
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    refute has_element?(view, "#task-#{task.id}-note")
+
+    # The note arrives live, and the next one takes its place.
+    {:ok, _} = Tasks.report_progress(task, "Schema migrated")
+    assert has_element?(view, "#task-#{task.id}-note", "Schema migrated")
+    refute has_element?(view, "#task-#{task.id}-note[data-important]")
+
+    long = "Rewriting " <> String.duplicate("averyveryverylongword", 20)
+    {:ok, _} = Tasks.report_progress(task, long, nil, important: true)
+    assert has_element?(view, "#task-#{task.id}-note[data-important]", long)
+    refute has_element?(view, "#task-#{task.id}-note", "Schema migrated")
+
+    # A long note is cut to two lines and breaks inside a word, so the
+    # card keeps its width.
+    assert has_element?(view, "#task-#{task.id}-note span.line-clamp-2.break-words")
+    assert has_element?(view, "#task-#{task.id}-note time[phx-hook=LocalTime]")
+    refute has_element?(view, "#task-#{quiet.id}-note")
+
+    # A page opened later shows it too.
+    {:ok, later, _html} = live(conn, ~p"/")
+    assert has_element?(later, "#task-#{task.id}-note[data-important]", long)
+
+    # A finished task has its report, so the note goes.
+    {:ok, _} = Tasks.complete_task(task, %{outcome: "done"})
+    refute has_element?(view, "#task-#{task.id}-note")
+  end
+
+  test "a task in a turn with no recent progress note says so on its card", %{conn: conn} do
+    Application.put_env(:joseph, :progress_reminder_after, 40)
+    on_exit(fn -> Application.put_env(:joseph, :progress_reminder_after, nil) end)
+
+    session = coordinator()
+    {:ok, task} = Tasks.start_task(session, %{brief: "b", name: "busy"})
+    {:ok, idle} = Tasks.start_task(session, %{brief: "c", name: "idle"})
+    :ok = Sessions.signal(idle.id, "turn_ended", %{})
+
+    # Fresh: the line is there for the browser to show later, hidden.
+    {:ok, view, _html} = live(conn, ~p"/")
+    line = "#task-#{task.id}-no-note"
+    assert has_element?(view, "#{line}[phx-hook=NoteAge][hidden]")
+
+    Process.sleep(60)
+    {:ok, view, _html} = live(conn, ~p"/")
+    assert has_element?(view, line, "No progress note for 0 min")
+    refute has_element?(view, "#{line}[hidden]")
+    assert has_element?(view, "#{line}[data-since][data-after=\"40\"]")
+
+    # Only a task in a turn has it.
+    refute has_element?(view, "#task-#{idle.id}-no-note")
+
+    # A note starts the count again, live.
+    {:ok, note} = Tasks.report_progress(task, "Parser done")
+    since = DateTime.to_iso8601(note.inserted_at)
+    assert has_element?(view, "#{line}[data-since=\"#{since}\"]")
+
+    # With the reminder off there is no line.
+    Application.put_env(:joseph, :progress_reminder_after, nil)
+    {:ok, view, _html} = live(conn, ~p"/")
+    refute has_element?(view, line)
+  end
+
+  test "the words of the no-note line" do
+    assert JosephWeb.JosephComponents.no_note_text(25 * 60_000) == "No progress note for 25 min"
+
+    assert JosephWeb.JosephComponents.no_note_text(65 * 60_000) ==
+             "No progress note for 1 h 5 min"
+  end
+
   test "a task with a pull request shows it as a link beside the task", %{conn: conn} do
     session = coordinator()
     {:ok, plain} = Tasks.start_task(session, %{brief: "a", name: "plain"})
