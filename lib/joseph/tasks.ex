@@ -14,6 +14,7 @@ defmodule Joseph.Tasks do
   """
 
   alias Joseph.Artefacts
+  alias Joseph.Attachments
   alias Joseph.Harness
   alias Joseph.Policy
   alias Joseph.Preferences
@@ -34,13 +35,19 @@ defmodule Joseph.Tasks do
   Asks for a task, and lets the delegation policy decide what that does.
 
   `attrs` takes `:brief`, and optionally `:name`, `:harness`, `:model`,
-  `:effort`, `:priority` and `:workspace`: `%{type: "scratch"}`,
+  `:effort`, `:priority`, `:attachments` and `:workspace`: `%{type: "scratch"}`,
   `%{type: "none"}`, `%{type: "named", name: name}` or
   `%{type: "repo", repo: name}` with an optional `:branch` and `:lane` (see
   `Joseph.Workspaces.create/2`). Harness and workspace default to what the
   policy says. So do model and effort, when the harness is the policy's
   default one; `"default"` for either leaves it to the harness. A model or
   effort the harness does not take is an error, and nothing is created.
+
+  `:attachments` is a list of the ids of files the user attached to a
+  message to the caller. The task is given the brief with a list of those
+  files and their paths after it (`Joseph.Attachments`). An id that did
+  not come with a message to the caller is an error, and nothing is
+  created.
 
   Returns `{:ok, %{task: session, decision: decision, rule: rule}}`, where
   `rule` is the setting that decided and `decision` is one of:
@@ -60,7 +67,8 @@ defmodule Joseph.Tasks do
   `policy_decision` event (for `"ask"`, the caller's log).
   """
   def delegate(%Session{} = caller, %{brief: brief} = attrs) when is_binary(brief) do
-    with {:ok, policy} <- Preferences.policy(),
+    with {:ok, attachments} <- Attachments.fetch_for(caller, attrs[:attachments]),
+         {:ok, policy} <- Preferences.policy(),
          settings = settings(attrs, policy),
          :ok <- Harness.check(settings.harness, settings.model, settings.effort),
          spec = attrs[:workspace] || %{type: policy.default_workspace},
@@ -75,7 +83,11 @@ defmodule Joseph.Tasks do
       case decide(policy, occupant, asked(attrs)) do
         {:join, rule} ->
           with {:ok, input} <-
-                 Sessions.send_input(occupant.id, %{body: brief, sender: sender(caller)}),
+                 Sessions.send_input(occupant.id, %{
+                   body: brief,
+                   sender: sender(caller),
+                   attachments: attachments
+                 }),
                {:ok, result} <- decided(caller, occupant, policy, "joined", rule) do
             {:ok, Map.put(result, :input, input)}
           end
@@ -99,7 +111,11 @@ defmodule Joseph.Tasks do
 
           with {:ok, task} <- create_in(workspace, session_attrs),
                {:ok, _input} <-
-                 Sessions.send_input(task.id, %{body: brief, sender: sender(caller)}) do
+                 Sessions.send_input(task.id, %{
+                   body: brief,
+                   sender: sender(caller),
+                   attachments: attachments
+                 }) do
             :ok = Dispatcher.dispatch()
             started_or_queued(caller, Sessions.get_session(task.id), policy, rule)
           end
@@ -355,13 +371,19 @@ defmodule Joseph.Tasks do
   first, the session upstream of it gets an `input_undelivered` report.
   A repeat with the same `:idempotency_key` sends nothing and returns the
   input as it is now.
+
+  `opts[:attachments]` is a list of the ids of files the user attached to
+  a message to the caller, which go to the task as they do with
+  `delegate/2`. An id that did not is an error, and nothing is sent.
   """
   def send_to_task(%Session{} = caller, id, body, opts \\ %{}) do
-    with {:ok, task} <- fetch_task(id) do
+    with {:ok, task} <- fetch_task(id),
+         {:ok, attachments} <- Attachments.fetch_for(caller, opts[:attachments]) do
       Sessions.send_input(task.id, %{
         body: body,
         sender: sender(caller),
-        idempotency_key: opts[:idempotency_key]
+        idempotency_key: opts[:idempotency_key],
+        attachments: attachments
       })
     end
   end

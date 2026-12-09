@@ -518,11 +518,17 @@ defmodule Joseph.Sessions.Server do
         device: input.device,
         chain_id: attrs[:chain_id],
         hop: attrs[:hop],
-        payload: %{
-          input_seq: input.seq,
-          body: input.body,
-          idempotency_key: input.idempotency_key
-        }
+        # With the text as it was written and the files that came with
+        # it, when the body differs from that text.
+        payload:
+          Joseph.Attachments.payload(
+            %{
+              input_seq: input.seq,
+              body: input.body,
+              idempotency_key: input.idempotency_key
+            },
+            attrs
+          )
       })
 
     {input, %{state | next_input_seq: input.seq + 1}}

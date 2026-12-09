@@ -209,10 +209,11 @@ export const Composer = {
     })
     this.el.addEventListener("input", () => this.changed())
 
-    // White space alone is not a message. This runs before LiveView hears
+    // White space alone is not a message, unless files are attached to it
+    // (the server marks the form then). This runs before LiveView hears
     // of the submit, so nothing is sent.
     this.submit = event => {
-      if (this.el.value.trim() !== "") return
+      if (this.el.value.trim() !== "" || form.hasAttribute("data-has-attachments")) return
       event.preventDefault()
       event.stopImmediatePropagation()
     }

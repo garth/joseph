@@ -199,6 +199,26 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
 #message-composer.has-text ~ #drafts :is([data-restore], #drafts-list),
 #message-composer:not(.has-text) ~ #drafts [data-stash] { display: none; }
 
+/* Somewhere files can be dropped to attach them to a message. LiveView puts
+   phx-drop-target-active on it while something is dragged over it, and it
+   then says what a drop does, in the words of its data-drop-label. */
+.attach-drop { position: relative; }
+.attach-drop.phx-drop-target-active::after {
+  content: attr(data-drop-label);
+  position: absolute;
+  inset: 0.5rem;
+  z-index: 30;
+  display: grid;
+  place-items: center;
+  border: 2px dashed var(--color-primary);
+  border-radius: 0.75rem;
+  background: color-mix(in oklab, var(--color-base-100) 88%, transparent);
+  color: var(--color-primary);
+  font-size: 0.875rem;
+  font-weight: 600;
+  pointer-events: none;
+}
+
 /* A picture shown full screen (the image_viewer component). It fades in,
    unless the device asks for less motion. */
 @keyframes image-viewer-in { from { opacity: 0; } }

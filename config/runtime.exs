@@ -58,6 +58,9 @@ if config_env() != :test do
       System.get_env("JOSEPH_WORKSPACES_DIR") || Path.join([data_dir, name, "workspaces"]),
     # What agents put out for the user to open, served at /files.
     files: System.get_env("JOSEPH_FILES_DIR") || Path.join([data_dir, name, "files"]),
+    # What the user attached to messages, served at /uploads. It must stay
+    # outside the workspaces, the scratch areas and every repository.
+    uploads: System.get_env("JOSEPH_UPLOADS_DIR") || Path.join([data_dir, name, "uploads"]),
     config:
       System.get_env("JOSEPH_CONFIG_DIR") ||
         Path.join([System.get_env("XDG_CONFIG_HOME") || Path.expand("~/.config"), name]),
@@ -93,6 +96,38 @@ if config_env() != :test do
            :repos,
            Map.new(paths, fn {name, path} -> {name, %{path: path, mode: modes[name]}} end)
   end
+
+  # What a message may carry. JOSEPH_UPLOAD_MAX_MB is the most megabytes in
+  # one file and JOSEPH_UPLOAD_MAX_FILES the most files in one message.
+  # JOSEPH_UPLOAD_TYPES lists the extensions that are taken, separated by
+  # commas, such as .png,.jpg,.pdf; without it any type is taken.
+  uploads =
+    for {key, variable} <- [
+          max_file_size: "JOSEPH_UPLOAD_MAX_MB",
+          max_files: "JOSEPH_UPLOAD_MAX_FILES"
+        ],
+        value = System.get_env(variable),
+        value != "" do
+      case Integer.parse(value) do
+        {number, ""} when number > 0 ->
+          {key, if(key == :max_file_size, do: number * 1024 * 1024, else: number)}
+
+        _ ->
+          raise "#{variable}: #{inspect(value)} is not a whole number above 0"
+      end
+    end
+
+  types =
+    for type <- String.split(System.get_env("JOSEPH_UPLOAD_TYPES") || "", ",", trim: true),
+        type = String.trim(type),
+        type != "" do
+      if String.match?(type, ~r/\A\.[A-Za-z0-9]+\z/),
+        do: String.downcase(type),
+        else: raise("JOSEPH_UPLOAD_TYPES: #{inspect(type)} is not an extension such as .png")
+    end
+
+  uploads = if types == [], do: uploads, else: [{:accept, types} | uploads]
+  if uploads != [], do: config(:joseph, :uploads, uploads)
 
   if cli = System.get_env("JOSEPH_CLI"), do: config(:joseph, :cli, cli)
 

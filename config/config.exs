@@ -18,6 +18,12 @@ config :joseph, :harnesses, %{"claude-code" => Joseph.Harness.ClaudeCode}
 # development script; runtime.exs lets JOSEPH_CLI override it.
 config :joseph, :cli, Path.expand("../bin/joseph", __DIR__)
 
+# What a message may carry: the most bytes in one file, the most files in
+# one message, and the types taken, which is :any or a list of extensions.
+# runtime.exs lets JOSEPH_UPLOAD_MAX_MB, JOSEPH_UPLOAD_MAX_FILES and
+# JOSEPH_UPLOAD_TYPES override them.
+config :joseph, :uploads, max_file_size: 25 * 1024 * 1024, max_files: 10, accept: :any
+
 # Configures the endpoint
 config :joseph, JosephWeb.Endpoint,
   url: [host: "localhost"],
