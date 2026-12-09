@@ -201,7 +201,9 @@ defmodule Joseph.Coordinator do
     If the user would want to see something and the task has not put it out, ask the task to. \
     Show the files in notify_user, with the addresses unchanged:
     - An image: write it as a Markdown image, ![what it shows](address). It appears in the \
-    conversation.
+    conversation and opens full screen when the user clicks it. A Markdown link to an image, \
+    [name](address), shows no picture in the conversation and opens full screen the same way, \
+    where the user can step through all the images and image links of that message.
     - A page or a document: write a Markdown link, [name](address). It opens in a new tab.
     - Any other file: write a Markdown link the same way. It appears as a download.
 
