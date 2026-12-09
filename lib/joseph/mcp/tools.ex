@@ -21,6 +21,17 @@ defmodule Joseph.MCP.Tools do
     description: "Idempotency key. A retry with the same key has no further effect."
   }
 
+  @attachments %{
+    type: "array",
+    items: @string,
+    description:
+      "The ids of files the user attached, as the joseph-attachments block of their " <>
+        "message gives them. The server adds each file's name, type, size and path to " <>
+        "what the task receives, so the task can open it. Only the id of a file that " <>
+        "came with a message in your own conversation is taken: any other is refused " <>
+        "and nothing is done."
+  }
+
   @tools [
     %{
       name: "start_task",
@@ -39,7 +50,9 @@ defmodule Joseph.MCP.Tools do
           "Give harness, model or effort only when the user or your guidance calls for " <>
           "it; whatever you leave out takes the configured default. A session keeps " <>
           "the harness, model and effort it was launched with, so a request that would " <>
-          "join a session running with others comes back as ask.",
+          "join a session running with others comes back as ask. " <>
+          "When the user attached files the work needs, give their ids in attachments " <>
+          "and say in the brief what each file is for.",
       inputSchema: %{
         type: "object",
         properties: %{
@@ -75,6 +88,7 @@ defmodule Joseph.MCP.Tools do
                 "in batches. Leave it out to follow the setting; give it only when the " <>
                 "user asks for more or less news of this task."
           },
+          attachments: @attachments,
           workspace: %{
             type: "object",
             description:
@@ -251,10 +265,16 @@ defmodule Joseph.MCP.Tools do
           "message is kept: a task cannot complete without being shown it, and if the " <>
           "task fails or is cancelled first you get an input_undelivered report that " <>
           "names it. A call with the same idempotency_key sends nothing more and " <>
-          "returns the message's present state.",
+          "returns the message's present state. To send files the user attached, give " <>
+          "their ids in attachments and say in the body what each file is for.",
       inputSchema: %{
         type: "object",
-        properties: %{task_id: @string, body: @string, idempotency_key: @key},
+        properties: %{
+          task_id: @string,
+          body: @string,
+          attachments: @attachments,
+          idempotency_key: @key
+        },
         required: ["task_id", "body"]
       }
     },
@@ -560,6 +580,7 @@ defmodule Joseph.MCP.Tools do
       effort: text(args["effort"]),
       priority: if(is_integer(args["priority"]), do: args["priority"]),
       progress: text(args["progress"]),
+      attachments: args["attachments"],
       workspace: workspace_spec(args["workspace"])
     })
   end
@@ -597,7 +618,12 @@ defmodule Joseph.MCP.Tools do
   end
 
   defp run(caller, "send_to_task", args) do
-    Tasks.send_to_task(caller, args["task_id"], args["body"], opts(args))
+    Tasks.send_to_task(
+      caller,
+      args["task_id"],
+      args["body"],
+      Map.put(opts(args), :attachments, args["attachments"])
+    )
   end
 
   defp run(caller, "cancel_task", args),
@@ -882,6 +908,22 @@ defmodule Joseph.MCP.Tools do
       "If the work cannot be committed and pushed at all, call complete_task again " <>
       "with unpushed_reason saying why. The task then completes with the problem " <>
       "recorded for the user."
+  end
+
+  defp message(:invalid_attachments),
+    do: "attachments must be a list of ids, each as the joseph-attachments block gives it"
+
+  defp message({:unknown_attachments, ids}) do
+    "nothing was done, because #{Enum.join(ids, ", ")} " <>
+      "#{if length(ids) == 1, do: "is not the id of a file", else: "are not ids of files"} " <>
+      "the user attached in this conversation. Use the ids from the joseph-attachments " <>
+      "block of the user's message, unchanged."
+  end
+
+  defp message({:attachments_gone, names}) do
+    "nothing was done, because #{Enum.join(names, ", ")} " <>
+      "#{if length(names) == 1, do: "is", else: "are"} no longer on the server. Tell the " <>
+      "user, who can attach #{if length(names) == 1, do: "it", else: "them"} again."
   end
 
   defp message({:unknown_harness, name}) do

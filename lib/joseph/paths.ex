@@ -9,6 +9,9 @@ defmodule Joseph.Paths do
       repository.
     * `:files` holds each session's files area: what its agent wants the
       user to be able to open. The web app serves it (`Joseph.Files`).
+    * `:uploads` holds the files the user attached to messages, each in a
+      folder of its own (`Joseph.Attachments`). It is apart from every
+      workspace.
     * `:config` holds the runtime configuration, which so far is the
       `AGENTS.md` that holds Joseph's policy. The server only reads it.
     * `:vault` holds what is worth keeping: named workspaces, artefacts,
@@ -16,7 +19,7 @@ defmodule Joseph.Paths do
   """
 
   @doc "The configured directory for `key`."
-  def get(key) when key in [:runtime, :scratch, :workspaces, :files, :config, :vault] do
+  def get(key) when key in [:runtime, :scratch, :workspaces, :files, :uploads, :config, :vault] do
     :joseph |> Application.fetch_env!(:paths) |> Keyword.fetch!(key)
   end
 

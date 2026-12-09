@@ -27,6 +27,7 @@ import topbar from "../vendor/topbar"
 import {ScrollBottom, Composer, ImageViewer, LocalTime, Elapsed, NoteAge, Visibility, ZonePicker, TaskSearch, timeZone} from "./hooks"
 import {TerminalHook} from "./terminal"
 import {Activity} from "./activity"
+import {Attach} from "./attachments"
 import {Notifications, registerServiceWorker} from "./notifications"
 import {watchViewport} from "./viewport"
 
@@ -35,7 +36,7 @@ const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   // A function, so that the time zone is read again at each connection.
   params: () => ({_csrf_token: csrfToken, time_zone: timeZone()}),
-  hooks: {...colocatedHooks, ScrollBottom, Composer, ImageViewer, LocalTime, Elapsed, NoteAge, Visibility, Notifications, ZonePicker, Activity, TaskSearch, Terminal: TerminalHook},
+  hooks: {...colocatedHooks, ScrollBottom, Composer, ImageViewer, LocalTime, Elapsed, NoteAge, Visibility, Notifications, ZonePicker, Activity, TaskSearch, Attach, Terminal: TerminalHook},
 })
 
 // Show progress bar on live navigation and form submits

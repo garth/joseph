@@ -29,6 +29,7 @@ defmodule JosephWeb.DashboardLive do
 
   use JosephWeb, :live_view
 
+  import JosephWeb.AttachmentComponents
   import JosephWeb.ReactionComponents
 
   alias Joseph.Coordinator
@@ -38,6 +39,7 @@ defmodule JosephWeb.DashboardLive do
   alias Joseph.Sessions.Session
   alias Joseph.Tasks
   alias Joseph.Workspaces
+  alias JosephWeb.AttachmentUploads
 
   @impl true
   def mount(_params, _session, socket) do
@@ -62,6 +64,7 @@ defmodule JosephWeb.DashboardLive do
       |> load_coordinator(false)
       |> load_permissions()
       |> load_drafts()
+      |> AttachmentUploads.init()
 
     {:ok, socket}
   end
@@ -230,9 +233,13 @@ defmodule JosephWeb.DashboardLive do
       <%!-- The page is as tall as the screen and does not scroll: the messages
       scroll inside the conversation, and the tasks inside their own box. --%>
       <div class="flex min-h-0 flex-1 flex-col gap-4 lg:grid lg:grid-cols-[minmax(0,1fr)_24rem] lg:grid-rows-[minmax(0,1fr)]">
+        <%!-- Files dropped anywhere on the conversation are attached to the
+        message being written. --%>
         <section
           id="conversation"
-          class="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-base-100 ring-1 ring-base-300"
+          phx-drop-target={@uploads.attachments.ref}
+          data-drop-label="Drop files to attach them"
+          class="attach-drop flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-base-100 ring-1 ring-base-300"
         >
           <%!-- On a narrow screen the two buttons are icons only, so that they
           stay on one line. Their names are in aria-label and title. --%>
@@ -351,10 +358,16 @@ defmodule JosephWeb.DashboardLive do
                 >
                   <.project :for={name <- message.projects} name={name} />
                 </p>
+                <.message_attachments
+                  :if={message.attachments != []}
+                  id={"#{id}-attachments"}
+                  attachments={message.attachments}
+                />
                 <%!-- The text stays on one line with its tags: the paragraph keeps
-                white space, so a line break here would show as padding. --%>
+                white space, so a line break here would show as padding. A
+                message may be attachments alone. --%>
                 <p
-                  :if={message.who == :user}
+                  :if={message.who == :user and message.text != ""}
                   class="whitespace-pre-wrap break-words"
                   phx-no-format
                 >{message.text}</p>
@@ -403,8 +416,15 @@ defmodule JosephWeb.DashboardLive do
             for={@form}
             id="message-form"
             phx-submit="send"
-            class="relative flex items-end gap-2 border-t border-base-300 p-3"
+            data-has-attachments={@uploads.attachments.entries != []}
+            class="relative flex flex-wrap items-end gap-2 border-t border-base-300 p-3"
           >
+            <.pending_attachments
+              id="attachments-pending"
+              upload={@uploads.attachments}
+              notice={@attachment_notice}
+            />
+            <.attach_button id="attach-files" for="attach-form" />
             <%!-- The box is the browser's to keep: it holds a draft and its own
             height, which a change from the server must not undo. The stash
             button is inside the box's outline, in a place that is kept for
@@ -438,6 +458,12 @@ defmodule JosephWeb.DashboardLive do
               <span class="sr-only sm:not-sr-only">Send</span>
             </.action>
           </.form>
+          <.attach_form
+            :if={@coordinator}
+            id="attach-form"
+            upload={@uploads.attachments}
+            box="message-body"
+          />
         </section>
 
         <%!-- Below the lg width the aside is not a box of its own: a request
@@ -1118,19 +1144,35 @@ defmodule JosephWeb.DashboardLive do
   def handle_event("send", %{"message" => %{"body" => body}}, socket) do
     # A browser may send a line break as a carriage return and a line feed.
     # The line breaks inside the message are kept. White space around it is
-    # dropped, and white space alone is not a message.
-    case body |> String.replace("\r\n", "\n") |> String.trim() do
-      "" ->
-        {:noreply, socket}
+    # dropped, and white space alone is not a message, unless files are
+    # attached to it.
+    text = body |> String.replace("\r\n", "\n") |> String.trim()
 
-      text ->
-        socket =
-          case Coordinator.send_message(text, %{device: socket.assigns.current_device.id}) do
-            {:ok, _input} -> socket
-            {:error, reason} -> put_flash(socket, :error, "Not sent: #{inspect(reason)}")
-          end
+    if text == "" and not AttachmentUploads.pending?(socket) do
+      {:noreply, socket}
+    else
+      device = socket.assigns.current_device.id
 
-        {:noreply, socket |> assign(:form, message_form()) |> push_event("composer:clear", %{})}
+      send = fn attachments ->
+        Coordinator.send_message(text, %{device: device, attachments: attachments})
+      end
+
+      # The files are stored for the session the message goes to, which is
+      # started first if it has gone.
+      delivery =
+        case Coordinator.ensure_started() do
+          {:ok, session} -> AttachmentUploads.deliver(socket, session.id, device, send)
+          {:error, reason} -> {:failed, put_flash(socket, :error, "Not sent: #{inspect(reason)}")}
+        end
+
+      case delivery do
+        # Nothing was sent, and the box keeps what was typed.
+        {:held, socket} ->
+          {:noreply, socket}
+
+        {_sent_or_failed, socket} ->
+          {:noreply, socket |> assign(:form, message_form()) |> push_event("composer:clear", %{})}
+      end
     end
   end
 
@@ -1525,7 +1567,10 @@ defmodule JosephWeb.DashboardLive do
       %{
         id: event.seq,
         who: :user,
-        text: payload(event, "body"),
+        # What the user wrote. The body is what Joseph was given, which has
+        # the list of attachments after it.
+        text: event.payload["text"] || event.payload[:text] || payload(event, "body"),
+        attachments: AttachmentUploads.views(event),
         at: event.inserted_at,
         projects: [],
         tasks: [],
@@ -1540,6 +1585,7 @@ defmodule JosephWeb.DashboardLive do
       id: event.seq,
       who: :joseph,
       text: payload(event, "message"),
+      attachments: [],
       at: event.inserted_at,
       projects: projects(event),
       tasks: message_tasks(event),
