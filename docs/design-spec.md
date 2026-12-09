@@ -50,6 +50,7 @@ A session is the unit of everything: the coordinator conversation, each worker t
 
 - Any number of clients attach to any session at once: the web app, a phone, Claude Code or Codex over MCP, voice.
 - Terminal access is tmux-style multi-attach with an optional *take control* lock: one client types, others watch.
+- Copy and paste go through the server. A program that uses the mouse, as Claude Code does, selects and copies on the host, into a tmux paste buffer or with an OSC 52 sequence. The server sets tmux's `set-clipboard` to `on`, so both end up as a paste buffer, and tmux reports each new buffer to the control-mode client. The server reads the buffer and sends the text (1 MB at most) to the attached clients, which write it to the browser's clipboard, or hold it for the Copy button when the browser refuses. A paste is a message from the client with the text. The server asks tmux whether the pane has bracketed paste on, wraps the text in the marks if so, removes any end mark inside it and types it. No message or escape sequence asks a client for its clipboard, so a program can write to the user's clipboard and cannot read it. A watcher without control receives copies and cannot paste.
 - Presence records who is attached from which device; the coordinator uses it to choose how and when to reach the user.
 
 **Coordination rules.**
