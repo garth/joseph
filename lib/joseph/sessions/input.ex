@@ -4,12 +4,24 @@ defmodule Joseph.Sessions.Input do
 
   `seq` numbers the inputs of one session in arrival order and is separate
   from the event log's `seq`.
+
+  Its `state` is one of:
+
+    * `queued`: accepted, and not yet given to the agent
+    * `sent`: given to the agent in the middle of a turn, to be read at its
+      next step. Nothing says when the agent reads it, so it stays `sent`
+      until the turn ends or the session shows it to the agent again
+    * `delivered`: the agent has it
+    * `cancelled`: cancelled, alone or with the session, before the agent
+      had it
+    * `undelivered`: the session failed before the agent had it
   """
 
   use Ecto.Schema
   import Ecto.Changeset
 
-  @states ~w(queued delivered cancelled)
+  @states ~w(queued sent delivered cancelled undelivered)
+  @outstanding ~w(queued sent)
 
   @primary_key false
 
@@ -26,6 +38,9 @@ defmodule Joseph.Sessions.Input do
   end
 
   def states, do: @states
+
+  @doc "The states of an input that the agent is not yet known to have."
+  def outstanding_states, do: @outstanding
 
   def changeset(session_id, seq, attrs) do
     %__MODULE__{session_id: session_id, seq: seq}

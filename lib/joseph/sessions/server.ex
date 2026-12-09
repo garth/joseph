@@ -12,18 +12,24 @@ defmodule Joseph.Sessions.Server do
   carries on with the queue.
 
   A session whose `harness` names a registered adapter also has an agent.
-  The server launches it, hands it each delivered input and stops it when
-  the session is cancelled, archived or finished. Adapter calls are made
-  after the transaction that records the change, so a failed call leaves a
-  `harness_error` event and a failed session behind it. A session without
-  an adapter is driven by its callers alone.
+  The server launches it, hands it each input and stops it when the
+  session is cancelled, archived or finished. An input is marked as with
+  the agent only after the adapter has taken it, and a failed adapter call
+  leaves a `harness_error` event and a failed session behind it. A session
+  without an adapter is driven by its callers alone.
+
+  No accepted input is dropped in silence. A session that tries to
+  complete while it has input the agent may not have read is refused, and
+  the refusal carries that input to the agent. A session that fails or is
+  cancelled with such input tells the session upstream of it which inputs
+  were lost.
 
   A harness can ask whether its agent may do something
   (`{:request_permission, request}`). The caller is not answered until
   someone decides, the agent's turn ends or the request times out. The
-  callers that are waiting are the one thing the process holds that the
-  database does not, so after a restart any request still open in the log
-  is marked as expired.
+  callers that are waiting are held by the process and not by the
+  database, so after a restart any request still open in the log is marked
+  as expired.
   """
 
   use GenServer, restart: :transient
@@ -60,7 +66,9 @@ defmodule Joseph.Sessions.Server do
           next_input_seq: max_seq(Input, session_id) + 1,
           pending: [],
           # Callers waiting for a permission decision, by request number.
-          permissions: %{}
+          permissions: %{},
+          # The input last written about as held back, with the reason.
+          held: nil
         }
 
         schedule_agent_check()
@@ -100,7 +108,13 @@ defmodule Joseph.Sessions.Server do
         do: expire_permissions(state, event),
         else: state
 
-    state = if event == "turn_ended", do: relay_reply(state, data), else: state
+    # Whatever was typed in during the turn has been read by its end: Claude
+    # Code makes a message it has not taken up the start of its next turn.
+    state =
+      if event == "turn_ended",
+        do: state |> relay_reply(data) |> settle_sent(),
+        else: state
+
     status = state.session.status
 
     cond do
@@ -166,7 +180,8 @@ defmodule Joseph.Sessions.Server do
         payload: Map.put(decision, :request, request)
       }
 
-      reply(:ok, close_permission(state, request, event, {:ok, decision}))
+      # The turn carries on, so input that waited for the answer can go in.
+      reply(:ok, state |> close_permission(request, event, {:ok, decision}) |> maybe_deliver())
     else
       reply({:error, :not_pending}, state)
     end
@@ -199,8 +214,23 @@ defmodule Joseph.Sessions.Server do
         # than change the status.
         reply({:error, {:invalid_transition, from, to}}, state)
 
+      # A session does not complete while it has input the agent may not
+      # have read. The caller gets those inputs back to show to the agent,
+      # which is a delivery that needs nothing from the harness, so they
+      # count as delivered and the next attempt goes through.
+      to == "completed" and outstanding?(state) ->
+        {inputs, state} = transact(state, &refuse_completion!(&1, meta))
+        reply({:error, {:unread_input, inputs}}, state)
+
       true ->
-        {session, state} = transact(state, &change_status!(&1, to, meta))
+        {{session, lost}, state} =
+          transact(state, fn state ->
+            {lost, state} = if to == "failed", do: lose_inputs!(state, to), else: {[], state}
+            {session, state} = change_status!(state, to, meta)
+            {{session, lost}, state}
+          end)
+
+        Joseph.Tasks.report_undelivered(session, lost, to)
         reply({:ok, session}, maybe_deliver(state))
     end
   end
@@ -243,7 +273,10 @@ defmodule Joseph.Sessions.Server do
             {input, %{state | next_input_seq: input.seq + 1}}
           end)
 
-        reply({:ok, input}, maybe_deliver(state))
+        # Read again, so the caller sees what became of the input: it may
+        # have gone to the agent already.
+        state = maybe_deliver(state)
+        reply({:ok, Repo.get_by!(Input, session_id: input.session_id, seq: input.seq)}, state)
     end
   end
 
@@ -257,6 +290,13 @@ defmodule Joseph.Sessions.Server do
 
       %Input{state: "delivered"} ->
         reply({:error, :already_delivered}, state)
+
+      # The agent has it in hand, whether or not it has read it.
+      %Input{state: "sent"} ->
+        reply({:error, :already_delivered}, state)
+
+      %Input{state: "undelivered"} = input ->
+        reply({:ok, input}, state)
 
       input ->
         {input, state} = transact(state, &cancel_input!(&1, input, meta))
@@ -275,20 +315,23 @@ defmodule Joseph.Sessions.Server do
         reply({:error, {:invalid_transition, status, "cancelled"}}, state)
 
       true ->
-        {session, state} =
+        {{session, inputs}, state} =
           transact(state, fn state ->
+            inputs = outstanding(state)
+
             state =
-              state.session.id
-              |> queued_inputs()
-              |> Repo.all()
-              |> Enum.reduce(state, fn input, state ->
+              Enum.reduce(inputs, state, fn input, state ->
                 {_input, state} = cancel_input!(state, input, meta)
                 state
               end)
 
-            change_status!(state, "cancelled", meta)
+            {session, state} = change_status!(state, "cancelled", meta)
+            {{session, inputs}, state}
           end)
 
+        # Whoever cancels knows what goes with it. Anyone else who had
+        # input waiting is told.
+        Joseph.Tasks.report_undelivered(session, inputs, "cancelled", meta[:sender])
         reply({:ok, session}, stop_harness(state))
     end
   end
@@ -312,7 +355,7 @@ defmodule Joseph.Sessions.Server do
   @impl true
   def handle_info({:permission_timeout, request}, state) do
     if Map.has_key?(state.permissions, request),
-      do: {:noreply, expire_permission(state, request, "timeout")},
+      do: {:noreply, state |> expire_permission(request, "timeout") |> maybe_deliver()},
       else: {:noreply, state}
   end
 
@@ -332,7 +375,8 @@ defmodule Joseph.Sessions.Server do
       end
 
     unless Session.closed?(state.session), do: schedule_agent_check()
-    {:noreply, state}
+    # Input the agent could not take a moment ago is tried again.
+    {:noreply, maybe_deliver(state)}
   end
 
   def handle_info(_message, state), do: {:noreply, state}
@@ -354,21 +398,79 @@ defmodule Joseph.Sessions.Server do
   # session goes to `running`, so the next input waits for this turn to end.
   # Nothing is delivered while a permission request is open: the agent is
   # in the middle of a turn, waiting for the decision.
+  #
+  # An agent in the middle of a turn gets the input too, if its harness can
+  # take one then. Such an input is `sent`: the agent has it in hand, and
+  # nothing says when it reads it.
   defp maybe_deliver(%{session: %Session{status: status}, permissions: permissions} = state)
        when status in @ready and permissions == %{} do
-    case Repo.one(state.session.id |> queued_inputs() |> limit(1)) do
+    case next_queued(state) do
       nil ->
         state
 
       input ->
-        {_session, state} = transact(state, &mark_delivered!(&1, input))
-        hand_over(state, input)
+        case hand_over(state, input) do
+          :ok ->
+            {_session, state} = transact(state, &deliver!(&1, input))
+            # More can follow it, in a harness that takes input mid-turn.
+            maybe_deliver(state)
+
+          {:error, reason} ->
+            harness_failed(state, reason)
+        end
+    end
+  end
+
+  defp maybe_deliver(%{session: %Session{status: "running"}, permissions: permissions} = state)
+       when permissions == %{} do
+    with %Input{} = input <- next_queued(state),
+         {:ok, adapter} <- Harness.fetch(state.session.harness),
+         true <- Harness.mid_turn_input?(adapter) do
+      case adapter.interject(state.session, input.body) do
+        :ok ->
+          {_input, state} = transact(state, &mark_sent!(&1, input))
+          maybe_deliver(%{state | held: nil})
+
+        {:hold, reason} ->
+          note_held(state, input, reason)
+
+        {:error, reason} ->
+          harness_failed(state, reason)
+      end
+    else
+      _ -> state
     end
   end
 
   defp maybe_deliver(state), do: state
 
-  defp mark_delivered!(state, input) do
+  defp next_queued(state), do: Repo.one(state.session.id |> queued_inputs() |> limit(1))
+
+  # Writes down, once, that an input is waiting and why. The process
+  # remembers which one it last wrote about, so the retries stay quiet.
+  defp note_held(%{held: held} = state, input, reason) when held == {input.seq, reason},
+    do: state
+
+  defp note_held(state, input, reason) do
+    {_event, state} =
+      transact(
+        state,
+        &insert_event!(&1, %{
+          type: "input_held",
+          payload: %{input_seq: input.seq, reason: to_string(reason)}
+        })
+      )
+
+    %{state | held: {input.seq, reason}}
+  end
+
+  # The agent was waiting and has been given the input, which starts a turn.
+  defp deliver!(state, input) do
+    {_input, state} = mark_delivered!(state, input, %{body: input.body})
+    change_status!(state, "running", %{reason: "input_delivered"})
+  end
+
+  defp mark_delivered!(state, input, payload) do
     input = input |> Ecto.Changeset.change(state: "delivered") |> Repo.update!()
 
     {_event, state} =
@@ -376,10 +478,99 @@ defmodule Joseph.Sessions.Server do
         type: "input_delivered",
         sender: input.sender,
         device: input.device,
+        payload: Map.put(payload, :input_seq, input.seq)
+      })
+
+    {input, state}
+  end
+
+  defp mark_sent!(state, input) do
+    input = input |> Ecto.Changeset.change(state: "sent") |> Repo.update!()
+
+    {_event, state} =
+      insert_event!(state, %{
+        type: "input_sent",
+        sender: input.sender,
+        device: input.device,
         payload: %{input_seq: input.seq, body: input.body}
       })
 
-    change_status!(state, "running", %{reason: "input_delivered"})
+    {input, state}
+  end
+
+  # At the end of a turn, what was typed in during it has been read.
+  defp settle_sent(state) do
+    case inputs_in(state, ["sent"]) do
+      [] ->
+        state
+
+      inputs ->
+        {_inputs, state} =
+          transact(state, fn state ->
+            Enum.map_reduce(inputs, state, &mark_delivered!(&2, &1, %{reason: "turn_ended"}))
+          end)
+
+        state
+    end
+  end
+
+  # Hands every input the agent may not have read back to the caller, and
+  # counts it as delivered by that.
+  defp refuse_completion!(state, meta) do
+    {inputs, state} =
+      Enum.map_reduce(outstanding(state), state, fn input, state ->
+        mark_delivered!(state, input, %{body: input.body, reason: "completion_refused"})
+      end)
+
+    {_event, state} =
+      insert_event!(state, %{
+        type: "completion_refused",
+        sender: meta[:sender] || "server",
+        payload: %{reason: "unread_input", inputs: Enum.map(inputs, & &1.seq)}
+      })
+
+    {inputs, state}
+  end
+
+  # Marks the inputs the agent may not have read as `undelivered`, for a
+  # session that is ending without them. Returns them as they were, so the
+  # caller can say which had been sent and which had not.
+  defp lose_inputs!(state, reason) do
+    inputs = outstanding(state)
+
+    state =
+      Enum.reduce(inputs, state, fn input, state ->
+        input |> Ecto.Changeset.change(state: "undelivered") |> Repo.update!()
+
+        {_event, state} =
+          insert_event!(state, %{
+            type: "input_undelivered",
+            sender: input.sender,
+            device: input.device,
+            payload: %{
+              input_seq: input.seq,
+              body: input.body,
+              reason: reason,
+              was: input.state,
+              idempotency_key: input.idempotency_key
+            }
+          })
+
+        state
+      end)
+
+    {inputs, state}
+  end
+
+  defp outstanding(state), do: inputs_in(state, Input.outstanding_states())
+  defp outstanding?(state), do: outstanding(state) != []
+
+  defp inputs_in(state, states) do
+    Repo.all(
+      from i in Input,
+        where: i.session_id == ^state.session.id and i.state in ^states,
+        order_by: i.seq
+    )
   end
 
   # The coordinator is meant to speak to the user through `notify_user`,
@@ -416,12 +607,18 @@ defmodule Joseph.Sessions.Server do
   defp said_enough?(state) do
     id = state.session.id
 
+    # An input typed in during the turn counts from when it was typed.
+    # The `input_delivered` written for it when the turn ends does not
+    # count, and neither does one written when a completion is refused.
     turn_began =
-      Repo.one(
+      Repo.all(
         from e in Event,
-          where: e.session_id == ^id and e.type == "input_delivered",
-          select: max(e.seq)
+          where: e.session_id == ^id and e.type in ["input_delivered", "input_sent"],
+          order_by: [desc: e.seq],
+          limit: 50,
+          select: {e.seq, e.payload}
       )
+      |> Enum.find_value(fn {seq, payload} -> if payload["reason"] == nil, do: seq end)
 
     turn_began == nil or
       Repo.exists?(
@@ -457,7 +654,7 @@ defmodule Joseph.Sessions.Server do
                 payload: %{harness: session.harness, native_session_id: native_id}
               })
 
-            if brief, do: mark_delivered!(state, brief), else: {event, state}
+            if brief, do: deliver!(state, brief), else: {event, state}
           end)
 
         state
@@ -467,24 +664,23 @@ defmodule Joseph.Sessions.Server do
     end
   end
 
-  # Gives a delivered input to the agent. An agent whose process has gone
-  # is resumed with the input as its next message.
+  # Gives an input to an agent that is waiting for one. An agent whose
+  # process has gone is resumed with the input as its next message. The
+  # input is marked as delivered only after this has worked, so one the
+  # agent never got is not recorded as if it had. A session without an
+  # adapter is driven by its callers, who read the input from the log.
   defp hand_over(state, input) do
     session = state.session
 
-    with {:ok, adapter} <- Harness.fetch(session.harness) do
-      result =
+    case Harness.fetch(session.harness) do
+      {:ok, adapter} ->
         case adapter.status(session) do
           :exited -> adapter.resume(session, input.body, Harness.context(session))
           _alive -> adapter.send(session, input.body)
         end
 
-      case result do
-        :ok -> state
-        {:error, reason} -> harness_failed(state, reason)
-      end
-    else
-      :error -> state
+      :error ->
+        :ok
     end
   end
 
@@ -499,8 +695,10 @@ defmodule Joseph.Sessions.Server do
           status == "starting" and is_nil(session.native_session_id) ->
             launch(state)
 
+          # Nobody can say whether the agent read what was typed in before
+          # it went, so that goes back in the queue for when it is resumed.
           adapter.status(session) == :exited ->
-            signal_status(state, "idle", "harness_exited")
+            state |> requeue_sent() |> signal_status("idle", "harness_exited")
 
           true ->
             state
@@ -536,6 +734,30 @@ defmodule Joseph.Sessions.Server do
   end
 
   defp recover(state), do: state
+
+  defp requeue_sent(state) do
+    case inputs_in(state, ["sent"]) do
+      [] ->
+        state
+
+      inputs ->
+        {_result, state} =
+          transact(state, fn state ->
+            Enum.map_reduce(inputs, state, fn input, state ->
+              input = input |> Ecto.Changeset.change(state: "queued") |> Repo.update!()
+
+              insert_event!(state, %{
+                type: "input_requeued",
+                sender: input.sender,
+                device: input.device,
+                payload: %{input_seq: input.seq, reason: "harness_exited"}
+              })
+            end)
+          end)
+
+        state
+    end
+  end
 
   ## Permission requests
 
@@ -605,20 +827,26 @@ defmodule Joseph.Sessions.Server do
   end
 
   defp harness_failed(state, reason) do
-    {_result, state} =
+    {lost, state} =
       transact(state, fn state ->
-        {event, state} =
+        {_event, state} =
           insert_event!(state, %{type: "harness_error", payload: %{reason: inspect(reason)}})
 
-        if Session.transition_allowed?(state.session.status, "failed"),
-          do: change_status!(state, "failed", %{reason: "harness_error"}),
-          else: {event, state}
+        if Session.transition_allowed?(state.session.status, "failed") do
+          {lost, state} = lose_inputs!(state, "failed")
+          {_session, state} = change_status!(state, "failed", %{reason: "harness_error"})
+          {lost, state}
+        else
+          {[], state}
+        end
       end)
 
     state = stop_harness(state)
 
-    if state.session.status == "failed",
-      do: Joseph.Tasks.report_failure(state.session, "harness_error: #{inspect(reason)}")
+    if state.session.status == "failed" do
+      Joseph.Tasks.report_failure(state.session, "harness_error: #{inspect(reason)}")
+      Joseph.Tasks.report_undelivered(state.session, lost, "failed")
+    end
 
     state
   end

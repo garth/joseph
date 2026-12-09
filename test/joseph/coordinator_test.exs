@@ -105,6 +105,25 @@ defmodule Joseph.CoordinatorTest do
       assert notes(session) == [{"Hello from notify", nil}, {"Hello!", "reply"}]
     end
 
+    test "is passed on when it answers a message that arrived during the turn",
+         %{session: session} do
+      Fake.mid_turn(true)
+
+      turn(session, "Hi", fn ->
+        {:ok, _} = Joseph.Tasks.notify_user(Sessions.get_session(session.id), "Hello from notify")
+        # The second message is typed in while the first turn goes on.
+        {:ok, %Input{state: "sent"}} = Coordinator.send_message("And one more thing")
+      end)
+
+      assert notes(session) == [{"Hello from notify", nil}, {"Hello!", "reply"}]
+      assert Enum.all?(Sessions.list_inputs(session.id), &(&1.state == "delivered"))
+
+      # The record of that message as delivered is not the start of a turn.
+      :ok = Sessions.signal(session.id, "turn_started")
+      :ok = Sessions.signal(session.id, "turn_ended", %{"last_assistant_message" => "Again"})
+      assert length(notes(session)) == 2
+    end
+
     test "its answer to the server's opening message is not passed on" do
       {:ok, session} = Coordinator.restart()
       :ok = Sessions.signal(session.id, "ready")
