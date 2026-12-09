@@ -53,138 +53,151 @@ defmodule JosephWeb.SessionLive do
     ~H"""
     <Layouts.app flash={@flash}>
       <div class="space-y-4">
-        <%!-- A session with a project has the project's colour down the left
-        of its header. The workspace line below names the project. --%>
+        <%!-- The header is a card of glass: the name and the buttons, then
+        the workspace, the times and the pull request. A session with a
+        project has the project's colour down its left edge. The workspace
+        line names the project. --%>
         <header
           id="session-header"
           data-project={@project}
           title={project_title(@project)}
           style={project_bar_style(@project)}
           class={[
-            "flex flex-wrap items-center gap-x-3 gap-y-2",
-            @project && "project-bar rounded-sm pl-3"
+            "glass glass-card space-y-2.5 py-3.5 pr-3.5",
+            if(@project, do: "project-bar pl-5", else: "pl-3.5")
           ]}
         >
-          <.link
-            navigate={~p"/"}
-            id="back-link"
-            class="grid size-8 place-items-center rounded-md text-base-content/60 transition hover:bg-base-300 hover:text-base-content"
-          >
-            <.icon name="hero-arrow-left-mini" class="size-5" />
-            <span class="sr-only">Back to the dashboard</span>
-          </.link>
-          <h1 class="text-lg font-semibold tracking-tight">{session_title(@session)}</h1>
-          <.status status={@session.status} attention={@session.attention} />
-          <span class="text-xs text-base-content/60">
-            {session_kind(@session)}<span :if={@session.harness} id="session-settings">{if session_kind(@session), do: " · "}{settings_label(@session)}</span>
-          </span>
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
+            <.link
+              navigate={~p"/"}
+              id="back-link"
+              class="glass-btn glass-btn-quiet glass-btn-icon -ml-1.5 shrink-0"
+            >
+              <.icon name="hero-arrow-left-mini" class="size-5" />
+              <span class="sr-only">Back to the dashboard</span>
+            </.link>
+            <h1 class="min-w-0 flex-[1_1_8rem] text-lg font-bold tracking-tight [overflow-wrap:anywhere]">
+              {session_title(@session)}
+            </h1>
 
-          <div class="ml-auto flex items-center gap-2">
-            <.action
-              :if={@session.status not in ~w(completed failed cancelled archived)}
-              id="cancel-session"
-              variant="danger"
-              phx-click="cancel"
-              data-confirm="Cancel this session and stop its agent?"
-            >
-              <.icon name="hero-stop-mini" class="size-4" /> Cancel
-            </.action>
-            <.action
-              :if={@session.status in ~w(completed failed cancelled)}
-              id="archive-session"
-              phx-click="archive"
-              data-confirm="Archive this session? Its workspace is removed if nothing else uses it. The files it put out are kept."
-            >
-              <.icon name="hero-archive-box-mini" class="size-4" /> Archive
-            </.action>
+            <div class="ml-auto flex items-center gap-2">
+              <.action
+                :if={@session.status not in ~w(completed failed cancelled archived)}
+                id="cancel-session"
+                variant="danger"
+                phx-click="cancel"
+                data-confirm="Cancel this session and stop its agent?"
+              >
+                <.icon name="hero-stop-mini" class="size-4" /> Cancel
+              </.action>
+              <.action
+                :if={@session.status in ~w(completed failed cancelled)}
+                id="archive-session"
+                phx-click="archive"
+                data-confirm="Archive this session? Its workspace is removed if nothing else uses it. The files it put out are kept."
+              >
+                <.icon name="hero-archive-box-mini" class="size-4" /> Archive
+              </.action>
+            </div>
           </div>
-        </header>
 
-        <p
-          :if={@workspace}
-          id="workspace"
-          class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-base-content/70"
-        >
-          <span class="inline-flex" style={@project && "color: #{project_colour(@project)}"}>
-            <.icon name="hero-folder-mini" class="size-4" />
-          </span>
-          <span class="font-medium">{workspace_label(@workspace)}</span>
-          <code :if={@workspace.path} class="rounded bg-base-300/60 px-1.5 py-0.5">
-            {@workspace.path}
-          </code>
-          <span :if={@workspace.path && @workspace.removed_at} class="text-warning">removed</span>
-        </p>
-
-        <%!-- The start, the end and the time between them, written out so
-        that they can be read without a pointer. The time is time on the
-        clock: waiting for input and sitting idle count. --%>
-        <p
-          id="session-times"
-          class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-base-content/70"
-        >
-          <.icon name="hero-clock-mini" class="size-4" />
-          <%= if @session.started_at do %>
-            <span>Started <.clock id="session-started-at" at={@session.started_at} full /></span>
-            <span :if={queued_for(@session)} id="session-queued-for">
-              queued for {duration_label(queued_for(@session))}
+          <p class="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-ink-muted">
+            <.status status={@session.status} attention={@session.attention} />
+            <span>
+              {session_kind(@session)}<span :if={@session.harness} id="session-settings">{if session_kind(@session), do: " · "}{settings_label(@session)}</span>
             </span>
-          <% else %>
-            <span>Created <.clock id="session-created-at" at={@session.created_at} full /></span>
-          <% end %>
-          <span :if={@session.ended_at}>
-            Ended <.clock id="session-ended-at" at={@session.ended_at} full />
-          </span>
-          <%= cond do %>
-            <% @session.started_at -> %>
-              <span>
-                {if @session.ended_at, do: "Took", else: "Running for"}
-                <.elapsed
-                  id="session-elapsed"
-                  from={@session.started_at}
-                  to={@session.ended_at}
-                  class="font-medium text-base-content"
-                />
-              </span>
-            <% @session.ended_at -> %>
-              <span id="session-never-started">never started</span>
-            <% true -> %>
-              <span id="session-waiting">waiting to start</span>
-          <% end %>
-        </p>
+          </p>
 
-        <p :if={@session.pr_url} class="flex">
-          <.pr_link id="pull-request" url={@session.pr_url} />
-        </p>
+          <p
+            :if={@workspace}
+            id="workspace"
+            class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-muted"
+          >
+            <span class="inline-flex" style={@project && "color: #{project_colour(@project)}"}>
+              <.icon name="hero-folder-mini" class="size-4" />
+            </span>
+            <span class="font-semibold text-ink">{workspace_label(@workspace)}</span>
+            <code
+              :if={@workspace.path}
+              class="rounded-md bg-well px-1.5 py-0.5 text-ink [overflow-wrap:anywhere]"
+            >
+              {@workspace.path}
+            </code>
+            <span :if={@workspace.path && @workspace.removed_at} class="text-warning">removed</span>
+          </p>
+
+          <%!-- The start, the end and the time between them, written out so
+          that they can be read without a pointer. The time is time on the
+          clock: waiting for input and sitting idle count. --%>
+          <p
+            id="session-times"
+            class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-muted"
+          >
+            <.icon name="hero-clock-mini" class="size-4" />
+            <%= if @session.started_at do %>
+              <span>Started <.clock id="session-started-at" at={@session.started_at} full /></span>
+              <span :if={queued_for(@session)} id="session-queued-for">
+                queued for {duration_label(queued_for(@session))}
+              </span>
+            <% else %>
+              <span>Created <.clock id="session-created-at" at={@session.created_at} full /></span>
+            <% end %>
+            <span :if={@session.ended_at}>
+              Ended <.clock id="session-ended-at" at={@session.ended_at} full />
+            </span>
+            <%= cond do %>
+              <% @session.started_at -> %>
+                <span>
+                  {if @session.ended_at, do: "Took", else: "Running for"}
+                  <.elapsed
+                    id="session-elapsed"
+                    from={@session.started_at}
+                    to={@session.ended_at}
+                    class="font-semibold text-ink"
+                  />
+                </span>
+              <% @session.ended_at -> %>
+                <span id="session-never-started">never started</span>
+              <% true -> %>
+                <span id="session-waiting">waiting to start</span>
+            <% end %>
+          </p>
+
+          <p :if={@session.pr_url} class="flex">
+            <.pr_link id="pull-request" url={@session.pr_url} />
+          </p>
+        </header>
 
         <.progress_note
           :if={@note}
           id="progress-note"
           note={@note}
-          class="rounded-xl bg-base-100 p-3 ring-1 ring-base-300"
+          class="glass glass-thin rounded-2xl p-3"
         />
+        <%!-- A pill of glass of its own, so the line is not on the bare page. --%>
         <.no_note_line
           :if={@quiet_since && no_note_after()}
           id="no-note"
           since={@quiet_since}
           show_after={no_note_after()}
-          class="px-3"
+          class="glass-strip min-h-8 w-fit justify-start gap-1.5 pr-3 normal-case tracking-normal"
         />
 
         <section
           :if={@session.attention}
           id="attention"
           role="status"
-          class="rounded-xl bg-warning/10 p-3 text-sm ring-1 ring-warning/40"
+          class="glass glass-card glass-warm p-3.5 text-sm"
         >
-          <p class="flex items-center gap-2 font-medium text-warning">
+          <p class="flex items-center gap-2 font-semibold text-warning">
             <.icon name="hero-exclamation-triangle-mini" class="size-4 shrink-0" />
             {attention_heading(@session.attention)}
           </p>
-          <p class="mt-1 text-base-content/80">{attention_advice(@session.attention)}</p>
+          <p class="mt-1 text-ink">{attention_advice(@session.attention)}</p>
           <pre
             :if={@attention_message}
             id="attention-message"
-            class="mt-2 max-h-64 overflow-auto whitespace-pre-wrap rounded-lg bg-base-100 p-2 text-xs text-base-content/90 ring-1 ring-base-300"
+            class="mt-2 max-h-64 overflow-auto whitespace-pre-wrap rounded-xl bg-well p-2.5 text-xs text-ink inset-shadow-xs"
           >{@attention_message}</pre>
         </section>
 
@@ -199,8 +212,10 @@ defmodule JosephWeb.SessionLive do
             id="session-main"
             phx-drop-target={@accepts_input? && @uploads.attachments.ref}
             data-drop-label="Drop files to attach them"
-            class={["min-w-0 space-y-3", @accepts_input? && "attach-drop"]}
+            class={["min-w-0 space-y-4", @accepts_input? && "attach-drop"]}
           >
+            <%!-- The terminal stays Catppuccin Mocha in both themes, so it is
+            smoked glass: nearly opaque, and dark whatever the device says. --%>
             <div
               :if={@terminal?}
               id={"terminal-#{@session.id}"}
@@ -208,17 +223,17 @@ defmodule JosephWeb.SessionLive do
               phx-update="ignore"
               data-topic={"terminal:#{@session.id}"}
               data-token={@terminal_token}
-              class="overflow-hidden rounded-xl bg-[#181825] ring-1 ring-base-300 shadow-sm"
+              class="glass glass-thick glass-smoked overflow-hidden"
             >
-              <div class="flex items-center gap-2 border-b border-white/10 px-3 py-1.5 text-xs text-white/70">
+              <div class="flex items-center gap-2 border-b border-white/10 py-1.5 pl-4 pr-2 text-xs text-[#a6adc8]">
                 <span data-terminal-state class="flex items-center gap-1.5">Connecting</span>
-                <span data-terminal-size class="tabular-nums text-white/40"></span>
+                <span data-terminal-size class="tabular-nums text-[#9399b2]"></span>
                 <div class="ml-auto flex items-center gap-1.5">
                   <button
                     type="button"
                     data-terminal-copy
                     title="Copy what the program copied, or the selection, or the screen"
-                    class="cursor-pointer rounded px-2 py-0.5 ring-1 ring-white/20 transition hover:bg-white/10"
+                    class="glass-btn min-h-8 px-3 text-xs"
                   >
                     Copy
                   </button>
@@ -226,7 +241,7 @@ defmodule JosephWeb.SessionLive do
                     type="button"
                     data-terminal-paste
                     title="Paste the clipboard into the terminal"
-                    class="cursor-pointer rounded px-2 py-0.5 ring-1 ring-white/20 transition hover:bg-white/10"
+                    class="glass-btn min-h-8 px-3 text-xs"
                   >
                     Paste
                   </button>
@@ -235,7 +250,7 @@ defmodule JosephWeb.SessionLive do
                     type="button"
                     data-terminal-control
                     hidden
-                    class="cursor-pointer whitespace-nowrap rounded px-2 py-0.5 ring-1 ring-white/20 transition hover:bg-white/10"
+                    class="glass-btn min-h-8 px-3 text-xs"
                   >
                     Take control
                   </button>
@@ -246,45 +261,49 @@ defmodule JosephWeb.SessionLive do
             <div
               :if={not @terminal?}
               id="terminal-none"
-              class="rounded-xl border border-dashed border-base-300 p-8 text-center text-sm text-base-content/60"
+              class="glass glass-thin p-8 text-center text-sm text-ink-muted"
             >
               No terminal: the session's agent is not running.
             </div>
 
-            <.form
+            <%!-- The message box and what it says of itself, on one sheet of
+            glass. --%>
+            <div
               :if={@session.status not in ~w(completed failed cancelled archived)}
-              for={@form}
-              id="input-form"
-              phx-submit="send"
-              data-has-attachments={@uploads.attachments.entries != []}
-              class="flex flex-wrap items-end gap-2"
+              class="glass space-y-2 p-2.5"
             >
-              <.pending_attachments
-                id="attachments-pending"
-                upload={@uploads.attachments}
-                notice={@attachment_notice}
-              />
-              <.attach_button id="attach-files" for="attach-form" />
-              <textarea
-                id="input-body"
-                name={@form[:body].name}
-                rows="1"
-                phx-hook="Composer"
-                aria-describedby="input-help"
-                placeholder="Message the agent: logged, and delivered when it is ready"
-                class="max-h-40 min-h-10 flex-1 resize-none rounded-lg bg-base-100 px-3 py-2 text-sm outline-none ring-1 ring-base-300 transition focus:ring-primary"
-              >{Phoenix.HTML.Form.normalize_value("textarea", @form[:body].value)}</textarea>
-              <.action id="input-send" variant="primary" type="submit" class="h-10">
-                <.icon name="hero-paper-airplane" class="size-4" /> Send
-              </.action>
-            </.form>
-            <p
-              :if={@session.status not in ~w(completed failed cancelled archived)}
-              id="input-help"
-              class="px-1 text-xs text-base-content/60"
-            >
-              A message here is queued, recorded in the log and never dropped. Typing in the terminal goes straight to the program as keystrokes and is not recorded.
-            </p>
+              <.form
+                for={@form}
+                id="input-form"
+                phx-submit="send"
+                data-has-attachments={@uploads.attachments.entries != []}
+                class="flex flex-wrap items-end gap-2"
+              >
+                <.pending_attachments
+                  id="attachments-pending"
+                  upload={@uploads.attachments}
+                  notice={@attachment_notice}
+                />
+                <.attach_button id="attach-files" for="attach-form" />
+                <div class="glass-field min-w-0 flex-1">
+                  <textarea
+                    id="input-body"
+                    name={@form[:body].name}
+                    rows="1"
+                    phx-hook="Composer"
+                    aria-describedby="input-help"
+                    placeholder="Message the agent: logged, and delivered when it is ready"
+                    class="max-h-40 min-h-10 resize-none px-3.5 py-2 text-sm pointer-coarse:min-h-11 pointer-coarse:py-2.5"
+                  >{Phoenix.HTML.Form.normalize_value("textarea", @form[:body].value)}</textarea>
+                </div>
+                <.action id="input-send" variant="primary" type="submit" class="glass-shine">
+                  <.icon name="hero-paper-airplane" class="size-4" /> Send
+                </.action>
+              </.form>
+              <p id="input-help" class="px-1.5 pb-0.5 text-xs text-ink-muted">
+                A message here is queued, recorded in the log and never dropped. Typing in the terminal goes straight to the program as keystrokes and is not recorded.
+              </p>
+            </div>
             <.attach_form
               :if={@accepts_input?}
               id="attach-form"
@@ -295,16 +314,16 @@ defmodule JosephWeb.SessionLive do
 
           <section class="min-w-0 space-y-4">
             <div id="files">
-              <h2 class="mb-2 flex items-center justify-between px-1 text-xs font-semibold uppercase tracking-wide text-base-content/60">
+              <h2 class="glass-strip mb-2">
                 Files
-                <span class="flex items-center gap-1">
+                <span class="flex items-center">
                   <button
                     :if={@files != []}
                     type="button"
                     id="files-delete"
                     phx-click="delete_files"
                     data-confirm="Delete every file this task has put out? Pictures and links to them in the conversation will stop working."
-                    class="cursor-pointer rounded p-1 normal-case transition hover:bg-error/15 hover:text-error"
+                    class="glass-btn glass-btn-quiet glass-btn-icon min-h-8 w-8 hover:text-error"
                   >
                     <.icon name="hero-trash-mini" class="size-4" />
                     <span class="sr-only">Delete the files</span>
@@ -313,7 +332,7 @@ defmodule JosephWeb.SessionLive do
                     type="button"
                     id="files-refresh"
                     phx-click="refresh_files"
-                    class="cursor-pointer rounded p-1 normal-case transition hover:bg-base-300 hover:text-base-content"
+                    class="glass-btn glass-btn-quiet glass-btn-icon min-h-8 w-8"
                   >
                     <.icon name="hero-arrow-path-mini" class="size-4" />
                     <span class="sr-only">Look again</span>
@@ -323,21 +342,21 @@ defmodule JosephWeb.SessionLive do
               <p
                 :if={@files == []}
                 id="files-empty"
-                class="rounded-xl border border-dashed border-base-300 p-4 text-center text-xs text-base-content/60"
+                class="glass glass-card glass-thin p-4 text-center text-xs text-ink-muted"
               >
                 Nothing yet. What the agent puts out for you to open appears here.
               </p>
-              <ul :if={@files != []} class="space-y-1 rounded-xl bg-base-100 p-2 ring-1 ring-base-300">
+              <ul :if={@files != []} class="glass glass-card space-y-0.5 p-1.5">
                 <li :for={file <- @files}>
                   <a
                     href={Joseph.Files.url(@session.id, file.path)}
                     target="_blank"
                     rel="noopener"
-                    class="flex items-center gap-2 rounded-md px-2 py-1.5 text-xs transition hover:bg-base-200"
+                    class="flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs transition hover:bg-fill"
                   >
-                    <.icon name="hero-document-mini" class="size-4 shrink-0 text-base-content/50" />
-                    <span class="truncate font-medium">{file.path}</span>
-                    <span class="ml-auto shrink-0 tabular-nums text-base-content/50">
+                    <.icon name="hero-document-mini" class="size-4 shrink-0 text-ink-faint" />
+                    <span class="truncate font-semibold">{file.path}</span>
+                    <span class="ml-auto shrink-0 tabular-nums text-ink-faint">
                       {file_size(file.size)}
                     </span>
                   </a>
@@ -346,45 +365,46 @@ defmodule JosephWeb.SessionLive do
             </div>
 
             <div>
-              <h2 class="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-base-content/60">
-                Log
-              </h2>
-              <ol
-                id="events"
-                phx-update="stream"
-                phx-hook="ScrollBottom"
-                data-jump="events-jump"
-                tabindex="-1"
-                class="max-h-[40rem] space-y-1 overflow-y-auto rounded-xl bg-base-100 p-2 outline-none ring-1 ring-base-300"
-              >
-                <li
-                  :for={{id, event} <- @streams.events}
-                  id={id}
-                  class="rounded-md px-2 py-1.5 text-xs transition hover:bg-base-200"
+              <h2 class="glass-strip mb-2">Log</h2>
+              <%!-- The list scrolls inside the glass, so the glass keeps its edge. --%>
+              <div class="glass glass-card overflow-hidden">
+                <ol
+                  id="events"
+                  phx-update="stream"
+                  phx-hook="ScrollBottom"
+                  data-jump="events-jump"
+                  tabindex="-1"
+                  class="max-h-[40rem] space-y-0.5 overflow-y-auto p-1.5 outline-none"
                 >
-                  <div class="flex items-baseline gap-2">
-                    <span class="w-7 shrink-0 text-right tabular-nums text-base-content/40">
-                      {event.seq}
-                    </span>
-                    <.icon
-                      :if={important?(event)}
-                      name="hero-flag-mini"
-                      class="size-3.5 shrink-0 self-center text-warning"
-                    />
-                    <span class="font-medium">{event_title(event)}</span>
-                    <.clock
-                      id={"#{id}-at"}
-                      at={event.inserted_at}
-                      class="ml-auto shrink-0 text-base-content/40"
-                    />
-                  </div>
-                  <p
-                    :if={detail = event_detail(event)}
-                    class="ml-9 mt-0.5 whitespace-pre-wrap break-words text-base-content/70"
-                    phx-no-format
-                  >{linkify(detail)}</p>
-                </li>
-              </ol>
+                  <li
+                    :for={{id, event} <- @streams.events}
+                    id={id}
+                    class="rounded-xl px-2.5 py-1.5 text-xs transition hover:bg-fill"
+                  >
+                    <div class="flex items-baseline gap-2">
+                      <span class="w-7 shrink-0 text-right tabular-nums text-ink-faint">
+                        {event.seq}
+                      </span>
+                      <.icon
+                        :if={important?(event)}
+                        name="hero-flag-mini"
+                        class="size-3.5 shrink-0 self-center text-warning"
+                      />
+                      <span class="font-semibold">{event_title(event)}</span>
+                      <.clock
+                        id={"#{id}-at"}
+                        at={event.inserted_at}
+                        class="ml-auto shrink-0 text-ink-faint"
+                      />
+                    </div>
+                    <p
+                      :if={detail = event_detail(event)}
+                      class="ml-9 mt-0.5 whitespace-pre-wrap break-words text-ink-muted"
+                      phx-no-format
+                    >{linkify(detail)}</p>
+                  </li>
+                </ol>
+              </div>
               <.jump_to_end id="events-jump" label="Go to the end of the log" />
             </div>
           </section>

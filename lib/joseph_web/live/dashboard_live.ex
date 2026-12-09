@@ -218,76 +218,96 @@ defmodule JosephWeb.DashboardLive do
           aria-controls="tasks-panel"
           aria-expanded="false"
           title="Tasks"
-          class="relative grid size-9 cursor-pointer place-items-center rounded-md text-base-content/70 transition hover:bg-base-200 hover:text-base-content focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary lg:hidden"
+          class="glass-btn glass-btn-quiet glass-btn-icon lg:hidden"
         >
           <.icon name="hero-queue-list" class="size-5" />
           <span
             :if={@attention_count > 0}
             id="tasks-attention"
-            class="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-warning px-1 text-[10px] font-semibold tabular-nums text-warning-content"
+            class="absolute right-0.5 top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-warning px-1 text-[10px] font-bold tabular-nums text-warning-content"
           >
             {@attention_count}
           </span>
         </button>
       </:actions>
-      <%!-- The page is as tall as the screen and does not scroll: the messages
-      scroll inside the conversation, and the tasks inside their own box. --%>
-      <div class="flex min-h-0 flex-1 flex-col gap-4 lg:grid lg:grid-cols-[minmax(0,1fr)_24rem] lg:grid-rows-[minmax(0,1fr)]">
+      <%!-- The page is as tall as the screen and does not scroll. The
+      messages scroll inside the conversation and the tasks inside their
+      own box, each from the top edge of the page to the bottom one, under
+      the glass that floats over them: the header, a strip above each list
+      and a bar below it (the "scrolling under the glass" rules in
+      app.css). The Underlay hook measures what floats, and the lists are
+      padded by as much. --%>
+      <div
+        id="dashboard"
+        class="relative h-full min-h-0 lg:grid lg:grid-cols-[minmax(0,1fr)_24rem] lg:gap-4"
+      >
         <%!-- Files dropped anywhere on the conversation are attached to the
-        message being written. --%>
+        message being written. There is no panel behind the messages: they
+        sit on the page, and the strip above them and the message box are
+        glass of their own. --%>
         <section
           id="conversation"
           phx-drop-target={@uploads.attachments.ref}
           data-drop-label="Drop files to attach them"
-          class="attach-drop flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-base-100 ring-1 ring-base-300"
+          class="under attach-drop"
         >
-          <%!-- On a narrow screen the two buttons are icons only, so that they
-          stay on one line. Their names are in aria-label and title. --%>
-          <header class="flex h-12 items-center gap-1 border-b border-base-300 pl-4 pr-2">
-            <h1 class="sr-only">Conversation with Joseph</h1>
-            <.status :if={@coordinator} status={@coordinator.status} />
-            <span
-              :if={@coordinator && @coordinator.harness}
-              id="coordinator-settings"
-              class="hidden truncate text-xs text-base-content/60 sm:inline"
-            >
-              {settings_label(@coordinator)}
-            </span>
-            <button
-              :if={@coordinator}
-              type="button"
-              id="new-conversation"
-              phx-click="new_conversation"
-              data-confirm="Reset the conversation? Joseph will not remember this one. Tasks carry on."
-              aria-label="Reset conversation"
-              title="Reset conversation"
-              class={["ml-auto", header_button_class()]}
-            >
-              <.icon name="hero-arrow-path-mini" class="size-5 sm:size-4" />
-              <span class="hidden sm:inline">Reset conversation</span>
-            </button>
-            <.link
-              :if={@coordinator}
-              id="coordinator-session-link"
-              navigate={~p"/sessions/#{@coordinator.id}"}
-              aria-label="Terminal and log"
-              title="Terminal and log"
-              class={header_button_class()}
-            >
-              <.icon name="hero-command-line-mini" class="size-5 sm:size-4" />
-              <span class="hidden sm:inline">Terminal and log</span>
-            </.link>
-          </header>
+          <div
+            id="conversation-top"
+            phx-hook="Underlay"
+            data-underlay="--conversation-top"
+            class="under-top"
+          >
+            <%!-- On a narrow screen the two buttons are icons only, so that they
+            stay on one line. Their names are in aria-label and title. --%>
+            <header class="glass flex min-h-13 items-center gap-1 rounded-2xl py-1.5 pl-4 pr-2">
+              <h1 class="sr-only">Conversation with Joseph</h1>
+              <.status :if={@coordinator} status={@coordinator.status} />
+              <span
+                :if={@coordinator && @coordinator.harness}
+                id="coordinator-settings"
+                class="ml-1 hidden truncate text-xs text-ink-faint sm:inline"
+              >
+                {settings_label(@coordinator)}
+              </span>
+              <button
+                :if={@coordinator}
+                type="button"
+                id="new-conversation"
+                phx-click="new_conversation"
+                data-confirm="Reset the conversation? Joseph will not remember this one. Tasks carry on."
+                aria-label="Reset conversation"
+                title="Reset conversation"
+                class={["ml-auto", header_button_class()]}
+              >
+                <.icon name="hero-arrow-path-mini" class="size-5 sm:size-4" />
+                <span class="hidden sm:inline">Reset conversation</span>
+              </button>
+              <.link
+                :if={@coordinator}
+                id="coordinator-session-link"
+                navigate={~p"/sessions/#{@coordinator.id}"}
+                aria-label="Terminal and log"
+                title="Terminal and log"
+                class={header_button_class()}
+              >
+                <.icon name="hero-command-line-mini" class="size-5 sm:size-4" />
+                <span class="hidden sm:inline">Terminal and log</span>
+              </.link>
+            </header>
 
-          <.conversation_filter
-            :if={@filter}
-            filter={@filter}
-            hidden_count={@hidden_count}
-            clear_path={tasks_path(@page, @show_archived?, @search)}
-          />
+            <.conversation_filter
+              :if={@filter}
+              filter={@filter}
+              hidden_count={@hidden_count}
+              clear_path={tasks_path(@page, @show_archived?, @search)}
+            />
+          </div>
           <%!-- Read out when the filter changes. --%>
           <p id="conversation-filter-status" role="status" class="sr-only">{@filter_status}</p>
 
+          <%!-- The list is as tall as the page. It reaches a little past the
+          conversation's sides (and to the screen's edges on a phone), so
+          the shadows of the messages are not cut off. --%>
           <div
             id="messages"
             phx-update="stream"
@@ -296,21 +316,21 @@ defmodule JosephWeb.DashboardLive do
             data-filter={filter_id(@filter)}
             aria-label={@filter && "Messages about #{@filter.name}"}
             tabindex="-1"
-            class="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-4 outline-none"
+            class="under-scroll -mx-2 space-y-3.5 overflow-y-auto px-2 outline-none"
           >
             <div
               id="messages-empty"
-              class="hidden only:flex h-full flex-col items-center justify-center gap-2 text-center text-sm text-base-content/60"
+              class="hidden h-full flex-col items-center justify-center text-center text-sm only:flex"
             >
               <%= if @filter do %>
                 <%!-- Unlike an empty conversation, this says what is left out
                 and offers the way back to it. --%>
                 <div
                   id="messages-empty-filtered"
-                  class="flex max-w-sm flex-col items-center gap-2 rounded-xl border border-dashed border-base-300 px-6 py-6"
+                  class="glass flex max-w-sm flex-col items-center gap-2 px-6 py-6 text-ink-muted"
                 >
-                  <.icon name="hero-funnel" class="size-7 opacity-50" />
-                  <p class="font-medium text-base-content/80">No messages about this task yet</p>
+                  <.icon name="hero-funnel" class="size-7 text-ink-faint" />
+                  <p class="font-medium text-ink">No messages about this task yet</p>
                   <p class="text-xs">
                     Joseph's messages about it will appear here. Older messages that
                     name no task are only in the whole conversation.
@@ -319,14 +339,18 @@ defmodule JosephWeb.DashboardLive do
                     id="messages-empty-clear"
                     patch={tasks_path(@page, @show_archived?, @search)}
                     phx-click={JS.focus(to: "#messages")}
-                    class="mt-1 inline-flex min-h-11 items-center rounded-lg px-3 text-xs font-medium text-primary transition hover:bg-primary/10 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                    class="glass-btn mt-1 min-h-11 text-xs text-primary"
                   >
                     Show the whole conversation
                   </.link>
                 </div>
               <% else %>
-                <.icon name="hero-chat-bubble-left-right" class="size-8 opacity-50" />
-                <p>Tell Joseph what you want done. It hands the work to a task and reports back.</p>
+                <div class="glass flex max-w-sm flex-col items-center gap-2 px-6 py-6 text-ink-muted">
+                  <.icon name="hero-chat-bubble-left-right" class="size-8 text-ink-faint" />
+                  <p>
+                    Tell Joseph what you want done. It hands the work to a task and reports back.
+                  </p>
+                </div>
               <% end %>
             </div>
             <div
@@ -336,25 +360,29 @@ defmodule JosephWeb.DashboardLive do
               class={["flex", message.who == :user && "justify-end"]}
             >
               <%!-- A message from Joseph has its left edge in the colour of
-              the project it is about, and the project's name above it. Its
-              fill is close to the panel's, so an outline marks where it ends,
-              and the grey edge of a message about no project takes the
-              outline's colour. --%>
+              the project it is about, and the project's name above it. It is
+              glass with a firm tint and no blur, so that its text holds over
+              the brightest and the darkest parts of the picture and a long
+              conversation costs the browser no more than a short one. An
+              outline and a lit top edge mark where it ends. The user's own
+              message is in the accent. On a phone a message may take nine
+              tenths of the screen's width. --%>
               <div
                 data-projects={message.who == :joseph && Enum.join(message.projects, " ")}
                 style={project_bar_style(message.projects)}
                 class={[
                   bubble_room(message),
-                  "max-w-[85%] rounded-2xl py-2 pr-3.5 text-sm leading-relaxed shadow-xs",
-                  message.who == :user && "rounded-br-sm bg-primary pl-3.5 text-primary-content",
+                  "max-w-[90%] rounded-[1.25rem] py-2 pr-3.5 text-sm leading-relaxed sm:max-w-[min(85%,42rem)]",
+                  message.who == :user &&
+                    "rounded-br-md bg-primary pl-3.5 text-primary-content inset-shadow-[0_1px_0_rgb(255_255_255/0.3)] shadow-[0_6px_18px_-8px_var(--glass-accent)]",
                   message.who == :joseph &&
-                    "project-bar rounded-bl-sm bg-base-200 pl-4.5 ring-1 ring-base-content/45 [--project-none:var(--tw-ring-color)] dark:ring-base-content/30"
+                    "project-bar rounded-bl-md bg-solid pl-4.5 text-ink ring-1 ring-inset ring-rim inset-shadow-[0_1px_0_var(--glass-edge-hi)] shadow-[0_4px_14px_-6px_var(--glass-shadow-colour)]"
                 ]}
               >
                 <p
                   :if={message.projects != []}
                   id={"#{id}-projects"}
-                  class="mb-1 flex flex-wrap items-center gap-x-2.5 text-[11px] font-medium leading-4 text-base-content/70"
+                  class="mb-1 flex flex-wrap items-center gap-x-2.5 text-[11px] font-semibold leading-4 text-ink-muted"
                 >
                   <.project :for={name <- message.projects} name={name} />
                 </p>
@@ -384,7 +412,14 @@ defmodule JosephWeb.DashboardLive do
                   options={message.options}
                   chosen={message.reaction}
                 />
-                <.clock id={"#{id}-at"} at={message.at} class="mt-1 block text-[10px] opacity-60" />
+                <.clock
+                  id={"#{id}-at"}
+                  at={message.at}
+                  class={[
+                    "mt-1 block text-[10px]",
+                    if(message.who == :user, do: "opacity-85", else: "text-ink-muted")
+                  ]}
+                />
                 <.reaction
                   :if={message.who == :user && message.reaction}
                   id={"#{id}-reaction"}
@@ -393,78 +428,86 @@ defmodule JosephWeb.DashboardLive do
               </div>
             </div>
           </div>
-          <.jump_to_end id="messages-jump" label="Go to the latest message" />
 
+          <%!-- What floats over the end of the list: the button that goes to
+          the latest message, the line that says Joseph is at work, and the
+          message box. --%>
           <div
-            :if={@coordinator && @coordinator.status in ~w(starting running)}
-            id="coordinator-busy"
-            class="flex items-center gap-2 px-4 pb-2 text-xs text-base-content/60"
+            id="conversation-bottom"
+            phx-hook="Underlay"
+            data-underlay="--conversation-bottom"
+            class="under-bottom"
           >
-            <span class="size-1.5 rounded-full bg-info motion-safe:animate-pulse" />
-            {if @coordinator.status == "starting", do: "Starting", else: "Working"}
-          </div>
+            <.jump_to_end id="messages-jump" label="Go to the latest message" />
 
-          <div :if={!@coordinator} id="coordinator-missing" class="border-t border-base-300 p-4">
-            <p class="mb-2 text-sm text-base-content/70">Joseph is not running.</p>
-            <.action id="start-coordinator" variant="primary" phx-click="start_coordinator">
-              Start Joseph
-            </.action>
-          </div>
-
-          <.form
-            :if={@coordinator}
-            for={@form}
-            id="message-form"
-            phx-submit="send"
-            data-has-attachments={@uploads.attachments.entries != []}
-            class="relative flex flex-wrap items-end gap-2 border-t border-base-300 p-3"
-          >
-            <.pending_attachments
-              id="attachments-pending"
-              upload={@uploads.attachments}
-              notice={@attachment_notice}
-            />
-            <%!-- The box is the browser's to keep: it holds a draft and its own
-            height, which a change from the server must not undo. The attach
-            and stash buttons are inside the box's outline, so the text gets
-            the form's width. The stash button has a place that is kept for
-            it whether it shows or not, so nothing moves when it changes.
-            The server draws it, because it has the count; the browser marks
-            the box with `has-text`, and app.css shows one button by that. --%>
             <div
-              id="message-box"
-              class="flex min-w-0 flex-1 items-end rounded-lg bg-base-200 ring-1 ring-transparent transition-colors focus-within:bg-base-100 focus-within:ring-primary"
+              :if={@coordinator && @coordinator.status in ~w(starting running)}
+              id="coordinator-busy"
+              class="glass glass-thin ml-1 flex items-center gap-2 self-start rounded-full px-3 py-1 text-xs text-ink-muted"
             >
-              <div id="message-composer" phx-update="ignore" class="flex min-w-0 flex-1">
-                <textarea
-                  id="message-body"
-                  name={@form[:body].name}
-                  rows="1"
-                  phx-hook="Composer"
-                  data-max-lines="6"
-                  data-keep="joseph:message"
-                  aria-label="Message to Joseph"
-                  placeholder="Message Joseph"
-                  class="min-h-10 min-w-0 flex-1 resize-none overscroll-contain bg-transparent py-2 pl-3 pr-1 text-sm outline-none"
-                ></textarea>
-              </div>
-              <.attach_button id="attach-files" for="attach-form" inline />
-              <.drafts drafts={@drafts} open?={@drafts_open?} to_delete={@draft_to_delete} />
+              <span class="size-1.5 rounded-full bg-info motion-safe:animate-pulse" />
+              {if @coordinator.status == "starting", do: "Starting", else: "Working"}
             </div>
-            <%!-- Read out when it changes, so a screen reader hears that a
-            draft was stashed and how many there are. --%>
-            <span id="drafts-status" role="status" class="sr-only">{@drafts_status}</span>
-            <.action
-              id="message-send"
-              variant="primary"
-              type="submit"
-              aria-label="Send"
-              title="Send"
-              class="size-10 shrink-0"
+
+            <div :if={!@coordinator} id="coordinator-missing" class="glass p-4">
+              <p class="mb-2 text-sm text-ink-muted">Joseph is not running.</p>
+              <.action id="start-coordinator" variant="primary" phx-click="start_coordinator">
+                Start Joseph
+              </.action>
+            </div>
+
+            <.form
+              :if={@coordinator}
+              for={@form}
+              id="message-form"
+              phx-submit="send"
+              data-has-attachments={@uploads.attachments.entries != []}
+              class="glass relative flex flex-wrap items-end gap-2 p-2.5"
             >
-              <.icon name="hero-paper-airplane" class="size-4" />
-            </.action>
-          </.form>
+              <.pending_attachments
+                id="attachments-pending"
+                upload={@uploads.attachments}
+                notice={@attachment_notice}
+              />
+              <%!-- The box is the browser's to keep: it holds a draft and its own
+              height, which a change from the server must not undo. The attach
+              and stash buttons are inside the box's outline, so the text gets
+              the form's width. The stash button has a place that is kept for
+              it whether it shows or not, so nothing moves when it changes.
+              The server draws it, because it has the count; the browser marks
+              the box with `has-text`, and app.css shows one button by that. --%>
+              <div id="message-box" class="glass-field min-w-0 flex-1">
+                <div id="message-composer" phx-update="ignore" class="flex min-w-0 flex-1">
+                  <textarea
+                    id="message-body"
+                    name={@form[:body].name}
+                    rows="1"
+                    phx-hook="Composer"
+                    data-max-lines="6"
+                    data-keep="joseph:message"
+                    aria-label="Message to Joseph"
+                    placeholder="Message Joseph"
+                    class="min-h-10 min-w-0 flex-1 resize-none overscroll-contain bg-transparent py-2 pl-3.5 pr-1 text-sm outline-none pointer-coarse:min-h-11 pointer-coarse:py-2.5"
+                  ></textarea>
+                </div>
+                <.attach_button id="attach-files" for="attach-form" inline />
+                <.drafts drafts={@drafts} open?={@drafts_open?} to_delete={@draft_to_delete} />
+              </div>
+              <%!-- Read out when it changes, so a screen reader hears that a
+              draft was stashed and how many there are. --%>
+              <span id="drafts-status" role="status" class="sr-only">{@drafts_status}</span>
+              <.action
+                id="message-send"
+                variant="primary"
+                type="submit"
+                aria-label="Send"
+                title="Send"
+                class="glass-btn-icon glass-shine shrink-0"
+              >
+                <.icon name="hero-paper-airplane" class="size-4.5" />
+              </.action>
+            </.form>
+          </div>
           <.attach_form
             :if={@coordinator}
             id="attach-form"
@@ -474,29 +517,31 @@ defmodule JosephWeb.DashboardLive do
         </section>
 
         <%!-- Below the lg width the aside is not a box of its own: a request
-        for a decision goes above the conversation, and the tasks are in a
-        panel that slides in from the right. At the lg width it scrolls, and
-        a box that scrolls cuts off what is drawn outside it, so the padding
-        leaves room for the cards' rings, hover shadows and focus outlines.
-        The margin takes the same room back, and the cards stay in line. --%>
-        <aside class="contents lg:-m-2 lg:flex lg:min-h-0 lg:flex-col lg:gap-4 lg:overflow-y-auto lg:p-2">
-          <%!-- On a narrow screen the requests take no more than two fifths of
-          its height and scroll past that, so the conversation keeps its
-          room. The padding leaves space for the cards' outlines. --%>
+        for a decision floats under the header, above the conversation's own
+        strip, and the tasks are in a sheet that slides in from the right.
+        At the lg width it is the tasks' column, as tall as the page, with
+        the requests floating at its head. --%>
+        <aside class="contents lg:relative lg:block lg:h-full lg:min-h-0">
+          <%!-- The requests take no more than two fifths of the screen's
+          height and scroll past that, so the conversation and the tasks keep
+          their room. The Underlay hook tells the lists how much they take.
+          The padding leaves space for the cards' shadows and outlines. --%>
           <section
             :if={@permissions != []}
             id="permissions"
-            class="space-y-2 max-lg:order-first max-lg:-m-1 max-lg:max-h-[40dvh] max-lg:shrink-0 max-lg:overflow-y-auto max-lg:overscroll-contain max-lg:p-1"
+            phx-hook="Underlay"
+            data-underlay="--permissions-space"
+            class="pointer-events-none absolute inset-x-0 top-(--app-bar-space) z-10 pb-2"
           >
-            <h2 class="px-1 text-xs font-semibold uppercase tracking-wide text-base-content/60">
-              Needs your decision
-            </h2>
-            <.permission
-              :for={{event, name, project} <- @permissions}
-              event={event}
-              session_name={name}
-              project={project}
-            />
+            <div class="pointer-events-auto -m-1 max-h-[40dvh] space-y-2 overflow-y-auto overscroll-contain p-1">
+              <h2 class="glass-strip">Needs your decision</h2>
+              <.permission
+                :for={{event, name, project} <- @permissions}
+                event={event}
+                session_name={name}
+                project={project}
+              />
+            </div>
           </section>
 
           <div
@@ -504,7 +549,7 @@ defmodule JosephWeb.DashboardLive do
             aria-hidden="true"
             phx-click={close_tasks()}
             class={[
-              "invisible fixed inset-0 z-30 bg-black/50 opacity-0 lg:hidden",
+              "glass-scrim invisible fixed inset-0 z-30 opacity-0 lg:hidden",
               "transition-[opacity,visibility] duration-200 motion-reduce:transition-none",
               "data-[open]:visible data-[open]:opacity-100"
             ]}
@@ -513,204 +558,233 @@ defmodule JosephWeb.DashboardLive do
 
           <%!-- Only the slide is animated on the way in, so the panel can take
           the focus at once. On the way out it stays visible until the slide
-          has finished. --%>
+          has finished. Below the lg width the panel is a sheet of thick
+          glass. Its header and its pager float, and the list scrolls under
+          them from the top of the sheet to the bottom. --%>
           <section
             id="tasks-panel"
             aria-label="Tasks"
             phx-window-keydown={close_tasks()}
             phx-key="escape"
+            data-side="right"
             class={[
-              "space-y-2",
+              "under glass glass-sheet",
               "max-lg:invisible max-lg:fixed max-lg:inset-y-0 max-lg:right-0 max-lg:z-40",
-              "max-lg:w-[min(22rem,88vw)] max-lg:translate-x-full max-lg:overflow-y-auto",
-              "max-lg:overscroll-contain max-lg:border-l max-lg:border-base-300",
-              "max-lg:bg-base-200 max-lg:p-4 max-lg:shadow-2xl",
+              "max-lg:h-auto max-lg:w-[min(22rem,88vw)] max-lg:translate-x-full",
               "max-lg:transition-[translate,visibility] max-lg:duration-200",
               "motion-reduce:transition-none",
               "max-lg:data-[open]:visible max-lg:data-[open]:translate-x-0",
               "max-lg:data-[open]:transition-[translate]"
             ]}
           >
-            <%!-- The magnifying glass opens the search in place of the
-            heading. The TaskSearch hook opens and closes it in the browser,
-            so the box can take the focus inside the tap (a phone only shows
-            its keyboard then), and tells the server, which draws it the
-            same way from then on. --%>
-            <div
-              id="tasks-header"
-              phx-hook="TaskSearch"
-              data-open={@search_open? && "true"}
-              class="group/search flex min-h-11 items-center gap-1 lg:min-h-9"
-            >
-              <h2 class="flex flex-1 items-center justify-between px-1 text-xs font-semibold uppercase tracking-wide text-base-content/60 group-data-[open]/search:hidden">
-                Tasks <span id="task-count" class="tabular-nums">{@task_count}</span>
-              </h2>
-              <button
-                type="button"
-                id="tasks-search-open"
-                aria-label="Search tasks"
-                aria-controls="tasks-search"
-                aria-expanded={to_string(@search_open?)}
-                title="Search tasks"
-                class={[
-                  "grid size-11 shrink-0 cursor-pointer place-items-center rounded-md text-base-content/70 transition lg:size-9",
-                  "hover:bg-base-300 hover:text-base-content active:scale-[0.95]",
-                  "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
-                  "group-data-[open]/search:hidden"
-                ]}
-              >
-                <.icon name="hero-magnifying-glass" class="size-5" />
-              </button>
-              <.form
-                for={@search_form}
-                id="tasks-search"
-                role="search"
-                phx-change="search"
-                phx-submit="search"
-                class="hidden min-w-0 flex-1 group-data-[open]/search:block"
-              >
-                <label for="tasks-search-input" class="sr-only">Search tasks</label>
-                <div class="relative">
-                  <.icon
-                    name="hero-magnifying-glass-mini"
-                    class="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-base-content/50"
-                  />
-                  <input
-                    type="search"
-                    id="tasks-search-input"
-                    name={@search_form[:text].name}
-                    value={@search_form[:text].value}
-                    phx-debounce="250"
-                    maxlength="100"
-                    autocomplete="off"
-                    autocapitalize="off"
-                    spellcheck="false"
-                    enterkeyhint="search"
-                    placeholder="Name, repository or branch"
-                    class={[
-                      "block h-11 w-full min-w-0 rounded-lg bg-base-100 pl-8 pr-11 text-base ring-1 ring-base-300 ring-inset lg:h-9 lg:pr-9 lg:text-sm",
-                      "placeholder:text-base-content/40 transition focus:outline-none focus:ring-2 focus:ring-primary",
-                      "[&::-webkit-search-cancel-button]:appearance-none"
-                    ]}
-                  />
-                  <button
-                    type="button"
-                    id="tasks-search-close"
-                    aria-label="Close the search"
-                    title="Close the search"
-                    class={[
-                      "absolute inset-y-0 right-0 grid w-11 cursor-pointer place-items-center rounded-r-lg text-base-content/60 transition lg:w-9",
-                      "hover:text-base-content focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary"
-                    ]}
-                  >
-                    <.icon name="hero-x-mark-mini" class="size-4" />
-                  </button>
-                </div>
-              </.form>
-              <button
-                type="button"
-                id="tasks-close"
-                phx-click={close_tasks()}
-                aria-label="Close the tasks"
-                title="Close"
-                class="grid size-9 cursor-pointer place-items-center rounded-md text-base-content/70 transition hover:bg-base-300 hover:text-base-content focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary lg:hidden"
-              >
-                <.icon name="hero-x-mark" class="size-5" />
-              </button>
-            </div>
-            <.link
-              id="toggle-archived"
-              patch={tasks_path(1, not @show_archived?, @search, filter_id(@filter))}
-              class="inline-block cursor-pointer px-1 text-xs text-base-content/60 transition hover:text-base-content"
-            >
-              {if @show_archived?, do: "Hide archived tasks", else: "Show archived tasks"}
-            </.link>
-            <%!-- Tasks that wait for someone and are not on the page below. --%>
-            <div :if={@waiting_count > 0} id="tasks-waiting" class="space-y-2">
-              <h3 class="px-1 pt-1 text-xs font-medium text-warning">
-                Waiting for someone, on other pages
-              </h3>
-              <div id="tasks-waiting-list" phx-update="stream" class="space-y-2">
-                <.task_card :for={{id, task} <- @streams.waiting} id={id} task={task} />
-              </div>
-              <%!-- Marks where the page itself begins. --%>
-              <h3 class="border-t border-base-300 px-1 pt-3 text-xs font-medium text-base-content/60">
-                Page {@page} of {@page_count}
-              </h3>
-            </div>
-            <%!-- New tasks belong on the first page. On a later one the list
-            stays as the reader has it, and this says what has come. --%>
-            <.link
-              :if={@new_count > 0}
-              id="tasks-new"
-              patch={tasks_path(1, @show_archived?, @search, filter_id(@filter))}
-              class="flex min-h-10 items-center justify-center gap-1.5 rounded-xl bg-primary/10 px-3 text-xs font-medium text-primary ring-1 ring-primary/30 transition hover:bg-primary/15"
-            >
-              <.icon name="hero-arrow-up-mini" class="size-4" />
-              {new_tasks_label(@new_count)}
-            </.link>
-            <%!-- What a search found, read out as it changes. --%>
-            <p id="tasks-search-status" role="status" class="sr-only">
-              {search_status(@search, @listed_count)}
-            </p>
-            <p
-              :if={@search != "" and @listed_count == 0}
-              id="tasks-no-match"
-              class="rounded-xl border border-dashed border-base-300 p-6 text-center text-sm break-words text-base-content/60"
-            >
-              No tasks match “{@search}”.
-            </p>
-            <%!-- While searching, app.css hides the line for an empty list:
-            the one above says what there is. --%>
-            <div
-              id="tasks"
-              phx-update="stream"
-              data-searching={@search != "" && "true"}
-              class="space-y-2"
-            >
+            <div id="tasks-top" phx-hook="Underlay" data-underlay="--tasks-top" class="under-top">
+              <%!-- The magnifying glass opens the search in place of the
+              heading. The TaskSearch hook opens and closes it in the browser,
+              so the box can take the focus inside the tap (a phone only shows
+              its keyboard then), and tells the server, which draws it the
+              same way from then on. The box beside it shows or hides the
+              archived tasks. --%>
               <div
-                id="tasks-empty"
-                class="hidden only:block rounded-xl border border-dashed border-base-300 p-6 text-center text-sm text-base-content/60"
+                id="tasks-header"
+                phx-hook="TaskSearch"
+                data-open={@search_open? && "true"}
+                class="group/search glass flex min-h-13 items-center gap-0.5 rounded-2xl py-1 pl-4 pr-1.5 data-[open]:pl-1.5"
               >
-                No tasks yet.
+                <h2 class="flex flex-1 items-center gap-2 text-xs font-bold uppercase tracking-wider text-ink-muted group-data-[open]/search:hidden">
+                  Tasks <span id="task-count" class="tabular-nums">{@task_count}</span>
+                </h2>
+                <button
+                  type="button"
+                  id="tasks-search-open"
+                  aria-label="Search tasks"
+                  aria-controls="tasks-search"
+                  aria-expanded={to_string(@search_open?)}
+                  title="Search tasks"
+                  class="glass-btn glass-btn-quiet glass-btn-icon shrink-0 group-data-[open]/search:hidden"
+                >
+                  <.icon name="hero-magnifying-glass" class="size-5" />
+                </button>
+                <.form
+                  for={@search_form}
+                  id="tasks-search"
+                  role="search"
+                  phx-change="search"
+                  phx-submit="search"
+                  class="hidden min-w-0 flex-1 group-data-[open]/search:block"
+                >
+                  <label for="tasks-search-input" class="sr-only">Search tasks</label>
+                  <div class="relative">
+                    <.icon
+                      name="hero-magnifying-glass-mini"
+                      class="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-ink-faint"
+                    />
+                    <input
+                      type="search"
+                      id="tasks-search-input"
+                      name={@search_form[:text].name}
+                      value={@search_form[:text].value}
+                      phx-debounce="250"
+                      maxlength="100"
+                      autocomplete="off"
+                      autocapitalize="off"
+                      spellcheck="false"
+                      enterkeyhint="search"
+                      placeholder="Name, repository or branch"
+                      class="glass-input h-10 rounded-full pl-9 pr-10 pointer-coarse:h-11 [&::-webkit-search-cancel-button]:appearance-none"
+                    />
+                    <button
+                      type="button"
+                      id="tasks-search-close"
+                      aria-label="Close the search"
+                      title="Close the search"
+                      class={[
+                        "absolute inset-y-0 right-0 grid w-10 cursor-pointer place-items-center rounded-r-full text-ink-muted transition",
+                        "hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary"
+                      ]}
+                    >
+                      <.icon name="hero-x-mark-mini" class="size-4" />
+                    </button>
+                  </div>
+                </.form>
+                <%!-- The words say what a press does. While the search is
+                open there is only room for the box. --%>
+                <.link
+                  id="toggle-archived"
+                  patch={tasks_path(1, not @show_archived?, @search, filter_id(@filter))}
+                  aria-label={
+                    if @show_archived?, do: "Hide archived tasks", else: "Show archived tasks"
+                  }
+                  title={if @show_archived?, do: "Hide archived tasks", else: "Show archived tasks"}
+                  class={[
+                    "glass-btn glass-btn-quiet shrink-0 gap-1.5 px-2.5 text-xs",
+                    @show_archived? && "bg-fill text-primary"
+                  ]}
+                >
+                  <.icon
+                    name={if @show_archived?, do: "hero-archive-box-solid", else: "hero-archive-box"}
+                    class="size-5"
+                  />
+                  <span class="group-data-[open]/search:hidden">
+                    {if @show_archived?, do: "Hide archived", else: "Show archived"}
+                  </span>
+                </.link>
+                <button
+                  type="button"
+                  id="tasks-close"
+                  phx-click={close_tasks()}
+                  aria-label="Close the tasks"
+                  title="Close"
+                  class="glass-btn glass-btn-quiet glass-btn-icon shrink-0 lg:hidden"
+                >
+                  <.icon name="hero-x-mark" class="size-5" />
+                </button>
               </div>
-              <.task_card :for={{id, task} <- @streams.tasks} id={id} task={task} />
             </div>
-            <%!-- The two controls are as tall as a finger needs. The one that
-            leads nowhere is still shown, greyed, so the other does not move. --%>
-            <nav
-              :if={@listed_count > 0}
-              id="tasks-pager"
-              aria-label="Pages of tasks"
-              class="flex items-center justify-between gap-2 pt-1 text-xs text-base-content/70"
+
+            <%!-- The list. It reaches a little past the column's sides, so
+            that the cards' shadows and focus outlines are not cut off: a box
+            that scrolls clips what is drawn outside it. --%>
+            <div
+              id="tasks-scroll"
+              class="under-scroll space-y-2 pl-2 pr-[calc(0.5rem+env(safe-area-inset-right))] lg:-mx-2 lg:pr-2"
             >
-              <.page_link
-                id="tasks-previous"
-                to={
-                  @page > 1 &&
-                    tasks_path(@page - 1, @show_archived?, @search, filter_id(@filter))
-                }
-                label="Previous page, newer tasks"
-              >
-                <.icon name="hero-chevron-left-mini" class="size-4" /> Previous
-              </.page_link>
-              <p id="tasks-range" class="min-w-0 text-center tabular-nums" aria-live="polite">
-                {range_label(@page, @shown_count, @listed_count)}
-                <span class="block text-[10px] text-base-content/50">
+              <%!-- Tasks that wait for someone and are not on the page below. --%>
+              <div :if={@waiting_count > 0} id="tasks-waiting" class="space-y-2">
+                <h3 class="glass-strip text-warning normal-case tracking-normal">
+                  Waiting for someone, on other pages
+                </h3>
+                <div id="tasks-waiting-list" phx-update="stream" class="space-y-2">
+                  <.task_card :for={{id, task} <- @streams.waiting} id={id} task={task} />
+                </div>
+                <%!-- Marks where the page itself begins. --%>
+                <h3 class="glass-strip normal-case tracking-normal">
                   Page {@page} of {@page_count}
-                </span>
-              </p>
-              <.page_link
-                id="tasks-next"
-                to={
-                  @page < @page_count &&
-                    tasks_path(@page + 1, @show_archived?, @search, filter_id(@filter))
-                }
-                label="Next page, older tasks"
+                </h3>
+              </div>
+              <%!-- New tasks belong on the first page. On a later one the list
+              stays as the reader has it, and this says what has come. --%>
+              <.link
+                :if={@new_count > 0}
+                id="tasks-new"
+                patch={tasks_path(1, @show_archived?, @search, filter_id(@filter))}
+                class="glass-btn glass-btn-primary flex min-h-10 w-full text-xs"
               >
-                Next <.icon name="hero-chevron-right-mini" class="size-4" />
-              </.page_link>
-            </nav>
+                <.icon name="hero-arrow-up-mini" class="size-4" />
+                {new_tasks_label(@new_count)}
+              </.link>
+              <%!-- What a search found, read out as it changes. --%>
+              <p id="tasks-search-status" role="status" class="sr-only">
+                {search_status(@search, @listed_count)}
+              </p>
+              <p
+                :if={@search != "" and @listed_count == 0}
+                id="tasks-no-match"
+                class="glass glass-card glass-solid p-6 text-center text-sm break-words text-ink-muted"
+              >
+                No tasks match “{@search}”.
+              </p>
+              <%!-- While searching, app.css hides the line for an empty list:
+              the one above says what there is. --%>
+              <div
+                id="tasks"
+                phx-update="stream"
+                data-searching={@search != "" && "true"}
+                class="space-y-2"
+              >
+                <div
+                  id="tasks-empty"
+                  class="glass glass-card glass-solid hidden p-6 text-center text-sm text-ink-muted only:block"
+                >
+                  No tasks yet.
+                </div>
+                <.task_card :for={{id, task} <- @streams.tasks} id={id} task={task} />
+              </div>
+            </div>
+
+            <%!-- The pager floats over the end of the list, as the message
+            box does over the conversation. The two controls are as tall as
+            a finger needs. The one that leads nowhere is still shown,
+            greyed, so the other does not move. --%>
+            <div
+              id="tasks-bottom"
+              phx-hook="Underlay"
+              data-underlay="--tasks-bottom"
+              class="under-bottom"
+            >
+              <nav
+                :if={@listed_count > 0}
+                id="tasks-pager"
+                aria-label="Pages of tasks"
+                class="glass flex items-center justify-between gap-2 p-2 text-xs text-ink-muted"
+              >
+                <.page_link
+                  id="tasks-previous"
+                  to={
+                    @page > 1 &&
+                      tasks_path(@page - 1, @show_archived?, @search, filter_id(@filter))
+                  }
+                  label="Previous page, newer tasks"
+                >
+                  <.icon name="hero-chevron-left-mini" class="size-4" /> Previous
+                </.page_link>
+                <p id="tasks-range" class="min-w-0 text-center tabular-nums" aria-live="polite">
+                  {range_label(@page, @shown_count, @listed_count)}
+                  <span class="block text-[10px] text-ink-faint">
+                    Page {@page} of {@page_count}
+                  </span>
+                </p>
+                <.page_link
+                  id="tasks-next"
+                  to={
+                    @page < @page_count &&
+                      tasks_path(@page + 1, @show_archived?, @search, filter_id(@filter))
+                  }
+                  label="Next page, older tasks"
+                >
+                  Next <.icon name="hero-chevron-right-mini" class="size-4" />
+                </.page_link>
+              </nav>
+            </div>
           </section>
         </aside>
       </div>
@@ -779,72 +853,75 @@ defmodule JosephWeb.DashboardLive do
         phx-window-keydown="close_drafts"
         phx-key="escape"
         phx-mounted={JS.focus_first()}
-        class="absolute inset-x-3 bottom-full z-20 mb-2 max-h-[min(24rem,50dvh)] overflow-y-auto overscroll-contain rounded-xl bg-base-100 p-1.5 shadow-xl ring-1 ring-base-300 sm:left-auto sm:w-96"
+        class="glass glass-menu absolute inset-x-0 bottom-full z-20 mb-2 rounded-2xl sm:left-auto sm:w-96"
       >
-        <h2 class="px-2 pb-1 pt-1.5 text-xs font-semibold uppercase tracking-wide text-base-content/60">
-          Stashed drafts
-        </h2>
-        <ul class="space-y-0.5">
-          <li
-            :for={draft <- @drafts}
-            id={"draft-#{draft.id}"}
-            class="flex items-center gap-1 rounded-lg pr-1 transition-colors hover:bg-base-200 focus-within:bg-base-200"
-          >
-            <%!-- The text stays on one line with its tags: the preview keeps
-            its line breaks, so a line break here would show. --%>
-            <button
-              type="button"
-              id={"draft-#{draft.id}-take"}
-              phx-click={
-                JS.dispatch("joseph:take-draft", to: "#message-body", detail: %{id: draft.id})
-              }
-              title="Put this draft back in the message box"
-              class="min-w-0 flex-1 cursor-pointer rounded-lg px-2.5 py-2 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
+        <%!-- The list scrolls inside the glass, so the glass keeps its edge. --%>
+        <div class="max-h-[min(24rem,50dvh)] overflow-y-auto overscroll-contain p-1.5">
+          <h2 class="px-2 pb-1 pt-1.5 text-xs font-bold uppercase tracking-wider text-ink-muted">
+            Stashed drafts
+          </h2>
+          <ul class="space-y-0.5">
+            <li
+              :for={draft <- @drafts}
+              id={"draft-#{draft.id}"}
+              class="flex items-center gap-1 rounded-xl pr-1 transition-colors hover:bg-fill focus-within:bg-fill"
             >
-              <span
-                class="line-clamp-2 whitespace-pre-line break-words text-sm leading-snug"
-                phx-no-format
-              >{preview(draft.body)}</span>
-              <.clock
-                id={"draft-#{draft.id}-at"}
-                at={draft.inserted_at}
-                class="mt-0.5 block text-[10px] text-base-content/60"
-              />
-            </button>
-            <%= if @to_delete == draft.id do %>
+              <%!-- The text stays on one line with its tags: the preview keeps
+            its line breaks, so a line break here would show. --%>
               <button
                 type="button"
-                id={"draft-#{draft.id}-delete-confirm"}
-                phx-click="delete_draft"
-                phx-value-id={draft.id}
-                phx-mounted={JS.focus()}
-                class="h-8 shrink-0 cursor-pointer rounded-md bg-error/10 px-2 text-xs font-medium text-error transition hover:bg-error/20 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-error"
+                id={"draft-#{draft.id}-take"}
+                phx-click={
+                  JS.dispatch("joseph:take-draft", to: "#message-body", detail: %{id: draft.id})
+                }
+                title="Put this draft back in the message box"
+                class="min-w-0 flex-1 cursor-pointer rounded-xl px-2.5 py-2 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
               >
-                Delete
+                <span
+                  class="line-clamp-2 whitespace-pre-line break-words text-sm leading-snug"
+                  phx-no-format
+                >{preview(draft.body)}</span>
+                <.clock
+                  id={"draft-#{draft.id}-at"}
+                  at={draft.inserted_at}
+                  class="mt-0.5 block text-[10px] text-ink-muted"
+                />
               </button>
-              <button
-                type="button"
-                id={"draft-#{draft.id}-delete-cancel"}
-                phx-click="keep_draft"
-                class="h-8 shrink-0 cursor-pointer rounded-md px-2 text-xs font-medium text-base-content/70 ring-1 ring-base-300 transition hover:bg-base-100 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
-              >
-                Keep
-              </button>
-            <% else %>
-              <button
-                type="button"
-                id={"draft-#{draft.id}-delete"}
-                phx-click="ask_delete_draft"
-                phx-value-id={draft.id}
-                aria-label="Delete this draft"
-                title="Delete this draft"
-                class="grid size-8 shrink-0 cursor-pointer place-items-center rounded-md text-base-content/40 transition hover:bg-error/10 hover:text-error focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
-              >
-                <.icon name="hero-trash-mini" class="size-4" />
-              </button>
-            <% end %>
-          </li>
-        </ul>
+              <%= if @to_delete == draft.id do %>
+                <button
+                  type="button"
+                  id={"draft-#{draft.id}-delete-confirm"}
+                  phx-click="delete_draft"
+                  phx-value-id={draft.id}
+                  phx-mounted={JS.focus()}
+                  class="glass-btn glass-btn-danger min-h-8 shrink-0 px-2.5 text-xs"
+                >
+                  Delete
+                </button>
+                <button
+                  type="button"
+                  id={"draft-#{draft.id}-delete-cancel"}
+                  phx-click="keep_draft"
+                  class="glass-btn min-h-8 shrink-0 px-2.5 text-xs"
+                >
+                  Keep
+                </button>
+              <% else %>
+                <button
+                  type="button"
+                  id={"draft-#{draft.id}-delete"}
+                  phx-click="ask_delete_draft"
+                  phx-value-id={draft.id}
+                  aria-label="Delete this draft"
+                  title="Delete this draft"
+                  class="grid size-8 shrink-0 cursor-pointer place-items-center rounded-full text-ink-faint transition hover:bg-error/10 hover:text-error focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+                >
+                  <.icon name="hero-trash-mini" class="size-4" />
+                </button>
+              <% end %>
+            </li>
+          </ul>
+        </div>
       </div>
     </div>
     """
@@ -866,12 +943,12 @@ defmodule JosephWeb.DashboardLive do
       data-task={@filter.id}
       title={project_title(@filter.project)}
       style={project_bar_style(@filter.project)}
-      class="project-bar flex min-h-12 items-center gap-1 border-b border-base-300 bg-base-200/60 py-1 pl-4 pr-2"
+      class="project-bar glass flex min-h-12 items-center gap-1 rounded-2xl py-1 pl-4.5 pr-2"
     >
       <.icon name="hero-funnel-mini" class="size-4 shrink-0 text-primary" />
       <p class="min-w-0 flex-1 truncate pl-1 text-xs">
-        <span class="text-base-content/60">Only messages about</span>
-        <span id="conversation-filter-name" class="font-medium">{@filter.name}</span>
+        <span class="text-ink-muted">Only messages about</span>
+        <span id="conversation-filter-name" class="font-semibold">{@filter.name}</span>
       </p>
       <.link
         id="conversation-filter-session"
@@ -925,14 +1002,14 @@ defmodule JosephWeb.DashboardLive do
       data-project={@task.project}
       title={project_title(@task.project)}
       style={project_bar_style(@task.project)}
-      class="project-bar group grid grid-cols-[minmax(0,1fr)_auto] rounded-xl bg-base-100 ring-1 ring-base-300 transition hover:shadow-md hover:ring-primary/40 has-[[aria-current]]:ring-2 has-[[aria-current]]:ring-primary"
+      class="project-bar glass glass-card group grid grid-cols-[minmax(0,1fr)_auto]"
     >
       <.link
         id={"#{@id}-link"}
         patch={@task.filter_path}
         phx-click={JS.dispatch("joseph:task-filtered")}
         aria-current={@task.active? && "true"}
-        class="block min-w-0 rounded-xl py-3 pl-4 pr-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
+        class="block min-w-0 rounded-2xl py-3 pl-4.5 pr-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
       >
         <span class="sr-only">
           {if @task.active?,
@@ -940,20 +1017,26 @@ defmodule JosephWeb.DashboardLive do
             else: "Show Joseph's messages about"}
         </span>
         <%!-- The speech bubbles mark the card as the way to Joseph's
-        messages about the task, and the funnel shows they are filtered. --%>
-        <div class="flex items-center gap-2">
+        messages about the task, and the funnel shows they are filtered. A
+        long name takes two lines, and the status goes below it when the
+        card is too narrow for both. --%>
+        <div class="flex flex-wrap items-start gap-x-2 gap-y-1">
           <.icon
             :if={!@task.active?}
             name="hero-chat-bubble-left-right-mini"
-            class="size-4 shrink-0 text-base-content/50 transition group-hover:text-primary"
+            class="mt-0.5 size-4 shrink-0 text-ink-faint transition group-hover:text-primary"
           />
-          <.icon :if={@task.active?} name="hero-funnel-mini" class="size-4 shrink-0 text-primary" />
-          <p class="min-w-0 flex-1 truncate text-sm font-medium">
+          <.icon
+            :if={@task.active?}
+            name="hero-funnel-mini"
+            class="mt-0.5 size-4 shrink-0 text-primary"
+          />
+          <p class="line-clamp-2 min-w-0 flex-[1_1_9rem] text-sm font-semibold break-words">
             {@task.session.name || "Untitled task"}
           </p>
           <.status status={@task.session.status} attention={@task.session.attention} />
         </div>
-        <p class="mt-1 flex items-center gap-1.5 truncate text-xs text-base-content/60">
+        <p class="mt-1.5 flex items-center gap-1.5 truncate text-xs text-ink-muted">
           <%!-- The folder is in the project's colour, which the
           name beside it explains. --%>
           <span
@@ -976,7 +1059,7 @@ defmodule JosephWeb.DashboardLive do
                   id={"#{@id}-elapsed"}
                   from={@task.session.started_at}
                   to={@task.session.ended_at}
-                  class="font-medium text-base-content/80"
+                  class="font-semibold text-ink"
                 />
                 <span aria-hidden="true">·</span>
                 <span class="sr-only">started</span>
@@ -996,7 +1079,7 @@ defmodule JosephWeb.DashboardLive do
           :if={@task.session.harness}
           id={"#{@id}-settings"}
           title={settings_label(@task.session)}
-          class="mt-1 flex items-start gap-1.5 text-xs text-base-content/60"
+          class="mt-1 flex items-start gap-1.5 text-xs text-ink-muted"
         >
           <.icon name="hero-cpu-chip-mini" class="mt-px size-3.5 shrink-0" />
           <span class="min-w-0 break-words">{short_settings_label(@task.session)}</span>
@@ -1020,14 +1103,14 @@ defmodule JosephWeb.DashboardLive do
         aria-label="Open session"
         title="Open session"
         class={[
-          "grid w-11 shrink-0 place-items-center rounded-tr-xl border-l border-base-300 text-base-content/50 transition hover:bg-base-200 hover:text-primary",
+          "grid w-11 shrink-0 place-items-center rounded-tr-2xl border-l border-rim text-ink-faint transition hover:bg-fill hover:text-primary",
           "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary",
-          !@task.session.pr_url && "rounded-br-xl"
+          !@task.session.pr_url && "rounded-br-2xl"
         ]}
       >
         <.icon name="hero-command-line-mini" class="size-5" />
       </.link>
-      <p :if={@task.session.pr_url} class="col-span-2 flex border-t border-base-300 py-2 pl-4 pr-3">
+      <p :if={@task.session.pr_url} class="col-span-2 flex border-t border-rim py-2 pl-4.5 pr-3">
         <.pr_link id={"#{@id}-pr"} url={@task.session.pr_url} />
       </p>
     </div>
@@ -1048,7 +1131,7 @@ defmodule JosephWeb.DashboardLive do
       id={@id}
       patch={@to}
       aria-label={@label}
-      class="inline-flex h-11 min-w-24 items-center justify-center gap-1 rounded-lg bg-base-100 px-3 font-medium ring-1 ring-base-300 transition hover:text-base-content hover:ring-primary/40 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+      class="glass-btn min-h-11 min-w-24 gap-1 text-xs"
     >
       {render_slot(@inner_block)}
     </.link>
@@ -1056,7 +1139,7 @@ defmodule JosephWeb.DashboardLive do
       :if={!@to}
       id={@id}
       aria-disabled="true"
-      class="inline-flex h-11 min-w-24 items-center justify-center gap-1 rounded-lg px-3 font-medium text-base-content/30 ring-1 ring-base-300/60"
+      class="glass-btn min-h-11 min-w-24 cursor-default gap-1 text-xs opacity-45 hover:bg-fill active:scale-100"
     >
       {render_slot(@inner_block)}
     </span>
@@ -1704,10 +1787,10 @@ defmodule JosephWeb.DashboardLive do
   # taking over from the other moves nothing.
   defp draft_button_class do
     [
-      "relative grid size-8 cursor-pointer place-items-center rounded-md text-base-content/60 transition",
-      "hover:bg-base-300 hover:text-base-content active:scale-[0.95]",
+      "relative grid size-8 cursor-pointer place-items-center rounded-full text-ink-muted transition",
+      "hover:bg-fill hover:text-ink active:scale-[0.95]",
       "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary",
-      "aria-expanded:bg-base-300 aria-expanded:text-base-content"
+      "aria-expanded:bg-fill aria-expanded:text-ink"
     ]
   end
 
@@ -1722,10 +1805,8 @@ defmodule JosephWeb.DashboardLive do
   # screen, and the icon with its words from `sm` up.
   defp header_button_class do
     [
-      "inline-flex h-9 min-w-9 shrink-0 cursor-pointer items-center justify-center gap-1.5",
-      "rounded-md px-2 text-xs whitespace-nowrap text-base-content/60 transition",
-      "hover:bg-base-200 hover:text-base-content active:scale-[0.97]",
-      "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+      "glass-btn glass-btn-quiet shrink-0 gap-1.5 px-3 text-xs",
+      "max-sm:w-10 max-sm:px-0 pointer-coarse:max-sm:w-11"
     ]
   end
 end

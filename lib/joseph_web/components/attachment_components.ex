@@ -75,12 +75,12 @@ defmodule JosephWeb.AttachmentComponents do
       aria-label="Attach files"
       title="Attach files"
       class={[
-        "grid shrink-0 cursor-pointer place-items-center text-base-content/60 transition",
-        "hover:text-base-content active:scale-[0.95] focus-visible:outline-2",
+        "grid shrink-0 cursor-pointer place-items-center rounded-full text-ink-muted transition",
+        "hover:bg-fill hover:text-ink active:scale-[0.95] focus-visible:outline-2",
         "focus-visible:outline-primary",
         if(@inline,
-          do: "my-1 size-8 rounded-md hover:bg-base-300 focus-visible:outline-offset-1",
-          else: "-my-0.5 size-11 rounded-lg hover:bg-base-200 focus-visible:outline-offset-2"
+          do: "my-1 size-8 focus-visible:outline-offset-1",
+          else: "-my-0.5 size-11 focus-visible:outline-offset-2"
         ),
         @class
       ]}
@@ -112,12 +112,12 @@ defmodule JosephWeb.AttachmentComponents do
           id={"#{@id}-#{entry.ref}"}
           data-state={entry_state(@upload, entry)}
           class={[
-            "flex min-w-0 max-w-full items-center gap-2 rounded-lg bg-base-200 py-1 pl-1.5",
+            "flex min-w-0 max-w-full items-center gap-2 rounded-xl bg-well py-1 pl-1.5",
             "ring-1 transition-colors",
-            if(entry_errors(@upload, entry) == [], do: "ring-base-300", else: "ring-error/60")
+            if(entry_errors(@upload, entry) == [], do: "ring-rim", else: "ring-error/60")
           ]}
         >
-          <span class="grid size-9 shrink-0 place-items-center overflow-hidden rounded-md bg-base-300 text-base-content/60">
+          <span class="grid size-9 shrink-0 place-items-center overflow-hidden rounded-lg bg-(--glass-code) text-ink-muted">
             <.live_img_preview
               :if={picture?(entry)}
               entry={entry}
@@ -139,7 +139,7 @@ defmodule JosephWeb.AttachmentComponents do
             </span>
             <span
               :if={entry_errors(@upload, entry) == []}
-              class="flex items-center gap-1.5 text-[11px] tabular-nums text-base-content/60"
+              class="flex items-center gap-1.5 text-[11px] tabular-nums text-ink-muted"
             >
               {Attachments.size_label(entry.client_size)}
               <span
@@ -149,7 +149,7 @@ defmodule JosephWeb.AttachmentComponents do
                 aria-valuemin="0"
                 aria-valuemax="100"
                 aria-valuenow={entry.progress}
-                class="h-1 w-14 overflow-hidden rounded-full bg-base-300"
+                class="h-1 w-14 overflow-hidden rounded-full bg-(--glass-line)"
               >
                 <span
                   class="block h-full rounded-full bg-primary transition-[width] duration-200 motion-reduce:transition-none"
@@ -167,7 +167,7 @@ defmodule JosephWeb.AttachmentComponents do
             phx-value-ref={entry.ref}
             aria-label={"Remove #{entry.client_name}"}
             title="Remove"
-            class="-my-1 grid size-11 shrink-0 cursor-pointer place-items-center rounded-lg text-base-content/50 transition hover:text-error active:scale-[0.95] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
+            class="-my-1 grid size-11 shrink-0 cursor-pointer place-items-center rounded-full text-ink-faint transition hover:text-error active:scale-[0.95] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
           >
             <.icon name="hero-x-mark-mini" class="size-5" />
           </button>
@@ -256,7 +256,7 @@ defmodule JosephWeb.AttachmentComponents do
                 src={attachment.url}
                 alt={attachment.name}
                 loading="lazy"
-                class="block max-h-40 max-w-full rounded-lg bg-base-100 object-contain ring-1 ring-black/10"
+                class="block max-h-40 max-w-full rounded-xl bg-base-100 object-contain ring-1 ring-black/10"
               />
             </a>
           <% true -> %>
@@ -285,7 +285,7 @@ defmodule JosephWeb.AttachmentComponents do
       "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-current",
       if(tone == "primary",
         do: "bg-primary-content/15 ring-1 ring-primary-content/25",
-        else: "bg-base-200 ring-1 ring-base-300"
+        else: "bg-well ring-1 ring-rim"
       )
     ]
   end

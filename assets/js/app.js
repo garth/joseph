@@ -30,6 +30,8 @@ import {Activity} from "./activity"
 import {Attach} from "./attachments"
 import {Notifications, registerServiceWorker} from "./notifications"
 import {watchViewport} from "./viewport"
+import {GlassRefract} from "./glass"
+import {Underlay} from "./underlay"
 import {watchAndroid} from "./android"
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
@@ -37,19 +39,17 @@ const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   // A function, so that the time zone is read again at each connection.
   params: () => ({_csrf_token: csrfToken, time_zone: timeZone()}),
-  hooks: {...colocatedHooks, ScrollBottom, Composer, ImageViewer, LocalTime, Elapsed, NoteAge, Visibility, Notifications, ZonePicker, Activity, TaskSearch, Attach, Terminal: TerminalHook},
+  hooks: {...colocatedHooks, ScrollBottom, Composer, ImageViewer, LocalTime, Elapsed, NoteAge, Visibility, Notifications, ZonePicker, Activity, TaskSearch, Attach, GlassRefract, Underlay, Terminal: TerminalHook},
 })
 
 // Show progress bar on live navigation and form submits
-topbar.config({barColors: {0: "#29d"}, shadowColor: "rgba(0, 0, 0, .3)"})
+topbar.config({barColors: {0: "#a06bf0"}, shadowColor: "rgba(0, 0, 0, .3)"})
 window.addEventListener("phx:page-loading-start", _info => topbar.show(300))
 window.addEventListener("phx:page-loading-stop", _info => topbar.hide())
 
-// A page of tasks that was turned to starts at its top. On a wide screen
-// the box around the panel scrolls, and on a narrow one the panel itself.
+// A page of tasks that was turned to starts at its top.
 window.addEventListener("phx:tasks:page", () => {
-  const panel = document.getElementById("tasks-panel")
-  for (const box of [panel, panel?.parentElement]) box?.scrollTo({top: 0})
+  document.getElementById("tasks-scroll")?.scrollTo({top: 0})
 })
 
 // A task's card was clicked to filter the conversation. Where the tasks

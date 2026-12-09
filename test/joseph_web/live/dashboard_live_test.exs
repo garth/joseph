@@ -286,21 +286,25 @@ defmodule JosephWeb.DashboardLiveTest do
   end
 
   test "with no messages the message box is still at the bottom of the screen", %{conn: conn} do
-    # The messages take the room that is left in the conversation, whatever
-    # is in them, so what comes after them is at the bottom.
-    messages = "#app.app-fill #conversation.flex-1 > #messages.flex-1.min-h-0"
+    # The messages fill the conversation, which is as tall as the page,
+    # whatever is in them, and what comes after them floats over their
+    # end, at the bottom (the "scrolling under the glass" rules in app.css).
+    messages = "#app.app-fill #conversation.under > #messages.under-scroll"
+    bottom = "#conversation.under > #conversation-bottom.under-bottom"
 
     # Joseph not running: the button to start it stands where the box will.
     {:ok, view, _html} = live(conn, ~p"/")
     assert has_element?(view, messages <> " > #messages-empty")
-    assert has_element?(view, messages <> " ~ #coordinator-missing")
+    assert has_element?(view, messages <> " ~ #conversation-bottom > #coordinator-missing")
+    assert has_element?(view, bottom <> " > #coordinator-missing")
 
     # A conversation with nothing said in it yet. The words for that are
     # inside the messages, where they cannot push the box.
     coordinator()
     {:ok, view, _html} = live(conn, ~p"/")
     assert has_element?(view, messages <> " > #messages-empty")
-    assert has_element?(view, messages <> " ~ #message-form")
+    assert has_element?(view, messages <> " ~ #conversation-bottom > #message-form")
+    assert has_element?(view, bottom <> " > #message-form")
     refute has_element?(view, "#messages > :not(#messages-empty)")
   end
 

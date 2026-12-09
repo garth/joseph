@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- The web app's own page colour (Catppuccin Latte), which shows behind
-         the system's bars. The same as theme-color in root.html.heex. -->
-    <color name="surface">#eff1f5</color>
+    <!-- The colour of the top of the web app's picture behind the glass, which
+         shows behind the system's bars. The same as theme-color in
+         root.html.heex. -->
+    <color name="surface">#a1ceeb</color>
     <!-- Behind the launcher icon, the colour of the icon's own square. -->
     <color name="icon_background">#1e1e2e</color>
 </resources>

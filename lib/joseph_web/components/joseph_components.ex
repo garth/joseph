@@ -22,16 +22,12 @@ defmodule JosephWeb.JosephComponents do
     ~H"""
     <span
       data-attention={@attention}
+      data-tone={if(@attention, do: "warning", else: status_tone(@status))}
+      data-live={@status in ~w(starting running) && !@attention}
       title={attention_title(@attention)}
-      class={[
-        "inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap",
-        if(@attention, do: "bg-warning/20 text-warning", else: status_colours(@status))
-      ]}
+      class="glass-chip"
     >
-      <span class={[
-        "size-1.5 rounded-full bg-current",
-        @status in ~w(starting running) && !@attention && "motion-safe:animate-pulse"
-      ]} />
+      <span class="dot" />
       {attention_label(@attention) || status_label(@status)}
     </span>
     """
@@ -62,13 +58,12 @@ defmodule JosephWeb.JosephComponents do
   defp status_label("waiting_input"), do: "waiting for input"
   defp status_label(status), do: status
 
-  defp status_colours(status) when status in ~w(starting running),
-    do: "bg-info/15 text-info"
-
-  defp status_colours("waiting_input"), do: "bg-warning/20 text-warning"
-  defp status_colours("completed"), do: "bg-success/15 text-success"
-  defp status_colours(status) when status in ~w(failed cancelled), do: "bg-error/15 text-error"
-  defp status_colours(_status), do: "bg-base-300 text-base-content/70"
+  # The tone of the chip (`glass-chip` in glass.css), or none for grey.
+  defp status_tone(status) when status in ~w(starting running), do: "info"
+  defp status_tone("waiting_input"), do: "warning"
+  defp status_tone("completed"), do: "success"
+  defp status_tone(status) when status in ~w(failed cancelled), do: "danger"
+  defp status_tone(_status), do: nil
 
   @doc """
   Shows a picture from the conversation full screen, over the page.
@@ -162,7 +157,10 @@ defmodule JosephWeb.JosephComponents do
     """
   end
 
-  @doc "A button. `variant` is `primary`, `danger` or `quiet`."
+  @doc """
+  A button of glass (`glass-btn` in glass.css). `variant` is `primary`,
+  `danger` or `quiet`.
+  """
   attr :variant, :string, default: "quiet"
   attr :class, :any, default: nil
   attr :rest, :global, include: ~w(disabled type name value form)
@@ -172,14 +170,9 @@ defmodule JosephWeb.JosephComponents do
     ~H"""
     <button
       class={[
-        "inline-flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-sm font-medium",
-        "transition duration-150 active:scale-[0.98] cursor-pointer",
-        "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
-        "disabled:opacity-50 disabled:pointer-events-none",
-        @variant == "primary" && "bg-primary text-primary-content hover:brightness-110 shadow-sm",
-        @variant == "danger" && "bg-error/10 text-error hover:bg-error/20",
-        @variant == "quiet" &&
-          "bg-base-100 text-base-content ring-1 ring-base-300 hover:bg-base-200",
+        "glass-btn disabled:pointer-events-none",
+        @variant == "primary" && "glass-btn-primary",
+        @variant == "danger" && "glass-btn-danger",
         @class
       ]}
       {@rest}
@@ -207,17 +200,17 @@ defmodule JosephWeb.JosephComponents do
       title={project_title(@project)}
       style={project_bar_style(@project)}
       class={[
-        "rounded-lg bg-warning/10 ring-1 ring-warning/40 p-3 space-y-2",
-        @project && "project-bar pl-4"
+        "glass glass-card glass-warm space-y-2.5 p-3.5",
+        @project && "project-bar pl-4.5"
       ]}
     >
-      <div class="flex items-center gap-2 text-sm font-medium">
-        <.icon name="hero-shield-exclamation" class="size-4 text-warning" />
+      <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm font-semibold">
+        <.icon name="hero-shield-exclamation" class="size-4 shrink-0 text-warning" />
         <span :if={@session_name} class="truncate">{@session_name}</span>
-        <span class="text-base-content/60 font-normal">wants to use</span>
-        <code class="rounded bg-base-100 px-1.5 py-0.5 text-xs">{@event.payload["tool_name"]}</code>
+        <span class="font-normal text-ink-muted">wants to use</span>
+        <code class="rounded-md bg-well px-1.5 py-0.5 text-xs">{@event.payload["tool_name"]}</code>
       </div>
-      <pre class="max-h-40 overflow-auto rounded-md bg-base-100 p-2 text-xs leading-relaxed whitespace-pre-wrap break-words">{tool_input(@event.payload["tool_input"])}</pre>
+      <pre class="max-h-40 overflow-auto rounded-xl bg-well p-2.5 text-xs leading-relaxed whitespace-pre-wrap break-words inset-shadow-xs">{tool_input(@event.payload["tool_input"])}</pre>
       <div class="flex gap-2">
         <.action
           id={"allow-#{@key}"}
@@ -302,7 +295,7 @@ defmodule JosephWeb.JosephComponents do
       rel="noopener noreferrer"
       title={@url}
       class={[
-        "inline-flex min-w-0 items-center gap-1.5 text-xs text-primary transition hover:underline hover:underline-offset-2",
+        "inline-flex min-w-0 items-center gap-1.5 text-xs font-semibold text-primary transition hover:underline hover:underline-offset-2",
         @class
       ]}
     >
@@ -469,9 +462,9 @@ defmodule JosephWeb.JosephComponents do
         title={@label}
         data-label={@label}
         class={[
-          "absolute bottom-3 left-1/2 flex size-10 -translate-x-1/2 items-center justify-center",
-          "cursor-pointer rounded-full bg-base-100 text-base-content shadow-md ring-1 ring-base-300",
-          "transition duration-200 hover:bg-base-200 active:scale-95 motion-reduce:transition-none",
+          "glass glass-thick absolute bottom-3 left-1/2 flex size-10 -translate-x-1/2 items-center justify-center",
+          "cursor-pointer rounded-full text-ink",
+          "transition duration-200 hover:bg-fill-hover active:scale-95 motion-reduce:transition-none",
           "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
           "inert:pointer-events-none inert:translate-y-2 inert:opacity-0"
         ]}
@@ -508,7 +501,7 @@ defmodule JosephWeb.JosephComponents do
     <p
       id={@id}
       data-important={@important? && "true"}
-      class={["flex items-start gap-1.5 text-xs text-base-content/60", @class]}
+      class={["flex items-start gap-1.5 text-xs text-ink-muted", @class]}
     >
       <.icon
         name={if(@important?, do: "hero-flag-mini", else: "hero-chat-bubble-left-ellipsis-mini")}
@@ -526,7 +519,7 @@ defmodule JosephWeb.JosephComponents do
           "min-w-0 flex-1 break-words [overflow-wrap:anywhere]",
           @clamp && "line-clamp-2",
           !@clamp && "whitespace-pre-wrap",
-          @important? && "text-base-content/90"
+          @important? && "text-ink"
         ]}
       >{@note.payload["message"]}</span>
       <.clock id={"#{@id}-at"} at={@note.inserted_at} class="shrink-0" />
@@ -558,7 +551,7 @@ defmodule JosephWeb.JosephComponents do
       data-since={DateTime.to_iso8601(@since)}
       data-after={@show_after}
       hidden={@age < @show_after}
-      class={["flex items-center gap-1.5 text-xs text-base-content/50", @class]}
+      class={["flex items-center gap-1.5 text-xs text-ink-faint", @class]}
     >
       <.icon name="hero-clock-mini" class="size-3.5 shrink-0" />
       <span data-role="age">{no_note_text(@age)}</span>
