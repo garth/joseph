@@ -5,9 +5,6 @@ exclude =
       System.find_executable(program) == nil,
       do: tag
 
-# The test tagged :node runs the JavaScript tests in assets/test.
-exclude = if System.find_executable("node"), do: exclude, else: [:node | exclude]
-
 # A message a test waits for can take longer than ExUnit's 100 ms when the
 # machine is busy. The wait ends when the message arrives, so a longer one
 # costs a passing test nothing.
