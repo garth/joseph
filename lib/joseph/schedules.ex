@@ -109,7 +109,8 @@ defmodule Joseph.Schedules do
     end
   end
 
-  defp default_harness do
+  @doc "The harness a schedule that names none starts its tasks in, as the policy has it now."
+  def default_harness do
     case Joseph.Preferences.policy() do
       {:ok, policy} -> policy.default_harness
       {:error, _reason} -> %Joseph.Policy{}.default_harness

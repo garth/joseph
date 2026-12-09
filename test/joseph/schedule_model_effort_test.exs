@@ -119,9 +119,135 @@ defmodule Joseph.ScheduleModelEffortTest do
       assert File.read!(path("deps")) == before
       assert %{model: "claude-opus-5-5", effort: "max"} = Schedules.get("deps")
 
-      # Left out of a replace, they are cleared.
-      assert {:ok, %{schedule: %{model: nil, effort: nil}}} = replace.(%{})
+      # Left out of a replace, they are kept, while other keys go back to
+      # their defaults.
+      assert {:ok, _} = replace.(%{"overlap" => "parallel"})
+      assert %{overlap: "parallel"} = Schedules.get("deps")
+
+      assert {:ok, %{schedule: %{model: "claude-opus-5-5", effort: "max", overlap: "skip"}}} =
+               replace.(%{})
+
+      assert %{model: "claude-opus-5-5", effort: "max", overlap: "skip"} = Schedules.get("deps")
+
+      # One can be changed and the other kept.
+      assert {:ok, _} = replace.(%{"effort" => "low"})
+      assert %{model: "claude-opus-5-5", effort: "low"} = Schedules.get("deps")
+
+      # The word default is a value, kept like any other.
+      assert {:ok, _} = replace.(%{"model" => "default"})
+      assert {:ok, _} = replace.(%{})
+      assert %{model: "default", effort: "low"} = Schedules.get("deps")
+
+      # Only null clears them, one at a time or both.
+      assert {:ok, %{schedule: %{model: nil, effort: "low"}}} = replace.(%{"model" => nil})
+      assert %{model: nil, effort: "low"} = Schedules.get("deps")
+
+      assert {:ok, _} = replace.(%{"model" => "opus"})
+      assert {:ok, _} = replace.(%{"model" => nil, "effort" => nil})
       assert %{model: nil, effort: nil} = Schedules.get("deps")
+      refute File.read!(path("deps")) =~ "model"
+      refute File.read!(path("deps")) =~ "effort"
+    end
+
+    test "null in a JSON-RPC line reaches the tool as null, and clears",
+         %{coordinator: coordinator} do
+      {:ok, _} = create(coordinator, %{"id" => "deps", "model" => "opus", "effort" => "high"})
+
+      line =
+        ~s({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"create_schedule",) <>
+          ~s("arguments":{"id":"deps","prompt":"Do the thing.","every":"1h",) <>
+          ~s("replace":true,"model":null}}})
+
+      reply = line |> Joseph.MCP.Protocol.handle_line(coordinator) |> IO.iodata_to_binary()
+      assert %{"result" => %{"isError" => false}} = Jason.decode!(reply)
+      assert %{model: nil, effort: "high"} = Schedules.get("deps")
+    end
+
+    test "null on a new schedule stores nothing", %{coordinator: coordinator} do
+      assert {:ok, _} = create(coordinator, %{"id" => "deps", "model" => nil, "effort" => nil})
+      assert %{model: nil, effort: nil} = Schedules.get("deps")
+      refute File.read!(path("deps")) =~ "model"
+    end
+
+    test "a replace that makes it send a message drops the kept values",
+         %{coordinator: coordinator} do
+      {:ok, _} = create(coordinator, %{"id" => "deps", "model" => "opus", "effort" => "high"})
+
+      assert {:ok, %{schedule: shown}} =
+               create(coordinator, %{
+                 "id" => "deps",
+                 "replace" => true,
+                 "action" => "send-to-session",
+                 "session" => "coordinator"
+               })
+
+      assert %{action: "send-to-session", model: nil, effort: nil} = shown
+      assert %{action: "send-to-session", model: nil, effort: nil} = Schedules.get("deps")
+
+      # Named in the call, they are still refused with send-to-session.
+      assert {:error, message} =
+               create(coordinator, %{
+                 "id" => "deps",
+                 "replace" => true,
+                 "action" => "send-to-session",
+                 "session" => "coordinator",
+                 "model" => "opus"
+               })
+
+      assert message =~ "model only goes with action: new-session"
+
+      # Back to new-session, nothing is brought back.
+      assert {:ok, _} = create(coordinator, %{"id" => "deps", "replace" => true})
+      assert %{action: "new-session", model: nil, effort: nil} = Schedules.get("deps")
+    end
+
+    test "a kept value the new harness does not take is refused, naming it",
+         %{coordinator: coordinator} do
+      # A harness that takes no model and no effort level.
+      harnesses = Application.get_env(:joseph, :harnesses)
+      Application.put_env(:joseph, :harnesses, Map.put(harnesses, "plain", Joseph.Harness.Bare))
+      on_exit(fn -> Application.put_env(:joseph, :harnesses, harnesses) end)
+
+      {:ok, _} = create(coordinator, %{"id" => "deps", "model" => "opus", "effort" => "high"})
+      before = File.read!(path("deps"))
+
+      assert {:error, message} =
+               create(coordinator, %{"id" => "deps", "replace" => true, "harness" => "plain"})
+
+      assert message =~ "nothing was changed"
+      assert message =~ "the schedule has model opus, which a replace keeps"
+      assert message =~ "or model null to clear it"
+      assert File.read!(path("deps")) == before
+
+      # Cleared, or given a value the harness takes, the replace goes through.
+      assert {:ok, _} =
+               create(coordinator, %{
+                 "id" => "deps",
+                 "replace" => true,
+                 "harness" => "plain",
+                 "model" => nil,
+                 "effort" => nil
+               })
+
+      assert %{harness: "plain", model: nil, effort: nil} = Schedules.get("deps")
+    end
+
+    test "pausing or moving a schedule on the page keeps them", %{coordinator: coordinator} do
+      {:ok, _} =
+        create(coordinator, %{
+          "id" => "deps",
+          "every" => nil,
+          "when" => "0 7 * * MON",
+          "time_zone" => "Europe/London",
+          "model" => "opus",
+          "effort" => "high"
+        })
+
+      assert {:ok, _} = Schedules.set("deps", "paused", true)
+      assert {:ok, _} = Schedules.set("deps", "tz", "America/Toronto")
+
+      assert %{model: "opus", effort: "high", paused: true, tz: "America/Toronto"} =
+               Schedules.get("deps")
     end
   end
 
