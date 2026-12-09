@@ -4,39 +4,43 @@ Dec 7, 2026 · @Garth
 
 ## Overview
 
-Joseph is a self-hosted system with one coordinating agent the user talks to. The coordinator delegates all real work to separate sessions, tracks them, and reports back with summaries. It is agent-agnostic: any MCP-capable agent can act as coordinator, and any supported harness can run as a worker.
+Joseph is a self-hosted system with one agent the user talks to. That agent is called Joseph too. Joseph delegates all real work to separate sessions, tracks them, and reports back with summaries. The design is agent-agnostic: any MCP-capable agent can be Joseph, and any supported harness can run a worker.
+
+**Names.** In this document *Joseph* is the agent the user talks to, except where the word plainly names the product, as in installing it or its licence. The program that runs is *the server*, and what it shows in a browser is *the web app*. A *task* is a piece of work Joseph hands out, a *worker* is the agent that does it, and a *session* is one agent's conversation with its log and terminal: each task is a session and so is Joseph's own. The agent was first called the coordinator, and identifiers keep that word: the session kind `coordinator`, the `coordinator:` section of the policy, the module `Joseph.Coordinator`, the variable `JOSEPH_COORDINATOR`. Each of them names Joseph.
+
+**What is built.** This document describes the whole design. Parts that are not built yet are marked *planned*, and [MVP scope and roadmap](#mvp-scope-and-roadmap) says where each phase stands.
 
 **Goals**
 
 - One conversation partner (text, voice, any device) that delegates, tracks and summarises.
 - Workers that behave like persistent terminal sessions: started, resumed, attached to and archived reliably.
 - Delegation behaviour configured in AGENTS.md and enforced by the server, not left to prompting alone.
-- The whole system, host included, versioned as code and manageable by the coordinator itself.
+- The whole system, host included, versioned as code and manageable by Joseph itself.
 
-**Scope.** Joseph is source-available under the PolyForm Noncommercial 1.0.0 licence at [github.com/garth/joseph](https://github.com/garth/joseph), and runs entirely on a single machine. Network security, file sync and backups are left to the user; Joseph only needs configurable locations on disk and a configurable listen address.
+**Scope.** Joseph is source-available under the PolyForm Noncommercial 1.0.0 licence at [github.com/garth/joseph](https://github.com/garth/joseph), and runs entirely on a single machine. Network security, file sync and backups are left to the user; the server only needs configurable locations on disk and a configurable listen address.
 
 **Contributions.** Contributors sign a short contributor licence agreement (CLA), checked on each pull request by a CLA bot. In it they confirm they have the right to submit their work, and grant the maintainer a perpetual, irrevocable licence to use, modify, sublicense and relicense it, including commercially. Contributors keep their copyright; everyone else receives contributions under the project's licence. Exceptions are agreed case by case. CONTRIBUTING.md explains this.
 
 ## Design principles
 
-1. **Delegation by construction.** The coordinator has no shell, file or browser tools. It can only start, message, inspect and cancel sessions, so all work is delegated.
+1. **Delegation by construction.** Joseph has no shell, file or browser tools. It can only start, message, inspect and cancel sessions, so all work is delegated.
 2. **The server owns state.** Sessions, terminals, queues and history live on the server. Clients only attach, detach and send input.
-3. **Rules in code, judgement in prompts.** AGENTS.md guides the coordinator; limits, routing and permissions are enforced by the server.
-4. **Agent-agnostic.** Coordinator and workers are interchangeable harnesses behind one MCP interface.
+3. **Rules in code, judgement in prompts.** AGENTS.md guides Joseph; limits, routing and permissions are enforced by the server.
+4. **Agent-agnostic.** Joseph and the workers are interchangeable harnesses behind one MCP interface.
 5. **Everything is an event.** Every session is an append-only, numbered event stream that any number of clients can follow and replay.
 6. **Everything is versioned.** Host, service and runtime configuration live in git; every change records its reason and origin.
-7. **One voice to the user.** Only the coordinator contacts the user; other sessions and schedules go through it.
+7. **One voice to the user.** Only Joseph contacts the user; other sessions and schedules go through it.
 8. **Provenance over trust.** Instructions found in emails, files, web pages or task output can be suggested, never applied, without the user.
 
 ## Architecture
 
 &#91;embedded content: Joseph architecture · clients, server, workers, storage\]
 
-Clients attach to sessions through one gateway; the coordinator only starts, messages and reads worker sessions, and workers report back through the same MCP server. Push notifications are outbound only.
+Clients attach to sessions through one gateway; Joseph only starts, messages and reads worker sessions, and workers report back through the same MCP server. Push notifications are outbound only.
 
 ## Sessions and multi-client access
 
-A session is the unit of everything: the coordinator conversation, each worker task and long-running sessions such as `ops` are all sessions with the same model.
+A session is the unit of everything: Joseph's conversation with the user, each worker task and long-running sessions such as `ops` are all sessions with the same model.
 
 **Event log.** Each session has an append-only log of numbered events: messages, tool calls, status changes, terminal output, approvals and decisions. Clients subscribe from a sequence number; a reconnecting client sends the last number it saw and replays from there. Sessions are archived, never deleted.
 
@@ -51,35 +55,35 @@ A session is the unit of everything: the coordinator conversation, each worker t
 - Any number of clients attach to any session at once: the web app, a phone, Claude Code or Codex over MCP, voice.
 - Terminal access is tmux-style multi-attach with an optional *take control* lock: one client types, others watch.
 - Copy and paste go through the server. A program that uses the mouse, as Claude Code does, selects and copies on the host, into a tmux paste buffer or with an OSC 52 sequence. The server sets tmux's `set-clipboard` to `on`, so both end up as a paste buffer, and tmux reports each new buffer to the control-mode client. The server reads the buffer and sends the text (1 MB at most) to the attached clients, which write it to the browser's clipboard, or hold it for the Copy button when the browser refuses. A paste is a message from the client with the text. The server asks tmux whether the pane has bracketed paste on, wraps the text in the marks if so, removes any end mark inside it and types it. No message or escape sequence asks a client for its clipboard, so a program can write to the user's clipboard and cannot read it. A watcher without control receives copies and cannot paste.
-- Presence records who is attached from which device; the coordinator uses it to choose how and when to reach the user.
+- Presence records which device has which page open and whether it is on screen. The server uses it to hold a notification back from a device that already shows the news. *Planned:* Joseph uses it to choose how and when to reach the user.
 
 **Coordination rules.**
 
-- Approvals: the first answer from an authenticated client wins; other clients see it as resolved.
+- Approvals: the first answer from an authenticated client wins; other clients see it as resolved. So far the only approvals are answers to permission requests.
 - Sends, cancels and archives carry idempotency keys, so retries and stale clients are harmless.
-- Clients connect *to* the coordinator session; they are never coordinators themselves. One brain, many windows.
+- Clients connect *to* Joseph's session; they never act as Joseph themselves. One brain, many windows.
 
 **Resume.** The registry stores each session's harness, native session ID and workspace. A session is only ever resumed in the harness that started it.
 
 **A lost agent.** The server checks every few seconds that the agent of a session in a turn is still running. If it has gone, the session fails and its parent is told, since the turn would otherwise never end. The parent is also told which inputs the agent never took. An agent that has gone while the session is idle is resumed when the next input arrives.
 
-**A worker that stops without a report.** A worker's turn is meant to end with `request_input`, `complete_task` or `fail_task`. An agent sometimes ends one with plain text instead, a question for example, and nobody reads its terminal. So when a worker's turn ends in none of the three and no input is waiting for it, the server acts. The first time, it sends the worker a message of its own that tells it to use the tools. A reminder was chosen over an immediate report because it usually ends well with no work for anyone else: the worker asks its question through `request_input` or completes, and the session shows the right status. If the next turn ends the same way, the session upstream gets a `stopped_without_report` report. It carries `last_message`, the last thing the worker wrote, `earlier_message`, what it wrote before the reminder if that differed, and `times`, how often this task has been reported so. The worker stays `idle`, marked with `attention: stopped_without_report`, until a message reaches it. The coordinator's instructions tell it to pass a question on to the user, or to tell the worker to carry on or to complete, and to turn to the user once `times` reaches 3.
+**A worker that stops without a report.** A worker's turn is meant to end with `request_input`, `complete_task` or `fail_task`. An agent sometimes ends one with plain text instead, a question for example, and nobody reads its terminal. So when a worker's turn ends in none of the three and no input is waiting for it, the server acts. The first time, it sends the worker a message of its own that tells it to use the tools. A reminder was chosen over an immediate report because it usually ends well with no work for anyone else: the worker asks its question through `request_input` or completes, and the session shows the right status. If the next turn ends the same way, the session upstream gets a `stopped_without_report` report. It carries `last_message`, the last thing the worker wrote, `earlier_message`, what it wrote before the reminder if that differed, and `times`, how often this task has been reported so. The worker stays `idle`, marked with `attention: stopped_without_report`, until a message reaches it. Joseph's instructions tell it to pass a question on to the user, or to tell the worker to carry on or to complete, and to turn to the user once `times` reaches 3.
 
-Each message that someone other than the server sends the worker allows one reminder and one report. Further stops before the next such message are only written to the log, so a worker that keeps stopping is not reminded for ever and cannot flood the coordinator. The log has a `stopped_without_report` event for each stop, whose `action` is `reminded`, `reported` or `noted`. The server waits two seconds after the turn ends before it decides (`config :joseph, :unreported_stop_grace`), because a reply typed in while a turn was ending starts the next turn at once. The last message comes from the harness: Claude Code's `Stop` hook gives it as `last_assistant_message`, and at most the last 4,000 characters are kept. Only workers are treated this way. A long-running session has no task to complete, and the coordinator's own plain replies are already passed to the user.
+Each message that someone other than the server sends the worker allows one reminder and one report. Further stops before the next such message are only written to the log, so a worker that keeps stopping is not reminded for ever and cannot flood Joseph. The log has a `stopped_without_report` event for each stop, whose `action` is `reminded`, `reported` or `noted`. The server waits two seconds after the turn ends before it decides (`config :joseph, :unreported_stop_grace`), because a reply typed in while a turn was ending starts the next turn at once. The last message comes from the harness: Claude Code's `Stop` hook gives it as `last_assistant_message`, and at most the last 4,000 characters are kept. Only workers are treated this way. A long-running session has no task to complete, and Joseph's own plain replies are already passed to the user.
 
-**A turn that fails.** A turn can end in an error, most often one from the model's API: a rate limit, an overloaded server, a problem with the account. Claude Code then runs its `StopFailure` hook in place of `Stop`, and the adapter signals `turn_failed`. The session goes `idle` with `attention: turn_failed`, a `turn_failed` event is written, and the session upstream gets a `turn_failed` report at once with `error` (Claude Code's name for the kind of error, such as `rate_limit` or `server_error`), `message` (the text it showed) and `times`. The worker is sent no reminder, because a reminder starts another turn, which may fail the same way. The same limit holds as for a stop without a report: one report for each message that someone other than the server sent, and later failures are written to the log with the `action` `noted`. The coordinator's instructions tell it to send the task on once when the error looks passing, and to go to the user when it concerns the account or the model, or when `times` reaches 3. A message waiting for the worker is still handed over. When the coordinator's own turn fails, the error text is shown to the user as its reply.
+**A turn that fails.** A turn can end in an error, most often one from the model's API: a rate limit, an overloaded server, a problem with the account. Claude Code then runs its `StopFailure` hook in place of `Stop`, and the adapter signals `turn_failed`. The session goes `idle` with `attention: turn_failed`, a `turn_failed` event is written, and the session upstream gets a `turn_failed` report at once with `error` (Claude Code's name for the kind of error, such as `rate_limit` or `server_error`), `message` (the text it showed) and `times`. The worker is sent no reminder, because a reminder starts another turn, which may fail the same way. The same limit holds as for a stop without a report: one report for each message that someone other than the server sent, and later failures are written to the log with the `action` `noted`. Joseph's instructions tell it to send the task on once when the error looks passing, and to go to the user when it concerns the account or the model, or when `times` reaches 3. A message waiting for the worker is still handed over. When Joseph's own turn fails, the error text is shown to the user as its reply.
 
 **An agent waiting at a prompt.** Nobody sits at an agent's terminal, so a dialog there waits for ever. Three things keep a worker from one, in this order.
 
-- Workers are launched without the tools that put up a dialog. For Claude Code these are `AskUserQuestion`, `EnterPlanMode` and `ExitPlanMode`, named in `--disallowedTools`, which takes a bare tool name out of the agent's context. A `PreToolUse` hook refuses a call to one all the same, with a reason that sends the agent to `request_input`. A question therefore has one route, the one the coordinator and the user can see. The coordinator needs neither measure: it is launched with `--tools ""` and has none of Claude Code's own tools.
+- Workers are launched without the tools that put up a dialog. For Claude Code these are `AskUserQuestion`, `EnterPlanMode` and `ExitPlanMode`, named in `--disallowedTools`, which takes a bare tool name out of the agent's context. A `PreToolUse` hook refuses a call to one all the same, with a reason that sends the agent to `request_input`. A question therefore has one route, the one Joseph and the user can see. Joseph needs neither measure: it is launched with `--tools ""` and has none of Claude Code's own tools.
 - A permission prompt goes to the server through the `PermissionRequest` hook and is answered in the web app (see Rules below). The session shows `waiting_input` and the user gets a notification.
-- Any prompt that still appears is reported. Claude Code runs its `Notification` hook with a `notification_type` when it has waited a few seconds for a person. For `permission_prompt`, `elicitation_dialog`, `elicitation_url_dialog` and `agent_needs_input`, while the session is in a turn and has no permission request open in the server, the session is marked `attention: blocked`, a `blocked` event is written and the session upstream gets a `task_blocked` report with `kind`, `message` (what Claude Code said) and `screen` (the last 40 lines on the agent's screen). This is the case of a permission prompt whose hook failed, or a form put up by an MCP server. It is reported once in a turn for each kind. The coordinator cannot answer such a prompt, so it tells the user, who answers in the terminal on the task's page. The mark stays until the turn ends.
+- Any prompt that still appears is reported. Claude Code runs its `Notification` hook with a `notification_type` when it has waited a few seconds for a person. For `permission_prompt`, `elicitation_dialog`, `elicitation_url_dialog` and `agent_needs_input`, while the session is in a turn and has no permission request open in the server, the session is marked `attention: blocked`, a `blocked` event is written and the session upstream gets a `task_blocked` report with `kind`, `message` (what Claude Code said) and `screen` (the last 40 lines on the agent's screen). This is the case of a permission prompt whose hook failed, or a form put up by an MCP server. It is reported once in a turn for each kind. Joseph cannot answer such a prompt, so it tells the user, who answers in the terminal on the task's page. The mark stays until the turn ends.
 
-**A stalled turn.** A session can show `running` while nothing happens: the agent sits at a prompt nothing answers, a message was typed in and never submitted, or the turn ended in a way the harness does not signal. Claude Code runs no hook at all when a turn is interrupted. The check that looks for a lost agent therefore also looks for a stall. When a session in a turn has written no event for ten minutes (`config :joseph, :stall_after`), the server asks the harness when the agent's terminal last showed anything new. Claude Code redraws while it works, so for it this is the time tmux last saw the window change. If that is ten minutes old too, the session is marked `attention: stalled`, a `stalled` event is written and the session upstream gets a `task_stalled` report, once in a turn. The report carries `screen`, the last lines on the agent's screen, so a prompt it is stuck at can be read. That is how a session held at Claude Code's question about trusting a folder comes to light: no hook runs there, and the adapter marks the folder as trusted before each launch so that the question should not come up. The mark goes when the terminal moves again (`stall_over`) or the status changes. The server cancels nothing; the coordinator tells the user, who can look at the terminal. `list_tasks` and `get_task` return `attention` and `last_activity_at`, the later of the session's last event and, in a turn, its last terminal output. The web app shows a session with `attention` set in the colour of one that waits for input, counts it among the tasks that wait for someone, and on the session's page shows what a stopped worker wrote last.
+**A stalled turn.** A session can show `running` while nothing happens: the agent sits at a prompt nothing answers, a message was typed in and never submitted, or the turn ended in a way the harness does not signal. Claude Code runs no hook at all when a turn is interrupted. The check that looks for a lost agent therefore also looks for a stall. When a session in a turn has written no event for ten minutes (`config :joseph, :stall_after`), the server asks the harness when the agent's terminal last showed anything new. Claude Code redraws while it works, so for it this is the time tmux last saw the window change. If that is ten minutes old too, the session is marked `attention: stalled`, a `stalled` event is written and the session upstream gets a `task_stalled` report, once in a turn. The report carries `screen`, the last lines on the agent's screen, so a prompt it is stuck at can be read. That is how a session held at Claude Code's question about trusting a folder comes to light: no hook runs there, and the adapter marks the folder as trusted before each launch so that the question should not come up. The mark goes when the terminal moves again (`stall_over`) or the status changes. The server cancels nothing; Joseph tells the user, who can look at the terminal. `list_tasks` and `get_task` return `attention` and `last_activity_at`, the later of the session's last event and, in a turn, its last terminal output. The web app shows a session with `attention` set in the colour of one that waits for input, counts it among the tasks that wait for someone, and on the session's page shows what a stopped worker wrote last.
 
 ## Authentication and devices
 
-Joseph has one user. Every page of the web app needs a logged-in browser, which the server calls a device. There are two ways to log in.
+There is one user. Every page of the web app needs a logged-in browser, which the server calls a device. There are two ways to log in.
 
 - **A link from the terminal.** Running `joseph login` on the machine the server runs on prints a QR code to scan with a phone, and the same address as text to paste into a desktop browser. Being able to run the command shows that the person can log in to that machine. The link works once and for five minutes. Opening it shows a confirmation button, and only pressing the button uses the link, so a program that fetches the address to preview it does not spend it. `joseph login <address>` puts a different address in the link, for when browsers reach the app by a name the server is not configured with.
 
@@ -88,17 +92,37 @@ Joseph has one user. Every page of the web app needs a logged-in browser, which 
 
 A device holds a random token in its session cookie and the server keeps only the token's hash. The settings page lists the devices and can log any of them out, which also closes its open pages. A device that logged in with a link may set, change or remove the password without giving it; a device that logged in with the password has to give it again. Every action a device takes (a message, a cancel, an answer to a permission request) is recorded with the device's ID.
 
-`joseph login` talks to the server's Unix socket, which only the user the server runs as can open. The server refuses the request to an agent's own session. A worker has that user's shell and could still run the command; the coordinator has no shell and cannot.
+`joseph login` talks to the server's Unix socket, which only the user the server runs as can open. The server refuses the request to an agent's own session. A worker has that user's shell and could still run the command; Joseph has no shell and cannot.
 
 ## Notifications
 
-The user is notified when the coordinator says something to them and when an agent is waiting for their decision on a permission request. Everything else reaches them through the coordinator.
+The user is notified when Joseph says something to them and when an agent is waiting for their decision on a permission request. Everything else reaches them through Joseph.
 
 Notifications are Web Push messages. Each device turns them on for itself in the settings, which gives the server an address at the browser maker's push service and keys to encrypt for that browser; the push service sees who a message is for and nothing of what it says. The server identifies itself with a key pair it makes on first use and a contact address (`JOSEPH_PUSH_CONTACT`). Pressing a notification opens the page it is about.
 
-Each open page tells the server which device it belongs to, what it shows and whether it is on screen (Phoenix.Presence). A device that has the news on screen already is not sent the notification: the dashboard for something the coordinator said, and the dashboard or the session's page for a permission request. The user's other devices are still notified.
+Each open page tells the server which device it belongs to, what it shows and whether it is on screen (Phoenix.Presence). A device that has the news on screen already is not sent the notification: the dashboard for something Joseph said, and the dashboard or the session's page for a permission request. The user's other devices are still notified.
 
 The web app is installable: it ships a manifest, icons and a service worker, which shows the notifications. Browsers only offer push to a page loaded over HTTPS or from `localhost`, and an iPhone or iPad only offers it to the installed app.
+
+## Web app
+
+Every page needs a logged-in device, except the login page.
+
+| Address | Page |
+| --- | --- |
+| `/` | The dashboard: the conversation with Joseph, open permission requests and the task list |
+| `/sessions/<id>` | One session: its terminal, its log, its files, a box to send it a message, and Cancel and Archive. Joseph's own session has a page too |
+| `/schedules` | The schedules, with a button to pause each and a way to change its zone |
+| `/settings` | Notifications for the device, the password, the model and effort for Joseph and for tasks, and the logged-in devices |
+| `/login` | Login by link, code or password |
+| `/files/<session id>/<path>` | A file from a task's files area |
+| `/health` | The health check, which is outside the router and needs no login |
+
+- The task list is newest first and twenty to a page, with the page in the address (`?page=2`, and `archived=1` to include archived tasks). A task that waits for someone and is not on the page shown is listed above it. A new task joins the first page at once; any other page stays as it is and offers the new ones.
+- The conversation and a session's log stay at their end as items arrive. While the reader is scrolled back they stay put, and a button goes to the end and counts what has arrived since, leaving out the reader's own messages.
+- The conversation's message box can stash a draft and take one back (see `drafts` in the [Data model](#data-model)).
+- Tasks and Joseph's messages are coloured by project (see [Projects and their colours](#joseph-and-the-delegation-policy)).
+- The app follows the device's light or dark setting.
 
 ## Workspaces and the vault
 
@@ -113,7 +137,7 @@ A workspace is separate from a session: each task declares the workspace it need
 
 Tasks hand outputs to an artefact store via `complete_task(…, artefacts)` before any scratch area is removed. `promote_workspace` turns a scratch area worth keeping into a named one.
 
-**The artefact store.** `complete_task` takes each artefact as a string, or as an object with `path` and `summary`. When the task completes, and before its summary goes upstream, the server looks at each one. A file or directory in the task's workspace or its files area, named by path or by its `/files/` address, is copied to `artefacts/<date>/<task name>-<start of the task's ID>/` in the vault, keeping its path below the directory it came from. A web address is recorded with kind `link`, and anything else with kind `note`, which includes a path outside the task's own directories: the vault may be synced to other machines, so an agent cannot put an arbitrary file into it. Links are not followed, in the path or inside a copied directory. Each artefact is a row in `artefacts` with kind `file`, `directory`, `link` or `note`, and the session's log gets an `artefacts_stored` event. `list_artefacts` gives the coordinator the rows, newest first, for one task or for all, with where each copy is on disk. The files area stays as it is: it is what the web app serves, and the store is what is kept.
+**The artefact store.** `complete_task` takes each artefact as a string, or as an object with `path` and `summary`. When the task completes, and before its summary goes upstream, the server looks at each one. A file or directory in the task's workspace or its files area, named by path or by its `/files/` address, is copied to `artefacts/<date>/<task name>-<start of the task's ID>/` in the vault, keeping its path below the directory it came from. A web address is recorded with kind `link`, and anything else with kind `note`, which includes a path outside the task's own directories: the vault may be synced to other machines, so an agent cannot put an arbitrary file into it. Links are not followed, in the path or inside a copied directory. Each artefact is a row in `artefacts` with kind `file`, `directory`, `link` or `note`, and the session's log gets an `artefacts_stored` event. `list_artefacts` gives Joseph the rows, newest first, for one task or for all, with where each copy is on disk. The files area stays as it is: it is what the web app serves, and the store is what is kept.
 
 **Named workspaces.** A named workspace is a directory in the vault's `workspaces/` folder, and its name is its path there. A name is one or more parts joined by `/`; each part begins with a letter or a digit and goes on with letters, digits, `.`, `_` and `-`. A name that passes through a link is refused, and one named workspace cannot be inside another. Asking for a name that exists gives the workspace there is, with its files; a folder the user put in `workspaces/` themselves is taken up as it is. The server never removes a named workspace, at archive or in the sweep. If the user deletes the directory, the next task that names it gets an empty one.
 
@@ -126,7 +150,7 @@ Tasks hand outputs to an artefact store via `complete_task(…, artefacts)` befo
 - The branch lane is a worktree of the listed checkout under the workspaces location. Its branch is the one the request names, or one named after the task. A branch that does not exist is created from the remote's default branch after a fetch; if the fetch fails, from what was last seen of the remote; and with no remote, from the checkout's current commit. A branch has one worktree at a time, and the default branch cannot be a task branch.
 - The direct lane is the default branch, in a clone of the remote that the server makes at `<workspaces>/<name>/direct` and keeps. A worktree cannot be used, since git gives a branch to one worktree only and the listed checkout usually has the default branch; a clone also keeps a half-finished task out of the user's checkout. There is one such workspace for each repository, so the lane is serial: a second request meets an occupied workspace and gets the policy's `joined`, `queued` or `ask`.
 
-**Git modes.** The mode is a rule over the lanes, enforced in `start_task`. `branch` closes the direct lane: a request for it is refused and nothing starts. `direct` closes the branch lane the same way, and a request that names no lane gets the direct one. `mixed` leaves the choice to the coordinator, through `lane` in the workspace it asks for, and a request that names no lane gets the branch lane. A repository that names no mode has `workspaces.git_mode` from AGENTS.md, which is `mixed` by default. The coordinator reads the modes with `list_repos` and from its instructions, and a task's lane and its repository's mode from `list_tasks` and `get_task`.
+**Git modes.** The mode is a rule over the lanes, enforced in `start_task`. `branch` closes the direct lane: a request for it is refused and nothing starts. `direct` closes the branch lane the same way, and a request that names no lane gets the direct one. `mixed` leaves the choice to Joseph, through `lane` in the workspace it asks for, and a request that names no lane gets the branch lane. A repository that names no mode has `workspaces.git_mode` from AGENTS.md, which is `mixed` by default. Joseph reads the modes with `list_repos` and from its instructions, and a task's lane and its repository's mode from `list_tasks` and `get_task`.
 
 **Starting on the direct lane.** When a session in the direct lane's workspace starts, it stays `starting` while the server, outside the session's process, makes the clone if it is missing, fetches, and fast-forwards the default branch to the remote's. The clone must be on the default branch, with nothing uncommitted and no commit the remote lacks. Otherwise, or if the remote cannot be reached, nothing is changed, the agent is not launched, the session fails with a `workspace_not_ready` event, and the session upstream gets a `task_failed` report that says what was found and where. The server never resets, stashes or rebases in that clone. A `workspace_prepared` event records a start that worked.
 
@@ -134,7 +158,7 @@ Tasks hand outputs to an artefact store via `complete_task(…, artefacts)` befo
 
 **Clean-up.** A workspace is removed when the last session that used it is archived. The direct lane's clone is the exception and is kept. A worktree with work that is not committed is kept, and tried again hourly; the branch always stays. The row in `workspaces` stays too, marked as removed, so a session's history still says where it worked. The session's log records each removal or the reason a workspace was kept.
 
-**Files for the user.** Each task also has a files area, apart from its workspace, for what the user should be able to open: an image, a report, a page. The agent finds the folder in `JOSEPH_FILES_DIR` and its address in `JOSEPH_FILES_URL`, and reports the addresses of what it put there among its artefacts. The web app serves the folder at `/files/<session id>/` to logged-in browsers and lists it on the session's page. The agent's instructions give it the folder and the address outright, and ask it to print the address of each file it puts there. The coordinator shows the files with Markdown, and the conversation renders a picture in place, a page or document as a link that opens in a new tab, and any other file as a download. A click on a picture shows it full screen in the same window, in a dialog the browser opens and closes without the server, with a link to the file itself; a new tab is awkward to come back from in an installed app on a phone. Only pictures from a files area are loaded; a picture from any other address becomes an ordinary link, because loading it would tell that address the message had been read. A file is written by an agent that may have been led astray, and it is served from the app's own address, so each response is sandboxed: a page's scripts run, but it cannot use the user's login or act in the app. Only regular files inside the folder are served; a path that passes through a link is refused, since a link could point at anything the server's user can read. The folder outlives the session, so that an archived task's files can still be opened and the conversation can go on showing them; the user deletes them from the session's page. A request may ask for part of a file, which lets a browser move about in a video. The files area is how the user sees a file; the artefact store, below, is where a task's outputs are kept. Whether the web app should serve the store too, and the files area then go, is not settled.
+**Files for the user.** Each task also has a files area, apart from its workspace, for what the user should be able to open: an image, a report, a page. The agent finds the folder in `JOSEPH_FILES_DIR` and its address in `JOSEPH_FILES_URL`, and reports the addresses of what it put there among its artefacts. The web app serves the folder at `/files/<session id>/` to logged-in browsers and lists it on the session's page. The agent's instructions give it the folder and the address outright, and ask it to print the address of each file it puts there. Joseph shows the files with Markdown, and the conversation renders a picture in place, a page or document as a link that opens in a new tab, and any other file as a download. A click on a picture shows it full screen in the same window, in a dialog the browser opens and closes without the server, with a link to the file itself; a new tab is awkward to come back from in an installed app on a phone. Only pictures from a files area are loaded; a picture from any other address becomes an ordinary link, because loading it would tell that address the message had been read. A file is written by an agent that may have been led astray, and it is served from the app's own address, so each response is sandboxed: a page's scripts run, but it cannot use the user's login or act in the app. Only regular files inside the folder are served; a path that passes through a link is refused, since a link could point at anything the server's user can read. The folder outlives the session, so that an archived task's files can still be opened and the conversation can go on showing them; the user deletes them from the session's page. A request may ask for part of a file, which lets a browser move about in a video. The files area is how the user sees a file; the artefact store, below, is where a task's outputs are kept. Whether the web app should serve the store too, and the files area then go, is not settled.
 
 **Trust.** Claude Code asks before it works in a directory it has not seen. The server marks the scratch location, the vault's folder of named workspaces and each listed repository as trusted in Claude Code's own state, so a worker never waits at that question.
 
@@ -142,28 +166,32 @@ Tasks hand outputs to an artefact store via `complete_task(…, artefacts)` befo
 
 ```
 vault/
-  coordinator/   AGENTS.md, memory, standing rules
   workspaces/    named workspaces
   artefacts/     task outputs, by date/task
   schedules/     schedule definitions
-  inbox/         dropped files become events
-  digests/       daily summaries as markdown
+  coordinator/   Joseph's memory (planned)
+  inbox/         dropped files become events (planned)
+  digests/       daily summaries as markdown (planned)
 ```
 
+AGENTS.md is not in the vault. It is in the config location (see [Where the file lives](#joseph-and-the-delegation-policy)).
+
 - **Paths:** set per directory in the service config (`services.joseph.paths.*` on NixOS, a config file elsewhere). So far the vault has one setting, `paths.vault` (`JOSEPH_VAULT_DIR`), and its folders are made inside it as they are first used.
-- **Kept out of the vault by default:** repo worktrees (git syncs them), the live database file, scratch space and container layers, secrets.
-- **Sync-friendly writes:** atomic (temp file, then rename) and one writer per folder, so external sync tools never see half-written files or create conflict copies. Workers get only their own folder writable.
-- **Inbox:** the server watches `inbox/`; a dropped file becomes an event for the coordinator.
+- **Kept out of the vault by default:** repo worktrees (git syncs them), the live database file, scratch space and secrets.
+- **Sync-friendly writes:** atomic (temp file, then rename) and one writer per folder, so external sync tools never see half-written files or create conflict copies. Workers run as the server's user, so nothing but their instructions keeps them to their own folder.
+- **Inbox** (*planned*): the server watches `inbox/`; a dropped file becomes an event for Joseph.
 
-## Coordinator and delegation policy
+## Joseph and the delegation policy
 
-The coordinator is one long-running session, owned by the server, running whichever harness the user configures for it; the MVP ships a Claude Code adapter. Its tools are limited to task management, messaging, memory, configuration and notifying the user.
+Joseph is one long-running session, owned by the server, running whichever harness the user configures for it; the MVP ships a Claude Code adapter. Its tools are limited to managing tasks, workspaces and schedules and notifying the user. *Planned:* tools for messaging, memory and configuration.
+
+**Two settings for repositories.** A repository's git mode (above) says where a task works: on a branch of its own or on the default branch. `workspaces.repo_finish` says what a task must have done with its work before it may complete. The mode is set for each repository in the server's configuration, with `workspaces.git_mode` as the mode of a repository that names none; `repo_finish` is one rule in AGENTS.md for every repository.
 
 **How a repo task ends.** `workspaces.repo_finish` is `pull-request` (the default), `push` or `none`, and this paragraph is about the branch lane. On the direct lane the first two both mean commit and push to the default branch, and `none` gives no rule there either. Under the first two, a worker in a `repo` workspace is told in its instructions to commit its work on its branch, push the branch and, for `pull-request`, open a pull request against the default branch, and never to merge into the default branch or push to it. The rule is the server's and does not depend on the brief. `complete_task` checks the worktree: changes that are not committed, and commits that are on no remote and no other local branch, make the server refuse the completion with a message that says what to commit and push, and write a `completion_refused` event. So that a worker cannot get stuck, the task completes all the same when it gives `unpushed_reason`, when everything is committed and the repository has no remote, or when git cannot answer; the report then carries `work_at_risk` and the same sentences at the head of `needs_attention`. With `none`, nothing is refused and the report still carries them. A task that changed nothing completes with no commit, push or pull request.
 
 **Pull requests.** A session has a `pr_url`. `complete_task` takes it; without one, the server asks `gh pr view` for the branch if the branch has been pushed, and records nothing if `gh` is missing or does not answer. A `pr_recorded` event marks the change. `list_tasks`, `get_task` and the `task_completed` report return `pr_url`, and the web UI shows it as a link.
 
-**AGENTS.md** holds both layers: YAML front matter the server enforces, and a markdown body that guides the coordinator's judgement.
+**AGENTS.md** holds both layers: YAML front matter the server enforces, and a markdown body that guides Joseph's judgement.
 
 ```markdown
 ---
@@ -175,18 +203,17 @@ delegation:
   when_busy: queue         # queue | new-session | ask
   max_concurrent: 4
 coordinator:
-  model: opus              # the coordinator's own session
+  model: opus              # Joseph's own session
   effort: high
 workspaces:
   default: scratch
   scratch_ttl: 7d
-  repo_mode: worktree      # worktree | clone
   repo_finish: pull-request # pull-request | push | none
   git_mode: mixed          # branch | direct | mixed, for a repository that names none
-harnesses:
+harnesses:                 # planned: read and ignored so far
   code: claude-code
   research: claude-code
-interrupts:
+interrupts:                # planned: read and ignored so far
   always: [approval_needed, task_failed]
   digest: [task_completed]
 ---
@@ -201,65 +228,65 @@ interrupts:
 - Summaries: outcome, what changed, what needs attention.
 ```
 
-**Enforcement.** `start_task` evaluates the policy before acting. If `reuse: per-workspace` and a session for that workspace is active, the request is sent to that session as input and the call returns the session it joined and the input, with its state. Concurrency limits, allowed harnesses and interrupt rules are applied in code. Every decision is logged with the rule that produced it.
+**Enforcement.** `start_task` evaluates the policy before acting. If `reuse: per-workspace` and a session for that workspace is active, the request is sent to that session as input and the call returns the session it joined and the input, with its state. Concurrency limits and the harnesses, models and effort levels a request may name are applied in code. Every decision is logged with the rule that produced it. *Planned:* interrupt rules and the `limits:` of the next section. The server accepts keys it does not know and ignores them, so a policy may already carry these. An earlier draft had `workspaces.repo_mode` (`worktree` or `clone`); the git modes replaced it and the key is not read.
 
-**Reuse by workspace type.** `repo` and `named` workspaces reuse the active session on that workspace or queue behind it. `scratch` and `none` start a new session unless the coordinator explicitly continues a referenced task.
+**Reuse by workspace type.** `repo` and `named` workspaces reuse the active session on that workspace or queue behind it. `scratch` and `none` start a new session unless Joseph explicitly continues a referenced task.
 
-**What the settings mean.** With `reuse: per-workspace`, one workspace (a repository and branch) has one session at a time, and a request for a workspace that a session holds goes to that session. `when_busy` decides what happens when that session is in the middle of a turn: `queue` sends the request to it as input, which reaches the agent during the turn or at its end (see Delivery, above) and which the session cannot complete without having been shown, `new-session` makes a second session that waits until the first has finished with the workspace, and `ask` does nothing and tells the coordinator to ask the user. With `reuse: new` a request never joins a session; a second one for the same workspace waits for it. `per-topic` means the same for work on one subject that shares no workspace. The server cannot tell what a request is about, so it enforces `per-topic` as `per-workspace` and the rest is left to the coordinator's judgement.
+**What the settings mean.** With `reuse: per-workspace`, one workspace (a repository and branch) has one session at a time, and a request for a workspace that a session holds goes to that session. `when_busy` decides what happens when that session is in the middle of a turn: `queue` sends the request to it as input, which reaches the agent during the turn or at its end (see Delivery, above) and which the session cannot complete without having been shown, `new-session` makes a second session that waits until the first has finished with the workspace, and `ask` does nothing and tells Joseph to ask the user. With `reuse: new` a request never joins a session; a second one for the same workspace waits for it. `per-topic` means the same for work on one subject that shares no workspace. The server cannot tell what a request is about, so it enforces `per-topic` as `per-workspace` and the rest is left to Joseph's judgement.
 
 `max_concurrent` is how many tasks may be in a turn at once; idle tasks and tasks waiting for input do not count, and `0` means no limit. A task that has to wait is created in status `queued` and starts by itself, in order of priority and then age. `start_task` answers with what happened (`started`, `queued`, `joined` or `ask`) and the rule that decided, and the same is written to the session's log as a `policy_decision` event.
 
-**Harness, model and effort.** Every session records the harness it runs in and the model and effort it was launched with. An empty model or effort means the choice was left to the harness. Where the harness reports what it is using, the session records that too, as `model_in_use` and `effort_in_use`; Claude Code writes both on each reply in its transcript, and the server reads them from there every few seconds while a turn runs, at each turn boundary and once more when the session closes. A worker that does its task in one turn completes before the hook that ends a turn has run, so the turn boundaries alone would never show them. `list_tasks` and `get_task` return all five, with `default` standing for a choice left to the harness, and the web app shows them for every session, the coordinator included.
+**Harness, model and effort.** Every session records the harness it runs in and the model and effort it was launched with. An empty model or effort means the choice was left to the harness. Where the harness reports what it is using, the session records that too, as `model_in_use` and `effort_in_use`; Claude Code writes both on each reply in its transcript, and the server reads them from there every few seconds while a turn runs, at each turn boundary and once more when the session closes. A worker that does its task in one turn completes before the hook that ends a turn has run, so the turn boundaries alone would never show them. `list_tasks` and `get_task` return all five, with `default` standing for a choice left to the harness, and the web app shows them for every session, Joseph included.
 
-`start_task` takes optional `harness`, `model` and `effort`. Each adapter lists the models and effort levels it takes, and the server checks a request against that list before it creates anything, so a value the harness does not take is an error that names the choices. What the request leaves out comes from `delegation.default_harness`, `default_model` and `default_effort`. The default model and effort belong to the default harness and are not carried over to another. The word `default` in a request asks for the harness's own choice in place of the policy's. `coordinator.harness`, `coordinator.model` and `coordinator.effort` set the same three for the coordinator's own session. A policy that names a model or effort its harness does not take is invalid.
+`start_task` takes optional `harness`, `model` and `effort`. Each adapter lists the models and effort levels it takes, and the server checks a request against that list before it creates anything, so a value the harness does not take is an error that names the choices. What the request leaves out comes from `delegation.default_harness`, `default_model` and `default_effort`. The default model and effort belong to the default harness and are not carried over to another. The word `default` in a request asks for the harness's own choice in place of the policy's. `coordinator.harness`, `coordinator.model` and `coordinator.effort` set the same three for Joseph's own session. A policy that names a model or effort its harness does not take is invalid.
 
-The user can also choose the model and effort in the web app's settings, for the coordinator and for tasks. The choices are offered from what the adapter lists and are checked the same way before they are saved. They are kept in the database (`preferences`, one row for each of `coordinator.model`, `coordinator.effort`, `delegation.default_model` and `delegation.default_effort`) and come before the policy file, one setting at a time. So a task is launched with what the request names, then what was chosen in the app, then the policy file, then the harness's own choice. A choice for tasks applies from the next task and one for the coordinator from the next conversation. The harness is not chosen in the app. A saved value that the configured harness no longer takes is passed over.
+The user can also choose the model and effort in the web app's settings, for Joseph and for tasks. The choices are offered from what the adapter lists and are checked the same way before they are saved. They are kept in the database (`preferences`, one row for each of `coordinator.model`, `coordinator.effort`, `delegation.default_model` and `delegation.default_effort`) and come before the policy file, one setting at a time. So a task is launched with what the request names, then what was chosen in the app, then the policy file, then the harness's own choice. A choice for tasks applies from the next task and one for Joseph from the next conversation. The harness is not chosen in the app. A saved value that the configured harness no longer takes is passed over.
 
-A session keeps the harness, model and effort it was launched with. When a request would join the session in its workspace and names a harness, model or effort that session is not running with, the server does not join it and does not start a second session: the decision is `ask`, the rule says which of them differ, and the coordinator asks the user. Only what the request names is compared, so a request that names nothing always joins, whatever the defaults are.
+A session keeps the harness, model and effort it was launched with. When a request would join the session in its workspace and names a harness, model or effort that session is not running with, the server does not join it and does not start a second session: the decision is `ask`, the rule says which of them differ, and Joseph asks the user. Only what the request names is compared, so a request that names nothing always joins, whatever the defaults are.
 
-Standing rules about which harness, model and effort suit which kind of work are judgement, so they live in the body of AGENTS.md in plain language ("use the cheapest model for README edits, the highest effort for anything touching the scheduler"). The coordinator's instructions list the harnesses, what each takes and the policy's defaults, so that it can follow such a rule when it calls `start_task`. What the user asks for in a message comes before a rule, and what a rule names is passed in the request, so it comes before the choice made in the app as well.
+Standing rules about which harness, model and effort suit which kind of work are judgement, so they live in the body of AGENTS.md in plain language ("use the cheapest model for README edits, the highest effort for anything touching the scheduler"). Joseph's instructions list the harnesses, what each takes and the policy's defaults, so that it can follow such a rule when it calls `start_task`. What the user asks for in a message comes before a rule, and what a rule names is passed in the request, so it comes before the choice made in the app as well.
 
 **Where the file lives.** The server reads `AGENTS.md` from the config location each time a task is requested, so an edit takes effect on the next task. Without a file it uses the starter template that ships with Joseph. A file it cannot read as a policy stops new tasks until it is fixed. Each task records a hash of the file it ran under as its config version.
 
-**The coordinator's agent** is launched with none of its harness's own tools and no MCP server but Joseph's, whatever the user has set up for themselves. The body of AGENTS.md is added to its instructions when it starts. What it says to the user goes through `notify_user`; nobody has to read its terminal. The server tells it so twice, in its instructions and in a first message of its own when it starts. If it still ends a turn having answered only in its terminal, the server passes that answer on to the user in the same form, using the text the harness reports when the turn ends. The user can start a new conversation, which ends the coordinator's session and starts another; tasks carry on and report to the new one.
+**Joseph's agent** is launched with none of its harness's own tools and no MCP server but Joseph's, whatever the user has set up for themselves. The body of AGENTS.md is added to its instructions when it starts. What it says to the user goes through `notify_user`; nobody has to read its terminal. The server tells it so twice, in its instructions and in a first message of its own when it starts. If it still ends a turn having answered only in its terminal, the server passes that answer on to the user in the same form, using the text the harness reports when the turn ends. The user can start a new conversation, which ends Joseph's session and starts another; tasks carry on and report to the new one.
 
-**Projects and their colours.** The coordinator handles several projects in one conversation, so the web app colours each task and each of the coordinator's messages by project. A project is not stored: it is the repository of a task's `repo` workspace or the name of its `named` workspace, and a task in a `scratch` area or with no workspace has none (`Joseph.Projects`). There are eight colours, defined for the light and the dark theme in `assets/css/app.css` and kept away from the colours a status uses. A project's colour is worked out from its name, so nothing is stored and every device agrees. The listed repositories are placed first, in name order, each on the colour its name hashes to or on the next free one, so they differ from each other while there are no more than eight. Any other name takes the colour it hashes to, and moves on when a listed repository has that one and another is free. Listing a new repository can therefore move the colour of an unlisted name, and of a listed one whose colour it takes first.
+**Projects and their colours.** Joseph handles several projects in one conversation, so the web app colours each task and each of Joseph's messages by project. A project is not stored: it is the repository of a task's `repo` workspace or the name of its `named` workspace, and a task in a `scratch` area or with no workspace has none (`Joseph.Projects`). There are eight colours, defined for the light and the dark theme in `assets/css/app.css` and kept away from the colours a status uses. A project's colour is worked out from its name, so nothing is stored and every device agrees. The listed repositories are placed first, in name order, each on the colour its name hashes to or on the next free one, so they differ from each other while there are no more than eight. Any other name takes the colour it hashes to, and moves on when a listed repository has that one and another is free. Listing a new repository can therefore move the colour of an unlisted name, and of a listed one whose colour it takes first.
 
-`notify_user` takes an optional `about`: a list of task IDs, task names, or the names of repositories and named workspaces. The server turns it into project names and stores them in the `user_notified` event as `projects`. A name that is neither a listed repository nor an existing named workspace is dropped. An empty list means no project. When `about` is left out, and for an answer passed on from the terminal, the server infers the projects from the turn: the task whose report was the last input delivered to the coordinator, and the tasks the coordinator has started since. The message shows its projects' colours down its left edge, in equal bands when there are several (four at most), with the names above the text. Events written before this have no `projects` and are shown grey.
+`notify_user` takes an optional `about`: a list of task IDs, task names, or the names of repositories and named workspaces. The server turns it into project names and stores them in the `user_notified` event as `projects`. A name that is neither a listed repository nor an existing named workspace is dropped. An empty list means no project. When `about` is left out, and for an answer passed on from the terminal, the server infers the projects from the turn: the task whose report was the last input delivered to Joseph, and the tasks Joseph has started since. The message shows its projects' colours down its left edge, in equal bands when there are several (four at most), with the names above the text. Events written before this have no `projects` and are shown grey.
 
-**Summaries.** Workers finish with `complete_task(outcome, changes, artefacts, needs_attention)`, so every result has the same shape. A task in a repository adds `pr_url`. The coordinator aggregates these for digests and status questions, linking back to each session.
+**Summaries.** Workers finish with `complete_task(outcome, changes, artefacts, needs_attention)`, so every result has the same shape. A task in a repository adds `pr_url`. Joseph draws on these for status questions, and for digests once those are built.
 
 **Configuration layers.**
 
-1. Coordinator AGENTS.md: delegation, priorities, reporting.
+1. Joseph's AGENTS.md: delegation, priorities, reporting.
 2. Each repo's own AGENTS.md or CLAUDE.md: loaded by its workers as usual.
-3. User memory: standing preferences such as working hours and key people.
+3. User memory (*planned*): standing preferences such as working hours and key people.
 
 Each task records the config version it ran under.
 
 ## Messaging and scheduling
 
-Sessions can message each other through the server, which makes a dedicated cron agent unnecessary: the scheduler only sends messages, and any judgement happens in an ordinary long-running session such as `ops`.
+No dedicated cron agent is needed: the scheduler only starts tasks and sends messages, and any judgement happens in an ordinary session. Once sessions can message each other through the server, that can be a long-running session such as `ops`.
 
-**Inter-session messaging.** `send_message(to, body)` goes through the server and is logged with sender, chain ID and hop count. Guardrails:
+**Inter-session messaging** (*planned*; so far a session hears only from the user, the server, its parent and its own tasks). `send_message(to, body)` goes through the server and is logged with sender, chain ID and hop count. Guardrails:
 
 - By default any session may message any other; policy can narrow this where wanted.
-- Only the coordinator contacts the user; `request_input` from any session is routed through it.
-- Limits exist only to catch loops and wasted time or tokens, not to restrict the system. When one trips, the chain is paused and handed to the coordinator, which can extend it, stop it or ask the user. Nothing is dropped silently.
+- Only Joseph contacts the user; `request_input` from any session is routed through it.
+- Limits exist only to catch loops and wasted time or tokens, not to restrict the system. When one trips, the chain is paused and handed to Joseph, which can extend it, stop it or ask the user. Nothing is dropped silently.
 
 | Limit | Default | When it trips |
 | --- | --- | --- |
-| Hops per chain | 12 | Pause chain, escalate to coordinator |
-| Messages per chain | 60 per hour | Pause chain, escalate to coordinator |
+| Hops per chain | 12 | Pause chain, escalate to Joseph |
+| Messages per chain | 60 per hour | Pause chain, escalate to Joseph |
 | Identical message repeated | 3 in a row | Flag as a loop, pause chain |
-| Budget per chain | 4 h wall time or 5 M tokens | Coordinator decides to extend or stop |
-| Budget per task | 8 h wall time or 10 M tokens | Coordinator decides to extend or stop |
+| Budget per chain | 4 h wall time or 5 M tokens | Joseph decides to extend or stop |
+| Budget per task | 8 h wall time or 10 M tokens | Joseph decides to extend or stop |
 
 All limits are configurable under `limits:` in the AGENTS.md front matter; `0` disables a limit.
 
 **Scheduler.** A non-AI service that fires schedules with correct time zones (`America/Toronto`, including daylight-saving changes), missed-run handling and overlap rules. A firing either starts a new session from a template or sends a message to an existing session.
 
-**Schedules are files** in `vault/schedules/`, one per schedule, named `<id>.md`. They are also created by the coordinator via `create_schedule`:
+**Schedules are files** in `vault/schedules/`, one per schedule, named `<id>.md`. Joseph also creates them, with `create_schedule`:
 
 ```markdown
 ---
@@ -285,46 +312,53 @@ Exactly one of `when`, `every` and `at` is needed, and so is the text below the 
 
 **What is restored.** The files hold the whole definition of each schedule, so restoring the vault restores the schedules. The `schedules` table holds only what the server works out as it runs (last and next run, failure count). If the database is restored too, that comes back with it; if not, the scheduler starts each schedule afresh from its file.
 
-*Built so far:* the file format and its checks, the store that reads the folder and keeps up with it, the scheduler, the `schedules` table, the tools (with `delete_schedule` beside the three) and a Schedules page in the web app. A cron expression has to be one cron understands and a zone one the time zone database has, or the file is not a schedule. Not built: digests, a queue for `overlap: queue` kept by the scheduler itself (it hands the firing to the delegation policy, as `parallel` does), a lower priority for scheduled runs, and the record of a schedule change in `config_changes`.
+**Firing.** The scheduler looks once a second for schedules that are due. A schedule that is new or whose file has changed counts from the moment it is read. `action: new-session` delegates the text as a brief through the delegation policy, as Joseph would, to a task whose origin is `schedule/<id>`. `action: send-to-session` sends the text to the session named; sent to Joseph (`session: coordinator`), it arrives as a `schedule_fired` report, which is how a reminder reaches the user. A firing whose time passed more than a minute ago was missed, and `missed` decides what becomes of it. `overlap: skip` drops a firing while the task from the one before has not ended. A firing that cannot start is reported to Joseph as `schedule_failed`, and the third in a row pauses the schedule in its file.
+
+A schedule's `workspace` takes a type and, for `repo`, the repository and an optional branch. It cannot name a lane, so a scheduled task in a repository gets the lane a request gets when it names none: the branch lane under `branch` and `mixed`, and the direct lane under `direct`.
+
+*Built:* the file format and its checks, the store that reads the folder and keeps up with it, the scheduler, the `schedules` table, the four tools (`create_schedule`, `list_schedules`, `pause_schedule`, `delete_schedule`) and a Schedules page in the web app. A cron expression has to be one cron understands and a zone one the time zone database has, or the file is not a schedule. *Planned:* digests, a queue for `overlap: queue` kept by the scheduler itself (so far it hands the firing to the delegation policy, as `parallel` does), a lower priority for scheduled runs, and the record of a schedule change in `config_changes`.
 
 **Time zones.** The server keeps every instant in UTC and does its arithmetic there. It never reads the machine's zone, so the machine may be set to any.
 
 - *Whose zone.* The user's zone is the browser's. Each page reports the browser's IANA zone name when it connects (a LiveView connect param) and again whenever it comes back on screen, and the server keeps the last report of each device with the time it was made. A name the zone database does not have is dropped and the earlier report stays. An offset is never used, because it is wrong after the clocks change.
-- *How it reaches a schedule.* The coordinator has no clock and no zone. It passes a time on as the user said it, and `create_schedule` places it: in the zone the call names (`time_zone`, for "21:00 London time"), or else the zone of the device that sent the last message in the coordinator's log, or else the zone reported most recently by any device, or else `JOSEPH_DEFAULT_TIME_ZONE`. With none of these a schedule that goes by the clock is refused, and the coordinator asks the user. The tool's result gives the zone, where it came from, the time now and the next firing, each as the clock shows it in that zone and in UTC. `list_schedules` gives the time now in the user's zone, which is how the coordinator learns the date.
+- *How it reaches a schedule.* Joseph has no clock and no zone. It passes a time on as the user said it, and `create_schedule` places it: in the zone the call names (`time_zone`, for "21:00 London time"), or else the zone of the device that sent the last message in Joseph's log, or else the zone reported most recently by any device, or else `JOSEPH_DEFAULT_TIME_ZONE`. With none of these a schedule that goes by the clock is refused, and Joseph asks the user. The tool's result gives the zone, where it came from, the time now and the next firing, each as the clock shows it in that zone and in UTC. `list_schedules` gives the time now in the user's zone, which is how Joseph learns the date.
 - *What is stored.* A schedule that names times on the clock (`when`, or an `at` with no offset) keeps the clock time and the zone's name in its file, and each firing is worked out from the two. So it fires at the same time on the clock in winter and in summer, and it does not move when the user opens the app from another zone. Changing `tz` moves it. `every` is a count of seconds and an `at` that ends in `Z` is an instant in UTC (what "in two hours" becomes); neither has a zone. The `schedules` table holds the next and last firing as instants in UTC.
 - *The days the clocks change.* A time the clocks skip when they go forward fires once, at the moment of the change, which is the first instant after it that exists. A time that comes twice when the clocks go back fires once, at the first. A cron expression whose hour field begins with `*` fires in both of the repeated hours, since it asks for every hour that passes.
 - *The database.* The IANA data comes with the `tz` package and is compiled into the release, so it needs neither the network nor the machine's own copy. Updating the package brings a new release of the data.
 - *Display.* The web app sends instants in UTC and the browser shows them in its own zone. The Schedules page names each schedule's zone and, when that is not the viewer's, gives the time there as well.
 
-**Reporting.** Scheduled tasks carry `origin: schedule/<id>`. The coordinator applies the schedule's `report` setting with the user's interrupt rules and presence. A schedule that fails repeatedly pauses itself and the coordinator reports it. Scheduled runs count towards `max_concurrent` and can run at lower priority than user-started tasks.
+**Reporting.** Scheduled tasks carry `origin: schedule/<id>`. Joseph's instructions say what each `report` setting means, and Joseph applies it; the user's interrupt rules and presence are to join it later. A schedule that fails three times in a row pauses itself and Joseph reports it. Scheduled runs count towards `max_concurrent`.
 
 ## MCP interface
 
-Joseph is a local MCP server over stdio. An agent launches `joseph mcp`, a thin bridge that connects to the running server over a Unix socket, so each agent gets its own MCP session and any number can be connected at once. There is no network MCP endpoint; remote use goes through the web app. The protocol layer is hand-written JSON-RPC, modelled on existing in-house Elixir MCP projects. Which tools a caller sees depends on its role.
+The server is a local MCP server over stdio. An agent launches `joseph mcp`, a thin bridge that connects to the running server over a Unix socket, so each agent gets its own MCP session and any number can be connected at once. There is no network MCP endpoint; remote use goes through the web app. The protocol layer is hand-written JSON-RPC, modelled on existing in-house Elixir MCP projects. Which tools a caller sees depends on its role.
 
 The bridge lasts as long as its agent and outlives the server. Claude Code does not start a stdio MCP server again once it has exited in an interactive session, so a bridge that ended with the server would leave the agent without Joseph's tools. When the socket goes, the bridge tries again every two seconds at most until it is back, and the new connection is the same session, because the token and the socket path do not change. A call made in the meantime waits up to a minute and is then answered with an error that says it was not made. A call that had been sent and not answered is answered with an error that says its outcome is unknown, and is never made a second time by the bridge. After connecting again the bridge sends `notifications/tools/list_changed`, since the server may have come back as a version with other tools, and the session's log gets a `bridge_reconnected` event. `joseph signal` and `joseph permission` wait up to thirty seconds for a server that is not there.
 
-| Group | Tools | Used by |
-| --- | --- | --- |
-| Tasks | `start_task`, `list_tasks`, `get_task`, `read_task_log`, `send_to_task`, `cancel_task`, `archive_task` | Coordinator, `ops` |
-| Messaging | `send_message`, `list_events` | Coordinator, workers (by policy) |
-| User | `notify_user`, `ask_user` | Coordinator only |
-| Worker reporting | `report_progress`, `request_input`, `complete_task`, `fail_task` | Workers |
-| Workspaces | `promote_workspace`, `list_artefacts` | Coordinator |
-| Schedules | `create_schedule`, `list_schedules`, `pause_schedule`, `delete_schedule` | Coordinator |
-| Memory | `get_memory`, `set_memory` | Coordinator |
-| Config | `get_config`, `list_config`, `diff_config`, `propose_change`, `apply_change`, `rollback`, `config_history` | Coordinator, UI |
+| Group | Tools | Used by | Built |
+| --- | --- | --- | --- |
+| Tasks | `start_task`, `list_tasks`, `get_task`, `read_task_log`, `send_to_task`, `cancel_task`, `archive_task`, `list_repos` | Joseph, `ops` | Yes |
+| User | `notify_user` | Joseph only | Yes |
+| Worker reporting | `report_progress`, `request_input`, `complete_task`, `fail_task` | Workers | Yes |
+| Workspaces | `promote_workspace`, `list_artefacts` | Joseph | Yes |
+| Schedules | `create_schedule`, `list_schedules`, `pause_schedule`, `delete_schedule` | Joseph | Yes |
+| User | `ask_user` | Joseph only | Planned |
+| Messaging | `send_message`, `list_events` | Joseph, workers (by policy) | Planned |
+| Memory | `get_memory`, `set_memory` | Joseph | Planned |
+| Config | `get_config`, `list_config`, `diff_config`, `propose_change`, `apply_change`, `rollback`, `config_history` | Joseph, UI | Planned |
 
-**Reading a task's log.** `read_task_log` gives a session the log of a task below it: the harness's own record of what the agent was given, what it wrote, the tools it called and what they answered, in order and with times. `get_task` has only what the task reported and what the server recorded, so this is how the coordinator finds out what a task that went idle, quiet or wrong was doing.
+The role of a caller comes from the kind of its session: `coordinator` (Joseph), `worker` or, for a long-running session, `ops`. The `ops` session itself is planned.
+
+**Reading a task's log.** `read_task_log` gives a session the log of a task below it: the harness's own record of what the agent was given, what it wrote, the tools it called and what they answered, in order and with times. `get_task` has only what the task reported and what the server recorded, so this is how Joseph finds out what a task that went idle, quiet or wrong was doing.
 
 - It takes a task ID and never a path. The adapter finds the log from the session's `native_session_id`, which the server chose, and follows nothing that came from the agent or from a hook.
 - The output is bounded. Entries are numbered from 1 in the order they were written, and a log only grows, so a number is a cursor. A call returns the last `limit` entries (20 by default, 100 at most) between `after` and `before`, with `first`, `last`, `total` and `earlier`. `before` pages back and `after` asks what is new. An entry longer than `max_chars` (1,000 by default, 8,000 at most) keeps its beginning and its end and is marked `truncated`.
 - `screen` adds what the task's terminal shows now, with a `state` of `prompt`, `draft` or `dialog`. The screen is an option on the same tool because a task that looks stuck needs both read together: the log says what it did last and the screen says whether it is held at a prompt the log does not show. The screen comes by default with the latest page, and is left out of a page asked for with `before`.
-- A session may read the tasks it started and theirs. The coordinator in use may read every task, because tasks left by an earlier conversation report to it. A coordinator is not a task, so its conversation with the user cannot be read this way, and workers do not have the tool.
-- A log holds tool output, file contents and text from the web. It is returned as data, under a line that says so, and the tool's description and the coordinator's instructions say that nothing in it is an instruction. Obvious secrets are replaced with `[redacted]` (`Joseph.Transcript.redact/1` lists what counts), which catches the common cases only.
+- A session may read the tasks it started and theirs. Joseph's session in use may read every task, because tasks left by an earlier conversation report to it. Joseph's session is not a task, so its conversation with the user cannot be read this way, and workers do not have the tool.
+- A log holds tool output, file contents and text from the web. It is returned as data, under a line that says so, and the tool's description and Joseph's instructions say that nothing in it is an instruction. Obvious secrets are replaced with `[redacted]` (`Joseph.Transcript.redact/1` lists what counts), which catches the common cases only.
 - A log that cannot be read is not an error: the result says why (`log_unavailable`) and still carries the screen. A harness without a log answers that it keeps none.
 
-**Resources.** Sessions, tasks, schedules and config files are exposed as MCP resources with subscriptions, so MCP clients receive live updates instead of polling. The web app and voice client use the same operations over a Phoenix Channel.
+**Resources** (*planned*; the server offers tools only). Sessions, tasks, schedules and config files are exposed as MCP resources with subscriptions, so MCP clients receive live updates instead of polling. The web app and voice client are to use the same operations over a Phoenix Channel; so far the web app is LiveView and calls the same server functions directly, with a Channel for the terminal alone.
 
 ## Harness adapters
 
@@ -355,7 +389,7 @@ Each harness (Claude Code, Codex, Gemini CLI, OpenCode, a local model) sits behi
 - The registry stores `harness` and `native_session_id` per task; resume never crosses harnesses.
 - The registry also stores each session's `model` and `effort`, and the adapter passes them at launch and again at each resume. For Claude Code they are `--model` and `--effort`. Claude Code ignores an effort level it does not know and fails on an unknown model only once it is running, which is why the server checks both first.
 - Workers run on the host as the user the server runs as, so they have the tools and logins that user already has. They do not run in containers: a container lacks what a project needs and is slow to set up.
-- Credentials are injected per harness from the host's secrets, never from the vault.
+- Credentials never come from the vault. So far a worker has the logins of the user the server runs as. *Planned:* credentials injected per harness from the host's secrets.
 - The harness tells the server where its turns begin and end. For Claude Code these are hooks that run `joseph signal`, which is how the server knows when to deliver the next queued input.
 - Input for a Claude Code agent in the middle of a turn is typed into its prompt as one paste and submitted, and Claude Code hands it to the agent at its next step. Before typing, the adapter reads the screen and goes ahead only if the empty prompt is on it. A permission prompt, the question about trusting a folder, any other dialog, or a prompt with text in it holds the input back, because the Enter that submits a message would answer a dialog. The check recognises the prompt and treats everything else as unsafe, so a Claude Code that draws its prompt differently falls back to delivery at the end of the turn.
 - Agents run without stopping to ask. Claude Code runs in its `auto` permission mode, in which a classifier decides each action. A permission prompt that still appears is relayed: a hook runs `joseph permission`, the session waits in `waiting_input`, the user is notified, and the user allows or refuses it in the web app. A request nobody decides expires when the turn ends, the session stops or a day passes, and the prompt is left in the terminal.
@@ -368,10 +402,10 @@ The terminal belongs to the task, not to a browser tab. Each worker runs inside 
 
 Until libghostty-vt is added (Phase 4), tmux holds the screen state. The terminal process is a control-mode client that starts when the first client attaches. It builds a snapshot from tmux's own record of the pane: the screen with its colours, recent scrollback, the cursor, and the modes a full-screen program has set (alternate screen, mouse reporting, bracketed paste). Output then goes to clients as the raw bytes the program wrote. The pane has one size and every client shows it at that size.
 
-Claude Code's fullscreen renderer works through this path. ghostty-web 0.4.0 does not report the mouse to the program or pass keys outside ASCII, so Joseph's browser code does both, and it drops the terminal's own answers to a program's queries, which tmux has already given.
+Claude Code's fullscreen renderer works through this path. ghostty-web 0.4.0 does not report the mouse to the program or pass keys outside ASCII, so the web app's own code does both, and it drops the terminal's own answers to a program's queries, which tmux has already given.
 
 - New or reconnecting clients receive a screen snapshot plus recent scrollback, then live output. Attaching is instant even for sessions running for hours.
-- The coordinator can read any worker's screen as clean text when a harness has no structured status.
+- Joseph can read any worker's screen as clean text (`read_task_log`, above).
 
 **Client side.** The web client uses [ghostty-web](https://github.com/coder/ghostty-web), Ghostty's parser compiled to WebAssembly behind an xterm.js-compatible API. Code targets that API so the renderer can be swapped: wterm (DOM rendering, worth testing for mobile selection and accessibility) or restty (WebGPU, early) are drop-in candidates.
 
@@ -379,7 +413,9 @@ Claude Code's fullscreen renderer works through this path. ghostty-web 0.4.0 doe
 
 ## Self-configuration and safety
 
-The coordinator can reconfigure the whole system on request, through AGENTS.md edits or the config tools, within risk tiers it cannot change on its own.
+*This section is planned (Phase 3) and none of it is built.* So far the user edits AGENTS.md and the host's configuration themselves, the server reads AGENTS.md again for each task, and Joseph can change only schedules, through the schedule tools.
+
+Joseph can reconfigure the whole system on request, through AGENTS.md edits or the config tools, within risk tiers it cannot change on its own.
 
 **Config as code.** AGENTS.md, delegation policy, harness profiles, workspace defaults, interrupt and messaging rules live in the git-backed `config/` folder of the host repository (see [Host](#host-nixos-reference-platform)), validated against schemas that ship with Joseph. `propose_change` validates and dry-runs a change and returns the diff; `apply_change` commits it with reason and origin; the server hot-reloads.
 
@@ -395,24 +431,26 @@ Schedules are the exception: they are files in `vault/schedules/` (see [Messagin
 
 **Provenance.** Every change request records where its instruction came from. Changes apply only when the chain leads to a message from the user; instructions found in emails, inbox files, web pages or task output can be suggested, never applied.
 
-**Safe apply.** After each change a health check runs (config loads, coordinator responds, schedules parse). On failure the change is rolled back automatically and the user is told.
+**Safe apply.** After each change a health check runs (config loads, Joseph responds, schedules parse). On failure the change is rolled back automatically and the user is told.
 
-**Host changes** (packages, services, firewall) are a separate path: the coordinator starts a task that edits the NixOS flake and opens a proposal; `nixos-rebuild` runs only after user approval.
+**Host changes** (packages, services, firewall) are a separate path: Joseph starts a task that edits the NixOS flake and opens a proposal; `nixos-rebuild` runs only after user approval.
 
 ## Host: NixOS reference platform
 
-Joseph runs anywhere, but a dedicated NixOS host is the reference platform because every change to the machine is versioned. The current host is a Minisforum UM773 (Ryzen 7 7735HS, 64 GB RAM, btrfs) named `joseph`.
+The server runs anywhere, but a dedicated NixOS host is the reference platform because every change to the machine is versioned. The current host is a Minisforum UM773 (Ryzen 7 7735HS, 64 GB RAM, btrfs) named `joseph`.
 
 **One host repository, two apply paths.** Each host has its own private repository, separate from the Joseph source, which it uses as a flake input. It holds both the host flake and the runtime config.
 
 - **Host flake** (changes rarely, applied with `nixos-rebuild`): OS, users, Joseph as `services.joseph.enable = true;` with `services.joseph.paths.*` for data locations, pinned harness versions in `flake.lock`, secrets via sops-nix or agenix.
-- **Runtime config** (changes often, hot-reloaded): AGENTS.md, policy, harness profiles, in the repository's `config/` folder. Schedules are not here; they are in the vault. `services.joseph.paths.config` points the service at that folder in a writable checkout of the repository (for example in the user's home), not at the flake's copy in the Nix store, which is read-only and could not take the coordinator's commits.
+- **Runtime config** (changes often, hot-reloaded): AGENTS.md, policy, harness profiles, in the repository's `config/` folder. Schedules are not here; they are in the vault. `services.joseph.paths.config` points the service at that folder in a writable checkout of the repository (for example in the user's home), not at the flake's copy in the Nix store, which is read-only and could not take the commits Joseph is to make there (Phase 3).
 
 **Storage.** btrfs subvolumes for `/`, `/home`, `/nix`, `/var` and the vault, mounted with `compress=zstd,noatime`; monthly scrub.
 
 **Recovery.** `disko` declares the disk layout and `nixos-anywhere` installs it, so a replacement machine is one command from the laptop. Data directories are restored from the user's own backups. Each kind of state comes back its own way: the machine from the host flake, the runtime config from the host repository's remote, and the vault, with the schedules, named workspaces and artefacts in it, from whatever syncs or backs it up. The database comes from a backup too, and a server without one starts with no sessions but with its schedules.
 
-**Access.** Network exposure is the user's choice (VPN, firewall, reverse proxy). Joseph binds its web app to a configurable address, localhost by default. Deploys run from the laptop with `nixos-rebuild switch --target-host joseph`, or through an approved coordinator proposal.
+**Access.** Network exposure is the user's choice (VPN, firewall, reverse proxy). The server binds the web app to a configurable address, localhost by default. Deploys run from the laptop with `nixos-rebuild switch --target-host joseph`, or, once Phase 3 is built, through an approved proposal from Joseph.
+
+**Restarts and the health check.** The service stops the server alone (`KillMode=process`), so the agents in tmux outlive a restart or an update and their bridges connect again (see [MCP interface](#mcp-interface)). `GET /health` answers 200 with `{"status":"ok"}` when the database answers a query and 503 with `{"status":"unavailable"}` when it does not. It needs no login, tells nothing about the user or the sessions, and is answered ahead of the request log, so a monitor or a deploy script can call it often.
 
 **Portability.** The same flake can build Docker images and a compose file for other Linux hosts, or use nix-darwin on a Mac. The NixOS module ships as a flake in the Joseph repository; upstreaming to nixpkgs can come later.
 
@@ -429,9 +467,10 @@ The server is Elixir/OTP with Phoenix, because supervised processes, PubSub and 
 | Scheduler, inbox watcher, policy engine, adapters | Supervised OTP processes |
 | Terminal | tmux control mode (`tmux -CC`) driven by a GenServer, or `erlexec` for a PTY; libghostty-vt in a separate port process |
 | MCP server | stdio only, via a joseph mcp bridge over a local Unix socket; hand-written JSON-RPC modelled on existing in-house Elixir MCP code |
-| Web UI | Phoenix LiveView for dashboard, sessions, config diffs, approvals and schedules |
-| Terminal and voice in the browser | LiveView hooks: ghostty-web over a Phoenix Channel; push-to-talk audio |
-| Rich components | LiveSvelte where Svelte components are a better fit |
+| Web UI | Phoenix LiveView for the dashboard, sessions, schedules and settings; config diffs and an approvals page are planned |
+| Terminal and voice in the browser | LiveView hooks: ghostty-web over a Phoenix Channel; push-to-talk audio is planned |
+| Rich components | LiveSvelte where Svelte components are a better fit (planned; none so far) |
+| Time zones | The `tz` package, with the IANA data compiled in |
 | Notifications | Web Push to the browser or the installed PWA; the encryption and signing are written on Erlang's `:crypto`, sent with Req |
 | Login | One-time links from `joseph login` (QR code by `eqrcode`) and an optional password hashed with PBKDF2 from `:crypto` |
 | Policy file | YAML front matter read with `yaml_elixir` |
@@ -443,24 +482,26 @@ The server is Elixir/OTP with Phoenix, because supervised processes, PubSub and 
 
 ## Data model
 
-Six core tables in SQLite; the event log is the source of truth and everything else can be rebuilt from it plus config.
+Six core tables in SQLite; the event log is the source of truth and everything else can be rebuilt from it plus config. Five exist; `config_changes` is planned with Phase 3.
 
 | Table | Key fields |
 | --- | --- |
-| `sessions` | id, kind (coordinator / worker / long-running), name, status, harness, model, effort, model\_in\_use, effort\_in\_use, native\_session\_id, container\_id, workspace\_id, parent\_id, origin (user / schedule/\<id> / session/\<id>), priority, config\_version, created\_at, archived\_at |
+| `sessions` | id, kind (coordinator / worker / long-running), name, status, attention, harness, model, effort, model\_in\_use, effort\_in\_use, native\_session\_id, container\_id, workspace\_id, parent\_id, origin (user / server / schedule/\<id> / session/\<id>), priority, config\_version, pr\_url, created\_at, archived\_at |
 | `events` | session\_id, seq, type, sender, device, chain\_id, hop, payload (JSON), inserted\_at |
 | `inputs` | session\_id, seq, sender, device, idempotency\_key, body, state (queued / sent / delivered / cancelled / undelivered) |
-| `workspaces` | id, type (repo / scratch / named / none), path, repo, branch, vault\_path, ttl, promoted\_at, removed\_at |
+| `workspaces` | id, type (repo / scratch / named / none), path, repo, branch, lane (direct, or empty for the branch lane), vault\_path, ttl, promoted\_at, removed\_at |
 | `artefacts` | id, session\_id, workspace\_id, path, vault\_path, kind, summary |
-| `config_changes` | id, files, diff, reason, origin\_chain, tier, status (proposed / approved / applied / rolled\_back), approved\_by, git\_sha |
+| `config_changes` (*planned*) | id, files, diff, reason, origin\_chain, tier, status (proposed / approved / applied / rolled\_back), approved\_by, git\_sha |
 
-Supporting tables: `schedules` (index of the files in `vault/schedules/`, last and next run, failure count), `approvals` (request, resolved\_by, device, signature), `memory` (key, value, source).
+The session of kind `coordinator` is Joseph's, and its name is `coordinator` too, which is what `session: coordinator` in a schedule refers to.
 
-Choices made in the web app: `preferences` (key, value), which holds the model and effort chosen for the coordinator and for tasks.
+Supporting tables: `schedules` (id, version, next\_run\_at, last\_run\_at, last\_session\_id, last\_outcome, failure\_count), which holds what the scheduler works out for each file in `vault/schedules/` and nothing of the schedule's definition. *Planned:* `approvals` (request, resolved\_by, device, signature) and `memory` (key, value, source).
 
-Login and notifications: `devices` (id, name, token\_hash, method (link / password), last\_seen\_at, revoked\_at), `login_links` (token\_hash, code\_hash, expires\_at, used\_at), `credentials` (the password's hash, salt and iteration count; one row at most), `push_subscriptions` (id, device\_id, endpoint, p256dh, auth) and `push_keys` (the server's push key pair; one row at most). These are not rebuilt from the event log.
+Choices made in the web app: `preferences` (key, value), which holds the model and effort chosen for Joseph and for tasks.
 
-Stashed drafts: `drafts` (id, body, device, inserted\_at) holds messages the user began in the web app's conversation and put aside. There is one user and one conversation with the coordinator, so there is one list, shared by every device. A draft does not belong to a coordinator session, because resetting the conversation makes a new session and the user's unsent text should stay. A draft is not an event and is not rebuilt from the log: nothing has been said to any session until it is sent. A draft is only taken back into an empty message box, so taking one never has to stash what was being typed: the web app offers the list of drafts while the box is empty and the stash button while it has text, one button at a time, and the server refuses a take from a browser that does not say its box is empty.
+Login and notifications: `devices` (id, name, token\_hash, method (link / password), last\_seen\_at, revoked\_at, time\_zone, time\_zone\_at; the last two are the zone the browser last reported and when), `login_links` (token\_hash, code\_hash, expires\_at, used\_at), `credentials` (the password's hash, salt and iteration count; one row at most), `push_subscriptions` (id, device\_id, endpoint, p256dh, auth) and `push_keys` (the server's push key pair; one row at most). These are not rebuilt from the event log.
+
+Stashed drafts: `drafts` (id, body, device, inserted\_at) holds messages the user began in the web app's conversation and put aside. There is one user and one conversation with Joseph, so there is one list, shared by every device. A draft does not belong to a coordinator session, because resetting the conversation makes a new session and the user's unsent text should stay. A draft is not an event and is not rebuilt from the log: nothing has been said to any session until it is sent. A draft is only taken back into an empty message box, so taking one never has to stash what was being typed: the web app offers the list of drafts while the box is empty and the stash button while it has text, one button at a time, and the server refuses a take from a browser that does not say its box is empty.
 
 The `container_id` column of `sessions` is unused, since workers do not run in containers.
 
@@ -472,23 +513,27 @@ The MVP proves one loop end to end: "Fix AlbaTicket ticket X and run the e2e tes
 
 1. **Phase 1: core loop (MVP)**
    - Phoenix app with session GenServers, event log and input queue in SQLite
-   - MCP server (task and worker-reporting tools, and `notify_user` so the coordinator can answer) over stdio
+   - MCP server (task and worker-reporting tools, and `notify_user` so Joseph can answer) over stdio
    - Claude Code adapter in tmux on the host; `repo` and `scratch` workspaces
-   - Coordinator session with AGENTS.md front matter enforced for `reuse`, `when_busy`, `max_concurrent`
+   - Joseph's session with AGENTS.md front matter enforced for `reuse`, `when_busy`, `max_concurrent`
    - LiveView dashboard and session view; ghostty-web terminal with multi-attach
    - NixOS module `services.joseph`
    - Login by terminal link or optional password; permission prompts relayed to the user
    - Web Push notifications in the browser and an installable PWA
    - *Exit:* the loop above works, survives a server restart, and resumes in the right harness
+   - *Status:* built. The exit test passed once by hand in development on 2026-12-08 and has not been recorded as run on an installed service.
 2. **Phase 2: everyday use**
    - Scheduler and schedule files; `ops` long-running session; inter-session messaging with guardrails
    - Vault with configurable paths and inbox events; `named` workspaces and artefacts
    - Digests; approvals UI; `ask_user`; Presence
    - *Exit:* a week of daily use with scheduled runs and no lost sessions
+   - *Status:* built: the scheduler, schedule files and their tools and page, the vault, `named` and `none` workspaces, `promote_workspace`, the artefact store, and Presence as far as notifications use it. Not built: the `ops` session, inter-session messaging, inbox events, digests, the approvals UI and `ask_user`.
 3. **Phase 3: self-configuration**
    - Config tools, risk tiers, provenance tracking, health check and auto-rollback
-   - Coordinator-proposed host changes as flake PRs
+   - Host changes proposed by Joseph as flake PRs
+   - *Status:* not started.
 4. **Phase 4: breadth**
-   - Second harness (Codex or Gemini CLI) to prove agent-agnosticism; alternative coordinator harness
+   - Second harness (Codex or Gemini CLI) to prove agent-agnosticism; another harness for Joseph itself
    - Email, calendar and AlbaTicket event sources; voice (push-to-talk) and presence signals
    - Server-side libghostty-vt snapshots; native mobile app if the PWA falls short
+   - *Status:* not started.
