@@ -138,3 +138,15 @@
 @media (pointer: coarse) {
   input, textarea, select { font-size: 16px !important; }
 }
+
+/* A page that fills the screen and scrolls inside itself (the dashboard).
+   The document does not scroll, so the header and the message box stay
+   where they are. The height is the dynamic viewport's, which leaves out
+   the browser's bars; --viewport-height is set by viewport.js while an
+   on-screen keyboard covers part of the page. An installed app on an
+   iPhone may draw under the home indicator, hence the padding. */
+html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
+.app-fill { height: 100vh; padding-bottom: env(safe-area-inset-bottom, 0px); }
+@supports (height: 100dvh) {
+  .app-fill { height: var(--viewport-height, 100dvh); }
+}

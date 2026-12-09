@@ -1,17 +1,31 @@
 // Small hooks for the dashboard and session pages.
 
 // Keeps a scrolling list at its end as items arrive, unless the reader
-// has scrolled back to look at something.
+// has scrolled back to look at something. It also stays at its end when
+// the list itself changes height, as it does when an on-screen keyboard
+// opens, so the newest item is not left behind the keyboard.
 export const ScrollBottom = {
   mounted() {
     this.atEnd = true
+    this.height = this.el.clientHeight
     this.el.addEventListener("scroll", () => {
+      // A change of height moves the end and fires this too. That is not
+      // the reader scrolling back, so it is left to the observer below.
+      if (this.el.clientHeight !== this.height) return
       this.atEnd = this.el.scrollHeight - this.el.scrollTop - this.el.clientHeight < 40
     })
+    this.resized = new ResizeObserver(() => {
+      this.height = this.el.clientHeight
+      if (this.atEnd) this.toEnd()
+    })
+    this.resized.observe(this.el)
     this.toEnd()
   },
   updated() {
     if (this.atEnd) this.toEnd()
+  },
+  destroyed() {
+    this.resized.disconnect()
   },
   toEnd() {
     this.el.scrollTop = this.el.scrollHeight

@@ -36,7 +36,7 @@ defmodule JosephWeb.DashboardLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash}>
+    <Layouts.app flash={@flash} fill>
       <:actions>
         <%!-- Only below the lg width, where the tasks are in a panel. --%>
         <button
@@ -59,10 +59,12 @@ defmodule JosephWeb.DashboardLive do
           </span>
         </button>
       </:actions>
-      <div class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_24rem] lg:h-[calc(100dvh-5rem)]">
+      <%!-- The page is as tall as the screen and does not scroll: the messages
+      scroll inside the conversation, and the tasks inside their own box. --%>
+      <div class="flex min-h-0 flex-1 flex-col gap-4 lg:grid lg:grid-cols-[minmax(0,1fr)_24rem] lg:grid-rows-[minmax(0,1fr)]">
         <section
           id="conversation"
-          class="flex h-[calc(100dvh-5rem)] flex-col overflow-hidden rounded-xl bg-base-100 ring-1 ring-base-300 lg:h-auto lg:min-h-0"
+          class="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-base-100 ring-1 ring-base-300"
         >
           <%!-- On a narrow screen the two buttons are icons only, so that they
           stay on one line. Their names are in aria-label and title. --%>
@@ -99,7 +101,7 @@ defmodule JosephWeb.DashboardLive do
             id="messages"
             phx-update="stream"
             phx-hook="ScrollBottom"
-            class="flex-1 space-y-3 overflow-y-auto px-4 py-4"
+            class="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-4"
           >
             <div
               id="messages-empty"
@@ -175,7 +177,14 @@ defmodule JosephWeb.DashboardLive do
         for a decision goes above the conversation, and the tasks are in a
         panel that slides in from the right. --%>
         <aside class="contents lg:flex lg:min-h-0 lg:flex-col lg:gap-4 lg:overflow-y-auto">
-          <section :if={@permissions != []} id="permissions" class="space-y-2 max-lg:order-first">
+          <%!-- On a narrow screen the requests take no more than two fifths of
+          its height and scroll past that, so the conversation keeps its
+          room. The padding leaves space for the cards' outlines. --%>
+          <section
+            :if={@permissions != []}
+            id="permissions"
+            class="space-y-2 max-lg:order-first max-lg:-m-1 max-lg:max-h-[40dvh] max-lg:shrink-0 max-lg:overflow-y-auto max-lg:overscroll-contain max-lg:p-1"
+          >
             <h2 class="px-1 text-xs font-semibold uppercase tracking-wide text-base-content/60">
               Needs your decision
             </h2>

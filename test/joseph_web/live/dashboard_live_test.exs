@@ -142,6 +142,19 @@ defmodule JosephWeb.DashboardLiveTest do
     assert has_element?(view, "#tasks-panel #task-#{task.id}", "completed")
   end
 
+  test "the dashboard fills the screen and other pages scroll as documents", %{conn: conn} do
+    coordinator()
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    # The page itself does not scroll; the messages do, inside it.
+    assert has_element?(view, "#app.app-fill.overflow-hidden")
+    assert has_element?(view, "#app.app-fill #conversation #messages.overflow-y-auto")
+    assert has_element?(view, "#app.app-fill #conversation #message-form")
+
+    {:ok, settings, _html} = live(conn, ~p"/settings")
+    refute has_element?(settings, "#app.app-fill")
+  end
+
   test "the tasks button counts the tasks that wait for the user", %{conn: conn} do
     session = coordinator()
     {:ok, task} = Tasks.start_task(session, %{brief: "a", name: "fix-login"})

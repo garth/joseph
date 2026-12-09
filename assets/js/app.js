@@ -27,6 +27,7 @@ import topbar from "../vendor/topbar"
 import {ScrollBottom, Composer, LocalTime, Visibility} from "./hooks"
 import {TerminalHook} from "./terminal"
 import {Notifications, registerServiceWorker} from "./notifications"
+import {watchViewport} from "./viewport"
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 const liveSocket = new LiveSocket("/live", Socket, {
@@ -39,6 +40,9 @@ const liveSocket = new LiveSocket("/live", Socket, {
 topbar.config({barColors: {0: "#29d"}, shadowColor: "rgba(0, 0, 0, .3)"})
 window.addEventListener("phx:page-loading-start", _info => topbar.show(300))
 window.addEventListener("phx:page-loading-stop", _info => topbar.hide())
+
+// Keep the dashboard above the on-screen keyboard.
+watchViewport()
 
 // The service worker shows notifications and makes Joseph installable.
 window.addEventListener("load", () => registerServiceWorker())
