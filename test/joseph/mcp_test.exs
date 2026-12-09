@@ -68,7 +68,7 @@ defmodule Joseph.MCPTest do
       assert tool_names(coordinator) ==
                ~w(start_task list_tasks get_task read_task_log send_to_task cancel_task archive_task
                   notify_user
-                  promote_workspace list_artefacts)
+                  promote_workspace list_repos list_artefacts)
     end
 
     test "a worker gets reporting tools only", %{worker: worker} do

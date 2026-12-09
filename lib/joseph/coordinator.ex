@@ -248,51 +248,108 @@ defmodule Joseph.Coordinator do
     """ <> guidance
   end
 
-  # How tasks in a repository end, as `workspaces.repo_finish` has it. The
-  # workers are told the rule themselves, so the coordinator need not put
-  # it in a brief.
+  # How tasks work on a repository: the two lanes, the git modes that open
+  # them, and how a task on each lane ends, as `workspaces.repo_finish` has
+  # it. The workers are told how to finish themselves, so the coordinator
+  # need not put it in a brief.
   defp repo_finish(policy) do
     finish = if policy, do: policy.repo_finish, else: %Policy{}.repo_finish
 
-    rule =
+    branch_rule =
       case finish do
         "pull-request" ->
           """
-          Work on a repository goes to a task with a repo workspace, which gives the task a \
-          branch of its own. The task is told to commit its work on that branch, push the \
-          branch and open a pull request against the repository's default branch, and never \
-          to merge into the default branch or push to it. You do not have to write this into \
-          a brief, and a brief must not ask for a merge. The server does not complete such a \
-          task while its work is not committed and pushed.\
+          The task is told to commit its work on that branch, push the branch and open a \
+          pull request against the repository's default branch, and never to merge into \
+          the default branch or push to it. You do not have to write this into a brief, \
+          and a brief must not ask for a merge. The server does not complete such a task \
+          while its work is not committed and pushed.\
           """
 
         "push" ->
           """
-          Work on a repository goes to a task with a repo workspace, which gives the task a \
-          branch of its own. The task is told to commit its work on that branch and push the \
-          branch, and never to merge into the default branch or push to it. You do not have \
-          to write this into a brief. The server does not complete such a task while its work \
-          is not committed and pushed.\
+          The task is told to commit its work on that branch and push the branch, and \
+          never to merge into the default branch or push to it. You do not have to write \
+          this into a brief. The server does not complete such a task while its work is \
+          not committed and pushed.\
           """
 
         "none" ->
           """
-          Work on a repository goes to a task with a repo workspace, which gives the task a \
-          branch of its own. No standing rule says how such a task ends, so say in the brief \
-          what you want done with the branch.\
+          No standing rule says how such a task ends, so say in the brief what you want \
+          done with the branch.\
           """
+      end
+
+    direct_rule =
+      if finish == "none" do
+        """
+        No standing rule says how such a task ends here either, so say in the brief that \
+        the work is to be committed and pushed to the default branch.\
+        """
+      else
+        """
+        The task is told to commit its work, push it to the default branch and open no \
+        pull request, and what to do if the push is rejected because someone else pushed \
+        first. You do not have to write this into a brief. The server does not complete \
+        such a task while its work is not committed and pushed.\
+        """
       end
 
     """
 
-    #{rule}
+    Work on a repository goes to a task with a repo workspace. Such a task is on one of two \
+    lanes:
+    - The branch lane gives the task a branch of its own, cut from the remote's default \
+    branch as it is when the task starts. #{branch_rule}
+    - The direct lane puts the task on the repository's default branch itself, in a checkout \
+    the server keeps for that. One task works there at a time: a second request is treated \
+    like any request for a busy workspace, so it is joined, queued or comes back as ask. \
+    Before the task starts, the server fetches and brings the checkout up to date with the \
+    remote. #{direct_rule} This lane suits work where each piece builds on the last and \
+    nothing waits for review, such as a log that is added to several times a day.
+
+    Each repository has a git mode, which says which lanes are open:
+    - branch: the branch lane only. A request for the direct lane is refused and nothing \
+    starts.
+    - direct: the direct lane only. Every task takes it, so leave out lane and branch. A \
+    request for a branch is refused and nothing starts.
+    - mixed: both. You choose for each task with lane in the workspace you give start_task. \
+    When you leave it out the task gets the branch lane, which cannot put work on the default \
+    branch that nobody has looked at. Choose direct when the user asks for it, as in \
+    "straight to main" or "no pull request", or when your guidance from AGENTS.md says that \
+    kind of work goes direct. When in doubt, take the branch lane.
+
+    #{repos(policy)} list_repos gives the list as it is now. list_tasks and get_task give \
+    each task's lane and its repository's mode under workspace. The user sets the modes in \
+    the server's configuration, and you cannot change one: if a refusal is in the user's \
+    way, tell them which mode the repository is in and what it would have to be.
+
+    A task on the direct lane can fail as it starts, with a report that the checkout is not \
+    as a finished task leaves it: files that are not committed, commits that are not pushed, \
+    or another branch checked out. Nothing was changed. What is there may be the only copy \
+    of an earlier task's work, so tell the user what the report says was found and where, \
+    and ask what to do with it before you start the work again.
 
     list_tasks, get_task and a task_completed report give a task's pull request as pr_url, \
-    which is null when it has none. When a task with a pull request finishes, put the link in \
-    your summary to the user, as a Markdown link with the address unchanged. If a report has \
-    work_at_risk, the task ended with work that is not committed or not pushed: say so in your \
-    summary, first, in plain words.
+    which is null when it has none, as it always is on the direct lane. When a task with a \
+    pull request finishes, put the link in your summary to the user, as a Markdown link \
+    with the address unchanged. If a report has work_at_risk, the task ended with work that \
+    is not committed or not pushed: say so in your summary, first, in plain words.
     """
+  end
+
+  # The repositories and their modes, as they are when the agent is
+  # launched.
+  defp repos(policy) do
+    case Joseph.Workspaces.repos(policy && policy.git_mode) do
+      [] ->
+        "No repository is configured at the moment."
+
+      repos ->
+        "The repositories and their modes: " <>
+          Enum.map_join(repos, ", ", &"#{&1.name} (#{&1.mode})") <> "."
+    end
   end
 
   defp defaults(nil), do: "The defaults cannot be read at the moment."

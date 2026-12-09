@@ -28,6 +28,10 @@ Add the flake as an input of your host's flake and import the module:
             host = "joseph.example";
             origins = [ "https://joseph.example" ];
             repos.albaticket = "/home/garth/src/albaticket";
+            repos.fitness = {
+              path = "/home/garth/src/fitness";
+              mode = "direct";
+            };
             pushContact = "mailto:you@example.com";
             extraPackages = [ ];
           };
@@ -54,7 +58,7 @@ Add the flake as an input of your host's flake and import the module:
 | `paths.files` | `/var/lib/joseph/files` | Where each task's files area is made. The web app serves it at `/files`. |
 | `paths.vault` | `/var/lib/joseph/vault` | The vault: what is worth keeping, each kind in a folder of its own. Point a sync or backup tool at it. |
 | `paths.config` | `/var/lib/joseph/config` | The folder that holds the coordinator's `AGENTS.md`. |
-| `repos` | `{ }` | The repositories tasks may work on, as name and path of a checkout the user can write to. |
+| `repos` | `{ }` | The repositories tasks may work on, by name. Each is the path of a checkout the user can write to, or a set with that `path` and a `mode`: `branch`, `direct` or `mixed`. See [Git modes](#git-modes). |
 | `secretKeyBaseFile` | `null` | A file with the key that signs browser sessions and agents' tokens. When unset, a key is made on first start and kept in `/var/lib/joseph`. |
 | `pushContact` | `null` | A `mailto:` or `https:` address sent with notifications, so a push service can reach whoever runs the server. Some services refuse a made-up one. |
 | `extraPackages` | `[ ]` | Packages added to the `PATH` of the server and its agents. |
@@ -204,6 +208,7 @@ workspaces:
   default: scratch
   scratch_ttl: 7d
   repo_finish: pull-request # pull-request | push | none
+  git_mode: mixed          # branch | direct | mixed
 ---
 
 # How to coordinate
@@ -233,13 +238,14 @@ Standing rules about which harness, model and effort to use for which kind of wo
 | `workspaces.default` | Where a task works when the coordinator does not say: `scratch` or `none`. |
 | `workspaces.scratch_ttl` | How long a scratch area is kept after its task has finished: `7d`, `12h`, `30m`. |
 | `workspaces.repo_finish` | How a task in a repository has to end: `pull-request` (the default), `push` or `none`. See below. |
+| `workspaces.git_mode` | The git mode of a repository that names none in the server's configuration: `branch`, `direct` or `mixed` (the default). See [Git modes](#git-modes). |
 
 The coordinator chooses where each task works:
 
 | Workspace | What the task gets | What happens to it |
 | --- | --- | --- |
 | `scratch` | An empty directory. | Removed when the task is archived, or once the task has been finished for `scratch_ttl`. |
-| `repo` | A git worktree of a listed repository, on its own branch. | Removed when the task is archived. A worktree with work that is not committed is kept, and the branch always stays. |
+| `repo` | A place to work on a listed repository. On the branch lane it is a git worktree on a branch of its own. On the direct lane it is the default branch, in a clone that Joseph keeps. See [Git modes](#git-modes). | A worktree is removed when the task is archived. One with work that is not committed is kept, and the branch always stays. The direct lane's clone is kept for the next task. |
 | `named` | A directory in the vault, under `workspaces/`, with a name such as `research/espresso`. A later task that gives the same name works in the same directory. | Kept. Joseph never removes it; delete the directory yourself when you are done with it. |
 | `none` | Nothing, for a task that only uses tools. Its agent starts in an empty directory. | That directory is removed when the task is archived. |
 
@@ -284,9 +290,58 @@ A file that cannot be read as a schedule is left out, and the server's log says 
 
 Schedules do not fire yet. Joseph reads and checks the files, and the scheduler that runs them is still to be built. Until it is, a cron expression and a zone name are checked for their shape only.
 
+### Git modes
+
+A task works on a repository in one of two ways, called lanes:
+
+- On the branch lane the task gets a git worktree of the listed checkout, on a branch of its own. A new branch is cut from the remote's default branch as it is after a fetch, so a stale checkout does not give a task old files. If the fetch fails, the branch is cut from what the machine last saw of the remote, and in a repository with no remote from the checkout's current commit. The task ends by pushing its branch and opening a pull request.
+- On the direct lane the task works on the repository's default branch itself and ends by pushing to it, with no pull request. One task works there at a time.
+
+Each repository has a git mode that says which lanes are open:
+
+| Mode | What tasks do | Use it for |
+| --- | --- | --- |
+| `branch` | Every task takes the branch lane. A request for the direct lane is refused and nothing starts. | A repository whose changes should all go through a pull request. |
+| `direct` | Every task takes the direct lane. A request for a task branch is refused and nothing starts. | A repository where each piece of work builds on the last and nothing waits for review, such as a log that is added to several times a day. |
+| `mixed` | The coordinator chooses the lane for each task. A task takes the branch lane when the coordinator does not say, since that lane cannot put work on the default branch that nobody has looked at. | A repository that gets both kinds of work. |
+
+Set the mode with the repository, in the NixOS configuration:
+
+```nix
+services.joseph.repos = {
+  albaticket = "/home/garth/src/albaticket";   # no mode of its own
+  joseph = {
+    path = "/home/garth/src/joseph";
+    mode = "branch";
+  };
+  fitness = {
+    path = "/home/garth/src/fitness";
+    mode = "direct";
+  };
+};
+```
+
+Without NixOS, list the modes in `JOSEPH_REPO_MODES` beside `JOSEPH_REPOS`. A repository that names no mode has `workspaces.git_mode` from AGENTS.md, and that is `mixed` unless you set it. A repository given as a path alone, which was the only form before there were modes, is therefore `mixed`: set `branch` on any repository that must never be pushed to directly.
+
+The coordinator sees each repository's mode (`list_repos`, and its instructions list them when it starts) and each task's lane (`list_tasks` and `get_task`, under `workspace`). You can tell it which lane to use in a message, as in "log this straight to main", or write a rule in the text of AGENTS.md.
+
+#### The direct lane
+
+The direct lane does not use your checkout. Joseph makes a clone of the repository's remote (`origin`, or the first remote when there is no `origin`) at `<paths.workspaces>/<name>/direct` the first time a task needs it, and keeps it. A half-finished task therefore never leaves your own checkout dirty. A git worktree would not do here, because git does not let a worktree check out a branch that the main checkout already has. The repository must have a remote.
+
+Before a task's agent starts, the server fetches and moves the clone's default branch forward to where the remote has it. It only ever fast-forwards, and it only starts from a clone that is as a finished task leaves it: on the default branch, with nothing that is not committed and no commit the remote lacks. If it finds anything else, an earlier task left it behind and it may be the only copy of that work. The server then changes nothing, the task fails before its agent is launched, and the coordinator is told what was found and where, so that it can ask you. The same happens when the remote cannot be reached. To put it right, go to the folder and push or discard what is there, or have the coordinator send a task in a scratch workspace to do one or the other. If nothing in the clone is worth keeping, delete the folder, and Joseph clones it again for the next task.
+
+The default branch is the one the remote names as its default when the clone is made. If you rename the default branch, delete the clone.
+
+Only one session works in the clone at a time. A second request for the direct lane of the same repository is handled like any request for a busy workspace: `reuse` and `when_busy` decide whether it goes to the session already there as a message, waits as a session of its own, or comes back to you as a question. A session that waited gets its own fetch and fast-forward when it starts.
+
+The task is told to commit on the default branch and push with `git push origin <branch>`, and to open no pull request. If the push is rejected because someone else pushed first, it is told to run `git pull --rebase origin <branch>`, settle any conflict and push again, and never to force a push. `complete_task` is refused while the clone has changes that are not committed or commits that are not pushed, as on the branch lane, and the task's `pr_url` stays empty.
+
+After such a task completes, the server looks at the listed checkout, which is now behind. If it is on the default branch and has nothing that is not committed, the server fetches there and fast-forwards it. If it is on another branch or has changes of yours, it is left exactly as it is until you pull. The task's log says which happened (`checkout_caught_up`).
+
 ### How a task in a repository ends
 
-Work that exists only in a task's worktree can be lost, so there is a standing rule for every task in a repository. The task commits all of its work on its own branch, pushes the branch to `origin`, and opens a pull request against the repository's default branch, or updates the one the branch already has. It never merges into the default branch or pushes to it. Merging is yours to do, from the pull request.
+Work that exists only in a task's worktree can be lost, so there is a standing rule for every task in a repository. This section describes it for a task on a branch of its own; the direct lane's version is above. The task commits all of its work on its own branch, pushes the branch to `origin`, and opens a pull request against the repository's default branch, or updates the one the branch already has. It never merges into the default branch or pushes to it. Merging is yours to do, from the pull request.
 
 The server tells each such task the rule when it starts it, so the coordinator does not have to write it into a brief, and the server checks the worktree when the task calls `complete_task`:
 
@@ -312,6 +367,8 @@ To change the rule, set `workspaces.repo_finish` in the front matter of AGENTS.m
 | `none` | Nothing | Allowed, and named in the report |
 
 With `none`, say in the text of AGENTS.md, or in the conversation, what you want done with a task's branch, and the coordinator will put it in the brief. Rules that add to the standing one, such as a naming scheme for branches or who should review, go in the text too. If AGENTS.md cannot be read as a policy, `pull-request` applies, so a slip in the file does not switch the check off.
+
+`repo_finish` is about the branch lane. On the direct lane, `pull-request` and `push` both mean commit and push to the default branch, and `none` switches the rule and the check off there as well.
 
 Agents open pull requests with `gh`, so it has to be installed and logged in (`gh auth login`, or a `GH_TOKEN` in the service's environment) for the user the service runs as, and that user has to be able to push to `origin`.
 
@@ -346,6 +403,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_MCP_SOCKET` | The Unix socket that the `joseph` command talks to. |
 | `JOSEPH_CLI` | The path of the `joseph` command as agents see it. |
 | `JOSEPH_REPOS` | Repositories tasks may work on: `name=path:name=path`. |
+| `JOSEPH_REPO_MODES` | The git mode of any of those repositories that names one: `name=mode:name=mode`, where a mode is `branch`, `direct` or `mixed`. The server does not start with a mode it does not know or a name `JOSEPH_REPOS` does not list. |
 | `JOSEPH_PUSH_CONTACT` | The contact address sent with notifications. |
 | `JOSEPH_COORDINATOR` | `0` stops the coordinator from starting with the server. |
 
