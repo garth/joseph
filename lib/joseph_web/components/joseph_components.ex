@@ -74,10 +74,13 @@ defmodule JosephWeb.JosephComponents do
   Shows a picture from the conversation full screen, over the page.
 
   The `ImageViewer` hook opens it when a picture's link (`a.file-image`,
-  from `JosephWeb.Markdown`) is clicked, and fills in the picture. It is
-  the browser's to keep, so a change from the server neither closes it nor
-  empties it. The backdrop is dark in both themes. The padding keeps the
-  buttons clear of a phone's notch and home indicator.
+  from `JosephWeb.Markdown`) or a link to a picture (`a.file-view`) is
+  clicked, and fills in the picture. The buttons at the sides step through
+  the pictures and picture links of the same message; the hook shows them
+  when the message has more than one. It is the browser's to keep, so a
+  change from the server neither closes it nor empties it. The backdrop is
+  dark in both themes. The padding keeps the buttons clear of a phone's
+  notch and home indicator.
   """
   attr :id, :string, default: "image-viewer"
 
@@ -103,6 +106,28 @@ defmodule JosephWeb.JosephComponents do
             class="max-h-full max-w-full min-h-0 min-w-0 rounded-sm object-contain"
           />
         </div>
+        <button
+          type="button"
+          id={"#{@id}-previous"}
+          data-image-viewer-step="-1"
+          hidden
+          aria-label="Previous image"
+          title="Previous"
+          class="absolute left-[max(0.5rem,env(safe-area-inset-left))] top-1/2 grid size-11 -translate-y-1/2 cursor-pointer place-items-center rounded-full bg-[#11111b]/70 text-white ring-1 ring-white/20 transition hover:bg-[#313244] active:scale-95 disabled:cursor-default disabled:opacity-30 disabled:hover:bg-[#11111b]/70 disabled:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#cba6f7]"
+        >
+          <.icon name="hero-chevron-left" class="size-6" />
+        </button>
+        <button
+          type="button"
+          id={"#{@id}-next"}
+          data-image-viewer-step="1"
+          hidden
+          aria-label="Next image"
+          title="Next"
+          class="absolute right-[max(0.5rem,env(safe-area-inset-right))] top-1/2 grid size-11 -translate-y-1/2 cursor-pointer place-items-center rounded-full bg-[#11111b]/70 text-white ring-1 ring-white/20 transition hover:bg-[#313244] active:scale-95 disabled:cursor-default disabled:opacity-30 disabled:hover:bg-[#11111b]/70 disabled:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#cba6f7]"
+        >
+          <.icon name="hero-chevron-right" class="size-6" />
+        </button>
         <div class="absolute inset-x-0 top-0 flex items-center gap-2 pb-2 pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] pt-[max(0.5rem,env(safe-area-inset-top))]">
           <a
             id={"#{@id}-original"}
@@ -112,9 +137,18 @@ defmodule JosephWeb.JosephComponents do
           >
             Open original <.icon name="hero-arrow-top-right-on-square-mini" class="size-4" />
           </a>
+          <span
+            id={"#{@id}-count"}
+            data-image-viewer-count
+            hidden
+            aria-live="polite"
+            class="ml-auto px-2 text-sm tabular-nums text-[#cdd6f4]/70"
+          >
+          </span>
           <button
             type="button"
             id={"#{@id}-close"}
+            data-image-viewer-close
             autofocus
             aria-label="Close the image"
             title="Close"
@@ -462,6 +496,7 @@ defmodule JosephWeb.JosephComponents do
   attr :id, :string, required: true
   attr :at, :any, required: true
   attr :class, :any, default: nil
+  attr :full, :boolean, default: false, doc: "the date and the time to the second"
 
   def clock(assigns) do
     ~H"""
@@ -469,12 +504,57 @@ defmodule JosephWeb.JosephComponents do
       id={@id}
       phx-hook="LocalTime"
       datetime={DateTime.to_iso8601(@at)}
+      data-full={@full}
       class={["tabular-nums", @class]}
     >
-      {Calendar.strftime(@at, "%H:%M")} UTC
+      {Calendar.strftime(@at, if(@full, do: "%-d %b %Y %H:%M:%S", else: "%H:%M"))} UTC
     </time>
     """
   end
+
+  @doc """
+  How long something has run, from the instant `from` to the instant `to`.
+  Without `to` it is still running: the server writes the time so far and
+  the `Elapsed` hook counts on from `data-from` in the browser, so nothing
+  is sent for a tick. With `to` the text is the total and stays as it is.
+  """
+  attr :id, :string, required: true
+  attr :from, :any, required: true
+  attr :to, :any, default: nil
+  attr :class, :any, default: nil
+
+  def elapsed(assigns) do
+    seconds = max(DateTime.diff(assigns.to || DateTime.utc_now(), assigns.from), 0)
+    assigns = assign(assigns, :seconds, seconds)
+
+    ~H"""
+    <time
+      id={@id}
+      phx-hook="Elapsed"
+      datetime={"PT#{@seconds}S"}
+      data-from={DateTime.to_iso8601(@from)}
+      data-to={@to && DateTime.to_iso8601(@to)}
+      class={["tabular-nums", @class]}
+    >
+      {duration_label(@seconds)}
+    </time>
+    """
+  end
+
+  @doc """
+  A number of seconds in words: seconds in the first minute, then
+  "12 min", "1 h 05 min" and "2 d 3 h". The `Elapsed` hook writes the same.
+  """
+  def duration_label(seconds) when seconds < 60, do: "#{max(seconds, 0)} s"
+  def duration_label(seconds) when seconds < 3600, do: "#{div(seconds, 60)} min"
+
+  def duration_label(seconds) when seconds < 86_400 do
+    minutes = seconds |> rem(3600) |> div(60) |> Integer.to_string() |> String.pad_leading(2, "0")
+    "#{div(seconds, 3600)} h #{minutes} min"
+  end
+
+  def duration_label(seconds),
+    do: "#{div(seconds, 86_400)} d #{seconds |> rem(86_400) |> div(3600)} h"
 
   @doc """
   A file box with a plus in it, for putting something into a box. Heroicons
