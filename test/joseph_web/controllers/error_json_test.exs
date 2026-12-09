@@ -1,5 +1,6 @@
 defmodule JosephWeb.ErrorJSONTest do
-  use JosephWeb.ConnCase, async: true
+  # Rendering needs no database and no login.
+  use ExUnit.Case, async: true
 
   test "renders 404" do
     assert JosephWeb.ErrorJSON.render("404.json", %{}) == %{errors: %{detail: "Not Found"}}
