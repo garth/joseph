@@ -95,6 +95,91 @@ defmodule Joseph.HarnessTest do
       assert %Session{model_in_use: "claude-opus-5-5", effort_in_use: "low"} =
                Sessions.get_session(session.id)
     end
+
+    defp check(session) do
+      pid = GenServer.whereis(Server.via(session.id))
+      Kernel.send(pid, :check_agent)
+      # A call is answered after the message above has been handled.
+      Sessions.pending_permissions(session.id)
+    end
+
+    # A worker does its task in one turn and completes inside it, so no
+    # signal that ends a turn ever comes.
+    test "is recorded during a turn, with no signal, and followed when it changes" do
+      session = harness_session()
+      {:ok, _} = Sessions.send_input(session.id, %{body: "the brief", sender: "user"})
+      {:ok, %Session{status: "running"}} = Sessions.start(session.id)
+
+      # Nothing is known before the agent's first reply.
+      check(session)
+      assert %Session{model_in_use: nil, effort_in_use: nil} = Sessions.get_session(session.id)
+      refute "settings_in_use" in types(session)
+
+      Fake.runs_with(%{"model" => "claude-fable-5-2", "effort" => "medium"})
+      check(session)
+
+      assert %Session{model_in_use: "claude-fable-5-2", effort_in_use: "medium"} =
+               Sessions.get_session(session.id)
+
+      # The same again writes nothing.
+      check(session)
+      assert Enum.count(types(session), &(&1 == "settings_in_use")) == 1
+
+      # With both known the harness is asked once in a while, not every time.
+      Fake.runs_with(%{"model" => "claude-fable-5-2", "effort" => "high"})
+      check(session)
+      assert Sessions.get_session(session.id).effort_in_use == "medium"
+
+      Application.put_env(:joseph, :in_use_interval, 0)
+      on_exit(fn -> Application.delete_env(:joseph, :in_use_interval) end)
+      check(session)
+      assert Sessions.get_session(session.id).effort_in_use == "high"
+
+      # A session that is not in a turn is left alone.
+      :ok = Sessions.signal(session.id, "turn_ended", %{})
+      Fake.runs_with(%{"model" => "claude-opus-5-5"})
+      check(session)
+      assert Sessions.get_session(session.id).model_in_use == "claude-fable-5-2"
+    end
+
+    test "is read once more when the session closes" do
+      session = harness_session()
+      {:ok, _} = Sessions.send_input(session.id, %{body: "the brief", sender: "user"})
+      {:ok, %Session{status: "running"}} = Sessions.start(session.id)
+
+      Fake.runs_with(%{"model" => "claude-fable-5-2", "effort" => "medium"})
+
+      assert {:ok, %Session{status: "completed", model_in_use: "claude-fable-5-2"}} =
+               Sessions.set_status(session.id, "completed")
+
+      assert %Session{model_in_use: "claude-fable-5-2", effort_in_use: "medium"} =
+               Sessions.get_session(session.id)
+    end
+
+    test "backfill_in_use/0 fills in closed sessions the harness still knows about" do
+      known = harness_session()
+      {:ok, _} = Sessions.start(known.id)
+      {:ok, _} = Sessions.cancel(known.id)
+
+      never_started = harness_session()
+      {:ok, _} = Sessions.cancel(never_started.id)
+
+      # Nothing to find, nothing written.
+      assert Sessions.backfill_in_use() == 0
+      refute "settings_in_use" in types(known)
+
+      Fake.runs_with(%{"model" => "claude-opus-5-5", "effort" => "high"})
+      assert Sessions.backfill_in_use() == 1
+
+      assert %Session{model_in_use: "claude-opus-5-5", effort_in_use: "high", status: "cancelled"} =
+               Sessions.get_session(known.id)
+
+      assert %Session{model_in_use: nil} = Sessions.get_session(never_started.id)
+
+      # A second run has nothing left to do.
+      assert Sessions.backfill_in_use() == 0
+      assert Enum.count(types(known), &(&1 == "settings_in_use")) == 1
+    end
   end
 
   describe "start/2" do

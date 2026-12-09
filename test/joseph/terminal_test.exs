@@ -94,6 +94,139 @@ defmodule Joseph.TerminalTest do
     assert output_with(id, "\r720\r\n") =~ "720"
   end
 
+  describe "copying" do
+    test "the tmux server takes copies from programs", %{id: id} do
+      {:ok, _} = Terminal.attach(id, "a")
+      :ok = Terminal.input(id, "a", "tmux show-options -s set-clipboard\r")
+      assert output_with(id, "set-clipboard on") =~ "set-clipboard on"
+    end
+
+    test "text a program puts in a tmux buffer reaches the clients", %{id: id} do
+      {:ok, _} = Terminal.attach(id, "a")
+      other = attach_elsewhere(id, "b")
+
+      :ok =
+        Terminal.input(
+          id,
+          "a",
+          "printf 'copied %s\\nby buffer é' #{id} | tmux load-buffer -w -\r"
+        )
+
+      text = "copied #{id}\nby buffer é"
+      assert_receive {:terminal_clipboard, ^id, ^text}, 2_000
+      send(other, :stop)
+    end
+
+    test "text a program copies with OSC 52 reaches the clients", %{id: id} do
+      {:ok, _} = Terminal.attach(id, "a")
+      encoded = Base.encode64("by osc 52 #{id}")
+
+      :ok = Terminal.input(id, "a", "printf '\\033]52;c;#{encoded}\\007'\r")
+
+      text = "by osc 52 #{id}"
+      assert_receive {:terminal_clipboard, ^id, ^text}, 2_000
+    end
+
+    test "the same text copied twice at once is passed on once", %{id: id} do
+      {:ok, _} = Terminal.attach(id, "a")
+      encoded = Base.encode64("twice #{id}")
+
+      :ok =
+        Terminal.input(
+          id,
+          "a",
+          "printf 'twice #{id}' | tmux load-buffer -; printf '\\033]52;c;#{encoded}\\007'; echo done-$((1 + 1))\r"
+        )
+
+      text = "twice #{id}"
+      assert_receive {:terminal_clipboard, ^id, ^text}, 2_000
+      output_with(id, "done-2")
+      refute_receive {:terminal_clipboard, ^id, ^text}, 300
+    end
+
+    test "a message Joseph types into the session is not a copy", %{id: id, session: session} do
+      {:ok, _} = Terminal.attach(id, "a")
+
+      dir =
+        Path.join(System.tmp_dir!(), "joseph-term-submit-#{System.unique_integer([:positive])}")
+
+      File.mkdir_p!(dir)
+      on_exit(fn -> File.rm_rf!(dir) end)
+
+      :ok = Tmux.submit(session, "echo typed-$((2 + 3))", dir)
+
+      output_with(id, "typed-5")
+      refute_receive {:terminal_clipboard, ^id, _text}, 300
+    end
+
+    test "a copy that is too large is refused, and said to be", %{id: id} do
+      {:ok, _} = Terminal.attach(id, "a")
+
+      :ok =
+        Terminal.input(id, "a", "head -c 1000001 /dev/zero | tr '\\0' a | tmux load-buffer -\r")
+
+      assert_receive {:terminal_clipboard_refused, ^id, :too_large}, 5_000
+      refute_received {:terminal_clipboard, ^id, _text}
+    end
+  end
+
+  describe "pasting" do
+    test "a paste is typed as it is when the program has not asked for the marks", %{id: id} do
+      {:ok, _} = Terminal.attach(id, "a")
+      # With no echo, all that shows is what cat was given.
+      :ok = Terminal.input(id, "a", "stty -echo; echo ready; cat -v\r")
+      output_with(id, "ready\r\n")
+
+      assert :ok = Terminal.paste(id, "a", "one\ntwo\r\nthree\n")
+
+      assert output_with(id, "three\r\n") =~ "one\r\ntwo\r\nthree\r\n"
+    end
+
+    test "a paste goes between the marks when the program has asked for them", %{id: id} do
+      {:ok, _} = Terminal.attach(id, "a")
+      :ok = Terminal.input(id, "a", "stty -echo; printf '\\033[?2004h'; echo ready; cat -v\r")
+      output_with(id, "ready\r\n")
+
+      assert :ok = Terminal.paste(id, "a", "one\ntwo\e[201~ more\n")
+      :ok = Terminal.input(id, "a", "\r")
+
+      # The end mark in the text has gone, so the one that shows is the
+      # real one, after the last line.
+      assert output_with(id, "^[[201~\r\n") =~ "^[[200~one\r\ntwo more\r\n^[[201~\r\n"
+    end
+
+    test "a paste is in its place among what is typed", %{id: id} do
+      {:ok, _} = Terminal.attach(id, "a")
+      :ok = Terminal.input(id, "a", "stty -echo; echo ready; cat -v\r")
+      output_with(id, "ready\r\n")
+
+      :ok = Terminal.input(id, "a", "a")
+      :ok = Terminal.paste(id, "a", "b")
+      :ok = Terminal.input(id, "a", "c\r")
+
+      assert output_with(id, "c\r\n") =~ "abc\r\n"
+    end
+
+    test "only a client that may type can paste, and not too much", %{id: id} do
+      {:ok, _} = Terminal.attach(id, "a")
+      other = attach_elsewhere(id, "b")
+
+      assert {:error, :too_large} = Terminal.paste(id, "a", String.duplicate("a", 1_000_001))
+
+      :ok = Terminal.take_control(id, "b")
+      assert {:error, :locked} = Terminal.paste(id, "a", "x")
+      send(other, :stop)
+    end
+
+    test "the frame of a paste" do
+      assert Terminal.paste_frame("a\nb\r\nc", false) == "a\rb\rc"
+      assert Terminal.paste_frame("a\nb", true) == "\e[200~a\rb\e[201~"
+      # An end mark in the text, however it is hidden, does not survive.
+      assert Terminal.paste_frame("a\e[201~b", true) == "\e[200~ab\e[201~"
+      assert Terminal.paste_frame("a\e[20\e[201~1~b", true) == "\e[200~ab\e[201~"
+    end
+  end
+
   test "every client sees a resize", %{id: id} do
     {:ok, _} = Terminal.attach(id, "a")
 

@@ -62,7 +62,7 @@ defmodule Joseph.CLI do
   # A login link for a browser, as a QR code and as text. The optional
   # argument is the address the browser uses for the web app.
   def run(["login" | rest]) when length(rest) <= 1 do
-    case Signal.request("joseph/login", %{base: List.first(rest)}, token: "") do
+    case Signal.request("joseph/login", %{base: List.first(rest)}, token: "", wait: 2_000) do
       {:ok, %{"url" => url} = link} ->
         IO.puts("")
         Enum.each(Joseph.Auth.QR.lines(url), &IO.puts("  " <> &1))
