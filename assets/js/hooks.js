@@ -121,8 +121,63 @@ export const LocalTime = {
     const today = new Date().toDateString() === time.toDateString()
     const clock = time.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})
     const day = time.toLocaleDateString([], {day: "numeric", month: "short"})
-    this.el.textContent = today ? clock : `${day} ${clock}`
     this.el.title = time.toLocaleString()
+    // `data-full` asks for the date and the time to the second in the text.
+    this.el.textContent = "full" in this.el.dataset ? this.el.title : today ? clock : `${day} ${clock}`
+  },
+}
+
+// A length of time in words: seconds in the first minute, then "12 min",
+// "1 h 05 min" and "2 d 3 h". `duration_label/1` on the server writes
+// the same, for the page as it first arrives.
+export const duration = (seconds) => {
+  const s = Math.max(Math.floor(seconds), 0)
+  if (s < 60) return `${s} s`
+  const m = Math.floor(s / 60)
+  if (m < 60) return `${m} min`
+  const h = Math.floor(m / 60)
+  if (h < 24) return `${h} h ${String(m % 60).padStart(2, "0")} min`
+  return `${Math.floor(h / 24)} d ${h % 24} h`
+}
+
+// How long a task has run. The server gives the start in `data-from` and,
+// once the task has ended, the end in `data-to`, both as UTC instants.
+// Without an end the text counts up here, each second in the first minute
+// and each minute after that, with nothing sent by the server. Every tick
+// works the time out again from the clock, so a tab that was asleep or a
+// page that lost its connection is right again at once.
+export const Elapsed = {
+  mounted() {
+    this.wake = () => document.visibilityState === "visible" && this.show()
+    document.addEventListener("visibilitychange", this.wake)
+    this.show()
+  },
+  updated() {
+    this.show()
+  },
+  reconnected() {
+    this.show()
+  },
+  destroyed() {
+    clearTimeout(this.timer)
+    document.removeEventListener("visibilitychange", this.wake)
+  },
+  show() {
+    clearTimeout(this.timer)
+    const from = new Date(this.el.dataset.from)
+    if (isNaN(from)) return
+    const to = this.el.dataset.to ? new Date(this.el.dataset.to) : null
+    const ended = to && !isNaN(to)
+    const elapsed = Math.max((ended ? to : new Date()) - from, 0)
+    const seconds = Math.floor(elapsed / 1000)
+    this.el.textContent = duration(seconds)
+    this.el.dateTime = `PT${seconds}S`
+    this.el.title = ended
+      ? `Started ${from.toLocaleString()}, ended ${to.toLocaleString()}`
+      : `Started ${from.toLocaleString()}`
+    if (ended) return
+    const step = elapsed < 60000 ? 1000 : 60000
+    this.timer = setTimeout(() => this.show(), step - (elapsed % step) + 20)
   },
 }
 

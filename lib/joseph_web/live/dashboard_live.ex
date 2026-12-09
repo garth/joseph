@@ -573,7 +573,32 @@ defmodule JosephWeb.DashboardLive do
             <.icon name="hero-folder-mini" class="size-3.5" />
           </span>
           <span class="truncate">{@task.workspace || "no workspace"}</span>
-          <.clock id={"#{@id}-at"} at={@task.session.created_at} class="ml-auto shrink-0" />
+          <%!-- How long the task has run or took, then when it started. A
+          task that has not started says so and shows when it was created.
+          The words for a screen reader say which time is which. --%>
+          <span id={"#{@id}-times"} class="ml-auto flex shrink-0 items-center gap-1.5">
+            <%= cond do %>
+              <% @task.session.started_at -> %>
+                <span class="sr-only">
+                  {if @task.session.ended_at, do: "Took", else: "Running for"}
+                </span>
+                <.elapsed
+                  id={"#{@id}-elapsed"}
+                  from={@task.session.started_at}
+                  to={@task.session.ended_at}
+                  class="font-medium text-base-content/80"
+                />
+                <span aria-hidden="true">·</span>
+                <span class="sr-only">started</span>
+              <% @task.session.ended_at -> %>
+                <span class="sr-only">Never started, created</span>
+              <% true -> %>
+                <span id={"#{@id}-waiting"}>waiting to start</span>
+                <span aria-hidden="true">·</span>
+                <span class="sr-only">created</span>
+            <% end %>
+            <.clock id={"#{@id}-at"} at={@task.session.started_at || @task.session.created_at} />
+          </span>
         </p>
         <p
           :if={@task.session.harness}

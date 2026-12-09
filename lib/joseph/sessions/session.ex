@@ -56,6 +56,11 @@ defmodule Joseph.Sessions.Session do
     # terminal, `stalled` for a session in a turn whose agent shows no
     # sign of life. Any change of status clears it.
     field :attention, :string
+    # When the session left `queued` for `starting`, and when it became
+    # `completed`, `failed` or `cancelled`. A session that closed in the
+    # queue has an end and no start. Archiving changes neither.
+    field :started_at, :utc_datetime_usec
+    field :ended_at, :utc_datetime_usec
     field :archived_at, :utc_datetime_usec
 
     timestamps(type: :utc_datetime_usec, inserted_at: :created_at)
@@ -68,6 +73,27 @@ defmodule Joseph.Sessions.Session do
   def closed_statuses, do: @closed
 
   def closed?(%__MODULE__{status: status}), do: status in @closed
+
+  @doc """
+  How long the session has run, in whole seconds: from its start to its
+  end, or to `now` while it is open. This is time on the clock, so time
+  spent waiting for input or idle counts. `nil` for a session that never
+  started.
+  """
+  def duration(session, now \\ DateTime.utc_now())
+  def duration(%__MODULE__{started_at: nil}, _now), do: nil
+
+  def duration(%__MODULE__{started_at: started, ended_at: ended}, now),
+    do: max(DateTime.diff(ended || now, started), 0)
+
+  @doc """
+  How long the session waited in the queue before it started, in whole
+  seconds. `nil` for a session that never started.
+  """
+  def queued_for(%__MODULE__{started_at: nil}), do: nil
+
+  def queued_for(%__MODULE__{started_at: started, created_at: created}),
+    do: max(DateTime.diff(started, created), 0)
 
   @doc "Whether a session may move from status `from` to status `to`."
   def transition_allowed?(from, to), do: to in Map.get(@transitions, from, [])
