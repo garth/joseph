@@ -32,8 +32,9 @@ config :joseph, :push_req_options, plug: {Req.Test, Joseph.Push}
 config :joseph, :password_iterations, 1_000
 config :joseph, :workspaces, sweep_interval: nil
 
-# Tests read the schedule files when they choose to.
-config :joseph, :schedules, poll_interval: nil
+# Tests read the schedule files when they choose to, and fire the
+# schedules themselves.
+config :joseph, :schedules, poll_interval: nil, tick: nil
 
 # Tests never ask GitHub for a pull request. The test of the lookup puts a
 # script of its own here.

@@ -11,6 +11,9 @@ defmodule Joseph.Auth.Device do
     field :method, :string
     field :last_seen_at, :utc_datetime_usec
     field :revoked_at, :utc_datetime_usec
+    # The IANA zone the browser last reported, and when it did.
+    field :time_zone, :string
+    field :time_zone_at, :utc_datetime_usec
 
     timestamps(type: :utc_datetime_usec)
   end

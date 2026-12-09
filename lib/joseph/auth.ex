@@ -215,6 +215,55 @@ defmodule Joseph.Auth do
     :ok
   end
 
+  @doc """
+  Records the time zone a device's browser says it is in, an IANA name
+  such as `America/Toronto`. The browser is taken at its word only as far
+  as the time zone database knows the name: anything else is refused with
+  `{:error, :invalid_time_zone}` and what was recorded before stays.
+
+  The time of the report is kept too, so that the zone reported last can
+  be told from the others. It is written again at most once a minute
+  while the zone stays the same.
+  """
+  def report_time_zone(%Device{} = device, zone) do
+    now = DateTime.utc_now()
+
+    cond do
+      not Joseph.Schedules.Zone.valid?(zone) ->
+        {:error, :invalid_time_zone}
+
+      device.time_zone == zone and device.time_zone_at != nil and
+          DateTime.diff(now, device.time_zone_at) <= 60 ->
+        {:ok, device}
+
+      true ->
+        Repo.update_all(from(d in Device, where: d.id == ^device.id),
+          set: [time_zone: zone, time_zone_at: now]
+        )
+
+        {:ok, %{device | time_zone: zone, time_zone_at: now}}
+    end
+  end
+
+  @doc "The zone the device `id` last reported, or `nil`."
+  def time_zone(id) when is_binary(id) do
+    case Ecto.UUID.cast(id) do
+      {:ok, id} -> Repo.one(from d in Device, where: d.id == ^id, select: d.time_zone)
+      :error -> nil
+    end
+  end
+
+  @doc "The zone reported most recently by any device that can still log in, or `nil`."
+  def last_time_zone do
+    Repo.one(
+      from d in Device,
+        where: is_nil(d.revoked_at) and not is_nil(d.time_zone),
+        order_by: [desc: d.time_zone_at, desc: d.id],
+        limit: 1,
+        select: d.time_zone
+    )
+  end
+
   @doc "Devices that can still log in, most recently used first."
   def list_devices do
     Repo.all(

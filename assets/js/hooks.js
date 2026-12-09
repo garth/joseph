@@ -51,11 +51,27 @@ export const LocalTime = {
   },
 }
 
+// The browser's time zone as an IANA name, such as America/Toronto. The
+// server uses it for schedules the user asks for by the clock. A name
+// says what an offset cannot: when the clocks change there.
+export const timeZone = () => {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || null
+  } catch (_error) {
+    return null
+  }
+}
+
 // Tells the server whether this page is on screen, so that it need not
 // send a notification about something the user is looking at.
 export const Visibility = {
   mounted() {
-    this.report = () => this.pushEvent("visibility", {visible: document.visibilityState === "visible"})
+    // The time zone goes with it, because the device may have changed
+    // zone since the page connected.
+    this.report = () => this.pushEvent("visibility", {
+      visible: document.visibilityState === "visible",
+      time_zone: timeZone(),
+    })
     document.addEventListener("visibilitychange", this.report)
     this.report()
   },
