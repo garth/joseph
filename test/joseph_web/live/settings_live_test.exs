@@ -64,6 +64,142 @@ defmodule JosephWeb.SettingsLiveTest do
     refute has_element?(view, "#password-remove")
   end
 
+  describe "model and effort" do
+    alias Joseph.Preferences
+
+    setup do
+      Joseph.SessionHelpers.stop_sessions_on_exit()
+      on_exit(fn -> File.rm_rf!(Joseph.Paths.get(:config)) end)
+      :ok
+    end
+
+    defp save(view, scope, params) do
+      view |> form("##{scope}-form", agent: params) |> render_submit()
+    end
+
+    test "offers what the harness takes, for the operator and for session agents",
+         %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/settings")
+
+      for scope <- ~w(coordinator tasks) do
+        {:ok, options} = Joseph.Harness.options("claude-code")
+
+        for model <- options.models do
+          assert has_element?(view, ~s(##{scope}-model option[value="#{model}"]))
+        end
+
+        for effort <- options.efforts do
+          assert has_element?(view, ~s(##{scope}-effort option[value="#{effort}"]))
+        end
+
+        assert has_element?(view, ~s(##{scope}-model option[value=""][selected]), "the harness")
+        assert has_element?(view, ~s(##{scope}-effort option[value=""][selected]), "the harness")
+        refute has_element?(view, "##{scope}-clear")
+      end
+
+      assert has_element?(view, "#coordinator-note", "next conversation")
+      assert has_element?(view, "#tasks-note", "next task")
+      assert has_element?(view, "#tasks-note", "already running are not changed")
+    end
+
+    test "the default entry says what AGENTS.md gives", %{conn: conn} do
+      File.mkdir_p!(Joseph.Paths.get(:config))
+
+      File.write!(
+        Joseph.Policy.path(),
+        "---\ndelegation:\n  default_model: sonnet\ncoordinator:\n  effort: high\n---\n"
+      )
+
+      {:ok, view, _html} = live(conn, ~p"/settings")
+
+      assert has_element?(view, ~s(#tasks-model option[value=""]), "sonnet, from AGENTS.md")
+      assert has_element?(view, ~s(#tasks-effort option[value=""]), "the harness chooses")
+      assert has_element?(view, ~s(#coordinator-effort option[value=""]), "high, from AGENTS.md")
+    end
+
+    test "saves a choice, shows it again and clears it", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/settings")
+
+      save(view, "tasks", %{model: "haiku", effort: "medium"})
+      assert Preferences.get(:tasks) == %{model: "haiku", effort: "medium"}
+      assert Preferences.get(:coordinator) == %{model: nil, effort: nil}
+      assert render(view) =~ "applies from the next task"
+
+      save(view, "coordinator", %{model: "opus", effort: ""})
+      assert Preferences.get(:coordinator) == %{model: "opus", effort: nil}
+      assert render(view) =~ "applies from the next conversation"
+
+      # A page opened afresh shows what was saved.
+      {:ok, view, _html} = live(conn, ~p"/settings")
+      assert has_element?(view, ~s(#tasks-model option[value="haiku"][selected]))
+      assert has_element?(view, ~s(#tasks-effort option[value="medium"][selected]))
+      assert has_element?(view, ~s(#coordinator-model option[value="opus"][selected]))
+
+      view |> form("#tasks-form") |> render_submit(%{clear: "true"})
+      assert Preferences.get(:tasks) == %{model: nil, effort: nil}
+      assert Preferences.get(:coordinator) == %{model: "opus", effort: nil}
+      refute has_element?(view, "#tasks-clear")
+
+      save(view, "coordinator", %{model: "", effort: ""})
+      assert Preferences.get(:coordinator) == %{model: nil, effort: nil}
+    end
+
+    test "takes a full model name, and says what is wrong with one it cannot take",
+         %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/settings")
+      refute has_element?(view, "#tasks-model-name")
+
+      view |> form("#tasks-form", agent: %{model: "~other"}) |> render_change()
+      assert has_element?(view, "#tasks-model-name")
+
+      save(view, "tasks", %{model: "~other", model_name: "  "})
+      assert has_element?(view, "#tasks-error", "full name")
+
+      save(view, "tasks", %{model: "~other", model_name: "gpt-9"})
+      assert has_element?(view, "#tasks-error", "has no model called gpt-9")
+      assert has_element?(view, "#tasks-error", "fable, opus, sonnet, haiku")
+      # What was typed is still there to put right.
+      assert has_element?(view, ~s(#tasks-model-name[value="gpt-9"]))
+      assert Preferences.get(:tasks) == %{model: nil, effort: nil}
+
+      save(view, "tasks", %{model: "~other", model_name: "claude-opus-5-5", effort: "high"})
+      refute has_element?(view, "#tasks-error")
+      assert Preferences.get(:tasks) == %{model: "claude-opus-5-5", effort: "high"}
+      assert has_element?(view, ~s(#tasks-model option[value="~other"][selected]))
+      assert has_element?(view, ~s(#tasks-model-name[value="claude-opus-5-5"]))
+    end
+
+    test "the next task and the next conversation use what was saved", %{conn: conn} do
+      {:ok, first} = Joseph.Coordinator.ensure_started()
+      {:ok, view, _html} = live(conn, ~p"/settings")
+      assert has_element?(view, "#coordinator-state", "the harness's own choice of model")
+
+      save(view, "tasks", %{model: "sonnet", effort: "low"})
+      save(view, "coordinator", %{model: "opus", effort: "max"})
+
+      assert {:ok, %{model: "sonnet", effort: "low"}} =
+               Joseph.Tasks.start_task(first, %{brief: "a"})
+
+      # The conversation in progress is as it was, and the page says so.
+      assert %{model: nil, effort: nil} = Joseph.Sessions.get_session(first.id)
+      assert has_element?(view, "#coordinator-state", "the harness's own choice of model")
+
+      {:ok, dashboard, _html} = live(conn, ~p"/")
+      dashboard |> element("#new-conversation") |> render_click()
+
+      assert %{model: "opus", effort: "max"} = Joseph.Sessions.coordinator()
+    end
+
+    test "says so when AGENTS.md cannot be read", %{conn: conn} do
+      File.mkdir_p!(Joseph.Paths.get(:config))
+      File.write!(Joseph.Policy.path(), "---\ndelegation:\n  when_busy: panic\n---\n")
+
+      {:ok, view, _html} = live(conn, ~p"/settings")
+      assert has_element?(view, "#agents-error", "AGENTS.md")
+      refute has_element?(view, "#tasks-form")
+    end
+  end
+
   test "notifications follow what the browser reports", %{conn: conn, device: device} do
     {:ok, view, _html} = live(conn, ~p"/settings")
     assert has_element?(view, "#notifications[phx-hook=Notifications]")

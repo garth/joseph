@@ -202,6 +202,8 @@ interrupts:
 
 `start_task` takes optional `harness`, `model` and `effort`. Each adapter lists the models and effort levels it takes, and the server checks a request against that list before it creates anything, so a value the harness does not take is an error that names the choices. What the request leaves out comes from `delegation.default_harness`, `default_model` and `default_effort`. The default model and effort belong to the default harness and are not carried over to another. The word `default` in a request asks for the harness's own choice in place of the policy's. `coordinator.harness`, `coordinator.model` and `coordinator.effort` set the same three for the coordinator's own session. A policy that names a model or effort its harness does not take is invalid.
 
+The user can also choose the model and effort in the web app's settings, for the coordinator and for tasks. The choices are offered from what the adapter lists and are checked the same way before they are saved. They are kept in the database (`preferences`, one row for each of `coordinator.model`, `coordinator.effort`, `delegation.default_model` and `delegation.default_effort`) and come before the policy file, one setting at a time. So a task is launched with what the request names, then what was chosen in the app, then the policy file, then the harness's own choice. A choice for tasks applies from the next task and one for the coordinator from the next conversation. The harness is not chosen in the app. A saved value that the configured harness no longer takes is passed over.
+
 A session keeps the harness, model and effort it was launched with. When a request would join the session in its workspace and names a harness, model or effort that session is not running with, the server does not join it and does not start a second session: the decision is `ask`, the rule says which of them differ, and the coordinator asks the user. Only what the request names is compared, so a request that names nothing always joins, whatever the defaults are.
 
 Standing rules about which harness, model and effort suit which kind of work are judgement, so they live in the body of AGENTS.md in plain language ("use the cheapest model for README edits, the highest effort for anything touching the scheduler"). The coordinator's instructions list the harnesses, what each takes and the policy's defaults, so that it can follow such a rule when it calls `start_task`. What the user asks for in a message comes before a rule.
@@ -427,6 +429,8 @@ Six core tables in SQLite; the event log is the source of truth and everything e
 | `config_changes` | id, files, diff, reason, origin\_chain, tier, status (proposed / approved / applied / rolled\_back), approved\_by, git\_sha |
 
 Supporting tables: `schedules` (index of the files in `vault/schedules/`, last and next run, failure count), `approvals` (request, resolved\_by, device, signature), `memory` (key, value, source).
+
+Choices made in the web app: `preferences` (key, value), which holds the model and effort chosen for the coordinator and for tasks.
 
 Login and notifications: `devices` (id, name, token\_hash, method (link / password), last\_seen\_at, revoked\_at), `login_links` (token\_hash, code\_hash, expires\_at, used\_at), `credentials` (the password's hash, salt and iteration count; one row at most), `push_subscriptions` (id, device\_id, endpoint, p256dh, auth) and `push_keys` (the server's push key pair; one row at most). These are not rebuilt from the event log.
 

@@ -14,6 +14,7 @@ defmodule Joseph.Coordinator do
   """
 
   alias Joseph.Policy
+  alias Joseph.Preferences
   alias Joseph.Sessions
   alias Joseph.Sessions.Session
 
@@ -30,7 +31,7 @@ defmodule Joseph.Coordinator do
   end
 
   defp create do
-    with {:ok, policy} <- Policy.load(),
+    with {:ok, policy} <- Preferences.policy(),
          {:ok, session} <-
            Sessions.create_session(%{
              kind: "coordinator",
@@ -100,7 +101,7 @@ defmodule Joseph.Coordinator do
   """
   def instructions(session \\ nil) do
     policy =
-      case Policy.load() do
+      case Preferences.policy() do
         {:ok, %Policy{} = policy} -> policy
         _ -> nil
       end
@@ -299,7 +300,10 @@ defmodule Joseph.Coordinator do
 
   defp defaults(%Policy{} = policy) do
     "The defaults are the #{policy.default_harness} harness, " <>
-      "#{chosen("model", policy.default_model)} and #{chosen("effort", policy.default_effort)}."
+      "#{chosen("model", policy.default_model)} and #{chosen("effort", policy.default_effort)}. " <>
+      "The user can change the default model and effort in the app's settings at any time, " <>
+      "so these are the defaults as this conversation starts. get_task shows what a task " <>
+      "was launched with."
   end
 
   defp own_settings(%Session{harness: harness} = session) when is_binary(harness) do
