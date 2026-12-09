@@ -220,6 +220,8 @@ The task's page in the web app does not show this log. It shows the terminal and
 
 The terminal on a task's page is the agent's own. Any number of browsers can watch it. **Take control** makes yours the only one that can type and resize until you release it. Hold Shift to select text with the mouse when the program in the terminal is using the mouse itself.
 
+The wheel or a trackpad scrolls the terminal one line for each line's height of movement, about as far as it would scroll the page. Where the program uses the mouse, as Claude Code does in its fullscreen mode, the scrolling is sent to the program and it scrolls its own history; hold Shift to keep it from the program. Otherwise it moves the scrollback the page holds, or is sent as arrow keys to a full-screen program that does not use the mouse. A hard flick is held to a page at once and five pages a second. The server starts Claude Code with `wheelScrollAccelerationEnabled` set to `false`, so that it scrolls one line for each step and does not speed up on top of that; an agent started before this was added keeps the faster scrolling until it is started again. Another program may scroll several lines for each step, as `less` and Vim do.
+
 Copy and paste work with the browser's clipboard:
 
 - Claude Code uses the mouse itself. Drag over text in it and it copies the selection when you let go; the server passes the copy on to your browser's clipboard, and the bar above the terminal says how many characters were copied. Anything else a program in the terminal copies, to a tmux buffer or with an OSC 52 sequence, arrives the same way.
