@@ -103,14 +103,28 @@ Once logged in, open **Settings** and set a password of at least 10 characters. 
 
 ### Model and effort
 
-**Settings** has a **Model and effort** section with two groups: **Operator**, for the coordinator you talk to, and **Session agents**, for the agents tasks run in. Each has a model and an effort level, chosen from what the harness takes. For Claude Code, **Another model** takes a full model name beginning `claude-`. A name the harness does not take is refused, with the choices.
+**Settings** has a **Model and effort** section with two groups: **Joseph**, for the agent you talk to, and **Session agents**, for the agents it starts for tasks. Each has a model and an effort level, chosen from what the harness takes. For Claude Code, **Another model** takes a full model name beginning `claude-`. A name the harness does not take is refused, with the choices.
 
 What you choose is kept in the database and comes before `AGENTS.md`. **Default** means what `AGENTS.md` says (`coordinator.model` and `coordinator.effort`, `delegation.default_model` and `default_effort`), or the harness's own choice where it says nothing; the entry tells you which. **Back to the defaults** clears a group. The harness itself is still set in `AGENTS.md`.
 
-- Session agents: the next task started without a model or effort of its own uses the new values. Tasks already running are not changed. A task you ask the coordinator to run on a particular model or effort still gets that.
-- Operator: a conversation keeps what it was started with, so a change applies from the next one. **Reset conversation** on the front page starts it.
+- Session agents: the next task started without a model or effort of its own uses the new values. Tasks already running are not changed. A task you ask Joseph to run on a particular model or effort still gets that, and so does one that a rule in `AGENTS.md` covers.
+- Joseph: a conversation keeps what it was started with, so a change applies from the next one. **Reset conversation** on the front page starts it.
 
 If the harness in `AGENTS.md` is changed to one that does not take a saved value, the value is passed over and the page says so.
+
+The page sets defaults. Two things come before them for a task:
+
+- What you ask for in the conversation: "run this one on opus at high effort". Joseph passes that model and effort to `start_task` for that task alone.
+- A rule in the text of `AGENTS.md`, below the front matter. Joseph reads the text when a conversation starts and passes the model and effort a rule names when it starts work of that kind. For example:
+
+  ```markdown
+  # Which harness, model and effort
+
+  - Use haiku at low effort for documentation.
+  - Use opus at high effort for coding.
+  ```
+
+A rule is plain language, so it holds as far as Joseph can tell which kind of work a request is. The order for a task is: what you ask for in a message, a rule in `AGENTS.md`, the choice on this page, `default_model` and `default_effort` in the front matter of `AGENTS.md`, then the harness's own choice. See [Delegation policy: AGENTS.md](#delegation-policy-agentsmd) for more on rules.
 
 ### Logging out
 
