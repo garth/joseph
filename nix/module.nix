@@ -66,11 +66,11 @@ let
           each piece of work builds on the last, such as a log. The
           repository needs a remote.
 
-          `mixed`: both, and the coordinator chooses for each task. A
-          task gets a branch of its own unless the coordinator asks for
+          `mixed`: both, and Joseph chooses for each task. A
+          task gets a branch of its own unless Joseph asks for
           the default branch.
 
-          `null` leaves it to `workspaces.git_mode` in the coordinator's
+          `null` leaves it to `workspaces.git_mode` in Joseph's
           AGENTS.md, which is `mixed` unless set.
         '';
       };
@@ -117,7 +117,7 @@ let
 in
 {
   options.services.joseph = {
-    enable = mkEnableOption "Joseph, a coordinating agent that delegates work to sessions";
+    enable = mkEnableOption "Joseph, an agent that delegates work to sessions";
 
     package = mkOption {
       type = types.package;
@@ -144,8 +144,9 @@ in
       type = types.str;
       default = "127.0.0.1";
       description = ''
-        The address the web app listens on. Joseph has no login of its
-        own, so only open it to a network you trust.
+        The address the web app listens on. Every page needs a logged-in
+        browser, but the app speaks plain HTTP, so open it only to a
+        network you trust or put a proxy that handles HTTPS in front.
       '';
     };
 
@@ -196,7 +197,10 @@ in
       workspaces = mkOption {
         type = types.path;
         default = "/var/lib/joseph/workspaces";
-        description = "Where the git worktrees of tasks are made.";
+        description = ''
+          Where the git worktrees of tasks are made, and the clone that
+          each repository's direct lane works in.
+        '';
       };
       files = mkOption {
         type = types.path;
@@ -210,15 +214,16 @@ in
         type = types.path;
         default = "/var/lib/joseph/vault";
         description = ''
-          The vault: what is worth keeping, such as named workspaces, each
-          kind in a folder of its own. Point a sync or backup tool at it.
+          The vault: what is worth keeping (named workspaces, artefacts
+          and schedules), each kind in a folder of its own. Point a sync
+          or backup tool at it.
         '';
       };
       config = mkOption {
         type = types.path;
         default = "/var/lib/joseph/config";
         description = ''
-          The runtime configuration folder, which holds the coordinator's
+          The runtime configuration folder, which holds Joseph's
           AGENTS.md. Point it at the `config/` folder of a writable
           checkout of your host repository, not at a copy in the Nix store.
         '';
@@ -246,7 +251,7 @@ in
         the user can write to, given as its path, or as a set with the
         `path` and a `mode` that says how tasks work on the repository:
         `branch`, `direct` or `mixed`. A repository given as a path alone
-        has the mode in `workspaces.git_mode` of the coordinator's
+        has the mode in `workspaces.git_mode` of Joseph's
         AGENTS.md, which is `mixed` unless set.
       '';
     };
@@ -283,7 +288,13 @@ in
     environment = mkOption {
       type = types.attrsOf types.str;
       default = { };
-      description = "Further environment variables for the server and its agents.";
+      example = lib.literalExpression ''{ JOSEPH_DEFAULT_TIME_ZONE = "America/Toronto"; }'';
+      description = ''
+        Further environment variables for the server and its agents.
+        `JOSEPH_DEFAULT_TIME_ZONE`, which has no option of its own, is
+        the IANA zone a schedule is made in when no browser has reported
+        one.
+      '';
     };
   };
 

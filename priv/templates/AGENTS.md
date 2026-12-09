@@ -9,7 +9,6 @@ delegation:
 workspaces:
   default: scratch
   scratch_ttl: 7d
-  repo_mode: worktree
   repo_finish: pull-request # pull-request | push | none
   git_mode: mixed          # branch | direct | mixed, for a repository that names none
 ---
