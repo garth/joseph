@@ -19,6 +19,15 @@ defmodule Joseph.Schedules.Schedule do
       Check for outdated packages and open a PR if the tests pass.
 
   Exactly one of `when`, `every` and `at` is needed, and so is the text.
+
+  `when` is a cron expression (`Joseph.Schedules.Cron`) and `at` a date
+  and time, and both are times on the clock in the zone `tz`, which is an
+  IANA name. The schedule keeps that zone: `0 21 * * *` with `tz:
+  America/Toronto` fires at 21:00 in Toronto all year, whatever zone the
+  server's machine or the user's browser is in. An `at` that ends in `Z`
+  (`2026-12-20T14:00:00Z`) is an instant in UTC and `every` is an
+  interval, and `tz` means nothing to either.
+
   Everything else has a default: `tz` is `Etc/UTC`, `action` is
   `new-session`, `overlap` is `skip`, `missed` is `run-once`, `report` is
   `digest` and `paused` is `false`. `harness` and `workspace` default to
@@ -28,11 +37,9 @@ defmodule Joseph.Schedules.Schedule do
   given, and then it has to match the file's name. A key that is not
   listed here is a mistake, so a misspelt one does not pass unnoticed.
 
-  This module checks the shape of a file and nothing about time. A `when`
-  must look like a cron expression of five fields and a `tz` like a zone
-  name, but whether the expression means anything and whether the zone
-  exists is for the scheduler to say, since it is the scheduler that has
-  the means to know.
+  A `when` has to be an expression cron understands and a `tz` a zone the
+  time zone database has (`Joseph.Schedules.Zone`), so a file that passes
+  here can be given a next firing (`Joseph.Schedules.Timing`).
   """
 
   @actions ~w(new-session send-to-session)
@@ -60,8 +67,9 @@ defmodule Joseph.Schedules.Schedule do
   ]
 
   @typedoc """
-  `trigger` is `{:cron, expression}`, `{:every, seconds}` or
-  `{:at, naive_datetime}`, the last being a time on the clock in `tz`.
+  `trigger` is `{:cron, expression}`, `{:every, seconds}`,
+  `{:at, naive_datetime}`, a time on the clock in `tz`, or
+  `{:at, datetime}`, an instant in UTC.
   `workspace` is what `Joseph.Tasks.delegate/2` takes, or `nil`. `version`
   is a short hash of the file, which changes when the file does.
   """
@@ -171,19 +179,18 @@ defmodule Joseph.Schedules.Schedule do
   defp cron(value) when is_binary(value) do
     fields = String.split(value)
 
-    if length(fields) == 5 and Enum.all?(fields, &Regex.match?(~r/\A[A-Za-z0-9*\/,-]+\z/, &1)) do
-      {:ok, {:cron, Enum.join(fields, " ")}}
-    else
-      not_cron(value)
+    case Joseph.Schedules.Cron.parse(value) do
+      {:ok, _cron} -> {:ok, {:cron, Enum.join(fields, " ")}}
+      {:error, problem} -> not_cron(value, problem)
     end
   end
 
-  defp cron(value), do: not_cron(value)
+  defp cron(value), do: not_cron(value, nil)
 
-  defp not_cron(value) do
+  defp not_cron(value, problem) do
     {:error,
      "when must be a cron expression of five fields, such as \"0 7 * * MON\", " <>
-       "not #{inspect(value)}"}
+       "not #{inspect(value)}" <> if(problem, do: ": #{problem}", else: "")}
   end
 
   @units %{"s" => 1, "m" => 60, "h" => 3600, "d" => 86_400}
@@ -198,34 +205,35 @@ defmodule Joseph.Schedules.Schedule do
     end
   end
 
-  # A time on the clock in the schedule's zone, so it carries no offset of
-  # its own.
+  # A time on the clock in the schedule's zone, which carries no offset of
+  # its own, or an instant in UTC, which ends in Z.
   defp at(value) do
     with true <- is_binary(value),
-         [_, date, time, seconds] <-
-           Regex.run(~r/\A(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(:\d{2}|)\z/, value),
+         [_, date, time, seconds, utc] <-
+           Regex.run(~r/\A(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(:\d{2}|)(Z|)\z/, value),
          {:ok, at} <-
            NaiveDateTime.from_iso8601(
              "#{date}T#{time}#{if seconds == "", do: ":00", else: seconds}"
            ) do
-      {:ok, {:at, at}}
+      {:ok, {:at, if(utc == "Z", do: DateTime.from_naive!(at, "Etc/UTC"), else: at)}}
     else
       _ ->
         {:error,
          "at must be a date and time such as 2026-12-20T09:00, with no offset " <>
-           "(tz says which zone it is in), not #{inspect(value)}"}
+           "(tz says which zone it is in), or an instant in UTC such as " <>
+           "2026-12-20T14:00:00Z, not #{inspect(value)}"}
     end
   end
 
   defp zone(data) do
     value = Map.get(data, "tz", "Etc/UTC")
 
-    if is_binary(value) and
-         Regex.match?(~r/\A[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+)*\z/, value) do
+    if Joseph.Schedules.Zone.valid?(value) do
       {:ok, value}
     else
       {:error,
-       "tz must be the name of a time zone, such as America/Toronto, not #{inspect(value)}"}
+       "tz must be the name of a time zone in the IANA database, such as " <>
+         "America/Toronto, not #{inspect(value)}"}
     end
   end
 

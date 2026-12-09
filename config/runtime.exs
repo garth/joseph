@@ -80,6 +80,11 @@ if config_env() != :test do
   # JOSEPH_COORDINATOR=0 turns that off.
   if System.get_env("JOSEPH_COORDINATOR") == "0",
     do: config(:joseph, :coordinator, autostart: false)
+
+  # The zone a schedule is made in when no browser has reported one. It
+  # is an IANA name, and it is not the machine's zone, which is never read.
+  if zone = System.get_env("JOSEPH_DEFAULT_TIME_ZONE"),
+    do: config(:joseph, :default_time_zone, zone)
 end
 
 # `joseph mcp`, `joseph signal` and `joseph permission` run from the release
