@@ -92,8 +92,10 @@ defmodule JosephWeb.SessionLive do
         >
           <.icon name="hero-folder-mini" class="size-4" />
           <span class="font-medium">{workspace_label(@workspace)}</span>
-          <code class="rounded bg-base-300/60 px-1.5 py-0.5">{@workspace.path}</code>
-          <span :if={@workspace.removed_at} class="text-warning">removed</span>
+          <code :if={@workspace.path} class="rounded bg-base-300/60 px-1.5 py-0.5">
+            {@workspace.path}
+          </code>
+          <span :if={@workspace.path && @workspace.removed_at} class="text-warning">removed</span>
         </p>
 
         <p :if={@session.pr_url} class="flex">

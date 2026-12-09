@@ -35,6 +35,8 @@ end
 # Data locations. JOSEPH_RUNTIME_DIR holds per-session files for harnesses,
 # JOSEPH_SCRATCH_DIR holds scratch areas and JOSEPH_WORKSPACES_DIR holds git
 # worktrees. JOSEPH_CONFIG_DIR holds the runtime configuration (AGENTS.md).
+# JOSEPH_VAULT_DIR is the vault: what is worth keeping, such as named
+# workspaces. Point a sync or backup tool at it.
 #
 # JOSEPH_REPOS lists the repositories tasks may work on, as name=path pairs
 # separated by colons: albaticket=/srv/git/albaticket:joseph=/srv/git/joseph
@@ -52,7 +54,8 @@ if config_env() != :test do
     files: System.get_env("JOSEPH_FILES_DIR") || Path.join([data_dir, name, "files"]),
     config:
       System.get_env("JOSEPH_CONFIG_DIR") ||
-        Path.join([System.get_env("XDG_CONFIG_HOME") || Path.expand("~/.config"), name])
+        Path.join([System.get_env("XDG_CONFIG_HOME") || Path.expand("~/.config"), name]),
+    vault: System.get_env("JOSEPH_VAULT_DIR") || Path.join([data_dir, name, "vault"])
 
   if repos = System.get_env("JOSEPH_REPOS") do
     config :joseph,

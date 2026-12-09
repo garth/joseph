@@ -1,0 +1,126 @@
+defmodule Joseph.VaultTest do
+  use ExUnit.Case
+
+  alias Joseph.Paths
+  alias Joseph.Vault
+
+  setup do
+    on_exit(fn -> File.rm_rf!(Paths.get(:vault)) end)
+    :ok
+  end
+
+  describe "dir/1" do
+    test "is a folder of the vault, made when asked for" do
+      dir = Vault.dir(:artefacts)
+
+      assert dir == Path.join(Paths.get(:vault), "artefacts")
+      assert File.dir?(dir)
+    end
+
+    test "can be put somewhere else" do
+      elsewhere = Path.join(System.tmp_dir!(), "joseph-test/elsewhere")
+      Application.put_env(:joseph, :vault_folders, artefacts: elsewhere)
+
+      on_exit(fn ->
+        Application.delete_env(:joseph, :vault_folders)
+        File.rm_rf!(elsewhere)
+      end)
+
+      assert Vault.dir(:artefacts) == elsewhere
+      assert Vault.dir(:digests) == Path.join(Paths.get(:vault), "digests")
+    end
+
+    test "ensure!/0 makes every folder" do
+      Vault.ensure!()
+
+      for folder <- Vault.folders() do
+        assert File.dir?(Path.join(Paths.get(:vault), Atom.to_string(folder)))
+      end
+    end
+  end
+
+  describe "resolve/2" do
+    test "gives the path of a file inside the folder" do
+      assert {:ok, path} = Vault.resolve(:digests, "2026/12-08.md")
+      assert path == Path.join(Paths.get(:vault), "digests/2026/12-08.md")
+    end
+
+    test "refuses a path that leaves the folder" do
+      for path <- ["../secret", "a/../../b", "/etc/passwd", "", "a//b", "a/./b", "a/"] do
+        assert Vault.resolve(:digests, path) == {:error, :invalid_path}
+      end
+    end
+
+    test "refuses a path that passes through a link" do
+      outside = Path.join(System.tmp_dir!(), "joseph-test/outside")
+      File.mkdir_p!(outside)
+      on_exit(fn -> File.rm_rf!(outside) end)
+
+      File.ln_s!(outside, Path.join(Vault.dir(:digests), "link"))
+
+      assert Vault.resolve(:digests, "link/file.md") == {:error, :invalid_path}
+      assert Vault.resolve(:digests, "link") == {:error, :invalid_path}
+    end
+  end
+
+  describe "write/3 and copy/3" do
+    test "writes a file, making the folders above it" do
+      assert {:ok, path} = Vault.write(:digests, "2026/12-08.md", "# Tuesday\n")
+      assert File.read!(path) == "# Tuesday\n"
+    end
+
+    test "replaces a file and leaves no temporary file behind" do
+      {:ok, _} = Vault.write(:digests, "today.md", "one")
+      {:ok, path} = Vault.write(:digests, "today.md", "two")
+
+      assert File.read!(path) == "two"
+      assert File.ls!(Path.dirname(path)) == ["today.md"]
+    end
+
+    test "copies a file in" do
+      source = Path.join(System.tmp_dir!(), "joseph-test/report-#{System.unique_integer()}.txt")
+      File.mkdir_p!(Path.dirname(source))
+      File.write!(source, "findings")
+      on_exit(fn -> File.rm(source) end)
+
+      assert {:ok, path} = Vault.copy(:artefacts, "2026-12-08/task/report.txt", source)
+      assert File.read!(path) == "findings"
+      assert File.ls!(Path.dirname(path)) == ["report.txt"]
+    end
+
+    test "a copy that fails leaves nothing behind" do
+      assert {:error, {:file, path, :enoent}} =
+               Vault.copy(:artefacts, "task/report.txt", "/nonexistent/report.txt")
+
+      assert File.ls!(Path.dirname(path)) == []
+    end
+
+    test "refuses a path outside the folder" do
+      assert Vault.write(:digests, "../escape.md", "x") == {:error, :invalid_path}
+      refute File.exists?(Path.join(Paths.get(:vault), "escape.md"))
+    end
+
+    test "writers to one folder take turns" do
+      parent = self()
+
+      first =
+        Task.async(fn ->
+          Vault.locked(:digests, fn ->
+            send(parent, :first_in)
+            Process.sleep(100)
+            send(parent, :first_out)
+          end)
+        end)
+
+      assert_receive :first_in
+
+      second =
+        Task.async(fn -> Vault.locked(:digests, fn -> send(parent, :second_in) end) end)
+
+      Task.await(first)
+      Task.await(second)
+
+      assert {:messages, [:first_out, :second_in]} = Process.info(self(), :messages)
+    end
+  end
+end

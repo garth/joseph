@@ -66,7 +66,8 @@ defmodule Joseph.MCPTest do
   describe "tools by role" do
     test "the coordinator gets task tools only", %{coordinator: coordinator} do
       assert tool_names(coordinator) ==
-               ~w(start_task list_tasks get_task send_to_task cancel_task archive_task notify_user)
+               ~w(start_task list_tasks get_task send_to_task cancel_task archive_task notify_user
+                  promote_workspace list_artefacts)
     end
 
     test "a worker gets reporting tools only", %{worker: worker} do

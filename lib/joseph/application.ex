@@ -22,6 +22,7 @@ defmodule Joseph.Application do
       Joseph.Auth.Throttle,
       Joseph.Tasks.Dispatcher,
       Joseph.Sessions.Boot,
+      {Joseph.Schedules.Store, schedules()},
       {Joseph.MCP.Server, socket: Joseph.MCP.socket_path()}
     ]
 
@@ -48,6 +49,17 @@ defmodule Joseph.Application do
     else
       []
     end
+  end
+
+  # The schedule files are read again this often. Tests read them when
+  # they choose to.
+  defp schedules do
+    [
+      poll_interval:
+        :joseph
+        |> Application.get_env(:schedules, [])
+        |> Keyword.get(:poll_interval, :timer.seconds(5))
+    ]
   end
 
   defp sweeper do

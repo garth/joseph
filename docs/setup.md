@@ -52,6 +52,7 @@ Add the flake as an input of your host's flake and import the module:
 | `paths.scratch` | `/var/lib/joseph/scratch` | Where scratch areas are made. |
 | `paths.workspaces` | `/var/lib/joseph/workspaces` | Where git worktrees are made. |
 | `paths.files` | `/var/lib/joseph/files` | Where each task's files area is made. The web app serves it at `/files`. |
+| `paths.vault` | `/var/lib/joseph/vault` | The vault: what is worth keeping, each kind in a folder of its own. Point a sync or backup tool at it. |
 | `paths.config` | `/var/lib/joseph/config` | The folder that holds the coordinator's `AGENTS.md`. |
 | `repos` | `{ }` | The repositories tasks may work on, as name and path of a checkout the user can write to. |
 | `secretKeyBaseFile` | `null` | A file with the key that signs browser sessions and agents' tokens. When unset, a key is made on first start and kept in `/var/lib/joseph`. |
@@ -149,6 +150,12 @@ A task can put files out for you to open: a screenshot, a report, a web page. Th
 
 The agent has a folder for this, apart from the folder it works in, so nothing is put out by accident. A page among the files is shown sandboxed: its scripts run, but it cannot use your login or reach the rest of the app. Links inside the folder are not served. The files stay after the task is archived, so the conversation can go on showing them; the bin beside **Files** on the task's page deletes them. A video among them can be moved about in as it plays.
 
+### Artefacts
+
+When a task completes it names what it produced. A file or folder among those, in the directory the task worked in or in its files folder, is copied into the vault under `artefacts/<date>/<task name and ID>/`, so it is still there after the task's scratch area has been removed. A web address is recorded as a link, and anything else as a note. Nothing is copied from outside the task's own directories, and links between files are not followed.
+
+The coordinator can list what is in the store and tell a later task where to find it. The store has no page in the web app yet: open the files in the vault, or ask for one to be put in a task's files folder.
+
 The terminal on a task's page is the agent's own. Any number of browsers can watch it. **Take control** makes yours the only one that can type and resize until you release it. Hold Shift to select text with the mouse when the program in the terminal is using the mouse itself.
 
 ## Delegation policy: AGENTS.md
@@ -190,17 +197,66 @@ Standing rules about which harness, model and effort to use for which kind of wo
 | --- | --- |
 | `default_model`, `default_effort` | What a task in the default harness is launched with when the coordinator names neither. Left out, or set to `default`, the harness chooses. They are not carried over to a task started in another harness. |
 | `coordinator.harness`, `coordinator.model`, `coordinator.effort` | The same for the coordinator's own session. The harness is `default_harness` unless set. A change applies to the next conversation. |
-| `reuse: per-workspace` | A repository and branch has one session at a time. More work for that branch goes to the session already there. |
+| `reuse: per-workspace` | A repository and branch, or a named workspace, has one session at a time. More work for it goes to the session already there. |
 | `reuse: new` | Every request is its own session. A second one for the same branch waits for the first. |
 | `reuse: per-topic` | Enforced as `per-workspace`. Matching by subject is left to the coordinator. |
 | `when_busy: queue` | Work for a session that is in the middle of a turn is sent to it as a message. Claude Code reads it during the turn; the session cannot complete without having been shown it. |
 | `when_busy: new-session` | A second session is made, and waits until the first has finished with the workspace. |
 | `when_busy: ask` | Nothing is done and the coordinator asks you. |
 | `max_concurrent` | How many tasks may be in a turn at once. `0` means no limit. Tasks over the limit wait and start by themselves. |
+| `workspaces.default` | Where a task works when the coordinator does not say: `scratch` or `none`. |
 | `workspaces.scratch_ttl` | How long a scratch area is kept after its task has finished: `7d`, `12h`, `30m`. |
 | `workspaces.repo_finish` | How a task in a repository has to end: `pull-request` (the default), `push` or `none`. See below. |
 
-A task works in an empty scratch area unless the coordinator names a repository, in which case it gets a git worktree on its own branch. Archiving a task removes its workspace. A worktree with work that is not committed is kept, and the branch always stays.
+The coordinator chooses where each task works:
+
+| Workspace | What the task gets | What happens to it |
+| --- | --- | --- |
+| `scratch` | An empty directory. | Removed when the task is archived, or once the task has been finished for `scratch_ttl`. |
+| `repo` | A git worktree of a listed repository, on its own branch. | Removed when the task is archived. A worktree with work that is not committed is kept, and the branch always stays. |
+| `named` | A directory in the vault, under `workspaces/`, with a name such as `research/espresso`. A later task that gives the same name works in the same directory. | Kept. Joseph never removes it; delete the directory yourself when you are done with it. |
+| `none` | Nothing, for a task that only uses tools. Its agent starts in an empty directory. | That directory is removed when the task is archived. |
+
+A name for a named workspace is one or more parts joined by `/`. Each part begins with a letter or a digit and goes on with letters, digits, `.`, `_` and `-`. One named workspace cannot be inside another. A request for a named workspace that a task is already working in goes to that task, as it does for a repository and branch.
+
+If a task's scratch area turns out to be worth keeping, ask the coordinator to keep it. Once the task has finished and before it is archived, the coordinator can move the area into the vault as a named workspace (`promote_workspace`).
+
+## Schedules
+
+A schedule is a file in the vault, in `schedules/` (`/var/lib/joseph/vault/schedules/` unless `paths.vault` says otherwise), named `<id>.md`. The ID is lower-case letters, digits, `-` and `_`. The front matter says when the schedule fires and what a firing does, and the text below it is the brief or message that is sent:
+
+```markdown
+---
+when: "0 7 * * MON"        # or: every: 6h / at: 2026-12-20T09:00
+tz: America/Toronto
+action: new-session        # new-session | send-to-session
+workspace: { type: repo, repo: albaticket }
+harness: claude-code
+overlap: skip              # skip | queue | parallel
+missed: run-once           # skip | run-once | run-all
+report: digest             # digest | interrupt | silent-unless-attention
+---
+Check for outdated NuGet and npm packages, update patch
+versions, run the tests, and open a PR if they pass.
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `when`, `every` or `at` | none; give exactly one | A cron expression of five fields, an interval such as `6h`, `30m` or `1d`, or one date and time, written without an offset. |
+| `tz` | `Etc/UTC` | The time zone `when` and `at` are read in. |
+| `action` | `new-session` | `new-session` starts a task with the text as its brief. `send-to-session` sends the text to the session named by `session`. |
+| `session` | | The session to send to. Needed with `send-to-session`, and only allowed there. |
+| `workspace`, `harness` | what `AGENTS.md` says | Where and in what a new session runs, as for any task. Only with `new-session`. |
+| `overlap` | `skip` | What to do when the last run is still going. |
+| `missed` | `run-once` | What to do about runs that fell while the server was down. |
+| `report` | `digest` | How the coordinator tells you about a run. |
+| `paused` | `false` | `true` keeps the schedule from firing. |
+
+Add, edit or delete a file at any time. Joseph reads the folder again every five seconds, so there is nothing to restart and nothing to rebuild; schedules are never part of the NixOS configuration. The files may equally arrive through whatever syncs the vault.
+
+A file that cannot be read as a schedule is left out, and the server's log says why, with every problem found in the file (`journalctl -u joseph` on NixOS). The other schedules are not affected, and the file is taken up again once it is mended. Any other key in the front matter counts as a problem, so a misspelt one is caught. Every `.md` file in the folder is taken for a schedule; files of other kinds, and names that begin with a dot, are ignored.
+
+Schedules do not fire yet. Joseph reads and checks the files, and the scheduler that runs them is still to be built. Until it is, a cron expression and a zone name are checked for their shape only.
 
 ### How a task in a repository ends
 
@@ -248,6 +304,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `DATABASE_PATH` | The SQLite database file. Required in a release. |
 | `JOSEPH_SCRATCH_DIR`, `JOSEPH_WORKSPACES_DIR` | Where scratch areas and worktrees are made. |
 | `JOSEPH_FILES_DIR` | Where each task's files area is made. Agents see their own folder under the same name. |
+| `JOSEPH_VAULT_DIR` | The vault. |
 | `JOSEPH_CONFIG_DIR` | The folder that holds `AGENTS.md`. |
 | `JOSEPH_RUNTIME_DIR` | Per-session files for harnesses. Nothing in it needs to outlive a reboot. |
 | `JOSEPH_MCP_SOCKET` | The Unix socket that the `joseph` command talks to. |
@@ -270,4 +327,18 @@ The NixOS module sets these from its options. Set them yourself when running a r
 
 - The database holds sessions, their logs, devices and push subscriptions. Back it up with whatever you use.
 - Agents run in a tmux server of Joseph's own. `tmux -L joseph attach` shows them from a terminal (`tmux -L joseph-dev attach` for a server started from a checkout).
-- Claude Code asks before working in a directory it has not seen. Joseph marks the scratch location and each listed repository as trusted in `~/.claude.json`, so workers do not wait at that question.
+- The vault (`paths.vault`) holds what is worth keeping, each kind in a folder of its own. So far that is `workspaces/`, the named workspaces, `artefacts/`, what tasks handed over when they completed, and `schedules/`, the schedule files. Sync it or back it up with whatever you use; see [Restoring a server](#restoring-a-server).
+- Claude Code asks before working in a directory it has not seen. Joseph marks the scratch location, the vault's `workspaces/` folder and each listed repository as trusted in `~/.claude.json`, so workers do not wait at that question.
+
+## Restoring a server
+
+Joseph makes no backups of its own, so a rebuilt server has what you bring back to it:
+
+| What | Where it is | How it comes back |
+| --- | --- | --- |
+| The machine and the service's settings | Your host's flake | `nixos-rebuild`, or `nixos-anywhere` on a new machine. |
+| Schedules, named workspaces, artefacts | The vault (`paths.vault`) | From the tool you sync or back the vault up with. Restore the directory before starting the service, or while it runs: schedule files are picked up as they arrive. |
+| `AGENTS.md` | The config folder (`paths.config`) | From your own copy. Keeping the folder in a git repository with a remote is the simplest. Without the file, the starter policy applies. |
+| Sessions, logs, logged-in devices | The database (`paths.database`) | From a backup of the file. Without one the server starts empty, and you log in again with `joseph login`. |
+
+Schedules need only the vault. Each file is the whole of its schedule, so they are back as soon as the files are, whether or not the database was restored. If nothing syncs or backs up the vault, the schedules are lost with the machine.

@@ -26,7 +26,8 @@ defmodule Joseph.Harness do
       asks before it works somewhere new. For a scratch area it is the
       scratch location, which holds `:cwd`. For a git worktree it is the
       repository the worktree belongs to, because that is the one Claude
-      Code asks about
+      Code asks about. For a named workspace it is the vault's folder of
+      named workspaces
     * `:runtime_dir` is where the adapter may write files for this session
     * `:env` identifies the session to the `joseph` command line
     * `:cli` is the path of the `joseph` command as the agent sees it
@@ -275,8 +276,9 @@ defmodule Joseph.Harness do
     }
   end
 
-  # A session works in its workspace. One without a workspace gets a
-  # directory of its own under the scratch location.
+  # A session works in its workspace. One without a workspace, or with
+  # one of type `none`, gets a directory of its own under the scratch
+  # location.
   defp working_dir(%Session{} = session) do
     case Workspaces.get(session.workspace_id) do
       %Workspace{type: "repo", path: path, repo: repo} ->
@@ -286,8 +288,14 @@ defmodule Joseph.Harness do
         File.mkdir_p!(path)
         {path, Paths.get(:scratch)}
 
+      %Workspace{type: "named", path: path} ->
+        File.mkdir_p!(path)
+        {path, Joseph.Vault.dir(:workspaces)}
+
       _ ->
-        {Paths.session_dir(:scratch, session.id), Paths.get(:scratch)}
+        dir = Workspaces.private_dir(session.id)
+        File.mkdir_p!(dir)
+        {dir, Paths.get(:scratch)}
     end
   end
 
@@ -312,7 +320,9 @@ defmodule Joseph.Harness do
     - request_input when you need an answer you cannot work out yourself. Then stop and wait; \
     the reply arrives as your next message.
     - complete_task when the work is done, with the outcome, what changed, any artefacts and \
-    anything that needs attention.
+    anything that needs attention. A file or folder you name among the artefacts, by its path \
+    in your working directory or your files folder, is copied to a store that is kept after \
+    your working directory has been removed. Name what is worth keeping.
     - fail_task if you cannot finish, with the reason.
 
     More messages can reach you while you work. Each is part of your task: deal with it before \

@@ -11,10 +11,12 @@ defmodule Joseph.Paths do
       user to be able to open. The web app serves it (`Joseph.Files`).
     * `:config` holds the runtime configuration, which so far is the
       coordinator's `AGENTS.md`. The server only reads it.
+    * `:vault` holds what is worth keeping: named workspaces, artefacts,
+      schedules and the like, each in a folder of its own (`Joseph.Vault`).
   """
 
   @doc "The configured directory for `key`."
-  def get(key) when key in [:runtime, :scratch, :workspaces, :files, :config] do
+  def get(key) when key in [:runtime, :scratch, :workspaces, :files, :config, :vault] do
     :joseph |> Application.fetch_env!(:paths) |> Keyword.fetch!(key)
   end
 

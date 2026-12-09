@@ -3,7 +3,7 @@ defmodule Joseph.Workspaces do
   Workspaces: where sessions work. The server creates them and removes
   them; a session only ever refers to one by ID.
 
-  Two types exist so far:
+  There are four types:
 
     * `scratch` is an empty directory under the scratch location. It is
       removed when the last session that used it is archived, or once
@@ -14,9 +14,17 @@ defmodule Joseph.Workspaces do
       archived. The branch stays. Listing a repository also lets the
       server tell a harness to trust it, since agents are going to work
       on it.
+    * `named` is a directory in the vault's `workspaces` folder that is
+      kept from one task to the next, such as `research/espresso`. The
+      server never removes it; the user does. `promote/2` turns a scratch
+      area into one.
+    * `none` is no directory at all, for a task that only uses tools. Its
+      agent still has to start somewhere, so it gets an empty directory
+      that is removed when the task is archived.
 
-  A repository's branch has one live worktree at a time, so asking for a
-  `repo` workspace that already exists returns the one there is.
+  A repository's branch has one live worktree at a time, and a name has
+  one named workspace, so asking for a `repo` or `named` workspace that
+  already exists returns the one there is.
 
   Configuration, under `config :joseph, :workspaces`:
 
@@ -32,6 +40,7 @@ defmodule Joseph.Workspaces do
   alias Joseph.Repo
   alias Joseph.Sessions
   alias Joseph.Sessions.Session
+  alias Joseph.Vault
   alias Joseph.Workspaces.{Git, Workspace}
 
   @default_scratch_ttl 7 * 24 * 60 * 60
@@ -49,12 +58,18 @@ defmodule Joseph.Workspaces do
   end
 
   @doc """
-  Creates the workspace that `spec` describes: `%{type: "scratch"}`, or
+  Creates the workspace that `spec` describes: `%{type: "scratch"}`,
+  `%{type: "none"}`, `%{type: "named", name: name}`, or
   `%{type: "repo", repo: name}` with an optional `:branch`.
 
   Without a branch, the branch is named after `opts[:name]` (the task's
   name), or `joseph-` and a few random characters when there is no name
   that would do.
+
+  The name of a named workspace is a path of one or more parts, such as
+  `research/espresso`. Each part begins with a letter or a digit and goes
+  on with letters, digits, `.`, `_` and `-`. One named workspace cannot be
+  inside another.
   """
   def create(spec, opts \\ [])
 
@@ -80,10 +95,60 @@ defmodule Joseph.Workspaces do
 
   def create(%{type: "repo"}, _opts), do: {:error, :repo_required}
 
+  def create(%{type: "named", name: name}, _opts) when is_binary(name) do
+    with {:ok, vault_path, path} <- named_path(name) do
+      Vault.locked(:workspaces, fn ->
+        case live_named(vault_path) do
+          # The user may have deleted the directory since.
+          %Workspace{} = workspace -> with :ok <- make_dir(path), do: {:ok, workspace}
+          nil -> add_named(name, vault_path, path)
+        end
+      end)
+    end
+  end
+
+  def create(%{type: "named"}, _opts), do: {:error, :name_required}
+
+  def create(%{type: "none"}, _opts), do: Repo.insert(%Workspace{type: "none"})
+
   def create(%{type: type}, _opts) when is_binary(type),
     do: {:error, {:unsupported_workspace_type, type}}
 
   def create(_spec, _opts), do: {:error, :invalid_workspace}
+
+  @doc """
+  Turns a scratch area into the named workspace `name`: its directory
+  moves into the vault, and the server no longer removes it.
+
+  The area must have no session still at work in it, since its directory
+  moves, and `name` must be free. The move is noted in the logs of the
+  sessions that used the area. Returns `{:ok, workspace}` or
+  `{:error, reason}`.
+  """
+  def promote(%Workspace{removed_at: removed_at}, _name) when removed_at != nil,
+    do: {:error, :workspace_removed}
+
+  def promote(%Workspace{type: "scratch"} = workspace, name) when is_binary(name) do
+    with {:ok, vault_path, path} <- named_path(name) do
+      Vault.locked(:workspaces, fn ->
+        cond do
+          active_session(workspace) != nil -> {:error, :workspace_in_use}
+          overlapping(vault_path) != nil -> {:error, {:name_taken, name}}
+          match?({:ok, _}, File.lstat(path)) -> {:error, {:name_taken, name}}
+          true -> move_into_vault(workspace, name, vault_path, path)
+        end
+      end)
+    end
+  end
+
+  def promote(%Workspace{type: "scratch"}, _name), do: {:error, :name_required}
+  def promote(%Workspace{type: type}, _name), do: {:error, {:not_scratch, type}}
+
+  @doc """
+  The directory a session with no workspace of its own starts in: one
+  under the scratch location, named after the session.
+  """
+  def private_dir(session_id), do: Path.join(Paths.get(:scratch), session_id)
 
   @doc """
   The session that holds the workspace now, if any: one whose agent has
@@ -175,8 +240,7 @@ defmodule Joseph.Workspaces do
   def release(%Workspace{removed_at: removed_at}) when removed_at != nil,
     do: {:kept, :already_removed}
 
-  def release(%Workspace{promoted_at: promoted_at}) when promoted_at != nil,
-    do: {:kept, :promoted}
+  def release(%Workspace{type: "named"}), do: {:kept, :named}
 
   def release(%Workspace{} = workspace) do
     in_use? =
@@ -253,12 +317,17 @@ defmodule Joseph.Workspaces do
     end
   end
 
-  defp note_removal(workspace, reason) do
+  defp note_removal(workspace, reason),
+    do: note(workspace, "workspace_removed", %{reason: reason})
+
+  # Writes an event about the workspace to the log of each session that
+  # used it.
+  defp note(workspace, type, payload) do
     for id <- Repo.all(from s in Session, where: s.workspace_id == ^workspace.id, select: s.id) do
       Sessions.append_event(id, %{
-        type: "workspace_removed",
+        type: type,
         sender: "server",
-        payload: %{workspace_id: workspace.id, path: workspace.path, reason: reason}
+        payload: Map.merge(%{workspace_id: workspace.id, path: workspace.path}, payload)
       })
     end
   end
@@ -278,6 +347,9 @@ defmodule Joseph.Workspaces do
       {:error, reason} -> {:kept, reason}
     end
   end
+
+  # A workspace of type `none` has nothing on disk.
+  defp remove(%Workspace{type: "none"} = workspace), do: mark_removed(workspace)
 
   defp remove(%Workspace{}), do: {:kept, :not_removable}
 
@@ -322,6 +394,99 @@ defmodule Joseph.Workspaces do
         where:
           w.type == "repo" and w.repo == ^repo and w.branch == ^branch and is_nil(w.removed_at)
     )
+  end
+
+  @name_part ~r/\A[A-Za-z0-9][A-Za-z0-9._-]*\z/
+  @max_name 200
+
+  # Where the named workspace `name` is: its path in the vault, which is
+  # what identifies it, and its directory.
+  defp named_path(name) do
+    parts = String.split(name, "/")
+
+    with true <- byte_size(name) <= @max_name,
+         true <- Enum.all?(parts, &(&1 =~ @name_part)),
+         {:ok, path} <- Vault.resolve(:workspaces, name) do
+      {:ok, "workspaces/" <> name, path}
+    else
+      _ -> {:error, {:invalid_workspace_name, name}}
+    end
+  end
+
+  defp add_named(name, vault_path, path) do
+    if overlapping(vault_path) do
+      {:error, {:name_taken, name}}
+    else
+      with :ok <- make_dir(path) do
+        Repo.insert(%Workspace{type: "named", path: path, vault_path: vault_path})
+      end
+    end
+  end
+
+  defp live_named(vault_path) do
+    Repo.one(
+      from w in Workspace,
+        where: w.type == "named" and w.vault_path == ^vault_path and is_nil(w.removed_at)
+    )
+  end
+
+  # The named workspace that holds `vault_path`, is held by it, or is it.
+  defp overlapping(vault_path) do
+    Repo.all(from w in Workspace, where: w.type == "named" and is_nil(w.removed_at))
+    |> Enum.find(fn %Workspace{vault_path: other} ->
+      other == vault_path or String.starts_with?(other, vault_path <> "/") or
+        String.starts_with?(vault_path, other <> "/")
+    end)
+  end
+
+  defp move_into_vault(workspace, name, vault_path, path) do
+    from = workspace.path
+
+    with :ok <- make_dir(Path.dirname(path)),
+         :ok <- move(from, path) do
+      workspace =
+        workspace
+        |> Ecto.Changeset.change(
+          type: "named",
+          path: path,
+          vault_path: vault_path,
+          ttl: nil,
+          promoted_at: DateTime.utc_now()
+        )
+        |> Repo.update!()
+
+      note(workspace, "workspace_promoted", %{from: from, name: name})
+      {:ok, workspace}
+    end
+  end
+
+  # A rename, or a copy when the vault is on another filesystem. The copy
+  # is made beside the target and renamed, so the name never holds half a
+  # directory.
+  defp move(from, to) do
+    case File.rename(from, to) do
+      :ok -> :ok
+      {:error, :exdev} -> copy_across(from, to)
+      {:error, reason} -> {:error, {:file, to, reason}}
+    end
+  end
+
+  defp copy_across(from, to) do
+    temporary = Path.join(Path.dirname(to), ".#{Path.basename(to)}.#{Ecto.UUID.generate()}.tmp")
+
+    with {_output, 0} <- System.cmd("cp", ["-a", from, temporary], stderr_to_stdout: true),
+         :ok <- File.rename(temporary, to) do
+      File.rm_rf(from)
+      :ok
+    else
+      {output, _status} when is_binary(output) ->
+        File.rm_rf(temporary)
+        {:error, {:file, to, String.trim(output)}}
+
+      {:error, reason} ->
+        File.rm_rf(temporary)
+        {:error, {:file, to, reason}}
+    end
   end
 
   defp source(repo) do
