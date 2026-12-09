@@ -127,7 +127,11 @@ defmodule Joseph.Harness.ClaudeCodeTest do
     assert command == "'/opt/joseph/bin/joseph' signal turn_ended"
 
     assert Map.keys(settings["hooks"]) ==
-             ~w(Notification PermissionRequest SessionStart Stop UserPromptSubmit)
+             ~w(Notification PermissionRequest PreToolUse SessionStart Stop StopFailure
+                UserPromptSubmit)
+
+    assert [%{"hooks" => [%{"command" => "'/opt/joseph/bin/joseph' signal turn_failed"}]}] =
+             settings["hooks"]["StopFailure"]
 
     assert [%{"hooks" => [%{"command" => command, "timeout" => timeout}]}] =
              settings["hooks"]["PermissionRequest"]
@@ -192,7 +196,77 @@ defmodule Joseph.Harness.ClaudeCodeTest do
   test "a coordinator gets no tools of Claude Code's own",
        %{dir: dir, session: session, context: context} do
     assert {:ok, _} = ClaudeCode.start(session, nil, Map.put(context, :role, :coordinator))
-    assert read(dir, "args") =~ "--tools\n\n--strict-mcp-config\n"
+    args = read(dir, "args")
+    assert args =~ "--tools\n\n--strict-mcp-config\n"
+    # With no tools there is no dialog to keep from it.
+    refute args =~ "--disallowedTools"
+
+    settings =
+      context.runtime_dir |> Path.join("settings.json") |> File.read!() |> Jason.decode!()
+
+    refute Map.has_key?(settings["hooks"], "PreToolUse")
+  end
+
+  test "a worker is launched without the tools that put up a dialog, and a call to one is refused",
+       %{dir: dir, session: session, context: context} do
+    assert {:ok, _} = ClaudeCode.start(session, "Fix it.", Map.put(context, :role, :worker))
+
+    assert read(dir, "args") =~
+             "--disallowedTools\nAskUserQuestion,EnterPlanMode,ExitPlanMode\n"
+
+    settings =
+      context.runtime_dir |> Path.join("settings.json") |> File.read!() |> Jason.decode!()
+
+    assert [%{"matcher" => matcher, "hooks" => [%{"type" => "command", "command" => command}]}] =
+             settings["hooks"]["PreToolUse"]
+
+    assert matcher == "AskUserQuestion|EnterPlanMode|ExitPlanMode"
+
+    # The hook is a shell command, so it is run as Claude Code would run it.
+    {printed, 0} = System.cmd("sh", ["-c", command])
+
+    assert %{
+             "hookSpecificOutput" => %{
+               "hookEventName" => "PreToolUse",
+               "permissionDecision" => "deny",
+               "permissionDecisionReason" => reason
+             }
+           } = Jason.decode!(printed)
+
+    assert reason =~ "request_input"
+  end
+
+  test "turn_failure reads the error from the StopFailure hook", %{session: session} do
+    assert ClaudeCode.turn_failure(session, %{
+             "hook_event_name" => "StopFailure",
+             "error" => "rate_limit",
+             "error_details" => "429 Too Many Requests",
+             "last_assistant_message" => "API Error: Rate limit reached"
+           }) == %{
+             error: "rate_limit",
+             message: "API Error: Rate limit reached\n429 Too Many Requests"
+           }
+
+    assert ClaudeCode.turn_failure(session, %{}) == %{error: nil, message: ""}
+  end
+
+  test "waiting_at picks out the notifications that mean Claude Code waits for a person",
+       %{session: session} do
+    assert ClaudeCode.waiting_at(session, %{
+             "notification_type" => "permission_prompt",
+             "message" => "Claude needs your permission to use Bash"
+           }) == %{kind: "permission_prompt", message: "Claude needs your permission to use Bash"}
+
+    assert %{kind: "elicitation_dialog", message: "Form: Pick one"} =
+             ClaudeCode.waiting_at(session, %{
+               "notification_type" => "elicitation_dialog",
+               "title" => "Form",
+               "message" => "Pick one"
+             })
+
+    assert ClaudeCode.waiting_at(session, %{"notification_type" => "idle_prompt"}) == nil
+    assert ClaudeCode.waiting_at(session, %{"notification_type" => "auth_success"}) == nil
+    assert ClaudeCode.waiting_at(session, %{"message" => "no type"}) == nil
   end
 
   test "a state file that cannot be read stops the launch",
@@ -230,6 +304,30 @@ defmodule Joseph.Harness.ClaudeCodeTest do
     assert :ok = ClaudeCode.stop(session)
     assert wait_for(fn -> ClaudeCode.status(session) == :exited end)
     assert :ok = ClaudeCode.stop(session)
+  end
+
+  test "last_output says when the terminal last showed anything new",
+       %{dir: dir, session: session, context: context} do
+    assert ClaudeCode.last_output(session) == nil
+
+    {:ok, _} = ClaudeCode.start(session, nil, context)
+    read(dir, "args")
+    assert %DateTime{} = first = wait_for(fn -> ClaudeCode.last_output(session) end)
+    assert abs(DateTime.diff(DateTime.utc_now(), first)) < 10
+
+    # tmux keeps the time in whole seconds.
+    Process.sleep(1_100)
+    assert ClaudeCode.last_output(session) == first
+
+    assert :ok = ClaudeCode.send(session, "hello")
+    assert wait_for(fn -> DateTime.compare(ClaudeCode.last_output(session), first) == :gt end)
+  end
+
+  test "last_message is the text the Stop hook gives", %{session: session} do
+    assert ClaudeCode.last_message(session, %{"last_assistant_message" => "Which one?"}) ==
+             "Which one?"
+
+    assert ClaudeCode.last_message(session, %{"transcript_path" => "/nowhere.jsonl"}) == nil
   end
 
   test "sending to an agent that has gone is an error", %{session: session} do
@@ -296,6 +394,20 @@ defmodule Joseph.Harness.ClaudeCodeTest do
 
     test "is gone when the agent has", %{session: session} do
       assert {:error, :gone} = ClaudeCode.screen(session)
+    end
+  end
+
+  describe "screen_tail/1" do
+    test "gives the end of the screen, without its empty lines", context do
+      start_showing(@permission_prompt, context)
+
+      tail = wait_for(fn -> ClaudeCode.screen_tail(context.session) end)
+      assert tail =~ " Do you want to create outside.txt?\n ❯ 1. Yes\n   2. No\n"
+      refute tail =~ "\n\n"
+    end
+
+    test "is nothing when the agent has gone", %{session: session} do
+      assert ClaudeCode.screen_tail(session) == nil
     end
   end
 

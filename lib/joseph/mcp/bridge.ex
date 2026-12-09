@@ -7,6 +7,13 @@ defmodule Joseph.MCP.Bridge do
   configured path) and the session token from `JOSEPH_MCP_TOKEN`. It holds
   no state and knows nothing about the protocol beyond sending the token
   first.
+
+  The lines are copied as bytes. Erlang opens standard input and output
+  as Unicode text, and a read for bytes from such a device fails on the
+  first character outside Latin-1, which ended the bridge and with it
+  the agent's connection to Joseph for the rest of its session. Bytes
+  written to one are encoded a second time. So the bridge first sets the
+  device to `latin1`, which passes every byte through as it is.
   """
 
   alias Joseph.MCP
@@ -21,6 +28,8 @@ defmodule Joseph.MCP.Bridge do
     token = opts[:token] || System.get_env("JOSEPH_MCP_TOKEN") || ""
     input = opts[:input] || :stdio
     output = opts[:output] || :stdio
+
+    if :stdio in [input, output], do: :io.setopts(:standard_io, encoding: :latin1)
 
     with {:path, path} when is_binary(path) <- {:path, path},
          {:ok, socket} <- :gen_tcp.connect({:local, path}, 0, [:binary, active: true]) do

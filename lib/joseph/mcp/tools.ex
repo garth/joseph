@@ -100,7 +100,15 @@ defmodule Joseph.MCP.Tools do
           "task gives its harness, and the model and effort it was launched with, where " <>
           "default means the harness chose. model_in_use and effort_in_use are what the " <>
           "harness last reported, and are null until it has. pr_url is the task's pull " <>
-          "request, or null when it has none.",
+          "request, or null when it has none. last_activity_at is when the task last " <>
+          "showed a sign of life: its last event or, while it is in a turn, the last " <>
+          "time its terminal showed anything new. A task that is running with a " <>
+          "last_activity_at many minutes old is probably stuck. attention is null, or " <>
+          "stopped_without_report for a task whose turn ended with no report and that " <>
+          "now waits for a message, turn_failed for a task whose turn ended in an error " <>
+          "and that now waits for a message, blocked for a task whose agent was waiting " <>
+          "at a prompt in its terminal when last heard from, or stalled for a task in a " <>
+          "turn that has gone quiet.",
       inputSchema: %{
         type: "object",
         properties: %{
@@ -283,7 +291,10 @@ defmodule Joseph.MCP.Tools do
       name: "request_input",
       roles: [:worker],
       description:
-        "Ask a question you cannot answer yourself. Your task waits until a reply is queued for it.",
+        "Ask a question you cannot answer yourself, or ask for a decision. This is the " <>
+          "only way a question reaches anyone: one written as plain text at the end of " <>
+          "a turn is read by nobody. Put the whole question in it, with what the reader " <>
+          "needs to answer. Your task waits until a reply is queued for it.",
       inputSchema: %{
         type: "object",
         properties: %{question: @string},
@@ -587,6 +598,8 @@ defmodule Joseph.MCP.Tools do
     # harness chose, and the record says so in a word.
     |> Map.put(:model, s.model || "default")
     |> Map.put(:effort, s.effort || "default")
+    |> Map.put(:attention, s.attention)
+    |> Map.put(:last_activity_at, Tasks.last_activity_at(s))
     |> Map.put(:workspace, workspace(Workspaces.get(s.workspace_id)))
   end
 
