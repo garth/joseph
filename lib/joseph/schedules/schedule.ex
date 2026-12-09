@@ -1,0 +1,339 @@
+defmodule Joseph.Schedules.Schedule do
+  @moduledoc """
+  One schedule, read from a file in the vault's `schedules/` folder.
+
+  The file is named `<id>.md`. Its YAML front matter says when the
+  schedule fires and what a firing does, and the text below it is the
+  brief or message that a firing sends:
+
+      ---
+      when: "0 7 * * MON"        # or: every: 6h / at: 2026-12-20T09:00
+      tz: America/Toronto
+      action: new-session        # new-session | send-to-session
+      workspace: { type: repo, repo: albaticket }
+      harness: claude-code
+      overlap: skip              # skip | queue | parallel
+      missed: run-once           # skip | run-once | run-all
+      report: digest             # digest | interrupt | silent-unless-attention
+      ---
+      Check for outdated packages and open a PR if the tests pass.
+
+  Exactly one of `when`, `every` and `at` is needed, and so is the text.
+  Everything else has a default: `tz` is `Etc/UTC`, `action` is
+  `new-session`, `overlap` is `skip`, `missed` is `run-once`, `report` is
+  `digest` and `paused` is `false`. `harness` and `workspace` default to
+  what the delegation policy says when the schedule fires. With
+  `action: send-to-session`, `session` names the session that gets the
+  text, and `workspace` and `harness` are not allowed. An `id` may be
+  given, and then it has to match the file's name. A key that is not
+  listed here is a mistake, so a misspelt one does not pass unnoticed.
+
+  This module checks the shape of a file and nothing about time. A `when`
+  must look like a cron expression of five fields and a `tz` like a zone
+  name, but whether the expression means anything and whether the zone
+  exists is for the scheduler to say, since it is the scheduler that has
+  the means to know.
+  """
+
+  @actions ~w(new-session send-to-session)
+  @overlap ~w(skip queue parallel)
+  @missed ~w(skip run-once run-all)
+  @report ~w(digest interrupt silent-unless-attention)
+  @workspace_types ~w(scratch repo named none)
+  @keys ~w(id when every at tz action session workspace harness overlap missed report paused)
+
+  @enforce_keys [:id, :trigger, :prompt]
+  defstruct [
+    :id,
+    :trigger,
+    :prompt,
+    :session,
+    :workspace,
+    :harness,
+    :version,
+    tz: "Etc/UTC",
+    action: "new-session",
+    overlap: "skip",
+    missed: "run-once",
+    report: "digest",
+    paused: false
+  ]
+
+  @typedoc """
+  `trigger` is `{:cron, expression}`, `{:every, seconds}` or
+  `{:at, naive_datetime}`, the last being a time on the clock in `tz`.
+  `workspace` is what `Joseph.Tasks.delegate/2` takes, or `nil`. `version`
+  is a short hash of the file, which changes when the file does.
+  """
+  @type t :: %__MODULE__{}
+
+  @doc "Whether `id` can name a schedule: lower-case letters, digits, `-` and `_`."
+  def valid_id?(id), do: is_binary(id) and Regex.match?(~r/\A[a-z0-9][a-z0-9_-]{0,63}\z/, id)
+
+  @doc """
+  Reads the schedule `id` from the text of its file. Returns
+  `{:ok, schedule}` or `{:error, problems}`, a list with every problem
+  found, each a sentence that names the key at fault.
+  """
+  def parse(id, text) when is_binary(id) and is_binary(text) do
+    with :ok <- check_id(id),
+         {:ok, yaml, body} <- split(text),
+         {:ok, data} <- read_yaml(yaml) do
+      action = one_of(data, "action", @actions, "new-session")
+
+      fields = [
+        id: same_id(data, id),
+        trigger: trigger(data),
+        tz: zone(data),
+        action: action,
+        session: session(data, action),
+        workspace: workspace(data, action),
+        harness: harness(data, action),
+        overlap: one_of(data, "overlap", @overlap, "skip"),
+        missed: one_of(data, "missed", @missed, "run-once"),
+        report: one_of(data, "report", @report, "digest"),
+        paused: boolean(data, "paused", false),
+        prompt: prompt(body)
+      ]
+
+      unknown = for key <- Map.keys(data), to_string(key) not in @keys, do: unknown(key)
+
+      case unknown ++ for({_field, {:error, problem}} <- fields, do: problem) do
+        [] ->
+          values = for {field, {:ok, value}} <- fields, do: {field, value}
+          {:ok, struct!(__MODULE__, [version: version(text)] ++ values)}
+
+        problems ->
+          {:error, problems}
+      end
+    end
+  end
+
+  defp check_id(id) do
+    if valid_id?(id) do
+      :ok
+    else
+      {:error,
+       [
+         "the name #{inspect(id)} cannot be a schedule's ID: use lower-case letters, " <>
+           "digits, - and _, starting with a letter or digit"
+       ]}
+    end
+  end
+
+  defp split(text) do
+    case Regex.run(~r/\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n(.*))?\z/s, text) do
+      [_, yaml] -> {:ok, yaml, ""}
+      [_, yaml, body] -> {:ok, yaml, body}
+      nil -> {:error, ["the file must begin with front matter between two lines of ---"]}
+    end
+  end
+
+  defp read_yaml(yaml) do
+    case YamlElixir.read_from_string(yaml) do
+      {:ok, %{} = data} -> {:ok, data}
+      {:ok, nil} -> {:ok, %{}}
+      {:ok, _other} -> {:error, ["the front matter must be a mapping of keys to values"]}
+      {:error, error} -> {:error, ["front matter: " <> Exception.message(error)]}
+    end
+  end
+
+  defp unknown(key) do
+    "#{key} is not a key a schedule has (the keys are #{Enum.join(@keys, ", ")})"
+  end
+
+  defp same_id(data, id) do
+    case Map.get(data, "id", id) do
+      ^id -> {:ok, id}
+      other -> {:error, "id is #{inspect(other)}, but the file's name makes it #{inspect(id)}"}
+    end
+  end
+
+  defp trigger(data) do
+    case Map.take(data, ~w(when every at)) |> Map.to_list() do
+      [{"when", value}] ->
+        cron(value)
+
+      [{"every", value}] ->
+        every(value)
+
+      [{"at", value}] ->
+        at(value)
+
+      [] ->
+        {:error, "one of when, every and at is needed, to say when the schedule fires"}
+
+      several ->
+        {:error, "only one of #{Enum.map_join(several, ", ", &elem(&1, 0))} may be given"}
+    end
+  end
+
+  defp cron(value) when is_binary(value) do
+    fields = String.split(value)
+
+    if length(fields) == 5 and Enum.all?(fields, &Regex.match?(~r/\A[A-Za-z0-9*\/,-]+\z/, &1)) do
+      {:ok, {:cron, Enum.join(fields, " ")}}
+    else
+      not_cron(value)
+    end
+  end
+
+  defp cron(value), do: not_cron(value)
+
+  defp not_cron(value) do
+    {:error,
+     "when must be a cron expression of five fields, such as \"0 7 * * MON\", " <>
+       "not #{inspect(value)}"}
+  end
+
+  @units %{"s" => 1, "m" => 60, "h" => 3600, "d" => 86_400}
+
+  defp every(value) do
+    with true <- is_binary(value),
+         [_, number, unit] <- Regex.run(~r/\A(\d+)([smhd])\z/, value),
+         seconds when seconds > 0 <- String.to_integer(number) * @units[unit] do
+      {:ok, {:every, seconds}}
+    else
+      _ -> {:error, "every must be a time such as 6h, 30m or 1d, not #{inspect(value)}"}
+    end
+  end
+
+  # A time on the clock in the schedule's zone, so it carries no offset of
+  # its own.
+  defp at(value) do
+    with true <- is_binary(value),
+         [_, date, time, seconds] <-
+           Regex.run(~r/\A(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(:\d{2}|)\z/, value),
+         {:ok, at} <-
+           NaiveDateTime.from_iso8601(
+             "#{date}T#{time}#{if seconds == "", do: ":00", else: seconds}"
+           ) do
+      {:ok, {:at, at}}
+    else
+      _ ->
+        {:error,
+         "at must be a date and time such as 2026-12-20T09:00, with no offset " <>
+           "(tz says which zone it is in), not #{inspect(value)}"}
+    end
+  end
+
+  defp zone(data) do
+    value = Map.get(data, "tz", "Etc/UTC")
+
+    if is_binary(value) and
+         Regex.match?(~r/\A[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+)*\z/, value) do
+      {:ok, value}
+    else
+      {:error,
+       "tz must be the name of a time zone, such as America/Toronto, not #{inspect(value)}"}
+    end
+  end
+
+  defp session(data, {:ok, "send-to-session"}) do
+    case data["session"] do
+      value when is_binary(value) and value != "" ->
+        {:ok, value}
+
+      nil ->
+        {:error, "session is needed with action: send-to-session, to say which session"}
+
+      other ->
+        {:error, "session must be the name or ID of a session, not #{inspect(other)}"}
+    end
+  end
+
+  defp session(data, _action), do: only_for(data, "session", "send-to-session")
+
+  defp harness(data, {:ok, "send-to-session"}), do: only_for(data, "harness", "new-session")
+
+  defp harness(data, _action) do
+    case data["harness"] do
+      nil -> {:ok, nil}
+      value when is_binary(value) and value != "" -> {:ok, value}
+      other -> {:error, "harness must be the name of a harness, not #{inspect(other)}"}
+    end
+  end
+
+  defp workspace(data, {:ok, "send-to-session"}), do: only_for(data, "workspace", "new-session")
+
+  defp workspace(data, _action) do
+    case data["workspace"] do
+      nil ->
+        {:ok, nil}
+
+      %{"type" => "repo", "repo" => repo} = spec when is_binary(repo) and repo != "" ->
+        with :ok <- workspace_keys(spec, ~w(type repo branch)),
+             {:ok, branch} <- workspace_string(spec, "branch") do
+          {:ok, compact(%{type: "repo", repo: repo, branch: branch})}
+        end
+
+      %{"type" => "repo"} ->
+        {:error, "workspace.repo is needed with type: repo, to name the repository"}
+
+      %{"type" => "named", "name" => name} = spec when is_binary(name) and name != "" ->
+        with :ok <- workspace_keys(spec, ~w(type name)), do: {:ok, %{type: "named", name: name}}
+
+      %{"type" => "named"} ->
+        {:error, "workspace.name is needed with type: named"}
+
+      %{"type" => type} = spec when type in ~w(scratch none) ->
+        with :ok <- workspace_keys(spec, ~w(type)), do: {:ok, %{type: type}}
+
+      %{"type" => type} ->
+        {:error,
+         "workspace.type must be one of #{Enum.join(@workspace_types, ", ")}, not #{inspect(type)}"}
+
+      other ->
+        {:error, "workspace must be a mapping with a type, not #{inspect(other)}"}
+    end
+  end
+
+  defp workspace_keys(spec, allowed) do
+    case Map.keys(spec) -- allowed do
+      [] -> :ok
+      extra -> {:error, "workspace of type #{spec["type"]} has no #{Enum.join(extra, ", ")}"}
+    end
+  end
+
+  defp workspace_string(spec, key) do
+    case spec[key] do
+      nil -> {:ok, nil}
+      value when is_binary(value) and value != "" -> {:ok, value}
+      other -> {:error, "workspace.#{key} must be a string, not #{inspect(other)}"}
+    end
+  end
+
+  defp compact(map), do: map |> Enum.reject(fn {_key, value} -> is_nil(value) end) |> Map.new()
+
+  defp only_for(data, key, action) do
+    if Map.has_key?(data, key),
+      do: {:error, "#{key} only goes with action: #{action}"},
+      else: {:ok, nil}
+  end
+
+  defp one_of(data, key, allowed, default) do
+    value = Map.get(data, key, default)
+
+    if value in allowed,
+      do: {:ok, value},
+      else: {:error, "#{key} must be one of #{Enum.join(allowed, ", ")}, not #{inspect(value)}"}
+  end
+
+  defp boolean(data, key, default) do
+    case Map.get(data, key, default) do
+      value when is_boolean(value) -> {:ok, value}
+      other -> {:error, "#{key} must be true or false, not #{inspect(other)}"}
+    end
+  end
+
+  defp prompt(body) do
+    case String.trim(body) do
+      "" -> {:error, "the text below the front matter is missing: it is what a firing sends"}
+      prompt -> {:ok, prompt}
+    end
+  end
+
+  defp version(text) do
+    :sha256 |> :crypto.hash(text) |> Base.encode16(case: :lower) |> String.slice(0, 12)
+  end
+end

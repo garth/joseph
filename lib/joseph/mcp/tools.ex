@@ -8,6 +8,7 @@ defmodule Joseph.MCP.Tools do
   to run a shell, touch files or browse.
   """
 
+  alias Joseph.Artefacts.Artefact
   alias Joseph.MCP
   alias Joseph.Sessions.{Event, Input, Session}
   alias Joseph.Tasks
@@ -64,11 +65,20 @@ defmodule Joseph.MCP.Tools do
           workspace: %{
             type: "object",
             description:
-              "Where the worker works. Leave out for an empty scratch directory. " <>
-                "For work on a repository give type repo and the repository's name.",
+              "Where the worker works. Leave out for an empty scratch directory, which " <>
+                "is removed after the task. For work on a repository give type repo and " <>
+                "the repository's name. For files that are kept from one task to the " <>
+                "next and are not a repository give type named and a name. For a task " <>
+                "that only uses tools and keeps no files give type none.",
             properties: %{
-              type: %{type: "string", enum: ["scratch", "repo"]},
+              type: %{type: "string", enum: ["scratch", "repo", "named", "none"]},
               repo: %{type: "string", description: "Name of a configured repository."},
+              name: %{
+                type: "string",
+                description:
+                  "Name of a named workspace, such as research/espresso. It is made " <>
+                    "if it does not exist."
+              },
               branch: %{
                 type: "string",
                 description:
@@ -165,6 +175,34 @@ defmodule Joseph.MCP.Tools do
       }
     },
     %{
+      name: "promote_workspace",
+      roles: [:coordinator],
+      description:
+        "Keep the scratch directory of a finished task as a named workspace, so that " <>
+          "later tasks can work in it. The task must have completed, failed or been " <>
+          "cancelled, and must not be archived yet.",
+      inputSchema: %{
+        type: "object",
+        properties: %{
+          task_id: @string,
+          name: %{
+            type: "string",
+            description: "Name for the workspace, such as research/espresso."
+          }
+        },
+        required: ["task_id", "name"]
+      }
+    },
+    %{
+      name: "list_artefacts",
+      roles: [:coordinator],
+      description:
+        "List what tasks handed over when they completed, newest first: files and " <>
+          "folders copied to the artefact store, with where each copy is, and links. " <>
+          "Give a task to see only its artefacts.",
+      inputSchema: %{type: "object", properties: %{task_id: @string}}
+    },
+    %{
       name: "report_progress",
       roles: [:worker],
       description: "Record a progress note on your own task.",
@@ -199,7 +237,25 @@ defmodule Joseph.MCP.Tools do
         properties: %{
           outcome: %{type: "string", description: "What was achieved."},
           changes: %{type: "array", items: @string, description: "What changed."},
-          artefacts: %{type: "array", items: @string, description: "Files or links produced."},
+          artefacts: %{
+            type: "array",
+            items: %{
+              anyOf: [
+                @string,
+                %{
+                  type: "object",
+                  properties: %{path: @string, summary: @string},
+                  required: ["path"]
+                }
+              ]
+            },
+            description:
+              "What you produced. Each is a file or folder in your working directory " <>
+                "or your files folder (a path, or the file's address), or a link. Files " <>
+                "and folders are copied to the artefact store, so they are kept after " <>
+                "your working directory is removed. To say what one is, give an object " <>
+                "with path and summary."
+          },
           needs_attention: %{
             type: "array",
             items: @string,
@@ -323,6 +379,15 @@ defmodule Joseph.MCP.Tools do
 
   defp run(caller, "notify_user", args), do: Tasks.notify_user(caller, args["message"])
 
+  defp run(_caller, "list_artefacts", args) do
+    with {:ok, artefacts} <- Tasks.list_artefacts(args["task_id"]) do
+      {:ok, {:artefacts, artefacts}}
+    end
+  end
+
+  defp run(caller, "promote_workspace", args),
+    do: Tasks.promote_workspace(caller, args["task_id"], args["name"])
+
   defp run(caller, "report_progress", args) do
     Tasks.report_progress(caller, args["message"], args["details"])
   end
@@ -349,7 +414,7 @@ defmodule Joseph.MCP.Tools do
   defp workspace_spec(nil), do: nil
 
   defp workspace_spec(%{} = spec),
-    do: %{type: spec["type"], repo: spec["repo"], branch: spec["branch"]}
+    do: %{type: spec["type"], repo: spec["repo"], branch: spec["branch"], name: spec["name"]}
 
   defp workspace_spec(other), do: other
 
@@ -376,8 +441,13 @@ defmodule Joseph.MCP.Tools do
     end
   end
 
+  defp result({:ok, %Workspace{} = workspace}), do: {:ok, %{workspace: workspace(workspace)}}
   defp result({:ok, %Input{} = input}), do: {:ok, %{input: input(input)}}
   defp result({:ok, %Event{} = event}), do: {:ok, %{event: event(event)}}
+
+  defp result({:ok, {:artefacts, artefacts}}),
+    do: {:ok, %{artefacts: Enum.map(artefacts, &artefact/1)}}
+
   defp result({:ok, tasks}) when is_list(tasks), do: {:ok, %{tasks: Enum.map(tasks, &task/1)}}
   defp result({:error, reason}), do: {:error, message(reason)}
 
@@ -406,10 +476,16 @@ defmodule Joseph.MCP.Tools do
     |> Map.put(:workspace, workspace(Workspaces.get(s.workspace_id)))
   end
 
+  defp artefact(%Artefact{} = a) do
+    a
+    |> Map.take([:id, :kind, :path, :vault_path, :summary, :inserted_at])
+    |> Map.merge(%{task_id: a.session_id, location: Joseph.Artefacts.location(a)})
+  end
+
   defp workspace(nil), do: nil
 
   defp workspace(%Workspace{} = w),
-    do: Map.take(w, [:id, :type, :path, :repo, :branch, :removed_at])
+    do: Map.take(w, [:id, :type, :path, :repo, :branch, :vault_path, :promoted_at, :removed_at])
 
   defp event(%Event{} = e),
     do: Map.take(e, [:seq, :type, :sender, :device, :payload, :inserted_at])
@@ -477,6 +553,29 @@ defmodule Joseph.MCP.Tools do
   defp message({:invalid_branch, name}), do: "#{name} is not a valid branch name"
   defp message(:repo_required), do: "a repo workspace needs the repository's name"
   defp message(:invalid_workspace), do: "workspace must be an object with a type"
+  defp message(:name_required), do: "a named workspace needs a name"
+
+  defp message({:invalid_workspace_name, name}),
+    do:
+      "#{inspect(name)} is not a name for a workspace: use parts joined by /, each of " <>
+        "letters, digits, ., _ and -, beginning with a letter or a digit"
+
+  defp message({:name_taken, name}),
+    do: "#{name} is taken: a workspace or a folder with that name, or one it overlaps, exists"
+
+  defp message(:no_workspace), do: "the task has no workspace"
+  defp message(:workspace_removed), do: "the task's workspace has been removed"
+
+  defp message(:workspace_in_use),
+    do: "a task is still at work in that workspace; wait for it to finish, or cancel it"
+
+  defp message({:not_scratch, type}),
+    do: "only a scratch workspace can be promoted, and this one is of type #{type}"
+
+  defp message({:file, path, reason}) when is_atom(reason),
+    do: "#{path}: #{:file.format_error(reason)}"
+
+  defp message({:file, path, reason}) when is_binary(reason), do: "#{path}: #{reason}"
 
   defp message({:unsupported_workspace_type, type}),
     do: "workspaces of type #{type} are not supported yet"

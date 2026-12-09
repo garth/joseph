@@ -19,7 +19,8 @@ config :joseph, :paths,
   scratch: Path.join(System.tmp_dir!(), "joseph-test/scratch"),
   workspaces: Path.join(System.tmp_dir!(), "joseph-test/workspaces"),
   files: Path.join(System.tmp_dir!(), "joseph-test/files"),
-  config: Path.join(System.tmp_dir!(), "joseph-test/config")
+  config: Path.join(System.tmp_dir!(), "joseph-test/config"),
+  vault: Path.join(System.tmp_dir!(), "joseph-test/vault")
 
 # Tests call the sweep and the check on an agent themselves.
 config :joseph, :agent_check_interval, nil
@@ -30,6 +31,9 @@ config :joseph, :push_req_options, plug: {Req.Test, Joseph.Push}
 # Enough work to test with, without slowing every test down.
 config :joseph, :password_iterations, 1_000
 config :joseph, :workspaces, sweep_interval: nil
+
+# Tests read the schedule files when they choose to.
+config :joseph, :schedules, poll_interval: nil
 
 # Tests never ask GitHub for a pull request. The test of the lookup puts a
 # script of its own here.
