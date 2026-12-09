@@ -483,6 +483,18 @@ defmodule Joseph.Workspaces do
   defp not_default(repo, branch, {_ref, branch}), do: {:error, {:default_branch, repo, branch}}
   defp not_default(_repo, _branch, _base), do: :ok
 
+  @doc """
+  The lane a task would get in the `repo` workspace that `spec` describes,
+  as the repository's git mode stands now: `{:ok, "branch" | "direct"}`,
+  or the error `create/2` would give, which `explain/1` puts into words.
+  Nothing is made. `opts[:git_mode]` is as for `create/2`.
+  """
+  def check_lane(%{type: "repo", repo: repo} = spec, opts \\ []) when is_binary(repo) do
+    if repo_path(repo),
+      do: lane(repo, spec[:lane], spec[:branch], opts[:git_mode]),
+      else: {:error, {:unknown_repo, repo}}
+  end
+
   # Which lane a request gets, as the repository's git mode has it.
   defp lane(repo, asked, branch, default_mode) do
     mode = repo_mode(repo, default_mode)

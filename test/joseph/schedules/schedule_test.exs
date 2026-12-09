@@ -84,7 +84,11 @@ defmodule Joseph.Schedules.ScheduleTest do
             {"{ type: named, name: research/espresso }",
              %{type: "named", name: "research/espresso"}},
             {"{ type: repo, repo: joseph, branch: deps }",
-             %{type: "repo", repo: "joseph", branch: "deps"}}
+             %{type: "repo", repo: "joseph", branch: "deps"}},
+            {"{ type: repo, repo: joseph, lane: direct }",
+             %{type: "repo", repo: "joseph", lane: "direct"}},
+            {"{ type: repo, repo: joseph, lane: branch, branch: deps }",
+             %{type: "repo", repo: "joseph", lane: "branch", branch: "deps"}}
           ] do
         assert {:ok, %{workspace: ^expected}} =
                  Schedule.parse("nightly", file("every: 1h\nworkspace: #{yaml}"))
@@ -191,7 +195,13 @@ defmodule Joseph.Schedules.ScheduleTest do
             {"{ type: repo }", "workspace.repo is needed"},
             {"{ type: named }", "workspace.name is needed"},
             {"{ type: scratch, repo: joseph }", "workspace of type scratch has no repo"},
-            {"{ type: repo, repo: joseph, branch: 3 }", "workspace.branch must be a string"}
+            {"{ type: repo, repo: joseph, branch: 3 }", "workspace.branch must be a string"},
+            {"{ type: repo, repo: joseph, lane: trunk }",
+             "workspace.lane must be branch or direct"},
+            {"{ type: repo, repo: joseph, lane: direct, branch: deps }",
+             "the direct lane works on the repository's default branch, so it takes no branch"},
+            {"{ type: scratch, lane: direct }", "workspace of type scratch has no lane"},
+            {"{ type: named, name: notes, lane: branch }", "workspace of type named has no lane"}
           ] do
         assert [problem] = problems(file("every: 6h\nworkspace: #{yaml}"))
         assert problem =~ message
