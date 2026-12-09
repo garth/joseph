@@ -414,6 +414,42 @@ defmodule JosephWeb.JosephComponents do
   defp setting_label(what, asked, in_use), do: "#{what} #{asked} (#{in_use} in use)"
 
   @doc """
+  A session's harness, model and effort in as few words as the task card
+  has room for, such as `claude-code · opus 5.5 · medium`, or `nil` for a
+  session with no harness. The model and effort are each what the harness
+  reported if it has, and otherwise what the session was launched with. A
+  part left to the harness that it has not reported yet is left out, so the
+  label can be the harness alone. `settings_label/1` has the full story.
+  """
+  def short_settings_label(%{harness: nil}), do: nil
+
+  def short_settings_label(%{harness: harness} = session) do
+    model = known(session.model_in_use) || known(session.model)
+    effort = known(session.effort_in_use) || known(session.effort)
+
+    [harness, model && short_model(model), effort]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join(" · ")
+  end
+
+  defp known(value) when value in [nil, "", "default"], do: nil
+  defp known(value), do: value
+
+  @doc """
+  A model's family and version from its id: `claude-opus-5-5` and
+  `claude-opus-5-5-20261101` are both `opus 5.5`. A date or other suffix is
+  dropped. Anything else, such as the alias `opus` or a name of a shape
+  not known here, comes back as it is, and `nil` or `default` as `nil`.
+  """
+  def short_model(model) do
+    case known(model) &&
+           Regex.run(~r/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:[-@\[].*)?$/, model) do
+      [_, family, major | minor] -> "#{family} #{Enum.join([major | minor], ".")}"
+      _ -> known(model)
+    end
+  end
+
+  @doc """
   The button that takes a scrolled list back to its end. Put it straight
   after the list and name it in the list's `data-jump`. The `ScrollBottom`
   hook shows it while the reader is scrolled back, and counts on it what

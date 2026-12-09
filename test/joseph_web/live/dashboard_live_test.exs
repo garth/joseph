@@ -344,9 +344,8 @@ defmodule JosephWeb.DashboardLiveTest do
     refute has_element?(view, "#tasks-attention")
   end
 
-  test "each task and Joseph show their harness, model and effort", %{conn: conn} do
+  test "Joseph shows its harness, model and effort", %{conn: conn} do
     session = coordinator()
-    {:ok, plain} = Tasks.start_task(session, %{brief: "a", name: "plain"})
     {:ok, view, _html} = live(conn, ~p"/")
 
     assert has_element?(
@@ -355,30 +354,50 @@ defmodule JosephWeb.DashboardLiveTest do
              "claude-code · default model · default effort"
            )
 
-    assert has_element?(
-             view,
-             "#task-#{plain.id}-settings",
-             "claude-code · default model · default effort"
-           )
+    :ok = Sessions.signal(session.id, "turn_ended", %{"effort" => "medium"})
+    assert has_element?(view, "#coordinator-settings", "effort medium (default)")
+  end
+
+  test "a task card shows its harness, with its model and effort in short", %{conn: conn} do
+    session = coordinator()
+    {:ok, plain} = Tasks.start_task(session, %{brief: "a", name: "plain"})
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    # Left to the harness, with nothing reported, the harness is shown alone.
+    assert settings_text(view, plain.id) == "claude-code"
 
     {:ok, chosen} = Tasks.start_task(session, %{brief: "a", model: "opus", effort: "high"})
+    assert settings_text(view, chosen.id) == "claude-code · opus · high"
 
     assert has_element?(
              view,
-             "#task-#{chosen.id}-settings",
-             "claude-code · model opus · effort high"
+             "#task-#{chosen.id}-settings[title='claude-code · model opus · effort high']"
            )
 
     :ok = Sessions.signal(plain.id, "turn_ended", %{"model" => "claude-fable-5-2"})
+    assert settings_text(view, plain.id) == "claude-code · fable 5.2"
+
+    :ok =
+      Sessions.signal(chosen.id, "turn_ended", %{
+        "model" => "claude-opus-5-5",
+        "effort" => "medium"
+      })
+
+    assert settings_text(view, chosen.id) == "claude-code · opus 5.5 · medium"
 
     assert has_element?(
              view,
-             "#task-#{plain.id}-settings",
-             "model claude-fable-5-2 (default) · default effort"
+             "#task-#{chosen.id}-settings[title='claude-code · model opus (claude-opus-5-5 in use) · effort high (medium in use)']"
            )
+  end
 
-    :ok = Sessions.signal(session.id, "turn_ended", %{"effort" => "medium"})
-    assert has_element?(view, "#coordinator-settings", "effort medium (default)")
+  defp settings_text(view, id) do
+    view
+    |> element("#task-#{id}-settings")
+    |> render()
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.text()
+    |> String.trim()
   end
 
   test "a task with a pull request shows it as a link beside the task", %{conn: conn} do
