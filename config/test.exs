@@ -35,6 +35,10 @@ config :joseph, :workspaces, sweep_interval: nil
 # Tests read the schedule files when they choose to.
 config :joseph, :schedules, poll_interval: nil
 
+# Tests never ask GitHub for a pull request. The test of the lookup puts a
+# script of its own here.
+config :joseph, :gh, false
+
 config :joseph, Joseph.Harness.Tmux, socket: "joseph-test"
 
 # We don't run a server during test. If one is required,

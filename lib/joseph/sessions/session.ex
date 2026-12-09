@@ -47,6 +47,8 @@ defmodule Joseph.Sessions.Session do
     field :origin, :string, default: "user"
     field :priority, :integer, default: 0
     field :config_version, :string
+    # The pull request the task opened for its branch, if it opened one.
+    field :pr_url, :string
     field :archived_at, :utc_datetime_usec
 
     timestamps(type: :utc_datetime_usec, inserted_at: :created_at)

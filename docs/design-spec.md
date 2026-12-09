@@ -42,6 +42,10 @@ A session is the unit of everything: the coordinator conversation, each worker t
 
 **Input queue.** Any client, schedule or session can send input. Each message is tagged with sender and device and queued; the agent processes one turn at a time, so concurrent input never corrupts a session.
 
+**Delivery.** An input's state says how far it has got. `queued`: accepted, and not yet with the agent. `delivered`: the agent has it. An agent that is waiting gets the next input at once. What happens to input for an agent in the middle of a turn depends on the harness. One that can take a message while it works (Claude Code) is given it straight away, to read at its next step, and the input is `sent`: nothing tells the server when the agent reads it, so it becomes `delivered` when the turn ends. Any other harness keeps the input `queued` until the turn ends. Input also stays `queued` while the agent is showing a permission prompt or another dialog, and the server tries again every few seconds. A repeat of a send with the same idempotency key sends nothing and returns the input as it stands.
+
+**No input is dropped in silence.** A task usually does its whole brief in one turn and ends that turn with `complete_task`, so input that waited for the end of the turn would never arrive. The server therefore refuses `complete_task` while the task has input that is `queued` or `sent`. The refusal carries those inputs to the agent in full, which needs nothing from the harness, and marks them `delivered`; the agent deals with them and completes again. A refusal is logged as `completion_refused`. A task that fails (by `fail_task`, or because its agent has gone) cannot be shown anything, so its unread inputs become `undelivered`, and one that is cancelled has them `cancelled`. In both cases the session upstream of the task gets an `input_undelivered` report that names each input and its sender, unless that session is the one that cancelled the task. After a server restart that finds the agent gone, `sent` inputs go back to `queued` and are given to the agent again when it is resumed.
+
 **Attach model.**
 
 - Any number of clients attach to any session at once: the web app, a phone, Claude Code or Codex over MCP, voice.
@@ -56,7 +60,7 @@ A session is the unit of everything: the coordinator conversation, each worker t
 
 **Resume.** The registry stores each session's harness, native session ID and workspace. A session is only ever resumed in the harness that started it.
 
-**A lost agent.** The server checks every few seconds that the agent of a session in a turn is still running. If it has gone, the session fails and its parent is told, since the turn would otherwise never end. An agent that has gone while the session is idle is resumed when the next input arrives.
+**A lost agent.** The server checks every few seconds that the agent of a session in a turn is still running. If it has gone, the session fails and its parent is told, since the turn would otherwise never end. The parent is also told which inputs the agent never took. An agent that has gone while the session is idle is resumed when the next input arrives.
 
 ## Authentication and devices
 
@@ -106,7 +110,7 @@ Tasks hand outputs to an artefact store via `complete_task(…, artefacts)` befo
 
 **Clean-up.** A workspace is removed when the last session that used it is archived. A worktree with work that is not committed is kept, and tried again hourly; the branch always stays. The row in `workspaces` stays too, marked as removed, so a session's history still says where it worked. The session's log records each removal or the reason a workspace was kept.
 
-**Files for the user.** Each task also has a files area, apart from its workspace, for what the user should be able to open: an image, a report, a page. The agent finds the folder in `JOSEPH_FILES_DIR` and its address in `JOSEPH_FILES_URL`, and reports the addresses of what it put there among its artefacts. The web app serves the folder at `/files/<session id>/` to logged-in browsers and lists it on the session's page. The agent's instructions give it the folder and the address outright, and ask it to print the address of each file it puts there. The coordinator shows the files with Markdown, and the conversation renders a picture in place, a page or document as a link that opens in a new tab, and any other file as a download. Only pictures from a files area are loaded; a picture from any other address becomes an ordinary link, because loading it would tell that address the message had been read. A file is written by an agent that may have been led astray, and it is served from the app's own address, so each response is sandboxed: a page's scripts run, but it cannot use the user's login or act in the app. Only regular files inside the folder are served; a path that passes through a link is refused, since a link could point at anything the server's user can read. The folder outlives the session, so that an archived task's files can still be opened and the conversation can go on showing them; the user deletes them from the session's page. A request may ask for part of a file, which lets a browser move about in a video. The files area is how the user sees a file; the artefact store, below, is where a task's outputs are kept. Whether the web app should serve the store too, and the files area then go, is not settled.
+**Files for the user.** Each task also has a files area, apart from its workspace, for what the user should be able to open: an image, a report, a page. The agent finds the folder in `JOSEPH_FILES_DIR` and its address in `JOSEPH_FILES_URL`, and reports the addresses of what it put there among its artefacts. The web app serves the folder at `/files/<session id>/` to logged-in browsers and lists it on the session's page. The agent's instructions give it the folder and the address outright, and ask it to print the address of each file it puts there. The coordinator shows the files with Markdown, and the conversation renders a picture in place, a page or document as a link that opens in a new tab, and any other file as a download. A click on a picture shows it full screen in the same window, in a dialog the browser opens and closes without the server, with a link to the file itself; a new tab is awkward to come back from in an installed app on a phone. Only pictures from a files area are loaded; a picture from any other address becomes an ordinary link, because loading it would tell that address the message had been read. A file is written by an agent that may have been led astray, and it is served from the app's own address, so each response is sandboxed: a page's scripts run, but it cannot use the user's login or act in the app. Only regular files inside the folder are served; a path that passes through a link is refused, since a link could point at anything the server's user can read. The folder outlives the session, so that an archived task's files can still be opened and the conversation can go on showing them; the user deletes them from the session's page. A request may ask for part of a file, which lets a browser move about in a video. The files area is how the user sees a file; the artefact store, below, is where a task's outputs are kept. Whether the web app should serve the store too, and the files area then go, is not settled.
 
 **Trust.** Claude Code asks before it works in a directory it has not seen. The server marks the scratch location, the vault's folder of named workspaces and each listed repository as trusted in Claude Code's own state, so a worker never waits at that question.
 
@@ -131,6 +135,10 @@ vault/
 
 The coordinator is one long-running session, owned by the server, running whichever harness the user configures for it; the MVP ships a Claude Code adapter. Its tools are limited to task management, messaging, memory, configuration and notifying the user.
 
+**How a repo task ends.** `workspaces.repo_finish` is `pull-request` (the default), `push` or `none`. Under the first two, a worker in a `repo` workspace is told in its instructions to commit its work on its branch, push the branch and, for `pull-request`, open a pull request against the default branch, and never to merge into the default branch or push to it. The rule is the server's and does not depend on the brief. `complete_task` checks the worktree: changes that are not committed, and commits that are on no remote and no other local branch, make the server refuse the completion with a message that says what to commit and push, and write a `completion_refused` event. So that a worker cannot get stuck, the task completes all the same when it gives `unpushed_reason`, when everything is committed and the repository has no remote, or when git cannot answer; the report then carries `work_at_risk` and the same sentences at the head of `needs_attention`. With `none`, nothing is refused and the report still carries them. A task that changed nothing completes with no commit, push or pull request.
+
+**Pull requests.** A session has a `pr_url`. `complete_task` takes it; without one, the server asks `gh pr view` for the branch if the branch has been pushed, and records nothing if `gh` is missing or does not answer. A `pr_recorded` event marks the change. `list_tasks`, `get_task` and the `task_completed` report return `pr_url`, and the web UI shows it as a link.
+
 **AGENTS.md** holds both layers: YAML front matter the server enforces, and a markdown body that guides the coordinator's judgement.
 
 ```markdown
@@ -149,6 +157,7 @@ workspaces:
   default: scratch
   scratch_ttl: 7d
   repo_mode: worktree      # worktree | clone
+  repo_finish: pull-request # pull-request | push | none
 harnesses:
   code: claude-code
   research: claude-code
@@ -167,11 +176,11 @@ interrupts:
 - Summaries: outcome, what changed, what needs attention.
 ```
 
-**Enforcement.** `start_task` evaluates the policy before acting. If `reuse: per-workspace` and a session for that workspace is active, the request is routed into that session's queue and the call returns the session it joined. Concurrency limits, allowed harnesses and interrupt rules are applied in code. Every decision is logged with the rule that produced it.
+**Enforcement.** `start_task` evaluates the policy before acting. If `reuse: per-workspace` and a session for that workspace is active, the request is sent to that session as input and the call returns the session it joined and the input, with its state. Concurrency limits, allowed harnesses and interrupt rules are applied in code. Every decision is logged with the rule that produced it.
 
 **Reuse by workspace type.** `repo` and `named` workspaces reuse the active session on that workspace or queue behind it. `scratch` and `none` start a new session unless the coordinator explicitly continues a referenced task.
 
-**What the settings mean.** With `reuse: per-workspace`, one workspace (a repository and branch) has one session at a time, and a request for a workspace that a session holds goes to that session. `when_busy` decides what happens when that session is in the middle of a turn: `queue` puts the request in its input queue, `new-session` makes a second session that waits until the first has finished with the workspace, and `ask` does nothing and tells the coordinator to ask the user. With `reuse: new` a request never joins a session; a second one for the same workspace waits for it. `per-topic` means the same for work on one subject that shares no workspace. The server cannot tell what a request is about, so it enforces `per-topic` as `per-workspace` and the rest is left to the coordinator's judgement.
+**What the settings mean.** With `reuse: per-workspace`, one workspace (a repository and branch) has one session at a time, and a request for a workspace that a session holds goes to that session. `when_busy` decides what happens when that session is in the middle of a turn: `queue` sends the request to it as input, which reaches the agent during the turn or at its end (see Delivery, above) and which the session cannot complete without having been shown, `new-session` makes a second session that waits until the first has finished with the workspace, and `ask` does nothing and tells the coordinator to ask the user. With `reuse: new` a request never joins a session; a second one for the same workspace waits for it. `per-topic` means the same for work on one subject that shares no workspace. The server cannot tell what a request is about, so it enforces `per-topic` as `per-workspace` and the rest is left to the coordinator's judgement.
 
 `max_concurrent` is how many tasks may be in a turn at once; idle tasks and tasks waiting for input do not count, and `0` means no limit. A task that has to wait is created in status `queued` and starts by itself, in order of priority and then age. `start_task` answers with what happened (`started`, `queued`, `joined` or `ask`) and the rule that decided, and the same is written to the session's log as a `policy_decision` event.
 
@@ -187,7 +196,7 @@ Standing rules about which harness, model and effort suit which kind of work are
 
 **The coordinator's agent** is launched with none of its harness's own tools and no MCP server but Joseph's, whatever the user has set up for themselves. The body of AGENTS.md is added to its instructions when it starts. What it says to the user goes through `notify_user`; nobody has to read its terminal. The server tells it so twice, in its instructions and in a first message of its own when it starts. If it still ends a turn having answered only in its terminal, the server passes that answer on to the user in the same form, using the text the harness reports when the turn ends. The user can start a new conversation, which ends the coordinator's session and starts another; tasks carry on and report to the new one.
 
-**Summaries.** Workers finish with `complete_task(outcome, changes, artefacts, needs_attention)`, so every result has the same shape. The coordinator aggregates these for digests and status questions, linking back to each session.
+**Summaries.** Workers finish with `complete_task(outcome, changes, artefacts, needs_attention)`, so every result has the same shape. A task in a repository adds `pr_url`. The coordinator aggregates these for digests and status questions, linking back to each session.
 
 **Configuration layers.**
 
@@ -274,10 +283,11 @@ Each harness (Claude Code, Codex, Gemini CLI, OpenCode, a local model) sits behi
 | --- | --- |
 | `start(brief, workspace, config)` | Launch on the host; return the native session ID |
 | `resume(native_id)` | Reattach to the same harness session |
-| `send(input)` | Deliver the next queued message |
+| `send(input)` | Deliver the next queued message to an agent that is waiting |
+| `interject(input)` | Give a message to an agent in the middle of a turn, or say that it cannot take one now. Only for a harness with the `mid_turn_input` capability |
 | `interrupt()` / `stop()` | Pause the current turn / end the session |
 | `status()` | Running, idle, waiting for input, exited |
-| `capabilities()` | MCP support, resume support, structured output |
+| `capabilities()` | MCP support, resume support, structured output, input in the middle of a turn |
 | `options()` | The models and effort levels it can be launched with (optional) |
 | `in_use(data)` | The model and effort in use, read from what the harness sends at a turn boundary (optional) |
 
@@ -289,6 +299,7 @@ Each harness (Claude Code, Codex, Gemini CLI, OpenCode, a local model) sits behi
 - Workers run on the host as the user the server runs as, so they have the tools and logins that user already has. They do not run in containers: a container lacks what a project needs and is slow to set up.
 - Credentials are injected per harness from the host's secrets, never from the vault.
 - The harness tells the server where its turns begin and end. For Claude Code these are hooks that run `joseph signal`, which is how the server knows when to deliver the next queued input.
+- Input for a Claude Code agent in the middle of a turn is typed into its prompt as one paste and submitted, and Claude Code hands it to the agent at its next step. Before typing, the adapter reads the screen and goes ahead only if the empty prompt is on it. A permission prompt, the question about trusting a folder, any other dialog, or a prompt with text in it holds the input back, because the Enter that submits a message would answer a dialog. The check recognises the prompt and treats everything else as unsafe, so a Claude Code that draws its prompt differently falls back to delivery at the end of the turn.
 - Agents run without stopping to ask. Claude Code runs in its `auto` permission mode, in which a classifier decides each action. A permission prompt that still appears is relayed: a hook runs `joseph permission`, the session waits in `waiting_input`, the user is notified, and the user allows or refuses it in the web app. A request nobody decides expires when the turn ends, the session stops or a day passes, and the prompt is left in the terminal.
 
 ## Terminal
@@ -380,7 +391,7 @@ Six core tables in SQLite; the event log is the source of truth and everything e
 | --- | --- |
 | `sessions` | id, kind (coordinator / worker / long-running), name, status, harness, model, effort, model\_in\_use, effort\_in\_use, native\_session\_id, container\_id, workspace\_id, parent\_id, origin (user / schedule/\<id> / session/\<id>), priority, config\_version, created\_at, archived\_at |
 | `events` | session\_id, seq, type, sender, device, chain\_id, hop, payload (JSON), inserted\_at |
-| `inputs` | session\_id, seq, sender, device, idempotency\_key, body, state (queued / delivered / cancelled) |
+| `inputs` | session\_id, seq, sender, device, idempotency\_key, body, state (queued / sent / delivered / cancelled / undelivered) |
 | `workspaces` | id, type (repo / scratch / named / none), path, repo, branch, vault\_path, ttl, promoted\_at, removed\_at |
 | `artefacts` | id, session\_id, workspace\_id, path, vault\_path, kind, summary |
 | `config_changes` | id, files, diff, reason, origin\_chain, tier, status (proposed / approved / applied / rolled\_back), approved\_by, git\_sha |

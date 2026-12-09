@@ -14,6 +14,7 @@ Pre-MVP. Phase 1 (the core loop) is built:
 - Coordinator session with the AGENTS.md delegation policy enforced by the server
 - LiveView dashboard and session page with a shared terminal. The coordinator's replies are shown as Markdown, and the app follows the device's light or dark setting
 - The harness, model and effort of every session, shown in the app and in the task tools. You can choose them for one task in conversation, set defaults in the policy, and write standing rules for the coordinator in AGENTS.md
+- A standing rule for tasks in a repository: commit on the task's branch, push it, open a pull request and leave the merging to you. The server does not complete a task whose work is not committed and pushed, and each task's pull request is a link in the app. `workspaces.repo_finish` in AGENTS.md changes the rule
 - A files area for each task, where a worker puts what you should open (a screenshot, a report, a page), served to logged-in browsers and shown in the conversation
 - Login by a link from the terminal (a QR code, an address, or a short code to type, which an installed app needs) or an optional password
 - Web Push notifications, held back from a device that already has the news on screen, and an installable web app
@@ -21,7 +22,14 @@ Pre-MVP. Phase 1 (the core loop) is built:
 
 It runs in development and as an installed NixOS service. The Phase 1 exit test (the loop works, survives a server restart and resumes in the right harness) passed once by hand in development on 2026-12-08, and has not been recorded as run on an installed service.
 
-Claude Code is the only harness so far. Phase 2 is not built on `master`: schedules, the `ops` session, the vault, `named` workspaces and artefacts are still to come, and so is the `none` workspace. The next section describes the design as a whole, including those parts. See [MVP scope and roadmap](docs/design-spec.md#mvp-scope-and-roadmap) for the later phases.
+The first part of Phase 2 (everyday use) is built too:
+
+- The vault, a directory for everything worth keeping, with atomic writes and one writer per folder
+- `named` workspaces, which live in the vault so that a later task finds the files an earlier one left, and `none` workspaces for tasks that keep no files. `promote_workspace` turns a finished task's scratch area into a named workspace
+- An artefact store in the vault: what a task names as artefacts when it completes is copied there, and `list_artefacts` shows it
+- Schedule files in the vault, which the server reads and checks. Nothing fires them yet
+
+Claude Code is the only harness so far. The rest of Phase 2 is not built: the scheduler, the `schedules` table and the schedule tools, the `ops` session, messaging between sessions, inbox events, digests, the approvals UI and `ask_user`. The next section describes the design as a whole, including those parts. See [MVP scope and roadmap](docs/design-spec.md#mvp-scope-and-roadmap) for the later phases.
 
 ## How it fits together
 

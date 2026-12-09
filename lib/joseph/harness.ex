@@ -55,8 +55,24 @@ defmodule Joseph.Harness do
   """
   @callback resume(Session.t(), input :: String.t() | nil, context()) :: :ok | {:error, term()}
 
-  @doc "Delivers the next queued message to a live agent."
+  @doc "Delivers the next queued message to a live agent that is waiting for one."
   @callback send(Session.t(), input :: String.t()) :: :ok | {:error, term()}
+
+  @doc """
+  Gives a message to an agent that is in the middle of a turn, to be read
+  at its next step. Only an adapter whose `capabilities/0` has
+  `mid_turn_input: true` is asked to; any other keeps the message queued
+  until the turn ends.
+
+  `{:hold, reason}` means the agent cannot take it at this moment, because
+  it is showing a dialog, for example. Nothing was given to it, the
+  message stays queued and the server tries again. The adapter must be
+  sure of that: text that reaches a dialog can answer it.
+  """
+  @callback interject(Session.t(), input :: String.t()) ::
+              :ok | {:hold, reason :: atom()} | {:error, term()}
+
+  @optional_callbacks interject: 2
 
   @doc "Pauses the current turn."
   @callback interrupt(Session.t()) :: :ok | {:error, term()}
@@ -66,7 +82,12 @@ defmodule Joseph.Harness do
 
   @callback status(Session.t()) :: :running | :idle | :waiting_input | :exited
 
-  @callback capabilities() :: %{mcp: boolean(), resume: boolean(), structured_output: boolean()}
+  @callback capabilities() :: %{
+              required(:mcp) => boolean(),
+              required(:resume) => boolean(),
+              required(:structured_output) => boolean(),
+              optional(:mid_turn_input) => boolean()
+            }
 
   @typedoc """
   The models and effort levels a harness can be launched with:
@@ -107,6 +128,9 @@ defmodule Joseph.Harness do
   def fetch(name) when is_binary(name) do
     :joseph |> Application.get_env(:harnesses, %{}) |> Map.fetch(name)
   end
+
+  @doc "Whether `adapter` can give its agent a message in the middle of a turn."
+  def mid_turn_input?(adapter), do: Map.get(adapter.capabilities(), :mid_turn_input, false)
 
   @doc "The names of the registered harnesses, in order."
   def names, do: :joseph |> Application.get_env(:harnesses, %{}) |> Map.keys() |> Enum.sort()
@@ -301,6 +325,11 @@ defmodule Joseph.Harness do
     your working directory has been removed. Name what is worth keeping.
     - fail_task if you cannot finish, with the reason.
 
+    More messages can reach you while you work. Each is part of your task: deal with it before \
+    you finish, and cover it in your summary. If complete_task answers that the task is not \
+    completed because messages arrived that you may not have read, the answer holds them. \
+    Deal with them and call complete_task again.
+    #{repo_finish(session)}
     You can show the user files: an image, a screenshot, a report, a web page to preview, \
     something to download. Copy the file into your files folder:
 
@@ -321,5 +350,42 @@ defmodule Joseph.Harness do
     Always end a task with complete_task or fail_task. Nobody reads your terminal output \
     unless they choose to attach.
     """
+  end
+
+  # How a task in a repository has to end, as the policy's
+  # `workspaces.repo_finish` has it. The server checks the worktree when
+  # the task completes, so this tells the agent what the check wants.
+  defp repo_finish(%Session{} = session) do
+    with %Workspace{type: "repo", branch: branch} <- Workspaces.get(session.workspace_id),
+         finish when finish != "none" <- Joseph.Policy.repo_finish() do
+      pull_request =
+        if finish == "pull-request" do
+          """
+          - Open a pull request against the repository's default branch, with gh pr create. If \
+          the branch already has one, update that one. Give its address to complete_task as \
+          pr_url.
+          """
+        else
+          ""
+        end
+
+      """
+
+      You are working in a git worktree of a repository, on the branch #{branch}, which is \
+      yours for this task. Work left only in the worktree can be lost, so if you changed \
+      anything, finish like this:
+      - Commit all of your work on #{branch}.
+      - Push the branch: git push -u origin #{branch}.
+      #{pull_request}\
+      - Do not merge into the default branch and do not push to it. Do not force a push.
+
+      complete_task checks the worktree. If it holds changes that are not committed or commits \
+      that are not pushed, the task is not completed and the answer says what is left. If the \
+      work cannot be pushed at all, call complete_task again with unpushed_reason saying why. \
+      A task that changed nothing needs no commit, push or pull request.
+      """
+    else
+      _ -> ""
+    end
   end
 end

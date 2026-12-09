@@ -37,6 +37,64 @@ defmodule JosephWeb.JosephComponents do
   defp status_colours(status) when status in ~w(failed cancelled), do: "bg-error/15 text-error"
   defp status_colours(_status), do: "bg-base-300 text-base-content/70"
 
+  @doc """
+  Shows a picture from the conversation full screen, over the page.
+
+  The `ImageViewer` hook opens it when a picture's link (`a.file-image`,
+  from `JosephWeb.Markdown`) is clicked, and fills in the picture. It is
+  the browser's to keep, so a change from the server neither closes it nor
+  empties it. The backdrop is dark in both themes. The padding keeps the
+  buttons clear of a phone's notch and home indicator.
+  """
+  attr :id, :string, default: "image-viewer"
+
+  def image_viewer(assigns) do
+    ~H"""
+    <div id={@id} phx-hook="ImageViewer" phx-update="ignore">
+      <%!-- No class here may set display: a dialog that is not open is hidden
+      by the browser's own rule, which such a class would override. --%>
+      <dialog
+        id={"#{@id}-dialog"}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Image"
+        class="image-viewer fixed inset-0 m-0 size-full max-h-none max-w-none overflow-hidden overscroll-contain border-0 bg-[#11111b]/95 p-0 text-[#cdd6f4] backdrop:bg-[#11111b]"
+      >
+        <div
+          data-image-viewer-stage
+          class="absolute inset-0 grid place-items-center pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] pt-[calc(3.5rem+env(safe-area-inset-top))]"
+        >
+          <img
+            id={"#{@id}-image"}
+            alt=""
+            class="max-h-full max-w-full min-h-0 min-w-0 rounded-sm object-contain"
+          />
+        </div>
+        <div class="absolute inset-x-0 top-0 flex items-center gap-2 pb-2 pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] pt-[max(0.5rem,env(safe-area-inset-top))]">
+          <a
+            id={"#{@id}-original"}
+            target="_blank"
+            rel="noopener"
+            class="inline-flex h-10 items-center gap-1.5 rounded-md px-2 text-sm text-[#cdd6f4]/80 underline-offset-4 transition hover:text-white hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#cba6f7]"
+          >
+            Open original <.icon name="hero-arrow-top-right-on-square-mini" class="size-4" />
+          </a>
+          <button
+            type="button"
+            id={"#{@id}-close"}
+            autofocus
+            aria-label="Close the image"
+            title="Close"
+            class="ml-auto grid size-11 cursor-pointer place-items-center rounded-full bg-white/10 text-white transition hover:bg-white/20 active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#cba6f7]"
+          >
+            <.icon name="hero-x-mark" class="size-6" />
+          </button>
+        </div>
+      </dialog>
+    </div>
+    """
+  end
+
   @doc "A button. `variant` is `primary`, `danger` or `quiet`."
   attr :variant, :string, default: "quiet"
   attr :class, :any, default: nil
@@ -119,6 +177,13 @@ defmodule JosephWeb.JosephComponents do
   defp tool_input(input), do: inspect(input)
 
   @doc """
+  What a session is called on the page: its name, or its kind when it has
+  none. The coordinator is shown to the user as Joseph.
+  """
+  def session_title(%{kind: "coordinator"}), do: "Joseph"
+  def session_title(%{name: name, kind: kind}), do: name || kind
+
+  @doc """
   Text with the web addresses in it made into links that open in a new
   tab. Everything else is escaped, so the text may come from an agent.
   """
@@ -143,6 +208,46 @@ defmodule JosephWeb.JosephComponents do
       end)
 
     {:safe, parts}
+  end
+
+  @doc """
+  A link to a task's pull request, which opens in a new tab. Only an
+  `http` or `https` address is made into a link.
+  """
+  attr :url, :string, required: true
+  attr :id, :string, required: true
+  attr :class, :any, default: nil
+
+  def pr_link(assigns) do
+    ~H"""
+    <a
+      :if={Joseph.Workspaces.web_address(@url)}
+      id={@id}
+      href={@url}
+      target="_blank"
+      rel="noopener noreferrer"
+      title={@url}
+      class={[
+        "inline-flex min-w-0 items-center gap-1.5 text-xs text-primary transition hover:underline hover:underline-offset-2",
+        @class
+      ]}
+    >
+      <.icon name="hero-arrow-top-right-on-square-mini" class="size-3.5 shrink-0" />
+      <span class="truncate">{pr_label(@url)}</span>
+    </a>
+    """
+  end
+
+  @doc """
+  A pull request's address in a few words: `Pull request #12` when the
+  address ends in a number, as GitHub's and most others do, and
+  `Pull request` otherwise.
+  """
+  def pr_label(url) do
+    case Regex.run(~r{/(?:pull|pulls|merge_requests|pull-requests)/(\d+)/?(?:[?#].*)?$}, url) do
+      [_, number] -> "Pull request ##{number}"
+      nil -> "Pull request"
+    end
   end
 
   @doc "A workspace in a few words: the repository and branch, or the kind of area."

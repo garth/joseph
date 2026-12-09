@@ -117,9 +117,11 @@ Any browser that supports it offers to install Joseph as an app.
 
 ## Tell Joseph what to do
 
-The dashboard is a conversation with the coordinator. It does no work itself: it hands each piece of work to a task and reports back. What it says is shown as formatted Markdown. The list beside the conversation shows every task; a task's page has its terminal, its log, a box for sending it a message, and Cancel and Archive. Web addresses in the log are links. **Show archived tasks** under the list brings archived ones back into view.
+The dashboard is a conversation with the coordinator. It does no work itself: it hands each piece of work to a task and reports back. What it says is shown as formatted Markdown. The list beside the conversation shows every task; a task's page has its terminal, its log, a box for sending it a message, and Cancel and Archive. Web addresses in the log are links. **Show archived tasks** above the list brings archived ones back into view.
 
-**New conversation**, above the conversation, ends the coordinator's session and starts another that remembers nothing of this one. Use it when the conversation has grown long or gone astray. Tasks carry on and report to the new one.
+On a phone, and on any screen narrower than 1024 pixels, the task list is in a panel that slides in from the right. The button with the list icon at the top of the page opens it, and it shows a number when tasks are waiting for you. The cross, a tap outside the panel or Escape closes it. A request for your decision is shown above the conversation.
+
+**Reset conversation**, above the conversation, ends the coordinator's session and starts another that remembers nothing of this one. Use it when the conversation has grown long or gone astray. Tasks carry on and report to the new one.
 
 If an agent is stopped by a permission prompt, the request appears on the dashboard and on the task's page with **Allow** and **Deny**.
 
@@ -144,7 +146,7 @@ For rules that always apply, and for the defaults, see the next section.
 
 ### Files from a task
 
-A task can put files out for you to open: a screenshot, a report, a web page. The coordinator shows them in the conversation: a picture appears in place, a page or a document is a link that opens in a new tab, and any other file is a download button. They are also listed under **Files** on the task's page. Each has an address of the form `https://<your address>/files/<task id>/<file name>`, which the agent prints in its terminal too. Only logged-in browsers can open them.
+A task can put files out for you to open: a screenshot, a report, a web page. The coordinator shows them in the conversation: a picture appears in place and opens full screen over the conversation when you click or tap it (close it with the cross, Escape or a tap on the dark part; **Open original** there opens the file itself), a page or a document is a link that opens in a new tab, and any other file is a download button. They are also listed under **Files** on the task's page. Each has an address of the form `https://<your address>/files/<task id>/<file name>`, which the agent prints in its terminal too. Only logged-in browsers can open them.
 
 The agent has a folder for this, apart from the folder it works in, so nothing is put out by accident. A page among the files is shown sandboxed: its scripts run, but it cannot use your login or reach the rest of the app. Links inside the folder are not served. The files stay after the task is archived, so the conversation can go on showing them; the bin beside **Files** on the task's page deletes them. A video among them can be moved about in as it plays.
 
@@ -175,6 +177,7 @@ coordinator:
 workspaces:
   default: scratch
   scratch_ttl: 7d
+  repo_finish: pull-request # pull-request | push | none
 ---
 
 # How to coordinate
@@ -197,12 +200,13 @@ Standing rules about which harness, model and effort to use for which kind of wo
 | `reuse: per-workspace` | A repository and branch, or a named workspace, has one session at a time. More work for it goes to the session already there. |
 | `reuse: new` | Every request is its own session. A second one for the same branch waits for the first. |
 | `reuse: per-topic` | Enforced as `per-workspace`. Matching by subject is left to the coordinator. |
-| `when_busy: queue` | Work for a session that is in the middle of a turn waits in its queue. |
+| `when_busy: queue` | Work for a session that is in the middle of a turn is sent to it as a message. Claude Code reads it during the turn; the session cannot complete without having been shown it. |
 | `when_busy: new-session` | A second session is made, and waits until the first has finished with the workspace. |
 | `when_busy: ask` | Nothing is done and the coordinator asks you. |
 | `max_concurrent` | How many tasks may be in a turn at once. `0` means no limit. Tasks over the limit wait and start by themselves. |
 | `workspaces.default` | Where a task works when the coordinator does not say: `scratch` or `none`. |
 | `workspaces.scratch_ttl` | How long a scratch area is kept after its task has finished: `7d`, `12h`, `30m`. |
+| `workspaces.repo_finish` | How a task in a repository has to end: `pull-request` (the default), `push` or `none`. See below. |
 
 The coordinator chooses where each task works:
 
@@ -253,6 +257,37 @@ Add, edit or delete a file at any time. Joseph reads the folder again every five
 A file that cannot be read as a schedule is left out, and the server's log says why, with every problem found in the file (`journalctl -u joseph` on NixOS). The other schedules are not affected, and the file is taken up again once it is mended. Any other key in the front matter counts as a problem, so a misspelt one is caught. Every `.md` file in the folder is taken for a schedule; files of other kinds, and names that begin with a dot, are ignored.
 
 Schedules do not fire yet. Joseph reads and checks the files, and the scheduler that runs them is still to be built. Until it is, a cron expression and a zone name are checked for their shape only.
+
+### How a task in a repository ends
+
+Work that exists only in a task's worktree can be lost, so there is a standing rule for every task in a repository. The task commits all of its work on its own branch, pushes the branch to `origin`, and opens a pull request against the repository's default branch, or updates the one the branch already has. It never merges into the default branch or pushes to it. Merging is yours to do, from the pull request.
+
+The server tells each such task the rule when it starts it, so the coordinator does not have to write it into a brief, and the server checks the worktree when the task calls `complete_task`:
+
+| The worktree has | What happens |
+| --- | --- |
+| Nothing new, or everything committed and pushed | The task completes. A task that only read needs no commit, push or pull request. |
+| Changes that are not committed, or files git neither tracks nor ignores | The task is not completed. It is told which files, and to commit and push them. |
+| Commits that are on no remote | The task is not completed. It is told to push the branch. |
+| Commits, in a repository with no remote | The task completes, and its report says that only this machine has the commits. |
+
+A commit counts as not pushed when no remote has it and no other local branch has it either. A branch that holds only what it was made from is therefore clean, even when your own checkout is ahead of the remote. The check fetches nothing: it goes by what the machine last saw of the remote, which a push brings up to date.
+
+A task that really cannot commit or push (the remote refuses it, say) can complete by giving its reason. Its report then begins with what is left in the worktree and why, the coordinator is told to put that first in its summary to you, and the session's log has a `Completion refused` entry for each attempt that was turned back.
+
+The pull request's address is kept on the task. The task gives it when it completes. If it gives none and the branch has been pushed, the server asks `gh pr view` for it, which needs `gh` installed and logged in for the user the service runs as; if `gh` is missing or has no answer within ten seconds, the task has no pull request recorded. The address is shown as a link on the task in the dashboard's list and at the top of the task's page, the coordinator includes it in its summary, and `list_tasks` and `get_task` return it as `pr_url`.
+
+To change the rule, set `workspaces.repo_finish` in the front matter of AGENTS.md. It applies to tasks started after the edit, and to every completion from then on:
+
+| Value | The task is told to | Completion with work not committed or pushed |
+| --- | --- | --- |
+| `pull-request` | Commit, push the branch and open a pull request | Refused |
+| `push` | Commit and push the branch | Refused |
+| `none` | Nothing | Allowed, and named in the report |
+
+With `none`, say in the text of AGENTS.md, or in the conversation, what you want done with a task's branch, and the coordinator will put it in the brief. Rules that add to the standing one, such as a naming scheme for branches or who should review, go in the text too. If AGENTS.md cannot be read as a policy, `pull-request` applies, so a slip in the file does not switch the check off.
+
+Agents open pull requests with `gh`, so it has to be installed and logged in (`gh auth login`, or a `GH_TOKEN` in the service's environment) for the user the service runs as, and that user has to be able to push to `origin`.
 
 ## Environment variables
 

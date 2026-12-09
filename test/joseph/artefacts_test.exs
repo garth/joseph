@@ -74,6 +74,22 @@ defmodule Joseph.ArtefactsTest do
       assert File.read!(Artefacts.location(artefact)) == "kept"
     end
 
+    test "nothing is stored for a completion that is refused",
+         %{coordinator: coordinator, task: task, dir: dir} do
+      write!(dir, "report.md", "first")
+      {:ok, _input} = Tasks.send_to_task(coordinator, task.id, "one more thing")
+
+      assert {:error, {:unread_input, _inputs}} =
+               Tasks.complete_task(task, %{outcome: "done", artefacts: ["report.md"]})
+
+      assert Artefacts.list(session_id: task.id) == []
+
+      # The second call completes the task, and stores the file as it is then.
+      write!(dir, "report.md", "second")
+      assert [%Artefact{} = artefact] = complete(task, ["report.md"])
+      assert File.read!(Artefacts.location(artefact)) == "second"
+    end
+
     test "takes an absolute path, and a summary", %{task: task, dir: dir} do
       path = write!(dir, "data.csv", "a,b\n")
 
