@@ -388,16 +388,18 @@ defmodule Joseph.Tasks do
   task names and project names (see `Joseph.Projects.about/1`). An empty
   list means none. Left out, the projects are worked out from the turn
   (`Joseph.Projects.inferred/1`). The event holds them as `projects`, and
-  the web app colours the message by them.
+  the web app colours the message by them. It holds the IDs of the tasks
+  the message is about as `tasks`, given or worked out in the same way
+  (`Joseph.Projects.tags/2`), and the dashboard filters by them.
   """
   def notify_user(%Session{kind: "coordinator"} = caller, message, about \\ nil)
       when is_binary(message) do
-    projects = if about == nil, do: Projects.inferred(caller), else: Projects.about(about)
+    %{projects: projects, tasks: tasks} = Projects.tags(caller, about)
 
     Sessions.append_event(caller.id, %{
       type: "user_notified",
       sender: sender(caller),
-      payload: %{message: message, projects: projects}
+      payload: %{message: message, projects: projects, tasks: tasks}
     })
   end
 

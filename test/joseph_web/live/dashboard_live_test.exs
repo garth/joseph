@@ -76,7 +76,7 @@ defmodule JosephWeb.DashboardLiveTest do
     {:ok, view, _html} = live(conn, ~p"/")
 
     assert has_element?(view, "#coordinator-session-link .hero-command-line-mini")
-    assert has_element?(view, "a#task-#{task.id}-link .hero-command-line-mini")
+    assert has_element?(view, "a#task-#{task.id}-session .hero-command-line-mini")
   end
 
   test "the conversation has a button back to its end", %{conn: conn} do
@@ -370,9 +370,10 @@ defmodule JosephWeb.DashboardLiveTest do
              "Pull request #7"
            )
 
-    # The link to the session does not hold the link to the pull request.
-    assert has_element?(view, ~s(#task-#{task.id}-link[href="/sessions/#{task.id}"]))
+    # The links on the card do not hold the link to the pull request.
+    assert has_element?(view, ~s(#task-#{task.id}-session[href="/sessions/#{task.id}"]))
     refute has_element?(view, "#task-#{task.id}-link #task-#{task.id}-pr")
+    refute has_element?(view, "#task-#{task.id}-session #task-#{task.id}-pr")
     refute has_element?(view, "#task-#{plain.id}-pr")
 
     # A page opened later shows it too.
