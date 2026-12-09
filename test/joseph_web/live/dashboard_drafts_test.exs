@@ -67,8 +67,8 @@ defmodule JosephWeb.DashboardDraftsTest do
            |> LazyHTML.query("#drafts > button")
            |> Enum.count() == 2
 
-    assert has_element?(view, "#draft-stash .hero-archive-box-arrow-down-mini")
-    assert has_element?(view, "#drafts-open .hero-inbox-stack-mini")
+    assert has_element?(view, "#draft-stash svg[data-icon=archive-box-plus]")
+    assert has_element?(view, "#drafts-open .hero-archive-box-solid")
   end
 
   test "stashing adds to the count and tells the browser to clear the box", %{conn: conn} do
