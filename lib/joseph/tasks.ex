@@ -13,6 +13,7 @@ defmodule Joseph.Tasks do
   or joins a session that is already working in the same workspace.
   """
 
+  alias Joseph.Harness
   alias Joseph.Policy
   alias Joseph.Sessions
   alias Joseph.Sessions.Session
@@ -29,10 +30,13 @@ defmodule Joseph.Tasks do
   @doc """
   Asks for a task, and lets the delegation policy decide what that does.
 
-  `attrs` takes `:brief`, and optionally `:name`, `:harness`, `:priority`
-  and `:workspace`: `%{type: "scratch"}` or `%{type: "repo", repo: name}`
-  with an optional `:branch` (see `Joseph.Workspaces.create/2`). Harness
-  and workspace default to what the policy says.
+  `attrs` takes `:brief`, and optionally `:name`, `:harness`, `:model`,
+  `:effort`, `:priority` and `:workspace`: `%{type: "scratch"}` or
+  `%{type: "repo", repo: name}` with an optional `:branch` (see
+  `Joseph.Workspaces.create/2`). Harness and workspace default to what the
+  policy says. So do model and effort, when the harness is the policy's
+  default one; `"default"` for either leaves it to the harness. A model or
+  effort the harness does not take is an error, and nothing is created.
 
   Returns `{:ok, %{task: session, decision: decision, rule: rule}}`, where
   `rule` is the setting that decided and `decision` is one of:
@@ -43,21 +47,23 @@ defmodule Joseph.Tasks do
     * `"joined"`: the brief went into the queue of `task`, the session
       already working in that workspace
     * `"ask"`: nothing was done, because `task` is busy in that workspace
-      and the policy says to ask the user
+      and the policy says to ask the user, or because the request would
+      have joined `task` but names a harness, model or effort that `task`
+      is not running with. A session keeps what it was launched with.
 
   The decision is written to the log of the session it concerns as a
   `policy_decision` event (for `"ask"`, the caller's log).
   """
   def delegate(%Session{} = caller, %{brief: brief} = attrs) when is_binary(brief) do
     with {:ok, policy} <- Policy.load(),
-         harness = attrs[:harness] || policy.default_harness,
-         :ok <- check_harness(harness),
+         settings = settings(attrs, policy),
+         :ok <- Harness.check(settings.harness, settings.model, settings.effort),
          spec = attrs[:workspace] || %{type: policy.default_workspace},
          {:ok, workspace} <-
            Workspaces.create(spec, name: attrs[:name], scratch_ttl: policy.scratch_ttl) do
       occupant = Workspaces.active_session(workspace)
 
-      case Policy.decide(policy, occupant) do
+      case decide(policy, occupant, asked(attrs)) do
         {:join, rule} ->
           with {:ok, _input} <-
                  Sessions.send_input(occupant.id, %{body: brief, sender: sender(caller)}) do
@@ -72,7 +78,9 @@ defmodule Joseph.Tasks do
           session_attrs = %{
             kind: "worker",
             name: attrs[:name],
-            harness: harness,
+            harness: settings.harness,
+            model: settings.model,
+            effort: settings.effort,
             parent_id: caller.id,
             origin: sender(caller),
             priority: attrs[:priority] || 0,
@@ -86,6 +94,51 @@ defmodule Joseph.Tasks do
             started_or_queued(caller, Sessions.get_session(task.id), policy, rule)
           end
       end
+    end
+  end
+
+  # What a new session is launched with: what the request names, and for
+  # the rest the policy's defaults. The policy's default model and effort
+  # belong to its default harness, so they are not carried over to another.
+  # A request that says `default` gets the harness's own choice.
+  defp settings(attrs, policy) do
+    harness = attrs[:harness] || policy.default_harness
+    defaults? = harness == policy.default_harness
+
+    %{
+      harness: harness,
+      model: choose(attrs, :model, defaults? && policy.default_model),
+      effort: choose(attrs, :effort, defaults? && policy.default_effort)
+    }
+  end
+
+  defp choose(attrs, key, default) do
+    if is_binary(attrs[key]), do: Harness.setting(attrs[key]), else: default || nil
+  end
+
+  # The settings the request names outright, which are the ones a session
+  # it joins has to match.
+  defp asked(attrs) do
+    for key <- [:harness, :model, :effort], is_binary(attrs[key]), into: %{} do
+      {key, if(key == :harness, do: attrs[key], else: Harness.setting(attrs[key]))}
+    end
+  end
+
+  # A running session keeps the harness, model and effort it was launched
+  # with. A request that names others cannot join it without dropping what
+  # was asked for, so it is turned back for the user to decide.
+  defp decide(policy, occupant, asked) do
+    case Policy.decide(policy, occupant) do
+      {:join, rule} ->
+        case for key <- [:harness, :model, :effort],
+                 is_map_key(asked, key) and Map.get(occupant, key) != asked[key],
+                 do: key do
+          [] -> {:join, rule}
+          differing -> {:ask, "the session there has another #{Enum.join(differing, " and ")}"}
+        end
+
+      decision ->
+        decision
     end
   end
 
@@ -290,13 +343,6 @@ defmodule Joseph.Tasks do
 
       _ ->
         nil
-    end
-  end
-
-  defp check_harness(name) do
-    case Joseph.Harness.fetch(name) do
-      {:ok, _adapter} -> :ok
-      :error -> {:error, {:unknown_harness, name}}
     end
   end
 

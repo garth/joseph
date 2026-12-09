@@ -101,6 +101,63 @@ defmodule Joseph.MCPTest do
       assert Enum.map(tasks, & &1["id"]) == [task["id"]]
     end
 
+    test "start_task says which harnesses, models and effort levels there are",
+         %{coordinator: coordinator} do
+      %{"result" => %{"tools" => tools}} = rpc(coordinator, "tools/list")
+      start_task = Enum.find(tools, &(&1["name"] == "start_task"))
+
+      assert start_task["description"] =~ "- claude-code. Models: fable, opus, sonnet, haiku"
+      assert start_task["description"] =~ "Effort levels: low, medium, high, xhigh, max."
+
+      assert %{"harness" => _, "model" => _, "effort" => _} =
+               start_task["inputSchema"]["properties"]
+    end
+
+    test "tasks give their harness, model and effort", %{coordinator: coordinator, worker: worker} do
+      assert %{"result" => %{"isError" => false, "structuredContent" => %{"task" => task}}} =
+               call_tool(coordinator, "start_task", %{brief: "a", model: "opus", effort: "high"})
+
+      assert %{"harness" => "claude-code", "model" => "opus", "effort" => "high"} = task
+      assert %{"model_in_use" => nil, "effort_in_use" => nil} = task
+
+      :ok = Sessions.signal(task["id"], "turn_ended", %{"model" => "claude-opus-5-5"})
+
+      assert %{"result" => %{"structuredContent" => %{"task" => task}}} =
+               call_tool(coordinator, "get_task", %{task_id: task["id"]})
+
+      assert %{"model" => "opus", "model_in_use" => "claude-opus-5-5"} = task
+
+      # A session launched with neither, as every one was before they were recorded.
+      assert %{"result" => %{"structuredContent" => %{"tasks" => tasks}}} =
+               call_tool(coordinator, "list_tasks", %{})
+
+      assert %{"model" => "default", "effort" => "default", "model_in_use" => nil} =
+               Enum.find(tasks, &(&1["id"] == worker.id))
+    end
+
+    test "a model or effort the harness does not take is refused in words",
+         %{coordinator: coordinator} do
+      assert %{"result" => %{"isError" => true, "content" => [%{"text" => text}]}} =
+               call_tool(coordinator, "start_task", %{brief: "a", effort: "extreme"})
+
+      assert Jason.decode!(text) == %{
+               "error" =>
+                 "the claude-code harness has no effort level called extreme. " <>
+                   "Effort levels: low, medium, high, xhigh, max."
+             }
+
+      assert %{"result" => %{"isError" => true, "content" => [%{"text" => text}]}} =
+               call_tool(coordinator, "start_task", %{brief: "a", model: "gpt-9"})
+
+      assert Jason.decode!(text)["error"] =~ "the claude-code harness has no model called gpt-9"
+
+      assert %{"result" => %{"isError" => true, "content" => [%{"text" => text}]}} =
+               call_tool(coordinator, "start_task", %{brief: "a", harness: "codex"})
+
+      assert Jason.decode!(text)["error"] ==
+               "no harness called codex is configured. The harnesses are: claude-code"
+    end
+
     test "refusals come back as tool errors", %{coordinator: coordinator, worker: worker} do
       assert %{
                "result" => %{
