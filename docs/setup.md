@@ -152,6 +152,10 @@ The dashboard is a conversation with the coordinator. It does no work itself: it
 
 On a phone, and on any screen narrower than 1024 pixels, the task list is in a panel that slides in from the right. The button with the list icon at the top of the page opens it, and it shows a number when tasks are waiting for you. The cross, a tap outside the panel or Escape closes it. A request for your decision is shown above the conversation.
 
+Tasks and the coordinator's messages are coloured by project, so that you can see which belong together when several projects are under way. A project is the repository a task works in, or its named workspace. Each task in the list has its project's colour down its left edge, with the folder icon beside the project's name in the same colour, and so has the header of the task's own page. A message from the coordinator has the colour of the project it is about down its left edge and the project's name above its text. A message about two or more projects has a band of each colour, and all the names. A task in a scratch directory, and a message about no project, has a grey edge. Messages from before Joseph kept a message's project are grey as well.
+
+There are eight colours. A project's colour comes from its name, so it is the same on every device and after a restart, and the repositories you have listed never share one while there are eight or fewer of them. Other names, such as named workspaces, can share a colour with each other. The coordinator says which project each message is about. When it does not, the server takes the project of the task whose report the coordinator is answering and of any tasks it has just started, which is sometimes wrong.
+
 **Reset conversation**, above the conversation, ends the coordinator's session and starts another that remembers nothing of this one. Use it when the conversation has grown long or gone astray. Tasks carry on and report to the new one.
 
 If an agent is stopped by a permission prompt, the request appears on the dashboard and on the task's page with **Allow** and **Deny**.

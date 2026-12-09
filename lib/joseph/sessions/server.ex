@@ -670,7 +670,11 @@ defmodule Joseph.Sessions.Server do
           &insert_event!(&1, %{
             type: "user_notified",
             sender: "session/" <> state.session.id,
-            payload: %{message: text, source: "reply"}
+            payload: %{
+              message: text,
+              source: "reply",
+              projects: Joseph.Projects.inferred(state.session)
+            }
           })
         )
 
