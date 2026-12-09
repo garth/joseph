@@ -266,7 +266,10 @@ defmodule Joseph.MCP.Tools do
       roles: [:coordinator],
       description:
         "Say something to the user. This is the only way they read what you write: " <>
-          "answers, questions and summaries all go through it.",
+          "answers, questions and summaries all go through it. For a simple closed " <>
+          "question, give reactions and the user can answer with one tap. The result's " <>
+          "event.seq is the message's number, which a reaction from the user names " <>
+          "as message_id.",
       inputSchema: %{
         type: "object",
         properties: %{
@@ -279,9 +282,55 @@ defmodule Joseph.MCP.Tools do
                 "name of the repository or named workspace when there is no task yet. " <>
                 "The user sees the message in that project's colour. Give an empty list " <>
                 "for a message about no project."
+          },
+          reactions: %{
+            type: "array",
+            maxItems: Joseph.Reactions.max_options(),
+            items: %{
+              anyOf: [
+                @string,
+                %{
+                  type: "object",
+                  properties: %{emoji: @string, label: @string},
+                  required: ["emoji"]
+                }
+              ]
+            },
+            description:
+              "Emoji the user can answer this message with, shown as buttons under " <>
+                "it: #{Joseph.Reactions.max_options()} at most, each a single emoji, or " <>
+                "an object with emoji and a short label that says what it means, such " <>
+                "as 👍 with the label Yes. The user can choose one, once, and only from " <>
+                "these. Their choice arrives as a message of type user_reaction. Leave " <>
+                "it out for an open question and for a message that asks nothing."
           }
         },
         required: ["message"]
+      }
+    },
+    %{
+      name: "react_to_user",
+      roles: [:coordinator],
+      description:
+        "Put one emoji on the user's latest message, as a reaction in a chat app does. " <>
+          "It is your whole answer for a turn that began with a message from the user, " <>
+          "so use it alone when nothing more needs reading: you agree to a simple " <>
+          "request and have nothing to report, or the user acknowledged or thanked " <>
+          "you. When there is something they have to read, send it with notify_user " <>
+          "instead or as well. The reaction goes on the latest message the user typed " <>
+          "and the result's quote says which that was. A second reaction on the same " <>
+          "message replaces the first.",
+      inputSchema: %{
+        type: "object",
+        properties: %{
+          emoji: %{
+            type: "string",
+            description:
+              "A single emoji, such as 👍. One with a skin tone or joined from several " <>
+                "counts as one. Anything else is refused."
+          }
+        },
+        required: ["emoji"]
       }
     },
     %{
@@ -525,7 +574,10 @@ defmodule Joseph.MCP.Tools do
     do: Tasks.archive_task(caller, args["task_id"], opts(args))
 
   defp run(caller, "notify_user", args),
-    do: Tasks.notify_user(caller, args["message"], args["about"])
+    do: Tasks.notify_user(caller, args["message"], args["about"], args["reactions"])
+
+  defp run(caller, "react_to_user", args),
+    do: Joseph.Reactions.react_to_user(caller, args["emoji"])
 
   defp run(_caller, "list_artefacts", args) do
     with {:ok, artefacts} <- Tasks.list_artefacts(args["task_id"]) do

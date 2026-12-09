@@ -205,3 +205,19 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
 @media (prefers-reduced-motion: no-preference) {
   .image-viewer[open] { animation: image-viewer-in 120ms ease-out; }
 }
+
+/* Emoji in the conversation's reactions, in the device's own emoji font
+   and in colour even where a character has a plain form as well. */
+.emoji {
+  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", "Twemoji Mozilla", emoji, sans-serif;
+  font-variant-emoji: emoji;
+  font-style: normal;
+  line-height: 1;
+}
+
+/* Joseph's reaction to a message pops into place on the bubble's edge,
+   unless the device asks for less motion. */
+@keyframes reaction-in { from { opacity: 0; transform: scale(0.5); } }
+@media (prefers-reduced-motion: no-preference) {
+  .reaction-chip { animation: reaction-in 180ms cubic-bezier(0.34, 1.56, 0.64, 1); }
+}

@@ -518,15 +518,24 @@ defmodule Joseph.Sessions.Server do
         device: input.device,
         chain_id: attrs[:chain_id],
         hop: attrs[:hop],
-        payload: %{
-          input_seq: input.seq,
-          body: input.body,
-          idempotency_key: input.idempotency_key
-        }
+        payload:
+          reaction_payload(attrs, %{
+            input_seq: input.seq,
+            body: input.body,
+            idempotency_key: input.idempotency_key
+          })
       })
 
     {input, %{state | next_input_seq: input.seq + 1}}
   end
+
+  # An input that is the user's reaction to one of Joseph's messages says
+  # so in its event (see `Joseph.Reactions`), which is how the conversation
+  # tells it from a message the user typed.
+  defp reaction_payload(%{reaction: %{} = reaction}, payload),
+    do: Map.put(payload, :reaction, reaction)
+
+  defp reaction_payload(_attrs, payload), do: payload
 
   # Writes down, once, that an input is waiting and why. The process
   # remembers which one it last wrote about, so the retries stay quiet.
@@ -747,6 +756,11 @@ defmodule Joseph.Sessions.Server do
   # to the user since its last input was delivered, or no input has been
   # delivered yet and the turn was its answer to the server's opening
   # message.
+  #
+  # A reaction to the user's message (`reacted_to_user`) is an answer too,
+  # in a turn that began with something from the user. In a turn that
+  # began with a task's report it is not, so that a reaction cannot stand
+  # in for what the user should read about the task.
   defp said_enough?(state) do
     id = state.session.id
 
@@ -759,15 +773,25 @@ defmodule Joseph.Sessions.Server do
           where: e.session_id == ^id and e.type in ["input_delivered", "input_sent"],
           order_by: [desc: e.seq],
           limit: 50,
-          select: {e.seq, e.payload}
+          select: {e.seq, e.sender, e.payload}
       )
-      |> Enum.find_value(fn {seq, payload} -> if payload["reason"] == nil, do: seq end)
+      |> Enum.find(fn {_seq, _sender, payload} -> payload["reason"] == nil end)
 
-    turn_began == nil or
-      Repo.exists?(
-        from e in Event,
-          where: e.session_id == ^id and e.type == "user_notified" and e.seq > ^turn_began
-      )
+    case turn_began do
+      nil ->
+        true
+
+      {seq, sender, _payload} ->
+        answers =
+          if sender == "user",
+            do: ["user_notified", "reacted_to_user"],
+            else: ["user_notified"]
+
+        Repo.exists?(
+          from e in Event,
+            where: e.session_id == ^id and e.type in ^answers and e.seq > ^seq
+        )
+    end
   end
 
   ## A worker that stops without a report

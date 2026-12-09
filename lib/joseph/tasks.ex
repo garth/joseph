@@ -389,16 +389,25 @@ defmodule Joseph.Tasks do
   list means none. Left out, the projects are worked out from the turn
   (`Joseph.Projects.inferred/1`). The event holds them as `projects`, and
   the web app colours the message by them.
-  """
-  def notify_user(%Session{kind: "coordinator"} = caller, message, about \\ nil)
-      when is_binary(message) do
-    projects = if about == nil, do: Projects.inferred(caller), else: Projects.about(about)
 
-    Sessions.append_event(caller.id, %{
-      type: "user_notified",
-      sender: sender(caller),
-      payload: %{message: message, projects: projects}
-    })
+  `reactions` is a list of emoji the user may answer with at a tap (see
+  `Joseph.Reactions.options/1`). The event holds them as `reactions`, and
+  a list that is not valid is refused with `{:error, message}` and
+  nothing is recorded.
+  """
+  def notify_user(%Session{kind: "coordinator"} = caller, message, about \\ nil, reactions \\ nil)
+      when is_binary(message) do
+    with {:ok, options} <- Joseph.Reactions.options(reactions) do
+      projects = if about == nil, do: Projects.inferred(caller), else: Projects.about(about)
+      payload = %{message: message, projects: projects}
+      payload = if options == [], do: payload, else: Map.put(payload, :reactions, options)
+
+      Sessions.append_event(caller.id, %{
+        type: "user_notified",
+        sender: sender(caller),
+        payload: payload
+      })
+    end
   end
 
   @doc """
