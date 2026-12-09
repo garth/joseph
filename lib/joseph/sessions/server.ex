@@ -773,7 +773,8 @@ defmodule Joseph.Sessions.Server do
   ## A worker that stops without a report
 
   @nudge """
-  This message is from the Joseph server, not from the user or the coordinator. Your turn \
+  This message is from the Joseph server, not from the user and not from Joseph, the agent \
+  that gave you your task. Your turn \
   ended, but you did not report through the joseph tools, so nobody has seen what you wrote: \
   nobody reads this terminal. Do one of these now:
   - If you asked a question or need a decision, call request_input with the whole question.

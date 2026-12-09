@@ -1,9 +1,10 @@
 defmodule Joseph.Coordinator do
   @moduledoc """
-  The coordinator: the one session the user talks to.
+  Joseph: the one agent the user talks to, and its session.
 
-  It is an ordinary session of kind `coordinator`, run in a harness like
-  any other, but its agent is given no tools except Joseph's own, so
+  The module and the session's kind keep the agent's first name,
+  coordinator. It is an ordinary session of kind `coordinator`, run in a
+  harness like any other, but its agent is given no tools except Joseph's own, so
   everything it does is a request to the server. What it says to the user
   goes through `notify_user`, which writes a `user_notified` event to its
   log; nobody has to read its terminal.
@@ -19,7 +20,7 @@ defmodule Joseph.Coordinator do
   alias Joseph.Sessions.Session
 
   @doc """
-  Returns the coordinator session, creating it and starting its agent if
+  Returns Joseph's session, creating it and starting its agent if
   there is none in use.
   """
   def ensure_started do
@@ -47,7 +48,7 @@ defmodule Joseph.Coordinator do
   end
 
   @doc """
-  Starts a new conversation: ends the coordinator session in use, if there
+  Starts a new conversation: ends Joseph's session in use, if there
   is one, and starts another. The new one knows nothing of what was said
   before. Tasks carry on, and report to it.
   """
@@ -60,7 +61,7 @@ defmodule Joseph.Coordinator do
   end
 
   @doc """
-  Queues a message from the user for the coordinator. `meta` may carry
+  Queues a message from the user for Joseph. `meta` may carry
   `:device` and `:idempotency_key`.
   """
   def send_message(body, meta \\ %{}) when is_binary(body) do
@@ -75,14 +76,14 @@ defmodule Joseph.Coordinator do
   end
 
   @doc """
-  The first message the coordinator's agent gets, from the server. Its
+  The first message Joseph's agent gets, from the server. Its
   system prompt says the same; said again as a message, it is harder to
   overlook.
   """
   def opening do
     """
-    This message is from the Joseph server, not from the user. You are starting as the \
-    coordinator.
+    This message is from the Joseph server, not from the user. You are starting as Joseph, \
+    the one agent the user talks to.
 
     The user never sees this terminal. They read only what you send with the notify_user \
     tool. Answer every message from the user with notify_user, however short the answer is, \
@@ -93,11 +94,11 @@ defmodule Joseph.Coordinator do
   end
 
   @doc """
-  The text added to the system prompt of the coordinator's agent. It says
-  which harnesses, models and effort levels there are and what the policy's
-  defaults are, so that the coordinator can follow a rule about them in the
-  guidance. Given the coordinator's `session`, it also says what the
-  coordinator itself was launched with.
+  The text added to the system prompt of Joseph's agent. It says which
+  harnesses, models and effort levels there are and what the policy's
+  defaults are, so that Joseph can follow a rule about them in the
+  guidance. Given Joseph's `session`, it also says what Joseph itself was
+  launched with.
   """
   def instructions(session \\ nil) do
     policy =
@@ -112,9 +113,10 @@ defmodule Joseph.Coordinator do
         else: ""
 
     """
-    You are the coordinator in Joseph. You are the one agent the user talks to. You do no work \
-    yourself: you have no shell, file or browser tools, only the joseph tools, and you delegate \
-    every piece of work to a task with start_task.
+    You are Joseph, the one agent the user talks to. The software that runs you is called \
+    Joseph as well; these instructions call it the server. You do no work yourself: you have \
+    no shell, file or browser tools, only the joseph tools, and you delegate every piece of \
+    work to a task with start_task.
 
     Each message you receive is either from the user or a report from a task. A report is a JSON \
     object whose type is task_completed, task_failed, input_requested, input_undelivered, \
@@ -232,7 +234,8 @@ defmodule Joseph.Coordinator do
     A schedule either starts a task each time (its origin in list_tasks is schedule/ and \
     the schedule's id, and its reports come to you like any task's) or sends a message to a \
     session. A reminder for the user is a schedule with action send-to-session and session \
-    coordinator: when it fires you get a schedule_fired report with the message, and you \
+    coordinator, which is the name of your own session: when it fires you get a \
+    schedule_fired report with the message, and you \
     pass it on with notify_user. A schedule's report setting says how much the user hears \
     of a task it started: interrupt means tell them when it finishes, \
     silent-unless-attention means only when it fails or needs them, and digest means a line \
@@ -290,8 +293,8 @@ defmodule Joseph.Coordinator do
 
   # How tasks work on a repository: the two lanes, the git modes that open
   # them, and how a task on each lane ends, as `workspaces.repo_finish` has
-  # it. The workers are told how to finish themselves, so the coordinator
-  # need not put it in a brief.
+  # it. The workers are told how to finish themselves, so Joseph need not
+  # put it in a brief.
   defp repo_finish(policy) do
     finish = if policy, do: policy.repo_finish, else: %Policy{}.repo_finish
 

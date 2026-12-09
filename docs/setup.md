@@ -4,10 +4,10 @@ How to install Joseph, log in, configure it and use it. The design is in [design
 
 The words this guide uses:
 
-- **Joseph** is the agent you talk to. It does no work itself: it hands each piece of work to a task and reports back.
-- **The server** is the program that runs Joseph and everything else, and **the web app** is what it shows in your browser. The product as a whole is called Joseph too, as in "install Joseph".
-- **A task** is one piece of work that Joseph has handed out. **A worker** is the agent that does a task. The settings page calls workers **session agents**.
-- **A session** is one agent's conversation, with its log and its terminal. Each task is a session, and so is Joseph's own conversation with you.
+- Joseph is the agent you talk to. It does no work itself: it hands each piece of work to a task and reports back.
+- The server is the program that runs Joseph and everything else, and the web app is what it shows in your browser. The product as a whole is called Joseph too, as in "install Joseph".
+- A task is one piece of work that Joseph has handed out. A worker is the agent that does a task. The settings page calls workers **Session agents**.
+- A session is one agent's conversation, with its log and its terminal. Each task is a session, and so is Joseph's own conversation with you.
 
 ## What it needs
 
