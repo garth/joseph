@@ -71,9 +71,34 @@ defmodule Joseph.Sessions do
   @doc """
   Lists sessions, oldest first. Archived sessions are left out unless
   `include_archived: true` is given.
+
+  Other options: `:kinds` and `:status` keep the sessions of those kinds
+  and that status, and `attention: true` the ones that wait for someone
+  (status `waiting_input`, or an `attention` set). `order: :newest` lists
+  the newest first. `:limit` and `:offset` take one page of the list, which
+  the database cuts out, so a long list is never read whole.
   """
   def list_sessions(opts \\ []) do
-    query = from s in Session, order_by: [asc: s.created_at, asc: s.id]
+    query =
+      case opts[:order] do
+        :newest -> order_by(filtered(opts), [s], desc: s.created_at, desc: s.id)
+        _oldest -> order_by(filtered(opts), [s], asc: s.created_at, asc: s.id)
+      end
+
+    query = if limit = opts[:limit], do: limit(query, ^limit), else: query
+    query = if offset = opts[:offset], do: offset(query, ^offset), else: query
+
+    Repo.all(query)
+  end
+
+  @doc """
+  How many sessions `list_sessions/1` would list with the same options,
+  leaving `:limit` and `:offset` aside.
+  """
+  def count_sessions(opts \\ []), do: Repo.aggregate(filtered(opts), :count)
+
+  defp filtered(opts) do
+    query = from(s in Session)
 
     query =
       if opts[:include_archived], do: query, else: where(query, [s], s.status != "archived")
@@ -81,7 +106,9 @@ defmodule Joseph.Sessions do
     query = if kinds = opts[:kinds], do: where(query, [s], s.kind in ^kinds), else: query
     query = if status = opts[:status], do: where(query, [s], s.status == ^status), else: query
 
-    Repo.all(query)
+    if opts[:attention],
+      do: where(query, [s], s.status == "waiting_input" or not is_nil(s.attention)),
+      else: query
   end
 
   @doc "The coordinator session that is in use, or `nil` if there is none."
@@ -184,6 +211,40 @@ defmodule Joseph.Sessions do
   """
   def set_pr_url(session_id, url, meta \\ %{}) when is_binary(url) do
     call(session_id, {:set_pr_url, url, meta})
+  end
+
+  @doc """
+  Asks the session's harness what its agent runs with and records what has
+  changed, with a `settings_in_use` event. Returns `{:ok, session}`.
+  """
+  def refresh_in_use(session_id), do: call(session_id, :refresh_in_use)
+
+  @doc """
+  Fills in the model and effort of closed sessions that never had them
+  recorded, where the harness can still tell, which for Claude Code is for
+  as long as it keeps the transcript. Runs once when the application
+  boots. A session the harness knows nothing about is left alone and
+  costs one look. Returns how many sessions were filled in.
+  """
+  def backfill_in_use do
+    closed = Session.closed_statuses()
+
+    Repo.all(
+      from s in Session,
+        where:
+          s.status in ^closed and not is_nil(s.harness) and not is_nil(s.native_session_id) and
+            (is_nil(s.model_in_use) or is_nil(s.effort_in_use))
+    )
+    |> Enum.count(fn session ->
+      found = Joseph.Harness.in_use(session, %{})
+
+      new? =
+        Enum.any?([model: :model_in_use, effort: :effort_in_use], fn {key, field} ->
+          found[key] != nil and found[key] != Map.fetch!(session, field)
+        end)
+
+      new? and match?({:ok, _session}, refresh_in_use(session.id))
+    end)
   end
 
   @doc "Cancels a session and every input still in its queue."

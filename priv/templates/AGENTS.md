@@ -11,6 +11,7 @@ workspaces:
   scratch_ttl: 7d
   repo_mode: worktree
   repo_finish: pull-request # pull-request | push | none
+  git_mode: mixed          # branch | direct | mixed, for a repository that names none
 ---
 
 # How to coordinate
@@ -28,10 +29,25 @@ workspaces:
   of work, pass it to start_task.
 - Otherwise leave them out, so the defaults apply.
 
+<!-- An example of rules for kinds of work, not in force while
+     it is inside this comment. To use the rules, move them out
+     of it and change the names. A rule comes before the
+     defaults, the ones chosen in the app's settings included.
+
+- Use haiku at low effort for documentation.
+- Use opus at high effort for coding.
+-->
+
 # Work on a repository
 
-- Give a coding task a repo workspace, so that it has a
-  branch of its own.
-- repo_finish above says how such a task ends. The task is
-  told the rule itself, so leave it out of the brief.
-- Put the pull request's link in the summary.
+- Give a coding task a repo workspace.
+- Each repository has a git mode: branch, direct or mixed.
+  list_repos shows them. In mixed you choose the lane.
+- Use the branch lane, which is what a task gets when you
+  name none, for changes that should be looked at before
+  they land. Use lane direct for work that goes straight
+  to the default branch, such as adding to a log.
+- The task is told how to finish on its lane, so leave
+  that out of the brief.
+- Put the pull request's link in the summary when there
+  is one.

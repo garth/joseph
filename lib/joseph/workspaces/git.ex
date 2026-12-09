@@ -96,13 +96,139 @@ defmodule Joseph.Workspaces.Git do
 
   @doc """
   Adds a worktree at `path` on `branch`. A branch that does not exist yet
-  is created from the repository's current commit.
+  is created from `base`, or from the repository's current commit when
+  `base` is `nil`. It does not track `base`.
   """
-  def add_worktree(dir, path, branch) do
-    if branch_exists?(dir, branch) do
-      run(dir, ["worktree", "add", path, branch])
+  def add_worktree(dir, path, branch, base \\ nil) do
+    cond do
+      branch_exists?(dir, branch) -> run(dir, ["worktree", "add", path, branch])
+      base -> run(dir, ["worktree", "add", "--no-track", "-b", branch, path, base])
+      true -> run(dir, ["worktree", "add", "-b", branch, path])
+    end
+  end
+
+  @doc """
+  The remote a repository pushes to: `origin` when it has one, or failing
+  that its first remote. `nil` when it has none.
+  """
+  def remote(dir) do
+    case output(dir, ["remote"]) do
+      {:ok, remotes} ->
+        names = String.split(remotes, "\n", trim: true)
+        if "origin" in names, do: "origin", else: List.first(names)
+
+      _ ->
+        nil
+    end
+  end
+
+  @doc """
+  The address of `remote`, as something a clone made anywhere can use: a
+  path that is relative to `dir` is made absolute.
+  """
+  def remote_url(dir, remote) do
+    with {:ok, url} <- output(dir, ["remote", "get-url", remote]) do
+      url = String.trim(url)
+      local? = not String.contains?(url, ":") and Path.type(url) == :relative
+      {:ok, if(local?, do: Path.expand(url, dir), else: url)}
+    end
+  end
+
+  @doc """
+  Fetches from `remote`. This talks to the network, so it is given up
+  after `config :joseph, :git_timeout` milliseconds (a minute by default).
+  """
+  def fetch(dir, remote), do: network(dir, ["fetch", "--quiet", remote])
+
+  @doc """
+  The name of the default branch of `remote`, or `nil` when it cannot be
+  found. The repository's own record of it (`refs/remotes/<remote>/HEAD`)
+  is used when there is one, and the remote is asked otherwise.
+  """
+  def default_branch(dir, remote) do
+    prefix = "refs/remotes/#{remote}/"
+
+    with {:error, _} <- output(dir, ["symbolic-ref", "--quiet", prefix <> "HEAD"]),
+         {:ok, listing} <- network_output(dir, ["ls-remote", "--symref", remote, "HEAD"]),
+         [_, branch] <- Regex.run(~r{^ref: refs/heads/(\S+)\s+HEAD$}m, listing) do
+      branch
     else
-      run(dir, ["worktree", "add", "-b", branch, path])
+      {:ok, ref} -> ref |> String.trim() |> String.replace_prefix(prefix, "")
+      _ -> nil
+    end
+  end
+
+  @doc "The branch checked out in `dir`, or `nil` when `HEAD` is detached."
+  def current_branch(dir) do
+    case output(dir, ["symbolic-ref", "--quiet", "--short", "HEAD"]) do
+      {:ok, name} -> String.trim(name)
+      _detached -> nil
+    end
+  end
+
+  @doc """
+  The files in `dir` with changes that are not committed, and the files
+  git neither tracks nor ignores.
+  """
+  def uncommitted(dir) do
+    with {:ok, status} <- output(dir, ["status", "--porcelain"]) do
+      {:ok, status |> String.split("\n", trim: true) |> Enum.map(&porcelain_path/1)}
+    end
+  end
+
+  @doc "How many commits `branch` has that `upstream` lacks."
+  def ahead(dir, branch, upstream) do
+    with {:ok, count} <- output(dir, ["rev-list", "--count", "#{upstream}..#{branch}"]) do
+      {:ok, count |> String.trim() |> String.to_integer()}
+    end
+  end
+
+  @doc "Whether `ref` names a commit in `dir`."
+  def ref_exists?(dir, ref),
+    do: run(dir, ["rev-parse", "--verify", "--quiet", ref <> "^{commit}"]) == :ok
+
+  @doc """
+  Moves the branch checked out in `dir` forward to `ref`. Git refuses
+  when that is not a fast-forward, or when it would overwrite a change
+  that is not committed.
+  """
+  def fast_forward(dir, ref), do: run(dir, ["merge", "--quiet", "--ff-only", ref])
+
+  @doc """
+  Clones `url` into `path`, which must not exist or must be empty. Objects
+  that `reference` already has are copied from it, not downloaded, and
+  the clone does not depend on it afterwards. A committer's name and
+  address that are set in `reference` alone are carried over.
+  """
+  def clone(url, path, reference) do
+    args = ["clone", "--quiet", "--reference-if-able", reference, "--dissociate", url, path]
+
+    with :ok <- network(Path.dirname(path), args) do
+      for key <- ["user.name", "user.email"],
+          {:ok, value} <- [output(reference, ["config", "--local", "--get", key])] do
+        run(path, ["config", key, String.trim(value)])
+      end
+
+      :ok
+    end
+  end
+
+  defp network(dir, args) do
+    with {:ok, _output} <- network_output(dir, args), do: :ok
+  end
+
+  # A command that talks to a remote can hang, so the wait has an end.
+  defp network_output(dir, args) do
+    timeout = Application.get_env(:joseph, :git_timeout, 60_000)
+    task = Task.async(fn -> output(dir, args) end)
+
+    case Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill) do
+      {:ok, result} ->
+        result
+
+      _ ->
+        {:error,
+         {:git, "git #{List.first(args)} gave no answer in #{div(timeout, 1000)} seconds"}}
     end
   end
 

@@ -40,6 +40,12 @@ end
 #
 # JOSEPH_REPOS lists the repositories tasks may work on, as name=path pairs
 # separated by colons: albaticket=/srv/git/albaticket:joseph=/srv/git/joseph
+#
+# JOSEPH_REPO_MODES gives the git mode of any of them that should not have
+# the default, as name=mode pairs separated by colons: joseph=branch:log=direct
+# The modes are branch (every task on a branch of its own), direct (every
+# task on the default branch, one at a time) and mixed (the coordinator
+# chooses for each task).
 if config_env() != :test do
   name = if config_env() == :prod, do: "joseph", else: "joseph-#{config_env()}"
   runtime_dir = System.get_env("XDG_RUNTIME_DIR") || System.tmp_dir!()
@@ -58,14 +64,34 @@ if config_env() != :test do
     vault: System.get_env("JOSEPH_VAULT_DIR") || Path.join([data_dir, name, "vault"])
 
   if repos = System.get_env("JOSEPH_REPOS") do
+    modes =
+      for pair <- String.split(System.get_env("JOSEPH_REPO_MODES") || "", ":", trim: true),
+          into: %{} do
+        case String.split(pair, "=", parts: 2) do
+          [name, mode] when mode in ~w(branch direct mixed) ->
+            {name, mode}
+
+          _ ->
+            raise "JOSEPH_REPO_MODES: #{inspect(pair)} is not name=mode, " <>
+                    "where mode is branch, direct or mixed"
+        end
+      end
+
+    paths =
+      for pair <- String.split(repos, ":", trim: true),
+          [name, path] <- [String.split(pair, "=", parts: 2)],
+          into: %{},
+          do: {name, Path.expand(path)}
+
+    for {name, _mode} <- modes, not is_map_key(paths, name) do
+      raise "JOSEPH_REPO_MODES names #{name}, which JOSEPH_REPOS does not list"
+    end
+
+    # A repository with no mode of its own has the policy's
+    # `workspaces.git_mode`.
     config :joseph,
            :repos,
-           for(
-             pair <- String.split(repos, ":", trim: true),
-             [name, path] <- [String.split(pair, "=", parts: 2)],
-             into: %{},
-             do: {name, Path.expand(path)}
-           )
+           Map.new(paths, fn {name, path} -> {name, %{path: path, mode: modes[name]}} end)
   end
 
   if cli = System.get_env("JOSEPH_CLI"), do: config(:joseph, :cli, cli)

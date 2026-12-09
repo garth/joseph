@@ -68,6 +68,19 @@ defmodule Joseph.Harness.Tmux do
     tmux(["capture-pane", "-p", "-t", pane(session)])
   end
 
+  @doc "Whether the program in the session's pane has asked for pastes to be bracketed."
+  def bracketed_paste?(%Session{} = session) do
+    match?(
+      {:ok, "1" <> _},
+      tmux(["display-message", "-p", "-t", pane(session), "\#{bracket_paste_flag}"])
+    )
+  end
+
+  @doc "The text of the paste buffer `name`, exactly as it was copied."
+  def buffer(name) when is_binary(name) do
+    tmux(["show-buffer", "-b", name])
+  end
+
   @doc """
   When the session's window last showed anything new, as tmux has it, or
   `nil` if tmux cannot say.
