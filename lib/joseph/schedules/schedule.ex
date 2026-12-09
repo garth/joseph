@@ -12,6 +12,8 @@ defmodule Joseph.Schedules.Schedule do
       action: new-session        # new-session | send-to-session
       workspace: { type: repo, repo: albaticket }
       harness: claude-code
+      model: opus                # or default; leave out for the configured default
+      effort: high
       overlap: skip              # skip | queue | parallel
       missed: run-once           # skip | run-once | run-all
       report: digest             # digest | interrupt | silent-unless-attention
@@ -31,9 +33,14 @@ defmodule Joseph.Schedules.Schedule do
   Everything else has a default: `tz` is `Etc/UTC`, `action` is
   `new-session`, `overlap` is `skip`, `missed` is `run-once`, `report` is
   `digest` and `paused` is `false`. `harness` and `workspace` default to
-  what the delegation policy says when the schedule fires. With
+  what the delegation policy says when the schedule fires, and `model`
+  and `effort` to the configured defaults, as for `start_task`; the word
+  `default` leaves either to the harness. With
   `action: send-to-session`, `session` names the session that gets the
-  text, and `workspace` and `harness` are not allowed. An `id` may be
+  text, and `workspace`, `harness`, `model` and `effort` are not allowed.
+  Whether the harness takes the model and effort is not for the file to
+  say, since the harnesses are configuration: see
+  `Joseph.Schedules.problem/1`. An `id` may be
   given, and then it has to match the file's name. A key that is not
   listed here is a mistake, so a misspelt one does not pass unnoticed.
 
@@ -55,7 +62,7 @@ defmodule Joseph.Schedules.Schedule do
   @report ~w(digest interrupt silent-unless-attention)
   @workspace_types ~w(scratch repo named none)
   @lanes ~w(branch direct)
-  @keys ~w(id when every at tz action session workspace harness overlap missed report paused)
+  @keys ~w(id when every at tz action session workspace harness model effort overlap missed report paused)
 
   @enforce_keys [:id, :trigger, :prompt]
   defstruct [
@@ -65,6 +72,8 @@ defmodule Joseph.Schedules.Schedule do
     :session,
     :workspace,
     :harness,
+    :model,
+    :effort,
     :version,
     tz: "Etc/UTC",
     action: "new-session",
@@ -105,6 +114,8 @@ defmodule Joseph.Schedules.Schedule do
         session: session(data, action),
         workspace: workspace(data, action),
         harness: harness(data, action),
+        model: setting(data, "model", action),
+        effort: setting(data, "effort", action),
         overlap: one_of(data, "overlap", @overlap, "skip"),
         missed: one_of(data, "missed", @missed, "run-once"),
         report: one_of(data, "report", @report, "digest"),
@@ -267,6 +278,24 @@ defmodule Joseph.Schedules.Schedule do
       nil -> {:ok, nil}
       value when is_binary(value) and value != "" -> {:ok, value}
       other -> {:error, "harness must be the name of a harness, not #{inspect(other)}"}
+    end
+  end
+
+  defp setting(data, key, {:ok, "send-to-session"}), do: only_for(data, key, "new-session")
+
+  defp setting(data, key, _action) do
+    case data[key] do
+      nil ->
+        {:ok, nil}
+
+      value when is_binary(value) ->
+        case String.trim(value) do
+          "" -> {:error, "#{key} must be a name such as default, not an empty string"}
+          value -> {:ok, value}
+        end
+
+      other ->
+        {:error, "#{key} must be a name such as default, not #{inspect(other)}"}
     end
   end
 

@@ -6,6 +6,7 @@ defmodule JosephWeb.SchedulesLiveTest do
   alias Joseph.Auth
   alias Joseph.Paths
   alias Joseph.Schedules
+  alias Joseph.Schedules.Zone
 
   setup do
     Schedules.reload()
@@ -24,6 +25,8 @@ defmodule JosephWeb.SchedulesLiveTest do
   end
 
   defp from(conn, zone), do: put_connect_params(conn, %{"time_zone" => zone})
+
+  defp count(html, part), do: length(String.split(html, part)) - 1
 
   describe "the browser's time zone" do
     test "is taken from the connect params and kept with the device",
@@ -121,6 +124,93 @@ defmodule JosephWeb.SchedulesLiveTest do
       view |> element("#schedule-evening-zone-mine") |> render_click()
       assert Schedules.get("evening").tz == "America/Toronto"
       refute has_element?(view, "#schedule-evening-next-there")
+    end
+
+    test "offers the zones as one list for the page, searched from each card", %{conn: conn} do
+      write("evening", ~s(when: "0 21 * * *"\ntz: Europe/London))
+      write("morning", ~s(when: "0 7 * * *"\ntz: America/Toronto))
+      {:ok, view, _html} = conn |> from("America/Toronto") |> live(~p"/schedules")
+
+      # One list, whichever number of cards there are, with every zone the
+      # server takes and its offset.
+      assert view |> element("datalist#time-zones") |> render() |> count("<option") ==
+               length(Zone.names())
+
+      assert has_element?(view, ~s(#time-zones option[value="America/New_York"][label^="UTC-0"]))
+
+      for id <- ["evening", "morning"] do
+        assert has_element?(
+                 view,
+                 ~s(#schedule-#{id}-zone-picker[phx-hook=ZonePicker][data-zones=time-zones])
+               )
+
+        assert has_element?(
+                 view,
+                 ~s(input#schedule-#{id}-zone-input[role=combobox][aria-controls=schedule-#{id}-zone-options])
+               )
+      end
+
+      assert has_element?(view, "#schedule-evening-zone-input[value='Europe/London']")
+
+      # A name picked from the list, here one of the database's links.
+      view
+      |> form("#schedule-evening-zone-form", zone: %{tz: "US/Pacific"})
+      |> render_submit()
+
+      assert Schedules.get("evening").tz == "US/Pacific"
+      assert has_element?(view, "#schedule-evening-zone-input[value='US/Pacific']")
+    end
+
+    test "refuses a zone that is not in the list, sent by hand", %{conn: conn} do
+      write("evening", ~s(when: "0 21 * * *"\ntz: Europe/London))
+      {:ok, view, _html} = conn |> from("America/Toronto") |> live(~p"/schedules")
+
+      for bad <- ["new york", "america/new_york", "Mars/Olympus", ""] do
+        html = render_submit(view, "set_zone", %{"zone" => %{"id" => "evening", "tz" => bad}})
+        assert html =~ "is not a time zone"
+        assert Schedules.get("evening").tz == "Europe/London"
+      end
+    end
+
+    test "shows the model and effort a schedule's tasks run with", %{conn: conn} do
+      write("chosen", "every: 1d\nmodel: opus\neffort: high")
+      write("plain", "every: 1d")
+      write("remind", "every: 1d\naction: send-to-session\nsession: coordinator")
+      {:ok, view, _html} = live(conn, ~p"/schedules")
+
+      assert has_element?(view, "#schedule-chosen-model", "model opus")
+      assert has_element?(view, "#schedule-chosen-effort", "effort high")
+      assert has_element?(view, "#schedule-plain-model", "the configured model")
+      assert has_element?(view, "#schedule-plain-effort", "the configured effort")
+      refute has_element?(view, "#schedule-remind-settings")
+    end
+
+    test "says when each schedule fires in words, with its expression beside them",
+         %{conn: conn} do
+      write("weekly", ~s(when: "30 7 * * 1"\ntz: Europe/London))
+      write("often", "every: 6h")
+      write("once", ~s(at: "2027-01-01T09:00:00"\ntz: Europe/London))
+      write("odd", ~s(when: "*/7 * * * *"\ntz: Europe/London))
+      {:ok, view, _html} = live(conn, ~p"/schedules")
+
+      assert has_element?(
+               view,
+               ~s(#schedule-weekly-when[title="30 7 * * 1"]),
+               "Every Monday at 07:30"
+             )
+
+      assert has_element?(view, "#schedule-weekly-raw", "30 7 * * 1")
+      assert has_element?(view, "#schedule-weekly-zone", "Europe/London")
+
+      assert has_element?(view, ~s(#schedule-often-when[title="every 6h"]), "Every 6 hours")
+      assert has_element?(view, "#schedule-often-raw", "every 6h")
+
+      assert has_element?(view, "#schedule-once-when", "Once on Fri 1 Jan 2027 at 09:00")
+      assert has_element?(view, "#schedule-once-raw", "once at 2027-01-01T09:00:00")
+
+      # One the words do not cover is shown as its expression, once.
+      assert has_element?(view, "code#schedule-odd-when", "*/7 * * * *")
+      refute has_element?(view, "#schedule-odd-raw")
     end
 
     test "pauses and resumes", %{conn: conn} do
