@@ -22,7 +22,7 @@ defmodule JosephWeb.DashboardLive do
       socket
       |> assign(:page_title, "Dashboard")
       |> assign(:form, message_form())
-      |> assign(:task_count, length(tasks))
+      |> count_tasks(tasks)
       |> assign(:show_archived?, false)
       |> stream_configure(:tasks, dom_id: &("task-" <> &1.session.id))
       |> stream(:tasks, Enum.map(tasks, &task/1))
@@ -37,10 +37,32 @@ defmodule JosephWeb.DashboardLive do
   def render(assigns) do
     ~H"""
     <Layouts.app flash={@flash}>
+      <:actions>
+        <%!-- Only below the lg width, where the tasks are in a panel. --%>
+        <button
+          type="button"
+          id="tasks-open"
+          phx-click={open_tasks()}
+          aria-label={tasks_button_label(@attention_count)}
+          aria-controls="tasks-panel"
+          aria-expanded="false"
+          title="Tasks"
+          class="relative grid size-9 cursor-pointer place-items-center rounded-md text-base-content/70 transition hover:bg-base-200 hover:text-base-content focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary lg:hidden"
+        >
+          <.icon name="hero-queue-list" class="size-5" />
+          <span
+            :if={@attention_count > 0}
+            id="tasks-attention"
+            class="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-warning px-1 text-[10px] font-semibold tabular-nums text-warning-content"
+          >
+            {@attention_count}
+          </span>
+        </button>
+      </:actions>
       <div class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_24rem] lg:h-[calc(100dvh-5rem)]">
         <section
           id="conversation"
-          class="flex min-h-[60dvh] flex-col overflow-hidden rounded-xl bg-base-100 ring-1 ring-base-300 lg:min-h-0"
+          class="flex h-[calc(100dvh-5rem)] flex-col overflow-hidden rounded-xl bg-base-100 ring-1 ring-base-300 lg:h-auto lg:min-h-0"
         >
           <%!-- On a narrow screen the two buttons are icons only, so that they
           stay on one line. Their names are in aria-label and title. --%>
@@ -149,8 +171,11 @@ defmodule JosephWeb.DashboardLive do
           </.form>
         </section>
 
-        <aside class="flex min-h-0 flex-col gap-4 overflow-y-auto">
-          <section :if={@permissions != []} id="permissions" class="space-y-2">
+        <%!-- Below the lg width the aside is not a box of its own: a request
+        for a decision goes above the conversation, and the tasks are in a
+        panel that slides in from the right. --%>
+        <aside class="contents lg:flex lg:min-h-0 lg:flex-col lg:gap-4 lg:overflow-y-auto">
+          <section :if={@permissions != []} id="permissions" class="space-y-2 max-lg:order-first">
             <h2 class="px-1 text-xs font-semibold uppercase tracking-wide text-base-content/60">
               Needs your decision
             </h2>
@@ -161,10 +186,53 @@ defmodule JosephWeb.DashboardLive do
             />
           </section>
 
-          <section class="space-y-2">
-            <h2 class="flex items-center justify-between px-1 text-xs font-semibold uppercase tracking-wide text-base-content/60">
-              Tasks <span id="task-count" class="tabular-nums">{@task_count}</span>
-            </h2>
+          <div
+            id="tasks-backdrop"
+            aria-hidden="true"
+            phx-click={close_tasks()}
+            class={[
+              "invisible fixed inset-0 z-30 bg-black/50 opacity-0 lg:hidden",
+              "transition-[opacity,visibility] duration-200 motion-reduce:transition-none",
+              "data-[open]:visible data-[open]:opacity-100"
+            ]}
+          >
+          </div>
+
+          <%!-- Only the slide is animated on the way in, so the panel can take
+          the focus at once. On the way out it stays visible until the slide
+          has finished. --%>
+          <section
+            id="tasks-panel"
+            aria-label="Tasks"
+            phx-window-keydown={close_tasks()}
+            phx-key="escape"
+            class={[
+              "space-y-2",
+              "max-lg:invisible max-lg:fixed max-lg:inset-y-0 max-lg:right-0 max-lg:z-40",
+              "max-lg:w-[min(22rem,88vw)] max-lg:translate-x-full max-lg:overflow-y-auto",
+              "max-lg:overscroll-contain max-lg:border-l max-lg:border-base-300",
+              "max-lg:bg-base-200 max-lg:p-4 max-lg:shadow-2xl",
+              "max-lg:transition-[translate,visibility] max-lg:duration-200",
+              "motion-reduce:transition-none",
+              "max-lg:data-[open]:visible max-lg:data-[open]:translate-x-0",
+              "max-lg:data-[open]:transition-[translate]"
+            ]}
+          >
+            <div class="flex items-center gap-1">
+              <h2 class="flex flex-1 items-center justify-between px-1 text-xs font-semibold uppercase tracking-wide text-base-content/60">
+                Tasks <span id="task-count" class="tabular-nums">{@task_count}</span>
+              </h2>
+              <button
+                type="button"
+                id="tasks-close"
+                phx-click={close_tasks()}
+                aria-label="Close the tasks"
+                title="Close"
+                class="grid size-9 cursor-pointer place-items-center rounded-md text-base-content/70 transition hover:bg-base-300 hover:text-base-content focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary lg:hidden"
+              >
+                <.icon name="hero-x-mark" class="size-5" />
+              </button>
+            </div>
             <button
               type="button"
               id="toggle-archived"
@@ -330,7 +398,37 @@ defmodule JosephWeb.DashboardLive do
     end
   end
 
-  defp count_tasks(socket), do: assign(socket, :task_count, length(Tasks.list_tasks()))
+  defp count_tasks(socket), do: count_tasks(socket, Tasks.list_tasks())
+
+  # How many tasks there are, and how many of them wait for the user. The
+  # second number is the marker on the button that opens the tasks panel.
+  defp count_tasks(socket, tasks) do
+    socket
+    |> assign(:task_count, length(tasks))
+    |> assign(:attention_count, Enum.count(tasks, &(&1.status == "waiting_input")))
+  end
+
+  defp tasks_button_label(0), do: "Tasks"
+  defp tasks_button_label(count), do: "Tasks, #{count} waiting for input"
+
+  # The tasks panel opens and closes in the browser, so it answers at once
+  # and stays as it is while the server sends changes to the list.
+  defp open_tasks do
+    %JS{}
+    |> JS.set_attribute({"data-open", "true"}, to: "#tasks-panel")
+    |> JS.set_attribute({"data-open", "true"}, to: "#tasks-backdrop")
+    |> JS.set_attribute({"aria-expanded", "true"}, to: "#tasks-open")
+    |> JS.push_focus(to: "#tasks-open")
+    |> JS.focus(to: "#tasks-close")
+  end
+
+  defp close_tasks do
+    %JS{}
+    |> JS.remove_attribute("data-open", to: "#tasks-panel")
+    |> JS.remove_attribute("data-open", to: "#tasks-backdrop")
+    |> JS.set_attribute({"aria-expanded", "false"}, to: "#tasks-open")
+    |> JS.pop_focus()
+  end
 
   defp load_coordinator(socket, reset_messages? \\ true) do
     coordinator = Sessions.coordinator()

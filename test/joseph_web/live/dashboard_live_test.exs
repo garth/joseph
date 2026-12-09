@@ -112,6 +112,51 @@ defmodule JosephWeb.DashboardLiveTest do
     refute has_element?(view, "#task-#{task.id}")
   end
 
+  test "on a narrow screen the tasks are in a panel with a button to open it", %{conn: conn} do
+    session = coordinator()
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    # The button is in the page's header and names the panel it opens.
+    assert has_element?(
+             view,
+             "header button#tasks-open[aria-label='Tasks'][aria-controls='tasks-panel']" <>
+               "[aria-expanded='false'][title='Tasks']"
+           )
+
+    # The list is inside the panel, which starts closed.
+    assert has_element?(view, "section#tasks-panel[aria-label='Tasks'] #tasks")
+    refute has_element?(view, "#tasks-panel[data-open]")
+    refute has_element?(view, "#tasks-backdrop[data-open]")
+
+    # It closes by its own button, by the backdrop and by Escape.
+    assert has_element?(view, "#tasks-panel button#tasks-close[aria-label='Close the tasks']")
+    assert has_element?(view, "#tasks-backdrop[phx-click]")
+    assert has_element?(view, "#tasks-panel[phx-window-keydown][phx-key='escape']")
+
+    # Opening and closing happen in the browser, with nothing sent to the
+    # server, so the list in the panel goes on changing either way.
+    {:ok, task} = Tasks.start_task(session, %{brief: "a", name: "fix-login"})
+    assert has_element?(view, "#tasks-panel #task-#{task.id}", "running")
+
+    {:ok, _} = Tasks.complete_task(task, %{outcome: "done"})
+    assert has_element?(view, "#tasks-panel #task-#{task.id}", "completed")
+  end
+
+  test "the tasks button counts the tasks that wait for the user", %{conn: conn} do
+    session = coordinator()
+    {:ok, task} = Tasks.start_task(session, %{brief: "a", name: "fix-login"})
+    {:ok, view, _html} = live(conn, ~p"/")
+    refute has_element?(view, "#tasks-attention")
+
+    {:ok, _} = Tasks.request_input(task, "Which branch?")
+    assert has_element?(view, "#tasks-open #tasks-attention", "1")
+    assert has_element?(view, "#tasks-open[aria-label='Tasks, 1 waiting for input']")
+
+    {:ok, _} = Tasks.complete_task(Sessions.get_session(task.id), %{outcome: "done"})
+    refute has_element?(view, "#tasks-attention")
+    assert has_element?(view, "#tasks-open[aria-label='Tasks']")
+  end
+
   test "a new conversation replaces the coordinator", %{conn: conn} do
     session = coordinator()
     {:ok, _} = Coordinator.send_message("the word is marmalade")

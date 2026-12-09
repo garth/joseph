@@ -31,6 +31,7 @@ defmodule JosephWeb.Layouts do
     default: nil,
     doc: "the current [scope](https://hexdocs.pm/phoenix/scopes.html)"
 
+  slot :actions, doc: "a page's own buttons, shown in the header before the settings link"
   slot :inner_block, required: true
 
   def app(assigns) do
@@ -49,15 +50,18 @@ defmodule JosephWeb.Layouts do
               class="size-7 transition group-hover:rotate-6"
             /> Joseph
           </.link>
-          <.link
-            navigate={~p"/settings"}
-            id="nav-settings"
-            title="Settings"
-            class="ml-auto grid size-9 place-items-center rounded-md text-base-content/70 transition hover:bg-base-200 hover:text-base-content"
-          >
-            <.icon name="hero-cog-6-tooth" class="size-5" />
-            <span class="sr-only">Settings</span>
-          </.link>
+          <div class="ml-auto flex items-center gap-1">
+            {render_slot(@actions)}
+            <.link
+              navigate={~p"/settings"}
+              id="nav-settings"
+              title="Settings"
+              class="grid size-9 place-items-center rounded-md text-base-content/70 transition hover:bg-base-200 hover:text-base-content"
+            >
+              <.icon name="hero-cog-6-tooth" class="size-5" />
+              <span class="sr-only">Settings</span>
+            </.link>
+          </div>
         </div>
       </header>
 
