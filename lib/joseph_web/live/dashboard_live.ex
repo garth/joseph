@@ -586,6 +586,14 @@ defmodule JosephWeb.DashboardLive do
         </p>
         <%!-- What the worker last said of its progress, while the task is open. --%>
         <.progress_note :if={@task.note} id={"#{@id}-note"} note={@task.note} clamp class="mt-1" />
+        <%!-- A task in a turn that has said nothing of its progress for a while. --%>
+        <.no_note_line
+          :if={@task.quiet_since && no_note_after()}
+          id={"#{@id}-no-note"}
+          since={@task.quiet_since}
+          show_after={no_note_after()}
+          class="mt-1"
+        />
       </.link>
       <p :if={@task.session.pr_url} class="flex border-t border-base-300 py-2 pl-4 pr-3">
         <.pr_link id={"#{@id}-pr"} url={@task.session.pr_url} />
@@ -997,18 +1005,23 @@ defmodule JosephWeb.DashboardLive do
   # What the cards of `sessions` show. The latest progress notes are read
   # in one query for all of them.
   defp tasks(sessions) do
-    notes = sessions |> Enum.map(& &1.id) |> Sessions.latest_progress()
-    Enum.map(sessions, &task(&1, notes[&1.id]))
+    ids = Enum.map(sessions, & &1.id)
+    notes = Sessions.latest_progress(ids)
+    began = ids |> Enum.filter(&running?(sessions, &1)) |> Sessions.turns_began()
+    Enum.map(sessions, &task(&1, notes[&1.id], began[&1.id]))
   end
 
-  defp task(%Session{} = session, note) do
+  defp running?(sessions, id), do: Enum.any?(sessions, &(&1.id == id and &1.status == "running"))
+
+  defp task(%Session{} = session, note, turn_began) do
     workspace = Workspaces.get(session.workspace_id)
 
     %{
       session: session,
       workspace: workspace_label(workspace),
       project: Joseph.Projects.of(workspace),
-      note: if(progress_note?(session, note), do: note)
+      note: if(progress_note?(session, note), do: note),
+      quiet_since: quiet_since(session, note, turn_began)
     }
   end
 

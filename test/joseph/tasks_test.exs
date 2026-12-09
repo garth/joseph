@@ -206,7 +206,7 @@ defmodule Joseph.TasksTest do
       task = start_running_task(coordinator)
 
       joseph = Joseph.Coordinator.instructions()
-      assert joseph =~ "task_stalled or task_progress"
+      assert joseph =~ "task_stalled, task_progress"
       assert joseph =~ "A task_progress report is a progress note"
       assert joseph =~ ~r/one\s+or two lines/
       assert joseph =~ "Stay quiet"

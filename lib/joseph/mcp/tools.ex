@@ -65,6 +65,16 @@ defmodule Joseph.MCP.Tools do
             type: "integer",
             description: "Tasks that have to wait start in order of priority, highest first."
           },
+          progress: %{
+            type: "string",
+            enum: Session.progress_levels(),
+            description:
+              "How much you hear of this task's progress notes, in place of the user's " <>
+                "setting. off: nothing. important: notes the task marks as important, and " <>
+                "a report if it works long with no note. all: those, and its routine notes " <>
+                "in batches. Leave it out to follow the setting; give it only when the " <>
+                "user asks for more or less news of this task."
+          },
           workspace: %{
             type: "object",
             description:
@@ -132,7 +142,9 @@ defmodule Joseph.MCP.Tools do
           "turn that has gone quiet. For a task on a repository, workspace.lane is " <>
           "branch (a branch of its own, in workspace.branch, and a pull request) or " <>
           "direct (the repository's default branch, with no pull request), and " <>
-          "workspace.mode is the repository's git mode.",
+          "workspace.mode is the repository's git mode. progress is the task's own " <>
+          "progress level (off, important or all), or default for one that follows " <>
+          "the user's setting.",
       inputSchema: %{
         type: "object",
         properties: %{
@@ -492,6 +504,7 @@ defmodule Joseph.MCP.Tools do
       model: text(args["model"]),
       effort: text(args["effort"]),
       priority: if(is_integer(args["priority"]), do: args["priority"]),
+      progress: text(args["progress"]),
       workspace: workspace_spec(args["workspace"])
     })
   end
@@ -685,6 +698,7 @@ defmodule Joseph.MCP.Tools do
     # harness chose, and the record says so in a word.
     |> Map.put(:model, s.model || "default")
     |> Map.put(:effort, s.effort || "default")
+    |> Map.put(:progress, s.progress || "default")
     |> Map.put(:attention, s.attention)
     |> Map.put(:last_activity_at, Tasks.last_activity_at(s))
     |> Map.put(:workspace, workspace(Workspaces.get(s.workspace_id)))
@@ -818,6 +832,10 @@ defmodule Joseph.MCP.Tools do
   defp message({:unknown_repo, name}), do: "no repository called #{name} is configured"
   defp message({:not_a_repository, path}), do: "#{path} is not a git repository"
   defp message({:invalid_branch, name}), do: "#{name} is not a valid branch name"
+
+  defp message({:invalid_progress, level}),
+    do: "progress must be off, important or all, not #{inspect(level)}"
+
   defp message(:repo_required), do: "a repo workspace needs the repository's name"
   defp message(:invalid_workspace), do: "workspace must be an object with a type"
   defp message(:name_required), do: "a named workspace needs a name"

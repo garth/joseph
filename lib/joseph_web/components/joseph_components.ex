@@ -465,6 +465,71 @@ defmodule JosephWeb.JosephComponents do
   end
 
   @doc """
+  A muted line for a task in a turn that has gone a while with no progress
+  note: "No progress note for 25 min". `since` is when the task was last
+  heard of, its latest note or the start of its turn, and `show_after` how long
+  in milliseconds before the line shows. The `NoteAge` hook shows it and
+  keeps the count going in the browser, so nothing is pushed as it ticks.
+  """
+  attr :id, :string, required: true
+  attr :since, DateTime, required: true
+  attr :show_after, :integer, required: true
+  attr :class, :any, default: nil
+
+  def no_note_line(assigns) do
+    assigns =
+      assign(assigns, :age, DateTime.diff(DateTime.utc_now(), assigns.since, :millisecond))
+
+    ~H"""
+    <p
+      id={@id}
+      phx-hook="NoteAge"
+      phx-update="ignore"
+      data-since={DateTime.to_iso8601(@since)}
+      data-after={@show_after}
+      hidden={@age < @show_after}
+      class={["flex items-center gap-1.5 text-xs text-base-content/50", @class]}
+    >
+      <.icon name="hero-clock-mini" class="size-3.5 shrink-0" />
+      <span data-role="age">{no_note_text(@age)}</span>
+    </p>
+    """
+  end
+
+  @doc "The words of `no_note_line/1` for an age in milliseconds. `NoteAge` says the same."
+  def no_note_text(age_ms) do
+    minutes = max(div(age_ms, 60_000), 0)
+
+    span =
+      if minutes < 60,
+        do: "#{minutes} min",
+        else: "#{div(minutes, 60)} h #{rem(minutes, 60)} min"
+
+    "No progress note for #{span}"
+  end
+
+  @doc """
+  When a task in a turn was last heard of, for `no_note_line/1`: its
+  latest progress note or the start of its turn, whichever is later. `nil`
+  for a task that is not in a turn.
+  """
+  def quiet_since(%{status: "running"}, note, turn_began) do
+    [note && note.inserted_at, turn_began]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.max(DateTime, fn -> nil end)
+  end
+
+  def quiet_since(_session, _note, _turn_began), do: nil
+
+  @doc """
+  How long a task in a turn may go without a note before `no_note_line/1`
+  shows: `config :joseph, :progress_reminder_after`, the same wait as
+  before the worker is reminded. `nil` when that is off.
+  """
+  def no_note_after,
+    do: Application.get_env(:joseph, :progress_reminder_after, :timer.minutes(15))
+
+  @doc """
   Whether a session's latest progress note is still news: it is while the
   session is open. A closed one has its report, which says more.
   """

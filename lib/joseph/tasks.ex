@@ -63,6 +63,7 @@ defmodule Joseph.Tasks do
     with {:ok, policy} <- Preferences.policy(),
          settings = settings(attrs, policy),
          :ok <- Harness.check(settings.harness, settings.model, settings.effort),
+         :ok <- check_progress(attrs[:progress]),
          spec = attrs[:workspace] || %{type: policy.default_workspace},
          {:ok, workspace} <-
            Workspaces.create(spec,
@@ -94,7 +95,8 @@ defmodule Joseph.Tasks do
             parent_id: caller.id,
             origin: attrs[:origin] || sender(caller),
             priority: attrs[:priority] || 0,
-            config_version: policy.version
+            config_version: policy.version,
+            progress: attrs[:progress]
           }
 
           with {:ok, task} <- create_in(workspace, session_attrs),
@@ -105,6 +107,12 @@ defmodule Joseph.Tasks do
           end
       end
     end
+  end
+
+  defp check_progress(nil), do: :ok
+
+  defp check_progress(level) do
+    if level in Session.progress_levels(), do: :ok, else: {:error, {:invalid_progress, level}}
   end
 
   # What a new session is launched with: what the request names, and for
@@ -420,12 +428,17 @@ defmodule Joseph.Tasks do
   Records a progress note on the caller's own log, where the web app shows
   the latest one on the task's card and page.
 
-  A routine note goes no further, so it costs the session upstream no
-  turn. With `important: true` the note is also sent upstream at once as a
-  `task_progress` report, once for each note.
+  What else happens depends on the task's progress level
+  (`Joseph.Preferences.progress/1`). Under `important`, the default, and
+  under `all`, a note with `important: true` is also sent upstream at once
+  as a `task_progress` report, once for each note. Under `all` routine
+  notes are passed on too, but in batches that the session server sends
+  (`report_progress_batch/3`), so they never cost a turn each. Under `off`
+  nothing is sent.
   """
   def report_progress(%Session{} = caller, message, details \\ nil, opts \\ []) do
     important? = opts[:important] == true
+    level = caller.id |> Sessions.get_session() |> Preferences.progress()
 
     with {:ok, event} <-
            Sessions.append_event(caller.id, %{
@@ -433,7 +446,7 @@ defmodule Joseph.Tasks do
              sender: sender(caller),
              payload: %{message: message, details: details, important: important?}
            }) do
-      if important? do
+      if important? and level != "off" do
         payload = %{message: message, details: details}
         key = "task_progress:#{caller.id}:#{event.seq}"
         notify_upstream(caller, "task_progress", payload, key)
@@ -746,6 +759,36 @@ defmodule Joseph.Tasks do
   """
   def report_stalled(%Session{} = session, payload, seq) do
     notify_upstream(session, "task_stalled", payload, "stalled:#{session.id}:#{seq}")
+    :ok
+  end
+
+  @doc """
+  Tells the session upstream of `session` that the task is busy in a long
+  turn and has written no progress note, even after the server reminded
+  it to. `payload` has `:quiet_since`, when the last note was written or
+  the turn began, `:minutes` since then, `:reminded_at` and `:last_note`.
+  `seq` is the number of the reminder event, so each reminder leads to
+  one report at most.
+  """
+  def report_no_progress(%Session{} = session, payload, seq) do
+    notify_upstream(session, "task_no_progress", payload, "task_no_progress:#{session.id}:#{seq}")
+    :ok
+  end
+
+  @doc """
+  Passes on the routine progress notes of a task whose progress level is
+  `all`, in one `task_progress_batch` report. `notes` is a list of maps
+  with `:message` and `:at`, oldest first, and `seq` the number of the
+  last note in it.
+  """
+  def report_progress_batch(%Session{} = session, notes, seq) do
+    notify_upstream(
+      session,
+      "task_progress_batch",
+      %{notes: notes},
+      "task_progress_batch:#{session.id}:#{seq}"
+    )
+
     :ok
   end
 

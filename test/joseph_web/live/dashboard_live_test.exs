@@ -386,6 +386,47 @@ defmodule JosephWeb.DashboardLiveTest do
     refute has_element?(view, "#task-#{task.id}-note")
   end
 
+  test "a task in a turn with no recent progress note says so on its card", %{conn: conn} do
+    Application.put_env(:joseph, :progress_reminder_after, 40)
+    on_exit(fn -> Application.put_env(:joseph, :progress_reminder_after, nil) end)
+
+    session = coordinator()
+    {:ok, task} = Tasks.start_task(session, %{brief: "b", name: "busy"})
+    {:ok, idle} = Tasks.start_task(session, %{brief: "c", name: "idle"})
+    :ok = Sessions.signal(idle.id, "turn_ended", %{})
+
+    # Fresh: the line is there for the browser to show later, hidden.
+    {:ok, view, _html} = live(conn, ~p"/")
+    line = "#task-#{task.id}-no-note"
+    assert has_element?(view, "#{line}[phx-hook=NoteAge][hidden]")
+
+    Process.sleep(60)
+    {:ok, view, _html} = live(conn, ~p"/")
+    assert has_element?(view, line, "No progress note for 0 min")
+    refute has_element?(view, "#{line}[hidden]")
+    assert has_element?(view, "#{line}[data-since][data-after=\"40\"]")
+
+    # Only a task in a turn has it.
+    refute has_element?(view, "#task-#{idle.id}-no-note")
+
+    # A note starts the count again, live.
+    {:ok, note} = Tasks.report_progress(task, "Parser done")
+    since = DateTime.to_iso8601(note.inserted_at)
+    assert has_element?(view, "#{line}[data-since=\"#{since}\"]")
+
+    # With the reminder off there is no line.
+    Application.put_env(:joseph, :progress_reminder_after, nil)
+    {:ok, view, _html} = live(conn, ~p"/")
+    refute has_element?(view, line)
+  end
+
+  test "the words of the no-note line" do
+    assert JosephWeb.JosephComponents.no_note_text(25 * 60_000) == "No progress note for 25 min"
+
+    assert JosephWeb.JosephComponents.no_note_text(65 * 60_000) ==
+             "No progress note for 1 h 5 min"
+  end
+
   test "a task with a pull request shows it as a link beside the task", %{conn: conn} do
     session = coordinator()
     {:ok, plain} = Tasks.start_task(session, %{brief: "a", name: "plain"})
