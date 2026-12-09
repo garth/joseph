@@ -356,7 +356,7 @@ defmodule Joseph.InputDeliveryTest do
     end
   end
 
-  defp wait_until(fun, tries \\ 100) do
+  defp wait_until(fun, tries \\ 1_000) do
     unless fun.() do
       if tries == 0, do: flunk("the wait ran out")
       Process.sleep(5)
@@ -364,7 +364,7 @@ defmodule Joseph.InputDeliveryTest do
     end
   end
 
-  defp wait_for_permissions(session_id, tries \\ 50) do
+  defp wait_for_permissions(session_id, tries \\ 500) do
     case Sessions.pending_permissions(session_id) do
       [] when tries > 0 ->
         Process.sleep(10)

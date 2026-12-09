@@ -8,7 +8,38 @@ import Config
 config :joseph, Joseph.Repo,
   database: Path.expand("../joseph_test.db", __DIR__),
   pool_size: 5,
-  pool: Ecto.Adapters.SQL.Sandbox
+  pool: Ecto.Adapters.SQL.Sandbox,
+  # A test and the processes it starts share one connection and take
+  # turns. On a busy machine a turn can be longer than the 50 ms the pool
+  # allows by default before it gives up on a request.
+  queue_target: 5_000,
+  queue_interval: 10_000
+
+# Every run of the tests has a temporary folder and a tmux server of its
+# own, named after the operating system's process. Two runs at once on one
+# machine, from two checkouts, would otherwise share them: the tests name
+# their files by a counter that starts the same in every run, so each run
+# would write over the other's files and delete them. The folder and the
+# tmux server go when the run ends.
+test_run = "joseph-test-#{System.pid()}"
+
+unless System.get_env("JOSEPH_TEST_RUN") == test_run do
+  tmp = Path.join(System.tmp_dir!(), test_run)
+  File.mkdir_p!(tmp)
+  System.put_env("TMPDIR", tmp)
+  System.put_env("JOSEPH_TEST_RUN", test_run)
+
+  System.at_exit(fn _ ->
+    if tmux = System.find_executable("tmux"),
+      do: System.cmd(tmux, ["-L", test_run, "kill-server"], stderr_to_stdout: true)
+
+    # tmux leaves the file of its socket behind, in a folder named after
+    # the user's number.
+    %File.Stat{uid: uid} = File.stat!(tmp)
+    File.rm(Path.join([System.get_env("TMUX_TMPDIR") || "/tmp", "tmux-#{uid}", test_run]))
+    File.rm_rf(tmp)
+  end)
+end
 
 # Tests use a fake harness, and keep their files and tmux server apart from
 # a development server on the same machine.
@@ -40,7 +71,7 @@ config :joseph, :schedules, poll_interval: nil, tick: nil
 # script of its own here.
 config :joseph, :gh, false
 
-config :joseph, Joseph.Harness.Tmux, socket: "joseph-test"
+config :joseph, Joseph.Harness.Tmux, socket: test_run
 
 # We don't run a server during test. If one is required,
 # you can enable the server option below.

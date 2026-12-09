@@ -110,12 +110,28 @@ defmodule Joseph.MCP.ScheduleTools do
           },
           workspace: %{
             type: "object",
-            description: "With new-session: where the task works, as for start_task.",
+            description:
+              "With new-session: where the task works, as for start_task. For a " <>
+                "repository it may name a lane, which every task the schedule starts " <>
+                "then takes.",
             properties: %{
               type: %{type: "string", enum: ["scratch", "repo", "named", "none"]},
               repo: @string,
               name: @string,
-              branch: @string
+              branch: @string,
+              lane: %{
+                type: "string",
+                enum: ["branch", "direct"],
+                description:
+                  "With type repo, as for start_task: branch gives each run a branch " <>
+                    "of its own and a pull request, and direct puts each run on the " <>
+                    "repository's default branch, one session at a time. Leave it out " <>
+                    "and each run takes the lane a task gets there when it names none, " <>
+                    "which in a repository of mode mixed is branch. A lane the " <>
+                    "repository's git mode does not allow is refused, and nothing is " <>
+                    "made. To change the lane later, send the schedule again with " <>
+                    "replace true."
+              }
             },
             required: ["type"]
           },
@@ -157,6 +173,10 @@ defmodule Joseph.MCP.ScheduleTools do
           "last, as the clock shows it in the schedule's zone and in UTC. now is the " <>
           "date and time where the user is, as their browser's time zone has it: use " <>
           "it whenever you need today's date or the time, since you have no clock. " <>
+          "A schedule's workspace gives its lane when it names one. A schedule whose " <>
+          "problem is not null cannot start its tasks as things stand, because the " <>
+          "git mode of its repository does not allow its lane: each firing fails " <>
+          "until the schedule or the mode is changed. " <>
           "problems lists schedule files that are not in use and why.",
       inputSchema: %{type: "object", properties: %{}}
     },
@@ -396,7 +416,8 @@ defmodule Joseph.MCP.ScheduleTools do
       prompt: schedule.prompt,
       next_run: entry.next_run_at && Zone.describe(entry.next_run_at, said_in),
       last_run: entry.last_run_at && Zone.describe(entry.last_run_at, said_in),
-      last_outcome: entry.last_outcome
+      last_outcome: entry.last_outcome,
+      problem: entry[:problem]
     }
     |> Map.merge(trigger)
   end

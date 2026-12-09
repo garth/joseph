@@ -174,6 +174,8 @@ defmodule Joseph.Terminal do
         # whose replies have not arrived, oldest first.
         block: nil,
         waiting: :queue.new(),
+        # The modes of the pane, between a description and its capture.
+        described: nil,
         # Attached processes: pid => {client_id, monitor}.
         clients: %{},
         controller: nil,
@@ -195,14 +197,30 @@ defmodule Joseph.Terminal do
   @impl true
   def handle_call({:attach, client_id, pid}, from, state) do
     state = cancel_linger(state)
-    # The two replies arrive in order, with no output between the screen
-    # capture and the moment the client starts to receive output.
+
+    # The modes and the screen are asked for in one line, which tmux runs
+    # without reading anything from the program in between. Asked for one
+    # after the other, they could be of different moments: a program that
+    # changed screen or moved the cursor between the two left the client
+    # with the text of one screen and the modes of the other. The
+    # alternate screen has no scrollback of its own, and asking for some
+    # there would give the ordinary screen's.
+    #
+    # tmux answers each command in the line with a block of its own: the
+    # description, nothing for `if-shell` itself, then the capture. The
+    # replies arrive in order, with no output between the capture and the
+    # moment the client starts to receive output.
+    line =
+      "display-message -p '" <>
+        Enum.map_join(@formats, " ", &"\#{#{&1}}") <>
+        "' ; if-shell -F '\#{alternate_on}' 'capture-pane -p -e' " <>
+        "'capture-pane -p -e -S -#{@scrollback}'"
+
     state =
       state
-      |> command(
-        "display-message -p '" <> Enum.map_join(@formats, " ", &"\#{#{&1}}") <> "'",
-        {:describe, from, client_id, pid}
-      )
+      |> command(line, {:describe, from, client_id, pid})
+      |> expect(:ignore)
+      |> expect({:capture, from, client_id, pid})
 
     {:noreply, state}
   end
@@ -337,30 +355,31 @@ defmodule Joseph.Terminal do
 
   defp answered(state, :ignore, _result), do: state
 
-  defp answered(state, {:describe, from, client_id, pid}, {:ok, [description | _]}) do
+  # The description is kept for the capture that follows it.
+  defp answered(state, {:describe, _from, _client_id, _pid}, {:ok, [description | _]}) do
     case String.split(description, " ") do
       [pane | values] when length(values) == length(@formats) - 1 ->
-        modes = @formats |> tl() |> Enum.zip(values) |> Map.new()
-        history = if modes["alternate_on"] == "1", do: "", else: " -S -#{@scrollback}"
-
-        %{state | pane: pane}
-        |> command(
-          "capture-pane -p -e -t #{pane}" <> history,
-          {:capture, from, client_id, pid, modes}
-        )
+        %{state | pane: pane, described: @formats |> tl() |> Enum.zip(values) |> Map.new()}
 
       _ ->
-        GenServer.reply(from, {:error, :not_running})
-        state
+        %{state | described: nil}
     end
   end
 
+  # When a command fails, tmux drops the rest of its line and answers
+  # none of it, so the two replies that were to follow will not come.
   defp answered(state, {:describe, from, _client_id, _pid}, _error) do
+    GenServer.reply(from, {:error, :not_running})
+    %{state | described: nil, waiting: state.waiting |> :queue.drop() |> :queue.drop()}
+  end
+
+  defp answered(%{described: nil} = state, {:capture, from, _client_id, _pid}, _result) do
     GenServer.reply(from, {:error, :not_running})
     state
   end
 
-  defp answered(state, {:capture, from, client_id, pid, modes}, {:ok, lines}) do
+  defp answered(%{described: modes} = state, {:capture, from, client_id, pid}, {:ok, lines}) do
+    state = %{state | described: nil}
     cols = String.to_integer(modes["pane_width"])
     rows = String.to_integer(modes["pane_height"])
     monitor = Process.monitor(pid)
@@ -374,15 +393,18 @@ defmodule Joseph.Terminal do
     %{state | clients: Map.put(state.clients, pid, {client_id, monitor}), size: {cols, rows}}
   end
 
-  defp answered(state, {:capture, from, _client_id, _pid, _modes}, _error) do
+  defp answered(state, {:capture, from, _client_id, _pid}, _error) do
     GenServer.reply(from, {:error, :not_running})
-    state
+    %{state | described: nil}
   end
 
   defp command(state, text, waiting) do
     Port.command(state.port, text <> "\n")
-    %{state | waiting: :queue.in(waiting, state.waiting)}
+    expect(state, waiting)
   end
+
+  # One more reply to come, for a line that holds more than one command.
+  defp expect(state, waiting), do: %{state | waiting: :queue.in(waiting, state.waiting)}
 
   defp type(state, data) do
     for keys <- send_keys(data), reduce: state do
