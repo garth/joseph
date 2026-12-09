@@ -402,7 +402,7 @@ The terminal belongs to the task, not to a browser tab. Each worker runs inside 
 
 Until libghostty-vt is added (Phase 4), tmux holds the screen state. The terminal process is a control-mode client that starts when the first client attaches. It builds a snapshot from tmux's own record of the pane: the screen with its colours, recent scrollback, the cursor, and the modes a full-screen program has set (alternate screen, mouse reporting, bracketed paste). Output then goes to clients as the raw bytes the program wrote. The pane has one size and every client shows it at that size.
 
-Claude Code's fullscreen renderer works through this path. ghostty-web 0.4.0 does not report the mouse to the program or pass keys outside ASCII, so the web app's own code does both, and it drops the terminal's own answers to a program's queries, which tmux has already given.
+Claude Code's fullscreen renderer works through this path. ghostty-web 0.4.0 does not report the mouse to the program or pass keys outside ASCII, so the web app's own code does both, and it drops the terminal's own answers to a program's queries, which tmux has already given. The web app's code also handles the wheel in place of ghostty-web: it adds the movement up in pixels and scrolls one line for each line's height, as wheel reports to a program that uses the mouse, as arrow keys on the alternate screen, and otherwise in the page's scrollback. Claude Code is started with its own wheel acceleration off (`wheelScrollAccelerationEnabled`), so one report is one line.
 
 - New or reconnecting clients receive a screen snapshot plus recent scrollback, then live output. Attaching is instant even for sessions running for hours.
 - Joseph can read any worker's screen as clean text (`read_task_log`, above).
