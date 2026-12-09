@@ -8,6 +8,7 @@ defmodule Joseph.MCP.Tools do
   to run a shell, touch files or browse.
   """
 
+  alias Joseph.Artefacts.Artefact
   alias Joseph.MCP
   alias Joseph.Sessions.{Event, Input, Session}
   alias Joseph.Tasks
@@ -158,6 +159,15 @@ defmodule Joseph.MCP.Tools do
       }
     },
     %{
+      name: "list_artefacts",
+      roles: [:coordinator],
+      description:
+        "List what tasks handed over when they completed, newest first: files and " <>
+          "folders copied to the artefact store, with where each copy is, and links. " <>
+          "Give a task to see only its artefacts.",
+      inputSchema: %{type: "object", properties: %{task_id: @string}}
+    },
+    %{
       name: "report_progress",
       roles: [:worker],
       description: "Record a progress note on your own task.",
@@ -187,7 +197,25 @@ defmodule Joseph.MCP.Tools do
         properties: %{
           outcome: %{type: "string", description: "What was achieved."},
           changes: %{type: "array", items: @string, description: "What changed."},
-          artefacts: %{type: "array", items: @string, description: "Files or links produced."},
+          artefacts: %{
+            type: "array",
+            items: %{
+              anyOf: [
+                @string,
+                %{
+                  type: "object",
+                  properties: %{path: @string, summary: @string},
+                  required: ["path"]
+                }
+              ]
+            },
+            description:
+              "What you produced. Each is a file or folder in your working directory " <>
+                "or your files folder (a path, or the file's address), or a link. Files " <>
+                "and folders are copied to the artefact store, so they are kept after " <>
+                "your working directory is removed. To say what one is, give an object " <>
+                "with path and summary."
+          },
           needs_attention: %{
             type: "array",
             items: @string,
@@ -282,6 +310,12 @@ defmodule Joseph.MCP.Tools do
 
   defp run(caller, "notify_user", args), do: Tasks.notify_user(caller, args["message"])
 
+  defp run(_caller, "list_artefacts", args) do
+    with {:ok, artefacts} <- Tasks.list_artefacts(args["task_id"]) do
+      {:ok, {:artefacts, artefacts}}
+    end
+  end
+
   defp run(caller, "promote_workspace", args),
     do: Tasks.promote_workspace(caller, args["task_id"], args["name"])
 
@@ -323,6 +357,10 @@ defmodule Joseph.MCP.Tools do
   defp result({:ok, %Workspace{} = workspace}), do: {:ok, %{workspace: workspace(workspace)}}
   defp result({:ok, %Input{} = input}), do: {:ok, %{input: input(input)}}
   defp result({:ok, %Event{} = event}), do: {:ok, %{event: event(event)}}
+
+  defp result({:ok, {:artefacts, artefacts}}),
+    do: {:ok, %{artefacts: Enum.map(artefacts, &artefact/1)}}
+
   defp result({:ok, tasks}) when is_list(tasks), do: {:ok, %{tasks: Enum.map(tasks, &task/1)}}
   defp result({:error, reason}), do: {:error, message(reason)}
 
@@ -342,6 +380,12 @@ defmodule Joseph.MCP.Tools do
       :archived_at
     ])
     |> Map.put(:workspace, workspace(Workspaces.get(s.workspace_id)))
+  end
+
+  defp artefact(%Artefact{} = a) do
+    a
+    |> Map.take([:id, :kind, :path, :vault_path, :summary, :inserted_at])
+    |> Map.merge(%{task_id: a.session_id, location: Joseph.Artefacts.location(a)})
   end
 
   defp workspace(nil), do: nil

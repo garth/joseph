@@ -151,7 +151,9 @@ defmodule Joseph.Harness do
     - request_input when you need an answer you cannot work out yourself. Then stop and wait; \
     the reply arrives as your next message.
     - complete_task when the work is done, with the outcome, what changed, any artefacts and \
-    anything that needs attention.
+    anything that needs attention. A file or folder you name among the artefacts, by its path \
+    in your working directory or your files folder, is copied to a store that is kept after \
+    your working directory has been removed. Name what is worth keeping.
     - fail_task if you cannot finish, with the reason.
 
     You can show the user files: an image, a screenshot, a report, a web page to preview, \

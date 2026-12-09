@@ -13,6 +13,7 @@ defmodule Joseph.Tasks do
   or joins a session that is already working in the same workspace.
   """
 
+  alias Joseph.Artefacts
   alias Joseph.Policy
   alias Joseph.Sessions
   alias Joseph.Sessions.Session
@@ -230,14 +231,39 @@ defmodule Joseph.Tasks do
   @doc """
   Finishes the calling session with a summary of the same shape for every
   task: `:outcome`, `:changes`, `:artefacts` and `:needs_attention`.
+
+  Each artefact is a string, or a map with `:path` and `:summary`. They
+  go to the artefact store (`Joseph.Artefacts`) as the task completes,
+  which copies the files among them into the vault before any scratch
+  area is removed. The summary carries them as strings.
   """
   def complete_task(%Session{} = caller, summary) do
     summary = Map.take(summary, [:outcome, :changes, :artefacts, :needs_attention])
-    finish(caller, "completed", "task_completed", summary)
+    artefacts = List.wrap(summary[:artefacts])
+
+    summary =
+      if Map.has_key?(summary, :artefacts),
+        do: %{summary | artefacts: Enum.map(artefacts, &artefact_name/1)},
+        else: summary
+
+    finish(caller, "completed", "task_completed", summary, artefacts)
+  end
+
+  defp artefact_name(%{} = artefact), do: artefact[:path] || artefact["path"]
+  defp artefact_name(artefact), do: artefact
+
+  @doc """
+  Artefacts in the store, newest first: those of the task `id`, or of
+  every task when `id` is `nil`.
+  """
+  def list_artefacts(nil), do: {:ok, Artefacts.list()}
+
+  def list_artefacts(id) do
+    with {:ok, task} <- fetch_task(id), do: {:ok, Artefacts.list(session_id: task.id)}
   end
 
   def fail_task(%Session{} = caller, reason) do
-    finish(caller, "failed", "task_failed", %{reason: reason})
+    finish(caller, "failed", "task_failed", %{reason: reason}, [])
   end
 
   @doc """
@@ -249,16 +275,17 @@ defmodule Joseph.Tasks do
     :ok
   end
 
-  defp finish(caller, status, type, payload) do
+  defp finish(caller, status, type, payload, artefacts) do
     case Sessions.get_session(caller.id) do
       # A repeated call after the session has finished writes nothing.
       %Session{status: ^status} = session -> {:ok, session}
-      _ -> do_finish(caller, status, type, payload)
+      _ -> do_finish(caller, status, type, payload, artefacts)
     end
   end
 
-  defp do_finish(caller, status, type, payload) do
+  defp do_finish(caller, status, type, payload, artefacts) do
     with {:ok, session} <- Sessions.set_status(caller.id, status, meta(caller)),
+         :ok <- store_artefacts(session, artefacts),
          {:ok, _event} <-
            Sessions.append_event(caller.id, %{
              type: type,
@@ -268,6 +295,24 @@ defmodule Joseph.Tasks do
       notify_upstream(session, type, payload, "#{type}:#{session.id}")
       {:ok, session}
     end
+  end
+
+  # The store is filled before the summary goes upstream, so whoever reads
+  # the summary can already list what it names.
+  defp store_artefacts(_session, []), do: :ok
+
+  defp store_artefacts(session, artefacts) do
+    stored = Artefacts.store(session, artefacts)
+
+    Sessions.append_event(session.id, %{
+      type: "artefacts_stored",
+      sender: "server",
+      payload: %{
+        artefacts: Enum.map(stored, &Map.take(&1, [:id, :kind, :path, :vault_path, :summary]))
+      }
+    })
+
+    :ok
   end
 
   # Reports upstream by queueing an input, so the receiving session reads it

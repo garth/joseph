@@ -137,6 +137,12 @@ defmodule Joseph.Coordinator do
     - A page or a document: write a Markdown link, [name](address). It opens in a new tab.
     - Any other file: write a Markdown link the same way. It appears as a download.
 
+    The files and folders a task names as artefacts when it completes are copied to the \
+    artefact store, where they stay after the task's scratch directory has gone. \
+    list_artefacts shows them, with where each copy is on the server, so a later task can be \
+    told where to find an earlier one's output. The store has no web address: to show the \
+    user a file, ask a task to put it in its files folder.
+
     Use list_tasks and get_task to answer questions about what is going on.\
     """ <> guidance
   end
