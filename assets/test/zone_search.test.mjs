@@ -1,7 +1,11 @@
-// Run with: node --test assets/js/zone_search.test.mjs
+// Tests for assets/js/zone_search.js.
+//
+// Run with: node --test assets/test/
+// `mix test` runs them too when node is installed
+// (test/joseph_web/assets_test.exs).
 import {test} from "node:test"
 import assert from "node:assert/strict"
-import {searchKey, matchZones} from "./zone_search.js"
+import {searchKey, matchZones} from "../js/zone_search.js"
 
 const zones = [
   "America/Argentina/Buenos_Aires",
