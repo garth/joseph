@@ -10,7 +10,7 @@ defmodule Joseph.Paths do
     * `:files` holds each session's files area: what its agent wants the
       user to be able to open. The web app serves it (`Joseph.Files`).
     * `:config` holds the runtime configuration, which so far is the
-      coordinator's `AGENTS.md`. The server only reads it.
+      `AGENTS.md` that holds Joseph's policy. The server only reads it.
     * `:vault` holds what is worth keeping: named workspaces, artefacts,
       schedules and the like, each in a folder of its own (`Joseph.Vault`).
   """

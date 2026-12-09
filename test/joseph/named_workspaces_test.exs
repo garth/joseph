@@ -322,7 +322,7 @@ defmodule Joseph.NamedWorkspacesTest do
                Tasks.promote_workspace(coordinator, Ecto.UUID.generate(), "grinders")
     end
 
-    test "only the coordinator has the tool", %{coordinator: coordinator, task: task} do
+    test "only Joseph has the tool", %{coordinator: coordinator, task: task} do
       {:ok, _} = Tasks.complete_task(task, %{outcome: "done"})
       args = %{"task_id" => task.id, "name" => "grinders"}
 

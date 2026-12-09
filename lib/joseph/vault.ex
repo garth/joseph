@@ -4,7 +4,7 @@ defmodule Joseph.Vault do
   sync or back up with any tool they like.
 
       vault/
-        coordinator/   memory, standing rules
+        coordinator/   Joseph's memory and standing rules
         workspaces/    named workspaces
         artefacts/     task outputs, by date and task
         schedules/     schedule definitions

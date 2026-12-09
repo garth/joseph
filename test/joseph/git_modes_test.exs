@@ -207,7 +207,7 @@ defmodule Joseph.GitModesTest do
       assert_raise RuntimeError, ~r/JOSEPH_REPOS does not list/, read
     end
 
-    test "the coordinator can list the repositories and their modes",
+    test "Joseph can list the repositories and their modes",
          %{coordinator: coordinator} do
       assert {:ok, %{repos: [repo]}} = Tools.call(coordinator, "list_repos", %{})
 
@@ -229,7 +229,7 @@ defmodule Joseph.GitModesTest do
   end
 
   describe "mixed" do
-    test "a task gets a branch of its own when the coordinator names no lane",
+    test "a task gets a branch of its own when Joseph names no lane",
          %{coordinator: coordinator} do
       assert {:ok, %{task: task, decision: "started"}} = start(coordinator)
 
@@ -240,7 +240,7 @@ defmodule Joseph.GitModesTest do
       refute Path.basename(path) == "direct"
     end
 
-    test "the coordinator can ask for either lane", %{coordinator: coordinator} do
+    test "Joseph can ask for either lane", %{coordinator: coordinator} do
       assert {:ok, %{task: task}} = start(coordinator, %{lane: "branch"})
       assert %Workspace{lane: nil, branch: "task-one"} = Workspaces.get(task.workspace_id)
 
@@ -506,7 +506,7 @@ defmodule Joseph.GitModesTest do
       assert reason =~ workspace.path
       assert reason =~ "nothing was changed"
 
-      # The coordinator hears why, in the same words.
+      # Joseph hears why, in the same words.
       assert reason in Enum.map(reports(coordinator, "task_failed"), & &1["reason"])
 
       # Nothing was overwritten, discarded or brought forward.
@@ -817,7 +817,7 @@ defmodule Joseph.GitModesTest do
       refute Harness.context(task).instructions =~ "git push"
     end
 
-    test "the coordinator is told the modes, how to choose a lane, and what each repository has" do
+    test "Joseph is told the modes, how to choose a lane, and what each repository has" do
       instructions = Joseph.Coordinator.instructions()
 
       assert instructions =~ "Each repository has a git mode"

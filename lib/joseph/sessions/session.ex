@@ -2,7 +2,7 @@ defmodule Joseph.Sessions.Session do
   @moduledoc """
   The registry row for a session.
 
-  The coordinator, worker tasks and long-running sessions such as `ops` all
+  Joseph, worker tasks and long-running sessions such as `ops` all
   use this schema. The row is a projection of the session's event log, kept
   up to date in the same transaction as each event.
   """

@@ -422,7 +422,7 @@ defmodule Joseph.TaskFinishTest do
       assert Joseph.Coordinator.instructions() =~ "No standing rule says how such a task ends"
     end
 
-    test "the coordinator is told the rule and to pass on the pull request" do
+    test "Joseph is told the rule and to pass on the pull request" do
       instructions = Joseph.Coordinator.instructions()
 
       assert instructions =~ "open a pull request against the repository's default branch"

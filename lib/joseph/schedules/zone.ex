@@ -92,7 +92,7 @@ defmodule Joseph.Schedules.Zone do
   end
 
   @doc """
-  The user's zone, for a schedule the coordinator `session` makes without
+  The user's zone, for a schedule that Joseph (`session`) makes without
   naming one. Returns `{zone, source}`, where `source` is:
 
     * `:message_device`: the zone of the browser that sent the last

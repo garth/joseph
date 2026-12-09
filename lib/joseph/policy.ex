@@ -1,8 +1,8 @@
 defmodule Joseph.Policy do
   @moduledoc """
-  The delegation policy: the YAML front matter of the coordinator's
+  The delegation policy: the YAML front matter of Joseph's
   AGENTS.md, which the server enforces, and the markdown body, which goes
-  to the coordinator as guidance.
+  to Joseph as guidance.
 
   The file is `AGENTS.md` in the config location (`Joseph.Paths.get(:config)`).
   It is read each time it is needed, so an edit takes effect on the next
@@ -17,11 +17,11 @@ defmodule Joseph.Policy do
       task in the default harness is launched with when the request names
       neither. Left out, or `default`, the harness chooses.
     * `coordinator.harness`, `coordinator.model` and `coordinator.effort`:
-      the same for the coordinator's own session. The harness defaults to
+      the same for Joseph's own session. The harness defaults to
       `delegation.default_harness`.
     * `delegation.reuse`: `new`, `per-workspace` or `per-topic`. The server
       has no notion of a topic, so `per-topic` is enforced as
-      `per-workspace` and the rest is left to the coordinator.
+      `per-workspace` and the rest is left to Joseph.
     * `delegation.when_busy`: `queue`, `new-session` or `ask`
     * `delegation.max_concurrent`: how many tasks may be in a turn at
       once. `0` means no limit.
@@ -146,7 +146,7 @@ defmodule Joseph.Policy do
     * `:new`: a new session, started as soon as the limits allow
     * `:behind`: a new session that waits until the occupant has finished
     * `:join`: the request goes into the occupant's queue
-    * `:ask`: nothing happens, and the coordinator is told to ask the user
+    * `:ask`: nothing happens, and Joseph is told to ask the user
   """
   def decide(%__MODULE__{}, nil), do: {:new, "workspace is free"}
 

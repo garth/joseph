@@ -4,7 +4,7 @@ defmodule Joseph.MCP.Tools do
   `Joseph.Tasks` that carry them out.
 
   A tool that a role may not use is neither listed for it nor callable by
-  it. The coordinator's list holds only task management, so it has no way
+  it. Joseph's list holds only task management, so it has no way
   to run a shell, touch files or browse.
   """
 
