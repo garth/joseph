@@ -16,6 +16,7 @@ defmodule Joseph.Tasks do
   alias Joseph.Artefacts
   alias Joseph.Harness
   alias Joseph.Policy
+  alias Joseph.Preferences
   alias Joseph.Sessions
   alias Joseph.Sessions.Session
   alias Joseph.Tasks.Dispatcher
@@ -58,7 +59,7 @@ defmodule Joseph.Tasks do
   `policy_decision` event (for `"ask"`, the caller's log).
   """
   def delegate(%Session{} = caller, %{brief: brief} = attrs) when is_binary(brief) do
-    with {:ok, policy} <- Policy.load(),
+    with {:ok, policy} <- Preferences.policy(),
          settings = settings(attrs, policy),
          :ok <- Harness.check(settings.harness, settings.model, settings.effort),
          spec = attrs[:workspace] || %{type: policy.default_workspace},
@@ -102,7 +103,8 @@ defmodule Joseph.Tasks do
   end
 
   # What a new session is launched with: what the request names, and for
-  # the rest the policy's defaults. The policy's default model and effort
+  # the rest the policy's defaults, where what the user chose in the web
+  # app comes before AGENTS.md. The policy's default model and effort
   # belong to its default harness, so they are not carried over to another.
   # A request that says `default` gets the harness's own choice.
   defp settings(attrs, policy) do
