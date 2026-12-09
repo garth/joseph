@@ -4,6 +4,7 @@
 
 import {Socket} from "phoenix"
 import {init, Terminal, FitAddon} from "../vendor/ghostty-web/ghostty-web.js"
+import {wheelLines} from "./wheel.js"
 
 let ready = null
 let socket = null
@@ -206,7 +207,7 @@ export const TerminalHook = {
   reportMouse() {
     const tracking = event => this.joined && this.mayDrive() && this.term.hasMouseTracking() && !event.shiftKey
 
-    const send = (button, event, release = false) => {
+    const send = (button, event, release = false, count = 1) => {
       const canvas = this.screen.querySelector("canvas") || this.screen
       const box = canvas.getBoundingClientRect()
       const clamp = (value, max) => Math.min(max, Math.max(1, value))
@@ -216,12 +217,31 @@ export const TerminalHook = {
       const report = `${code};${x};${y}`
       if (button >= 32 && button < 64 && report === this.lastMotion) return
       this.lastMotion = report
-      this.channel.push("input", {data: `\x1b[<${report}${release ? "m" : "M"}`})
+      this.channel.push("input", {data: `\x1b[<${report}${release ? "m" : "M"}`.repeat(count)})
     }
 
+    // The wheel scrolls one line for each line's height of movement, and it
+    // does so wherever the scrolling goes: to the program as wheel reports
+    // when it has asked for the mouse, as arrow keys on the alternate
+    // screen, and otherwise to the scrollback kept here. ghostty-web's own
+    // handling is never reached. It sends arrow keys by the event with the
+    // remainder lost, and nothing there can be set.
+    const lines = wheelLines()
+
     this.term.attachCustomWheelEventHandler(event => {
-      if (!tracking(event)) return false
-      send(event.deltaY < 0 ? 64 : 65, event)
+      const canvas = this.screen.querySelector("canvas") || this.screen
+      const lineHeight = canvas.getBoundingClientRect().height / this.term.rows
+      const count = lines(event, {lineHeight, rows: this.term.rows})
+      if (count === 0) return true
+
+      if (tracking(event)) {
+        send(count < 0 ? 64 : 65, event, false, Math.abs(count))
+      } else if (this.term.buffer.active.type === "alternate") {
+        const key = count < 0 ? "\x1b[A" : "\x1b[B"
+        if (this.joined && this.mayDrive()) this.channel.push("input", {data: key.repeat(Math.abs(count))})
+      } else {
+        this.term.scrollLines(count)
+      }
       return true
     })
 

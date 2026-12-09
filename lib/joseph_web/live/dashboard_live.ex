@@ -163,14 +163,18 @@ defmodule JosephWeb.DashboardLive do
               class={["flex", message.who == :user && "justify-end"]}
             >
               <%!-- A message from Joseph has its left edge in the colour of
-              the project it is about, and the project's name above it. --%>
+              the project it is about, and the project's name above it. Its
+              fill is close to the panel's, so an outline marks where it ends,
+              and the grey edge of a message about no project takes the
+              outline's colour. --%>
               <div
                 data-projects={message.who == :joseph && Enum.join(message.projects, " ")}
                 style={project_bar_style(message.projects)}
                 class={[
                   "max-w-[85%] rounded-2xl py-2 pr-3.5 text-sm leading-relaxed shadow-xs",
                   message.who == :user && "rounded-br-sm bg-primary pl-3.5 text-primary-content",
-                  message.who == :joseph && "project-bar rounded-bl-sm bg-base-200 pl-4.5"
+                  message.who == :joseph &&
+                    "project-bar rounded-bl-sm bg-base-200 pl-4.5 ring-1 ring-base-content/45 [--project-none:var(--tw-ring-color)] dark:ring-base-content/30"
                 ]}
               >
                 <p
@@ -256,8 +260,11 @@ defmodule JosephWeb.DashboardLive do
 
         <%!-- Below the lg width the aside is not a box of its own: a request
         for a decision goes above the conversation, and the tasks are in a
-        panel that slides in from the right. --%>
-        <aside class="contents lg:flex lg:min-h-0 lg:flex-col lg:gap-4 lg:overflow-y-auto">
+        panel that slides in from the right. At the lg width it scrolls, and
+        a box that scrolls cuts off what is drawn outside it, so the padding
+        leaves room for the cards' rings, hover shadows and focus outlines.
+        The margin takes the same room back, and the cards stay in line. --%>
+        <aside class="contents lg:-m-2 lg:flex lg:min-h-0 lg:flex-col lg:gap-4 lg:overflow-y-auto lg:p-2">
           <%!-- On a narrow screen the requests take no more than two fifths of
           its height and scroll past that, so the conversation keeps its
           room. The padding leaves space for the cards' outlines. --%>
@@ -544,7 +551,7 @@ defmodule JosephWeb.DashboardLive do
       data-project={@task.project}
       title={project_title(@task.project)}
       style={project_bar_style(@task.project)}
-      class="project-bar group rounded-xl bg-base-100 ring-1 ring-base-300 transition hover:-translate-y-px hover:shadow-md hover:ring-primary/40"
+      class="project-bar group rounded-xl bg-base-100 ring-1 ring-base-300 transition hover:shadow-md hover:ring-primary/40"
     >
       <.link
         id={"#{@id}-link"}
@@ -573,17 +580,54 @@ defmodule JosephWeb.DashboardLive do
             <.icon name="hero-folder-mini" class="size-3.5" />
           </span>
           <span class="truncate">{@task.workspace || "no workspace"}</span>
-          <.clock id={"#{@id}-at"} at={@task.session.created_at} class="ml-auto shrink-0" />
+          <%!-- How long the task has run or took, then when it started. A
+          task that has not started says so and shows when it was created.
+          The words for a screen reader say which time is which. --%>
+          <span id={"#{@id}-times"} class="ml-auto flex shrink-0 items-center gap-1.5">
+            <%= cond do %>
+              <% @task.session.started_at -> %>
+                <span class="sr-only">
+                  {if @task.session.ended_at, do: "Took", else: "Running for"}
+                </span>
+                <.elapsed
+                  id={"#{@id}-elapsed"}
+                  from={@task.session.started_at}
+                  to={@task.session.ended_at}
+                  class="font-medium text-base-content/80"
+                />
+                <span aria-hidden="true">·</span>
+                <span class="sr-only">started</span>
+              <% @task.session.ended_at -> %>
+                <span class="sr-only">Never started, created</span>
+              <% true -> %>
+                <span id={"#{@id}-waiting"}>waiting to start</span>
+                <span aria-hidden="true">·</span>
+                <span class="sr-only">created</span>
+            <% end %>
+            <.clock id={"#{@id}-at"} at={@task.session.started_at || @task.session.created_at} />
+          </span>
         </p>
+        <%!-- The short label, with the full one in its title. The line
+        wraps: cut short, it lost the effort, which comes last. --%>
         <p
           :if={@task.session.harness}
           id={"#{@id}-settings"}
+          title={settings_label(@task.session)}
           class="mt-1 flex items-start gap-1.5 text-xs text-base-content/60"
         >
-          <%!-- The line wraps: cut short, it lost the effort, which comes last. --%>
           <.icon name="hero-cpu-chip-mini" class="mt-px size-3.5 shrink-0" />
-          <span class="min-w-0 break-words">{settings_label(@task.session)}</span>
+          <span class="min-w-0 break-words">{short_settings_label(@task.session)}</span>
         </p>
+        <%!-- What the worker last said of its progress, while the task is open. --%>
+        <.progress_note :if={@task.note} id={"#{@id}-note"} note={@task.note} clamp class="mt-1" />
+        <%!-- A task in a turn that has said nothing of its progress for a while. --%>
+        <.no_note_line
+          :if={@task.quiet_since && no_note_after()}
+          id={"#{@id}-no-note"}
+          since={@task.quiet_since}
+          show_after={no_note_after()}
+          class="mt-1"
+        />
       </.link>
       <p :if={@task.session.pr_url} class="flex border-t border-base-300 py-2 pl-4 pr-3">
         <.pr_link id={"#{@id}-pr"} url={@task.session.pr_url} />
@@ -805,7 +849,7 @@ defmodule JosephWeb.DashboardLive do
 
   # The events that change what a task's card shows.
   @task_events ~w(session_created status_changed settings_in_use pr_recorded
-                  stopped_without_report stalled stall_over turn_failed blocked)
+                  stopped_without_report stalled stall_over turn_failed blocked progress)
 
   defp task_event(socket, %{type: type} = event) when type in @task_events do
     case Sessions.get_session(event.session_id) do
@@ -823,7 +867,7 @@ defmodule JosephWeb.DashboardLive do
           gone? and (on_page? or first_page?) -> load_tasks(socket)
           gone? -> count_tasks(socket)
           # The task stays where it is on the page, with its news.
-          on_page? -> socket |> stream_insert(:tasks, task(session)) |> count_tasks()
+          on_page? -> socket |> stream_insert(:tasks, hd(tasks([session]))) |> count_tasks()
           true -> count_tasks(socket)
         end
 
@@ -854,7 +898,7 @@ defmodule JosephWeb.DashboardLive do
     |> assign(:page_ids, MapSet.new(tasks, & &1.id))
     |> assign(:shown_count, length(tasks))
     |> assign(:new_count, 0)
-    |> stream(:tasks, Enum.map(tasks, &task/1), reset: true)
+    |> stream(:tasks, tasks(tasks), reset: true)
     |> count_tasks(listed)
   end
 
@@ -880,7 +924,7 @@ defmodule JosephWeb.DashboardLive do
     |> assign(:task_count, Tasks.count_tasks())
     |> assign(:attention_count, Tasks.count_tasks(attention: true))
     |> assign(:waiting_count, length(waiting))
-    |> stream(:waiting, Enum.map(waiting, &task/1), reset: true)
+    |> stream(:waiting, tasks(waiting), reset: true)
   end
 
   defp tasks_path(page, archived?) do
@@ -992,13 +1036,26 @@ defmodule JosephWeb.DashboardLive do
     event.payload[key] || event.payload[String.to_existing_atom(key)] || ""
   end
 
-  defp task(%Session{} = session) do
+  # What the cards of `sessions` show. The latest progress notes are read
+  # in one query for all of them.
+  defp tasks(sessions) do
+    ids = Enum.map(sessions, & &1.id)
+    notes = Sessions.latest_progress(ids)
+    began = ids |> Enum.filter(&running?(sessions, &1)) |> Sessions.turns_began()
+    Enum.map(sessions, &task(&1, notes[&1.id], began[&1.id]))
+  end
+
+  defp running?(sessions, id), do: Enum.any?(sessions, &(&1.id == id and &1.status == "running"))
+
+  defp task(%Session{} = session, note, turn_began) do
     workspace = Workspaces.get(session.workspace_id)
 
     %{
       session: session,
       workspace: workspace_label(workspace),
-      project: Joseph.Projects.of(workspace)
+      project: Joseph.Projects.of(workspace),
+      note: if(progress_note?(session, note), do: note),
+      quiet_since: quiet_since(session, note, turn_began)
     }
   end
 
