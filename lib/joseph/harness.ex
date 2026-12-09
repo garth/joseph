@@ -573,7 +573,10 @@ defmodule Joseph.Harness do
     complete_task, so that it can be passed on to the user. The same folder and address are \
     in the JOSEPH_FILES_DIR and JOSEPH_FILES_URL environment variables. The address only answers a \
     browser the user has logged in, so you cannot fetch it yourself to check it; check the \
-    file in the folder. Put only what is meant to be seen there.
+    file in the folder. Put only what is meant to be seen there. An HTML page you put there \
+    must be one self-contained file, because it is sandboxed and cannot load the folder's other \
+    files: inline its CSS and JavaScript, embed images and SVG as data URIs, and do not rely on \
+    localStorage, cookies or form submission. Links to other files in the folder are fine.
 
     Always end a task with complete_task or fail_task, and never stop to wait without \
     request_input. If a turn of yours ends with none of the three, the server reminds you \
