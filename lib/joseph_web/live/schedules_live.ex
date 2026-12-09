@@ -27,7 +27,11 @@ defmodule JosephWeb.SchedulesLive do
       Process.send_after(self(), :refresh, @refresh)
     end
 
-    {:ok, socket |> assign(:page_title, "Schedules") |> load()}
+    {:ok,
+     socket
+     |> assign(:page_title, "Schedules")
+     |> assign(:zone_choices, Zone.choices())
+     |> load()}
   end
 
   @impl true
@@ -189,14 +193,14 @@ defmodule JosephWeb.SchedulesLive do
               class="mt-4 flex flex-wrap items-end gap-2 border-t border-base-300 pt-3"
             >
               <input type="hidden" name={entry.lane_form[:id].name} value={entry.schedule.id} />
-              <div class="min-w-0 flex-1">
+              <div class="min-w-0 flex-[1_1_16rem]">
                 <label for={"#{dom_id}-lane-input"} class="block text-xs text-base-content/60">
                   Lane
                 </label>
                 <select
                   id={"#{dom_id}-lane-input"}
                   name={entry.lane_form[:lane].name}
-                  class="mt-1 w-full rounded-lg bg-base-200 px-3 py-2 text-base outline-none ring-1 ring-base-300 transition focus:bg-base-100 focus:ring-primary sm:text-sm"
+                  class="mt-1 min-h-11 w-full sm:min-h-0 rounded-lg bg-base-200 px-3 py-2 text-base outline-none ring-1 ring-base-300 transition focus:bg-base-100 focus:ring-primary sm:text-sm"
                 >
                   <option
                     :for={{label, value} <- lanes()}
@@ -207,7 +211,9 @@ defmodule JosephWeb.SchedulesLive do
                   </option>
                 </select>
               </div>
-              <.action id={"#{dom_id}-lane-save"} type="submit">Change lane</.action>
+              <.action id={"#{dom_id}-lane-save"} type="submit" class="min-h-11 sm:min-h-0">
+                Change lane
+              </.action>
             </.form>
 
             <.form
@@ -218,27 +224,43 @@ defmodule JosephWeb.SchedulesLive do
               class="mt-4 flex flex-wrap items-end gap-2 border-t border-base-300 pt-3"
             >
               <input type="hidden" name={entry.form[:id].name} value={entry.schedule.id} />
-              <div class="min-w-0 flex-1">
+              <div class="min-w-0 flex-[1_1_16rem]">
                 <label for={"#{dom_id}-zone-input"} class="block text-xs text-base-content/60">
                   Time zone
                 </label>
-                <input
-                  id={"#{dom_id}-zone-input"}
-                  name={entry.form[:tz].name}
-                  value={entry.form[:tz].value}
-                  type="text"
-                  autocomplete="off"
-                  autocapitalize="off"
-                  spellcheck="false"
-                  placeholder="Europe/London"
-                  class="mt-1 w-full rounded-lg bg-base-200 px-3 py-2 text-base outline-none ring-1 ring-base-300 transition focus:bg-base-100 focus:ring-primary sm:text-sm"
-                />
+                <%!-- A search of the zones in the shared #time-zones list. --%>
+                <div
+                  id={"#{dom_id}-zone-picker"}
+                  phx-hook="ZonePicker"
+                  data-zones="time-zones"
+                  class="relative mt-1"
+                >
+                  <input
+                    id={"#{dom_id}-zone-input"}
+                    name={entry.form[:tz].name}
+                    value={entry.form[:tz].value}
+                    type="text"
+                    role="combobox"
+                    aria-autocomplete="list"
+                    aria-expanded="false"
+                    aria-controls={"#{dom_id}-zone-options"}
+                    autocomplete="off"
+                    autocapitalize="off"
+                    spellcheck="false"
+                    placeholder="Search, such as London"
+                    class="min-h-11 w-full rounded-lg bg-base-200 px-3 py-2 text-base outline-none ring-1 ring-base-300 transition focus:bg-base-100 focus:ring-primary sm:min-h-0 sm:text-sm"
+                  />
+                  <div id={"#{dom_id}-zone-popup"} phx-update="ignore" data-zone-options></div>
+                </div>
               </div>
-              <.action id={"#{dom_id}-zone-save"} type="submit">Change zone</.action>
+              <.action id={"#{dom_id}-zone-save"} type="submit" class="min-h-11 sm:min-h-0">
+                Change zone
+              </.action>
               <.action
                 :if={@viewer_zone && @viewer_zone != entry.zone}
                 id={"#{dom_id}-zone-mine"}
                 type="button"
+                class="min-h-11 sm:min-h-0"
                 phx-click="set_zone"
                 phx-value-id={entry.schedule.id}
                 phx-value-tz={@viewer_zone}
@@ -249,6 +271,11 @@ defmodule JosephWeb.SchedulesLive do
             </.form>
           </li>
         </ul>
+
+        <%!-- Every zone the server takes, once for the page: the zone pickers search it. --%>
+        <datalist id="time-zones">
+          <option :for={{name, offset} <- @zone_choices} value={name} label={offset} />
+        </datalist>
 
         <section
           :if={@problems != []}
