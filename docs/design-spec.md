@@ -277,6 +277,8 @@ Exactly one of `when`, `every` and `at` is needed, and so is the text below the 
 
 Joseph is a local MCP server over stdio. An agent launches `joseph mcp`, a thin bridge that connects to the running server over a Unix socket, so each agent gets its own MCP session and any number can be connected at once. There is no network MCP endpoint; remote use goes through the web app. The protocol layer is hand-written JSON-RPC, modelled on existing in-house Elixir MCP projects. Which tools a caller sees depends on its role.
 
+The bridge lasts as long as its agent and outlives the server. Claude Code does not start a stdio MCP server again once it has exited in an interactive session, so a bridge that ended with the server would leave the agent without Joseph's tools. When the socket goes, the bridge tries again every two seconds at most until it is back, and the new connection is the same session, because the token and the socket path do not change. A call made in the meantime waits up to a minute and is then answered with an error that says it was not made. A call that had been sent and not answered is answered with an error that says its outcome is unknown, and is never made a second time by the bridge. After connecting again the bridge sends `notifications/tools/list_changed`, since the server may have come back as a version with other tools, and the session's log gets a `bridge_reconnected` event. `joseph signal` and `joseph permission` wait up to thirty seconds for a server that is not there.
+
 | Group | Tools | Used by |
 | --- | --- | --- |
 | Tasks | `start_task`, `list_tasks`, `get_task`, `read_task_log`, `send_to_task`, `cancel_task`, `archive_task` | Coordinator, `ops` |
