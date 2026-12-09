@@ -575,14 +575,16 @@ defmodule JosephWeb.DashboardLive do
           <span class="truncate">{@task.workspace || "no workspace"}</span>
           <.clock id={"#{@id}-at"} at={@task.session.created_at} class="ml-auto shrink-0" />
         </p>
+        <%!-- The short label, with the full one in its title. The line
+        wraps: cut short, it lost the effort, which comes last. --%>
         <p
-          :if={@task.session.harness}
+          :if={@task.session.harness && short_settings_label(@task.session)}
           id={"#{@id}-settings"}
+          title={settings_label(@task.session)}
           class="mt-1 flex items-start gap-1.5 text-xs text-base-content/60"
         >
-          <%!-- The line wraps: cut short, it lost the effort, which comes last. --%>
           <.icon name="hero-cpu-chip-mini" class="mt-px size-3.5 shrink-0" />
-          <span class="min-w-0 break-words">{settings_label(@task.session)}</span>
+          <span class="min-w-0 break-words">{short_settings_label(@task.session)}</span>
         </p>
       </.link>
       <p :if={@task.session.pr_url} class="flex border-t border-base-300 py-2 pl-4 pr-3">
