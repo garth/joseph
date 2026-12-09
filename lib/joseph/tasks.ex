@@ -46,8 +46,9 @@ defmodule Joseph.Tasks do
     * `"started"`: a new session, whose agent has the brief
     * `"queued"`: a new session that waits for its workspace or for
       `delegation.max_concurrent`, and starts by itself
-    * `"joined"`: the brief went into the queue of `task`, the session
-      already working in that workspace
+    * `"joined"`: the brief went to `task`, the session already working in
+      that workspace, as an input. The result has it as `:input`, whose
+      `state` says how far it has got (see `send_to_task/4`)
     * `"ask"`: nothing was done, because `task` is busy in that workspace
       and the policy says to ask the user, or because the request would
       have joined `task` but names a harness, model or effort that `task`
@@ -67,9 +68,10 @@ defmodule Joseph.Tasks do
 
       case decide(policy, occupant, asked(attrs)) do
         {:join, rule} ->
-          with {:ok, _input} <-
-                 Sessions.send_input(occupant.id, %{body: brief, sender: sender(caller)}) do
-            decided(caller, occupant, policy, "joined", rule)
+          with {:ok, input} <-
+                 Sessions.send_input(occupant.id, %{body: brief, sender: sender(caller)}),
+               {:ok, result} <- decided(caller, occupant, policy, "joined", rule) do
+            {:ok, Map.put(result, :input, input)}
           end
 
         {:ask, rule} ->
@@ -204,6 +206,17 @@ defmodule Joseph.Tasks do
     end
   end
 
+  @doc """
+  Sends `body` to a task as input. Returns the input, whose `state` says
+  how far it has got: `delivered` to an agent that was waiting, `sent` to
+  one in the middle of a turn, or `queued` until the agent can take it.
+
+  Whatever the state, the input is not dropped: the task cannot complete
+  without its agent being shown it, and if the task fails or is cancelled
+  first, the session upstream of it gets an `input_undelivered` report.
+  A repeat with the same `:idempotency_key` sends nothing and returns the
+  input as it is now.
+  """
   def send_to_task(%Session{} = caller, id, body, opts \\ %{}) do
     with {:ok, task} <- fetch_task(id) do
       Sessions.send_input(task.id, %{
@@ -288,18 +301,63 @@ defmodule Joseph.Tasks do
   Each artefact is a string, or a map with `:path` and `:summary`. They
   go to the artefact store (`Joseph.Artefacts`) as the task completes,
   which copies the files among them into the vault before any scratch
-  area is removed. The summary carries them as strings.
+  area is removed. The summary carries them as strings. Nothing is stored
+  for a completion that is refused.
+
+  `summary` may also carry `:pr_url`, the pull request the task opened. It
+  is recorded on the session and goes into the report. Without one, the
+  server asks `gh` whether the branch of a `repo` workspace has a pull
+  request (`Joseph.Workspaces.pull_request/1`).
+
+  A task in a `repo` workspace is checked for work that exists only in its
+  worktree: changes that are not committed, and commits that are on no
+  remote. Unless the policy's `workspaces.repo_finish` is `none`, the task
+  is then not completed and the answer is
+  `{:error, {:work_not_saved, details}}`, which tells the agent what to
+  commit and push. So that an agent cannot get stuck, the task completes
+  all the same, with the problem written into `:needs_attention` and
+  `:work_at_risk` of the report, when:
+
+    * `summary` has `:unpushed_reason`, the agent's word on why the work
+      cannot be committed and pushed
+    * everything is committed and the repository has no remote
+    * git could not answer
+
+  Once that check has passed, the session server makes its own. The answer
+  is `{:error, {:unread_input, inputs}}`, and the session stays as it was,
+  when inputs arrived that the agent may not have read. The caller shows
+  them to the agent, after which they count as delivered and a second call
+  completes the task.
   """
   def complete_task(%Session{} = caller, summary) do
-    summary = Map.take(summary, [:outcome, :changes, :artefacts, :needs_attention])
-    artefacts = List.wrap(summary[:artefacts])
+    case Sessions.get_session(caller.id) do
+      # A repeated call after the session has finished writes nothing.
+      %Session{status: "completed"} = session ->
+        {:ok, session}
 
-    summary =
-      if Map.has_key?(summary, :artefacts),
-        do: %{summary | artefacts: Enum.map(artefacts, &artefact_name/1)},
-        else: summary
+      _ ->
+        workspace = Workspaces.get(caller.workspace_id)
 
-    finish(caller, "completed", "task_completed", summary, artefacts)
+        with {:ok, given} <- given_pr_url(summary[:pr_url]),
+             {:ok, at_risk} <- check_saved(caller, workspace, summary[:unpushed_reason]),
+             pr_url = given || caller.pr_url || Workspaces.pull_request(workspace),
+             {:ok, _session} <- record_pr_url(caller, pr_url) do
+          summary = Map.take(summary, [:outcome, :changes, :artefacts, :needs_attention])
+          artefacts = List.wrap(summary[:artefacts])
+
+          summary =
+            if Map.has_key?(summary, :artefacts),
+              do: %{summary | artefacts: Enum.map(artefacts, &artefact_name/1)},
+              else: summary
+
+          payload =
+            summary
+            |> Map.put(:pr_url, pr_url)
+            |> flag(at_risk)
+
+          finish(caller, "completed", "task_completed", payload, artefacts)
+        end
+    end
   end
 
   defp artefact_name(%{} = artefact), do: artefact[:path] || artefact["path"]
@@ -315,6 +373,135 @@ defmodule Joseph.Tasks do
     with {:ok, task} <- fetch_task(id), do: {:ok, Artefacts.list(session_id: task.id)}
   end
 
+  defp given_pr_url(url) when url in [nil, ""], do: {:ok, nil}
+
+  defp given_pr_url(url) do
+    case Workspaces.web_address(url) do
+      nil -> {:error, {:invalid_pr_url, url}}
+      url -> {:ok, url}
+    end
+  end
+
+  defp record_pr_url(caller, nil), do: {:ok, caller}
+  defp record_pr_url(caller, url), do: Sessions.set_pr_url(caller.id, url, meta(caller))
+
+  # Work at risk goes first among what needs attention, and under a key of
+  # its own so that it can be told apart from what the agent wrote.
+  defp flag(payload, []), do: payload
+
+  defp flag(payload, at_risk) do
+    payload
+    |> Map.update(:needs_attention, at_risk, &(at_risk ++ List.wrap(&1)))
+    |> Map.put(:work_at_risk, at_risk)
+  end
+
+  # Returns `{:ok, notes}`, where the notes say what the worktree holds
+  # that exists nowhere else, or refuses.
+  defp check_saved(caller, workspace, reason) do
+    case Workspaces.unsaved(workspace) do
+      nil ->
+        {:ok, []}
+
+      {:ok, %{uncommitted: [], unpushed: 0}} ->
+        {:ok, []}
+
+      {:ok, unsaved} ->
+        finish = Policy.repo_finish()
+        reason = if is_binary(reason) and String.trim(reason) != "", do: String.trim(reason)
+
+        cond do
+          finish == "none" ->
+            {:ok, at_risk(workspace, unsaved)}
+
+          reason != nil ->
+            {:ok,
+             at_risk(workspace, unsaved) ++ ["The task's reason for leaving it so: #{reason}"]}
+
+          unsaved.uncommitted == [] and not unsaved.remote? ->
+            {:ok, at_risk(workspace, unsaved)}
+
+          true ->
+            refuse_completion(caller, workspace, unsaved, finish)
+        end
+
+      {:error, {:git, output}} ->
+        {:ok,
+         [
+           "Joseph could not check #{workspace.path} for work that is not committed " <>
+             "and pushed. git said: #{output}"
+         ]}
+    end
+  end
+
+  defp refuse_completion(caller, workspace, unsaved, finish) do
+    Sessions.append_event(caller.id, %{
+      type: "completion_refused",
+      sender: sender(caller),
+      payload: %{
+        reason: "work_not_saved",
+        uncommitted: length(unsaved.uncommitted),
+        unpushed: unsaved.unpushed
+      }
+    })
+
+    details =
+      Map.merge(unsaved, %{path: workspace.path, branch: workspace.branch, finish: finish})
+
+    {:error, {:work_not_saved, details}}
+  end
+
+  defp at_risk(workspace, unsaved) do
+    uncommitted =
+      case unsaved.uncommitted do
+        [] ->
+          []
+
+        files ->
+          [
+            "#{count(files, "file")} in #{workspace.path} #{has(files)} changes that are " <>
+              "not committed, and nothing else has them: #{some(files)}"
+          ]
+      end
+
+    unpushed =
+      cond do
+        unsaved.unpushed == 0 ->
+          []
+
+        unsaved.remote? ->
+          [
+            "#{count(unsaved.unpushed, "commit")} on the branch #{workspace.branch} " <>
+              "#{has(unsaved.unpushed)} not been pushed, and only this machine has them."
+          ]
+
+        true ->
+          [
+            "#{count(unsaved.unpushed, "commit")} on the branch #{workspace.branch} " <>
+              "#{has(unsaved.unpushed)} not been pushed, because the repository has no " <>
+              "remote. Only this machine has them."
+          ]
+      end
+
+    uncommitted ++ unpushed
+  end
+
+  @doc "`3 files`, `1 commit`: a count, or the length of a list, with its noun."
+  def count(list, noun) when is_list(list), do: count(length(list), noun)
+  def count(1, noun), do: "1 #{noun}"
+  def count(n, noun), do: "#{n} #{noun}s"
+
+  defp has(list) when is_list(list), do: has(length(list))
+  defp has(1), do: "has"
+  defp has(_n), do: "have"
+
+  @doc "The first few of `files`, and how many more there are."
+  def some(files) do
+    case Enum.split(files, 10) do
+      {shown, []} -> Enum.join(shown, ", ")
+      {shown, rest} -> Enum.join(shown, ", ") <> " and #{length(rest)} more"
+    end
+  end
+
   def fail_task(%Session{} = caller, reason) do
     finish(caller, "failed", "task_failed", %{reason: reason}, [])
   end
@@ -325,6 +512,44 @@ defmodule Joseph.Tasks do
   """
   def report_failure(%Session{} = session, reason) do
     notify_upstream(session, "task_failed", %{reason: reason}, "task_failed:#{session.id}")
+    :ok
+  end
+
+  @doc """
+  Tells the session upstream of `session` that `inputs` never reached its
+  agent, because the session failed or was cancelled (`reason`) first. The
+  report names each input, with who sent it, so the receiver can send it
+  somewhere else or tell the user.
+
+  Nothing is sent when the session upstream is `except`, the sender who
+  cancelled the session and so knows already. A coordinator has nobody
+  upstream of it.
+  """
+  def report_undelivered(session, inputs, reason, except \\ nil)
+  def report_undelivered(_session, [], _reason, _except), do: :ok
+
+  def report_undelivered(%Session{} = session, inputs, reason, except) do
+    with %Session{} = target <- upstream(session),
+         true <- sender(target) != except do
+      payload = %{
+        reason: reason,
+        inputs:
+          for input <- inputs do
+            %{
+              seq: input.seq,
+              sender: input.sender,
+              body: input.body,
+              idempotency_key: input.idempotency_key,
+              # `sent` inputs were typed into the session and may have been read.
+              was: input.state
+            }
+          end
+      }
+
+      seqs = Enum.map_join(inputs, ",", & &1.seq)
+      notify(target, session, "input_undelivered", payload, "undelivered:#{session.id}:#{seqs}")
+    end
+
     :ok
   end
 
@@ -372,18 +597,22 @@ defmodule Joseph.Tasks do
   # on its next turn like any other message.
   defp notify_upstream(session, type, payload, idempotency_key) do
     with %Session{} = target <- upstream(session) do
-      body =
-        Jason.encode!(
-          %{type: type, task: %{id: session.id, name: session.name}, payload: payload},
-          pretty: true
-        )
-
-      Sessions.send_input(target.id, %{
-        body: body,
-        sender: sender(session),
-        idempotency_key: idempotency_key
-      })
+      notify(target, session, type, payload, idempotency_key)
     end
+  end
+
+  defp notify(target, session, type, payload, idempotency_key) do
+    body =
+      Jason.encode!(
+        %{type: type, task: %{id: session.id, name: session.name}, payload: payload},
+        pretty: true
+      )
+
+    Sessions.send_input(target.id, %{
+      body: body,
+      sender: sender(session),
+      idempotency_key: idempotency_key
+    })
   end
 
   defp upstream(session) do

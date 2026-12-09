@@ -10,6 +10,7 @@ workspaces:
   default: scratch
   scratch_ttl: 7d
   repo_mode: worktree
+  repo_finish: pull-request # pull-request | push | none
 ---
 
 # How to coordinate
@@ -26,3 +27,11 @@ workspaces:
 - When the user names a harness, model or effort for a piece
   of work, pass it to start_task.
 - Otherwise leave them out, so the defaults apply.
+
+# Work on a repository
+
+- Give a coding task a repo workspace, so that it has a
+  branch of its own.
+- repo_finish above says how such a task ends. The task is
+  told the rule itself, so leave it out of the brief.
+- Put the pull request's link in the summary.

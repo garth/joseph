@@ -1,17 +1,31 @@
 // Small hooks for the dashboard and session pages.
 
 // Keeps a scrolling list at its end as items arrive, unless the reader
-// has scrolled back to look at something.
+// has scrolled back to look at something. It also stays at its end when
+// the list itself changes height, as it does when an on-screen keyboard
+// opens, so the newest item is not left behind the keyboard.
 export const ScrollBottom = {
   mounted() {
     this.atEnd = true
+    this.height = this.el.clientHeight
     this.el.addEventListener("scroll", () => {
+      // A change of height moves the end and fires this too. That is not
+      // the reader scrolling back, so it is left to the observer below.
+      if (this.el.clientHeight !== this.height) return
       this.atEnd = this.el.scrollHeight - this.el.scrollTop - this.el.clientHeight < 40
     })
+    this.resized = new ResizeObserver(() => {
+      this.height = this.el.clientHeight
+      if (this.atEnd) this.toEnd()
+    })
+    this.resized.observe(this.el)
     this.toEnd()
   },
   updated() {
     if (this.atEnd) this.toEnd()
+  },
+  destroyed() {
+    this.resized.disconnect()
   },
   toEnd() {
     this.el.scrollTop = this.el.scrollHeight
@@ -53,24 +67,170 @@ export const Visibility = {
   },
 }
 
-// A message box: Enter sends, Shift+Enter starts a new line, and the box
-// grows with what is typed. The server clears it once the message is sent.
+// A message box that takes several lines.
+//
+// With a keyboard, Enter sends and Shift+Enter starts a new line. On a
+// touch screen the Return key starts a new line, because there is no Shift
+// to hold there, and the send button sends. Ctrl+Enter and Cmd+Enter send
+// on both.
+//
+// The box is one line tall when empty and grows with what is typed, up to
+// data-max-lines lines, and scrolls inside itself beyond that. Its parent
+// has phx-update="ignore", so a change from the server leaves the text, the
+// cursor and the height alone. The server asks for the box to be cleared
+// once it has taken the message.
+const touch = window.matchMedia("(pointer: coarse)")
+
 export const Composer = {
   mounted() {
+    const form = this.el.form
+
     this.el.addEventListener("keydown", event => {
-      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
-        event.preventDefault()
-        this.el.form.requestSubmit()
-      }
+      // Enter that ends an input method's composition is not a send.
+      if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return
+      const chord = event.ctrlKey || event.metaKey
+      if (!chord && (event.shiftKey || event.altKey || touch.matches)) return
+      event.preventDefault()
+      form.requestSubmit()
     })
     this.el.addEventListener("input", () => this.grow())
+
+    // White space alone is not a message. This runs before LiveView hears
+    // of the submit, so nothing is sent.
+    this.submit = event => {
+      if (this.el.value.trim() !== "") return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+    }
+    form.addEventListener("submit", this.submit, true)
+
+    // A press on the send button would take the focus from the box, and on
+    // a phone that closes the keyboard between one message and the next.
+    this.button = form.querySelector("[type=submit]")
+    this.keepFocus = event => {
+      if (document.activeElement === this.el) event.preventDefault()
+    }
+    if (this.button) this.button.addEventListener("mousedown", this.keepFocus)
+
+    // The width decides where the lines wrap, so the height follows it.
+    this.width = this.el.clientWidth
+    this.resized = new ResizeObserver(() => {
+      if (this.el.clientWidth === this.width) return
+      this.width = this.el.clientWidth
+      this.grow()
+    })
+    this.resized.observe(this.el)
+
     this.handleEvent("composer:clear", () => {
       this.el.value = ""
       this.grow()
     })
+    this.grow()
+  },
+  destroyed() {
+    this.resized.disconnect()
+    if (this.el.form) this.el.form.removeEventListener("submit", this.submit, true)
+    if (this.button) this.button.removeEventListener("mousedown", this.keepFocus)
   },
   grow() {
+    const style = getComputedStyle(this.el)
+    const lines = parseInt(this.el.dataset.maxLines, 10) || 6
+    const padding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom)
+    const limit = Math.ceil(parseFloat(style.lineHeight) * lines + padding)
+
     this.el.style.height = "auto"
-    this.el.style.height = `${this.el.scrollHeight}px`
+    const wanted = this.el.scrollHeight
+    this.el.style.height = `${Math.min(wanted, limit)}px`
+    this.el.style.overflowY = wanted > limit ? "auto" : "hidden"
+  },
+}
+
+// Shows a picture from the conversation full screen, in the same window.
+//
+// A picture in a message is a link to its file (a.file-image). A plain
+// click or Enter on it opens the dialog here; a click with Ctrl, Cmd or
+// Shift, or with the middle button, is left to the browser, which opens the
+// file as it would any link. The pictures come and go with the messages, so
+// the click is caught on the document.
+//
+// The dialog is a native modal one: the browser keeps the focus inside it
+// and the page behind out of reach. Its parent has phx-update="ignore", so
+// a change from the server leaves it open. It closes by its button, by
+// Escape and by a click on the dark part, and the focus goes back to the
+// picture that opened it. Escape is taken before LiveView hears of it, so
+// that it closes only the picture and not the tasks panel as well.
+export const ImageViewer = {
+  mounted() {
+    const dialog = this.el.querySelector("dialog")
+    const image = dialog.querySelector("img")
+    const original = dialog.querySelector("a")
+    const stage = dialog.querySelector("[data-image-viewer-stage]")
+    this.dialog = dialog
+
+    this.open = event => {
+      if (event.defaultPrevented || event.button !== 0) return
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+      const link = event.target.closest && event.target.closest("a.file-image")
+      // A browser without modal dialogs follows the link.
+      if (!link || typeof dialog.showModal !== "function") return
+      event.preventDefault()
+      if (dialog.open) return
+
+      const picture = link.querySelector("img")
+      this.opener = link
+      image.alt = picture ? picture.alt : ""
+      image.src = link.href
+      original.href = link.href
+      dialog.showModal()
+    }
+    document.addEventListener("click", this.open)
+
+    // A tap does not always give a link the focus, so the browser's own
+    // return of the focus is not relied on.
+    const closed = () => {
+      const opener = this.opener
+      this.opener = null
+      image.removeAttribute("src")
+      if (opener && opener.isConnected) opener.focus({preventScroll: true})
+    }
+    const close = () => {
+      dialog.close()
+      closed()
+    }
+
+    // The browser lets Tab leave a modal dialog for its own toolbar. Here it
+    // goes round the dialog's controls.
+    this.keys = event => {
+      if (!dialog.open) return
+      if (event.key === "Escape") {
+        event.preventDefault()
+        event.stopPropagation()
+        close()
+      } else if (event.key === "Tab") {
+        const stops = [...dialog.querySelectorAll("a[href], button")]
+        const edge = event.shiftKey ? stops[0] : stops[stops.length - 1]
+        if (document.activeElement !== edge && dialog.contains(document.activeElement)) return
+        event.preventDefault()
+        stops[event.shiftKey ? stops.length - 1 : 0].focus()
+      }
+    }
+    window.addEventListener("keydown", this.keys, true)
+
+    dialog.addEventListener("click", event => {
+      const button = event.target.closest("button")
+      if (button || event.target === dialog || event.target === stage) close()
+    })
+
+    // The browser closes the dialog itself at times, as a phone's back
+    // gesture may, and says so a moment after. If another picture has been
+    // opened by then, the news is no longer about the one on show.
+    dialog.addEventListener("close", () => {
+      if (!dialog.open) closed()
+    })
+  },
+  destroyed() {
+    document.removeEventListener("click", this.open)
+    window.removeEventListener("keydown", this.keys, true)
+    if (this.dialog.open) this.dialog.close()
   },
 }

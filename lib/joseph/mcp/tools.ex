@@ -29,8 +29,10 @@ defmodule Joseph.MCP.Tools do
         "Delegate a piece of work. The brief should give the goal, context, acceptance " <>
           "criteria and what to report back. The result's decision says what happened: " <>
           "started (a new session has the brief), queued (a new session waits and starts " <>
-          "by itself), joined (the brief went to the session already working in that " <>
-          "workspace) or ask (nothing was done; ask the user what they want). " <>
+          "by itself), joined (no new session: the brief went as a message to the task " <>
+          "already working in that workspace, and the result's input.state says how far " <>
+          "it has got, as for send_to_task) or ask (nothing was done; ask the user what " <>
+          "they want). " <>
           "Give harness, model or effort only when the user or your guidance calls for " <>
           "it; whatever you leave out takes the configured default. A session keeps " <>
           "the harness, model and effort it was launched with, so a request that would " <>
@@ -97,7 +99,8 @@ defmodule Joseph.MCP.Tools do
         "List tasks, oldest first. Archived tasks are left out unless asked for. Each " <>
           "task gives its harness, and the model and effort it was launched with, where " <>
           "default means the harness chose. model_in_use and effort_in_use are what the " <>
-          "harness last reported, and are null until it has.",
+          "harness last reported, and are null until it has. pr_url is the task's pull " <>
+          "request, or null when it has none.",
       inputSchema: %{
         type: "object",
         properties: %{
@@ -110,8 +113,8 @@ defmodule Joseph.MCP.Tools do
       name: "get_task",
       roles: [:coordinator, :ops],
       description:
-        "Get one task with its most recent events. The task gives its harness, model " <>
-          "and effort as list_tasks does.",
+        "Get one task with its most recent events and the state of each message sent " <>
+          "to it. The task gives its harness, model and effort as list_tasks does.",
       inputSchema: %{
         type: "object",
         properties: %{
@@ -125,7 +128,14 @@ defmodule Joseph.MCP.Tools do
       name: "send_to_task",
       roles: [:coordinator, :ops],
       description:
-        "Queue a message for a task. It is delivered when the task's current turn ends.",
+        "Send a message to a task. The result's input.state says how far it has got: " <>
+          "delivered (the task was waiting and has it), sent (typed into the task's " <>
+          "session while it works, to be read at its next step) or queued (held until " <>
+          "the task's turn ends or the prompt it is showing closes). In every case the " <>
+          "message is kept: a task cannot complete without being shown it, and if the " <>
+          "task fails or is cancelled first you get an input_undelivered report that " <>
+          "names it. A call with the same idempotency_key sends nothing more and " <>
+          "returns the message's present state.",
       inputSchema: %{
         type: "object",
         properties: %{task_id: @string, body: @string, idempotency_key: @key},
@@ -135,7 +145,7 @@ defmodule Joseph.MCP.Tools do
     %{
       name: "cancel_task",
       roles: [:coordinator, :ops],
-      description: "Cancel a task and any messages still queued for it.",
+      description: "Cancel a task and any messages it has not taken yet.",
       inputSchema: %{
         type: "object",
         properties: %{task_id: @string, reason: @string, idempotency_key: @key},
@@ -216,7 +226,12 @@ defmodule Joseph.MCP.Tools do
     %{
       name: "complete_task",
       roles: [:worker],
-      description: "Finish your task with a summary.",
+      description:
+        "Finish your task with a summary. In a repository, commit and push your work " <>
+          "first: if the worktree holds changes that are not committed or commits that " <>
+          "are not pushed, the task is not completed and the answer says what is left " <>
+          "to do. If messages arrived that you may not have read, the task is not " <>
+          "completed either and the answer holds them: deal with them and call this again.",
       inputSchema: %{
         type: "object",
         properties: %{
@@ -245,6 +260,18 @@ defmodule Joseph.MCP.Tools do
             type: "array",
             items: @string,
             description: "Anything the user should look at."
+          },
+          pr_url: %{
+            type: "string",
+            description:
+              "The address of the pull request for your branch, if you opened or " <>
+                "updated one."
+          },
+          unpushed_reason: %{
+            type: "string",
+            description:
+              "Only when your work cannot be committed and pushed at all: why not. " <>
+                "The task then completes with the problem recorded for the user."
           }
         },
         required: ["outcome"]
@@ -334,7 +361,10 @@ defmodule Joseph.MCP.Tools do
 
   defp run(_caller, "get_task", args) do
     count = if is_integer(args["events"]) and args["events"] >= 0, do: args["events"]
-    Tasks.get_task(args["task_id"], events: count)
+
+    with {:ok, task, events} <- Tasks.get_task(args["task_id"], events: count) do
+      {:ok, task, events, Joseph.Sessions.list_inputs(task.id)}
+    end
   end
 
   defp run(caller, "send_to_task", args) do
@@ -369,7 +399,9 @@ defmodule Joseph.MCP.Tools do
       outcome: args["outcome"],
       changes: args["changes"] || [],
       artefacts: args["artefacts"] || [],
-      needs_attention: args["needs_attention"] || []
+      needs_attention: args["needs_attention"] || [],
+      pr_url: text(args["pr_url"]),
+      unpushed_reason: text(args["unpushed_reason"])
     })
   end
 
@@ -388,14 +420,26 @@ defmodule Joseph.MCP.Tools do
 
   defp opts(args), do: %{reason: args["reason"], idempotency_key: args["idempotency_key"]}
 
-  defp result({:ok, %Session{} = task, events}) do
-    {:ok, %{task: task(task), events: Enum.map(events, &event/1)}}
+  # The inputs come without their bodies, which the events have.
+  defp result({:ok, %Session{} = task, events, inputs}) do
+    {:ok,
+     %{
+       task: task(task),
+       events: Enum.map(events, &event/1),
+       inputs: Enum.map(inputs, &(&1 |> input() |> Map.delete(:body)))
+     }}
   end
 
   defp result({:ok, %Session{} = task}), do: {:ok, %{task: task(task)}}
 
-  defp result({:ok, %{task: %Session{} = task, decision: decision, rule: rule}}),
-    do: {:ok, %{task: task(task), decision: decision, rule: rule}}
+  defp result({:ok, %{task: %Session{} = task, decision: decision, rule: rule} = delegated}) do
+    result = %{task: task(task), decision: decision, rule: rule}
+
+    case delegated do
+      %{input: %Input{} = input} -> {:ok, Map.put(result, :input, input(input))}
+      _ -> {:ok, result}
+    end
+  end
 
   defp result({:ok, %Workspace{} = workspace}), do: {:ok, %{workspace: workspace(workspace)}}
   defp result({:ok, %Input{} = input}), do: {:ok, %{input: input(input)}}
@@ -417,6 +461,7 @@ defmodule Joseph.MCP.Tools do
       :harness,
       :model_in_use,
       :effort_in_use,
+      :pr_url,
       :parent_id,
       :workspace_id,
       :origin,
@@ -448,6 +493,54 @@ defmodule Joseph.MCP.Tools do
   defp input(%Input{} = i), do: Map.take(i, [:seq, :state, :sender, :body, :idempotency_key])
 
   defp message(:not_found), do: "no such task"
+
+  defp message({:invalid_pr_url, url}),
+    do: "pr_url must be the http or https address of a pull request, not #{inspect(url)}"
+
+  # Read by the worker, which has to be able to act on it without looking
+  # anything up.
+  defp message({:work_not_saved, %{path: path, branch: branch} = details}) do
+    uncommitted =
+      case details.uncommitted do
+        [] ->
+          []
+
+        files ->
+          [
+            "- #{Tasks.count(files, "file")} with changes that are not committed: " <>
+              Tasks.some(files)
+          ]
+      end
+
+    unpushed =
+      if details.unpushed > 0,
+        do: [
+          "- #{Tasks.count(details.unpushed, "commit")} on the branch #{branch} that " <>
+            "#{if details.unpushed == 1, do: "is", else: "are"} on no remote"
+        ],
+        else: []
+
+    push =
+      if details.remote?,
+        do: "push the branch with git push -u origin #{branch}",
+        else: "leave it there, since this repository has no remote to push to"
+
+    pull_request =
+      if details.finish == "pull-request" and details.remote?,
+        do:
+          " Then open a pull request against the repository's default branch, or " <>
+            "update the one the branch already has, and give its address as pr_url.",
+        else: ""
+
+    "The task is not completed, because #{path} holds work that exists nowhere else:\n" <>
+      Enum.join(uncommitted ++ unpushed, "\n") <>
+      "\n\nCommit everything that belongs to the task on #{branch}, delete or ignore " <>
+      "what does not, and #{push}.#{pull_request} Do not merge into the default " <>
+      "branch or push to it. Then call complete_task again.\n\n" <>
+      "If the work cannot be committed and pushed at all, call complete_task again " <>
+      "with unpushed_reason saying why. The task then completes with the problem " <>
+      "recorded for the user."
+  end
 
   defp message({:unknown_harness, name}) do
     "no harness called #{name} is configured. The harnesses are: " <>
@@ -501,6 +594,23 @@ defmodule Joseph.MCP.Tools do
 
   defp message({:not_accepting_input, status}),
     do: "the task is #{status} and takes no more input"
+
+  # Read by the worker, and the only place it is sure to see these
+  # messages, so they are given in full.
+  defp message({:unread_input, inputs}) do
+    messages =
+      Enum.map_join(inputs, "\n\n", fn input ->
+        "Message #{input.seq}, from #{input.sender}:\n#{input.body}"
+      end)
+
+    "The task is not completed. " <>
+      "#{length(inputs)} #{if length(inputs) == 1, do: "message", else: "messages"} " <>
+      "arrived for it that you may not have read:\n\n" <>
+      messages <>
+      "\n\nDeal with each one, or say in your summary why you did not, then call " <>
+      "complete_task again. If you have already read and dealt with a message, " <>
+      "it needs nothing more."
+  end
 
   defp message(%Ecto.Changeset{} = changeset) do
     changeset
