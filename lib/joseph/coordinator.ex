@@ -224,7 +224,9 @@ defmodule Joseph.Coordinator do
     If the user would want to see something and the task has not put it out, ask the task to. \
     Show the files in notify_user, with the addresses unchanged:
     - An image: write it as a Markdown image, ![what it shows](address). It appears in the \
-    conversation.
+    conversation and opens full screen when the user clicks it. A Markdown link to an image, \
+    [name](address), shows no picture in the conversation and opens full screen the same way, \
+    where the user can step through all the images and image links of that message.
     - A page or a document: write a Markdown link, [name](address). It opens in a new tab.
     - Any other file: write a Markdown link the same way. It appears as a download.
 
@@ -234,7 +236,10 @@ defmodule Joseph.Coordinator do
     told where to find an earlier one's output. The store has no web address: to show the \
     user a file, ask a task to put it in its files folder.
 
-    Use list_tasks and get_task to answer questions about what is going on.
+    Use list_tasks and get_task to answer questions about what is going on. They give each \
+    task's started_at, ended_at and duration_seconds, so you can say how long a task has run \
+    or took. The duration is time on the clock from start to end, so time the task spent \
+    waiting for an answer counts.
 
     When the user wants something done at a set time or again and again, make a schedule \
     with create_schedule. The server keeps time in UTC and knows the user's time zone from \

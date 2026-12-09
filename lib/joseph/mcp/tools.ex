@@ -142,9 +142,13 @@ defmodule Joseph.MCP.Tools do
           "turn that has gone quiet. For a task on a repository, workspace.lane is " <>
           "branch (a branch of its own, in workspace.branch, and a pull request) or " <>
           "direct (the repository's default branch, with no pull request), and " <>
-          "workspace.mode is the repository's git mode. progress is the task's own " <>
-          "progress level (off, important or all), or default for one that follows " <>
-          "the user's setting.",
+          "workspace.mode is the repository's git mode. started_at is when the task's " <>
+          "agent was started and ended_at when the task completed, failed or was " <>
+          "cancelled, both in UTC and null until it has happened. duration_seconds is " <>
+          "the time on the clock from the start to the end, or to now for a task that " <>
+          "is still open, with time spent waiting for input or idle counted. It is null " <>
+          "for a task that never started. progress is the task's own progress level " <>
+          "(off, important or all), or default for one that follows the user's setting.",
       inputSchema: %{
         type: "object",
         properties: %{
@@ -158,7 +162,8 @@ defmodule Joseph.MCP.Tools do
       roles: [:coordinator, :ops],
       description:
         "Get one task with its most recent events and the state of each message sent " <>
-          "to it. The task gives its harness, model and effort as list_tasks does.",
+          "to it. The task gives its harness, model and effort as list_tasks does, and " <>
+          "started_at, ended_at and duration_seconds in the same way.",
       inputSchema: %{
         type: "object",
         properties: %{
@@ -692,8 +697,11 @@ defmodule Joseph.MCP.Tools do
       :origin,
       :priority,
       :created_at,
+      :started_at,
+      :ended_at,
       :archived_at
     ])
+    |> Map.put(:duration_seconds, Session.duration(s))
     # A session launched without a model or effort runs with whatever its
     # harness chose, and the record says so in a word.
     |> Map.put(:model, s.model || "default")

@@ -1831,7 +1831,17 @@ defmodule Joseph.Sessions.Server do
   # is leaving.
   defp change_status!(state, to, meta) do
     from = state.session.status
-    changes = if to == "archived", do: %{archived_at: DateTime.utc_now()}, else: %{}
+    now = DateTime.utc_now()
+
+    # The start and the end are each written once: `starting` is only
+    # reached from `queued`, and a closed session only goes on to `archived`.
+    changes =
+      cond do
+        to == "archived" -> %{archived_at: now}
+        to == "starting" -> %{started_at: state.session.started_at || now}
+        to in ~w(completed failed cancelled) -> %{ended_at: state.session.ended_at || now}
+        true -> %{}
+      end
 
     session =
       state.session
