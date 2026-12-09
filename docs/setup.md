@@ -125,6 +125,8 @@ On a phone, and on any screen narrower than 1024 pixels, the task list is in a p
 
 If an agent is stopped by a permission prompt, the request appears on the dashboard and on the task's page with **Allow** and **Deny**.
 
+A task sometimes stops and waits without telling anyone, for example by writing a question in its terminal. Joseph reminds it once to use its tools. If it stops again, Joseph is told what the task wrote and puts the question to you or tells the task to carry on. Such a task is labelled **stopped, no report** in the task list, and its page shows what it wrote last. A task that has been running for ten minutes with nothing new in its log or its terminal is labelled **running, gone quiet**, and Joseph tells you about it: open its page and look at the terminal. Both count in the number on the tasks button.
+
 ### Harness, model and effort
 
 Every session runs in a harness (Claude Code is the only one so far), with a model and an effort level. Each task in the list shows all three, and so do the top of a task's page and the header above the conversation, for the coordinator itself. You can also ask the coordinator what a task is running with.

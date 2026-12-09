@@ -59,7 +59,7 @@ defmodule JosephWeb.SessionLive do
             <span class="sr-only">Back to the dashboard</span>
           </.link>
           <h1 class="text-lg font-semibold tracking-tight">{session_title(@session)}</h1>
-          <.status status={@session.status} />
+          <.status status={@session.status} attention={@session.attention} />
           <span class="text-xs text-base-content/60">
             {session_kind(@session)}<span :if={@session.harness} id="session-settings">{if session_kind(@session), do: " · "}{settings_label(@session)}</span>
           </span>
@@ -101,6 +101,24 @@ defmodule JosephWeb.SessionLive do
         <p :if={@session.pr_url} class="flex">
           <.pr_link id="pull-request" url={@session.pr_url} />
         </p>
+
+        <section
+          :if={@session.attention}
+          id="attention"
+          role="status"
+          class="rounded-xl bg-warning/10 p-3 text-sm ring-1 ring-warning/40"
+        >
+          <p class="flex items-center gap-2 font-medium text-warning">
+            <.icon name="hero-exclamation-triangle-mini" class="size-4 shrink-0" />
+            {attention_heading(@session.attention)}
+          </p>
+          <p class="mt-1 text-base-content/80">{attention_advice(@session.attention)}</p>
+          <pre
+            :if={@attention_message}
+            id="attention-message"
+            class="mt-2 max-h-64 overflow-auto whitespace-pre-wrap rounded-lg bg-base-100 p-2 text-xs text-base-content/90 ring-1 ring-base-300"
+          >{@attention_message}</pre>
+        </section>
 
         <section :if={@permissions != []} id="permissions" class="space-y-2">
           <.permission :for={event <- @permissions} event={event} />
@@ -328,10 +346,41 @@ defmodule JosephWeb.SessionLive do
     socket
     |> assign(:session, session)
     |> assign(:terminal?, session.status in @live and session.harness != nil)
+    |> assign(:attention_message, attention_message(session))
     |> assign(:workspace, Workspaces.get(session.workspace_id))
     |> assign(:permissions, Sessions.open_permissions(session.id))
     |> assign(:files, Joseph.Files.list(session.id))
   end
+
+  # What a worker that stopped without a report wrote last, which is what
+  # the person looking at it most wants to read.
+  defp attention_message(%Session{attention: "stopped_without_report", id: id}) do
+    id
+    |> Sessions.recent_events(20)
+    |> Enum.reverse()
+    |> Enum.find_value(fn
+      %{type: "stopped_without_report"} = event -> get(event, "last_message")
+      _ -> nil
+    end)
+  end
+
+  defp attention_message(_session), do: nil
+
+  defp attention_heading("stopped_without_report"), do: "Stopped without a report"
+  defp attention_heading("stalled"), do: "Running, but gone quiet"
+  defp attention_heading(_attention), do: "Needs a look"
+
+  defp attention_advice("stopped_without_report"),
+    do:
+      "The task's turn ended and it neither asked for input nor finished. " <>
+        "Joseph has been told. The task does nothing until it gets a message."
+
+  defp attention_advice("stalled"),
+    do:
+      "The task is in a turn, but its log and its terminal have shown nothing new " <>
+        "for a long time. It may be stuck at a prompt. Look at the terminal."
+
+  defp attention_advice(_attention), do: nil
 
   # The kind of session, shown before its harness, model and effort. The
   # coordinator's kind is left out, because the heading already says it is
@@ -438,6 +487,22 @@ defmodule JosephWeb.SessionLive do
     [{"model", get(event, "model")}, {"effort", get(event, "effort")}]
     |> Enum.reject(fn {_what, value} -> value in [nil, ""] end)
     |> Enum.map_join(" · ", fn {what, value} -> "#{what} #{value}" end)
+  end
+
+  defp event_detail(%{type: "stopped_without_report"} = event) do
+    action =
+      case get(event, "action") do
+        "reminded" -> "The task was reminded to use its tools."
+        "reported" -> "Reported upstream."
+        _ -> "Already reported, so only written down."
+      end
+
+    [action, get(event, "last_message")] |> Enum.reject(&is_nil/1) |> Enum.join("\n")
+  end
+
+  defp event_detail(%{type: "stalled"} = event) do
+    "Nothing new for #{get(event, "quiet_minutes")} minutes." <>
+      if(get(event, "reported"), do: " Reported upstream.", else: "")
   end
 
   defp event_detail(_event), do: nil

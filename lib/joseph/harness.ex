@@ -120,7 +120,22 @@ defmodule Joseph.Harness do
               optional(:effort) => String.t()
             }
 
-  @optional_callbacks options: 0, in_use: 2
+  @doc """
+  The text of the agent's last reply, as far as `data` from a signal that
+  a turn ended shows, or `nil`. Without this callback the server looks for
+  `last_assistant_message` in `data`.
+  """
+  @callback last_message(Session.t(), data :: map()) :: String.t() | nil
+
+  @doc """
+  When the agent's terminal last showed anything new, or `nil` if that
+  cannot be told. An agent at work keeps writing, so a session in a turn
+  whose terminal has been still for a long time has probably stalled. A
+  harness without this callback is not checked for stalls.
+  """
+  @callback last_output(Session.t()) :: DateTime.t() | nil
+
+  @optional_callbacks options: 0, in_use: 2, last_message: 2, last_output: 1
 
   @doc "The adapter registered for a harness name."
   def fetch(nil), do: :error
@@ -239,6 +254,38 @@ defmodule Joseph.Harness do
 
   def in_use(_session, _data), do: %{}
 
+  @doc """
+  The text of the agent's last reply, from the `data` of the signal that
+  its turn ended, or `nil` when the harness gave none.
+  """
+  def last_message(%Session{harness: harness} = session, %{} = data) do
+    text =
+      with {:ok, adapter} <- fetch(harness),
+           true <- exports?(adapter, :last_message, 2) do
+        adapter.last_message(session, data)
+      else
+        _ -> data["last_assistant_message"]
+      end
+
+    if is_binary(text) and String.trim(text) != "", do: text
+  end
+
+  def last_message(_session, _data), do: nil
+
+  @doc """
+  When the session's agent last wrote to its terminal, or `nil` when its
+  harness cannot say.
+  """
+  def last_output(%Session{harness: harness} = session) do
+    with {:ok, adapter} <- fetch(harness),
+         true <- exports?(adapter, :last_output, 1),
+         %DateTime{} = at <- adapter.last_output(session) do
+      at
+    else
+      _ -> nil
+    end
+  end
+
   defp exports?(adapter, name, arity) do
     Code.ensure_loaded?(adapter) and function_exported?(adapter, name, arity)
   end
@@ -315,10 +362,18 @@ defmodule Joseph.Harness do
     You are running as a worker in Joseph, which delegates tasks to sessions like this one \
     and tracks them. Your first message is the brief for your task.
 
+    Nobody reads your terminal. Text you write there reaches nobody, the user included, unless \
+    you also send it through one of the joseph MCP tools. Every turn of yours has to end with \
+    request_input, complete_task or fail_task. A turn that ends with only text, such as a \
+    question, a summary or "let me know how to proceed", leaves the task sitting with nobody \
+    told.
+
     Report through the joseph MCP tools:
-    - report_progress when you reach a milestone or change approach.
-    - request_input when you need an answer you cannot work out yourself. Then stop and wait; \
-    the reply arrives as your next message.
+    - report_progress when you reach a milestone or change approach. It does not end a turn \
+    and nobody is asked to answer it.
+    - request_input when you need an answer or a decision you cannot work out yourself. It is \
+    the only way to ask: put the whole question in the call, with what the reader needs to \
+    answer it. Then stop and wait; the reply arrives as your next message.
     - complete_task when the work is done, with the outcome, what changed, any artefacts and \
     anything that needs attention. A file or folder you name among the artefacts, by its path \
     in your working directory or your files folder, is copied to a store that is kept after \
@@ -347,8 +402,9 @@ defmodule Joseph.Harness do
     browser the user has logged in, so you cannot fetch it yourself to check it; check the \
     file in the folder. Put only what is meant to be seen there.
 
-    Always end a task with complete_task or fail_task. Nobody reads your terminal output \
-    unless they choose to attach.
+    Always end a task with complete_task or fail_task, and never stop to wait without \
+    request_input. If a turn of yours ends with none of the three, the server reminds you \
+    once, and after that passes what you wrote last upstream as it stands.
     """
   end
 

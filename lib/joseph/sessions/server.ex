@@ -24,6 +24,25 @@ defmodule Joseph.Sessions.Server do
   cancelled with such input tells the session upstream of it which inputs
   were lost.
 
+  A worker that stops without a report is not left to sit. A worker's turn
+  is meant to end in `request_input`, `complete_task` or `fail_task`. When
+  one ends in none of them and no input is waiting, the server first
+  reminds the worker, once, to use the tools. If the next turn ends the
+  same way, the session upstream is told, with the last thing the worker
+  wrote, and the session is marked `stopped_without_report`. Each happens
+  at most once for each message somebody other than the server sent the
+  worker, so a worker that keeps stopping is neither reminded for ever nor
+  able to flood the session upstream. The check waits a moment after the
+  turn ends (`config :joseph, :unreported_stop_grace`, two seconds by
+  default, `nil` to turn the whole thing off), because a reply typed in
+  while the turn was ending starts the next turn at once.
+
+  A session in a turn whose log and terminal have both been quiet for
+  `config :joseph, :stall_after` (ten minutes by default, `nil` for never)
+  is marked `stalled` and reported upstream, once in a turn. Only a
+  harness that can say when its agent last wrote anything
+  (`last_output/1`) is checked.
+
   A harness can ask whether its agent may do something
   (`{:request_permission, request}`). The caller is not answered until
   someone decides, the agent's turn ends or the request times out. The
@@ -69,7 +88,12 @@ defmodule Joseph.Sessions.Server do
           # Callers waiting for a permission decision, by request number.
           permissions: %{},
           # The input last written about as held back, with the reason.
-          held: nil
+          held: nil,
+          # The number of the event that recorded the last change of status.
+          status_seq: last_status_seq(session_id),
+          # When the last event was written, for the check on a stall.
+          # After a restart the count starts again.
+          last_event_at: DateTime.utc_now()
         }
 
         schedule_agent_check()
@@ -130,7 +154,7 @@ defmodule Joseph.Sessions.Server do
         reply(:ok, signal_status(state, "running", event))
 
       event == "turn_ended" and status in ["starting", "running"] ->
-        reply(:ok, signal_status(state, "idle", event))
+        reply(:ok, state |> signal_status("idle", event) |> watch_unreported_stop(data))
 
       # The agent has finished its last turn, so its process can go.
       event == "turn_ended" and Session.closed?(state.session) ->
@@ -275,26 +299,7 @@ defmodule Joseph.Sessions.Server do
         reply({:error, changeset}, state)
 
       true ->
-        {input, state} =
-          transact(state, fn state ->
-            input = Repo.insert!(changeset)
-
-            {_event, state} =
-              insert_event!(state, %{
-                type: "input_queued",
-                sender: input.sender,
-                device: input.device,
-                chain_id: attrs[:chain_id],
-                hop: attrs[:hop],
-                payload: %{
-                  input_seq: input.seq,
-                  body: input.body,
-                  idempotency_key: input.idempotency_key
-                }
-              })
-
-            {input, %{state | next_input_seq: input.seq + 1}}
-          end)
+        {input, state} = queue_input(state, changeset, attrs)
 
         # Read again, so the caller sees what became of the input: it may
         # have gone to the agent already.
@@ -382,6 +387,12 @@ defmodule Joseph.Sessions.Server do
       else: {:noreply, state}
   end
 
+  # The moment allowed after a turn ended is over. If the session has not
+  # moved since, the worker stopped without a report.
+  def handle_info({:unreported_stop, status_seq, text}, state) do
+    {:noreply, unreported_stop(state, status_seq, text)}
+  end
+
   # An agent whose process has gone in the middle of a turn will never
   # report that the turn ended, so the session fails instead of waiting.
   def handle_info(:check_agent, state) do
@@ -397,6 +408,7 @@ defmodule Joseph.Sessions.Server do
         _ -> state
       end
 
+    state = check_stall(state)
     unless Session.closed?(state.session), do: schedule_agent_check()
     # Input the agent could not take a moment ago is tried again.
     {:noreply, maybe_deliver(state)}
@@ -468,6 +480,30 @@ defmodule Joseph.Sessions.Server do
   defp maybe_deliver(state), do: state
 
   defp next_queued(state), do: Repo.one(state.session.id |> queued_inputs() |> limit(1))
+
+  defp queue_input(state, changeset, attrs) do
+    transact(state, &queue_input!(&1, changeset, attrs))
+  end
+
+  defp queue_input!(state, changeset, attrs) do
+    input = Repo.insert!(changeset)
+
+    {_event, state} =
+      insert_event!(state, %{
+        type: "input_queued",
+        sender: input.sender,
+        device: input.device,
+        chain_id: attrs[:chain_id],
+        hop: attrs[:hop],
+        payload: %{
+          input_seq: input.seq,
+          body: input.body,
+          idempotency_key: input.idempotency_key
+        }
+      })
+
+    {input, %{state | next_input_seq: input.seq + 1}}
+  end
 
   # Writes down, once, that an input is waiting and why. The process
   # remembers which one it last wrote about, so the retries stay quiet.
@@ -680,6 +716,249 @@ defmodule Joseph.Sessions.Server do
       )
   end
 
+  ## A worker that stops without a report
+
+  @nudge """
+  This message is from the Joseph server, not from the user or the coordinator. Your turn \
+  ended, but you did not report through the joseph tools, so nobody has seen what you wrote: \
+  nobody reads this terminal. Do one of these now:
+  - If you asked a question or need a decision, call request_input with the whole question.
+  - If the work is done, call complete_task.
+  - If you cannot finish, call fail_task with the reason.
+  - If you stopped by mistake and there is more to do, carry on, and end with one of the above.
+  You will not be reminded again. If this turn also ends without one of those calls, what \
+  you wrote last is passed upstream as it is.\
+  """
+
+  # How much of a worker's last message goes into an event and a report.
+  # The end is kept, since that is where a question usually is.
+  @last_message_limit 4_000
+
+  @doc "The message a worker gets when its turn ended without a report."
+  def nudge, do: @nudge
+
+  # A worker's turn has just ended and left it idle, so it neither asked
+  # for input nor finished, and no input was waiting for it. The check is
+  # put off for a moment: a reply that was typed in while the turn was
+  # ending starts the next turn straight away, and that is no stop.
+  defp watch_unreported_stop(%{session: %Session{kind: "worker", status: "idle"}} = state, data) do
+    schedule_stop_check(state, Harness.last_message(state.session, data))
+  end
+
+  defp watch_unreported_stop(state, _data), do: state
+
+  defp schedule_stop_check(state, text) do
+    case Application.get_env(:joseph, :unreported_stop_grace, 2_000) do
+      nil ->
+        state
+
+      0 ->
+        unreported_stop(state, state.status_seq, text)
+
+      grace ->
+        Process.send_after(self(), {:unreported_stop, state.status_seq, text}, grace)
+        state
+    end
+  end
+
+  # Nothing has changed the status since the turn ended. The first stop
+  # after a message from someone else gets the worker a reminder. The next
+  # one is reported upstream. Any after that are only written down, until
+  # someone sends the worker another message.
+  defp unreported_stop(
+         %{session: %Session{kind: "worker", status: "idle"}, status_seq: status_seq} = state,
+         status_seq,
+         text
+       ) do
+    text = clip(text)
+
+    case stops_since_input(state) do
+      [] ->
+        state |> remind(text) |> maybe_deliver()
+
+      stops ->
+        if Enum.any?(stops, &(&1["action"] == "reported")),
+          do: note_stop(state, text),
+          else: report_stop(state, text, stops)
+    end
+  end
+
+  defp unreported_stop(state, _status_seq, _text), do: state
+
+  defp remind(state, text) do
+    changeset =
+      Input.changeset(state.session.id, state.next_input_seq, %{sender: "server", body: @nudge})
+
+    {_input, state} =
+      transact(state, fn state ->
+        {_event, state} = insert_event!(state, stop_event("reminded", text))
+        queue_input!(state, changeset, %{})
+      end)
+
+    state
+  end
+
+  defp report_stop(state, text, stops) do
+    earlier =
+      stops
+      |> Enum.map(& &1["last_message"])
+      |> Enum.reject(&(&1 in [nil, text]))
+      |> List.last()
+
+    times = count_events(state, "stopped_without_report", "reported") + 1
+
+    {event, state} =
+      transact(state, fn state ->
+        state = set_attention!(state, "stopped_without_report")
+        insert_event!(state, stop_event("reported", text))
+      end)
+
+    Joseph.Tasks.report_stopped(
+      state.session,
+      %{last_message: text, earlier_message: earlier, times: times},
+      event.seq
+    )
+
+    state
+  end
+
+  defp note_stop(state, text) do
+    {_event, state} =
+      transact(state, fn state ->
+        state = set_attention!(state, "stopped_without_report")
+        insert_event!(state, stop_event("noted", text))
+      end)
+
+    state
+  end
+
+  defp stop_event(action, text) do
+    %{type: "stopped_without_report", payload: %{action: action, last_message: text}}
+  end
+
+  # The `stopped_without_report` events written since the worker last got
+  # a message from someone other than the server, oldest first.
+  defp stops_since_input(state) do
+    id = state.session.id
+
+    # An `input_delivered` written at the end of a turn repeats an
+    # `input_sent`, so it is no new message.
+    began =
+      Repo.all(
+        from e in Event,
+          where:
+            e.session_id == ^id and e.type in ["input_delivered", "input_sent"] and
+              e.sender != "server",
+          order_by: [desc: e.seq],
+          limit: 50,
+          select: {e.seq, e.payload}
+      )
+      |> Enum.find_value(0, fn {seq, payload} ->
+        if payload["reason"] != "turn_ended", do: seq
+      end)
+
+    Repo.all(
+      from e in Event,
+        where: e.session_id == ^id and e.type == "stopped_without_report" and e.seq > ^began,
+        order_by: e.seq,
+        select: e.payload
+    )
+  end
+
+  defp count_events(state, type, action) do
+    Repo.all(
+      from e in Event,
+        where: e.session_id == ^state.session.id and e.type == ^type,
+        select: e.payload
+    )
+    |> Enum.count(&(&1["action"] == action))
+  end
+
+  defp clip(text) when is_binary(text) do
+    if String.length(text) > @last_message_limit,
+      do: "[…] " <> String.slice(text, -@last_message_limit, @last_message_limit),
+      else: text
+  end
+
+  defp clip(_text), do: nil
+
+  defp set_attention!(%{session: %Session{attention: attention}} = state, attention), do: state
+
+  defp set_attention!(state, attention) do
+    session = state.session |> Ecto.Changeset.change(attention: attention) |> Repo.update!()
+    %{state | session: session}
+  end
+
+  ## A session in a turn that shows no sign of life
+
+  # The agent's process is there, but a turn can still be stuck: at a
+  # prompt nothing answers, on a message that was typed in and never
+  # submitted, or after an error the harness reports no end of turn for.
+  # The log is looked at first, so the harness is only asked once that has
+  # been quiet for the whole time.
+  defp check_stall(%{session: %Session{status: status} = session} = state)
+       when status in ["starting", "running"] do
+    with limit when is_integer(limit) <-
+           Application.get_env(:joseph, :stall_after, :timer.minutes(10)),
+         true <- quiet_ms(state.last_event_at) >= limit,
+         %DateTime{} = output <- Harness.last_output(session) do
+      cond do
+        quiet_ms(output) >= limit and session.attention != "stalled" -> stalled(state, output)
+        quiet_ms(output) < limit and session.attention == "stalled" -> stall_over(state)
+        true -> state
+      end
+    else
+      _ -> state
+    end
+  end
+
+  defp check_stall(state), do: state
+
+  defp quiet_ms(%DateTime{} = since), do: DateTime.diff(DateTime.utc_now(), since, :millisecond)
+
+  # Upstream is told once in a turn, however often the terminal goes
+  # quiet and comes back.
+  defp stalled(state, output) do
+    quiet_since = Enum.max([output, state.last_event_at], DateTime)
+
+    report? =
+      not Repo.exists?(
+        from e in Event,
+          where:
+            e.session_id == ^state.session.id and e.type == "stalled" and
+              e.seq > ^(state.status_seq || 0)
+      )
+
+    payload = %{
+      quiet_since: quiet_since,
+      quiet_minutes: div(quiet_ms(quiet_since), 60_000),
+      reported: report?
+    }
+
+    {event, quiet} =
+      transact(state, fn state ->
+        state = set_attention!(state, "stalled")
+        insert_event!(state, %{type: "stalled", payload: payload})
+      end)
+
+    if report?,
+      do: Joseph.Tasks.report_stalled(quiet.session, Map.delete(payload, :reported), event.seq)
+
+    # These events are the server's own, and do not make the session any
+    # less quiet.
+    %{quiet | last_event_at: state.last_event_at}
+  end
+
+  defp stall_over(state) do
+    {_event, active} =
+      transact(state, fn state ->
+        state = set_attention!(state, nil)
+        insert_event!(state, %{type: "stall_over", payload: %{}})
+      end)
+
+    %{active | last_event_at: state.last_event_at}
+  end
+
   ## Harness
 
   # Starts the agent. The oldest queued input, if there is one, goes with
@@ -791,7 +1070,36 @@ defmodule Joseph.Sessions.Server do
     end
   end
 
+  # A worker whose turn ended just before the server stopped: the check on
+  # a stop without a report was lost with the process, so it is made
+  # again. What the worker wrote last came with the signal and is gone.
+  defp recover(%{session: %Session{status: "idle", kind: "worker"}} = state) do
+    last =
+      Repo.one(
+        from e in Event,
+          where: e.session_id == ^state.session.id,
+          order_by: [desc: e.seq],
+          limit: 1
+      )
+
+    case last do
+      %Event{type: "status_changed", payload: %{"reason" => "turn_ended"}} ->
+        schedule_stop_check(state, nil)
+
+      _ ->
+        state
+    end
+  end
+
   defp recover(state), do: state
+
+  defp last_status_seq(session_id) do
+    Repo.one(
+      from e in Event,
+        where: e.session_id == ^session_id and e.type == "status_changed",
+        select: max(e.seq)
+    )
+  end
 
   defp requeue_sent(state) do
     case inputs_in(state, ["sent"]) do
@@ -984,17 +1292,28 @@ defmodule Joseph.Sessions.Server do
 
   defp insert_event!(state, attrs) do
     event = state.session.id |> Event.changeset(state.next_seq, attrs) |> Repo.insert!()
-    {event, %{state | next_seq: event.seq + 1, pending: [event | state.pending]}}
+
+    {event,
+     %{
+       state
+       | next_seq: event.seq + 1,
+         pending: [event | state.pending],
+         last_event_at: DateTime.utc_now()
+     }}
   end
 
+  # Whatever the session needed looking at for belongs to the status it
+  # is leaving.
   defp change_status!(state, to, meta) do
     from = state.session.status
     changes = if to == "archived", do: %{archived_at: DateTime.utc_now()}, else: %{}
 
     session =
       state.session
-      |> Ecto.Changeset.change(Map.put(changes, :status, to))
+      |> Ecto.Changeset.change(Map.merge(changes, %{status: to, attention: nil}))
       |> Repo.update!()
+
+    state = %{state | status_seq: state.next_seq}
 
     {_event, state} =
       insert_event!(%{state | session: session}, %{
