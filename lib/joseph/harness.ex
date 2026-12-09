@@ -89,6 +89,44 @@ defmodule Joseph.Harness do
               optional(:mid_turn_input) => boolean()
             }
 
+  @doc """
+  A window of the log the harness keeps of the session's conversation:
+  what the agent was given, what it wrote, the tools it called and what
+  they answered. `opts` are those of `Joseph.Transcript.new/1`, and the
+  entries are the ones `Joseph.Transcript` describes.
+
+  Returns `{:ok, map}` with `:entries`, `:total` and `:earlier` as
+  `Joseph.Transcript.finish/1` gives them and `:skipped`, how many
+  entries could not be read. `{:error, :not_started}` is for a session
+  that has no log yet and `{:error, :missing}` for one whose log has
+  gone. A harness without this callback keeps no log that can be read.
+
+  The adapter finds the log from the session alone. It never follows a
+  path that came from the agent.
+  """
+  @callback transcript(Session.t(), opts :: keyword()) ::
+              {:ok,
+               %{
+                 entries: [map()],
+                 total: non_neg_integer(),
+                 earlier: boolean(),
+                 skipped: non_neg_integer()
+               }}
+              | {:error, :not_started | :missing | term()}
+
+  @doc """
+  What the agent's terminal shows now: `{:ok, %{text: text, state: state}}`,
+  where `state` is `"prompt"` when the agent's own prompt is showing,
+  `"draft"` when the prompt holds text nobody has sent, `"dialog"` when
+  something else has taken its place, such as a question or a permission
+  prompt, and `nil` when the adapter cannot tell. `{:error, :gone}` when
+  the terminal is no longer there.
+  """
+  @callback screen(Session.t()) ::
+              {:ok, %{text: String.t(), state: String.t() | nil}} | {:error, :gone | term()}
+
+  @optional_callbacks transcript: 2, screen: 1
+
   @typedoc """
   The models and effort levels a harness can be launched with:
 
@@ -134,6 +172,34 @@ defmodule Joseph.Harness do
 
   @doc "The names of the registered harnesses, in order."
   def names, do: :joseph |> Application.get_env(:harnesses, %{}) |> Map.keys() |> Enum.sort()
+
+  @doc """
+  A window of the session's log, as the `transcript/2` callback gives it.
+  `{:error, :not_supported}` when the session's harness keeps no log that
+  can be read.
+  """
+  def transcript(%Session{harness: harness} = session, opts \\ []) do
+    with {:ok, adapter} <- fetch(harness),
+         true <- exports?(adapter, :transcript, 2) do
+      adapter.transcript(session, opts)
+    else
+      _ -> {:error, :not_supported}
+    end
+  end
+
+  @doc """
+  What the session's terminal shows now, as the `screen/1` callback gives
+  it. `{:error, :not_supported}` when the session's harness has no
+  terminal to read.
+  """
+  def screen(%Session{harness: harness} = session) do
+    with {:ok, adapter} <- fetch(harness),
+         true <- exports?(adapter, :screen, 1) do
+      adapter.screen(session)
+    else
+      _ -> {:error, :not_supported}
+    end
+  end
 
   @doc """
   The `t:options/0` of a harness: `{:ok, options}`, or `:error` if there

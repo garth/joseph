@@ -206,6 +206,129 @@ defmodule Joseph.Tasks do
     end
   end
 
+  # Statuses in which a session's agent still has a terminal.
+  @live ~w(starting running waiting_input idle)
+
+  # The screen is 200 columns by 50 lines at the most.
+  @screen_chars 6_000
+
+  @doc """
+  Reads what the task `id` did and said, from the log its harness keeps,
+  and what its terminal shows now.
+
+  `opts` takes `:limit`, `:before`, `:after` (see `Joseph.Transcript.new/1`),
+  `:max_chars`, the most characters of any one entry, and `:screen`,
+  whether the terminal is wanted. The screen is given unless `:before`
+  asks for an earlier page, or `:screen` is `false`.
+
+  A session may read the logs of the tasks it started and of theirs. The
+  coordinator in use may read the log of every task, since tasks left by
+  an earlier conversation report to it too. Nobody can read a coordinator
+  this way: a coordinator is not a task. The log is found from the task
+  alone, so there is no path to give.
+
+  Returns `{:ok, {:log, log}}`, where `log` has:
+
+    * `:task`, the session
+    * `:entries`, oldest first, each as `Joseph.Transcript` describes
+      with its number as `:n`, shortened and with obvious secrets taken
+      out (`Joseph.Transcript.present/2`)
+    * `:total`, how many entries the log has, and `:earlier`, whether
+      there are entries before the first one given that were asked for
+      and did not fit
+    * `:skipped`, how many entries could not be read
+    * `:log_unavailable`, why there are no entries, when the log could
+      not be read at all
+    * `:screen`, a map with `:text` and `:state`, or `nil`, and
+      `:screen_unavailable`, why it is `nil` when it was wanted
+
+  A log that cannot be read is not an error, because the screen may be
+  all there is to see. `{:error, :not_yours}` is for a task the caller may
+  not read.
+  """
+  def read_log(%Session{} = caller, id, opts \\ %{}) do
+    with {:ok, task} <- fetch_task(id),
+         :ok <- may_read(caller, task) do
+      log =
+        case Harness.transcript(task, Enum.to_list(Map.take(opts, [:limit, :before, :after]))) do
+          {:ok, read} ->
+            %{
+              entries: Joseph.Transcript.present(read.entries, opts[:max_chars]),
+              total: read.total,
+              earlier: read.earlier,
+              skipped: read.skipped,
+              log_unavailable: nil
+            }
+
+          {:error, reason} ->
+            %{
+              entries: [],
+              total: 0,
+              earlier: false,
+              skipped: 0,
+              log_unavailable: no_log(task, reason)
+            }
+        end
+
+      wanted? = if is_boolean(opts[:screen]), do: opts[:screen], else: opts[:before] == nil
+      {:ok, {:log, log |> Map.put(:task, task) |> Map.merge(screen(task, wanted?))}}
+    end
+  end
+
+  defp may_read(%Session{id: caller_id}, %Session{} = task) do
+    coordinator? = match?(%Session{id: ^caller_id}, Sessions.coordinator())
+    if coordinator? or caller_id in ancestors(task), do: :ok, else: {:error, :not_yours}
+  end
+
+  # The sessions `session` descends from, nearest first. The depth is
+  # bounded in case the rows ever hold a loop.
+  defp ancestors(session, depth \\ 32)
+  defp ancestors(%Session{parent_id: nil}, _depth), do: []
+  defp ancestors(_session, 0), do: []
+
+  defp ancestors(%Session{parent_id: parent_id}, depth) do
+    case Sessions.get_session(parent_id) do
+      %Session{} = parent -> [parent.id | ancestors(parent, depth - 1)]
+      nil -> [parent_id]
+    end
+  end
+
+  defp no_log(task, :not_supported),
+    do: "the #{task.harness || "task's"} harness keeps no log that can be read"
+
+  defp no_log(_task, :not_started), do: "the task has not been launched, so it has no log yet"
+
+  defp no_log(_task, :missing),
+    do:
+      "the harness has no log for this task. It may have been removed since the task " <>
+        "ran, or the task may not have written anything yet"
+
+  defp no_log(_task, reason), do: "the log could not be read: #{inspect(reason)}"
+
+  defp screen(_task, false), do: %{screen: nil, screen_unavailable: nil}
+
+  defp screen(%Session{status: status} = task, true) when status in @live do
+    case Harness.screen(task) do
+      {:ok, %{text: text} = screen} ->
+        {text, _full} =
+          text |> Joseph.Transcript.redact() |> Joseph.Transcript.shorten(@screen_chars)
+
+        %{screen: %{text: text, state: screen[:state]}, screen_unavailable: nil}
+
+      {:error, :not_supported} ->
+        %{
+          screen: nil,
+          screen_unavailable: "the #{task.harness || "task's"} harness has no terminal to read"
+        }
+
+      {:error, _reason} ->
+        %{screen: nil, screen_unavailable: "the task's terminal is not there"}
+    end
+  end
+
+  defp screen(%Session{status: status}, true),
+    do: %{screen: nil, screen_unavailable: "the task is #{status}, so it has no terminal"}
+
   @doc """
   Sends `body` to a task as input. Returns the input, whose `state` says
   how far it has got: `delivered` to an agent that was waiting, `sent` to
