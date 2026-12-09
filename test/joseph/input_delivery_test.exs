@@ -253,6 +253,8 @@ defmodule Joseph.InputDeliveryTest do
       Fake.exited(true)
       pid = GenServer.whereis(Sessions.Server.via(task_id))
       :ok = DynamicSupervisor.terminate_child(Joseph.Sessions.Supervisor, pid)
+      # The registry drops the old process a moment after it stops.
+      wait_until(fn -> Registry.lookup(Joseph.Sessions.Registry, task_id) == [] end)
       {:ok, _pid} = Sessions.ensure_started(task_id)
 
       assert_receive {:harness, :resume, ^task_id, "also this"}, 1_000
@@ -351,6 +353,14 @@ defmodule Joseph.InputDeliveryTest do
 
       assert {:ok, %{inputs: [%{seq: 1, state: "delivered"}, %{seq: 2, state: "queued"}]}} =
                Tools.call(coordinator, "get_task", %{"task_id" => task.id})
+    end
+  end
+
+  defp wait_until(fun, tries \\ 100) do
+    unless fun.() do
+      if tries == 0, do: flunk("the wait ran out")
+      Process.sleep(5)
+      wait_until(fun, tries - 1)
     end
   end
 
