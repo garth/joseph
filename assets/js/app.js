@@ -49,7 +49,7 @@ window.addEventListener("phx:tasks:page", () => {
   for (const box of [panel, panel?.parentElement]) box?.scrollTo({top: 0})
 })
 
-// Keep the dashboard above the on-screen keyboard.
+// Keep every page above the on-screen keyboard.
 watchViewport()
 
 // The service worker shows notifications and makes Joseph installable.
