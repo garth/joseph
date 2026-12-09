@@ -35,6 +35,7 @@ defmodule Joseph.Sessions.Server do
   alias Joseph.Sessions
   alias Joseph.Sessions.{Event, Input, Session}
   alias Joseph.Workspaces
+  alias Joseph.Workspaces.Workspace
 
   # Statuses in which the agent is waiting and the next input can be delivered.
   @ready ~w(idle waiting_input)
@@ -635,15 +636,33 @@ defmodule Joseph.Sessions.Server do
 
   # Removes what an archived session leaves on disk: the files written for
   # its harness, and its workspace unless another session still uses it.
+  # A named workspace is the user's to remove, so it stays and nothing is
+  # logged. A session with no directory of its own to work in was given
+  # one to start in, and that goes.
   # Its files area stays, since the conversation may still show what is in
   # it; the user deletes that from the session's page.
   defp clean_up(state) do
     File.rm_rf(Path.join(Joseph.Paths.get(:runtime), state.session.id))
 
     case Workspaces.get(state.session.workspace_id) do
-      nil -> state
-      workspace -> release_workspace(state, workspace)
+      nil ->
+        remove_private_dir(state)
+
+      %Workspace{type: "none"} = workspace ->
+        Workspaces.release(workspace)
+        remove_private_dir(state)
+
+      %Workspace{type: "named"} ->
+        state
+
+      workspace ->
+        release_workspace(state, workspace)
     end
+  end
+
+  defp remove_private_dir(state) do
+    File.rm_rf(Workspaces.private_dir(state.session.id))
+    state
   end
 
   defp release_workspace(state, workspace) do

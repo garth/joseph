@@ -26,7 +26,8 @@ defmodule Joseph.Harness do
       asks before it works somewhere new. For a scratch area it is the
       scratch location, which holds `:cwd`. For a git worktree it is the
       repository the worktree belongs to, because that is the one Claude
-      Code asks about
+      Code asks about. For a named workspace it is the vault's folder of
+      named workspaces
     * `:runtime_dir` is where the adapter may write files for this session
     * `:env` identifies the session to the `joseph` command line
     * `:cli` is the path of the `joseph` command as the agent sees it
@@ -107,8 +108,9 @@ defmodule Joseph.Harness do
     }
   end
 
-  # A session works in its workspace. One without a workspace gets a
-  # directory of its own under the scratch location.
+  # A session works in its workspace. One without a workspace, or with
+  # one of type `none`, gets a directory of its own under the scratch
+  # location.
   defp working_dir(%Session{} = session) do
     case Workspaces.get(session.workspace_id) do
       %Workspace{type: "repo", path: path, repo: repo} ->
@@ -118,8 +120,14 @@ defmodule Joseph.Harness do
         File.mkdir_p!(path)
         {path, Paths.get(:scratch)}
 
+      %Workspace{type: "named", path: path} ->
+        File.mkdir_p!(path)
+        {path, Joseph.Vault.dir(:workspaces)}
+
       _ ->
-        {Paths.session_dir(:scratch, session.id), Paths.get(:scratch)}
+        dir = Workspaces.private_dir(session.id)
+        File.mkdir_p!(dir)
+        {dir, Paths.get(:scratch)}
     end
   end
 

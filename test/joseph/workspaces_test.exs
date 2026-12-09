@@ -226,7 +226,8 @@ defmodule Joseph.WorkspacesTest do
 
       assert {:error, {:unknown_repo, "other"}} = start.(%{type: "repo", repo: "other"})
       assert {:error, :repo_required} = start.(%{type: "repo"})
-      assert {:error, {:unsupported_workspace_type, "named"}} = start.(%{type: "named"})
+      assert {:error, :name_required} = start.(%{type: "named"})
+      assert {:error, {:unsupported_workspace_type, "cloud"}} = start.(%{type: "cloud"})
       assert {:error, :invalid_workspace} = start.("somewhere")
 
       assert {:error, {:invalid_branch, "a..b"}} =

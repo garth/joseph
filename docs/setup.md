@@ -154,16 +154,28 @@ workspaces:
 
 | Setting | Meaning |
 | --- | --- |
-| `reuse: per-workspace` | A repository and branch has one session at a time. More work for that branch goes to the session already there. |
+| `reuse: per-workspace` | A repository and branch, or a named workspace, has one session at a time. More work for it goes to the session already there. |
 | `reuse: new` | Every request is its own session. A second one for the same branch waits for the first. |
 | `reuse: per-topic` | Enforced as `per-workspace`. Matching by subject is left to the coordinator. |
 | `when_busy: queue` | Work for a session that is in the middle of a turn waits in its queue. |
 | `when_busy: new-session` | A second session is made, and waits until the first has finished with the workspace. |
 | `when_busy: ask` | Nothing is done and the coordinator asks you. |
 | `max_concurrent` | How many tasks may be in a turn at once. `0` means no limit. Tasks over the limit wait and start by themselves. |
+| `workspaces.default` | Where a task works when the coordinator does not say: `scratch` or `none`. |
 | `workspaces.scratch_ttl` | How long a scratch area is kept after its task has finished: `7d`, `12h`, `30m`. |
 
-A task works in an empty scratch area unless the coordinator names a repository, in which case it gets a git worktree on its own branch. Archiving a task removes its workspace. A worktree with work that is not committed is kept, and the branch always stays.
+The coordinator chooses where each task works:
+
+| Workspace | What the task gets | What happens to it |
+| --- | --- | --- |
+| `scratch` | An empty directory. | Removed when the task is archived, or once the task has been finished for `scratch_ttl`. |
+| `repo` | A git worktree of a listed repository, on its own branch. | Removed when the task is archived. A worktree with work that is not committed is kept, and the branch always stays. |
+| `named` | A directory in the vault, under `workspaces/`, with a name such as `research/espresso`. A later task that gives the same name works in the same directory. | Kept. Joseph never removes it; delete the directory yourself when you are done with it. |
+| `none` | Nothing, for a task that only uses tools. Its agent starts in an empty directory. | That directory is removed when the task is archived. |
+
+A name for a named workspace is one or more parts joined by `/`. Each part begins with a letter or a digit and goes on with letters, digits, `.`, `_` and `-`. One named workspace cannot be inside another. A request for a named workspace that a task is already working in goes to that task, as it does for a repository and branch.
+
+If a task's scratch area turns out to be worth keeping, ask the coordinator to keep it. Once the task has finished and before it is archived, the coordinator can move the area into the vault as a named workspace (`promote_workspace`).
 
 ## Environment variables
 
@@ -203,4 +215,5 @@ The NixOS module sets these from its options. Set them yourself when running a r
 
 - The database holds sessions, their logs, devices and push subscriptions. Back it up with whatever you use.
 - Agents run in a tmux server of Joseph's own. `tmux -L joseph attach` shows them from a terminal (`tmux -L joseph-dev attach` for a server started from a checkout).
-- Claude Code asks before working in a directory it has not seen. Joseph marks the scratch location and each listed repository as trusted in `~/.claude.json`, so workers do not wait at that question.
+- The vault (`paths.vault`) holds what is worth keeping, each kind in a folder of its own. So far that is `workspaces/`, the named workspaces. Sync it or back it up with whatever you use.
+- Claude Code asks before working in a directory it has not seen. Joseph marks the scratch location, the vault's `workspaces/` folder and each listed repository as trusted in `~/.claude.json`, so workers do not wait at that question.

@@ -30,9 +30,10 @@ defmodule Joseph.Tasks do
   Asks for a task, and lets the delegation policy decide what that does.
 
   `attrs` takes `:brief`, and optionally `:name`, `:harness`, `:priority`
-  and `:workspace`: `%{type: "scratch"}` or `%{type: "repo", repo: name}`
-  with an optional `:branch` (see `Joseph.Workspaces.create/2`). Harness
-  and workspace default to what the policy says.
+  and `:workspace`: `%{type: "scratch"}`, `%{type: "none"}`,
+  `%{type: "named", name: name}` or `%{type: "repo", repo: name}` with an
+  optional `:branch` (see `Joseph.Workspaces.create/2`). Harness and
+  workspace default to what the policy says.
 
   Returns `{:ok, %{task: session, decision: decision, rule: rule}}`, where
   `rule` is the setting that decided and `decision` is one of:
@@ -183,6 +184,19 @@ defmodule Joseph.Tasks do
       sender: sender(caller),
       payload: %{message: message}
     })
+  end
+
+  @doc """
+  Turns the scratch area of the task `id` into the named workspace `name`
+  (see `Joseph.Workspaces.promote/2`). Returns `{:ok, workspace}`.
+  """
+  def promote_workspace(%Session{kind: "coordinator"}, id, name) do
+    with {:ok, task} <- fetch_task(id) do
+      case Workspaces.get(task.workspace_id) do
+        nil -> {:error, :no_workspace}
+        workspace -> Workspaces.promote(workspace, name)
+      end
+    end
   end
 
   ## Used by workers, about themselves

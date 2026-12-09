@@ -19,7 +19,9 @@ defmodule Joseph.Policy do
     * `delegation.when_busy`: `queue`, `new-session` or `ask`
     * `delegation.max_concurrent`: how many tasks may be in a turn at
       once. `0` means no limit.
-    * `workspaces.default` and `workspaces.scratch_ttl`
+    * `workspaces.default`: `scratch` or `none`, the two types that need
+      nothing else said
+    * `workspaces.scratch_ttl`
 
   Other keys are accepted and ignored.
   """
@@ -75,7 +77,7 @@ defmodule Joseph.Policy do
         when_busy: one_of(delegation, "delegation.when_busy", @when_busy, defaults.when_busy),
         max_concurrent: count(delegation, "delegation.max_concurrent", defaults.max_concurrent),
         default_workspace:
-          one_of(workspaces, "workspaces.default", ~w(scratch), defaults.default_workspace),
+          one_of(workspaces, "workspaces.default", ~w(scratch none), defaults.default_workspace),
         scratch_ttl: duration(workspaces, "workspaces.scratch_ttl", defaults.scratch_ttl)
       ]
 

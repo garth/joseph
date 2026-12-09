@@ -43,11 +43,20 @@ defmodule Joseph.MCP.Tools do
           workspace: %{
             type: "object",
             description:
-              "Where the worker works. Leave out for an empty scratch directory. " <>
-                "For work on a repository give type repo and the repository's name.",
+              "Where the worker works. Leave out for an empty scratch directory, which " <>
+                "is removed after the task. For work on a repository give type repo and " <>
+                "the repository's name. For files that are kept from one task to the " <>
+                "next and are not a repository give type named and a name. For a task " <>
+                "that only uses tools and keeps no files give type none.",
             properties: %{
-              type: %{type: "string", enum: ["scratch", "repo"]},
+              type: %{type: "string", enum: ["scratch", "repo", "named", "none"]},
               repo: %{type: "string", description: "Name of a configured repository."},
+              name: %{
+                type: "string",
+                description:
+                  "Name of a named workspace, such as research/espresso. It is made " <>
+                    "if it does not exist."
+              },
               branch: %{
                 type: "string",
                 description:
@@ -127,6 +136,25 @@ defmodule Joseph.MCP.Tools do
         type: "object",
         properties: %{message: %{type: "string", description: "Markdown text for the user."}},
         required: ["message"]
+      }
+    },
+    %{
+      name: "promote_workspace",
+      roles: [:coordinator],
+      description:
+        "Keep the scratch directory of a finished task as a named workspace, so that " <>
+          "later tasks can work in it. The task must have completed, failed or been " <>
+          "cancelled, and must not be archived yet.",
+      inputSchema: %{
+        type: "object",
+        properties: %{
+          task_id: @string,
+          name: %{
+            type: "string",
+            description: "Name for the workspace, such as research/espresso."
+          }
+        },
+        required: ["task_id", "name"]
       }
     },
     %{
@@ -254,6 +282,9 @@ defmodule Joseph.MCP.Tools do
 
   defp run(caller, "notify_user", args), do: Tasks.notify_user(caller, args["message"])
 
+  defp run(caller, "promote_workspace", args),
+    do: Tasks.promote_workspace(caller, args["task_id"], args["name"])
+
   defp run(caller, "report_progress", args) do
     Tasks.report_progress(caller, args["message"], args["details"])
   end
@@ -274,7 +305,7 @@ defmodule Joseph.MCP.Tools do
   defp workspace_spec(nil), do: nil
 
   defp workspace_spec(%{} = spec),
-    do: %{type: spec["type"], repo: spec["repo"], branch: spec["branch"]}
+    do: %{type: spec["type"], repo: spec["repo"], branch: spec["branch"], name: spec["name"]}
 
   defp workspace_spec(other), do: other
 
@@ -289,6 +320,7 @@ defmodule Joseph.MCP.Tools do
   defp result({:ok, %{task: %Session{} = task, decision: decision, rule: rule}}),
     do: {:ok, %{task: task(task), decision: decision, rule: rule}}
 
+  defp result({:ok, %Workspace{} = workspace}), do: {:ok, %{workspace: workspace(workspace)}}
   defp result({:ok, %Input{} = input}), do: {:ok, %{input: input(input)}}
   defp result({:ok, %Event{} = event}), do: {:ok, %{event: event(event)}}
   defp result({:ok, tasks}) when is_list(tasks), do: {:ok, %{tasks: Enum.map(tasks, &task/1)}}
@@ -315,7 +347,7 @@ defmodule Joseph.MCP.Tools do
   defp workspace(nil), do: nil
 
   defp workspace(%Workspace{} = w),
-    do: Map.take(w, [:id, :type, :path, :repo, :branch, :removed_at])
+    do: Map.take(w, [:id, :type, :path, :repo, :branch, :vault_path, :promoted_at, :removed_at])
 
   defp event(%Event{} = e),
     do: Map.take(e, [:seq, :type, :sender, :device, :payload, :inserted_at])
@@ -329,6 +361,29 @@ defmodule Joseph.MCP.Tools do
   defp message({:invalid_branch, name}), do: "#{name} is not a valid branch name"
   defp message(:repo_required), do: "a repo workspace needs the repository's name"
   defp message(:invalid_workspace), do: "workspace must be an object with a type"
+  defp message(:name_required), do: "a named workspace needs a name"
+
+  defp message({:invalid_workspace_name, name}),
+    do:
+      "#{inspect(name)} is not a name for a workspace: use parts joined by /, each of " <>
+        "letters, digits, ., _ and -, beginning with a letter or a digit"
+
+  defp message({:name_taken, name}),
+    do: "#{name} is taken: a workspace or a folder with that name, or one it overlaps, exists"
+
+  defp message(:no_workspace), do: "the task has no workspace"
+  defp message(:workspace_removed), do: "the task's workspace has been removed"
+
+  defp message(:workspace_in_use),
+    do: "a task is still at work in that workspace; wait for it to finish, or cancel it"
+
+  defp message({:not_scratch, type}),
+    do: "only a scratch workspace can be promoted, and this one is of type #{type}"
+
+  defp message({:file, path, reason}) when is_atom(reason),
+    do: "#{path}: #{:file.format_error(reason)}"
+
+  defp message({:file, path, reason}) when is_binary(reason), do: "#{path}: #{reason}"
 
   defp message({:unsupported_workspace_type, type}),
     do: "workspaces of type #{type} are not supported yet"

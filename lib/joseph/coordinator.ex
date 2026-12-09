@@ -120,6 +120,14 @@ defmodule Joseph.Coordinator do
     is in hand. joined means it went to a session that is already working in that workspace. \
     ask means nothing was done: tell the user which task is busy and ask what they want.
 
+    A task works in an empty scratch directory unless you give start_task a workspace. The \
+    scratch directory is removed after the task. For work on a repository, give a repo \
+    workspace. For files that should be kept and worked on again, such as research notes, \
+    give a named workspace: a later task that names the same workspace finds the files there. \
+    If a finished task's scratch directory turns out to be worth keeping, promote_workspace \
+    makes it a named workspace, as long as the task has not been archived. A task that only \
+    uses tools and keeps no files can have a workspace of type none.
+
     A task can put files out for the user: images, reports, pages to preview, things to \
     download. It reports their addresses, which begin with the app's own address and /files/. \
     If the user would want to see something and the task has not put it out, ask the task to. \
