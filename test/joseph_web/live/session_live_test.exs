@@ -86,6 +86,19 @@ defmodule JosephWeb.SessionLiveTest do
     refute has_element?(view, "#input-form")
   end
 
+  test "the log has a button back to its end", %{conn: conn, task: task} do
+    {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
+
+    assert has_element?(view, "#events[phx-hook=ScrollBottom][data-jump=events-jump]")
+    assert has_element?(view, "#events-jump[phx-update=ignore]")
+    assert has_element?(view, "button#events-jump-button[inert][aria-label][data-label]")
+    assert has_element?(view, "#events-jump-button [data-count][hidden]")
+
+    {:ok, _} = Tasks.report_progress(task, "Half way there")
+    assert has_element?(view, "#events", "Half way there")
+    assert has_element?(view, "#events-jump-button")
+  end
+
   test "a message is queued for the session", %{conn: conn, task: task} do
     {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
 
