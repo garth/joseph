@@ -345,6 +345,10 @@ defmodule JosephWeb.JosephComponents do
 
   @doc "A workspace in a few words: the repository and branch, or the kind of area."
   def workspace_label(nil), do: nil
+
+  def workspace_label(%{type: "repo", lane: "direct", repo: repo, branch: branch}),
+    do: "#{repo} · #{branch || "default branch"} (direct)"
+
   def workspace_label(%{type: "repo", repo: repo, branch: branch}), do: "#{repo} · #{branch}"
   def workspace_label(%{type: "named", vault_path: "workspaces/" <> name}), do: name
   def workspace_label(%{type: type}), do: type
