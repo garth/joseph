@@ -7,10 +7,12 @@ defmodule Joseph.Harness.ClaudeCodeTest do
   alias Joseph.Harness.{ClaudeCode, Tmux}
   alias Joseph.Sessions.Session
 
+  # The files the tests read are moved into place whole, so that a test
+  # never reads one that is half written.
   @stand_in """
   #!/bin/sh
-  printf '%s\\n' "$@" > "$OUT/args"
-  env | grep '^JOSEPH_' > "$OUT/env"
+  printf '%s\\n' "$@" > "$OUT/args.part" && mv "$OUT/args.part" "$OUT/args"
+  env | grep '^JOSEPH_' > "$OUT/env.part" && mv "$OUT/env.part" "$OUT/env"
   [ -f "$OUT/screen" ] && cat "$OUT/screen"
   exec cat > "$OUT/input"
   """
@@ -77,7 +79,8 @@ defmodule Joseph.Harness.ClaudeCodeTest do
     %{dir: dir, session: session, context: context}
   end
 
-  defp wait_for(fun, attempts \\ 50) do
+  # Polls for up to ten seconds, which only a failing test waits out.
+  defp wait_for(fun, attempts \\ 200) do
     case fun.() do
       falsy when falsy in [nil, false] and attempts > 0 ->
         Process.sleep(50)
@@ -95,6 +98,14 @@ defmodule Joseph.Harness.ClaudeCodeTest do
         _ -> nil
       end
     end)
+  end
+
+  # What the stand-in has been given to read. It arrives a line at a time,
+  # and the last line only after the Enter, so the wait is for all of it.
+  defp typed(dir, expected) do
+    path = Path.join(dir, "input")
+    wait_for(fn -> File.read(path) == {:ok, expected} end)
+    File.read!(path)
   end
 
   test "start launches claude with its session ID, MCP config, hooks and brief",
@@ -333,7 +344,7 @@ defmodule Joseph.Harness.ClaudeCodeTest do
     read(dir, "args")
 
     assert :ok = ClaudeCode.send(session, "Use the main branch.")
-    assert read(dir, "input") == "Use the main branch.\n"
+    assert typed(dir, "Use the main branch.\n") == "Use the main branch.\n"
   end
 
   test "resume passes the native session ID", %{dir: dir, session: session, context: context} do
@@ -389,7 +400,15 @@ defmodule Joseph.Harness.ClaudeCodeTest do
       File.write!(Path.join(dir, "screen"), screen)
       {:ok, _} = ClaudeCode.start(session, nil, context)
       read(dir, "args")
-      assert wait_for(fn -> match?({:ok, text} when text != "", shown(session)) end)
+      # The whole screen, down to its last line, with the stand-in reading.
+      last = screen |> String.trim() |> String.split("\n") |> List.last() |> String.trim()
+
+      assert wait_for(fn ->
+               match?({:ok, text} when text != "", shown(session)) and
+                 String.ends_with?(elem(shown(session), 1), last)
+             end)
+
+      assert wait_for(fn -> File.exists?(Path.join(dir, "input")) end)
     end
 
     defp shown(session) do
@@ -400,7 +419,8 @@ defmodule Joseph.Harness.ClaudeCodeTest do
       start_showing(@working, context)
 
       assert :ok = ClaudeCode.interject(context.session, "One more thing.\n\nOn three lines.")
-      assert read(dir, "input") == "One more thing.\n\nOn three lines.\n"
+      whole = "One more thing.\n\nOn three lines.\n"
+      assert typed(dir, whole) == whole
     end
 
     test "types nothing while a permission prompt is showing", %{dir: dir} = context do

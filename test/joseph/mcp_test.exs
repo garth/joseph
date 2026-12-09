@@ -191,7 +191,7 @@ defmodule Joseph.MCPTest do
 
   describe "socket and bridge" do
     setup do
-      socket = Path.join(System.tmp_dir!(), "joseph-#{System.unique_integer([:positive])}.sock")
+      socket = socket_path()
       start_supervised!({MCP.Server, socket: socket})
       %{socket: socket}
     end

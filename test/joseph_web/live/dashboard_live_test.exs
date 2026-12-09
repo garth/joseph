@@ -424,7 +424,7 @@ defmodule JosephWeb.DashboardLiveTest do
     assert is_binary(device)
   end
 
-  defp wait_for(fun, attempts \\ 50) do
+  defp wait_for(fun, attempts \\ 250) do
     case fun.() do
       [] when attempts > 0 ->
         Process.sleep(20)
