@@ -59,9 +59,12 @@ defmodule Joseph.Harness.ClaudeCode do
   `Joseph.Harness.ClaudeCode.Transcript`), and the terminal as it stands
   from tmux (`screen/1`).
 
-  What is in use is read back at the end of each turn: the effort from
-  the `Stop` hook, which gives it, and the model from the last reply in
-  the transcript the hook names. Neither is documented as stable, so a
+  What is in use is read from the last reply in the transcript, where
+  Claude Code writes the model and the effort the reply was made with.
+  The server asks while a turn runs as well as at each hook, because a
+  worker that does its task in one turn completes before any hook that
+  ends a turn has run. The `Stop` hook also gives the effort, and that
+  wins when it is there. None of this is documented as stable, so a
   value that cannot be read is left unknown.
 
   Configuration, under `config :joseph, Joseph.Harness.ClaudeCode`:
@@ -207,14 +210,28 @@ defmodule Joseph.Harness.ClaudeCode do
   end
 
   @impl true
-  def in_use(_session, data) do
+  def in_use(session, data) do
+    reply = last_reply(transcript_path(session, data))
+    hook_effort = is_map(data["effort"]) && data["effort"]["level"]
+
     for {key, value} <- [
-          model: transcript_model(data["transcript_path"]),
-          effort: is_map(data["effort"]) && data["effort"]["level"]
+          model: reply[:model],
+          effort: if(text?(hook_effort), do: hook_effort, else: reply[:effort])
         ],
-        is_binary(value) and value != "",
+        text?(value),
         into: %{},
         do: {key, value}
+  end
+
+  defp text?(value), do: is_binary(value) and value != ""
+
+  # The transcript is looked for by the session's ID. The path a hook
+  # gives is used only when that finds nothing.
+  defp transcript_path(session, data) do
+    case Transcript.path(session) do
+      {:ok, path} -> path
+      _ -> data["transcript_path"]
+    end
   end
 
   # The `Stop` hook gives the text of the agent's final reply as
@@ -271,38 +288,41 @@ defmodule Joseph.Harness.ClaudeCode do
   # How much of the end of a transcript is searched for the last reply.
   @tail 256 * 1024
 
-  # The model that wrote the last reply in a Claude Code transcript.
-  defp transcript_model(path) when is_binary(path) do
+  # The model and effort of the last reply in a Claude Code transcript.
+  defp last_reply(path) when is_binary(path) do
     with ".jsonl" <- Path.extname(path),
          {:ok, %File.Stat{size: size}} <- File.stat(path),
          {:ok, file} <- File.open(path, [:read, :binary]) do
       try do
         case :file.pread(file, max(size - @tail, 0), @tail) do
-          {:ok, tail} when is_binary(tail) -> last_model(tail)
-          _ -> nil
+          {:ok, tail} when is_binary(tail) -> last_reply_in(tail)
+          _ -> %{}
         end
       after
         File.close(file)
       end
     else
-      _ -> nil
+      _ -> %{}
     end
   end
 
-  defp transcript_model(_path), do: nil
+  defp last_reply(_path), do: %{}
 
-  defp last_model(tail) do
+  defp last_reply_in(tail) do
     tail
     |> String.split("\n", trim: true)
     |> Enum.reverse()
-    |> Enum.find_value(fn line ->
+    |> Enum.find_value(%{}, fn line ->
       with true <- String.contains?(line, ~s("assistant")),
            {:ok, %{"type" => "assistant", "message" => %{"model" => model}} = entry} <-
              Jason.decode(line),
            true <- is_binary(model) and entry["isSidechain"] != true,
            # A reply Claude Code made up itself names no real model.
            false <- String.starts_with?(model, "<") do
-        model
+        # Claude Code itself reads the effort of a reply this way: the one
+        # set for that turn alone when there is one, and the session's
+        # otherwise.
+        %{model: model, effort: entry["perTurnEffort"] || entry["effort"]}
       else
         _ -> nil
       end

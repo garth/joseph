@@ -79,6 +79,26 @@ defmodule JosephWeb.DashboardLiveTest do
     assert has_element?(view, "a#task-#{task.id}-link .hero-command-line-mini")
   end
 
+  test "the conversation has a button back to its end", %{conn: conn} do
+    session = coordinator()
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    assert has_element?(view, "#messages[phx-hook=ScrollBottom][data-jump=messages-jump]")
+    assert has_element?(view, "#messages-jump[phx-update=ignore]")
+    # The hook shows the button; until then it is out of reach.
+    assert has_element?(view, "button#messages-jump-button[inert][aria-label][data-label]")
+    assert has_element?(view, "#messages-jump-button [data-count][hidden]")
+
+    # Only what others say is counted as new, so the user's own are marked.
+    view |> form("#message-form", message: %{body: "Fix ticket X"}) |> render_submit()
+    {:ok, _} = Tasks.notify_user(Sessions.get_session(session.id), "On it.")
+
+    assert has_element?(view, "#messages > [data-own]", "Fix ticket X")
+    assert has_element?(view, "#messages > :not([data-own])", "On it.")
+    refute has_element?(view, "#messages > [data-own]", "On it.")
+    assert has_element?(view, "#messages-jump-button")
+  end
+
   test "an empty message is not sent", %{conn: conn} do
     session = coordinator()
     {:ok, view, _html} = live(conn, ~p"/")

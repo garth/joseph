@@ -33,6 +33,9 @@ defmodule Joseph.MCP.Tools do
           "already working in that workspace, and the result's input.state says how far " <>
           "it has got, as for send_to_task) or ask (nothing was done; ask the user what " <>
           "they want). " <>
+          "For work on a repository, the workspace's lane says whether the task works " <>
+          "on a branch of its own or directly on the default branch; the repository's " <>
+          "git mode decides what is allowed. " <>
           "Give harness, model or effort only when the user or your guidance calls for " <>
           "it; whatever you leave out takes the configured default. A session keeps " <>
           "the harness, model and effort it was launched with, so a request that would " <>
@@ -72,7 +75,23 @@ defmodule Joseph.MCP.Tools do
                 "that only uses tools and keeps no files give type none.",
             properties: %{
               type: %{type: "string", enum: ["scratch", "repo", "named", "none"]},
-              repo: %{type: "string", description: "Name of a configured repository."},
+              repo: %{
+                type: "string",
+                description: "Name of a configured repository. list_repos gives the names."
+              },
+              lane: %{
+                type: "string",
+                enum: ["branch", "direct"],
+                description:
+                  "For a repo workspace, how the task works on the repository. branch: " <>
+                    "on a branch of its own, ending with a pull request. direct: on the " <>
+                    "default branch, one task at a time, ending with a push to it and no " <>
+                    "pull request. The repository's git mode, which list_repos gives, " <>
+                    "says what is allowed. In mode mixed you choose, and a task gets " <>
+                    "branch when you leave this out. In mode branch only branch is " <>
+                    "allowed, and in mode direct only direct: asking for the other is " <>
+                    "refused and nothing starts. Leave it out in those two modes."
+              },
               name: %{
                 type: "string",
                 description:
@@ -82,8 +101,10 @@ defmodule Joseph.MCP.Tools do
               branch: %{
                 type: "string",
                 description:
-                  "Branch to work on, such as WEB-12-fix-login. It is created if it " <>
-                    "does not exist. Defaults to one named after the task."
+                  "On the branch lane, the branch to work on, such as WEB-12-fix-login. " <>
+                    "It is created if it does not exist, from the remote's default " <>
+                    "branch as it is now. Defaults to one named after the task. It " <>
+                    "cannot be the default branch, and the direct lane takes none."
               }
             },
             required: ["type"]
@@ -108,7 +129,10 @@ defmodule Joseph.MCP.Tools do
           "now waits for a message, turn_failed for a task whose turn ended in an error " <>
           "and that now waits for a message, blocked for a task whose agent was waiting " <>
           "at a prompt in its terminal when last heard from, or stalled for a task in a " <>
-          "turn that has gone quiet.",
+          "turn that has gone quiet. For a task on a repository, workspace.lane is " <>
+          "branch (a branch of its own, in workspace.branch, and a pull request) or " <>
+          "direct (the repository's default branch, with no pull request), and " <>
+          "workspace.mode is the repository's git mode.",
       inputSchema: %{
         type: "object",
         properties: %{
@@ -245,7 +269,18 @@ defmodule Joseph.MCP.Tools do
           "answers, questions and summaries all go through it.",
       inputSchema: %{
         type: "object",
-        properties: %{message: %{type: "string", description: "Markdown text for the user."}},
+        properties: %{
+          message: %{type: "string", description: "Markdown text for the user."},
+          about: %{
+            type: "array",
+            items: @string,
+            description:
+              "What the message is about: the task_id of each task it concerns, or the " <>
+                "name of the repository or named workspace when there is no task yet. " <>
+                "The user sees the message in that project's colour. Give an empty list " <>
+                "for a message about no project."
+          }
+        },
         required: ["message"]
       }
     },
@@ -267,6 +302,20 @@ defmodule Joseph.MCP.Tools do
         },
         required: ["task_id", "name"]
       }
+    },
+    %{
+      name: "list_repos",
+      roles: [:coordinator, :ops],
+      description:
+        "List the repositories tasks may work on, each with its git mode. branch: every " <>
+          "task gets a branch of its own and ends with a pull request, and the default " <>
+          "branch is closed to tasks. direct: every task works on the default branch, " <>
+          "one at a time, and ends with a push to it. mixed: you choose for each task " <>
+          "with the workspace's lane in start_task, and a task gets a branch when you " <>
+          "do not say. lanes are the ones start_task accepts there and default_lane is " <>
+          "the one a task gets when you name none. The mode is set by the user in the " <>
+          "server's configuration, and you cannot change it.",
+      inputSchema: %{type: "object", properties: %{}}
     },
     %{
       name: "list_artefacts",
@@ -471,13 +520,16 @@ defmodule Joseph.MCP.Tools do
   defp run(caller, "archive_task", args),
     do: Tasks.archive_task(caller, args["task_id"], opts(args))
 
-  defp run(caller, "notify_user", args), do: Tasks.notify_user(caller, args["message"])
+  defp run(caller, "notify_user", args),
+    do: Tasks.notify_user(caller, args["message"], args["about"])
 
   defp run(_caller, "list_artefacts", args) do
     with {:ok, artefacts} <- Tasks.list_artefacts(args["task_id"]) do
       {:ok, {:artefacts, artefacts}}
     end
   end
+
+  defp run(_caller, "list_repos", _args), do: {:ok, {:repos, Workspaces.repos()}}
 
   defp run(caller, "promote_workspace", args),
     do: Tasks.promote_workspace(caller, args["task_id"], args["name"])
@@ -508,7 +560,13 @@ defmodule Joseph.MCP.Tools do
   defp workspace_spec(nil), do: nil
 
   defp workspace_spec(%{} = spec),
-    do: %{type: spec["type"], repo: spec["repo"], branch: spec["branch"], name: spec["name"]}
+    do: %{
+      type: spec["type"],
+      repo: spec["repo"],
+      branch: spec["branch"],
+      lane: spec["lane"],
+      name: spec["name"]
+    }
 
   defp workspace_spec(other), do: other
 
@@ -538,6 +596,8 @@ defmodule Joseph.MCP.Tools do
   defp result({:ok, %Workspace{} = workspace}), do: {:ok, %{workspace: workspace(workspace)}}
   defp result({:ok, %Input{} = input}), do: {:ok, %{input: input(input)}}
   defp result({:ok, %Event{} = event}), do: {:ok, %{event: event(event)}}
+
+  defp result({:ok, {:repos, repos}}), do: {:ok, %{repos: Enum.map(repos, &repo/1)}}
 
   defp result({:ok, {:artefacts, artefacts}}),
     do: {:ok, %{artefacts: Enum.map(artefacts, &artefact/1)}}
@@ -611,8 +671,25 @@ defmodule Joseph.MCP.Tools do
 
   defp workspace(nil), do: nil
 
-  defp workspace(%Workspace{} = w),
-    do: Map.take(w, [:id, :type, :path, :repo, :branch, :vault_path, :promoted_at, :removed_at])
+  defp workspace(%Workspace{} = w) do
+    workspace =
+      Map.take(w, [:id, :type, :path, :repo, :branch, :vault_path, :promoted_at, :removed_at])
+
+    if w.type == "repo",
+      do: Map.merge(workspace, %{lane: w.lane || "branch", mode: Workspaces.repo_mode(w.repo)}),
+      else: workspace
+  end
+
+  defp repo(%{name: name, mode: mode}) do
+    {lanes, default} =
+      case mode do
+        "branch" -> {["branch"], "branch"}
+        "direct" -> {["direct"], "direct"}
+        _mixed -> {["branch", "direct"], "branch"}
+      end
+
+    %{name: name, mode: mode, lanes: lanes, default_lane: default}
+  end
 
   defp event(%Event{} = e),
     do: Map.take(e, [:seq, :type, :sender, :device, :payload, :inserted_at])
@@ -629,6 +706,39 @@ defmodule Joseph.MCP.Tools do
 
   # Read by the worker, which has to be able to act on it without looking
   # anything up.
+  defp message({:work_not_saved, %{lane: "direct", path: path, branch: branch} = details}) do
+    uncommitted =
+      case details.uncommitted do
+        [] ->
+          []
+
+        files ->
+          [
+            "- #{Tasks.count(files, "file")} with changes that are not committed: " <>
+              Tasks.some(files)
+          ]
+      end
+
+    unpushed =
+      if details.unpushed > 0,
+        do: [
+          "- #{Tasks.count(details.unpushed, "commit")} on #{branch} that the remote " <>
+            "does not have"
+        ],
+        else: []
+
+    "The task is not completed, because #{path} holds work that exists nowhere else:\n" <>
+      Enum.join(uncommitted ++ unpushed, "\n") <>
+      "\n\nCommit everything that belongs to the task on #{branch}, delete or ignore " <>
+      "what does not, and push it with git push origin #{branch}. If the push is " <>
+      "rejected because the remote has moved on, run git pull --rebase origin #{branch}, " <>
+      "settle any conflict, and push again. Do not force a push, and do not make a " <>
+      "branch or a pull request for this work. Then call complete_task again.\n\n" <>
+      "If the work cannot be committed and pushed at all, call complete_task again " <>
+      "with unpushed_reason saying why. The task then completes with the problem " <>
+      "recorded for the user."
+  end
+
   defp message({:work_not_saved, %{path: path, branch: branch} = details}) do
     uncommitted =
       case details.uncommitted do
@@ -748,5 +858,5 @@ defmodule Joseph.MCP.Tools do
     |> Enum.map_join("; ", fn {field, messages} -> "#{field} #{Enum.join(messages, ", ")}" end)
   end
 
-  defp message(other), do: inspect(other)
+  defp message(other), do: Workspaces.explain(other) || inspect(other)
 end
