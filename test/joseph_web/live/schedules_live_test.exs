@@ -6,6 +6,7 @@ defmodule JosephWeb.SchedulesLiveTest do
   alias Joseph.Auth
   alias Joseph.Paths
   alias Joseph.Schedules
+  alias Joseph.Schedules.Zone
 
   setup do
     Schedules.reload()
@@ -24,6 +25,8 @@ defmodule JosephWeb.SchedulesLiveTest do
   end
 
   defp from(conn, zone), do: put_connect_params(conn, %{"time_zone" => zone})
+
+  defp count(html, part), do: length(String.split(html, part)) - 1
 
   describe "the browser's time zone" do
     test "is taken from the connect params and kept with the device",
@@ -121,6 +124,52 @@ defmodule JosephWeb.SchedulesLiveTest do
       view |> element("#schedule-evening-zone-mine") |> render_click()
       assert Schedules.get("evening").tz == "America/Toronto"
       refute has_element?(view, "#schedule-evening-next-there")
+    end
+
+    test "offers the zones as one list for the page, searched from each card", %{conn: conn} do
+      write("evening", ~s(when: "0 21 * * *"\ntz: Europe/London))
+      write("morning", ~s(when: "0 7 * * *"\ntz: America/Toronto))
+      {:ok, view, _html} = conn |> from("America/Toronto") |> live(~p"/schedules")
+
+      # One list, whichever number of cards there are, with every zone the
+      # server takes and its offset.
+      assert view |> element("datalist#time-zones") |> render() |> count("<option") ==
+               length(Zone.names())
+
+      assert has_element?(view, ~s(#time-zones option[value="America/New_York"][label^="UTC-0"]))
+
+      for id <- ["evening", "morning"] do
+        assert has_element?(
+                 view,
+                 ~s(#schedule-#{id}-zone-picker[phx-hook=ZonePicker][data-zones=time-zones])
+               )
+
+        assert has_element?(
+                 view,
+                 ~s(input#schedule-#{id}-zone-input[role=combobox][aria-controls=schedule-#{id}-zone-options])
+               )
+      end
+
+      assert has_element?(view, "#schedule-evening-zone-input[value='Europe/London']")
+
+      # A name picked from the list, here one of the database's links.
+      view
+      |> form("#schedule-evening-zone-form", zone: %{tz: "US/Pacific"})
+      |> render_submit()
+
+      assert Schedules.get("evening").tz == "US/Pacific"
+      assert has_element?(view, "#schedule-evening-zone-input[value='US/Pacific']")
+    end
+
+    test "refuses a zone that is not in the list, sent by hand", %{conn: conn} do
+      write("evening", ~s(when: "0 21 * * *"\ntz: Europe/London))
+      {:ok, view, _html} = conn |> from("America/Toronto") |> live(~p"/schedules")
+
+      for bad <- ["new york", "america/new_york", "Mars/Olympus", ""] do
+        html = render_submit(view, "set_zone", %{"zone" => %{"id" => "evening", "tz" => bad}})
+        assert html =~ "is not a time zone"
+        assert Schedules.get("evening").tz == "Europe/London"
+      end
     end
 
     test "shows the model and effort a schedule's tasks run with", %{conn: conn} do
