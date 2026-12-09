@@ -60,6 +60,22 @@ defmodule Joseph.Schedules.ScheduleTest do
       assert schedule.prompt == "Do the thing."
     end
 
+    test "reads a model and effort, and allows them only with new-session" do
+      assert {:ok, %{model: "opus", effort: "high"}} =
+               Schedule.parse("nightly", file("every: 1d\nmodel: opus\neffort: high"))
+
+      assert {:ok, %{model: "default", effort: nil}} =
+               Schedule.parse("nightly", file("every: 1d\nmodel: default"))
+
+      assert problems(file("every: 1d\nmodel: 7")) == [
+               "model must be a name such as default, not 7"
+             ]
+
+      assert problems(file("every: 1d\naction: send-to-session\nsession: ops\neffort: low")) == [
+               "effort only goes with action: new-session"
+             ]
+    end
+
     test "reads a single time, with or without seconds" do
       assert {:ok, %{trigger: {:at, ~N[2026-12-20 09:00:00]}}} =
                Schedule.parse("once", file("at: 2026-12-20T09:00"))

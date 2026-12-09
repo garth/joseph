@@ -137,6 +137,16 @@ defmodule JosephWeb.SchedulesLive do
                 <span class="font-medium">{entry.repo}</span>
                 <span class="text-base-content/60">· {lane(entry)}</span>
               </dd>
+              <dt :if={entry.schedule.action == "new-session"} class="text-base-content/60">
+                Runs with
+              </dt>
+              <dd :if={entry.schedule.action == "new-session"} id={"#{dom_id}-settings"}>
+                <span :if={entry.schedule.harness} class="font-medium">
+                  {entry.schedule.harness} ·
+                </span>
+                <span id={"#{dom_id}-model"}>{setting("model", entry.schedule.model)}</span>
+                · <span id={"#{dom_id}-effort"}>{setting("effort", entry.schedule.effort)}</span>
+              </dd>
             </dl>
 
             <p
@@ -338,6 +348,12 @@ defmodule JosephWeb.SchedulesLive do
   end
 
   defp repo(%Schedule{}), do: %{repo: nil, mode: nil, lane: nil, lane_form: nil}
+
+  # A schedule's model or effort as its tasks are started with it.
+  defp setting(what, nil), do: "the configured #{what}"
+
+  defp setting(what, value),
+    do: if(value == "default", do: "the harness's #{what}", else: "#{what} #{value}")
 
   defp lanes do
     [

@@ -63,17 +63,21 @@ defmodule Joseph.Schedules do
 
   @doc """
   What stops the schedule's tasks from starting, as the repositories' git
-  modes stand now, in the words `start_task` uses: a lane that the
-  repository's mode does not allow, or a branch in a repository whose mode
-  is `direct`. `nil` when nothing does, and for a repository that is not
-  listed, which a firing reports.
+  modes and the harnesses stand now, in the words `start_task` uses: a
+  lane that the repository's mode does not allow, a branch in a
+  repository whose mode is `direct`, or a model or effort that the
+  schedule's harness (or the policy's default harness) does not take.
+  `nil` when nothing does, and for a repository that is not listed, which
+  a firing reports.
 
   `write/2` refuses a schedule that has one. A file can still come to have
-  one, written by hand or because the repository's mode was changed
-  later. Such a schedule stays in use, each firing fails and is reported,
+  one, written by hand or because the repository's mode or the harnesses
+  were changed later. Such a schedule stays in use, each firing fails and is reported,
   and the Schedules page and `list_schedules` show this text.
   """
-  def problem(%Schedule{workspace: %{type: "repo"} = spec}) do
+  def problem(%Schedule{} = schedule), do: lane_problem(schedule) || settings_problem(schedule)
+
+  defp lane_problem(%Schedule{workspace: %{type: "repo"} = spec}) do
     case Joseph.Workspaces.check_lane(spec) do
       {:ok, _lane} -> nil
       {:error, {:unknown_repo, _repo}} -> nil
@@ -81,7 +85,36 @@ defmodule Joseph.Schedules do
     end
   end
 
-  def problem(%Schedule{}), do: nil
+  defp lane_problem(%Schedule{}), do: nil
+
+  # The same check `Joseph.Tasks.delegate/2` makes before it starts a
+  # task, so a schedule that passes here can start one.
+  defp settings_problem(%Schedule{model: nil, effort: nil}), do: nil
+
+  defp settings_problem(%Schedule{} = schedule) do
+    harness = schedule.harness || default_harness()
+    model = Joseph.Harness.setting(schedule.model)
+    effort = Joseph.Harness.setting(schedule.effort)
+
+    case Joseph.Harness.check(harness, model, effort) do
+      :ok ->
+        nil
+
+      {:error, {:unknown_harness, name}} ->
+        "no harness called #{name} is configured. The harnesses are: " <>
+          Enum.join(Joseph.Harness.names(), ", ")
+
+      {:error, reason} ->
+        reason |> Joseph.Harness.refusal() |> String.trim_trailing(".")
+    end
+  end
+
+  defp default_harness do
+    case Joseph.Preferences.policy() do
+      {:ok, policy} -> policy.default_harness
+      {:error, _reason} -> %Joseph.Policy{}.default_harness
+    end
+  end
 
   defp allowed(schedule) do
     case problem(schedule) do
