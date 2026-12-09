@@ -138,13 +138,31 @@ defmodule JosephWeb.SessionLive do
               <div class="flex items-center gap-2 border-b border-white/10 px-3 py-1.5 text-xs text-white/70">
                 <span data-terminal-state class="flex items-center gap-1.5">Connecting</span>
                 <span data-terminal-size class="tabular-nums text-white/40"></span>
-                <button
-                  type="button"
-                  data-terminal-control
-                  class="ml-auto cursor-pointer rounded px-2 py-0.5 ring-1 ring-white/20 transition hover:bg-white/10"
-                >
-                  Take control
-                </button>
+                <div class="ml-auto flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-terminal-copy
+                    title="Copy what the program copied, or the selection, or the screen"
+                    class="cursor-pointer rounded px-2 py-0.5 ring-1 ring-white/20 transition hover:bg-white/10"
+                  >
+                    Copy
+                  </button>
+                  <button
+                    type="button"
+                    data-terminal-paste
+                    title="Paste the clipboard into the terminal"
+                    class="cursor-pointer rounded px-2 py-0.5 ring-1 ring-white/20 transition hover:bg-white/10"
+                  >
+                    Paste
+                  </button>
+                  <button
+                    type="button"
+                    data-terminal-control
+                    class="cursor-pointer rounded px-2 py-0.5 ring-1 ring-white/20 transition hover:bg-white/10"
+                  >
+                    Take control
+                  </button>
+                </div>
               </div>
               <div data-terminal-screen class="h-[32rem] overflow-auto p-2"></div>
             </div>
