@@ -114,7 +114,7 @@ vault/
   digests/       daily summaries as markdown
 ```
 
-- **Paths:** set per directory in the service config (`services.joseph.paths.*` on NixOS, a config file elsewhere).
+- **Paths:** set per directory in the service config (`services.joseph.paths.*` on NixOS, a config file elsewhere). So far the vault has one setting, `paths.vault` (`JOSEPH_VAULT_DIR`), and its folders are made inside it as they are first used.
 - **Kept out of the vault by default:** repo worktrees (git syncs them), the live database file, scratch space and container layers, secrets.
 - **Sync-friendly writes:** atomic (temp file, then rename) and one writer per folder, so external sync tools never see half-written files or create conflict copies. Workers get only their own folder writable.
 - **Inbox:** the server watches `inbox/`; a dropped file becomes an event for the coordinator.

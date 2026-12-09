@@ -52,6 +52,7 @@ let
         cfg.paths.scratch
         cfg.paths.workspaces
         cfg.paths.files
+        cfg.paths.vault
         (dirOf cfg.paths.database)
       ]
     } "$RELEASE_TMP"
@@ -148,6 +149,14 @@ in
         description = ''
           Where each session's files area is made: what its agent puts out
           for the user to open. The web app serves it at `/files`.
+        '';
+      };
+      vault = mkOption {
+        type = types.path;
+        default = "/var/lib/joseph/vault";
+        description = ''
+          The vault: what is worth keeping, such as named workspaces, each
+          kind in a folder of its own. Point a sync or backup tool at it.
         '';
       };
       config = mkOption {
@@ -253,6 +262,7 @@ in
         JOSEPH_SCRATCH_DIR = cfg.paths.scratch;
         JOSEPH_WORKSPACES_DIR = cfg.paths.workspaces;
         JOSEPH_FILES_DIR = cfg.paths.files;
+        JOSEPH_VAULT_DIR = cfg.paths.vault;
         JOSEPH_CONFIG_DIR = cfg.paths.config;
         JOSEPH_RUNTIME_DIR = "/run/joseph/sessions";
         JOSEPH_MCP_SOCKET = "/run/joseph/mcp.sock";

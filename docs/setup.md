@@ -52,6 +52,7 @@ Add the flake as an input of your host's flake and import the module:
 | `paths.scratch` | `/var/lib/joseph/scratch` | Where scratch areas are made. |
 | `paths.workspaces` | `/var/lib/joseph/workspaces` | Where git worktrees are made. |
 | `paths.files` | `/var/lib/joseph/files` | Where each task's files area is made. The web app serves it at `/files`. |
+| `paths.vault` | `/var/lib/joseph/vault` | The vault: what is worth keeping, each kind in a folder of its own. Point a sync or backup tool at it. |
 | `paths.config` | `/var/lib/joseph/config` | The folder that holds the coordinator's `AGENTS.md`. |
 | `repos` | `{ }` | The repositories tasks may work on, as name and path of a checkout the user can write to. |
 | `secretKeyBaseFile` | `null` | A file with the key that signs browser sessions and agents' tokens. When unset, a key is made on first start and kept in `/var/lib/joseph`. |
@@ -179,6 +180,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `DATABASE_PATH` | The SQLite database file. Required in a release. |
 | `JOSEPH_SCRATCH_DIR`, `JOSEPH_WORKSPACES_DIR` | Where scratch areas and worktrees are made. |
 | `JOSEPH_FILES_DIR` | Where each task's files area is made. Agents see their own folder under the same name. |
+| `JOSEPH_VAULT_DIR` | The vault. |
 | `JOSEPH_CONFIG_DIR` | The folder that holds `AGENTS.md`. |
 | `JOSEPH_RUNTIME_DIR` | Per-session files for harnesses. Nothing in it needs to outlive a reboot. |
 | `JOSEPH_MCP_SOCKET` | The Unix socket that the `joseph` command talks to. |
