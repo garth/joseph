@@ -1,0 +1,336 @@
+defmodule Joseph.Schedules.Scheduler do
+  @moduledoc """
+  Fires the schedules.
+
+  It keeps one row for each schedule (`Joseph.Schedules.State`) with the
+  instant of its next firing, in UTC, worked out by
+  `Joseph.Schedules.Timing` from the schedule's file. Every `:tick`
+  milliseconds (`config :joseph, :schedules, tick:`, a second unless set,
+  `nil` to leave the scheduler off) it looks for schedules whose instant
+  has come and fires them. It reads the clock as UTC and never the
+  machine's zone.
+
+  A schedule that is new, or whose file has changed, counts from the
+  moment it is read: its next firing is the first one after that. Pausing
+  and resuming are changes to the file, so a schedule that is resumed
+  does not catch up on what it missed while paused.
+
+  A firing with `action: new-session` delegates the schedule's text as a
+  brief, on the coordinator's behalf and through the delegation policy,
+  to a task whose `origin` is `schedule/<id>`. One with `action:
+  send-to-session` sends the text to the session named. Sent to the
+  coordinator, it goes as a `schedule_fired` report, so the coordinator
+  can tell it from what the user says.
+
+  The settings, as far as they are carried out here:
+
+    * `missed` is about a firing whose instant passed more than a minute
+      ago, which means the server was not running then. `skip` drops it,
+      `run-once` fires once for however many were missed, and `run-all`
+      fires once for each.
+    * `overlap: skip` drops a firing while the task the schedule started
+      last has not ended. `queue` and `parallel` both hand the firing to
+      the delegation policy, whose `max_concurrent` and `when_busy` decide
+      whether it waits.
+    * `report` is for the coordinator, which is told what it means.
+
+  A firing that fails is reported to the coordinator as `schedule_failed`,
+  and after three in a row the schedule is paused in its file.
+  """
+
+  use GenServer
+
+  require Logger
+
+  import Ecto.Query
+
+  alias Joseph.Coordinator
+  alias Joseph.Repo
+  alias Joseph.Schedules
+  alias Joseph.Schedules.{Schedule, State, Timing, Zone}
+  alias Joseph.Sessions
+  alias Joseph.Sessions.Session
+  alias Joseph.Tasks
+
+  @late_after 60
+  @max_failures 3
+
+  def start_link(tick) do
+    GenServer.start_link(__MODULE__, tick, name: __MODULE__)
+  end
+
+  @impl true
+  def init(tick) do
+    Process.send_after(self(), :tick, tick)
+    {:ok, tick}
+  end
+
+  @impl true
+  def handle_info(:tick, tick) do
+    try do
+      run()
+    rescue
+      error -> Logger.error("The scheduler failed: " <> Exception.message(error))
+    end
+
+    Process.send_after(self(), :tick, tick)
+    {:noreply, tick}
+  end
+
+  @doc """
+  Gives every schedule that is new or changed its next firing, counted
+  from `now`, and fires nothing. Safe to call from anywhere, so that a
+  schedule just written has its next firing at once.
+  """
+  def plan(now \\ DateTime.utc_now()) do
+    states = states()
+
+    for schedule <- Schedules.list(),
+        stale?(schedule, states[schedule.id]),
+        do: plan(schedule, now)
+
+    :ok
+  end
+
+  @doc """
+  One round: plans what is new, then fires what is due at `now`. Returns
+  `{id, outcome}` for each schedule that came due. Only the scheduler's
+  own process calls this while the server runs; tests call it with a time
+  of their choosing.
+  """
+  def run(now \\ DateTime.utc_now()) do
+    states = states()
+
+    for schedule <- Schedules.list(),
+        outcome = step(schedule, states[schedule.id], now),
+        outcome != nil,
+        do: {schedule.id, outcome}
+  end
+
+  @doc "The instant `schedule` fires next as things stand at `now`, or `nil`."
+  def next_run(schedule, state, now \\ DateTime.utc_now())
+  def next_run(%Schedule{paused: true}, _state, _now), do: nil
+
+  def next_run(%Schedule{} = schedule, state, now) do
+    if stale?(schedule, state), do: Timing.next(schedule, now), else: state.next_run_at
+  end
+
+  defp states, do: State |> Repo.all() |> Map.new(&{&1.id, &1})
+
+  defp stale?(_schedule, nil), do: true
+  defp stale?(schedule, state), do: state.version != schedule.version
+
+  defp step(schedule, state, now) do
+    cond do
+      stale?(schedule, state) ->
+        plan(schedule, now)
+        nil
+
+      schedule.paused or state.next_run_at == nil ->
+        nil
+
+      DateTime.compare(state.next_run_at, now) == :gt ->
+        nil
+
+      true ->
+        due(schedule, state, now)
+    end
+  end
+
+  defp plan(schedule, now) do
+    next = if schedule.paused, do: nil, else: usec(Timing.next(schedule, now))
+    now = usec(now)
+
+    Repo.insert!(
+      %State{id: schedule.id, version: schedule.version, next_run_at: next},
+      on_conflict: [set: [version: schedule.version, next_run_at: next, updated_at: now]],
+      conflict_target: :id
+    )
+  end
+
+  defp due(schedule, state, now) do
+    late? = DateTime.diff(now, state.next_run_at) > @late_after
+
+    cond do
+      late? and schedule.missed == "skip" ->
+        record(schedule, state, now, now, "missed", nil)
+
+      schedule.action == "new-session" and schedule.overlap == "skip" and running?(state) ->
+        record(schedule, state, now, now, "skipped_overlap", nil)
+
+      true ->
+        # A firing on time counts the next from its own instant, so that
+        # an interval does not drift by the length of a tick.
+        from = if late? and schedule.missed != "run-all", do: now, else: state.next_run_at
+
+        case fire(schedule, state.next_run_at) do
+          {:ok, outcome, session_id} -> record(schedule, state, now, from, outcome, session_id)
+          {:error, reason} -> failed(schedule, state, now, from, reason)
+        end
+    end
+  end
+
+  defp running?(%State{last_session_id: nil}), do: false
+
+  defp running?(%State{last_session_id: id}) do
+    case Sessions.get_session(id) do
+      %Session{} = session -> not Session.closed?(session)
+      nil -> false
+    end
+  end
+
+  defp fire(%Schedule{action: "new-session"} = schedule, _due) do
+    with {:ok, coordinator} <- Coordinator.ensure_started(),
+         {:ok, result} <-
+           Tasks.delegate(coordinator, %{
+             brief: schedule.prompt,
+             name: schedule.id,
+             harness: schedule.harness,
+             workspace: schedule.workspace,
+             origin: origin(schedule)
+           }) do
+      case result.decision do
+        # Nothing was done: the workspace is busy and the policy says to ask.
+        "ask" -> {:ok, "skipped_busy", nil}
+        "joined" -> {:ok, "joined", nil}
+        decision -> {:ok, decision, result.task.id}
+      end
+    end
+  end
+
+  defp fire(%Schedule{action: "send-to-session"} = schedule, due) do
+    with {:ok, session} <- target(schedule.session),
+         {:ok, _input} <-
+           Sessions.send_input(session.id, %{
+             body: body(schedule, session, due),
+             sender: origin(schedule)
+           }) do
+      {:ok, "sent", nil}
+    end
+  end
+
+  defp origin(schedule), do: "schedule/" <> schedule.id
+
+  defp target("coordinator"), do: Coordinator.ensure_started()
+
+  defp target(name) do
+    by_id =
+      case Ecto.UUID.cast(name) do
+        {:ok, id} -> Sessions.get_session(id)
+        :error -> nil
+      end
+
+    by_name =
+      from s in Session,
+        where: s.name == ^name and s.status not in ^Session.closed_statuses(),
+        order_by: [desc: s.created_at],
+        limit: 1
+
+    case by_id || Repo.one(by_name) do
+      %Session{} = session -> {:ok, session}
+      nil -> {:error, {:no_session, name}}
+    end
+  end
+
+  # The coordinator gets a report, as it does from a task, so that it can
+  # tell the schedule's text from the user's own words.
+  defp body(schedule, %Session{kind: "coordinator"}, due) do
+    Jason.encode!(
+      %{
+        type: "schedule_fired",
+        schedule: %{id: schedule.id, report: schedule.report},
+        payload: %{message: schedule.prompt, due: Zone.describe(due, zone(schedule))}
+      },
+      pretty: true
+    )
+  end
+
+  defp body(schedule, _session, _due), do: schedule.prompt
+
+  defp zone(%Schedule{trigger: {:every, _}}), do: user_zone()
+  defp zone(%Schedule{trigger: {:at, %DateTime{}}}), do: user_zone()
+  defp zone(%Schedule{tz: zone}), do: zone
+
+  defp user_zone, do: Sessions.coordinator() |> Zone.of_user() |> elem(0)
+
+  defp record(schedule, state, now, from, outcome, session_id) do
+    fired? = outcome not in ~w(missed skipped_overlap skipped_busy)
+
+    state
+    |> Ecto.Changeset.change(%{
+      next_run_at: usec(Timing.next(schedule, from)),
+      last_run_at: if(fired?, do: usec(now), else: state.last_run_at),
+      last_session_id: session_id || state.last_session_id,
+      last_outcome: outcome,
+      failure_count: if(fired?, do: 0, else: state.failure_count)
+    })
+    |> Repo.update!()
+
+    note(schedule, if(fired?, do: "schedule_fired", else: "schedule_skipped"), %{
+      outcome: outcome,
+      task_id: session_id
+    })
+
+    outcome
+  end
+
+  defp failed(schedule, state, now, from, reason) do
+    failures = state.failure_count + 1
+    pause? = failures >= @max_failures
+    error = error(reason)
+
+    state
+    |> Ecto.Changeset.change(%{
+      next_run_at: usec(Timing.next(schedule, from)),
+      last_run_at: usec(now),
+      last_outcome: "failed: " <> String.slice(error, 0, 200),
+      failure_count: failures
+    })
+    |> Repo.update!()
+
+    Logger.warning("Schedule #{schedule.id} could not fire: #{error}")
+    if pause?, do: Schedules.set(schedule.id, "paused", true)
+
+    with %Session{} = coordinator <- Sessions.coordinator(),
+         false <- Session.closed?(coordinator) do
+      Sessions.send_input(coordinator.id, %{
+        body:
+          Jason.encode!(
+            %{
+              type: "schedule_failed",
+              schedule: %{id: schedule.id},
+              payload: %{error: error, failures: failures, paused: pause?}
+            },
+            pretty: true
+          ),
+        sender: origin(schedule)
+      })
+    end
+
+    "failed"
+  end
+
+  # Every firing and every firing that was dropped is an event in the
+  # coordinator's log, when there is a coordinator to have one.
+  defp note(schedule, type, payload) do
+    with %Session{} = coordinator <- Sessions.coordinator(),
+         false <- Session.closed?(coordinator) do
+      Sessions.append_event(coordinator.id, %{
+        type: type,
+        sender: origin(schedule),
+        payload: Map.put(payload, :schedule, schedule.id)
+      })
+    end
+
+    :ok
+  end
+
+  # The table keeps microseconds, and an instant worked out from a clock
+  # time has none.
+  defp usec(nil), do: nil
+  defp usec(%DateTime{microsecond: {value, _precision}} = at), do: %{at | microsecond: {value, 6}}
+
+  defp error({:no_session, name}), do: "no open session is called #{name}"
+  defp error(reason) when is_binary(reason), do: reason
+  defp error(reason), do: inspect(reason)
+end

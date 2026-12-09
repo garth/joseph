@@ -148,7 +148,7 @@ defmodule Joseph.Schedules.ScheduleTest do
         assert problem =~ "every must be a time"
       end
 
-      for at <- ["tomorrow", "2026-12-20", "2026-12-20T09:00Z", "2026-13-40T09:00"] do
+      for at <- ["tomorrow", "2026-12-20", "2026-12-20T09:00+01:00", "2026-13-40T09:00"] do
         assert [problem] = problems(file("at: #{at}"))
         assert problem =~ "at must be a date and time"
       end
@@ -196,6 +196,26 @@ defmodule Joseph.Schedules.ScheduleTest do
         assert [problem] = problems(file("every: 6h\nworkspace: #{yaml}"))
         assert problem =~ message
       end
+    end
+
+    test "refuses a cron expression that means nothing and a zone that does not exist" do
+      for cron <- ["61 7 * * *", "0 7 * * FUNDAY", "0 7 32 * *"] do
+        assert [problem] = problems(file("when: \"#{cron}\""))
+        assert problem =~ "when must be a cron expression"
+      end
+
+      for zone <- ["Europe/Londn", "Toronto", "EST5EDT4"] do
+        assert [problem] = problems(file("every: 6h\ntz: #{zone}"))
+        assert problem =~ "tz must be the name of a time zone in the IANA database"
+      end
+    end
+
+    test "reads an at that ends in Z as an instant in UTC" do
+      assert {:ok, schedule} = Schedule.parse("x", file("at: 2026-12-20T14:00:00Z"))
+      assert schedule.trigger == {:at, ~U[2026-12-20 14:00:00Z]}
+
+      assert {:ok, schedule} = Schedule.parse("x", file("at: 2026-12-20T09:00"))
+      assert schedule.trigger == {:at, ~N[2026-12-20 09:00:00]}
     end
 
     test "reports every problem at once" do

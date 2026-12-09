@@ -1,0 +1,155 @@
+defmodule JosephWeb.SchedulesLiveTest do
+  use JosephWeb.ConnCase
+
+  import Phoenix.LiveViewTest
+
+  alias Joseph.Auth
+  alias Joseph.Paths
+  alias Joseph.Schedules
+
+  setup do
+    Schedules.reload()
+
+    on_exit(fn ->
+      File.rm_rf!(Paths.get(:vault))
+      Schedules.reload()
+    end)
+
+    :ok
+  end
+
+  defp write(id, front_matter) do
+    {:ok, schedule} = Schedules.write(id, "---\n#{front_matter}\n---\nDo the thing.\n")
+    schedule
+  end
+
+  defp from(conn, zone), do: put_connect_params(conn, %{"time_zone" => zone})
+
+  describe "the browser's time zone" do
+    test "is taken from the connect params and kept with the device",
+         %{conn: conn, device: device} do
+      assert Auth.time_zone(device.id) == nil
+
+      {:ok, view, _html} = conn |> from("America/Toronto") |> live(~p"/schedules")
+
+      assert Auth.time_zone(device.id) == "America/Toronto"
+      assert has_element?(view, "#viewer-zone", "America/Toronto")
+    end
+
+    test "is taken on every page, not only this one", %{conn: conn, device: device} do
+      {:ok, _view, _html} = conn |> from("Europe/Paris") |> live(~p"/settings")
+      assert Auth.time_zone(device.id) == "Europe/Paris"
+    end
+
+    test "is taken again when the page says it has changed", %{conn: conn, device: device} do
+      {:ok, view, _html} = conn |> from("America/Toronto") |> live(~p"/schedules")
+
+      view
+      |> element("#app")
+      |> render_hook("visibility", %{"visible" => true, "time_zone" => "Europe/Lisbon"})
+
+      assert Auth.time_zone(device.id) == "Europe/Lisbon"
+    end
+
+    test "is left as it was when the browser sends something that is no zone",
+         %{conn: conn, device: device} do
+      {:ok, _view, _html} = conn |> from("America/Toronto") |> live(~p"/schedules")
+
+      for bad <- ["<script>", "-05:00", "", nil, 5] do
+        {:ok, view, _html} = conn |> from(bad) |> live(~p"/schedules")
+        assert Auth.time_zone(device.id) == "America/Toronto"
+
+        # The page still works, and so does the event that carries it.
+        view
+        |> element("#app")
+        |> render_hook("visibility", %{"visible" => true, "time_zone" => bad})
+
+        assert has_element?(view, "#schedules")
+      end
+
+      assert Auth.time_zone(device.id) == "America/Toronto"
+    end
+
+    test "is not needed for the page to open", %{conn: conn, device: device} do
+      {:ok, view, _html} = live(conn, ~p"/schedules")
+      assert has_element?(view, "#schedules-empty")
+      assert Auth.time_zone(device.id) == nil
+    end
+  end
+
+  describe "the list" do
+    test "names each schedule's zone, and gives the time there when it is not the viewer's",
+         %{conn: conn} do
+      write("evening", ~s(when: "0 21 * * *"\ntz: Europe/London))
+      write("local", ~s(when: "0 7 * * *"\ntz: America/Toronto))
+      write("often", "every: 30m")
+
+      {:ok, view, _html} = conn |> from("America/Toronto") |> live(~p"/schedules")
+
+      assert has_element?(view, "#schedule-evening-zone", "Europe/London")
+      # The instant goes out in UTC for the browser to put in its own zone.
+      assert has_element?(view, "time#schedule-evening-next-at[phx-hook=LocalTime][datetime$=Z]")
+      assert has_element?(view, "#schedule-evening-next-there", ~r/21:00 (GMT|BST) there/)
+
+      assert has_element?(view, "#schedule-local-zone", "America/Toronto")
+      refute has_element?(view, "#schedule-local-next-there")
+
+      refute has_element?(view, "#schedule-often-zone")
+      refute has_element?(view, "#schedule-often-zone-form")
+      assert has_element?(view, "time#schedule-often-next-at")
+    end
+
+    test "changes a schedule's zone, and refuses a name that is no zone", %{conn: conn} do
+      write("evening", ~s(when: "0 21 * * *"\ntz: Europe/London))
+      {:ok, view, _html} = conn |> from("America/Toronto") |> live(~p"/schedules")
+
+      view
+      |> form("#schedule-evening-zone-form", zone: %{tz: "Mars/Olympus"})
+      |> render_submit()
+
+      assert Schedules.get("evening").tz == "Europe/London"
+
+      view
+      |> form("#schedule-evening-zone-form", zone: %{tz: "Australia/Sydney"})
+      |> render_submit()
+
+      assert %{tz: "Australia/Sydney", trigger: {:cron, "0 21 * * *"}} = Schedules.get("evening")
+      assert has_element?(view, "#schedule-evening-zone", "Australia/Sydney")
+      assert has_element?(view, "#schedule-evening-next-there", ~r/21:00 AE[DS]T there/)
+
+      # The button that offers the viewer's own zone.
+      view |> element("#schedule-evening-zone-mine") |> render_click()
+      assert Schedules.get("evening").tz == "America/Toronto"
+      refute has_element?(view, "#schedule-evening-next-there")
+    end
+
+    test "pauses and resumes", %{conn: conn} do
+      write("evening", ~s(when: "0 21 * * *"\ntz: Europe/London))
+      {:ok, view, _html} = live(conn, ~p"/schedules")
+
+      view |> element("#schedule-evening-pause") |> render_click()
+      assert Schedules.get("evening").paused
+      assert has_element?(view, "#schedule-evening-paused")
+      refute has_element?(view, "#schedule-evening-next-at")
+
+      view |> element("#schedule-evening-pause") |> render_click()
+      refute Schedules.get("evening").paused
+      assert has_element?(view, "#schedule-evening-next-at")
+    end
+
+    test "shows files that are not schedules", %{conn: conn} do
+      dir = Path.join(Paths.get(:vault), "schedules")
+      File.mkdir_p!(dir)
+      File.write!(Path.join(dir, "lost.md"), "---\nevery: 1h\ntz: Atlantis/Capital\n---\nGo.\n")
+      Schedules.reload()
+
+      {:ok, view, _html} = live(conn, ~p"/schedules")
+      assert has_element?(view, "#schedule-problems", "lost.md")
+    end
+
+    test "is linked from the header", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/")
+      assert has_element?(view, "#nav-schedules")
+    end
+  end
+end

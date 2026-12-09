@@ -416,6 +416,10 @@ defmodule Joseph.MCP.Tools do
     }
   ]
 
+  # The schedule tools are kept in a module of their own.
+  @schedule_tools Joseph.MCP.ScheduleTools.names()
+  @tools @tools ++ Joseph.MCP.ScheduleTools.definitions()
+
   @doc "The tool definitions `caller` may use, in the shape `tools/list` returns."
   def list(%Session{} = caller) do
     role = MCP.role(caller)
@@ -553,6 +557,11 @@ defmodule Joseph.MCP.Tools do
 
   defp run(caller, "fail_task", args), do: Tasks.fail_task(caller, args["reason"])
 
+  defp run(caller, name, args) when name in @schedule_tools do
+    with {:ok, result} <- Joseph.MCP.ScheduleTools.run(caller, name, args),
+         do: {:ok, {:schedules, result}}
+  end
+
   # An argument that is there and says something, or nil.
   defp text(value) when is_binary(value), do: if(String.trim(value) == "", do: nil, else: value)
   defp text(_value), do: nil
@@ -597,6 +606,8 @@ defmodule Joseph.MCP.Tools do
   defp result({:ok, %Input{} = input}), do: {:ok, %{input: input(input)}}
   defp result({:ok, %Event{} = event}), do: {:ok, %{event: event(event)}}
 
+  # The schedule tools shape their own results.
+  defp result({:ok, {:schedules, result}}), do: {:ok, result}
   defp result({:ok, {:repos, repos}}), do: {:ok, %{repos: Enum.map(repos, &repo/1)}}
 
   defp result({:ok, {:artefacts, artefacts}}),
@@ -858,5 +869,7 @@ defmodule Joseph.MCP.Tools do
     |> Enum.map_join("; ", fn {field, messages} -> "#{field} #{Enum.join(messages, ", ")}" end)
   end
 
+  # A refusal already written out for the agent to read.
+  defp message(text) when is_binary(text), do: text
   defp message(other), do: Workspaces.explain(other) || inspect(other)
 end

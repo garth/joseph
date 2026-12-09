@@ -305,8 +305,8 @@ versions, run the tests, and open a PR if they pass.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `when`, `every` or `at` | none; give exactly one | A cron expression of five fields, an interval such as `6h`, `30m` or `1d`, or one date and time, written without an offset. |
-| `tz` | `Etc/UTC` | The time zone `when` and `at` are read in. |
+| `when`, `every` or `at` | none; give exactly one | A cron expression of five fields, an interval such as `6h`, `30m` or `1d`, or one date and time. A date and time with no offset is a time on the clock in `tz`; one that ends in `Z` is an instant in UTC. |
+| `tz` | `Etc/UTC` | The time zone `when` and `at` are read in, by its IANA name. It has to be a zone the time zone database has. See [Time zones](#time-zones). |
 | `action` | `new-session` | `new-session` starts a task with the text as its brief. `send-to-session` sends the text to the session named by `session`. |
 | `session` | | The session to send to. Needed with `send-to-session`, and only allowed there. |
 | `workspace`, `harness` | what `AGENTS.md` says | Where and in what a new session runs, as for any task. Only with `new-session`. |
@@ -317,9 +317,45 @@ versions, run the tests, and open a PR if they pass.
 
 Add, edit or delete a file at any time. Joseph reads the folder again every five seconds, so there is nothing to restart and nothing to rebuild; schedules are never part of the NixOS configuration. The files may equally arrive through whatever syncs the vault.
 
-A file that cannot be read as a schedule is left out, and the server's log says why, with every problem found in the file (`journalctl -u joseph` on NixOS). The other schedules are not affected, and the file is taken up again once it is mended. Any other key in the front matter counts as a problem, so a misspelt one is caught. Every `.md` file in the folder is taken for a schedule; files of other kinds, and names that begin with a dot, are ignored.
+A file that cannot be read as a schedule is left out, and the server's log says why, with every problem found in the file (`journalctl -u joseph` on NixOS). The Schedules page lists such files too. The other schedules are not affected, and the file is taken up again once it is mended. Any other key in the front matter counts as a problem, so a misspelt one is caught. Every `.md` file in the folder is taken for a schedule; files of other kinds, and names that begin with a dot, are ignored.
 
-Schedules do not fire yet. Joseph reads and checks the files, and the scheduler that runs them is still to be built. Until it is, a cron expression and a zone name are checked for their shape only.
+You do not have to write the files yourself. Ask Joseph: "run the dependency check every weekday at 07:30", "remind me at nine tonight to call the vet", "in two hours, look at the build again". The coordinator makes the schedule with its `create_schedule` tool and tells you when it will next run. It can also list, pause, resume and delete schedules. The Schedules page (the clock in the header) shows them all, with a button to pause each.
+
+### Time zones
+
+The server keeps time in UTC. Every instant it stores is UTC and every calculation is done there, whatever time zone the machine is set to. Nothing about scheduling reads the machine's zone, so you do not have to change it.
+
+Your own zone comes from your browser. Each page tells the server the browser's zone by its IANA name, such as `America/Toronto`, when it connects and again whenever you come back to it. A name is used because an offset such as `-05:00` is wrong for half the year. The server keeps the zone last reported by each logged-in browser.
+
+When you ask for something at a time on the clock, that time is in your zone:
+
+- The coordinator passes the time on as you said it and never converts it. The server places it in the zone of the browser your last message came from. If that message came from no browser, it uses the zone a browser reported most recently.
+- If you name a zone or a place ("21:00 London time"), that zone is used.
+- The zone is written into the schedule's file as `tz`, and the coordinator tells you the next run as your clock will show it, with the zone.
+- If no browser has reported a zone yet, a schedule that goes by the clock is refused and the coordinator asks which zone you mean. Set `JOSEPH_DEFAULT_TIME_ZONE` to an IANA name to give the server a zone for that case.
+
+A schedule keeps the zone it was made in. "21:00" in `America/Toronto` fires at 21:00 in Toronto in winter and in summer, and it still does when you open Joseph from another country. To move a schedule, change its zone on the Schedules page, edit `tz` in its file, or ask the coordinator. The same times on the clock then apply in the new zone.
+
+`every` is a plain interval and counts seconds, so `1d` is 24 hours even on a night when the clocks change. An `at` that ends in `Z`, such as `2026-12-20T14:00:00Z`, is an instant in UTC. Neither has a zone, and "in two hours" is stored as such an instant. A file with no `tz` is in UTC.
+
+On the two days a year when a zone's clocks change:
+
+- A time that the clocks skip when they go forward (02:30 on a night when 02:00 becomes 03:00) fires once, at the moment of the change.
+- A time that comes twice when the clocks go back (01:30 on a night when 02:00 becomes 01:00) fires once, at the first of the two. A cron expression whose hour is `*` or `*/n` fires in both hours, because it asks for every hour that passes.
+
+The Schedules page shows each next and last run in your browser's zone, like every other time in the web app. It names the schedule's own zone, and when that differs from your browser's it gives the time there as well.
+
+The zone rules come from the IANA time zone database, built into Joseph through the `tz` package. It needs no network and does not use the machine's copy of the database. Governments change their rules a few times a year, and a new release of the data reaches Joseph when the package is updated: `mix deps.update tz`, then the new `hash` in `nix/package.nix`, then a rebuild.
+
+### What the scheduler does
+
+The scheduler looks once a second for schedules that are due. A schedule that is new, or whose file has changed, counts from the moment the server reads it, so a paused schedule that is resumed does not make up for what it missed.
+
+- `action: new-session` starts a task through the delegation policy, as if the coordinator had started it. The task's origin is `schedule/<id>`, and its report goes to the coordinator.
+- `action: send-to-session` sends the text to the session named by `session`, by name or ID. `session: coordinator` sends it to the coordinator as a report, which is how a reminder reaches you.
+- `missed` applies to a run whose time passed more than a minute ago, which means the server was not running. `skip` drops it, `run-once` runs once however many were missed, and `run-all` runs once for each.
+- `overlap: skip` drops a run while the task from the run before has not ended. `queue` and `parallel` both hand the run to the delegation policy, where `max_concurrent` and `when_busy` decide whether it waits. A queue kept by the scheduler itself is not built yet.
+- A run that cannot start is reported to the coordinator. After three in a row the schedule is paused in its file.
 
 ### Git modes
 
@@ -429,6 +465,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_SCRATCH_DIR`, `JOSEPH_WORKSPACES_DIR` | Where scratch areas and worktrees are made. |
 | `JOSEPH_FILES_DIR` | Where each task's files area is made. Agents see their own folder under the same name. |
 | `JOSEPH_VAULT_DIR` | The vault. |
+| `JOSEPH_DEFAULT_TIME_ZONE` | The IANA name of the zone to make a schedule in when no browser has reported one, such as `America/Toronto`. Without it such a schedule is refused until a zone is known. |
 | `JOSEPH_CONFIG_DIR` | The folder that holds `AGENTS.md`. |
 | `JOSEPH_RUNTIME_DIR` | Per-session files for harnesses. Nothing in it needs to outlive a reboot. |
 | `JOSEPH_MCP_SOCKET` | The Unix socket that the `joseph` command talks to. |

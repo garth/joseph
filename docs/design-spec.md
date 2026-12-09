@@ -285,7 +285,16 @@ Exactly one of `when`, `every` and `at` is needed, and so is the text below the 
 
 **What is restored.** The files hold the whole definition of each schedule, so restoring the vault restores the schedules. The `schedules` table holds only what the server works out as it runs (last and next run, failure count). If the database is restored too, that comes back with it; if not, the scheduler starts each schedule afresh from its file.
 
-*Built so far:* the file format, the checks, and the store that reads the folder and keeps up with it. The scheduler that fires schedules, the `schedules` table and the three tools are still to come, so a schedule in the folder is read and checked but never runs. Cron expressions and zone names are checked for shape only until the scheduler is there to say what they mean.
+*Built so far:* the file format and its checks, the store that reads the folder and keeps up with it, the scheduler, the `schedules` table, the tools (with `delete_schedule` beside the three) and a Schedules page in the web app. A cron expression has to be one cron understands and a zone one the time zone database has, or the file is not a schedule. Not built: digests, a queue for `overlap: queue` kept by the scheduler itself (it hands the firing to the delegation policy, as `parallel` does), a lower priority for scheduled runs, and the record of a schedule change in `config_changes`.
+
+**Time zones.** The server keeps every instant in UTC and does its arithmetic there. It never reads the machine's zone, so the machine may be set to any.
+
+- *Whose zone.* The user's zone is the browser's. Each page reports the browser's IANA zone name when it connects (a LiveView connect param) and again whenever it comes back on screen, and the server keeps the last report of each device with the time it was made. A name the zone database does not have is dropped and the earlier report stays. An offset is never used, because it is wrong after the clocks change.
+- *How it reaches a schedule.* The coordinator has no clock and no zone. It passes a time on as the user said it, and `create_schedule` places it: in the zone the call names (`time_zone`, for "21:00 London time"), or else the zone of the device that sent the last message in the coordinator's log, or else the zone reported most recently by any device, or else `JOSEPH_DEFAULT_TIME_ZONE`. With none of these a schedule that goes by the clock is refused, and the coordinator asks the user. The tool's result gives the zone, where it came from, the time now and the next firing, each as the clock shows it in that zone and in UTC. `list_schedules` gives the time now in the user's zone, which is how the coordinator learns the date.
+- *What is stored.* A schedule that names times on the clock (`when`, or an `at` with no offset) keeps the clock time and the zone's name in its file, and each firing is worked out from the two. So it fires at the same time on the clock in winter and in summer, and it does not move when the user opens the app from another zone. Changing `tz` moves it. `every` is a count of seconds and an `at` that ends in `Z` is an instant in UTC (what "in two hours" becomes); neither has a zone. The `schedules` table holds the next and last firing as instants in UTC.
+- *The days the clocks change.* A time the clocks skip when they go forward fires once, at the moment of the change, which is the first instant after it that exists. A time that comes twice when the clocks go back fires once, at the first. A cron expression whose hour field begins with `*` fires in both of the repeated hours, since it asks for every hour that passes.
+- *The database.* The IANA data comes with the `tz` package and is compiled into the release, so it needs neither the network nor the machine's own copy. Updating the package brings a new release of the data.
+- *Display.* The web app sends instants in UTC and the browser shows them in its own zone. The Schedules page names each schedule's zone and, when that is not the viewer's, gives the time there as well.
 
 **Reporting.** Scheduled tasks carry `origin: schedule/<id>`. The coordinator applies the schedule's `report` setting with the user's interrupt rules and presence. A schedule that fails repeatedly pauses itself and the coordinator reports it. Scheduled runs count towards `max_concurrent` and can run at lower priority than user-started tasks.
 
@@ -302,7 +311,7 @@ The bridge lasts as long as its agent and outlives the server. Claude Code does 
 | User | `notify_user`, `ask_user` | Coordinator only |
 | Worker reporting | `report_progress`, `request_input`, `complete_task`, `fail_task` | Workers |
 | Workspaces | `promote_workspace`, `list_artefacts` | Coordinator |
-| Schedules | `create_schedule`, `list_schedules`, `pause_schedule` | Coordinator |
+| Schedules | `create_schedule`, `list_schedules`, `pause_schedule`, `delete_schedule` | Coordinator |
 | Memory | `get_memory`, `set_memory` | Coordinator |
 | Config | `get_config`, `list_config`, `diff_config`, `propose_change`, `apply_change`, `rollback`, `config_history` | Coordinator, UI |
 

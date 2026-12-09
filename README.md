@@ -28,9 +28,9 @@ The first part of Phase 2 (everyday use) is built too:
 - The vault, a directory for everything worth keeping, with atomic writes and one writer per folder
 - `named` workspaces, which live in the vault so that a later task finds the files an earlier one left, and `none` workspaces for tasks that keep no files. `promote_workspace` turns a finished task's scratch area into a named workspace
 - An artefact store in the vault: what a task names as artefacts when it completes is copied there, and `list_artefacts` shows it
-- Schedule files in the vault, which the server reads and checks. Nothing fires them yet
+- Schedules: files in the vault that the server reads, checks and fires. The coordinator makes them from what you say ("every weekday at 07:30"), in the time zone your browser reports, and a schedule keeps its zone through daylight-saving changes
 
-Claude Code is the only harness so far. The rest of Phase 2 is not built: the scheduler, the `schedules` table and the schedule tools, the `ops` session, messaging between sessions, inbox events, digests, the approvals UI and `ask_user`. The next section describes the design as a whole, including those parts. See [MVP scope and roadmap](docs/design-spec.md#mvp-scope-and-roadmap) for the later phases.
+Claude Code is the only harness so far. The rest of Phase 2 is not built: the `ops` session, messaging between sessions, inbox events, digests, the approvals UI and `ask_user`. The next section describes the design as a whole, including those parts. See [MVP scope and roadmap](docs/design-spec.md#mvp-scope-and-roadmap) for the later phases.
 
 ## How it fits together
 

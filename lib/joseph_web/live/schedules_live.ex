@@ -1,0 +1,277 @@
+defmodule JosephWeb.SchedulesLive do
+  @moduledoc """
+  The schedules: when each fires next and fired last, the time zone it
+  keeps, and buttons to pause it or move it to another zone.
+
+  Times are instants in UTC on the server, and the browser shows them in
+  its own zone (the `LocalTime` hook). A schedule that names times on the
+  clock has a zone of its own, which is always named. When that is not
+  the zone this browser reported, the time as the clock shows it there is
+  given beside the browser's.
+  """
+
+  use JosephWeb, :live_view
+
+  alias Joseph.Schedules
+  alias Joseph.Schedules.{Schedule, Scheduler, Zone}
+
+  @refresh :timer.seconds(30)
+
+  @impl true
+  def mount(_params, _session, socket) do
+    if connected?(socket) do
+      Schedules.subscribe()
+      Process.send_after(self(), :refresh, @refresh)
+    end
+
+    {:ok, socket |> assign(:page_title, "Schedules") |> load()}
+  end
+
+  @impl true
+  def render(assigns) do
+    ~H"""
+    <Layouts.app flash={@flash}>
+      <div class="mx-auto max-w-2xl space-y-6">
+        <div>
+          <h1 class="text-lg font-semibold tracking-tight">Schedules</h1>
+          <p id="viewer-zone" class="mt-1 text-sm text-base-content/70">
+            <%= if @viewer_zone do %>
+              Times are shown in this browser's time zone, <span class="font-medium">{@viewer_zone}</span>.
+            <% else %>
+              Times are shown in this browser's time zone.
+            <% end %>
+            A schedule keeps the zone it was made in, and does not move when you open Joseph somewhere else.
+          </p>
+        </div>
+
+        <ul id="schedules" phx-update="stream" class="space-y-3">
+          <li
+            id="schedules-empty"
+            class="hidden rounded-xl bg-base-100 p-5 text-sm text-base-content/70 ring-1 ring-base-300 only:block"
+          >
+            There are no schedules. Ask Joseph for one, such as "check the build every weekday at 07:30".
+          </li>
+          <li
+            :for={{dom_id, entry} <- @streams.schedules}
+            id={dom_id}
+            class="rounded-xl bg-base-100 p-5 ring-1 ring-base-300 transition hover:ring-base-content/20"
+          >
+            <div class="flex items-start gap-3">
+              <div class="min-w-0 flex-1">
+                <p class="flex flex-wrap items-center gap-2 font-medium">
+                  <span class="truncate">{entry.schedule.id}</span>
+                  <span
+                    :if={entry.schedule.paused}
+                    id={"#{dom_id}-paused"}
+                    class="rounded-full bg-warning/15 px-2 py-0.5 text-xs font-normal text-warning"
+                  >
+                    paused
+                  </span>
+                </p>
+                <p class="mt-0.5 text-sm text-base-content/70">
+                  <code class="rounded bg-base-200 px-1 py-0.5 text-xs">
+                    {trigger(entry.schedule)}
+                  </code>
+                  <span :if={entry.zone} id={"#{dom_id}-zone"} class="ml-1">
+                    in <span class="font-medium text-base-content">{entry.zone}</span>
+                  </span>
+                  <span :if={!entry.zone} class="ml-1">
+                    no time zone: it does not go by the clock
+                  </span>
+                </p>
+              </div>
+              <.action
+                id={"#{dom_id}-pause"}
+                phx-click="pause"
+                phx-value-id={entry.schedule.id}
+                phx-value-paused={to_string(!entry.schedule.paused)}
+              >
+                {if entry.schedule.paused, do: "Resume", else: "Pause"}
+              </.action>
+            </div>
+
+            <dl class="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
+              <dt class="text-base-content/60">Next</dt>
+              <dd id={"#{dom_id}-next"}>
+                <%= if entry.next_run_at do %>
+                  <.clock id={"#{dom_id}-next-at"} at={entry.next_run_at} />
+                  <span
+                    :if={entry.zone && entry.zone != @viewer_zone}
+                    id={"#{dom_id}-next-there"}
+                    class="text-base-content/60"
+                  >
+                    · {there(entry.next_run_at, entry.zone)}
+                  </span>
+                <% else %>
+                  <span class="text-base-content/60">
+                    {if entry.schedule.paused, do: "not while paused", else: "never again"}
+                  </span>
+                <% end %>
+              </dd>
+              <dt class="text-base-content/60">Last</dt>
+              <dd id={"#{dom_id}-last"}>
+                <%= if entry.last_run_at do %>
+                  <.clock id={"#{dom_id}-last-at"} at={entry.last_run_at} />
+                  <span
+                    :if={entry.zone && entry.zone != @viewer_zone}
+                    class="text-base-content/60"
+                  >
+                    · {there(entry.last_run_at, entry.zone)}
+                  </span>
+                  <span :if={entry.last_outcome} class="text-base-content/60">
+                    · {entry.last_outcome}
+                  </span>
+                <% else %>
+                  <span class="text-base-content/60">not yet</span>
+                <% end %>
+              </dd>
+            </dl>
+
+            <p class="mt-3 line-clamp-3 whitespace-pre-line text-sm text-base-content/80">
+              {entry.schedule.prompt}
+            </p>
+
+            <.form
+              :if={entry.zone}
+              for={entry.form}
+              id={"#{dom_id}-zone-form"}
+              phx-submit="set_zone"
+              class="mt-4 flex flex-wrap items-end gap-2 border-t border-base-300 pt-3"
+            >
+              <input type="hidden" name={entry.form[:id].name} value={entry.schedule.id} />
+              <div class="min-w-0 flex-1">
+                <label for={"#{dom_id}-zone-input"} class="block text-xs text-base-content/60">
+                  Time zone
+                </label>
+                <input
+                  id={"#{dom_id}-zone-input"}
+                  name={entry.form[:tz].name}
+                  value={entry.form[:tz].value}
+                  type="text"
+                  autocomplete="off"
+                  autocapitalize="off"
+                  spellcheck="false"
+                  placeholder="Europe/London"
+                  class="mt-1 w-full rounded-lg bg-base-200 px-3 py-2 text-base outline-none ring-1 ring-base-300 transition focus:bg-base-100 focus:ring-primary sm:text-sm"
+                />
+              </div>
+              <.action id={"#{dom_id}-zone-save"} type="submit">Change zone</.action>
+              <.action
+                :if={@viewer_zone && @viewer_zone != entry.zone}
+                id={"#{dom_id}-zone-mine"}
+                type="button"
+                phx-click="set_zone"
+                phx-value-id={entry.schedule.id}
+                phx-value-tz={@viewer_zone}
+                data-confirm={"Move #{entry.schedule.id} to #{@viewer_zone}? It will fire at the same times on the clock, there."}
+              >
+                Use this browser's
+              </.action>
+            </.form>
+          </li>
+        </ul>
+
+        <section
+          :if={@problems != []}
+          id="schedule-problems"
+          class="rounded-xl bg-error/10 p-5 text-sm ring-1 ring-error/30"
+        >
+          <h2 class="font-semibold text-error">Files that are not in use</h2>
+          <ul class="mt-2 space-y-2">
+            <li :for={{file, reasons} <- @problems} id={"problem-#{file}"}>
+              <code class="rounded bg-base-100 px-1 py-0.5 text-xs">{file}</code>
+              <span class="text-base-content/80">{Enum.join(reasons, "; ")}</span>
+            </li>
+          </ul>
+        </section>
+      </div>
+    </Layouts.app>
+    """
+  end
+
+  @impl true
+  def handle_event("pause", %{"id" => id, "paused" => paused}, socket) do
+    case Schedules.set(id, "paused", paused == "true") do
+      {:ok, _schedule} -> {:noreply, socket |> planned() |> load()}
+      {:error, reason} -> {:noreply, socket |> put_flash(:error, refusal(reason)) |> load()}
+    end
+  end
+
+  # From the form, or from the button that offers this browser's zone.
+  def handle_event("set_zone", params, socket) do
+    %{"id" => id, "tz" => zone} = Map.get(params, "zone", params)
+    zone = String.trim(zone)
+
+    cond do
+      not Zone.valid?(zone) ->
+        {:noreply,
+         put_flash(
+           socket,
+           :error,
+           "#{zone} is not a time zone. Names look like Europe/London or America/Toronto."
+         )}
+
+      true ->
+        case Schedules.set(id, "tz", zone) do
+          {:ok, _schedule} ->
+            {:noreply,
+             socket |> put_flash(:info, "#{id} is now in #{zone}.") |> planned() |> load()}
+
+          {:error, reason} ->
+            {:noreply, socket |> put_flash(:error, refusal(reason)) |> load()}
+        end
+    end
+  end
+
+  @impl true
+  def handle_info({:schedules_changed, _changes}, socket), do: {:noreply, load(socket)}
+
+  def handle_info(:refresh, socket) do
+    Process.send_after(self(), :refresh, @refresh)
+    {:noreply, load(socket)}
+  end
+
+  # Gives the changed schedule its next firing now, not at the next tick.
+  defp planned(socket) do
+    Scheduler.plan()
+    socket
+  end
+
+  defp load(socket) do
+    entries =
+      for entry <- Schedules.overview() do
+        zone = Schedules.zone(entry.schedule)
+
+        Map.merge(entry, %{
+          zone: zone,
+          form: to_form(%{"id" => entry.schedule.id, "tz" => zone}, as: "zone")
+        })
+      end
+
+    socket
+    |> assign(:viewer_zone, socket.assigns.current_device.time_zone)
+    |> assign(:problems, Enum.sort(Schedules.problems()))
+    |> stream(:schedules, entries, reset: true, dom_id: &"schedule-#{&1.schedule.id}")
+  end
+
+  defp trigger(%Schedule{trigger: {:cron, cron}}), do: cron
+  defp trigger(%Schedule{trigger: {:every, seconds}}), do: "every " <> Schedules.interval(seconds)
+
+  defp trigger(%Schedule{trigger: {:at, %DateTime{} = at}}),
+    do: "once at " <> DateTime.to_iso8601(at)
+
+  defp trigger(%Schedule{trigger: {:at, at}}),
+    do: "once at " <> Calendar.strftime(at, "%Y-%m-%d %H:%M")
+
+  # An instant as the clock shows it in the schedule's own zone.
+  defp there(at, zone) do
+    Calendar.strftime(Zone.local(at, zone), "%a %-d %b %H:%M %Z") <> " there"
+  end
+
+  defp refusal(:not_found), do: "That schedule is no longer there."
+
+  defp refusal({:invalid_schedule, problems}),
+    do: "The file is not a schedule: " <> Enum.join(problems, "; ")
+
+  defp refusal(_other), do: "The schedule's file could not be written."
+end
