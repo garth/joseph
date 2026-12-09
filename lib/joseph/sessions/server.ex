@@ -259,6 +259,9 @@ defmodule Joseph.Sessions.Server do
         reply({:error, {:unread_input, inputs}}, state)
 
       true ->
+        # A last look at what the agent ran with, before the session closes.
+        state = if to in Session.closed_statuses(), do: note_in_use(state, %{}), else: state
+
         {{session, lost}, state} =
           transact(state, fn state ->
             {lost, state} = if to == "failed", do: lose_inputs!(state, to), else: {[], state}
@@ -269,6 +272,12 @@ defmodule Joseph.Sessions.Server do
         Joseph.Tasks.report_undelivered(session, lost, to)
         reply({:ok, session}, maybe_deliver(state))
     end
+  end
+
+  # Asks the harness once what the session's agent runs with, or ran with.
+  def handle_call(:refresh_in_use, _from, state) do
+    state = note_in_use(state, %{})
+    reply({:ok, state.session}, state)
   end
 
   def handle_call({:set_pr_url, url, _meta}, _from, %{session: %{pr_url: url}} = state),
@@ -418,7 +427,7 @@ defmodule Joseph.Sessions.Server do
         _ -> state
       end
 
-    state = check_stall(state)
+    state = state |> check_stall() |> check_in_use()
     unless Session.closed?(state.session), do: schedule_agent_check()
     # Input the agent could not take a moment ago is tried again.
     {:noreply, maybe_deliver(state)}
@@ -697,7 +706,34 @@ defmodule Joseph.Sessions.Server do
     end
   end
 
+  # A signal with nothing in it still lets the harness look for itself.
+  defp note_in_use(state, nil), do: note_in_use(state, %{})
   defp note_in_use(state, _data), do: state
+
+  # How often a turn is asked what it runs with once both are known.
+  @in_use_interval :timer.seconds(30)
+
+  # Asks the harness what the agent runs with while a turn is going, so
+  # that it is known soon after the first reply and followed if it
+  # changes. A worker that does its task in one turn completes before any
+  # signal that ends a turn, so the signals alone would never show it.
+  # Until both values are known every check asks; after that one in a
+  # while does.
+  defp check_in_use(%{session: %Session{status: status} = session} = state)
+       when status in ["starting", "running"] and is_binary(session.native_session_id) do
+    now = System.monotonic_time(:millisecond)
+    known? = session.model_in_use != nil and session.effort_in_use != nil
+    interval = Application.get_env(:joseph, :in_use_interval, @in_use_interval)
+    asked_at = Map.get(state, :in_use_asked_at)
+
+    if known? and asked_at != nil and now - asked_at < interval do
+      state
+    else
+      state |> Map.put(:in_use_asked_at, now) |> note_in_use(%{})
+    end
+  end
+
+  defp check_in_use(state), do: state
 
   # Whether there is nothing to pass on: the session has said something
   # to the user since its last input was delivered, or no input has been

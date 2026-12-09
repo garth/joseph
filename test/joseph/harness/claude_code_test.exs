@@ -193,6 +193,56 @@ defmodule Joseph.Harness.ClaudeCodeTest do
     assert ClaudeCode.in_use(session, %{"effort" => "high"}) == %{}
   end
 
+  test "in_use finds the transcript by the session's ID and reads the effort of the last reply",
+       %{dir: dir, session: session} do
+    native_id = Ecto.UUID.generate()
+    session = %{session | native_session_id: native_id}
+    projects = Path.join(dir, "projects")
+    File.mkdir_p!(Path.join(projects, "-some-cwd"))
+    transcript = Path.join([projects, "-some-cwd", native_id <> ".jsonl"])
+
+    Application.put_env(
+      :joseph,
+      ClaudeCode,
+      Keyword.put(Application.get_env(:joseph, ClaudeCode), :projects_dir, projects)
+    )
+
+    write = fn lines ->
+      File.write!(transcript, Enum.map_join(lines, "\n", &Jason.encode!/1) <> "\n")
+    end
+
+    # The shape Claude Code 2.1.331 writes: the model inside the message,
+    # and the effort beside it.
+    reply = fn model, extra ->
+      Map.merge(%{type: "assistant", message: %{model: model, role: "assistant"}}, extra)
+    end
+
+    # No signal is needed, and no path from a hook.
+    assert ClaudeCode.in_use(session, %{}) == %{}
+
+    write.([reply.("claude-opus-5-5", %{effort: "high"})])
+    assert ClaudeCode.in_use(session, %{}) == %{model: "claude-opus-5-5", effort: "high"}
+
+    # The effort set for one turn is the one that reply was made with.
+    write.([
+      reply.("claude-opus-5-5", %{effort: "high"}),
+      reply.("claude-fable-5-2", %{effort: "high", perTurnEffort: "max"})
+    ])
+
+    assert ClaudeCode.in_use(session, %{}) == %{model: "claude-fable-5-2", effort: "max"}
+
+    # What the Stop hook says about the effort wins, and the path it gives
+    # is not the one read.
+    assert ClaudeCode.in_use(session, %{
+             "transcript_path" => Path.join(dir, "elsewhere.jsonl"),
+             "effort" => %{"level" => "low"}
+           }) == %{model: "claude-fable-5-2", effort: "low"}
+
+    # A reply with no effort beside it gives the model alone.
+    write.([reply.("claude-haiku-5-5", %{})])
+    assert ClaudeCode.in_use(session, %{}) == %{model: "claude-haiku-5-5"}
+  end
+
   test "a coordinator gets no tools of Claude Code's own",
        %{dir: dir, session: session, context: context} do
     assert {:ok, _} = ClaudeCode.start(session, nil, Map.put(context, :role, :coordinator))
