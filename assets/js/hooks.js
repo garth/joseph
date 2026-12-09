@@ -1,5 +1,7 @@
 // Small hooks for the dashboard and session pages.
 
+import {searchKey, matchZones} from "./zone_search"
+
 // Keeps a scrolling list at its end as items arrive, unless the reader
 // has scrolled back to look at something. It also stays at its end when
 // the list itself changes height, as it does when an on-screen keyboard
@@ -135,8 +137,91 @@ export const LocalTime = {
     const today = new Date().toDateString() === time.toDateString()
     const clock = time.toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})
     const day = time.toLocaleDateString([], {day: "numeric", month: "short"})
-    this.el.textContent = today ? clock : `${day} ${clock}`
     this.el.title = time.toLocaleString()
+    // `data-full` asks for the date and the time to the second in the text.
+    this.el.textContent = "full" in this.el.dataset ? this.el.title : today ? clock : `${day} ${clock}`
+  },
+}
+
+// A length of time in words: seconds in the first minute, then "12 min",
+// "1 h 05 min" and "2 d 3 h". `duration_label/1` on the server writes
+// the same, for the page as it first arrives.
+export const duration = (seconds) => {
+  const s = Math.max(Math.floor(seconds), 0)
+  if (s < 60) return `${s} s`
+  const m = Math.floor(s / 60)
+  if (m < 60) return `${m} min`
+  const h = Math.floor(m / 60)
+  if (h < 24) return `${h} h ${String(m % 60).padStart(2, "0")} min`
+  return `${Math.floor(h / 24)} d ${h % 24} h`
+}
+
+// How long a task has run. The server gives the start in `data-from` and,
+// once the task has ended, the end in `data-to`, both as UTC instants.
+// Without an end the text counts up here, each second in the first minute
+// and each minute after that, with nothing sent by the server. Every tick
+// works the time out again from the clock, so a tab that was asleep or a
+// page that lost its connection is right again at once.
+export const Elapsed = {
+  mounted() {
+    this.wake = () => document.visibilityState === "visible" && this.show()
+    document.addEventListener("visibilitychange", this.wake)
+    this.show()
+  },
+  updated() {
+    this.show()
+  },
+  reconnected() {
+    this.show()
+  },
+  destroyed() {
+    clearTimeout(this.timer)
+    document.removeEventListener("visibilitychange", this.wake)
+  },
+  show() {
+    clearTimeout(this.timer)
+    const from = new Date(this.el.dataset.from)
+    if (isNaN(from)) return
+    const to = this.el.dataset.to ? new Date(this.el.dataset.to) : null
+    const ended = to && !isNaN(to)
+    const elapsed = Math.max((ended ? to : new Date()) - from, 0)
+    const seconds = Math.floor(elapsed / 1000)
+    this.el.textContent = duration(seconds)
+    this.el.dateTime = `PT${seconds}S`
+    this.el.title = ended
+      ? `Started ${from.toLocaleString()}, ended ${to.toLocaleString()}`
+      : `Started ${from.toLocaleString()}`
+    if (ended) return
+    const step = elapsed < 60000 ? 1000 : 60000
+    this.timer = setTimeout(() => this.show(), step - (elapsed % step) + 20)
+  },
+}
+
+// The line on a task in a turn that has gone a while with no progress
+// note. The server gives when the task was last heard of (data-since) and
+// how long before the line shows (data-after); the count goes on here, so
+// nothing is pushed as it ticks. The words match no_note_text/1.
+export const NoteAge = {
+  mounted() {
+    this.show()
+    this.timer = setInterval(() => this.show(), 30_000)
+  },
+  updated() {
+    this.show()
+  },
+  destroyed() {
+    clearInterval(this.timer)
+  },
+  show() {
+    const since = new Date(this.el.dataset.since)
+    const after = Number(this.el.dataset.after)
+    if (isNaN(since) || isNaN(after)) return
+    const age = Date.now() - since.getTime()
+    const minutes = Math.max(Math.floor(age / 60_000), 0)
+    const span = minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`
+    const text = this.el.querySelector("[data-role=age]")
+    if (text) text.textContent = `No progress note for ${span}`
+    this.el.hidden = age < after
   },
 }
 
@@ -367,40 +452,84 @@ export const Composer = {
 
 // Shows a picture from the conversation full screen, in the same window.
 //
-// A picture in a message is a link to its file (a.file-image). A plain
-// click or Enter on it opens the dialog here; a click with Ctrl, Cmd or
-// Shift, or with the middle button, is left to the browser, which opens the
-// file as it would any link. The pictures come and go with the messages, so
-// the click is caught on the document.
+// A picture in a message is a link to its file (a.file-image), and so is a
+// link to a picture (a.file-view). A plain click or Enter on either opens
+// the dialog here; a click with Ctrl, Cmd or Shift, or with the middle
+// button, is left to the browser, which opens the file as it would any
+// link. The pictures come and go with the messages, so the click is caught
+// on the document.
 //
 // The dialog is a native modal one: the browser keeps the focus inside it
 // and the page behind out of reach. Its parent has phx-update="ignore", so
 // a change from the server leaves it open. It closes by its button, by
 // Escape and by a click on the dark part, and the focus goes back to the
-// picture that opened it. Escape is taken before LiveView hears of it, so
+// link that opened it. Escape is taken before LiveView hears of it, so
 // that it closes only the picture and not the tasks panel as well.
+//
+// The buttons at the sides and the left and right arrow keys step through
+// the pictures and picture links of the same message, in the order they
+// come in it. The message may change while the dialog is open, so they are
+// looked up again at each step.
+const PICTURE_LINKS = "a.file-image, a.file-view"
+
 export const ImageViewer = {
   mounted() {
     const dialog = this.el.querySelector("dialog")
     const image = dialog.querySelector("img")
     const original = dialog.querySelector("a")
     const stage = dialog.querySelector("[data-image-viewer-stage]")
+    const count = dialog.querySelector("[data-image-viewer-count]")
+    const steps = [...dialog.querySelectorAll("[data-image-viewer-step]")]
+    const closer = dialog.querySelector("[data-image-viewer-close]")
     this.dialog = dialog
+
+    // The links of the message the picture on show belongs to. A link that
+    // has left the page has no message, and stands alone.
+    const links = () => {
+      const link = this.current
+      const message = link && link.isConnected && link.closest(".markdown")
+      return message ? [...message.querySelectorAll(PICTURE_LINKS)] : [link]
+    }
+
+    const show = link => {
+      const picture = link.querySelector("img")
+      this.current = link
+      image.alt = picture ? picture.alt : link.textContent.trim()
+      image.src = link.href
+      original.href = link.href
+
+      const all = links()
+      const at = all.indexOf(link)
+      const focused = document.activeElement
+      count.hidden = all.length < 2
+      count.textContent = `${at + 1} / ${all.length}`
+      steps.forEach(button => {
+        button.hidden = all.length < 2
+        button.disabled = !all[at + Number(button.dataset.imageViewerStep)]
+      })
+      // A button that has just gone out of use cannot keep the focus.
+      if (steps.includes(focused) && (focused.disabled || focused.hidden)) {
+        (steps.find(button => !button.disabled && !button.hidden) || closer).focus()
+      }
+    }
+
+    const step = by => {
+      const all = links()
+      const next = all[all.indexOf(this.current) + by]
+      if (next) show(next)
+    }
 
     this.open = event => {
       if (event.defaultPrevented || event.button !== 0) return
       if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
-      const link = event.target.closest && event.target.closest("a.file-image")
+      const link = event.target.closest && event.target.closest(PICTURE_LINKS)
       // A browser without modal dialogs follows the link.
       if (!link || typeof dialog.showModal !== "function") return
       event.preventDefault()
       if (dialog.open) return
 
-      const picture = link.querySelector("img")
       this.opener = link
-      image.alt = picture ? picture.alt : ""
-      image.src = link.href
-      original.href = link.href
+      show(link)
       dialog.showModal()
     }
     document.addEventListener("click", this.open)
@@ -410,6 +539,7 @@ export const ImageViewer = {
     const closed = () => {
       const opener = this.opener
       this.opener = null
+      this.current = null
       image.removeAttribute("src")
       if (opener && opener.isConnected) opener.focus({preventScroll: true})
     }
@@ -427,18 +557,24 @@ export const ImageViewer = {
         event.stopPropagation()
         close()
       } else if (event.key === "Tab") {
-        const stops = [...dialog.querySelectorAll("a[href], button")]
+        const stops = [...dialog.querySelectorAll("a[href], button:not([disabled], [hidden])")]
         const edge = event.shiftKey ? stops[0] : stops[stops.length - 1]
         if (document.activeElement !== edge && dialog.contains(document.activeElement)) return
         event.preventDefault()
         stops[event.shiftKey ? stops.length - 1 : 0].focus()
+      } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+        event.preventDefault()
+        event.stopPropagation()
+        step(event.key === "ArrowLeft" ? -1 : 1)
       }
     }
     window.addEventListener("keydown", this.keys, true)
 
     dialog.addEventListener("click", event => {
       const button = event.target.closest("button")
-      if (button || event.target === dialog || event.target === stage) close()
+      if (button && button.dataset.imageViewerStep) step(Number(button.dataset.imageViewerStep))
+      else if (button || event.target === dialog || event.target === stage) close()
     })
 
     // The browser closes the dialog itself at times, as a phone's back
@@ -453,4 +589,251 @@ export const ImageViewer = {
     window.removeEventListener("keydown", this.keys, true)
     if (this.dialog.open) this.dialog.close()
   },
+}
+
+// A time zone field that searches the zones as the user types, on the
+// ARIA combobox pattern: the input keeps the focus, the list below it
+// shows the matches, Up and Down move through them, Enter takes one,
+// Escape closes the list, and a tap takes one too. The zones come from a
+// <datalist> rendered once for the page (named by data-zones), so the
+// cards share one copy; each option's label is the zone's offset now.
+//
+// The list lives in a phx-update="ignore" element, so a change from the
+// server leaves it alone, and updated() puts back the aria attributes the
+// server's copy of the input resets. Only a name from the list passes the
+// browser's check before the form is sent. The server checks it again.
+const zoneLists = new Map()
+const zonesFrom = id => {
+  if (!zoneLists.has(id)) {
+    const list = document.getElementById(id)
+    if (!list) return []
+    zoneLists.set(
+      id,
+      [...list.options].map(o => ({name: o.value, offset: o.label, key: searchKey(o.value)})),
+    )
+  }
+  return zoneLists.get(id)
+}
+
+export const ZonePicker = {
+  mounted() {
+    this.input = this.el.querySelector("input[role=combobox]")
+    this.zones = zonesFrom(this.el.dataset.zones)
+    this.known = new Set(this.zones.map(zone => zone.name))
+    this.matches = []
+    this.active = -1
+    this.expanded = false
+    this.typed = false
+
+    this.list = document.createElement("ul")
+    this.list.id = this.input.getAttribute("aria-controls")
+    this.list.setAttribute("role", "listbox")
+    this.list.setAttribute("aria-label", "Time zones")
+    this.list.className =
+      "absolute inset-x-0 top-full z-20 mt-1 max-h-64 overflow-y-auto overscroll-contain " +
+      "rounded-lg bg-base-100 p-1 text-sm shadow-lg ring-1 ring-base-300"
+    this.list.hidden = true
+    this.status = document.createElement("p")
+    this.status.className = "sr-only"
+    this.status.setAttribute("aria-live", "polite")
+    this.el.querySelector("[data-zone-options]").append(this.list, this.status)
+
+    this.input.addEventListener("input", () => {
+      this.typed = true
+      this.check()
+      this.show()
+    })
+    this.input.addEventListener("keydown", event => this.key(event))
+    this.input.addEventListener("blur", () => this.close())
+    // A press on the list would take the focus from the input and close it.
+    this.list.addEventListener("mousedown", event => event.preventDefault())
+    this.list.addEventListener("click", event => {
+      const option = event.target.closest("[data-index]")
+      if (option) this.choose(Number(option.dataset.index))
+    })
+    this.check()
+  },
+
+  updated() {
+    this.input.setAttribute("aria-expanded", String(this.expanded))
+    if (this.expanded && this.active >= 0) {
+      this.input.setAttribute("aria-activedescendant", this.optionId(this.active))
+    }
+    this.check()
+  },
+
+  key(event) {
+    switch (event.key) {
+      case "ArrowDown":
+        event.preventDefault()
+        if (this.expanded) this.move(1)
+        else this.show()
+        break
+      case "ArrowUp":
+        if (!this.expanded) return
+        event.preventDefault()
+        this.move(-1)
+        break
+      case "Enter":
+        if (!this.expanded || this.active < 0) return
+        event.preventDefault()
+        this.choose(this.active)
+        break
+      case "Escape":
+        if (!this.expanded) return
+        event.preventDefault()
+        event.stopPropagation()
+        this.close()
+        break
+    }
+  },
+
+  // Until the user types, the list is every zone with the current one
+  // marked, so it opens on where the schedule is now.
+  show() {
+    const value = this.input.value
+    this.matches = matchZones(this.zones, this.typed ? value : "")
+    this.active = this.typed ? -1 : this.matches.findIndex(zone => zone.name === value.trim())
+    this.render()
+    this.expanded = true
+    this.list.hidden = false
+    this.input.setAttribute("aria-expanded", "true")
+    this.status.textContent =
+      this.matches.length === 0
+        ? "No time zone matches."
+        : `${this.matches.length} time ${this.matches.length === 1 ? "zone matches" : "zones match"}.`
+    this.mark()
+  },
+
+  render() {
+    if (this.matches.length === 0) {
+      const none = document.createElement("li")
+      none.className = "px-3 py-2 text-base-content/60"
+      none.setAttribute("aria-hidden", "true")
+      none.textContent = "No time zone matches"
+      this.list.replaceChildren(none)
+      return
+    }
+    this.list.replaceChildren(
+      ...this.matches.map((zone, index) => {
+        const option = document.createElement("li")
+        option.id = this.optionId(index)
+        option.dataset.index = index
+        option.setAttribute("role", "option")
+        option.setAttribute("aria-selected", "false")
+        option.className =
+          "flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-md px-3 py-2 " +
+          "hover:bg-base-200 aria-selected:bg-primary/15 sm:min-h-0"
+        const name = document.createElement("span")
+        name.className = "min-w-0 break-words"
+        // A long name may break after a slash before it breaks in a word.
+        zone.name.split("/").forEach((part, at) => {
+          if (at > 0) name.append("/", document.createElement("wbr"))
+          name.append(part)
+        })
+        const offset = document.createElement("span")
+        offset.className = "shrink-0 text-xs tabular-nums text-base-content/60"
+        offset.textContent = zone.offset
+        option.append(name, offset)
+        return option
+      }),
+    )
+  },
+
+  move(by) {
+    if (this.matches.length === 0) return
+    const last = this.matches.length - 1
+    this.active = this.active < 0 ? (by > 0 ? 0 : last) : Math.min(last, Math.max(0, this.active + by))
+    this.mark()
+  },
+
+  mark() {
+    for (const selected of this.list.querySelectorAll("[aria-selected=true]")) {
+      selected.setAttribute("aria-selected", "false")
+    }
+    const option = this.active >= 0 && document.getElementById(this.optionId(this.active))
+    if (option) {
+      option.setAttribute("aria-selected", "true")
+      option.scrollIntoView({block: "nearest"})
+      this.input.setAttribute("aria-activedescendant", option.id)
+    } else {
+      this.input.removeAttribute("aria-activedescendant")
+    }
+  },
+
+  choose(index) {
+    const zone = this.matches[index]
+    if (!zone) return
+    this.input.value = zone.name
+    this.typed = false
+    this.check()
+    this.close()
+  },
+
+  close() {
+    this.expanded = false
+    this.active = -1
+    this.list.hidden = true
+    this.input.setAttribute("aria-expanded", "false")
+    this.input.removeAttribute("aria-activedescendant")
+  },
+
+  check() {
+    const value = this.input.value.trim()
+    const known = this.known.size === 0 || this.known.has(value)
+    this.input.setCustomValidity(known ? "" : "Pick a time zone from the list, such as Europe/London.")
+  },
+
+  optionId(index) {
+    return `${this.list.id}-${index}`
+  },
+}
+
+// The search in the tasks panel's header. The magnifying glass turns into
+// the search box at once, in the browser, so that the box takes the focus
+// inside the tap: a phone shows its keyboard only then. The server is told,
+// and draws the header the same way from then on. Closing, by the button or
+// Escape, empties the box, tells the server (which shows the whole list
+// again) and gives the focus back to the magnifying glass. Escape is taken
+// here, so that it closes the search and not the tasks panel as well.
+export const TaskSearch = {
+  mounted() {
+    const opener = () => this.el.querySelector("#tasks-search-open")
+    const input = () => this.el.querySelector("#tasks-search-input")
+
+    this.open = () => {
+      this.el.dataset.open = "true"
+      opener().setAttribute("aria-expanded", "true")
+      input().focus()
+      this.pushEvent("open_search", {})
+    }
+
+    this.close = () => {
+      input().value = ""
+      delete this.el.dataset.open
+      opener().setAttribute("aria-expanded", "false")
+      opener().focus()
+      this.pushEvent("close_search", {})
+    }
+
+    this.clicks = event => {
+      if (event.target.closest("#tasks-search-open")) this.open()
+      else if (event.target.closest("#tasks-search-close")) this.close()
+    }
+
+    this.keys = event => {
+      if (event.key !== "Escape" || !event.target.closest("#tasks-search")) return
+      event.preventDefault()
+      event.stopPropagation()
+      this.close()
+    }
+
+    this.el.addEventListener("click", this.clicks)
+    this.el.addEventListener("keydown", this.keys)
+  },
+
+  destroyed() {
+    this.el.removeEventListener("click", this.clicks)
+    this.el.removeEventListener("keydown", this.keys)
+  }
 }

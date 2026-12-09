@@ -1,7 +1,8 @@
 defmodule JosephWeb.SettingsLive do
   @moduledoc """
   The user's preferences: the model and effort of Joseph and of
-  tasks (`Joseph.Preferences`), the optional password, and the browsers
+  tasks and how much the user hears of tasks' progress
+  (`Joseph.Preferences`), the optional password, and the browsers
   that are logged in.
 
   A browser that logged in with a link from `joseph login` may set, change
@@ -27,6 +28,7 @@ defmodule JosephWeb.SettingsLive do
       |> assign(:form, password_form())
       |> load()
       |> load_agents()
+      |> assign_progress()
 
     {:ok, socket}
   end
@@ -52,6 +54,45 @@ defmodule JosephWeb.SettingsLive do
           <div class="mt-4 divide-y divide-base-300">
             <.agent_group :for={group <- @agents} group={group} />
           </div>
+        </section>
+
+        <section id="progress" class="rounded-xl bg-base-100 p-5 ring-1 ring-base-300">
+          <h2 class="text-sm font-semibold">Progress of tasks</h2>
+          <p class="mt-1 text-sm text-base-content/70">
+            How much Joseph tells you about tasks while they work. A task's latest progress note
+            is always on its card and page. Joseph can be asked to treat one task differently
+            when it starts it.
+          </p>
+          <.form
+            for={@progress_form}
+            id="progress-form"
+            phx-submit="progress_save"
+            class="mt-4 space-y-3"
+          >
+            <fieldset class="space-y-2">
+              <legend class="sr-only">How much you hear</legend>
+              <label
+                :for={{value, title, text} <- progress_choices()}
+                id={"progress-#{value}"}
+                class="flex cursor-pointer items-start gap-3 rounded-lg p-3 ring-1 ring-base-300 transition hover:bg-base-200 has-[:checked]:ring-primary"
+              >
+                <input
+                  type="radio"
+                  name={@progress_form[:level].name}
+                  value={value}
+                  checked={@progress_form[:level].value == value}
+                  class="mt-0.5 accent-[var(--color-primary)]"
+                />
+                <span class="min-w-0">
+                  <span class="block text-sm font-medium">{title}</span>
+                  <span class="block text-xs text-base-content/70">{text}</span>
+                </span>
+              </label>
+            </fieldset>
+            <div class="flex flex-wrap gap-2">
+              <.action id="progress-save" variant="primary" type="submit">Save</.action>
+            </div>
+          </.form>
         </section>
 
         <section id="password" class="rounded-xl bg-base-100 p-5 ring-1 ring-base-300">
@@ -345,6 +386,18 @@ defmodule JosephWeb.SettingsLive do
     end
   end
 
+  def handle_event("progress_save", %{"progress" => %{"level" => level}}, socket) do
+    socket =
+      case Preferences.put_progress(level) do
+        {:ok, _level} -> put_flash(socket, :info, "Saved. It applies to tasks at once.")
+        {:error, :invalid} -> socket
+      end
+
+    {:noreply, assign_progress(socket)}
+  end
+
+  def handle_event("progress_save", _params, socket), do: {:noreply, socket}
+
   def handle_event("set_password", %{"password" => params} = all, socket) do
     remove? = all["remove"] == "true"
 
@@ -580,6 +633,23 @@ defmodule JosephWeb.SettingsLive do
 
   defp launched(nil, what), do: "the harness's own choice of #{what}"
   defp launched(value, what), do: "#{what} #{value}"
+
+  defp assign_progress(socket) do
+    assign(socket, :progress_form, to_form(%{"level" => Preferences.progress()}, as: :progress))
+  end
+
+  defp progress_choices do
+    [
+      {"off", "Off",
+       "Joseph hears nothing of progress. You still hear when a task ends or needs you."},
+      {"important", "Important only",
+       "Joseph passes on notes a task marks as important, such as a change of plan, and " <>
+         "tells you when a task has worked a long time with no note. This is the default."},
+      {"all", "Everything",
+       "As important only, and Joseph also gets every routine note, a few minutes' " <>
+         "worth at a time, and gives you a line when there is something new."}
+    ]
+  end
 
   defp saved_text(:coordinator), do: "Saved. It applies from the next conversation."
   defp saved_text(:tasks), do: "Saved. It applies from the next task."

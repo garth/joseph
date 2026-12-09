@@ -137,6 +137,10 @@ defmodule Joseph.Harness.ClaudeCodeTest do
 
     assert command == "'/opt/joseph/bin/joseph' signal turn_ended"
 
+    # The browser does the wheel's arithmetic, so Claude Code is not to
+    # ramp the scrolling up on top of it.
+    assert settings["wheelScrollAccelerationEnabled"] == false
+
     assert Map.keys(settings["hooks"]) ==
              ~w(Notification PermissionRequest PreToolUse SessionStart Stop StopFailure
                 UserPromptSubmit)

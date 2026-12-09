@@ -195,6 +195,8 @@ defmodule Joseph.Schedules.Scheduler do
              brief: schedule.prompt,
              name: schedule.id,
              harness: schedule.harness,
+             model: schedule.model,
+             effort: schedule.effort,
              workspace: schedule.workspace,
              origin: origin(schedule)
            }) do
@@ -366,5 +368,12 @@ defmodule Joseph.Schedules.Scheduler do
 
   defp error({:no_session, name}), do: "no open session is called #{name}"
   defp error(reason) when is_binary(reason), do: reason
+  defp error({:unsupported, _, _, _, _} = reason), do: Joseph.Harness.refusal(reason)
+
+  defp error({:unknown_harness, name}),
+    do:
+      "no harness called #{name} is configured. The harnesses are: " <>
+        Enum.join(Joseph.Harness.names(), ", ")
+
   defp error(reason), do: Joseph.Workspaces.explain(reason) || inspect(reason)
 end
