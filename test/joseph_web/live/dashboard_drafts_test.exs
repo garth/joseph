@@ -24,10 +24,13 @@ defmodule JosephWeb.DashboardDraftsTest do
     {:ok, view, _html} = live(conn, ~p"/")
 
     # The box is the browser's, and the button is beside it inside the
-    # same outline, where the server can draw the count. The style sheet
-    # shows it only while the box is marked as holding text, so an empty
-    # box with nothing stashed has no button at all.
-    assert has_element?(view, "#message-box > #message-composer[phx-update=ignore] + #drafts")
+    # same outline, after the attach button, where the server can draw the
+    # count. The style sheet shows it only while the box is marked as
+    # holding text, so an empty box with nothing stashed has no button at all.
+    assert has_element?(
+             view,
+             "#message-box > #message-composer[phx-update=ignore] + #attach-files + #drafts"
+           )
 
     assert has_element?(
              view,

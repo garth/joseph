@@ -10,7 +10,8 @@ defmodule JosephWeb.AttachmentComponents do
 
     * `attach_form/1` anywhere outside the message's own form. It holds
       the file input, out of sight;
-    * `attach_button/1` beside the box;
+    * `attach_button/1` beside the box, or inside its outline with
+      `inline`;
     * `pending_attachments/1` as the first thing inside the message's form,
       which needs `flex-wrap`, with `data-has-attachments` on the form
       while `@uploads.attachments.entries` is not empty;
@@ -55,11 +56,14 @@ defmodule JosephWeb.AttachmentComponents do
 
   @doc """
   The button that opens the file chooser of the `attach_form/1` named by
-  `for`. It is 44 pixels each way, for a finger, and takes no more room in
-  its row than a 40 pixel one.
+  `for`. Beside the box it is 44 pixels each way, for a finger, and takes
+  no more room in its row than a 40 pixel one. With `inline` it sits inside
+  the box's outline at 32 pixels, the size of the stash button beside it,
+  so that the box keeps its height and the text gets the width.
   """
   attr :id, :string, required: true
   attr :for, :string, required: true
+  attr :inline, :boolean, default: false
   attr :class, :any, default: nil
 
   def attach_button(assigns) do
@@ -71,10 +75,13 @@ defmodule JosephWeb.AttachmentComponents do
       aria-label="Attach files"
       title="Attach files"
       class={[
-        "-my-0.5 grid size-11 shrink-0 cursor-pointer place-items-center rounded-lg",
-        "text-base-content/60 transition hover:bg-base-200 hover:text-base-content",
-        "active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-offset-2",
+        "grid shrink-0 cursor-pointer place-items-center text-base-content/60 transition",
+        "hover:text-base-content active:scale-[0.95] focus-visible:outline-2",
         "focus-visible:outline-primary",
+        if(@inline,
+          do: "my-1 size-8 rounded-md hover:bg-base-300 focus-visible:outline-offset-1",
+          else: "-my-0.5 size-11 rounded-lg hover:bg-base-200 focus-visible:outline-offset-2"
+        ),
         @class
       ]}
     >
