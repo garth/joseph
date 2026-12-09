@@ -424,10 +424,10 @@ defmodule JosephWeb.DashboardLive do
               upload={@uploads.attachments}
               notice={@attachment_notice}
             />
-            <.attach_button id="attach-files" for="attach-form" />
             <%!-- The box is the browser's to keep: it holds a draft and its own
-            height, which a change from the server must not undo. The stash
-            button is inside the box's outline, in a place that is kept for
+            height, which a change from the server must not undo. The attach
+            and stash buttons are inside the box's outline, so the text gets
+            the form's width. The stash button has a place that is kept for
             it whether it shows or not, so nothing moves when it changes.
             The server draws it, because it has the count; the browser marks
             the box with `has-text`, and app.css shows one button by that. --%>
@@ -448,14 +448,21 @@ defmodule JosephWeb.DashboardLive do
                   class="min-h-10 min-w-0 flex-1 resize-none overscroll-contain bg-transparent py-2 pl-3 pr-1 text-sm outline-none"
                 ></textarea>
               </div>
+              <.attach_button id="attach-files" for="attach-form" inline />
               <.drafts drafts={@drafts} open?={@drafts_open?} to_delete={@draft_to_delete} />
             </div>
             <%!-- Read out when it changes, so a screen reader hears that a
             draft was stashed and how many there are. --%>
             <span id="drafts-status" role="status" class="sr-only">{@drafts_status}</span>
-            <.action id="message-send" variant="primary" type="submit" class="h-10">
+            <.action
+              id="message-send"
+              variant="primary"
+              type="submit"
+              aria-label="Send"
+              title="Send"
+              class="size-10 shrink-0"
+            >
               <.icon name="hero-paper-airplane" class="size-4" />
-              <span class="sr-only sm:not-sr-only">Send</span>
             </.action>
           </.form>
           <.attach_form
