@@ -105,7 +105,10 @@ defmodule Joseph.MCP.Tools do
           "time its terminal showed anything new. A task that is running with a " <>
           "last_activity_at many minutes old is probably stuck. attention is null, or " <>
           "stopped_without_report for a task whose turn ended with no report and that " <>
-          "now waits for a message, or stalled for a task in a turn that has gone quiet.",
+          "now waits for a message, turn_failed for a task whose turn ended in an error " <>
+          "and that now waits for a message, blocked for a task whose agent was waiting " <>
+          "at a prompt in its terminal when last heard from, or stalled for a task in a " <>
+          "turn that has gone quiet.",
       inputSchema: %{
         type: "object",
         properties: %{

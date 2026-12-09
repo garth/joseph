@@ -37,6 +37,17 @@ defmodule Joseph.Sessions.Server do
   default, `nil` to turn the whole thing off), because a reply typed in
   while the turn was ending starts the next turn at once.
 
+  A turn that the harness says failed, as one that ends in an error from
+  the model's API does, leaves the session idle and is reported upstream
+  at once as `turn_failed`, with the error. Nothing is sent to the agent,
+  since another turn may fail the same way, and the report is made once
+  for each message somebody other than the server sent.
+
+  An agent that the harness says is waiting at a prompt in its terminal,
+  with no permission request open here for anyone to answer, is marked
+  `blocked` and reported upstream with what the harness said and the end
+  of the screen, once in a turn for each kind of prompt.
+
   A session in a turn whose log and terminal have both been quiet for
   `config :joseph, :stall_after` (ten minutes by default, `nil` for never)
   is marked `stalled` and reported upstream, once in a turn. Only a
@@ -65,7 +76,7 @@ defmodule Joseph.Sessions.Server do
   # Statuses in which the agent is waiting and the next input can be delivered.
   @ready ~w(idle waiting_input)
 
-  @signals ~w(ready turn_started turn_ended notification)
+  @signals ~w(ready turn_started turn_ended turn_failed notification)
 
   def start_link(session_id) do
     GenServer.start_link(__MODULE__, session_id, name: via(session_id))
@@ -129,14 +140,16 @@ defmodule Joseph.Sessions.Server do
     # A turn boundary means the agent is no longer waiting at a permission
     # prompt, however that came about.
     state =
-      if event in ["turn_started", "turn_ended"],
+      if event in ["turn_started", "turn_ended", "turn_failed"],
         do: expire_permissions(state, event),
         else: state
 
     # Whatever was typed in during the turn has been read by its end: Claude
-    # Code makes a message it has not taken up the start of its next turn.
+    # Code makes a message it has not taken up the start of its next turn. A
+    # coordinator's turn that failed is passed on the same way, and what
+    # the harness wrote last is then the error.
     state =
-      if event == "turn_ended",
+      if event in ["turn_ended", "turn_failed"],
         do: state |> relay_reply(data) |> settle_sent(),
         else: state
 
@@ -156,18 +169,15 @@ defmodule Joseph.Sessions.Server do
       event == "turn_ended" and status in ["starting", "running"] ->
         reply(:ok, state |> signal_status("idle", event) |> watch_unreported_stop(data))
 
+      event == "turn_failed" and status in ["starting", "running"] ->
+        reply(:ok, turn_failed(state, data))
+
       # The agent has finished its last turn, so its process can go.
-      event == "turn_ended" and Session.closed?(state.session) ->
+      event in ["turn_ended", "turn_failed"] and Session.closed?(state.session) ->
         reply(:ok, stop_harness(state))
 
       event == "notification" ->
-        {_event, state} =
-          transact(
-            state,
-            &insert_event!(&1, %{type: "harness_notification", payload: data || %{}})
-          )
-
-        reply(:ok, state)
+        reply(:ok, notified(state, data || %{}))
 
       true ->
         reply(:ok, state)
@@ -838,7 +848,100 @@ defmodule Joseph.Sessions.Server do
 
   # The `stopped_without_report` events written since the worker last got
   # a message from someone other than the server, oldest first.
-  defp stops_since_input(state) do
+  defp stops_since_input(state), do: since_input(state, "stopped_without_report")
+
+  ## A turn that failed
+
+  # The harness says the turn ended in an error, such as one from the
+  # model's API. The agent wrote no report and cannot be asked for one: a
+  # reminder would only start another turn that may fail the same way. So
+  # the session goes idle and the session upstream is told at once, with
+  # the error. As with a stop without a report, that happens once for each
+  # message someone other than the server sent, and later failures are
+  # only written down.
+  defp turn_failed(state, data) do
+    failure = Harness.turn_failure(state.session, data || %{})
+    earlier = since_input(state, "turn_failed")
+    report? = not Enum.any?(earlier, &(&1["action"] == "reported"))
+    times = count_events(state, "turn_failed", "reported") + 1
+
+    payload = %{
+      action: if(report?, do: "reported", else: "noted"),
+      error: failure.error,
+      message: clip(failure.message)
+    }
+
+    {event, state} =
+      transact(state, fn state ->
+        {_session, state} = change_status!(state, "idle", %{reason: "turn_failed"})
+        state = set_attention!(state, "turn_failed")
+        insert_event!(state, %{type: "turn_failed", payload: payload})
+      end)
+
+    if report? do
+      Joseph.Tasks.report_turn_failed(
+        state.session,
+        payload |> Map.delete(:action) |> Map.put(:times, times),
+        event.seq
+      )
+    end
+
+    maybe_deliver(state)
+  end
+
+  ## An agent waiting at a prompt in its terminal
+
+  # Every notification from the harness is written down. One that says the
+  # agent is waiting in its terminal for a person, while the session is in
+  # a turn and no permission request is open here for someone to answer,
+  # is a prompt nobody will see: the session is marked `blocked` and the
+  # session upstream is told, with what the harness said and the end of
+  # the screen. That happens once in a turn for each kind of prompt.
+  defp notified(state, data) do
+    {_event, state} =
+      transact(state, &insert_event!(&1, %{type: "harness_notification", payload: data}))
+
+    with %Session{status: status} when status in ["starting", "running"] <- state.session,
+         true <- state.permissions == %{},
+         %{kind: kind} = waiting <- Harness.waiting_at(state.session, data),
+         false <- blocked_this_turn?(state, kind) do
+      blocked(state, waiting)
+    else
+      _ -> state
+    end
+  end
+
+  defp blocked_this_turn?(state, kind) do
+    Repo.all(
+      from e in Event,
+        where:
+          e.session_id == ^state.session.id and e.type == "blocked" and
+            e.seq > ^(state.status_seq || 0),
+        select: e.payload
+    )
+    |> Enum.any?(&(&1["kind"] == kind))
+  end
+
+  defp blocked(state, waiting) do
+    payload = %{
+      kind: waiting.kind,
+      message: waiting.message,
+      screen: clip(Harness.screen_tail(state.session))
+    }
+
+    {event, state} =
+      transact(state, fn state ->
+        state = set_attention!(state, "blocked")
+        insert_event!(state, %{type: "blocked", payload: payload})
+      end)
+
+    Joseph.Tasks.report_blocked(state.session, payload, event.seq)
+    state
+  end
+
+  # The payloads of the events of `type` written since the session last
+  # got a message from someone other than the server, oldest first.
+  defp since_input(state, type) do
     id = state.session.id
 
     # An `input_delivered` written at the end of a turn repeats an
@@ -859,7 +962,7 @@ defmodule Joseph.Sessions.Server do
 
     Repo.all(
       from e in Event,
-        where: e.session_id == ^id and e.type == "stopped_without_report" and e.seq > ^began,
+        where: e.session_id == ^id and e.type == ^type and e.seq > ^began,
         order_by: e.seq,
         select: e.payload
     )
@@ -932,7 +1035,9 @@ defmodule Joseph.Sessions.Server do
     payload = %{
       quiet_since: quiet_since,
       quiet_minutes: div(quiet_ms(quiet_since), 60_000),
-      reported: report?
+      reported: report?,
+      # The end of the screen, which shows a prompt if it is stuck at one.
+      screen: if(report?, do: clip(Harness.screen_tail(state.session)))
     }
 
     {event, quiet} =

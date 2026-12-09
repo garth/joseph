@@ -540,6 +540,29 @@ defmodule Joseph.Tasks do
   end
 
   @doc """
+  Tells the session upstream of `session` that its agent's turn ended in
+  an error, which left the session idle with nothing reported. `payload`
+  has `:error`, the harness's name for the kind of error, `:message`, its
+  text, and `:times`, how often this task has been reported so.
+  """
+  def report_turn_failed(%Session{} = session, payload, seq) do
+    notify_upstream(session, "turn_failed", payload, "turn_failed:#{session.id}:#{seq}")
+    :ok
+  end
+
+  @doc """
+  Tells the session upstream of `session` that its agent is in a turn and
+  waiting at a prompt in its terminal that nobody has been asked to
+  answer. `payload` has `:kind`, the harness's name for the prompt,
+  `:message`, what the harness said about it, and `:screen`, the last
+  lines on the agent's screen.
+  """
+  def report_blocked(%Session{} = session, payload, seq) do
+    notify_upstream(session, "task_blocked", payload, "blocked:#{session.id}:#{seq}")
+    :ok
+  end
+
+  @doc """
   When the task last showed a sign of life: the later of its last event
   and, for a task in a turn whose harness can say, the last time its
   terminal showed anything new.

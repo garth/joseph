@@ -39,6 +39,8 @@ defmodule JosephWeb.JosephComponents do
 
   defp attention_label("stopped_without_report"), do: "stopped, no report"
   defp attention_label("stalled"), do: "running, gone quiet"
+  defp attention_label("turn_failed"), do: "stopped on an error"
+  defp attention_label("blocked"), do: "waiting at a prompt"
   defp attention_label(_attention), do: nil
 
   defp attention_title("stopped_without_report"),
@@ -47,6 +49,12 @@ defmodule JosephWeb.JosephComponents do
 
   defp attention_title("stalled"),
     do: "The task is in a turn, but its terminal has shown nothing new for a long time."
+
+  defp attention_title("turn_failed"),
+    do: "The task's turn ended in an error and it reported nothing. It waits for a message."
+
+  defp attention_title("blocked"),
+    do: "The task's agent was waiting at a prompt in its terminal when Joseph last heard from it."
 
   defp attention_title(_attention), do: nil
 
