@@ -152,6 +152,13 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
   .app-fill { height: var(--viewport-height, 100dvh); }
 }
 
+/* The message box shows one stash button at a time. The Composer hook puts
+   `has-text` on the box while it holds more than white space. Then the
+   button that stashes shows; without it, the button that opens the list of
+   drafts shows, if there are any. The list is only for an empty box. */
+#message-composer.has-text ~ #drafts :is([data-restore], #drafts-list),
+#message-composer:not(.has-text) ~ #drafts [data-stash] { display: none; }
+
 /* A picture shown full screen (the image_viewer component). It fades in,
    unless the device asks for less motion. */
 @keyframes image-viewer-in { from { opacity: 0; } }

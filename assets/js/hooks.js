@@ -84,13 +84,14 @@ export const Visibility = {
 // under that name, so a reload or a visit to another page does not lose
 // what was being typed.
 //
-// A box with a [data-stash] button beside it can put its text aside as a
+// A box whose form has a [data-stash] button can put its text aside as a
 // stashed draft, with the button or with Ctrl+S (Cmd+S on a Mac). The
 // server keeps the drafts. The box is cleared only once the server says it
-// has the text, so a lost connection loses nothing. Taking a draft back
-// (the joseph:take-draft event, sent by the list of drafts) sends the text
-// now in the box along with the request, and the server stashes it before
-// it hands the draft over.
+// has the text, so a lost connection loses nothing. The hook keeps the
+// class has-text on the box's parent while the box holds more than white
+// space, and the style sheet uses it to show the button that stashes or
+// the one that opens the list of drafts. A draft is taken back (the
+// joseph:take-draft event, sent by the list) only into an empty box.
 const touch = window.matchMedia("(pointer: coarse)")
 
 // Ctrl+S, or Cmd+S on a Mac, and nothing else held.
@@ -102,7 +103,7 @@ export const Composer = {
     const form = this.el.form
 
     this.el.addEventListener("keydown", event => {
-      if (this.stashButton && isStashChord(event)) {
+      if (this.stashes && isStashChord(event)) {
         // The browser would offer to save the page.
         event.preventDefault()
         this.stash()
@@ -134,10 +135,18 @@ export const Composer = {
     }
     if (this.button) this.button.addEventListener("mousedown", this.keepFocus)
 
-    this.stashButton = this.el.parentElement.querySelector("[data-stash]")
-    if (this.stashButton) {
-      this.stashButton.addEventListener("mousedown", this.keepFocus)
-      this.stashButton.addEventListener("click", () => this.stash())
+    // The stash buttons are the server's to draw again, so the presses on
+    // them are heard from the form.
+    this.stashes = form.querySelector("[data-stash]") !== null
+    if (this.stashes) {
+      this.stashPress = event => {
+        if (event.target.closest("[data-stash]")) this.keepFocus(event)
+      }
+      this.stashClick = event => {
+        if (event.target.closest("[data-stash]")) this.stash()
+      }
+      form.addEventListener("mousedown", this.stashPress)
+      form.addEventListener("click", this.stashClick)
       this.el.addEventListener("joseph:take-draft", event => this.take(event.detail.id))
       // After a change to the list of drafts, the server says where the
       // focus goes. If that has gone from the page, it goes to the box.
@@ -164,13 +173,33 @@ export const Composer = {
   },
   destroyed() {
     this.resized.disconnect()
-    if (this.el.form) this.el.form.removeEventListener("submit", this.submit, true)
+    if (this.el.form) {
+      this.el.form.removeEventListener("submit", this.submit, true)
+      if (this.stashes) {
+        this.el.form.removeEventListener("mousedown", this.stashPress)
+        this.el.form.removeEventListener("click", this.stashClick)
+      }
+    }
     if (this.button) this.button.removeEventListener("mousedown", this.keepFocus)
+  },
+  // After a lost connection the page is drawn again, and the box still has
+  // its text.
+  reconnected() {
+    this.changed()
+  },
+  // White space alone is an empty box.
+  empty() {
+    return this.el.value.trim() === ""
   },
   // The text has changed, by typing or from here.
   changed() {
     this.grow()
-    if (this.stashButton) this.stashButton.disabled = this.el.value.trim() === ""
+    this.el.parentElement.classList.toggle("has-text", !this.empty())
+    // The list of drafts is for an empty box. The style sheet has hidden
+    // it already, and the server is told so that it stays closed.
+    if (this.stashes && !this.empty() && document.getElementById("drafts-list")) {
+      this.pushEvent("close_drafts", {}, () => {})
+    }
     this.keep()
   },
   set(text) {
@@ -195,7 +224,7 @@ export const Composer = {
   stash() {
     const text = this.el.value
     this.el.focus()
-    if (text.trim() === "") return
+    if (this.empty()) return
     this.pushEvent("stash_draft", {body: text}, reply => {
       // More may have been typed since. Then the box keeps all of it, and
       // the draft holds what there was when it was stashed.
@@ -203,13 +232,14 @@ export const Composer = {
     })
   },
   take(id) {
-    const current = this.el.value
-    this.pushEvent("take_draft", {id, current}, reply => {
+    // The server refuses when the box is not empty, and closes the list.
+    this.pushEvent("take_draft", {id, empty: this.empty()}, reply => {
       if (typeof reply.body !== "string") return
-      // The server stashed what it was sent. Anything typed since is
-      // stashed as well, before the draft takes its place.
-      if (this.el.value !== current && this.el.value.trim() !== "") {
-        this.pushEvent("stash_draft", {body: this.el.value})
+      // Something was typed while the server answered. It stays in the
+      // box, and the draft goes back in the list.
+      if (!this.empty()) {
+        this.pushEvent("stash_draft", {body: reply.body}, () => {})
+        return
       }
       this.set(reply.body)
       this.el.focus()

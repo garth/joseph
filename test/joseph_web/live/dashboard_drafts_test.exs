@@ -13,27 +13,62 @@ defmodule JosephWeb.DashboardDraftsTest do
     {:ok, session: session}
   end
 
-  # The browser sends these two events from the message box, with the text
-  # that is in it.
+  # The browser sends these two events from the message box. A stash
+  # carries the text of the box, and a take says whether the box is empty.
   defp stash(view, body), do: render_hook(view, "stash_draft", %{body: body})
 
-  defp take(view, id, current),
-    do: render_hook(view, "take_draft", %{id: id, current: current})
+  defp take(view, id, empty? \\ true),
+    do: render_hook(view, "take_draft", %{id: id, empty: empty?})
 
-  test "the box has a button that stashes the draft, off until there is text", %{conn: conn} do
+  test "with nothing stashed, the only button is the one that stashes", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/")
 
-    # The button is beside the box, where the server leaves it alone and
-    # the browser switches it on.
+    # The box is the browser's, and the button is beside it inside the
+    # same outline, where the server can draw the count. The style sheet
+    # shows it only while the box is marked as holding text, so an empty
+    # box with nothing stashed has no button at all.
+    assert has_element?(view, "#message-box > #message-composer[phx-update=ignore] + #drafts")
+
     assert has_element?(
              view,
-             "#message-form [phx-update=ignore] > button#draft-stash[type=button][disabled]" <>
-               "[data-stash][aria-label='Stash draft'][title='Stash draft (Ctrl+S)']"
+             "#drafts > button#draft-stash[type=button][data-stash]" <>
+               "[aria-label='Stash draft'][title='Stash draft (Ctrl+S)']"
            )
 
-    # With nothing stashed there is no list to open.
+    # Nothing is stashed, so there is no count and no list to open.
+    refute has_element?(view, "#draft-stash-count")
     refute has_element?(view, "#drafts-open")
     refute has_element?(view, "#drafts-list")
+  end
+
+  test "with drafts stashed there are two buttons in one place, for the browser to choose from",
+       %{conn: conn} do
+    {:ok, _draft} = Drafts.stash("One")
+    {:ok, _draft} = Drafts.stash("Two")
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    # Shown while the box has text.
+    assert has_element?(view, "#drafts > button#draft-stash[aria-label='Stash draft, 2 stashed']")
+    assert has_element?(view, "#draft-stash-count[aria-hidden=true]", "2")
+
+    # Shown while the box is empty.
+    assert has_element?(
+             view,
+             "#drafts > button#drafts-open[data-restore][aria-label='Restore a draft, 2 stashed']" <>
+               "[title='Restore a stashed draft']"
+           )
+
+    assert has_element?(view, "#drafts-count[aria-hidden=true]", "2")
+
+    # They are the only two, and they look alike but for the icon.
+    assert view
+           |> render()
+           |> LazyHTML.from_fragment()
+           |> LazyHTML.query("#drafts > button")
+           |> Enum.count() == 2
+
+    assert has_element?(view, "#draft-stash .hero-archive-box-arrow-down-mini")
+    assert has_element?(view, "#drafts-open .hero-inbox-stack-mini")
   end
 
   test "stashing adds to the count and tells the browser to clear the box", %{conn: conn} do
@@ -43,7 +78,8 @@ defmodule JosephWeb.DashboardDraftsTest do
     assert_reply view, %{ok: true}
 
     assert has_element?(view, "#drafts-count", "1")
-    assert has_element?(view, "button#drafts-open[aria-label='Stashed drafts, 1']")
+    assert has_element?(view, "#draft-stash-count", "1")
+    assert has_element?(view, "button#drafts-open[aria-label='Restore a draft, 1 stashed']")
     assert has_element?(view, "#drafts-status[role=status]", "Draft stashed. 1 draft stashed.")
 
     stash(view, "Another")
@@ -105,8 +141,8 @@ defmodule JosephWeb.DashboardDraftsTest do
     {:ok, view, _html} = live(conn, ~p"/")
     view |> element("#drafts-open") |> render_click()
 
-    take(view, draft.id, "")
-    assert_reply view, %{body: ^body, swapped: false}
+    take(view, draft.id)
+    assert_reply view, %{body: ^body}
 
     assert has_element?(view, "#drafts-count", "1")
     refute has_element?(view, "#drafts-list")
@@ -115,36 +151,66 @@ defmodule JosephWeb.DashboardDraftsTest do
     assert id == other.id
   end
 
-  test "taking the last draft takes the button away", %{conn: conn} do
+  test "taking the last draft leaves only the button that stashes", %{conn: conn} do
     {:ok, draft} = Drafts.stash("Only one")
     {:ok, view, _html} = live(conn, ~p"/")
     view |> element("#drafts-open") |> render_click()
 
-    take(view, draft.id, "")
+    take(view, draft.id)
     assert_reply view, %{body: "Only one"}
 
     refute has_element?(view, "#drafts-open")
+    assert has_element?(view, "#draft-stash[aria-label='Stash draft']")
+    refute has_element?(view, "#draft-stash-count")
     assert has_element?(view, "#drafts-status", "Draft restored. No drafts stashed.")
   end
 
-  test "taking a draft while the box has text swaps the two", %{conn: conn} do
+  test "a draft is not handed to a box that has text in it", %{conn: conn} do
     {:ok, draft} = Drafts.stash("Stashed earlier")
     {:ok, view, _html} = live(conn, ~p"/")
+    view |> element("#drafts-open") |> render_click()
 
-    take(view, draft.id, "Being typed\nright now")
-    assert_reply view, %{body: "Stashed earlier", swapped: true}
+    # The browser says the box is not empty. Nothing is swapped: the draft
+    # stays where it is, nothing new is stashed and the list closes.
+    take(view, draft.id, false)
+    assert_reply view, %{body: nil}
 
-    assert [%{body: "Being typed\nright now"}] = Drafts.list()
+    assert [%{id: id, body: "Stashed earlier"}] = Drafts.list()
+    assert id == draft.id
+    refute has_element?(view, "#drafts-list")
     assert has_element?(view, "#drafts-count", "1")
-    assert has_element?(view, "#drafts-status", "What you were typing is now stashed.")
+
+    # A page that does not say what its box holds is treated the same, as
+    # is one that still sends the text the way the swap did.
+    render_hook(view, "take_draft", %{id: draft.id})
+    assert_reply view, %{body: nil}
+    render_hook(view, "take_draft", %{id: draft.id, current: "Being typed"})
+    assert_reply view, %{body: nil}
+
+    assert [%{id: ^id, body: "Stashed earlier"}] = Drafts.list()
   end
 
-  test "a draft taken elsewhere leaves the box and its text alone", %{conn: conn} do
+  test "text in the box closes the list", %{conn: conn} do
+    {:ok, _draft} = Drafts.stash("Stashed earlier")
+    {:ok, view, _html} = live(conn, ~p"/")
+    view |> element("#drafts-open") |> render_click()
+    assert has_element?(view, "#drafts-list")
+
+    # The Composer hook sends this when the box gets text while the list
+    # is open. The focus stays in the box.
+    render_hook(view, "close_drafts", %{})
+
+    refute has_element?(view, "#drafts-list")
+    assert has_element?(view, "#drafts-open[aria-expanded=false]")
+    refute_push_event view, "composer:focus", %{}, 50
+  end
+
+  test "a draft taken elsewhere leaves the box alone", %{conn: conn} do
     {:ok, draft} = Drafts.stash("Taken on the phone")
     {:ok, view, _html} = live(conn, ~p"/")
-    {:ok, _body, nil} = Drafts.take(draft.id)
+    {:ok, _body} = Drafts.take(draft.id)
 
-    take(view, draft.id, "Being typed")
+    take(view, draft.id)
     assert_reply view, %{body: nil}
 
     assert Drafts.list() == []
@@ -207,6 +273,14 @@ defmodule JosephWeb.DashboardDraftsTest do
     stash(phone_view, "From the phone")
     assert_reply phone_view, %{ok: true}
     assert has_element?(again, "#drafts-count", "2")
+    assert has_element?(again, "#draft-stash-count", "2")
+
+    # So does one taken there, on both buttons.
+    [%{id: id} | _] = Drafts.list()
+    take(phone_view, id)
+    assert_reply phone_view, %{body: "From the phone"}
+    assert has_element?(again, "#drafts-count", "1")
+    assert has_element?(again, "#draft-stash-count", "1")
   end
 
   test "drafts stay when the conversation is reset", %{conn: conn} do

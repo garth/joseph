@@ -169,45 +169,30 @@ defmodule JosephWeb.DashboardLive do
             class="relative flex items-end gap-2 border-t border-base-300 p-3"
           >
             <%!-- The box is the browser's to keep: it holds a draft and its own
-            height, which a change from the server must not undo. The button
-            that stashes the draft is inside the box's outline, so the row
-            is no wider on a phone, and the browser switches it on when
-            there is text. --%>
+            height, which a change from the server must not undo. The stash
+            button is inside the box's outline, in a place that is kept for
+            it whether it shows or not, so nothing moves when it changes.
+            The server draws it, because it has the count; the browser marks
+            the box with `has-text`, and app.css shows one button by that. --%>
             <div
-              id="message-composer"
-              phx-update="ignore"
+              id="message-box"
               class="flex min-w-0 flex-1 items-end rounded-lg bg-base-200 ring-1 ring-transparent transition-colors focus-within:bg-base-100 focus-within:ring-primary"
             >
-              <textarea
-                id="message-body"
-                name={@form[:body].name}
-                rows="1"
-                phx-hook="Composer"
-                data-max-lines="6"
-                data-keep="joseph:message"
-                aria-label="Message to Joseph"
-                placeholder="Message Joseph"
-                class="min-h-10 min-w-0 flex-1 resize-none overscroll-contain bg-transparent py-2 pl-3 pr-1 text-sm outline-none"
-              ></textarea>
-              <button
-                type="button"
-                id="draft-stash"
-                data-stash
-                disabled
-                aria-label="Stash draft"
-                aria-keyshortcuts="Control+S Meta+S"
-                title="Stash draft (Ctrl+S)"
-                class="m-1 grid size-8 shrink-0 cursor-pointer place-items-center rounded-md text-base-content/60 transition hover:bg-base-300 hover:text-base-content active:scale-[0.95] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary disabled:pointer-events-none disabled:opacity-30"
-              >
-                <.icon name="hero-archive-box-arrow-down-mini" class="size-5" />
-              </button>
+              <div id="message-composer" phx-update="ignore" class="flex min-w-0 flex-1">
+                <textarea
+                  id="message-body"
+                  name={@form[:body].name}
+                  rows="1"
+                  phx-hook="Composer"
+                  data-max-lines="6"
+                  data-keep="joseph:message"
+                  aria-label="Message to Joseph"
+                  placeholder="Message Joseph"
+                  class="min-h-10 min-w-0 flex-1 resize-none overscroll-contain bg-transparent py-2 pl-3 pr-1 text-sm outline-none"
+                ></textarea>
+              </div>
+              <.drafts drafts={@drafts} open?={@drafts_open?} to_delete={@draft_to_delete} />
             </div>
-            <.drafts
-              :if={@drafts != []}
-              drafts={@drafts}
-              open?={@drafts_open?}
-              to_delete={@draft_to_delete}
-            />
             <%!-- Read out when it changes, so a screen reader hears that a
             draft was stashed and how many there are. --%>
             <span id="drafts-status" role="status" class="sr-only">{@drafts_status}</span>
@@ -353,35 +338,56 @@ defmodule JosephWeb.DashboardLive do
     """
   end
 
-  # The button that shows how many drafts are stashed, and the list it
-  # opens. The list sits over the end of the conversation, as wide as the
-  # form on a phone. A draft is a button that takes it back; the browser
-  # sends the request, because it has to send what is in the box as well.
-  # Deleting takes two presses, on a small button apart from the draft.
+  # The stash button and the list of drafts. Two buttons are drawn in one
+  # place and the user sees at most one. While the box has text it is the
+  # one that stashes it. While the box is empty it is the one that opens
+  # the list, and with nothing stashed there is none. Which it is depends
+  # on the box, and only the browser knows what the box holds, so app.css
+  # makes the choice from the `has-text` class the Composer hook keeps on
+  # the box. Both show how many drafts are stashed.
+  #
+  # The list sits over the end of the conversation, as wide as the form on
+  # a phone. A draft is a button that takes it back; the browser sends the
+  # request, because it has to say that the box is empty. Deleting takes
+  # two presses, on a small button apart from the draft.
   attr :drafts, :list, required: true
   attr :open?, :boolean, required: true
   attr :to_delete, :string, default: nil
 
   defp drafts(assigns) do
+    assigns = assign(assigns, :count, length(assigns.drafts))
+
     ~H"""
-    <div id="drafts" phx-click-away={@open? && "close_drafts"}>
+    <div id="drafts" class="m-1 size-8 shrink-0" phx-click-away={@open? && "close_drafts"}>
       <button
         type="button"
+        id="draft-stash"
+        data-stash
+        aria-label={if(@count == 0, do: "Stash draft", else: "Stash draft, #{@count} stashed")}
+        aria-keyshortcuts="Control+S Meta+S"
+        title="Stash draft (Ctrl+S)"
+        class={draft_button_class()}
+      >
+        <.icon name="hero-archive-box-arrow-down-mini" class="size-5" />
+        <span :if={@count > 0} id="draft-stash-count" aria-hidden="true" class={draft_count_class()}>
+          {@count}
+        </span>
+      </button>
+      <button
+        :if={@count > 0}
+        type="button"
         id="drafts-open"
+        data-restore
         phx-click="toggle_drafts"
-        aria-label={"Stashed drafts, #{length(@drafts)}"}
+        aria-label={"Restore a draft, #{@count} stashed"}
         aria-expanded={to_string(@open?)}
         aria-controls="drafts-list"
-        title="Stashed drafts"
-        class="relative grid size-10 cursor-pointer place-items-center rounded-lg text-base-content/70 ring-1 ring-base-300 transition hover:bg-base-200 hover:text-base-content active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary aria-expanded:bg-base-200 aria-expanded:text-base-content"
+        title="Restore a stashed draft"
+        class={draft_button_class()}
       >
-        <.icon name="hero-archive-box" class="size-5" />
-        <span
-          id="drafts-count"
-          aria-hidden="true"
-          class="absolute -right-1.5 -top-1.5 grid h-4.5 min-w-4.5 place-items-center rounded-full bg-primary px-1 text-[10px] font-semibold tabular-nums text-primary-content"
-        >
-          {length(@drafts)}
+        <.icon name="hero-inbox-stack-mini" class="size-5" />
+        <span id="drafts-count" aria-hidden="true" class={draft_count_class()}>
+          {@count}
         </span>
       </button>
       <div
@@ -479,31 +485,24 @@ defmodule JosephWeb.DashboardLive do
     end
   end
 
-  # `current` is what the box holds now. It is stashed as the draft is
-  # taken, so the two change places and neither is lost.
-  def handle_event("take_draft", %{"id" => id} = params, socket) do
-    current = if is_binary(params["current"]), do: params["current"], else: ""
-
-    case Drafts.take(id, current, socket.assigns.current_device.id) do
-      {:ok, body, stashed} ->
-        notice =
-          if stashed,
-            do: "Draft restored. What you were typing is now stashed.",
-            else: "Draft restored."
-
-        socket = socket |> assign(:drafts_open?, false) |> load_drafts(notice)
-        {:reply, %{body: body, swapped: stashed != nil}, socket}
+  # A draft is only handed back to an empty box, and the browser says
+  # whether its box is empty. If it does not say so, the draft stays in the
+  # list and the list closes, so nothing that was typed is written over.
+  def handle_event("take_draft", %{"id" => id, "empty" => true}, socket) do
+    case Drafts.take(id) do
+      {:ok, body} ->
+        socket = socket |> assign(:drafts_open?, false) |> load_drafts("Draft restored.")
+        {:reply, %{body: body}, socket}
 
       {:error, :not_found} ->
         socket = put_flash(socket, :error, "That draft is no longer there.")
         {:reply, %{body: nil}, load_drafts(socket)}
-
-      {:error, :too_long} ->
-        socket =
-          put_flash(socket, :error, "Not restored: what is in the box is too long to stash.")
-
-        {:reply, %{body: nil}, socket}
     end
+  end
+
+  def handle_event("take_draft", _params, socket) do
+    {:reply, %{body: nil},
+     socket |> assign(:drafts_open?, false) |> assign(:draft_to_delete, nil)}
   end
 
   def handle_event("toggle_drafts", _params, socket) do
@@ -810,6 +809,24 @@ defmodule JosephWeb.DashboardLive do
   # The start of a draft, enough to tell it from the others. The list
   # shows two lines of it.
   defp preview(body), do: body |> String.trim() |> String.slice(0, 240)
+
+  # The two stash buttons share a place, a size and a look, so that one
+  # taking over from the other moves nothing.
+  defp draft_button_class do
+    [
+      "relative grid size-8 cursor-pointer place-items-center rounded-md text-base-content/60 transition",
+      "hover:bg-base-300 hover:text-base-content active:scale-[0.95]",
+      "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary",
+      "aria-expanded:bg-base-300 aria-expanded:text-base-content"
+    ]
+  end
+
+  defp draft_count_class do
+    [
+      "absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-primary px-1",
+      "text-[10px] font-semibold tabular-nums text-primary-content"
+    ]
+  end
 
   # A button in the conversation's header: a square with an icon on a narrow
   # screen, and the icon with its words from `sm` up.

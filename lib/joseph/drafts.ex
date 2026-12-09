@@ -47,31 +47,19 @@ defmodule Joseph.Drafts do
   end
 
   @doc """
-  Takes a draft out of the list and returns its text.
-
-  `current` is what the message box holds at that moment. If it is more
-  than white space it is stashed in the same transaction, so that taking a
-  draft swaps it with what was being typed and loses neither. Returns
-  `{:ok, body, stashed}`, where `stashed` is the draft made from `current`
-  or `nil`. A draft that is no longer there, as when another device took
-  it first, is `{:error, :not_found}`, and then nothing is stashed.
+  Takes a draft out of the list and returns its text as `{:ok, body}`. A
+  draft that is no longer there, as when another device took it first, is
+  `{:error, :not_found}`.
   """
-  def take(id, current \\ "", device \\ nil) do
-    result =
-      Repo.transaction(fn ->
-        with %Draft{} = draft <- get(id),
-             {:ok, stashed} <- stash_current(current, device) do
-          Repo.delete!(draft)
-          {draft.body, stashed}
-        else
-          nil -> Repo.rollback(:not_found)
-          {:error, reason} -> Repo.rollback(reason)
-        end
-      end)
+  def take(id) do
+    case get(id) do
+      %Draft{} = draft ->
+        Repo.delete!(draft)
+        changed()
+        {:ok, draft.body}
 
-    with {:ok, {body, stashed}} <- result do
-      changed()
-      {:ok, body, stashed}
+      nil ->
+        {:error, :not_found}
     end
   end
 
@@ -86,13 +74,6 @@ defmodule Joseph.Drafts do
     case Ecto.UUID.cast(id) do
       {:ok, id} -> Repo.get(Draft, id)
       :error -> nil
-    end
-  end
-
-  defp stash_current(current, device) do
-    case insert(current, device) do
-      {:error, :empty} -> {:ok, nil}
-      other -> other
     end
   end
 
