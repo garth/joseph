@@ -24,8 +24,9 @@ import {Socket} from "phoenix"
 import {LiveSocket} from "phoenix_live_view"
 import {hooks as colocatedHooks} from "phoenix-colocated/joseph"
 import topbar from "../vendor/topbar"
-import {ScrollBottom, Composer, ImageViewer, LocalTime, Visibility, timeZone} from "./hooks"
+import {ScrollBottom, Composer, ImageViewer, LocalTime, Elapsed, NoteAge, Visibility, ZonePicker, TaskSearch, timeZone} from "./hooks"
 import {TerminalHook} from "./terminal"
+import {Activity} from "./activity"
 import {Notifications, registerServiceWorker} from "./notifications"
 import {watchViewport} from "./viewport"
 
@@ -34,7 +35,7 @@ const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   // A function, so that the time zone is read again at each connection.
   params: () => ({_csrf_token: csrfToken, time_zone: timeZone()}),
-  hooks: {...colocatedHooks, ScrollBottom, Composer, ImageViewer, LocalTime, Visibility, Notifications, Terminal: TerminalHook},
+  hooks: {...colocatedHooks, ScrollBottom, Composer, ImageViewer, LocalTime, Elapsed, NoteAge, Visibility, Notifications, ZonePicker, Activity, TaskSearch, Terminal: TerminalHook},
 })
 
 // Show progress bar on live navigation and form submits
@@ -63,7 +64,7 @@ window.addEventListener("joseph:task-filtered", () => {
   frame(() => frame(() => frame(() => document.getElementById("messages")?.focus())))
 })
 
-// Keep the dashboard above the on-screen keyboard.
+// Keep every page above the on-screen keyboard.
 watchViewport()
 
 // The service worker shows notifications and makes Joseph installable.

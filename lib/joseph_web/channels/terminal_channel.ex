@@ -12,6 +12,10 @@ defmodule JosephWeb.TerminalChannel do
   message, for the page to put on the browser's clipboard. The page sends
   what the user pastes as `paste`. There is no message that asks the page
   for its clipboard.
+
+  The reply also says how many windows are attached (`clients`), and a
+  `clients` message says so again whenever that changes. The page shows
+  the take-control lock only while there is more than one.
   """
 
   use JosephWeb, :channel
@@ -34,7 +38,8 @@ defmodule JosephWeb.TerminalChannel do
         snapshot: Base.encode64(terminal.snapshot),
         cols: terminal.cols,
         rows: terminal.rows,
-        controller: terminal.controller
+        controller: terminal.controller,
+        clients: terminal.clients
       }
 
       {:ok, reply, assign(socket, session_id: session_id, client: client)}
@@ -83,6 +88,11 @@ defmodule JosephWeb.TerminalChannel do
 
   def handle_info({:terminal_control, _id, controller}, socket) do
     push(socket, "control", %{controller: controller})
+    {:noreply, socket}
+  end
+
+  def handle_info({:terminal_clients, _id, count}, socket) do
+    push(socket, "clients", %{count: count})
     {:noreply, socket}
   end
 

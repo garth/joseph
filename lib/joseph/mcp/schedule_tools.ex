@@ -42,7 +42,11 @@ defmodule Joseph.MCP.ScheduleTools do
           "so that they can see it is what they meant. A schedule keeps its zone: it " <>
           "does not move if the user later travels. " <>
           "If the result is an error that no time zone is known, ask the user which " <>
-          "zone they are in and call again with time_zone.",
+          "zone they are in and call again with time_zone. " <>
+          "A new-session schedule may name a harness, model and effort for the tasks " <>
+          "it starts; a model or effort the harness does not take is refused, and " <>
+          "nothing is made. On a replace, a model or effort left out is kept, and " <>
+          "only null clears it.",
       inputSchema: %{
         type: "object",
         properties: %{
@@ -136,6 +140,28 @@ defmodule Joseph.MCP.ScheduleTools do
             required: ["type"]
           },
           harness: @string,
+          model: %{
+            type: ["string", "null"],
+            description:
+              "With new-session: the model for each task the schedule starts, such as " <>
+                "opus. It must be one the harness takes. The word default is a value " <>
+                "like any other: it leaves the choice to the harness. On a new " <>
+                "schedule, leave it out and each task takes the configured default, as " <>
+                "for start_task. On a replace, leave it out to keep the model the " <>
+                "schedule has, and give null (JSON null, not the word) to clear it, " <>
+                "so that each task takes the configured default again."
+          },
+          effort: %{
+            type: ["string", "null"],
+            description:
+              "With new-session: how hard the model of each task the schedule starts " <>
+                "thinks, such as high. It must be a level the harness takes. The word " <>
+                "default is a value like any other: it leaves the choice to the " <>
+                "harness. On a new schedule, leave it out and each task takes the " <>
+                "configured default, as for start_task. On a replace, leave it out to " <>
+                "keep the effort the schedule has, and give null (JSON null, not the " <>
+                "word) to clear it, so that each task takes the configured default again."
+          },
           overlap: %{
             type: "string",
             enum: ["skip", "queue", "parallel"],
@@ -159,7 +185,11 @@ defmodule Joseph.MCP.ScheduleTools do
             type: "boolean",
             description:
               "True to change a schedule that exists: send the whole schedule again " <>
-                "with the same id. Without it an id in use is refused."
+                "with the same id. Anything you leave out goes back to its default, " <>
+                "except model and effort, which keep the values the schedule has " <>
+                "unless you give new ones or null to clear them. A schedule changed " <>
+                "to send-to-session keeps neither. Without replace an id in use is " <>
+                "refused."
           }
         },
         required: ["id", "prompt"]
@@ -173,10 +203,12 @@ defmodule Joseph.MCP.ScheduleTools do
           "last, as the clock shows it in the schedule's zone and in UTC. now is the " <>
           "date and time where the user is, as their browser's time zone has it: use " <>
           "it whenever you need today's date or the time, since you have no clock. " <>
-          "A schedule's workspace gives its lane when it names one. A schedule whose " <>
-          "problem is not null cannot start its tasks as things stand, because the " <>
-          "git mode of its repository does not allow its lane: each firing fails " <>
-          "until the schedule or the mode is changed. " <>
+          "A schedule's workspace gives its lane when it names one. model and effort " <>
+          "are what its tasks are started with, and null means the configured " <>
+          "default. A schedule whose problem is not null cannot start its tasks as " <>
+          "things stand, because the git mode of its repository does not allow its " <>
+          "lane or its harness does not take its model or effort: each firing fails " <>
+          "until the schedule, the mode or the harness is changed. " <>
           "problems lists schedule files that are not in use and why.",
       inputSchema: %{type: "object", properties: %{}}
     },
@@ -219,6 +251,7 @@ defmodule Joseph.MCP.ScheduleTools do
 
     with {:ok, id} <- id(args["id"]),
          :ok <- free(id, args["replace"] == true),
+         {:ok, args} <- keep_settings(id, args),
          {:ok, trigger, clock?} <- trigger(args, now),
          {:ok, zone, source} <- zone(caller, args["time_zone"], clock?),
          {:ok, schedule} <- write(id, text(args, trigger, clock? && zone)) do
@@ -285,6 +318,54 @@ defmodule Joseph.MCP.ScheduleTools do
         {:error,
          "a schedule called #{id} exists. Choose another id, or send it again with " <>
            "replace true to change it."}
+  end
+
+  # On a replace, a model or effort the call leaves out is the one the
+  # schedule has: only null in the call clears it. Every other key left
+  # out goes back to its default. A schedule that is to send a message
+  # takes neither, so nothing is kept for one. A kept value the harness
+  # the schedule is to have does not take is refused here, in words that
+  # say it was kept, rather than as if the call had named it.
+  defp keep_settings(id, %{"replace" => true} = args) do
+    case {Schedules.get(id), args["action"] || "new-session"} do
+      {%Schedule{action: "new-session"} = old, "new-session"} ->
+        kept =
+          for {key, value} <- [{"model", old.model}, {"effort", old.effort}],
+              value != nil,
+              not Map.has_key?(args, key),
+              do: {key, value}
+
+        with :ok <- kept_allowed(kept, args["harness"]), do: {:ok, Map.merge(args, Map.new(kept))}
+
+      _none_or_a_message ->
+        {:ok, args}
+    end
+  end
+
+  defp keep_settings(_id, args), do: {:ok, args}
+
+  defp kept_allowed([], _harness), do: :ok
+
+  defp kept_allowed(kept, harness) do
+    harness = if is_binary(harness), do: harness, else: Schedules.default_harness()
+    setting = fn key -> kept |> List.keyfind(key, 0, {key, nil}) |> elem(1) end
+
+    case Joseph.Harness.check(
+           harness,
+           Joseph.Harness.setting(setting.("model")),
+           Joseph.Harness.setting(setting.("effort"))
+         ) do
+      {:error, {:unsupported, what, _name, value, _options} = reason} ->
+        {:error,
+         "nothing was changed: the schedule has #{what} #{value}, which a replace keeps " <>
+           "when it leaves #{what} out, and " <>
+           (reason |> Joseph.Harness.refusal() |> String.trim_trailing(".")) <>
+           ". Give a #{what} that harness takes, or #{what} null to clear it."}
+
+      # An unknown harness is refused with the rest of the schedule.
+      _ok_or_unknown ->
+        :ok
+    end
   end
 
   # The front matter line for when the schedule fires, and whether it
@@ -369,7 +450,7 @@ defmodule Joseph.MCP.ScheduleTools do
     lines =
       [trigger] ++
         if(zone, do: ["tz: " <> Jason.encode!(zone)], else: []) ++
-        for key <- ~w(action session workspace harness overlap missed report),
+        for key <- ~w(action session workspace harness model effort overlap missed report),
             args[key] != nil,
             do: "#{key}: " <> Jason.encode!(args[key])
 
@@ -409,6 +490,8 @@ defmodule Joseph.MCP.ScheduleTools do
       session: schedule.session,
       workspace: schedule.workspace,
       harness: schedule.harness,
+      model: schedule.model,
+      effort: schedule.effort,
       overlap: schedule.overlap,
       missed: schedule.missed,
       report: schedule.report,
