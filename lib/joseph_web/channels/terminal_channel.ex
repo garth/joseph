@@ -7,6 +7,11 @@ defmodule JosephWeb.TerminalChannel do
   The reply carries a snapshot of the screen; output follows as `output`
   messages. Bytes travel as Base64, because a chunk of output can end in
   the middle of a character.
+
+  Text a program in the terminal has copied arrives as a `clipboard`
+  message, for the page to put on the browser's clipboard. The page sends
+  what the user pastes as `paste`. There is no message that asks the page
+  for its clipboard.
   """
 
   use JosephWeb, :channel
@@ -46,6 +51,10 @@ defmodule JosephWeb.TerminalChannel do
     answer(Terminal.input(socket.assigns.session_id, socket.assigns.client, data), socket)
   end
 
+  def handle_in("paste", %{"text" => text}, socket) when is_binary(text) do
+    answer(Terminal.paste(socket.assigns.session_id, socket.assigns.client, text), socket)
+  end
+
   def handle_in("resize", %{"cols" => cols, "rows" => rows}, socket)
       when is_integer(cols) and is_integer(rows) do
     answer(Terminal.resize(socket.assigns.session_id, socket.assigns.client, cols, rows), socket)
@@ -74,6 +83,16 @@ defmodule JosephWeb.TerminalChannel do
 
   def handle_info({:terminal_control, _id, controller}, socket) do
     push(socket, "control", %{controller: controller})
+    {:noreply, socket}
+  end
+
+  def handle_info({:terminal_clipboard, _id, text}, socket) do
+    push(socket, "clipboard", %{text: text})
+    {:noreply, socket}
+  end
+
+  def handle_info({:terminal_clipboard_refused, _id, reason}, socket) do
+    push(socket, "clipboard_refused", %{reason: reason})
     {:noreply, socket}
   end
 
