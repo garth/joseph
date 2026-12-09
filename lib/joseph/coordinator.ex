@@ -35,7 +35,9 @@ defmodule Joseph.Coordinator do
            Sessions.create_session(%{
              kind: "coordinator",
              name: "coordinator",
-             harness: policy.default_harness,
+             harness: policy.coordinator_harness,
+             model: policy.coordinator_model,
+             effort: policy.coordinator_effort,
              origin: "server",
              config_version: policy.version
            }) do
@@ -89,16 +91,24 @@ defmodule Joseph.Coordinator do
     """
   end
 
-  @doc "The text added to the system prompt of the coordinator's agent."
-  def instructions do
-    guidance =
+  @doc """
+  The text added to the system prompt of the coordinator's agent. It says
+  which harnesses, models and effort levels there are and what the policy's
+  defaults are, so that the coordinator can follow a rule about them in the
+  guidance. Given the coordinator's `session`, it also says what the
+  coordinator itself was launched with.
+  """
+  def instructions(session \\ nil) do
+    policy =
       case Policy.load() do
-        {:ok, %Policy{body: body}} when body != "" ->
-          "\n\nYour guidance from AGENTS.md:\n\n" <> body
-
-        _ ->
-          ""
+        {:ok, %Policy{} = policy} -> policy
+        _ -> nil
       end
+
+    guidance =
+      if policy && policy.body != "",
+        do: "\n\nYour guidance from AGENTS.md:\n\n" <> policy.body,
+        else: ""
 
     """
     You are the coordinator in Joseph. You are the one agent the user talks to. You do no work \
@@ -129,7 +139,44 @@ defmodule Joseph.Coordinator do
     - A page or a document: write a Markdown link, [name](address). It opens in a new tab.
     - Any other file: write a Markdown link the same way. It appears as a download.
 
-    Use list_tasks and get_task to answer questions about what is going on.\
+    Use list_tasks and get_task to answer questions about what is going on.
+
+    Every session runs in a harness, with a model and an effort level. list_tasks and get_task \
+    give all three for each task. model and effort are what the task was launched with, and \
+    default means the choice was left to the harness. model_in_use and effort_in_use are what \
+    the harness last reported, and are null until it has reported. When the user asks what a \
+    task is running with, answer from these and do not guess.
+
+    start_task takes harness, model and effort. Give them when the user asks for them, as in \
+    "run this one on opus at high effort", or when your guidance from AGENTS.md has a rule for \
+    that kind of work. What the user asks for in a message comes before a rule. Leave out what \
+    neither settles, and the configured default applies. #{defaults(policy)}
+
+    The harnesses and what each takes:
+    #{Joseph.Harness.summary()}
+
+    A value outside these is refused and nothing starts, so tell the user what the choices \
+    are. A session keeps the harness, model and effort it was launched with. If start_task \
+    answers ask because the session in that workspace has another model or effort, tell the \
+    user what that session runs with and ask whether to send the work to it as it is, with \
+    send_to_task, or to do something else.#{own_settings(session)}\
     """ <> guidance
   end
+
+  defp defaults(nil), do: "The defaults cannot be read at the moment."
+
+  defp defaults(%Policy{} = policy) do
+    "The defaults are the #{policy.default_harness} harness, " <>
+      "#{chosen("model", policy.default_model)} and #{chosen("effort", policy.default_effort)}."
+  end
+
+  defp own_settings(%Session{harness: harness} = session) when is_binary(harness) do
+    "\n\nYou yourself were launched in the #{harness} harness, with " <>
+      "#{chosen("model", session.model)} and #{chosen("effort", session.effort)}."
+  end
+
+  defp own_settings(_session), do: ""
+
+  defp chosen(what, nil), do: "the harness's own choice of #{what}"
+  defp chosen(what, value), do: "#{what} #{value}"
 end

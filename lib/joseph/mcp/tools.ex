@@ -29,13 +29,32 @@ defmodule Joseph.MCP.Tools do
           "criteria and what to report back. The result's decision says what happened: " <>
           "started (a new session has the brief), queued (a new session waits and starts " <>
           "by itself), joined (the brief went to the session already working in that " <>
-          "workspace) or ask (nothing was done; ask the user what they want).",
+          "workspace) or ask (nothing was done; ask the user what they want). " <>
+          "Give harness, model or effort only when the user or your guidance calls for " <>
+          "it; whatever you leave out takes the configured default. A session keeps " <>
+          "the harness, model and effort it was launched with, so a request that would " <>
+          "join a session running with others comes back as ask.",
       inputSchema: %{
         type: "object",
         properties: %{
           brief: %{type: "string", description: "What the worker should do."},
           name: %{type: "string", description: "Short name shown in task lists."},
-          harness: %{type: "string", description: "Harness to run the worker in."},
+          harness: %{
+            type: "string",
+            description: "Harness to run the worker in, such as claude-code."
+          },
+          model: %{
+            type: "string",
+            description:
+              "Model for the worker, such as opus. It must be one the harness takes. " <>
+                "The word default leaves the choice to the harness."
+          },
+          effort: %{
+            type: "string",
+            description:
+              "How hard the worker's model thinks, such as high. It must be a level " <>
+                "the harness takes. The word default leaves the choice to the harness."
+          },
           priority: %{
             type: "integer",
             description: "Tasks that have to wait start in order of priority, highest first."
@@ -64,7 +83,11 @@ defmodule Joseph.MCP.Tools do
     %{
       name: "list_tasks",
       roles: [:coordinator, :ops],
-      description: "List tasks, oldest first. Archived tasks are left out unless asked for.",
+      description:
+        "List tasks, oldest first. Archived tasks are left out unless asked for. Each " <>
+          "task gives its harness, and the model and effort it was launched with, where " <>
+          "default means the harness chose. model_in_use and effort_in_use are what the " <>
+          "harness last reported, and are null until it has.",
       inputSchema: %{
         type: "object",
         properties: %{
@@ -76,7 +99,9 @@ defmodule Joseph.MCP.Tools do
     %{
       name: "get_task",
       roles: [:coordinator, :ops],
-      description: "Get one task with its most recent events.",
+      description:
+        "Get one task with its most recent events. The task gives its harness, model " <>
+          "and effort as list_tasks does.",
       inputSchema: %{
         type: "object",
         properties: %{
@@ -185,8 +210,20 @@ defmodule Joseph.MCP.Tools do
   def list(%Session{} = caller) do
     role = MCP.role(caller)
 
-    for tool <- @tools, role in tool.roles, do: Map.delete(tool, :roles)
+    for tool <- @tools, role in tool.roles, do: tool |> Map.delete(:roles) |> with_harnesses()
   end
+
+  # The harnesses are configuration, so what start_task may be given is
+  # added to its description when the tools are listed.
+  defp with_harnesses(%{name: "start_task"} = tool) do
+    Map.update!(
+      tool,
+      :description,
+      &(&1 <> " The harnesses and what each takes:\n" <> Joseph.Harness.summary())
+    )
+  end
+
+  defp with_harnesses(tool), do: tool
 
   @doc """
   Runs a tool for `caller`.
@@ -223,7 +260,9 @@ defmodule Joseph.MCP.Tools do
     Tasks.delegate(caller, %{
       brief: args["brief"],
       name: args["name"],
-      harness: args["harness"],
+      harness: text(args["harness"]),
+      model: text(args["model"]),
+      effort: text(args["effort"]),
       priority: if(is_integer(args["priority"]), do: args["priority"]),
       workspace: workspace_spec(args["workspace"])
     })
@@ -271,6 +310,10 @@ defmodule Joseph.MCP.Tools do
 
   defp run(caller, "fail_task", args), do: Tasks.fail_task(caller, args["reason"])
 
+  # An argument that is there and says something, or nil.
+  defp text(value) when is_binary(value), do: if(String.trim(value) == "", do: nil, else: value)
+  defp text(_value), do: nil
+
   defp workspace_spec(nil), do: nil
 
   defp workspace_spec(%{} = spec),
@@ -302,6 +345,8 @@ defmodule Joseph.MCP.Tools do
       :kind,
       :status,
       :harness,
+      :model_in_use,
+      :effort_in_use,
       :parent_id,
       :workspace_id,
       :origin,
@@ -309,6 +354,10 @@ defmodule Joseph.MCP.Tools do
       :created_at,
       :archived_at
     ])
+    # A session launched without a model or effort runs with whatever its
+    # harness chose, and the record says so in a word.
+    |> Map.put(:model, s.model || "default")
+    |> Map.put(:effort, s.effort || "default")
     |> Map.put(:workspace, workspace(Workspaces.get(s.workspace_id)))
   end
 
@@ -323,7 +372,13 @@ defmodule Joseph.MCP.Tools do
   defp input(%Input{} = i), do: Map.take(i, [:seq, :state, :sender, :body, :idempotency_key])
 
   defp message(:not_found), do: "no such task"
-  defp message({:unknown_harness, name}), do: "no harness called #{name} is configured"
+
+  defp message({:unknown_harness, name}) do
+    "no harness called #{name} is configured. The harnesses are: " <>
+      Enum.join(Joseph.Harness.names(), ", ")
+  end
+
+  defp message({:unsupported, _, _, _, _} = refusal), do: Joseph.Harness.refusal(refusal)
   defp message({:unknown_repo, name}), do: "no repository called #{name} is configured"
   defp message({:not_a_repository, path}), do: "#{path} is not a git repository"
   defp message({:invalid_branch, name}), do: "#{name} is not a valid branch name"

@@ -61,7 +61,7 @@ defmodule JosephWeb.SessionLive do
           <h1 class="text-lg font-semibold tracking-tight">{session_title(@session)}</h1>
           <.status status={@session.status} />
           <span class="text-xs text-base-content/60">
-            {Enum.join(session_details(@session), " · ")}
+            {session_kind(@session)}<span :if={@session.harness} id="session-settings">{if session_kind(@session), do: " · "}{settings_label(@session)}</span>
           </span>
 
           <div class="ml-auto flex items-center gap-2">
@@ -327,13 +327,11 @@ defmodule JosephWeb.SessionLive do
     |> assign(:files, Joseph.Files.list(session.id))
   end
 
-  # The kind of session and its harness. The coordinator's kind is left out,
-  # because the heading already says it is Joseph.
-  defp session_details(%Session{kind: "coordinator", harness: harness}),
-    do: List.wrap(harness)
-
-  defp session_details(%Session{kind: kind, harness: harness}),
-    do: [kind | List.wrap(harness)]
+  # The kind of session, shown before its harness, model and effort. The
+  # coordinator's kind is left out, because the heading already says it is
+  # Joseph.
+  defp session_kind(%Session{kind: "coordinator"}), do: nil
+  defp session_kind(%Session{kind: kind}), do: kind
 
   defp file_size(bytes) when bytes < 1024, do: "#{bytes} B"
   defp file_size(bytes) when bytes < 1024 * 1024, do: "#{Float.round(bytes / 1024, 1)} kB"
@@ -394,6 +392,13 @@ defmodule JosephWeb.SessionLive do
 
   defp event_detail(%{type: "permission_answered"} = event), do: get(event, "message")
   defp event_detail(%{type: "harness_started"} = event), do: get(event, "native_session_id")
+
+  defp event_detail(%{type: "settings_in_use"} = event) do
+    [{"model", get(event, "model")}, {"effort", get(event, "effort")}]
+    |> Enum.reject(fn {_what, value} -> value in [nil, ""] end)
+    |> Enum.map_join(" · ", fn {what, value} -> "#{what} #{value}" end)
+  end
+
   defp event_detail(_event), do: nil
 
   defp list(_label, items) when items in [nil, []], do: nil

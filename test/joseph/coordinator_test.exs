@@ -69,6 +69,54 @@ defmodule Joseph.CoordinatorTest do
     assert context.instructions =~ "Prefer short briefs."
   end
 
+  test "its instructions say what a task can be launched with, and the defaults" do
+    {:ok, session} = Coordinator.ensure_started()
+    assert %Session{harness: "claude-code", model: nil, effort: nil} = session
+
+    instructions = Harness.context(session).instructions
+
+    assert instructions =~ "- claude-code. Models: fable, opus, sonnet, haiku"
+    assert instructions =~ "Effort levels: low, medium, high, xhigh, max."
+
+    assert instructions =~
+             "The defaults are the claude-code harness, the harness's own choice of model " <>
+               "and the harness's own choice of effort."
+
+    assert instructions =~
+             "You yourself were launched in the claude-code harness, with the harness's own " <>
+               "choice of model and the harness's own choice of effort."
+
+    # The starter template's guidance on the subject comes with it.
+    assert instructions =~ "# Which harness, model and effort"
+  end
+
+  test "it is launched with the model and effort the policy gives it" do
+    File.mkdir_p!(Joseph.Paths.get(:config))
+
+    File.write!(Policy.path(), """
+    ---
+    delegation:
+      default_model: sonnet
+      default_effort: low
+    coordinator:
+      model: opus
+      effort: high
+    ---
+    Use haiku for README edits.
+    """)
+
+    {:ok, session} = Coordinator.ensure_started()
+    assert %Session{harness: "claude-code", model: "opus", effort: "high"} = session
+
+    instructions = Harness.context(session).instructions
+
+    assert instructions =~
+             "The defaults are the claude-code harness, model sonnet and effort low."
+
+    assert instructions =~ "with model opus and effort high."
+    assert instructions =~ "Use haiku for README edits."
+  end
+
   describe "a reply written in the terminal" do
     defp notes(session) do
       for %{type: "user_notified", payload: payload} <- Sessions.list_events(session.id),

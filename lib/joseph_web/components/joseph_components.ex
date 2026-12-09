@@ -216,6 +216,31 @@ defmodule JosephWeb.JosephComponents do
   def workspace_label(%{type: type}), do: type
 
   @doc """
+  A session's harness, model and effort in a few words, or `nil` for a
+  session with no harness. The model and effort are the ones it was
+  launched with. When the harness was left to choose, the label says
+  `default`, with what the harness has reported it is using if it has. A
+  reported value that differs from what was asked for is shown beside it.
+  """
+  def settings_label(%{harness: nil}), do: nil
+
+  def settings_label(%{harness: harness} = session) do
+    Enum.join(
+      [
+        harness,
+        setting_label("model", session.model, session.model_in_use),
+        setting_label("effort", session.effort, session.effort_in_use)
+      ],
+      " · "
+    )
+  end
+
+  defp setting_label(what, nil, nil), do: "default #{what}"
+  defp setting_label(what, nil, in_use), do: "#{what} #{in_use} (default)"
+  defp setting_label(what, asked, in_use) when in_use in [nil, asked], do: "#{what} #{asked}"
+  defp setting_label(what, asked, in_use), do: "#{what} #{asked} (#{in_use} in use)"
+
+  @doc """
   A time. It is rendered in UTC and the browser rewrites it in the
   reader's time zone.
   """

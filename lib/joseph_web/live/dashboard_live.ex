@@ -71,6 +71,13 @@ defmodule JosephWeb.DashboardLive do
           <header class="flex h-12 items-center gap-1 border-b border-base-300 pl-4 pr-2">
             <h1 class="sr-only">Conversation with Joseph</h1>
             <.status :if={@coordinator} status={@coordinator.status} />
+            <span
+              :if={@coordinator && @coordinator.harness}
+              id="coordinator-settings"
+              class="hidden truncate text-xs text-base-content/60 sm:inline"
+            >
+              {settings_label(@coordinator)}
+            </span>
             <button
               :if={@coordinator}
               type="button"
@@ -286,6 +293,14 @@ defmodule JosephWeb.DashboardLive do
                   <span class="truncate">{task.workspace || "no workspace"}</span>
                   <.clock id={"#{id}-at"} at={task.session.created_at} class="ml-auto shrink-0" />
                 </p>
+                <p
+                  :if={task.session.harness}
+                  id={"#{id}-settings"}
+                  class="mt-1 flex items-center gap-1.5 truncate text-xs text-base-content/60"
+                >
+                  <.icon name="hero-cpu-chip-mini" class="size-3.5 shrink-0" />
+                  <span class="truncate">{settings_label(task.session)}</span>
+                </p>
               </.link>
             </div>
           </section>
@@ -391,7 +406,9 @@ defmodule JosephWeb.DashboardLive do
         message -> stream_insert(socket, :messages, message)
       end
 
-    if event.type == "status_changed", do: load_coordinator(socket, false), else: socket
+    if event.type in ["status_changed", "settings_in_use"],
+      do: load_coordinator(socket, false),
+      else: socket
   end
 
   defp coordinator_event(socket, _event), do: socket
@@ -411,6 +428,10 @@ defmodule JosephWeb.DashboardLive do
 
       %Session{} = session when event.type in ["session_created", "status_changed"] ->
         socket |> stream_insert(:tasks, task(session), at: 0) |> count_tasks()
+
+      # The task stays where it is in the list, with what it now runs with.
+      %Session{} = session when event.type == "settings_in_use" ->
+        stream_insert(socket, :tasks, task(session))
 
       _ ->
         socket
