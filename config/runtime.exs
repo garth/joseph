@@ -146,6 +146,11 @@ if config_env() != :test do
   # is an IANA name, and it is not the machine's zone, which is never read.
   if zone = System.get_env("JOSEPH_DEFAULT_TIME_ZONE"),
     do: config(:joseph, :default_time_zone, zone)
+
+  # How long a page of the app counts as in use after it was last touched,
+  # in seconds. No notification is pushed while one is in use.
+  if window = System.get_env("JOSEPH_IDLE_WINDOW"),
+    do: config(:joseph, :idle_window, :timer.seconds(String.to_integer(window)))
 end
 
 # `joseph mcp`, `joseph signal` and `joseph permission` run from the release

@@ -104,6 +104,14 @@ defmodule JosephWeb.Auth do
           {:error, _} -> {:halt, socket}
         end
 
+      # Whether the user is using the page (the Activity hook): on screen,
+      # and how long ago they last touched it, or null when the page does
+      # not know.
+      "activity", %{"visible" => visible?} = params, socket when is_boolean(visible?) ->
+        idle_ms = if is_integer(params["idle_ms"]), do: params["idle_ms"]
+        JosephWeb.Presence.report_activity(device_id, visible?, idle_ms)
+        {:halt, socket}
+
       _event, _params, socket ->
         {:cont, socket}
     end)

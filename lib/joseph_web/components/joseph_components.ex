@@ -74,10 +74,13 @@ defmodule JosephWeb.JosephComponents do
   Shows a picture from the conversation full screen, over the page.
 
   The `ImageViewer` hook opens it when a picture's link (`a.file-image`,
-  from `JosephWeb.Markdown`) is clicked, and fills in the picture. It is
-  the browser's to keep, so a change from the server neither closes it nor
-  empties it. The backdrop is dark in both themes. The padding keeps the
-  buttons clear of a phone's notch and home indicator.
+  from `JosephWeb.Markdown`) or a link to a picture (`a.file-view`) is
+  clicked, and fills in the picture. The buttons at the sides step through
+  the pictures and picture links of the same message; the hook shows them
+  when the message has more than one. It is the browser's to keep, so a
+  change from the server neither closes it nor empties it. The backdrop is
+  dark in both themes. The padding keeps the buttons clear of a phone's
+  notch and home indicator.
   """
   attr :id, :string, default: "image-viewer"
 
@@ -103,6 +106,28 @@ defmodule JosephWeb.JosephComponents do
             class="max-h-full max-w-full min-h-0 min-w-0 rounded-sm object-contain"
           />
         </div>
+        <button
+          type="button"
+          id={"#{@id}-previous"}
+          data-image-viewer-step="-1"
+          hidden
+          aria-label="Previous image"
+          title="Previous"
+          class="absolute left-[max(0.5rem,env(safe-area-inset-left))] top-1/2 grid size-11 -translate-y-1/2 cursor-pointer place-items-center rounded-full bg-[#11111b]/70 text-white ring-1 ring-white/20 transition hover:bg-[#313244] active:scale-95 disabled:cursor-default disabled:opacity-30 disabled:hover:bg-[#11111b]/70 disabled:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#cba6f7]"
+        >
+          <.icon name="hero-chevron-left" class="size-6" />
+        </button>
+        <button
+          type="button"
+          id={"#{@id}-next"}
+          data-image-viewer-step="1"
+          hidden
+          aria-label="Next image"
+          title="Next"
+          class="absolute right-[max(0.5rem,env(safe-area-inset-right))] top-1/2 grid size-11 -translate-y-1/2 cursor-pointer place-items-center rounded-full bg-[#11111b]/70 text-white ring-1 ring-white/20 transition hover:bg-[#313244] active:scale-95 disabled:cursor-default disabled:opacity-30 disabled:hover:bg-[#11111b]/70 disabled:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#cba6f7]"
+        >
+          <.icon name="hero-chevron-right" class="size-6" />
+        </button>
         <div class="absolute inset-x-0 top-0 flex items-center gap-2 pb-2 pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] pt-[max(0.5rem,env(safe-area-inset-top))]">
           <a
             id={"#{@id}-original"}
@@ -112,9 +137,18 @@ defmodule JosephWeb.JosephComponents do
           >
             Open original <.icon name="hero-arrow-top-right-on-square-mini" class="size-4" />
           </a>
+          <span
+            id={"#{@id}-count"}
+            data-image-viewer-count
+            hidden
+            aria-live="polite"
+            class="ml-auto px-2 text-sm tabular-nums text-[#cdd6f4]/70"
+          >
+          </span>
           <button
             type="button"
             id={"#{@id}-close"}
+            data-image-viewer-close
             autofocus
             aria-label="Close the image"
             title="Close"
@@ -380,6 +414,42 @@ defmodule JosephWeb.JosephComponents do
   defp setting_label(what, asked, in_use), do: "#{what} #{asked} (#{in_use} in use)"
 
   @doc """
+  A session's harness, model and effort in as few words as the task card
+  has room for, such as `claude-code · opus 5.5 · medium`, or `nil` for a
+  session with no harness. The model and effort are each what the harness
+  reported if it has, and otherwise what the session was launched with. A
+  part left to the harness that it has not reported yet is left out, so the
+  label can be the harness alone. `settings_label/1` has the full story.
+  """
+  def short_settings_label(%{harness: nil}), do: nil
+
+  def short_settings_label(%{harness: harness} = session) do
+    model = known(session.model_in_use) || known(session.model)
+    effort = known(session.effort_in_use) || known(session.effort)
+
+    [harness, model && short_model(model), effort]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join(" · ")
+  end
+
+  defp known(value) when value in [nil, "", "default"], do: nil
+  defp known(value), do: value
+
+  @doc """
+  A model's family and version from its id: `claude-opus-5-5` and
+  `claude-opus-5-5-20261101` are both `opus 5.5`. A date or other suffix is
+  dropped. Anything else, such as the alias `opus` or a name of a shape
+  not known here, comes back as it is, and `nil` or `default` as `nil`.
+  """
+  def short_model(model) do
+    case known(model) &&
+           Regex.run(~r/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:[-@\[].*)?$/, model) do
+      [_, family, major | minor] -> "#{family} #{Enum.join([major | minor], ".")}"
+      _ -> known(model)
+    end
+  end
+
+  @doc """
   The button that takes a scrolled list back to its end. Put it straight
   after the list and name it in the list's `data-jump`. The `ScrollBottom`
   hook shows it while the reader is scrolled back, and counts on it what
@@ -420,12 +490,130 @@ defmodule JosephWeb.JosephComponents do
   end
 
   @doc """
+  The latest progress note of a task: the `progress` event a worker wrote
+  with `report_progress`. A note marked as important has a flag and a
+  stronger colour. With `clamp` the note is cut to two lines, for a card.
+  A long word or address breaks, so the note never grows wider than what
+  holds it.
+  """
+  attr :id, :string, required: true
+  attr :note, :map, required: true
+  attr :clamp, :boolean, default: false
+  attr :class, :any, default: nil
+
+  def progress_note(assigns) do
+    assigns = assign(assigns, :important?, assigns.note.payload["important"] == true)
+
+    ~H"""
+    <p
+      id={@id}
+      data-important={@important? && "true"}
+      class={["flex items-start gap-1.5 text-xs text-base-content/60", @class]}
+    >
+      <.icon
+        name={if(@important?, do: "hero-flag-mini", else: "hero-chat-bubble-left-ellipsis-mini")}
+        class={
+          if(@important?,
+            do: "mt-px size-3.5 shrink-0 text-warning",
+            else: "mt-px size-3.5 shrink-0"
+          )
+        }
+      />
+      <span class="sr-only">{if(@important?, do: "Important note:", else: "Latest note:")}</span>
+      <span
+        phx-no-format
+        class={[
+          "min-w-0 flex-1 break-words [overflow-wrap:anywhere]",
+          @clamp && "line-clamp-2",
+          !@clamp && "whitespace-pre-wrap",
+          @important? && "text-base-content/90"
+        ]}
+      >{@note.payload["message"]}</span>
+      <.clock id={"#{@id}-at"} at={@note.inserted_at} class="shrink-0" />
+    </p>
+    """
+  end
+
+  @doc """
+  A muted line for a task in a turn that has gone a while with no progress
+  note: "No progress note for 25 min". `since` is when the task was last
+  heard of, its latest note or the start of its turn, and `show_after` how long
+  in milliseconds before the line shows. The `NoteAge` hook shows it and
+  keeps the count going in the browser, so nothing is pushed as it ticks.
+  """
+  attr :id, :string, required: true
+  attr :since, DateTime, required: true
+  attr :show_after, :integer, required: true
+  attr :class, :any, default: nil
+
+  def no_note_line(assigns) do
+    assigns =
+      assign(assigns, :age, DateTime.diff(DateTime.utc_now(), assigns.since, :millisecond))
+
+    ~H"""
+    <p
+      id={@id}
+      phx-hook="NoteAge"
+      phx-update="ignore"
+      data-since={DateTime.to_iso8601(@since)}
+      data-after={@show_after}
+      hidden={@age < @show_after}
+      class={["flex items-center gap-1.5 text-xs text-base-content/50", @class]}
+    >
+      <.icon name="hero-clock-mini" class="size-3.5 shrink-0" />
+      <span data-role="age">{no_note_text(@age)}</span>
+    </p>
+    """
+  end
+
+  @doc "The words of `no_note_line/1` for an age in milliseconds. `NoteAge` says the same."
+  def no_note_text(age_ms) do
+    minutes = max(div(age_ms, 60_000), 0)
+
+    span =
+      if minutes < 60,
+        do: "#{minutes} min",
+        else: "#{div(minutes, 60)} h #{rem(minutes, 60)} min"
+
+    "No progress note for #{span}"
+  end
+
+  @doc """
+  When a task in a turn was last heard of, for `no_note_line/1`: its
+  latest progress note or the start of its turn, whichever is later. `nil`
+  for a task that is not in a turn.
+  """
+  def quiet_since(%{status: "running"}, note, turn_began) do
+    [note && note.inserted_at, turn_began]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.max(DateTime, fn -> nil end)
+  end
+
+  def quiet_since(_session, _note, _turn_began), do: nil
+
+  @doc """
+  How long a task in a turn may go without a note before `no_note_line/1`
+  shows: `config :joseph, :progress_reminder_after`, the same wait as
+  before the worker is reminded. `nil` when that is off.
+  """
+  def no_note_after,
+    do: Application.get_env(:joseph, :progress_reminder_after, :timer.minutes(15))
+
+  @doc """
+  Whether a session's latest progress note is still news: it is while the
+  session is open. A closed one has its report, which says more.
+  """
+  def progress_note?(%{status: status}, note),
+    do: note != nil and status in ~w(starting running waiting_input idle)
+
+  @doc """
   A time. It is rendered in UTC and the browser rewrites it in the
   reader's time zone.
   """
   attr :id, :string, required: true
   attr :at, :any, required: true
   attr :class, :any, default: nil
+  attr :full, :boolean, default: false, doc: "the date and the time to the second"
 
   def clock(assigns) do
     ~H"""
@@ -433,12 +621,57 @@ defmodule JosephWeb.JosephComponents do
       id={@id}
       phx-hook="LocalTime"
       datetime={DateTime.to_iso8601(@at)}
+      data-full={@full}
       class={["tabular-nums", @class]}
     >
-      {Calendar.strftime(@at, "%H:%M")} UTC
+      {Calendar.strftime(@at, if(@full, do: "%-d %b %Y %H:%M:%S", else: "%H:%M"))} UTC
     </time>
     """
   end
+
+  @doc """
+  How long something has run, from the instant `from` to the instant `to`.
+  Without `to` it is still running: the server writes the time so far and
+  the `Elapsed` hook counts on from `data-from` in the browser, so nothing
+  is sent for a tick. With `to` the text is the total and stays as it is.
+  """
+  attr :id, :string, required: true
+  attr :from, :any, required: true
+  attr :to, :any, default: nil
+  attr :class, :any, default: nil
+
+  def elapsed(assigns) do
+    seconds = max(DateTime.diff(assigns.to || DateTime.utc_now(), assigns.from), 0)
+    assigns = assign(assigns, :seconds, seconds)
+
+    ~H"""
+    <time
+      id={@id}
+      phx-hook="Elapsed"
+      datetime={"PT#{@seconds}S"}
+      data-from={DateTime.to_iso8601(@from)}
+      data-to={@to && DateTime.to_iso8601(@to)}
+      class={["tabular-nums", @class]}
+    >
+      {duration_label(@seconds)}
+    </time>
+    """
+  end
+
+  @doc """
+  A number of seconds in words: seconds in the first minute, then
+  "12 min", "1 h 05 min" and "2 d 3 h". The `Elapsed` hook writes the same.
+  """
+  def duration_label(seconds) when seconds < 60, do: "#{max(seconds, 0)} s"
+  def duration_label(seconds) when seconds < 3600, do: "#{div(seconds, 60)} min"
+
+  def duration_label(seconds) when seconds < 86_400 do
+    minutes = seconds |> rem(3600) |> div(60) |> Integer.to_string() |> String.pad_leading(2, "0")
+    "#{div(seconds, 3600)} h #{minutes} min"
+  end
+
+  def duration_label(seconds),
+    do: "#{div(seconds, 86_400)} d #{seconds |> rem(86_400) |> div(3600)} h"
 
   @doc """
   A file box with a plus in it, for putting something into a box. Heroicons

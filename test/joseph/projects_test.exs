@@ -201,4 +201,54 @@ defmodule Joseph.ProjectsTest do
       assert [{"It is finished.", ["app"]}] = notified(coordinator)
     end
   end
+
+  describe "the tasks a message is about" do
+    defp tasks_notified(coordinator) do
+      for %{type: "user_notified", payload: payload} <- Sessions.list_events(coordinator.id),
+          do: {payload["message"], payload["tasks"]}
+    end
+
+    test "are the tasks named in about, by ID or by name, and no project" do
+      coordinator = coordinator()
+      task = task_in("app")
+      other = task_in("site", %{name: "tidy the site"})
+
+      {:ok, _} =
+        Tasks.notify_user(coordinator, "Both.", [task.id, "tidy the site", "app", "nothing"])
+
+      {:ok, _} = Tasks.notify_user(coordinator, "The project.", ["app"])
+      {:ok, _} = Tasks.notify_user(coordinator, "Joseph itself.", [coordinator.id])
+
+      assert [{"Both.", [task_id, other_id]}, {"The project.", []}, {"Joseph itself.", []}] =
+               tasks_notified(coordinator)
+
+      assert {task_id, other_id} == {task.id, other.id}
+    end
+
+    test "are guessed from the turn when about is left out, as the projects are" do
+      coordinator = coordinator()
+      reporter = task_in("app", %{parent_id: coordinator.id})
+      {:ok, _} = Tasks.complete_task(reporter, %{outcome: "done"})
+      started = create_session(%{parent_id: coordinator.id})
+
+      {:ok, _} = Tasks.notify_user(coordinator, "Done, and started another.")
+
+      assert [{_, tasks}] = tasks_notified(coordinator)
+      assert tasks == [reporter.id, started.id]
+    end
+
+    test "are guessed the same way for a reply passed on from the terminal" do
+      coordinator = coordinator()
+      task = task_in("app", %{parent_id: coordinator.id})
+      {:ok, _} = Tasks.complete_task(task, %{outcome: "done"})
+
+      :ok =
+        Sessions.signal(coordinator.id, "turn_ended", %{
+          "last_assistant_message" => "It is finished."
+        })
+
+      assert [{"It is finished.", [id]}] = tasks_notified(coordinator)
+      assert id == task.id
+    end
+  end
 end

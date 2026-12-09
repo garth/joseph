@@ -525,8 +525,17 @@ defmodule Joseph.Harness do
     nobody either, so do not use one.
 
     Report through the joseph MCP tools:
-    - report_progress when you reach a milestone or change approach. It does not end a turn \
-    and nobody is asked to answer it.
+    - report_progress to say where the work stands, in one or two plain sentences: at the \
+    start if your plan differs from the brief, at each milestone, before a step that will \
+    take long, and when you work round a blocker. It does not end a turn and nobody is asked \
+    to answer it. The user sees your latest note on the task's card and page, and a routine \
+    note goes no further, so a task that takes long should not go without one. Set \
+    important to true when the user should hear of it now: a change of scope or approach, a \
+    blocker you worked round, a risk, or a decision of yours they might want to overrule. An \
+    important note is sent at once to whoever started your task, who can tell the user. Do \
+    not mark routine steps as important, and when you need an answer before you go on, use \
+    request_input. If you work long with no note, the server sends you one short reminder \
+    while you work: write the note and carry on, as it does not end your task.
     - request_input when you need an answer or a decision you cannot work out yourself. It is \
     the only way to ask: put the whole question in the call, with what the reader needs to \
     answer it. Then stop and wait; the reply arrives as your next message.
