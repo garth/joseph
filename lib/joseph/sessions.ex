@@ -288,6 +288,52 @@ defmodule Joseph.Sessions do
     |> Enum.reverse()
   end
 
+  @doc """
+  The latest `progress` event of each of the sessions `session_ids` that
+  has one, as a map from session ID to event, read in one query.
+  """
+  def latest_progress([]), do: %{}
+
+  def latest_progress(session_ids) when is_list(session_ids) do
+    latest =
+      from e in Event,
+        where: e.type == "progress" and e.session_id in ^session_ids,
+        group_by: e.session_id,
+        select: %{session_id: e.session_id, seq: max(e.seq)}
+
+    Repo.all(
+      from e in Event,
+        join: l in subquery(latest),
+        on: e.session_id == l.session_id and e.seq == l.seq
+    )
+    |> Map.new(&{&1.session_id, &1})
+  end
+
+  @doc """
+  When each of the sessions `session_ids` last went to `running`, as a map
+  from session ID to time, read in one query. For a session in a turn it
+  is when the turn began.
+  """
+  def turns_began([]), do: %{}
+
+  def turns_began(session_ids) when is_list(session_ids) do
+    latest =
+      from e in Event,
+        where:
+          e.type == "status_changed" and e.session_id in ^session_ids and
+            fragment("json_extract(?, '$.to')", e.payload) == "running",
+        group_by: e.session_id,
+        select: %{session_id: e.session_id, seq: max(e.seq)}
+
+    Repo.all(
+      from e in Event,
+        join: l in subquery(latest),
+        on: e.session_id == l.session_id and e.seq == l.seq,
+        select: {e.session_id, e.inserted_at}
+    )
+    |> Map.new()
+  end
+
   @doc "When the session's last event was written, or `nil` for a session with none."
   def last_event_at(session_id) do
     Repo.one(

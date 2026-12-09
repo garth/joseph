@@ -181,6 +181,34 @@ export const Elapsed = {
   },
 }
 
+// The line on a task in a turn that has gone a while with no progress
+// note. The server gives when the task was last heard of (data-since) and
+// how long before the line shows (data-after); the count goes on here, so
+// nothing is pushed as it ticks. The words match no_note_text/1.
+export const NoteAge = {
+  mounted() {
+    this.show()
+    this.timer = setInterval(() => this.show(), 30_000)
+  },
+  updated() {
+    this.show()
+  },
+  destroyed() {
+    clearInterval(this.timer)
+  },
+  show() {
+    const since = new Date(this.el.dataset.since)
+    const after = Number(this.el.dataset.after)
+    if (isNaN(since) || isNaN(after)) return
+    const age = Date.now() - since.getTime()
+    const minutes = Math.max(Math.floor(age / 60_000), 0)
+    const span = minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`
+    const text = this.el.querySelector("[data-role=age]")
+    if (text) text.textContent = `No progress note for ${span}`
+    this.el.hidden = age < after
+  },
+}
+
 // The browser's time zone as an IANA name, such as America/Toronto. The
 // server uses it for schedules the user asks for by the clock. A name
 // says what an offset cannot: when the clocks change there.

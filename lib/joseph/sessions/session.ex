@@ -11,6 +11,7 @@ defmodule Joseph.Sessions.Session do
   import Ecto.Changeset
 
   @kinds ~w(coordinator worker long-running)
+  @progress_levels ~w(off important all)
   @statuses ~w(queued starting running waiting_input idle completed failed cancelled archived)
   @closed ~w(completed failed cancelled archived)
 
@@ -49,6 +50,10 @@ defmodule Joseph.Sessions.Session do
     field :config_version, :string
     # The pull request the task opened for its branch, if it opened one.
     field :pr_url, :string
+    # How much the session upstream hears of the task's progress notes:
+    # `off`, `important` or `all`. `nil` follows the user's setting
+    # (`Joseph.Preferences.progress/0`).
+    field :progress, :string
     # Why the session needs someone to look at it, if it does:
     # `stopped_without_report` for a worker whose turn ended with nothing
     # said through the task tools, `turn_failed` for one whose turn ended
@@ -67,6 +72,9 @@ defmodule Joseph.Sessions.Session do
   end
 
   def kinds, do: @kinds
+
+  @doc "How much the session upstream may hear of a task's progress notes."
+  def progress_levels, do: @progress_levels
   def statuses, do: @statuses
 
   @doc "Statuses in which a session takes no further input."
@@ -110,9 +118,11 @@ defmodule Joseph.Sessions.Session do
       :parent_id,
       :origin,
       :priority,
-      :config_version
+      :config_version,
+      :progress
     ])
     |> validate_required([:kind, :origin])
     |> validate_inclusion(:kind, @kinds)
+    |> validate_inclusion(:progress, @progress_levels)
   end
 end
