@@ -199,6 +199,10 @@ defmodule JosephWeb.DashboardLiveTest do
                "[aria-expanded='false'][title='Tasks']"
            )
 
+    # It comes after the settings link and is the last thing in the header,
+    # so it is at the right-hand edge, where the panel slides in.
+    assert has_element?(view, "header a#nav-settings + button#tasks-open:last-child")
+
     # The list is inside the panel, which starts closed.
     assert has_element?(view, "section#tasks-panel[aria-label='Tasks'] #tasks")
     refute has_element?(view, "#tasks-panel[data-open]")
