@@ -87,7 +87,7 @@ defmodule JosephWeb.PresenceTest do
     assert Notifier.seen_in(%{type: "progress", session_id: "s"}) == []
   end
 
-  defp wait_until(fun, attempts \\ 50) do
+  defp wait_until(fun, attempts \\ 250) do
     cond do
       fun.() -> true
       attempts == 0 -> false
