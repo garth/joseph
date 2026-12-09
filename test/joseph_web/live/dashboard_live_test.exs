@@ -181,6 +181,34 @@ defmodule JosephWeb.DashboardLiveTest do
              dialog <> " a#image-viewer-original[target=_blank]",
              "Open original"
            )
+
+    # Next and previous are the hook's to show, when a message has more
+    # than one picture.
+    assert has_element?(view, dialog <> " button#image-viewer-previous[hidden][aria-label]")
+    assert has_element?(view, dialog <> " button#image-viewer-next[hidden][aria-label]")
+    assert has_element?(view, dialog <> " #image-viewer-count[hidden]")
+  end
+
+  test "a link to a picture in a message opens in the viewer too", %{conn: conn} do
+    session = coordinator()
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    file = "/files/#{session.id}/phone.png"
+
+    {:ok, _} =
+      Tasks.notify_user(
+        Sessions.get_session(session.id),
+        "More: [phone](#{file}), [report](/files/#{session.id}/report.pdf)"
+      )
+
+    # Without the hook, and on a modified click, it opens in a new tab.
+    assert has_element?(
+             view,
+             "#messages .markdown a.file-view[href='#{file}'][aria-haspopup=dialog][target=_blank]",
+             "phone"
+           )
+
+    assert has_element?(view, "#messages a.file-open[target=_blank]:not([aria-haspopup])")
   end
 
   test "tasks appear, change and go as they do on the server", %{conn: conn} do
@@ -316,9 +344,8 @@ defmodule JosephWeb.DashboardLiveTest do
     refute has_element?(view, "#tasks-attention")
   end
 
-  test "each task and Joseph show their harness, model and effort", %{conn: conn} do
+  test "Joseph shows its harness, model and effort", %{conn: conn} do
     session = coordinator()
-    {:ok, plain} = Tasks.start_task(session, %{brief: "a", name: "plain"})
     {:ok, view, _html} = live(conn, ~p"/")
 
     assert has_element?(
@@ -327,30 +354,50 @@ defmodule JosephWeb.DashboardLiveTest do
              "claude-code · default model · default effort"
            )
 
-    assert has_element?(
-             view,
-             "#task-#{plain.id}-settings",
-             "claude-code · default model · default effort"
-           )
+    :ok = Sessions.signal(session.id, "turn_ended", %{"effort" => "medium"})
+    assert has_element?(view, "#coordinator-settings", "effort medium (default)")
+  end
+
+  test "a task card shows its harness, with its model and effort in short", %{conn: conn} do
+    session = coordinator()
+    {:ok, plain} = Tasks.start_task(session, %{brief: "a", name: "plain"})
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    # Left to the harness, with nothing reported, the harness is shown alone.
+    assert settings_text(view, plain.id) == "claude-code"
 
     {:ok, chosen} = Tasks.start_task(session, %{brief: "a", model: "opus", effort: "high"})
+    assert settings_text(view, chosen.id) == "claude-code · opus · high"
 
     assert has_element?(
              view,
-             "#task-#{chosen.id}-settings",
-             "claude-code · model opus · effort high"
+             "#task-#{chosen.id}-settings[title='claude-code · model opus · effort high']"
            )
 
     :ok = Sessions.signal(plain.id, "turn_ended", %{"model" => "claude-fable-5-2"})
+    assert settings_text(view, plain.id) == "claude-code · fable 5.2"
+
+    :ok =
+      Sessions.signal(chosen.id, "turn_ended", %{
+        "model" => "claude-opus-5-5",
+        "effort" => "medium"
+      })
+
+    assert settings_text(view, chosen.id) == "claude-code · opus 5.5 · medium"
 
     assert has_element?(
              view,
-             "#task-#{plain.id}-settings",
-             "model claude-fable-5-2 (default) · default effort"
+             "#task-#{chosen.id}-settings[title='claude-code · model opus (claude-opus-5-5 in use) · effort high (medium in use)']"
            )
+  end
 
-    :ok = Sessions.signal(session.id, "turn_ended", %{"effort" => "medium"})
-    assert has_element?(view, "#coordinator-settings", "effort medium (default)")
+  defp settings_text(view, id) do
+    view
+    |> element("#task-#{id}-settings")
+    |> render()
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.text()
+    |> String.trim()
   end
 
   test "a task's card shows its latest progress note while it is open", %{conn: conn} do
