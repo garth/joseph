@@ -25,6 +25,7 @@ Phase 1 (the core loop) is built:
 - A files area for each task, where a worker puts what you should open (a screenshot, a report, a page), served to logged-in browsers and shown in the conversation
 - Login by a link from the terminal (a QR code, an address, or a short code to type, which an installed app needs) or an optional password
 - Web Push notifications, held back while you are using the app on any device and from a device that already has the news on screen, and an installable web app
+- An Android app (`android/`) that wraps the web app: it trusts the server's private CA, offers the camera when attaching, takes files and text shared from other apps and saves downloads. It has no notifications yet, and the rest of what is planned for it is in issue #46
 - NixOS module `services.joseph`, with a `url` option for running behind a proxy that handles HTTPS. A restart of the service leaves the agents running, and they reconnect to the server when it is back
 - `GET /health`, a health check that needs no login
 

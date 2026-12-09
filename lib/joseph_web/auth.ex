@@ -127,6 +127,9 @@ defmodule JosephWeb.Auth do
 
     browser =
       cond do
+        # The Android app adds this to its WebView's own name, which is
+        # Chrome's (android/, Server.userAgent).
+        agent =~ "JosephAndroid/" -> "Joseph app"
         agent =~ "Edg/" -> "Edge"
         agent =~ "Firefox/" -> "Firefox"
         agent =~ "Chrome/" -> "Chrome"
