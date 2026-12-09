@@ -309,7 +309,7 @@ versions, run the tests, and open a PR if they pass.
 | `tz` | `Etc/UTC` | The time zone `when` and `at` are read in, by its IANA name. It has to be a zone the time zone database has. See [Time zones](#time-zones). |
 | `action` | `new-session` | `new-session` starts a task with the text as its brief. `send-to-session` sends the text to the session named by `session`. |
 | `session` | | The session to send to. Needed with `send-to-session`, and only allowed there. |
-| `workspace`, `harness` | what `AGENTS.md` says | Where and in what a new session runs, as for any task. Only with `new-session`. |
+| `workspace`, `harness` | what `AGENTS.md` says | Where and in what a new session runs, as for any task. Only with `new-session`. A `repo` workspace may name a `lane`; see [The lane of a scheduled task](#the-lane-of-a-scheduled-task). |
 | `overlap` | `skip` | What to do when the last run is still going. |
 | `missed` | `run-once` | What to do about runs that fell while the server was down. |
 | `report` | `digest` | How the coordinator tells you about a run. |
@@ -357,6 +357,27 @@ The scheduler looks once a second for schedules that are due. A schedule that is
 - `overlap: skip` drops a run while the task from the run before has not ended. `queue` and `parallel` both hand the run to the delegation policy, where `max_concurrent` and `when_busy` decide whether it waits. A queue kept by the scheduler itself is not built yet.
 - A run that cannot start is reported to the coordinator. After three in a row the schedule is paused in its file.
 
+### The lane of a scheduled task
+
+A schedule whose workspace is a repository can say which [lane](#git-modes) its tasks take:
+
+```yaml
+workspace: { type: repo, repo: notes, lane: direct }
+```
+
+`lane` is `branch` or `direct`, and it means what it does for any task. Leave it out and each run takes the lane the repository's git mode gives a task that names none: the branch lane in a `branch` or `mixed` repository, the direct lane in a `direct` one. So a scheduled task in a `mixed` repository takes the branch lane unless the schedule names `direct`, and a schedule file written before there were lanes keeps its meaning. The direct lane takes no `branch`, and only a `repo` workspace has a lane.
+
+Ask Joseph for the lane in words ("every evening, add the day's notes straight to main"), or write it in the file. To change it later, use the Lane box on the Schedules page, which appears for a schedule in a `mixed` repository and for any schedule that names a lane, edit the file, or ask Joseph, which sends the whole schedule again.
+
+The lane is checked against the repository's mode when the schedule is made or changed, with the same refusal a task gets: `direct` in a `branch` repository and `branch` in a `direct` one are refused, and nothing is written. Two things can still leave a schedule with a lane its repository does not allow: a file edited by hand, and a mode changed after the schedule was made. Such a schedule is never moved to the other lane. Each run fails and Joseph tells you the reason, the third failure in a row pauses the schedule, and until then the Schedules page marks it "cannot run" and says why. Take the lane off, change it, or put the repository's mode back. A `lane` that is neither word, or one on a workspace that is not a repository, makes the file one that cannot be read as a schedule, like any other mistake in it.
+
+Only one session works on a repository's direct lane at a time, so a run can find it taken:
+
+- By the task from the schedule's own last run. `overlap` decides, and `skip`, the default, drops the run. The Schedules page shows `skipped_overlap` as the last outcome.
+- By any other session. The delegation policy decides, as for any busy workspace. With the default `when_busy: queue` the brief goes to the session already there as a message, and that session does the work when its turn ends (`joined`). With `reuse: new` or `when_busy: new-session` the run becomes a session of its own that waits and starts when the lane is free (`queued`). With `when_busy: ask` nothing starts (`skipped_busy`), and Joseph is told which task is in the way and asks you what to do.
+
+In each case the run is in the log and on the Schedules page, and the next run comes at its usual time.
+
 ### Git modes
 
 A task works on a repository in one of two ways, called lanes:
@@ -370,7 +391,7 @@ Each repository has a git mode that says which lanes are open:
 | --- | --- | --- |
 | `branch` | Every task takes the branch lane. A request for the direct lane is refused and nothing starts. | A repository whose changes should all go through a pull request. |
 | `direct` | Every task takes the direct lane. A request for a task branch is refused and nothing starts. | A repository where each piece of work builds on the last and nothing waits for review, such as a log that is added to several times a day. |
-| `mixed` | The coordinator chooses the lane for each task. A task takes the branch lane when the coordinator does not say, since that lane cannot put work on the default branch that nobody has looked at. | A repository that gets both kinds of work. |
+| `mixed` | The coordinator chooses the lane for each task. A task takes the branch lane when the coordinator does not say, since that lane cannot put work on the default branch that nobody has looked at. The same goes for a scheduled task, unless its schedule names a lane. | A repository that gets both kinds of work. |
 
 Set the mode with the repository, in the NixOS configuration:
 

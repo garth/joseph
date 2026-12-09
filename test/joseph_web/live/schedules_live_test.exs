@@ -152,4 +152,78 @@ defmodule JosephWeb.SchedulesLiveTest do
       assert has_element?(view, "#nav-schedules")
     end
   end
+
+  describe "a schedule's lane" do
+    # The page only asks which mode a repository has, so no checkout is needed.
+    defp repos(mode) do
+      Application.put_env(:joseph, :repos, %{"app" => %{path: "/nowhere/app", mode: mode}})
+    end
+
+    setup do
+      repos("mixed")
+      on_exit(fn -> Application.delete_env(:joseph, :repos) end)
+    end
+
+    test "is shown, named or left to the repository's mode", %{conn: conn} do
+      write("log", "every: 1h\nworkspace: { type: repo, repo: app, lane: direct }")
+      write("deps", "every: 1h\nworkspace: { type: repo, repo: app }")
+      write("notes", "every: 1h\nworkspace: { type: scratch }")
+
+      {:ok, view, _html} = live(conn, ~p"/schedules")
+
+      assert has_element?(view, "#schedule-log-workspace", "direct lane")
+
+      assert has_element?(
+               view,
+               "#schedule-deps-workspace",
+               "branch lane, as the repository's mode"
+             )
+
+      refute has_element?(view, "#schedule-notes-workspace")
+      refute has_element?(view, "#schedule-notes-lane-form")
+      refute has_element?(view, "#schedule-log-invalid")
+    end
+
+    test "can be changed, and a lane the mode does not allow is refused", %{conn: conn} do
+      write("deps", "every: 1h\nworkspace: { type: repo, repo: app }")
+      {:ok, view, _html} = live(conn, ~p"/schedules")
+
+      view |> form("#schedule-deps-lane-form", lane: %{lane: "direct"}) |> render_submit()
+      assert Schedules.get("deps").workspace == %{type: "repo", repo: "app", lane: "direct"}
+      assert has_element?(view, "#schedule-deps-workspace", "direct lane")
+
+      view |> form("#schedule-deps-lane-form", lane: %{lane: ""}) |> render_submit()
+      assert Schedules.get("deps").workspace == %{type: "repo", repo: "app"}
+
+      repos("branch")
+      # In a repository with one lane there is nothing to choose.
+      {:ok, view, _html} = live(conn, ~p"/schedules")
+      refute has_element?(view, "#schedule-deps-lane-form")
+
+      render_submit(view, "set_lane", %{"lane" => %{"id" => "deps", "lane" => "direct"}})
+      assert Schedules.get("deps").workspace == %{type: "repo", repo: "app"}
+    end
+
+    test "is marked when the repository's mode no longer allows it, and can be taken off",
+         %{conn: conn} do
+      write("log", "every: 1h\nworkspace: { type: repo, repo: app, lane: direct }")
+      repos("branch")
+
+      {:ok, view, _html} = live(conn, ~p"/schedules")
+
+      assert has_element?(view, "#schedule-log-invalid")
+
+      assert has_element?(
+               view,
+               "#schedule-log-problem",
+               "the repository app is in git mode branch"
+             )
+
+      view |> form("#schedule-log-lane-form", lane: %{lane: ""}) |> render_submit()
+
+      refute has_element?(view, "#schedule-log-invalid")
+      refute has_element?(view, "#schedule-log-problem")
+      assert has_element?(view, "#schedule-log-workspace", "branch lane")
+    end
+  end
 end

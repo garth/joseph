@@ -67,6 +67,13 @@ defmodule JosephWeb.SchedulesLive do
                   >
                     paused
                   </span>
+                  <span
+                    :if={entry.problem}
+                    id={"#{dom_id}-invalid"}
+                    class="rounded-full bg-error/15 px-2 py-0.5 text-xs font-normal text-error"
+                  >
+                    cannot run
+                  </span>
                 </p>
                 <p class="mt-0.5 text-sm text-base-content/70">
                   <code class="rounded bg-base-200 px-1 py-0.5 text-xs">
@@ -125,11 +132,53 @@ defmodule JosephWeb.SchedulesLive do
                   <span class="text-base-content/60">not yet</span>
                 <% end %>
               </dd>
+              <dt :if={entry.repo} class="text-base-content/60">Works in</dt>
+              <dd :if={entry.repo} id={"#{dom_id}-workspace"}>
+                <span class="font-medium">{entry.repo}</span>
+                <span class="text-base-content/60">· {lane(entry)}</span>
+              </dd>
             </dl>
+
+            <p
+              :if={entry.problem}
+              id={"#{dom_id}-problem"}
+              class="mt-3 rounded-lg bg-error/10 px-3 py-2 text-sm text-error"
+            >
+              Each run will fail as things stand: {entry.problem}.
+            </p>
 
             <p class="mt-3 line-clamp-3 whitespace-pre-line text-sm text-base-content/80">
               {entry.schedule.prompt}
             </p>
+
+            <.form
+              :if={entry.lane_form}
+              for={entry.lane_form}
+              id={"#{dom_id}-lane-form"}
+              phx-submit="set_lane"
+              class="mt-4 flex flex-wrap items-end gap-2 border-t border-base-300 pt-3"
+            >
+              <input type="hidden" name={entry.lane_form[:id].name} value={entry.schedule.id} />
+              <div class="min-w-0 flex-1">
+                <label for={"#{dom_id}-lane-input"} class="block text-xs text-base-content/60">
+                  Lane
+                </label>
+                <select
+                  id={"#{dom_id}-lane-input"}
+                  name={entry.lane_form[:lane].name}
+                  class="mt-1 w-full rounded-lg bg-base-200 px-3 py-2 text-base outline-none ring-1 ring-base-300 transition focus:bg-base-100 focus:ring-primary sm:text-sm"
+                >
+                  <option
+                    :for={{label, value} <- lanes()}
+                    value={value}
+                    selected={value == entry.lane_form[:lane].value}
+                  >
+                    {label}
+                  </option>
+                </select>
+              </div>
+              <.action id={"#{dom_id}-lane-save"} type="submit">Change lane</.action>
+            </.form>
 
             <.form
               :if={entry.zone}
@@ -223,6 +272,24 @@ defmodule JosephWeb.SchedulesLive do
     end
   end
 
+  def handle_event("set_lane", %{"lane" => %{"id" => id, "lane" => lane}}, socket)
+      when lane in ["", "branch", "direct"] do
+    case Schedules.set(id, "lane", if(lane == "", do: nil, else: lane)) do
+      {:ok, _schedule} ->
+        said = if lane == "", do: "its repository's usual lane", else: "the #{lane} lane"
+        {:noreply, socket |> put_flash(:info, "#{id} now takes #{said}.") |> planned() |> load()}
+
+      {:error, {:invalid_schedule, problems}} ->
+        {:noreply,
+         socket
+         |> put_flash(:error, "The lane was not changed: " <> Enum.join(problems, "; "))
+         |> load()}
+
+      {:error, reason} ->
+        {:noreply, socket |> put_flash(:error, refusal(reason)) |> load()}
+    end
+  end
+
   @impl true
   def handle_info({:schedules_changed, _changes}, socket), do: {:noreply, load(socket)}
 
@@ -246,6 +313,7 @@ defmodule JosephWeb.SchedulesLive do
           zone: zone,
           form: to_form(%{"id" => entry.schedule.id, "tz" => zone}, as: "zone")
         })
+        |> Map.merge(repo(entry.schedule))
       end
 
     socket
@@ -253,6 +321,36 @@ defmodule JosephWeb.SchedulesLive do
     |> assign(:problems, Enum.sort(Schedules.problems()))
     |> stream(:schedules, entries, reset: true, dom_id: &"schedule-#{&1.schedule.id}")
   end
+
+  # The repository a schedule's tasks work in, its git mode and the lane
+  # the schedule names. The lane can be changed where there is a choice,
+  # which is in a repository of mode mixed, and where the schedule names
+  # one, so that a lane the mode has since closed can be taken off.
+  defp repo(%Schedule{id: id, workspace: %{type: "repo", repo: repo} = spec}) do
+    mode = Joseph.Workspaces.repo_path(repo) && Joseph.Workspaces.repo_mode(repo)
+    lane = spec[:lane]
+
+    form =
+      if mode == "mixed" or lane != nil,
+        do: to_form(%{"id" => id, "lane" => lane || ""}, as: "lane")
+
+    %{repo: repo, mode: mode, lane: lane, lane_form: form}
+  end
+
+  defp repo(%Schedule{}), do: %{repo: nil, mode: nil, lane: nil, lane_form: nil}
+
+  defp lanes do
+    [
+      {"The repository's usual lane", ""},
+      {"Branch: a branch and a pull request for each run", "branch"},
+      {"Direct: straight to the default branch", "direct"}
+    ]
+  end
+
+  defp lane(%{lane: lane}) when lane != nil, do: "#{lane} lane"
+  defp lane(%{mode: "direct"}), do: "direct lane, as the repository's mode has it"
+  defp lane(%{mode: nil}), do: "a repository that is not listed"
+  defp lane(%{mode: _branch_or_mixed}), do: "branch lane, as the repository's mode has it"
 
   defp trigger(%Schedule{trigger: {:cron, cron}}), do: cron
   defp trigger(%Schedule{trigger: {:every, seconds}}), do: "every " <> Schedules.interval(seconds)
