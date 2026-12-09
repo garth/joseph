@@ -343,6 +343,11 @@ defmodule JosephWeb.SessionLive do
 
   defp event_title(%{type: "status_changed"} = event), do: "Status: #{get(event, "to")}"
   defp event_title(%{type: "input_queued"} = event), do: "Message from #{who(event.sender)}"
+  defp event_title(%{type: "input_sent"}), do: "Message typed in during the turn"
+  defp event_title(%{type: "input_held"}), do: "Message waiting"
+  defp event_title(%{type: "input_undelivered"}), do: "Message not delivered"
+  defp event_title(%{type: "input_requeued"}), do: "Message queued again"
+  defp event_title(%{type: "completion_refused"}), do: "Completion refused: unread messages"
   defp event_title(%{type: "user_notified"}), do: "Said to the user"
   defp event_title(%{type: "policy_decision"} = event), do: "Policy: #{get(event, "decision")}"
 
@@ -356,8 +361,17 @@ defmodule JosephWeb.SessionLive do
 
   defp event_detail(%{type: "status_changed"} = event), do: get(event, "reason")
 
-  defp event_detail(%{type: type} = event) when type in ~w(input_queued input_delivered),
-    do: get(event, "body")
+  defp event_detail(%{type: type} = event)
+       when type in ~w(input_queued input_sent input_undelivered),
+       do: get(event, "body")
+
+  # An input that was delivered when the turn ended has no body here: the
+  # event that says it was typed in has it.
+  defp event_detail(%{type: "input_delivered"} = event),
+    do: get(event, "body") || get(event, "reason")
+
+  defp event_detail(%{type: type} = event) when type in ~w(input_held input_requeued),
+    do: get(event, "reason")
 
   defp event_detail(%{type: "user_notified"} = event), do: get(event, "message")
   defp event_detail(%{type: "progress"} = event), do: get(event, "message")

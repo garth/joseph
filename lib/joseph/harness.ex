@@ -54,8 +54,24 @@ defmodule Joseph.Harness do
   """
   @callback resume(Session.t(), input :: String.t() | nil, context()) :: :ok | {:error, term()}
 
-  @doc "Delivers the next queued message to a live agent."
+  @doc "Delivers the next queued message to a live agent that is waiting for one."
   @callback send(Session.t(), input :: String.t()) :: :ok | {:error, term()}
+
+  @doc """
+  Gives a message to an agent that is in the middle of a turn, to be read
+  at its next step. Only an adapter whose `capabilities/0` has
+  `mid_turn_input: true` is asked to; any other keeps the message queued
+  until the turn ends.
+
+  `{:hold, reason}` means the agent cannot take it at this moment, because
+  it is showing a dialog, for example. Nothing was given to it, the
+  message stays queued and the server tries again. The adapter must be
+  sure of that: text that reaches a dialog can answer it.
+  """
+  @callback interject(Session.t(), input :: String.t()) ::
+              :ok | {:hold, reason :: atom()} | {:error, term()}
+
+  @optional_callbacks interject: 2
 
   @doc "Pauses the current turn."
   @callback interrupt(Session.t()) :: :ok | {:error, term()}
@@ -65,7 +81,12 @@ defmodule Joseph.Harness do
 
   @callback status(Session.t()) :: :running | :idle | :waiting_input | :exited
 
-  @callback capabilities() :: %{mcp: boolean(), resume: boolean(), structured_output: boolean()}
+  @callback capabilities() :: %{
+              required(:mcp) => boolean(),
+              required(:resume) => boolean(),
+              required(:structured_output) => boolean(),
+              optional(:mid_turn_input) => boolean()
+            }
 
   @typedoc """
   The models and effort levels a harness can be launched with:
@@ -106,6 +127,9 @@ defmodule Joseph.Harness do
   def fetch(name) when is_binary(name) do
     :joseph |> Application.get_env(:harnesses, %{}) |> Map.fetch(name)
   end
+
+  @doc "Whether `adapter` can give its agent a message in the middle of a turn."
+  def mid_turn_input?(adapter), do: Map.get(adapter.capabilities(), :mid_turn_input, false)
 
   @doc "The names of the registered harnesses, in order."
   def names, do: :joseph |> Application.get_env(:harnesses, %{}) |> Map.keys() |> Enum.sort()
@@ -290,6 +314,11 @@ defmodule Joseph.Harness do
     - complete_task when the work is done, with the outcome, what changed, any artefacts and \
     anything that needs attention.
     - fail_task if you cannot finish, with the reason.
+
+    More messages can reach you while you work. Each is part of your task: deal with it before \
+    you finish, and cover it in your summary. If complete_task answers that the task is not \
+    completed, it is because messages arrived that you may not have read. The answer holds \
+    them. Deal with them and call complete_task again.
 
     You can show the user files: an image, a screenshot, a report, a web page to preview, \
     something to download. Copy the file into your files folder:
