@@ -53,7 +53,7 @@ A session is the unit of everything: Joseph's conversation with the user, each w
 **Attach model.**
 
 - Any number of clients attach to any session at once: the web app, a phone, Claude Code or Codex over MCP, voice.
-- Terminal access is tmux-style multi-attach with an optional *take control* lock: one client types, others watch.
+- Terminal access is tmux-style multi-attach with an optional *take control* lock: one client types, others watch. The server tells every client how many are attached, and the web app shows the lock only while there is more than one; a client on its own types and sets the pane's size with nothing to press. When the clients come down to one, the server lets the lock go.
 - Copy and paste go through the server. A program that uses the mouse, as Claude Code does, selects and copies on the host, into a tmux paste buffer or with an OSC 52 sequence. The server sets tmux's `set-clipboard` to `on`, so both end up as a paste buffer, and tmux reports each new buffer to the control-mode client. The server reads the buffer and sends the text (1 MB at most) to the attached clients, which write it to the browser's clipboard, or hold it for the Copy button when the browser refuses. A paste is a message from the client with the text. The server asks tmux whether the pane has bracketed paste on, wraps the text in the marks if so, removes any end mark inside it and types it. No message or escape sequence asks a client for its clipboard, so a program can write to the user's clipboard and cannot read it. A watcher without control receives copies and cannot paste.
 - Presence records which device has which page open and whether it is on screen. The server uses it to hold a notification back from a device that already shows the news. *Planned:* Joseph uses it to choose how and when to reach the user.
 
@@ -436,7 +436,7 @@ Claude Code's fullscreen renderer works through this path. ghostty-web 0.4.0 doe
 
 **Client side.** The web client uses [ghostty-web](https://github.com/coder/ghostty-web), Ghostty's parser compiled to WebAssembly behind an xterm.js-compatible API. Code targets that API so the renderer can be swapped: wterm (DOM rendering, worth testing for mobile selection and accessibility) or restty (WebGPU, early) are drop-in candidates.
 
-**Input.** Terminal input respects the *take control* lock from the attach model. Switching sessions only changes the subscription; nothing is torn down or reloaded.
+**Input.** Terminal input respects the *take control* lock from the attach model. What is typed in the terminal goes to the program as keystrokes, at once, and is not recorded. The session page also has a message box, which sends through the session's input queue like any other input: the message is recorded in the log with its sender and device, delivered when the agent is ready for it, and never dropped in silence. Switching sessions only changes the subscription; nothing is torn down or reloaded.
 
 ## Self-configuration and safety
 
