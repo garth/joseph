@@ -158,14 +158,20 @@ defmodule JosephWeb.DashboardLive do
             phx-submit="send"
             class="flex items-end gap-2 border-t border-base-300 p-3"
           >
-            <textarea
-              id="message-body"
-              name={@form[:body].name}
-              rows="1"
-              phx-hook="Composer"
-              placeholder="Message Joseph"
-              class="max-h-40 min-h-10 flex-1 resize-none rounded-lg bg-base-200 px-3 py-2 text-sm outline-none ring-1 ring-transparent transition focus:bg-base-100 focus:ring-primary"
-            >{Phoenix.HTML.Form.normalize_value("textarea", @form[:body].value)}</textarea>
+            <%!-- The box is the browser's to keep: it holds a draft and its own
+            height, which a change from the server must not undo. --%>
+            <div id="message-composer" phx-update="ignore" class="flex min-w-0 flex-1">
+              <textarea
+                id="message-body"
+                name={@form[:body].name}
+                rows="1"
+                phx-hook="Composer"
+                data-max-lines="6"
+                aria-label="Message to Joseph"
+                placeholder="Message Joseph"
+                class="min-h-10 min-w-0 flex-1 resize-none overscroll-contain rounded-lg bg-base-200 px-3 py-2 text-sm outline-none ring-1 ring-transparent transition-colors focus:bg-base-100 focus:ring-primary"
+              ></textarea>
+            </div>
             <.action id="message-send" variant="primary" type="submit" class="h-10">
               <.icon name="hero-paper-airplane" class="size-4" />
               <span class="sr-only sm:not-sr-only">Send</span>
@@ -291,7 +297,10 @@ defmodule JosephWeb.DashboardLive do
 
   @impl true
   def handle_event("send", %{"message" => %{"body" => body}}, socket) do
-    case String.trim(body) do
+    # A browser may send a line break as a carriage return and a line feed.
+    # The line breaks inside the message are kept. White space around it is
+    # dropped, and white space alone is not a message.
+    case body |> String.replace("\r\n", "\n") |> String.trim() do
       "" ->
         {:noreply, socket}
 

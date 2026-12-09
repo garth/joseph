@@ -67,24 +67,80 @@ export const Visibility = {
   },
 }
 
-// A message box: Enter sends, Shift+Enter starts a new line, and the box
-// grows with what is typed. The server clears it once the message is sent.
+// A message box that takes several lines.
+//
+// With a keyboard, Enter sends and Shift+Enter starts a new line. On a
+// touch screen the Return key starts a new line, because there is no Shift
+// to hold there, and the send button sends. Ctrl+Enter and Cmd+Enter send
+// on both.
+//
+// The box is one line tall when empty and grows with what is typed, up to
+// data-max-lines lines, and scrolls inside itself beyond that. Its parent
+// has phx-update="ignore", so a change from the server leaves the text, the
+// cursor and the height alone. The server asks for the box to be cleared
+// once it has taken the message.
+const touch = window.matchMedia("(pointer: coarse)")
+
 export const Composer = {
   mounted() {
+    const form = this.el.form
+
     this.el.addEventListener("keydown", event => {
-      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
-        event.preventDefault()
-        this.el.form.requestSubmit()
-      }
+      // Enter that ends an input method's composition is not a send.
+      if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return
+      const chord = event.ctrlKey || event.metaKey
+      if (!chord && (event.shiftKey || event.altKey || touch.matches)) return
+      event.preventDefault()
+      form.requestSubmit()
     })
     this.el.addEventListener("input", () => this.grow())
+
+    // White space alone is not a message. This runs before LiveView hears
+    // of the submit, so nothing is sent.
+    this.submit = event => {
+      if (this.el.value.trim() !== "") return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+    }
+    form.addEventListener("submit", this.submit, true)
+
+    // A press on the send button would take the focus from the box, and on
+    // a phone that closes the keyboard between one message and the next.
+    this.button = form.querySelector("[type=submit]")
+    this.keepFocus = event => {
+      if (document.activeElement === this.el) event.preventDefault()
+    }
+    if (this.button) this.button.addEventListener("mousedown", this.keepFocus)
+
+    // The width decides where the lines wrap, so the height follows it.
+    this.width = this.el.clientWidth
+    this.resized = new ResizeObserver(() => {
+      if (this.el.clientWidth === this.width) return
+      this.width = this.el.clientWidth
+      this.grow()
+    })
+    this.resized.observe(this.el)
+
     this.handleEvent("composer:clear", () => {
       this.el.value = ""
       this.grow()
     })
+    this.grow()
+  },
+  destroyed() {
+    this.resized.disconnect()
+    if (this.el.form) this.el.form.removeEventListener("submit", this.submit, true)
+    if (this.button) this.button.removeEventListener("mousedown", this.keepFocus)
   },
   grow() {
+    const style = getComputedStyle(this.el)
+    const lines = parseInt(this.el.dataset.maxLines, 10) || 6
+    const padding = parseFloat(style.paddingTop) + parseFloat(style.paddingBottom)
+    const limit = Math.ceil(parseFloat(style.lineHeight) * lines + padding)
+
     this.el.style.height = "auto"
-    this.el.style.height = `${this.el.scrollHeight}px`
+    const wanted = this.el.scrollHeight
+    this.el.style.height = `${Math.min(wanted, limit)}px`
+    this.el.style.overflowY = wanted > limit ? "auto" : "hidden"
   },
 }

@@ -85,6 +85,46 @@ defmodule JosephWeb.DashboardLiveTest do
 
     view |> form("#message-form", message: %{body: "   "}) |> render_submit()
     assert Sessions.list_inputs(session.id) == []
+
+    # Line breaks and tabs alone are white space too.
+    view |> form("#message-form", message: %{body: " \r\n\n\t \n"}) |> render_submit()
+    assert Sessions.list_inputs(session.id) == []
+    assert has_element?(view, "#messages-empty")
+    refute has_element?(view, "#messages p.whitespace-pre-wrap")
+  end
+
+  test "a message keeps its line breaks", %{conn: conn} do
+    session = coordinator()
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    # A browser may send each line break as a carriage return and a line
+    # feed. The empty line in the middle is part of the message.
+    body = "\r\nFirst line\r\nSecond line\r\n\r\nLast line\r\n"
+    view |> form("#message-form", message: %{body: body}) |> render_submit()
+
+    text = "First line\nSecond line\n\nLast line"
+    assert [%{body: ^text, sender: "user"}] = Sessions.list_inputs(session.id)
+
+    # The bubble keeps white space, so the text is there as it was typed,
+    # with nothing before or after it to show as an empty line.
+    assert has_element?(view, "#messages p.whitespace-pre-wrap")
+    assert view |> element("#messages p.whitespace-pre-wrap") |> render() =~ ">#{text}</p>"
+
+    # It is the same when the page is loaded again from the log.
+    {:ok, again, _html} = live(conn, ~p"/")
+    assert again |> element("#messages p.whitespace-pre-wrap") |> render() =~ ">#{text}</p>"
+  end
+
+  test "the message box takes several lines and has a name", %{conn: conn} do
+    coordinator()
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    assert has_element?(view, "textarea#message-body[phx-hook=Composer][rows='1'][aria-label]")
+    assert has_element?(view, "#message-send[type=submit]", "Send")
+
+    # The browser keeps the draft and the box's height, so the server must
+    # leave the box alone when it sends a change to the page.
+    assert has_element?(view, "#message-form [phx-update=ignore] > #message-body")
   end
 
   test "tasks appear, change and go as they do on the server", %{conn: conn} do
