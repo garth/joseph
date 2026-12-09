@@ -181,6 +181,34 @@ defmodule JosephWeb.DashboardLiveTest do
              dialog <> " a#image-viewer-original[target=_blank]",
              "Open original"
            )
+
+    # Next and previous are the hook's to show, when a message has more
+    # than one picture.
+    assert has_element?(view, dialog <> " button#image-viewer-previous[hidden][aria-label]")
+    assert has_element?(view, dialog <> " button#image-viewer-next[hidden][aria-label]")
+    assert has_element?(view, dialog <> " #image-viewer-count[hidden]")
+  end
+
+  test "a link to a picture in a message opens in the viewer too", %{conn: conn} do
+    session = coordinator()
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    file = "/files/#{session.id}/phone.png"
+
+    {:ok, _} =
+      Tasks.notify_user(
+        Sessions.get_session(session.id),
+        "More: [phone](#{file}), [report](/files/#{session.id}/report.pdf)"
+      )
+
+    # Without the hook, and on a modified click, it opens in a new tab.
+    assert has_element?(
+             view,
+             "#messages .markdown a.file-view[href='#{file}'][aria-haspopup=dialog][target=_blank]",
+             "phone"
+           )
+
+    assert has_element?(view, "#messages a.file-open[target=_blank]:not([aria-haspopup])")
   end
 
   test "tasks appear, change and go as they do on the server", %{conn: conn} do
