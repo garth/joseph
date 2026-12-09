@@ -1,5 +1,5 @@
 // Run with `node --test assets/test/`. `mix test` runs it too, when Node.js
-// is installed (test/assets/wheel_test.exs).
+// is installed (test/joseph_web/assets_test.exs).
 
 import assert from "node:assert/strict"
 import {test} from "node:test"
