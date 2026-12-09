@@ -440,8 +440,8 @@ defmodule Joseph.Harness do
   end
 
   @doc """
-  The first message for an agent that starts with no brief, or `nil`. The
-  coordinator gets one from the server.
+  The first message for an agent that starts with no brief, or `nil`.
+  Joseph gets one from the server.
   """
   def opening(%Session{kind: "coordinator"}), do: Joseph.Coordinator.opening()
   def opening(%Session{}), do: nil
@@ -499,7 +499,7 @@ defmodule Joseph.Harness do
     end
   end
 
-  # A session that can write files has a files area. The coordinator
+  # A session that can write files has a files area. Joseph
   # cannot, so it has none.
   defp files_env(%Session{kind: "coordinator"}), do: []
 
@@ -512,8 +512,10 @@ defmodule Joseph.Harness do
 
   defp instructions(%Session{} = session) do
     """
-    You are running as a worker in Joseph, which delegates tasks to sessions like this one \
-    and tracks them. Your first message is the brief for your task.
+    You are running as a worker for Joseph, the agent the user talks to. Joseph does no work \
+    itself: it delegates tasks to sessions like this one and tracks them. Your first message \
+    is the brief for your task, and what you report goes back to whoever sent it, which is \
+    usually Joseph.
 
     Nobody reads your terminal. Text you write there reaches nobody, the user included, unless \
     you also send it through one of the joseph MCP tools. Every turn of yours has to end with \
@@ -582,7 +584,7 @@ defmodule Joseph.Harness do
 
     """
 
-    You are working in a checkout of a repository, on its default branch #{branch}. Joseph \
+    You are working in a checkout of a repository, on its default branch #{branch}. The server \
     keeps this checkout for tasks that work on that branch directly, one at a time, and \
     brought it up to date with the remote just before you started. If you changed anything, \
     finish like this:

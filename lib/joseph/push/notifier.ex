@@ -2,9 +2,9 @@ defmodule Joseph.Push.Notifier do
   @moduledoc """
   Turns what happens in sessions into notifications for the user.
 
-  Two things are worth interrupting someone for: the coordinator has said
+  Two things are worth interrupting someone for: Joseph has said
   something to them, and an agent is waiting to be allowed to do
-  something. Everything else reaches the user through the coordinator,
+  something. Everything else reaches the user through Joseph,
   which is the only voice they hear from.
   """
 

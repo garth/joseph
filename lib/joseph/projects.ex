@@ -1,6 +1,6 @@
 defmodule Joseph.Projects do
   @moduledoc """
-  Projects: what the web app colours tasks and the coordinator's messages
+  Projects: what the web app colours tasks and Joseph's messages
   by, so that the ones that belong together can be seen at a glance.
 
   A project is not stored anywhere. It is the name of the place a task
@@ -16,9 +16,9 @@ defmodule Joseph.Projects do
   than colours. Any other name takes the colour it hashes to, and moves on
   to the next colour no listed repository has when that one is taken.
 
-  A message from the coordinator carries the names of the projects it is
+  A message from Joseph carries the names of the projects it is
   about in its `user_notified` event, under `projects`. `about/1` turns
-  what the coordinator gave `notify_user` into names, and `inferred/1`
+  what Joseph gave `notify_user` into names, and `inferred/1`
   works them out from the turn when it gave nothing.
   """
 
@@ -56,7 +56,7 @@ defmodule Joseph.Projects do
   or a project's name. An entry that is none of these is left out, and so
   is a task that has no project. A name is taken as a project's only when
   it is a listed repository or a named workspace that exists, so that a
-  word the coordinator made up does not get a colour.
+  word Joseph made up does not get a colour.
   """
   def about(about) when is_binary(about), do: about([about])
 
@@ -71,7 +71,7 @@ defmodule Joseph.Projects do
   def about(_about), do: []
 
   @doc """
-  The projects the coordinator's current turn is about, for a message it
+  The projects Joseph's current turn is about, for a message it
   sent without saying: the project of the task whose report the turn
   answers, and those of the tasks it has started since the turn began. A
   turn that answers the user and starts nothing is about none.

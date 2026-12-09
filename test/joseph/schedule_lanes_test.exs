@@ -476,7 +476,7 @@ defmodule Joseph.ScheduleLanesTest do
       assert %{status: "running"} = settled(waiting)
     end
 
-    test "starts nothing under when_busy: ask, and the coordinator is told which task is there",
+    test "starts nothing under when_busy: ask, and Joseph is told which task is there",
          %{coordinator: coordinator, occupant: occupant} do
       policy("delegation:\n  when_busy: ask")
       {:ok, _} = write("log", "{ type: repo, repo: app, lane: direct }", "report: interrupt\n")
@@ -508,7 +508,7 @@ defmodule Joseph.ScheduleLanesTest do
     end
   end
 
-  describe "what the coordinator is told" do
+  describe "what Joseph is told" do
     test "its instructions say that a schedule can name a lane, and what a skipped firing is" do
       instructions = Joseph.Coordinator.instructions()
 

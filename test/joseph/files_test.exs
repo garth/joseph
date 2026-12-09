@@ -27,7 +27,7 @@ defmodule Joseph.FilesTest do
              JosephWeb.Endpoint.url() <> "/files/" <> session.id <> "/preview.html"
   end
 
-  test "the coordinator has no files area" do
+  test "Joseph has no files area" do
     coordinator = create_session(%{kind: "coordinator", harness: "claude-code"})
     refute Map.has_key?(Harness.context(coordinator).env, "JOSEPH_FILES_DIR")
   end

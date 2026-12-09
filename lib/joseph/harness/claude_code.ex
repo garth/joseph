@@ -26,8 +26,9 @@ defmodule Joseph.Harness.ClaudeCode do
   its next step. It is held back while the screen shows anything but the
   empty prompt (see `Joseph.Harness.ClaudeCode.Screen`).
 
-  A coordinator is launched with `--tools ""` and `--strict-mcp-config`,
-  which leave it Joseph's MCP tools and nothing else.
+  Joseph's own agent (the role `:coordinator`) is launched with
+  `--tools ""` and `--strict-mcp-config`, which leave it the server's MCP
+  tools and nothing else.
 
   Every other agent is launched without the tools that put up a dialog
   for a person to answer: `AskUserQuestion`, and `EnterPlanMode` and
@@ -35,7 +36,7 @@ defmodule Joseph.Harness.ClaudeCode do
   agent's terminal, so such a dialog would wait for ever. They are named
   in `--disallowedTools`, which takes a bare tool name out of the agent's
   context, and a `PreToolUse` hook refuses a call to one all the same,
-  with a reason that sends the agent to `request_input`. The coordinator
+  with a reason that sends the agent to `request_input`. Joseph
   needs neither, having none of Claude Code's own tools.
 
   A turn that ends in an API error runs the `StopFailure` hook and not
@@ -368,7 +369,7 @@ defmodule Joseph.Harness.ClaudeCode do
     end
   end
 
-  # The coordinator gets none of Claude Code's own tools, and no MCP
+  # Joseph gets none of Claude Code's own tools, and no MCP
   # server but Joseph's, whatever the user has set up for themselves.
   defp role_args(:coordinator), do: ["--tools", "", "--strict-mcp-config"]
   # Any other agent has Claude Code's tools, less the ones that would

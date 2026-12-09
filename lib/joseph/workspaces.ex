@@ -730,7 +730,7 @@ defmodule Joseph.Workspaces do
 
   def explain({:direct_sync, path, output}),
     do:
-      "Joseph could not bring its checkout of the default branch at #{path} up to date " <>
+      "The server could not bring its checkout of the default branch at #{path} up to date " <>
         "with the remote, so the task was not started and nothing was changed. " <>
         "git said: #{output}"
 

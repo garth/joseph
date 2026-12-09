@@ -44,7 +44,7 @@ end
 # JOSEPH_REPO_MODES gives the git mode of any of them that should not have
 # the default, as name=mode pairs separated by colons: joseph=branch:log=direct
 # The modes are branch (every task on a branch of its own), direct (every
-# task on the default branch, one at a time) and mixed (the coordinator
+# task on the default branch, one at a time) and mixed (Joseph
 # chooses for each task).
 if config_env() != :test do
   name = if config_env() == :prod, do: "joseph", else: "joseph-#{config_env()}"
@@ -102,7 +102,7 @@ if config_env() != :test do
   if contact = System.get_env("JOSEPH_PUSH_CONTACT"),
     do: config(:joseph, :push_contact, contact)
 
-  # The coordinator's agent starts with the web server.
+  # Joseph's agent starts with the web server.
   # JOSEPH_COORDINATOR=0 turns that off.
   if System.get_env("JOSEPH_COORDINATOR") == "0",
     do: config(:joseph, :coordinator, autostart: false)

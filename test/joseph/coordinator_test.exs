@@ -15,7 +15,7 @@ defmodule Joseph.CoordinatorTest do
     :ok
   end
 
-  test "ensure_started creates one coordinator and starts its agent" do
+  test "ensure_started creates one session for Joseph and starts its agent" do
     assert {:ok, %Session{kind: "coordinator", status: "starting"} = session} =
              Coordinator.ensure_started()
 
@@ -31,7 +31,7 @@ defmodule Joseph.CoordinatorTest do
     refute_received {:harness, :start, _, _}
   end
 
-  test "a coordinator that has failed is replaced" do
+  test "a session of Joseph's that has failed is replaced" do
     {:ok, first} = Coordinator.ensure_started()
     {:ok, _} = Sessions.set_status(first.id, "failed")
 
@@ -53,7 +53,7 @@ defmodule Joseph.CoordinatorTest do
     assert_received {:harness, :send, ^id, "hello"}
   end
 
-  test "its agent is a coordinator, with the guidance from AGENTS.md" do
+  test "its agent is told it is Joseph, with the guidance from AGENTS.md" do
     File.mkdir_p!(Joseph.Paths.get(:config))
 
     File.write!(
@@ -65,7 +65,7 @@ defmodule Joseph.CoordinatorTest do
     context = Harness.context(session)
 
     assert context.role == :coordinator
-    assert context.instructions =~ "You are the coordinator in Joseph"
+    assert context.instructions =~ "You are Joseph, the one agent the user talks to"
     assert context.instructions =~ "Prefer short briefs."
   end
 
@@ -175,13 +175,13 @@ defmodule Joseph.CoordinatorTest do
       %{session: session}
     end
 
-    test "is passed on to the user when the coordinator did not use notify_user",
+    test "is passed on to the user when Joseph did not use notify_user",
          %{session: session} do
       turn(session, "Hi", fn -> :ok end)
       assert notes(session) == [{"Hello!", "reply"}]
     end
 
-    test "is left alone when the coordinator spoke to the user in that turn", %{session: session} do
+    test "is left alone when Joseph spoke to the user in that turn", %{session: session} do
       turn(session, "Hi", fn ->
         {:ok, _} = Joseph.Tasks.notify_user(Sessions.get_session(session.id), "Hello from notify")
       end)
@@ -250,7 +250,7 @@ defmodule Joseph.CoordinatorTest do
     assert body =~ "task_completed"
   end
 
-  test "only the coordinator can notify the user, and has no worker tools" do
+  test "only Joseph can notify the user, and has no worker tools" do
     {:ok, coordinator} = Coordinator.ensure_started()
 
     assert {:ok, %{event: %{type: "user_notified", payload: %{"message" => "Done."}}}} =
