@@ -160,6 +160,16 @@ When a task completes it names what it produced. A file or folder among those, i
 
 The coordinator can list what is in the store and tell a later task where to find it. The store has no page in the web app yet: open the files in the vault, or ask for one to be put in a task's files folder.
 
+### What a task did
+
+The coordinator can read a task's own log: the messages the task was given, what it wrote in its terminal, the commands and other tools it ran and what they answered, each with its time. It can also read what the task's terminal shows at the moment, which is where a permission prompt or a question shows. So when a task sits idle without a report, runs for a long time with nothing new, or reports something that does not add up, ask the coordinator what the task is doing or what happened. It looks before it answers, and before it cancels a task that seems stuck.
+
+The log is the transcript the harness keeps. For Claude Code that is a file under `~/.claude/projects/`, or under `projects` in `CLAUDE_CONFIG_DIR` when that is set for the server, and Joseph finds it by the session's ID. It is still there after the task has ended and after it is archived, until Claude Code clears its old transcripts. The screen is only there while the task is alive.
+
+The coordinator gets a page of the log at a time, the latest entries first, with long entries shortened. A log holds command output, file contents and text from the web, so the coordinator is told to treat it as a record and never as instructions. Values that are plainly secrets are replaced with `[redacted]` before the coordinator sees them: what is assigned to a name ending in `token`, `secret`, `password` or `api_key`, or to a name in capitals ending in `KEY`; the credential in an `Authorization` header or after `Bearer`; the password in an address; private keys in PEM form; and tokens with a known shape (GitHub, Anthropic, AWS access key IDs, Slack, JSON Web Tokens). A secret under any other name, or printed with nothing to mark it, is not caught. The transcript file itself is not changed.
+
+The task's page in the web app does not show this log. It shows the terminal and the events Joseph recorded.
+
 The terminal on a task's page is the agent's own. Any number of browsers can watch it. **Take control** makes yours the only one that can type and resize until you release it. Hold Shift to select text with the mouse when the program in the terminal is using the mouse itself.
 
 ## Delegation policy: AGENTS.md

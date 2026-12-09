@@ -25,6 +25,16 @@ defmodule Joseph.Harness.Fake do
   @doc "Makes `interject/2` answer `{:hold, reason}`, or stops that with `nil`."
   def hold(reason), do: put(:hold, reason)
 
+  @doc """
+  Sets what `transcript/2` reads: a list of entries, as an adapter gives
+  them to `Joseph.Transcript.add/2`, or `{:error, reason}`.
+  """
+  def log(entries), do: put(:log, entries)
+
+  @doc "Sets what `screen/1` answers: the screen's text and its state, or `nil` for none."
+  def shows(nil), do: put(:screen, nil)
+  def shows(text, state \\ "prompt"), do: put(:screen, %{text: text, state: state})
+
   @impl true
   def start(session, brief, _context) do
     with :ok <- record(:start, session, brief), do: {:ok, "native-" <> session.id}
@@ -66,6 +76,29 @@ defmodule Joseph.Harness.Fake do
   end
 
   @impl true
+  def transcript(_session, opts) do
+    case config()[:log] do
+      nil ->
+        {:error, :missing}
+
+      {:error, reason} ->
+        {:error, reason}
+
+      entries ->
+        window = Enum.reduce(entries, Joseph.Transcript.new(opts), &Joseph.Transcript.add(&2, &1))
+        {:ok, window |> Joseph.Transcript.finish() |> Map.put(:skipped, 0)}
+    end
+  end
+
+  @impl true
+  def screen(_session) do
+    case config()[:screen] do
+      nil -> {:error, :gone}
+      screen -> {:ok, screen}
+    end
+  end
+
+  @impl true
   def options do
     %{
       models: ~w(fable opus sonnet haiku),
@@ -97,11 +130,11 @@ defmodule Joseph.Harness.Fake do
 
   def waiting_at(_session, _data), do: nil
 
-  @doc "Sets what is on the agent's screen, for `screen_tail/1`."
-  def screen(text), do: put(:screen, text)
+  @doc "Sets the last lines on the agent's screen, for `screen_tail/1`."
+  def tail(text), do: put(:screen_tail, text)
 
   @impl true
-  def screen_tail(_session), do: config()[:screen]
+  def screen_tail(_session), do: config()[:screen_tail]
 
   defp record(operation, session, argument) do
     if observer = config()[:observer] do
