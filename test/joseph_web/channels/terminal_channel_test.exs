@@ -67,6 +67,28 @@ defmodule JosephWeb.TerminalChannelTest do
     assert_reply ref, :error, %{reason: :locked}
   end
 
+  test "what a program copies is pushed, and a paste is typed", %{id: id, socket: socket} do
+    {:ok, _, socket} = attach(socket, id)
+
+    ref = push(socket, "input", %{"data" => "printf 'for the browser' | tmux load-buffer -\r"})
+    assert_reply ref, :ok
+    assert_push "clipboard", %{text: "for the browser"}, 2_000
+
+    ref = push(socket, "input", %{"data" => "stty -echo; echo ready; cat -v\r"})
+    assert_reply ref, :ok
+    output_with("ready\r\n")
+
+    ref = push(socket, "paste", %{"text" => "pasted\nhere\n"})
+    assert_reply ref, :ok
+    assert output_with("here\r\n") =~ "pasted\r\nhere\r\n"
+
+    ref = push(socket, "paste", %{"text" => String.duplicate("a", 1_000_001)})
+    assert_reply ref, :error, %{reason: :too_large}
+
+    ref = push(socket, "paste", %{"text" => 1})
+    assert_reply ref, :error, %{reason: "bad_request"}
+  end
+
   defp output_with(text, seen \\ "") do
     if seen =~ text do
       seen
