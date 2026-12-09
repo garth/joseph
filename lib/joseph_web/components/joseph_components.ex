@@ -54,7 +54,8 @@ defmodule JosephWeb.JosephComponents do
     do: "The task's turn ended in an error and it reported nothing. It waits for a message."
 
   defp attention_title("blocked"),
-    do: "The task's agent was waiting at a prompt in its terminal when Joseph last heard from it."
+    do:
+      "The task's agent was waiting at a prompt in its terminal when the server last heard from it."
 
   defp attention_title(_attention), do: nil
 
@@ -217,7 +218,7 @@ defmodule JosephWeb.JosephComponents do
 
   @doc """
   What a session is called on the page: its name, or its kind when it has
-  none. The coordinator is shown to the user as Joseph.
+  none. A session of kind `coordinator` is Joseph's own.
   """
   def session_title(%{kind: "coordinator"}), do: "Joseph"
   def session_title(%{name: name, kind: kind}), do: name || kind

@@ -16,11 +16,11 @@ defmodule Joseph.Schedules.Scheduler do
   does not catch up on what it missed while paused.
 
   A firing with `action: new-session` delegates the schedule's text as a
-  brief, on the coordinator's behalf and through the delegation policy,
+  brief, on Joseph's behalf and through the delegation policy,
   to a task whose `origin` is `schedule/<id>`. One with `action:
-  send-to-session` sends the text to the session named. Sent to the
-  coordinator, it goes as a `schedule_fired` report, so the coordinator
-  can tell it from what the user says.
+  send-to-session` sends the text to the session named. Sent to
+  Joseph's session, it goes as a `schedule_fired` report, so Joseph can
+  tell it from what the user says.
 
   The settings, as far as they are carried out here:
 
@@ -32,9 +32,9 @@ defmodule Joseph.Schedules.Scheduler do
       last has not ended. `queue` and `parallel` both hand the firing to
       the delegation policy, whose `max_concurrent` and `when_busy` decide
       whether it waits.
-    * `report` is for the coordinator, which is told what it means.
+    * `report` is for Joseph, which is told what it means.
 
-  A firing that fails is reported to the coordinator as `schedule_failed`,
+  A firing that fails is reported to Joseph as `schedule_failed`,
   and after three in a row the schedule is paused in its file.
   """
 
@@ -232,7 +232,7 @@ defmodule Joseph.Schedules.Scheduler do
     end
   end
 
-  # The coordinator gets a report, as it does from a task, so that it can
+  # Joseph gets a report, as it does from a task, so that it can
   # tell the schedule's text from the user's own words.
   defp body(schedule, %Session{kind: "coordinator"}, due) do
     Jason.encode!(
@@ -311,7 +311,7 @@ defmodule Joseph.Schedules.Scheduler do
   end
 
   # Every firing and every firing that was dropped is an event in the
-  # coordinator's log, when there is a coordinator to have one.
+  # log of Joseph's session, when there is one.
   defp note(schedule, type, payload) do
     with %Session{} = coordinator <- Sessions.coordinator(),
          false <- Session.closed?(coordinator) do

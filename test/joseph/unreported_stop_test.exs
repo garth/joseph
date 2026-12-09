@@ -356,7 +356,7 @@ defmodule Joseph.UnreportedStopTest do
       assert tool.description =~ "only way a question reaches anyone"
     end
 
-    test "the coordinator is told what the reports mean" do
+    test "Joseph is told what the reports mean" do
       instructions = Joseph.Coordinator.instructions()
 
       assert instructions =~ "stopped_without_report"

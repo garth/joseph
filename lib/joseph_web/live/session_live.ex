@@ -453,8 +453,8 @@ defmodule JosephWeb.SessionLive do
   defp attention_advice(_attention), do: nil
 
   # The kind of session, shown before its harness, model and effort. The
-  # coordinator's kind is left out, because the heading already says it is
-  # Joseph.
+  # kind of Joseph's own session is left out, because the heading already
+  # says it is Joseph.
   defp session_kind(%Session{kind: "coordinator"}), do: nil
   defp session_kind(%Session{kind: kind}), do: kind
 

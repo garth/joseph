@@ -2,7 +2,7 @@ defmodule Joseph.Tasks do
   @moduledoc """
   The task operations behind the MCP tools of the same names.
 
-  A task is a worker or long-running session. The coordinator session is
+  A task is a worker or long-running session. Joseph's own session is
   never a task, so these functions cannot be pointed at it.
 
   Every function takes the calling session first. The caller is recorded as
@@ -28,7 +28,7 @@ defmodule Joseph.Tasks do
 
   @recent_events 20
 
-  ## Used by the coordinator and `ops`
+  ## Used by Joseph and `ops`
 
   @doc """
   Asks for a task, and lets the delegation policy decide what that does.
@@ -237,10 +237,10 @@ defmodule Joseph.Tasks do
   whether the terminal is wanted. The screen is given unless `:before`
   asks for an earlier page, or `:screen` is `false`.
 
-  A session may read the logs of the tasks it started and of theirs. The
-  coordinator in use may read the log of every task, since tasks left by
-  an earlier conversation report to it too. Nobody can read a coordinator
-  this way: a coordinator is not a task. The log is found from the task
+  A session may read the logs of the tasks it started and of theirs.
+  Joseph's session in use may read the log of every task, since tasks
+  left by an earlier conversation report to it too. Nobody can read
+  Joseph's own session this way: it is not a task. The log is found from the task
   alone, so there is no path to give.
 
   Returns `{:ok, {:log, log}}`, where `log` has:
@@ -378,11 +378,11 @@ defmodule Joseph.Tasks do
     end
   end
 
-  ## Used by the coordinator alone
+  ## Used by Joseph alone
 
   @doc """
-  Records `message` for the user as a `user_notified` event in the
-  coordinator's log. Only the coordinator contacts the user.
+  Records `message` for the user as a `user_notified` event in
+  Joseph's log. Only Joseph contacts the user.
 
   `about` says which projects the message is about, as a list of task IDs,
   task names and project names (see `Joseph.Projects.about/1`). An empty
@@ -426,8 +426,8 @@ defmodule Joseph.Tasks do
 
   @doc """
   Puts the calling session into `waiting_input` and passes the question
-  upstream. Only the coordinator contacts the user, so the question goes to
-  the session that started the task, or to the coordinator if there is none.
+  upstream. Only Joseph contacts the user, so the question goes to
+  the session that started the task, or to Joseph if there is none.
   """
   def request_input(%Session{} = caller, question) do
     with {:ok, session} <- Sessions.set_status(caller.id, "waiting_input", meta(caller)),
@@ -773,7 +773,7 @@ defmodule Joseph.Tasks do
   somewhere else or tell the user.
 
   Nothing is sent when the session upstream is `except`, the sender who
-  cancelled the session and so knows already. A coordinator has nobody
+  cancelled the session and so knows already. Joseph's session has nobody
   upstream of it.
   """
   def report_undelivered(session, inputs, reason, except \\ nil)

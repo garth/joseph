@@ -92,7 +92,7 @@ defmodule Joseph.TasksTest do
   end
 
   describe "list_tasks/1 and get_task/2" do
-    test "never include the coordinator", %{coordinator: coordinator} do
+    test "never include Joseph", %{coordinator: coordinator} do
       {:ok, task} = Tasks.start_task(coordinator, %{brief: "a"})
 
       assert Enum.map(Tasks.list_tasks(), & &1.id) == [task.id]
@@ -110,7 +110,7 @@ defmodule Joseph.TasksTest do
   end
 
   describe "send_to_task/4, cancel_task/3 and archive_task/3" do
-    test "act on tasks and refuse the coordinator", %{coordinator: coordinator} do
+    test "act on tasks and refuse Joseph's own session", %{coordinator: coordinator} do
       {:ok, task} = Tasks.start_task(coordinator, %{brief: "a"})
 
       assert {:ok, %Input{seq: 2}} =
@@ -135,7 +135,7 @@ defmodule Joseph.TasksTest do
                Tasks.report_progress(task, "halfway")
     end
 
-    test "request_input waits and passes the question to the coordinator",
+    test "request_input waits and passes the question to Joseph",
          %{coordinator: coordinator} do
       task = start_running_task(coordinator)
 

@@ -6,7 +6,7 @@ defmodule Joseph.MCP do
   A connection acts as one session. The bridge presents a token on its
   first line, the token names the session, and the session's kind decides
   which tools the caller sees. The server issues tokens when it launches an
-  agent, so a worker cannot present itself as the coordinator.
+  agent, so a worker cannot present itself as Joseph.
   """
 
   alias Joseph.Sessions

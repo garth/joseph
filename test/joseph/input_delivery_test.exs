@@ -74,7 +74,7 @@ defmodule Joseph.InputDeliveryTest do
   defp status(session), do: Sessions.get_session(session.id).status
   defp types(session), do: session.id |> Sessions.list_events() |> Enum.map(& &1.type)
 
-  # What the coordinator has been sent, newest last, as decoded reports.
+  # What Joseph has been sent, newest last, as decoded reports.
   defp reports(coordinator) do
     for %Input{body: body} <- inputs(coordinator),
         {:ok, %{"type" => _} = report} <- [Jason.decode(body)],
@@ -329,7 +329,7 @@ defmodule Joseph.InputDeliveryTest do
     end
   end
 
-  describe "what the coordinator can see" do
+  describe "what Joseph can see" do
     test "send_to_task says whether the message was delivered", %{coordinator: coordinator} do
       task = task(coordinator)
       :ok = Sessions.signal(task.id, "turn_ended")

@@ -1,7 +1,7 @@
 defmodule Joseph.Sessions.Boot do
   @moduledoc """
   Restarts the processes of active sessions when the application boots,
-  and starts the coordinator when the web server is being served. A
+  and starts Joseph when the web server is being served. A
   console or a one-off script does not launch one. `config :joseph,
   :coordinator, autostart: false` turns it off altogether.
   """
@@ -18,7 +18,7 @@ defmodule Joseph.Sessions.Boot do
     if start_coordinator?() do
       case Joseph.Coordinator.ensure_started() do
         {:ok, _session} -> :ok
-        {:error, reason} -> Logger.warning("Coordinator not started: #{inspect(reason)}")
+        {:error, reason} -> Logger.warning("Joseph's agent not started: #{inspect(reason)}")
       end
     end
 
@@ -30,7 +30,7 @@ defmodule Joseph.Sessions.Boot do
 
   # Sessions that closed before their model and effort were recorded get
   # them now, where the harness still knows. It comes last and on its own,
-  # so that nothing it meets keeps the coordinator from starting.
+  # so that nothing it meets keeps Joseph from starting.
   defp backfill_in_use do
     case Joseph.Sessions.backfill_in_use() do
       0 -> :ok

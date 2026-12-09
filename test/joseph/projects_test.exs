@@ -127,7 +127,7 @@ defmodule Joseph.ProjectsTest do
   end
 
   describe "notify_user" do
-    test "stores the projects the coordinator names" do
+    test "stores the projects Joseph names" do
       coordinator = coordinator()
       task = task_in("app")
 

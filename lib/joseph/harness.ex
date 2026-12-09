@@ -440,8 +440,8 @@ defmodule Joseph.Harness do
   end
 
   @doc """
-  The first message for an agent that starts with no brief, or `nil`. The
-  coordinator gets one from the server.
+  The first message for an agent that starts with no brief, or `nil`.
+  Joseph gets one from the server.
   """
   def opening(%Session{kind: "coordinator"}), do: Joseph.Coordinator.opening()
   def opening(%Session{}), do: nil
@@ -499,7 +499,7 @@ defmodule Joseph.Harness do
     end
   end
 
-  # A session that can write files has a files area. The coordinator
+  # A session that can write files has a files area. Joseph
   # cannot, so it has none.
   defp files_env(%Session{kind: "coordinator"}), do: []
 

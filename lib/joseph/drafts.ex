@@ -6,7 +6,7 @@ defmodule Joseph.Drafts do
   They are kept in the database, so they are there after a reload or a
   restart of the server, and on every device that is logged in. There is
   one user and one conversation with Joseph, so there is one list. A draft
-  does not belong to a coordinator session, because resetting the
+  does not belong to one of Joseph's sessions, because resetting the
   conversation makes a new session and the user's unsent words should not
   go with the old one.
 

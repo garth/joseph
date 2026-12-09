@@ -205,7 +205,7 @@ defmodule Joseph.PreferencesTest do
     end
   end
 
-  describe "the coordinator" do
+  describe "Joseph" do
     test "is launched with the chosen model and effort, before those of AGENTS.md" do
       write_policy(@configured)
       {:ok, _} = Preferences.put(:coordinator, %{model: "fable", effort: nil})

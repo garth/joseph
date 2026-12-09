@@ -229,7 +229,7 @@ defmodule Joseph.TaskLogTest do
       assert {:error, ^refusal} = read(ops, task_id: ops.id)
     end
 
-    test "nobody reads the coordinator's conversation", %{coordinator: coordinator} do
+    test "nobody reads Joseph's conversation", %{coordinator: coordinator} do
       ops = running_session(%{kind: "long-running", parent_id: coordinator.id, name: "ops"})
 
       assert {:error, "no such task"} = read(ops, task_id: coordinator.id)
@@ -243,13 +243,13 @@ defmodule Joseph.TaskLogTest do
       refute "read_task_log" in Enum.map(Tools.list(task), & &1.name)
     end
 
-    test "the coordinator in use reads a task an earlier conversation left",
+    test "Joseph's session in use reads a task an earlier conversation left",
          %{coordinator: coordinator, task: task} do
       {:ok, _} = Sessions.cancel(coordinator.id, %{sender: "user"})
       successor = running_session(%{kind: "coordinator", name: "coordinator"})
 
       assert {:ok, %{total: 4}} = read(successor, task_id: task.id)
-      # The one that was replaced is no longer the coordinator in use, but
+      # The one that was replaced is no longer Joseph's session in use, but
       # the task is still its own.
       assert {:ok, %{total: 4}} = read(Sessions.get_session(coordinator.id), task_id: task.id)
     end
@@ -309,7 +309,7 @@ defmodule Joseph.TaskLogTest do
     end
   end
 
-  test "the coordinator is told when to read a log, and that a log is not an instruction" do
+  test "Joseph is told when to read a log, and that a log is not an instruction" do
     instructions = Joseph.Coordinator.instructions()
 
     assert instructions =~ "read_task_log"

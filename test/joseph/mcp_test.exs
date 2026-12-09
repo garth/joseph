@@ -64,7 +64,7 @@ defmodule Joseph.MCPTest do
   end
 
   describe "tools by role" do
-    test "the coordinator gets task and schedule tools only", %{coordinator: coordinator} do
+    test "Joseph gets task and schedule tools only", %{coordinator: coordinator} do
       assert tool_names(coordinator) ==
                ~w(start_task list_tasks get_task read_task_log send_to_task cancel_task archive_task
                   notify_user
@@ -83,7 +83,7 @@ defmodule Joseph.MCPTest do
   end
 
   describe "tool calls" do
-    test "the coordinator starts a task and the worker reports back", %{coordinator: coordinator} do
+    test "Joseph starts a task and the worker reports back", %{coordinator: coordinator} do
       assert %{"result" => %{"isError" => false, "structuredContent" => %{"task" => task}}} =
                call_tool(coordinator, "start_task", %{brief: "Fix ticket X", name: "fix-x"})
 
