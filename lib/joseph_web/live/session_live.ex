@@ -49,7 +49,18 @@ defmodule JosephWeb.SessionLive do
     ~H"""
     <Layouts.app flash={@flash}>
       <div class="space-y-4">
-        <header class="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <%!-- A session with a project has the project's colour down the left
+        of its header. The workspace line below names the project. --%>
+        <header
+          id="session-header"
+          data-project={@project}
+          title={project_title(@project)}
+          style={project_bar_style(@project)}
+          class={[
+            "flex flex-wrap items-center gap-x-3 gap-y-2",
+            @project && "project-bar rounded-sm pl-3"
+          ]}
+        >
           <.link
             navigate={~p"/"}
             id="back-link"
@@ -90,7 +101,9 @@ defmodule JosephWeb.SessionLive do
           id="workspace"
           class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-base-content/70"
         >
-          <.icon name="hero-folder-mini" class="size-4" />
+          <span class="inline-flex" style={@project && "color: #{project_colour(@project)}"}>
+            <.icon name="hero-folder-mini" class="size-4" />
+          </span>
           <span class="font-medium">{workspace_label(@workspace)}</span>
           <code :if={@workspace.path} class="rounded bg-base-300/60 px-1.5 py-0.5">
             {@workspace.path}
@@ -138,13 +151,31 @@ defmodule JosephWeb.SessionLive do
               <div class="flex items-center gap-2 border-b border-white/10 px-3 py-1.5 text-xs text-white/70">
                 <span data-terminal-state class="flex items-center gap-1.5">Connecting</span>
                 <span data-terminal-size class="tabular-nums text-white/40"></span>
-                <button
-                  type="button"
-                  data-terminal-control
-                  class="ml-auto cursor-pointer rounded px-2 py-0.5 ring-1 ring-white/20 transition hover:bg-white/10"
-                >
-                  Take control
-                </button>
+                <div class="ml-auto flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-terminal-copy
+                    title="Copy what the program copied, or the selection, or the screen"
+                    class="cursor-pointer rounded px-2 py-0.5 ring-1 ring-white/20 transition hover:bg-white/10"
+                  >
+                    Copy
+                  </button>
+                  <button
+                    type="button"
+                    data-terminal-paste
+                    title="Paste the clipboard into the terminal"
+                    class="cursor-pointer rounded px-2 py-0.5 ring-1 ring-white/20 transition hover:bg-white/10"
+                  >
+                    Paste
+                  </button>
+                  <button
+                    type="button"
+                    data-terminal-control
+                    class="cursor-pointer rounded px-2 py-0.5 ring-1 ring-white/20 transition hover:bg-white/10"
+                  >
+                    Take control
+                  </button>
+                </div>
               </div>
               <div data-terminal-screen class="h-[32rem] overflow-auto p-2"></div>
             </div>
@@ -351,6 +382,7 @@ defmodule JosephWeb.SessionLive do
     |> assign(:terminal?, session.status in @live and session.harness != nil)
     |> assign(:attention_message, attention_message(session))
     |> assign(:workspace, Workspaces.get(session.workspace_id))
+    |> assign(:project, Joseph.Projects.of(session))
     |> assign(:permissions, Sessions.open_permissions(session.id))
     |> assign(:files, Joseph.Files.list(session.id))
   end
@@ -481,10 +513,10 @@ defmodule JosephWeb.SessionLive do
   defp event_detail(%{type: "policy_decision"} = event), do: get(event, "rule")
 
   defp event_detail(%{type: type} = event)
-       when type in ~w(task_failed harness_error workspace_kept permission_expired),
+       when type in ~w(task_failed harness_error workspace_kept workspace_not_ready permission_expired),
        do: get(event, "reason")
 
-  defp event_detail(%{type: type} = event) when type in ~w(workspace_removed),
+  defp event_detail(%{type: type} = event) when type in ~w(workspace_removed workspace_prepared),
     do: get(event, "path")
 
   defp event_detail(%{type: "pr_recorded"} = event), do: get(event, "pr_url")

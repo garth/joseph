@@ -41,6 +41,13 @@ topbar.config({barColors: {0: "#29d"}, shadowColor: "rgba(0, 0, 0, .3)"})
 window.addEventListener("phx:page-loading-start", _info => topbar.show(300))
 window.addEventListener("phx:page-loading-stop", _info => topbar.hide())
 
+// A page of tasks that was turned to starts at its top. On a wide screen
+// the box around the panel scrolls, and on a narrow one the panel itself.
+window.addEventListener("phx:tasks:page", () => {
+  const panel = document.getElementById("tasks-panel")
+  for (const box of [panel, panel?.parentElement]) box?.scrollTo({top: 0})
+})
+
 // Keep the dashboard above the on-screen keyboard.
 watchViewport()
 

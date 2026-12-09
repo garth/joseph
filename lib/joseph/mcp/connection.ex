@@ -4,12 +4,23 @@ defmodule Joseph.MCP.Connection do
 
   The first line the bridge sends is `{"token": "..."}`. Every line after
   that is a JSON-RPC message, answered in order.
+
+  A bridge outlives the server and connects again when it comes back. It
+  says so on the token line with `"reconnect": true`, and the session's
+  log gets a `bridge_reconnected` event, which is how to tell afterwards
+  that an agent got its tools back.
+
+  The process traps exits, so when the server is stopped in the ordinary
+  way a call it is in the middle of is finished and answered before the
+  socket closes.
   """
 
-  use GenServer, restart: :temporary
+  use GenServer, restart: :temporary, shutdown: 2_000
 
   alias Joseph.MCP
   alias Joseph.MCP.Protocol
+  alias Joseph.Sessions
+  alias Joseph.Sessions.Session
 
   # A single message larger than this closes the connection.
   @max_line 8 * 1024 * 1024
@@ -21,6 +32,7 @@ defmodule Joseph.MCP.Connection do
 
   @impl true
   def init(socket) do
+    Process.flag(:trap_exit, true)
     {:ok, %{socket: socket, buffer: "", phase: :token, caller: nil}}
   end
 
@@ -45,6 +57,7 @@ defmodule Joseph.MCP.Connection do
 
   def handle_info({:tcp_closed, socket}, %{socket: socket} = state), do: {:stop, :normal, state}
   def handle_info({:tcp_error, socket, _}, %{socket: socket} = state), do: {:stop, :normal, state}
+  def handle_info(_message, state), do: {:noreply, state}
 
   @impl true
   def terminate(_reason, state), do: :gen_tcp.close(state.socket)
@@ -53,8 +66,9 @@ defmodule Joseph.MCP.Connection do
 
   defp handle_line(line, %{phase: :token} = state) do
     caller =
-      with {:ok, %{"token" => token}} <- Jason.decode(line),
+      with {:ok, %{"token" => token} = hello} <- Jason.decode(line),
            {:ok, session} <- MCP.authenticate(token) do
+        if hello["reconnect"] == true, do: note_reconnect(session)
         session
       else
         _ -> nil
@@ -70,6 +84,16 @@ defmodule Joseph.MCP.Connection do
     end
 
     state
+  end
+
+  # A session that is over keeps its log as it ended.
+  defp note_reconnect(session) do
+    unless Session.closed?(session) do
+      Sessions.append_event(session.id, %{type: "bridge_reconnected", payload: %{}})
+    end
+  catch
+    # The note is for the reader of the log. The bridge works without it.
+    _kind, _reason -> :ok
   end
 
   defp split(data) do
