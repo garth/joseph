@@ -54,7 +54,20 @@ defmodule JosephWeb.MarkdownTest do
       out = html("![The new icon](http://localhost:4002/files/#{@id}/icon.png)")
 
       assert out =~ ~s(<img src="/files/#{@id}/icon.png" alt="The new icon" loading="lazy">)
-      assert out =~ ~s(<a class="file-image" href="/files/#{@id}/icon.png" target="_blank")
+
+      assert out =~
+               ~s(<a class="file-image" href="/files/#{@id}/icon.png" aria-haspopup="dialog">)
+    end
+
+    test "a picture opens over the page, not in a new tab" do
+      out = html("![The new icon](/files/#{@id}/icon.png)")
+
+      refute out =~ "target="
+      refute out =~ "aria-label"
+
+      # With no description the link would have no name.
+      assert html("![](/files/#{@id}/icon.png)") =~
+               ~s(<a class="file-image" href="/files/#{@id}/icon.png" aria-haspopup="dialog" aria-label="Image">)
     end
 
     test "a page or a document opens in a new tab" do

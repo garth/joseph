@@ -1,7 +1,7 @@
 defmodule JosephWeb.DashboardLive do
   @moduledoc """
-  The front page: the conversation with the coordinator, what is waiting
-  for the user's decision, and every task.
+  The front page: the conversation with the coordinator (shown to the user
+  as Joseph), what is waiting for the user's decision, and every task.
   """
 
   use JosephWeb, :live_view
@@ -22,7 +22,7 @@ defmodule JosephWeb.DashboardLive do
       socket
       |> assign(:page_title, "Dashboard")
       |> assign(:form, message_form())
-      |> assign(:task_count, length(tasks))
+      |> count_tasks(tasks)
       |> assign(:show_archived?, false)
       |> stream_configure(:tasks, dom_id: &("task-" <> &1.session.id))
       |> stream(:tasks, Enum.map(tasks, &task/1))
@@ -36,14 +36,40 @@ defmodule JosephWeb.DashboardLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash}>
-      <div class="grid gap-4 lg:grid-cols-[minmax(0,1fr)_24rem] lg:h-[calc(100dvh-5rem)]">
+    <Layouts.app flash={@flash} fill>
+      <:actions>
+        <%!-- Only below the lg width, where the tasks are in a panel. --%>
+        <button
+          type="button"
+          id="tasks-open"
+          phx-click={open_tasks()}
+          aria-label={tasks_button_label(@attention_count)}
+          aria-controls="tasks-panel"
+          aria-expanded="false"
+          title="Tasks"
+          class="relative grid size-9 cursor-pointer place-items-center rounded-md text-base-content/70 transition hover:bg-base-200 hover:text-base-content focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary lg:hidden"
+        >
+          <.icon name="hero-queue-list" class="size-5" />
+          <span
+            :if={@attention_count > 0}
+            id="tasks-attention"
+            class="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-warning px-1 text-[10px] font-semibold tabular-nums text-warning-content"
+          >
+            {@attention_count}
+          </span>
+        </button>
+      </:actions>
+      <%!-- The page is as tall as the screen and does not scroll: the messages
+      scroll inside the conversation, and the tasks inside their own box. --%>
+      <div class="flex min-h-0 flex-1 flex-col gap-4 lg:grid lg:grid-cols-[minmax(0,1fr)_24rem] lg:grid-rows-[minmax(0,1fr)]">
         <section
           id="conversation"
-          class="flex min-h-[60dvh] flex-col overflow-hidden rounded-xl bg-base-100 ring-1 ring-base-300 lg:min-h-0"
+          class="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-base-100 ring-1 ring-base-300"
         >
-          <header class="flex items-center gap-3 border-b border-base-300 px-4 py-2.5">
-            <h1 class="text-sm font-semibold">Coordinator</h1>
+          <%!-- On a narrow screen the two buttons are icons only, so that they
+          stay on one line. Their names are in aria-label and title. --%>
+          <header class="flex h-12 items-center gap-1 border-b border-base-300 pl-4 pr-2">
+            <h1 class="sr-only">Conversation with Joseph</h1>
             <.status :if={@coordinator} status={@coordinator.status} />
             <span
               :if={@coordinator && @coordinator.harness}
@@ -57,18 +83,24 @@ defmodule JosephWeb.DashboardLive do
               type="button"
               id="new-conversation"
               phx-click="new_conversation"
-              data-confirm="Start a new conversation? The coordinator will not remember this one. Tasks carry on."
-              class="ml-auto cursor-pointer text-xs text-base-content/60 transition hover:text-base-content"
+              data-confirm="Reset the conversation? Joseph will not remember this one. Tasks carry on."
+              aria-label="Reset conversation"
+              title="Reset conversation"
+              class={["ml-auto", header_button_class()]}
             >
-              <.icon name="hero-arrow-path-mini" class="size-3.5" /> New conversation
+              <.icon name="hero-arrow-path-mini" class="size-5 sm:size-4" />
+              <span class="hidden sm:inline">Reset conversation</span>
             </button>
             <.link
               :if={@coordinator}
               id="coordinator-session-link"
               navigate={~p"/sessions/#{@coordinator.id}"}
-              class="text-xs text-base-content/60 transition hover:text-base-content"
+              aria-label="Terminal and log"
+              title="Terminal and log"
+              class={header_button_class()}
             >
-              Terminal and log <.icon name="hero-arrow-right-mini" class="size-3.5" />
+              <.icon name="hero-command-line-mini" class="size-5 sm:size-4" />
+              <span class="hidden sm:inline">Terminal and log</span>
             </.link>
           </header>
 
@@ -76,7 +108,7 @@ defmodule JosephWeb.DashboardLive do
             id="messages"
             phx-update="stream"
             phx-hook="ScrollBottom"
-            class="flex-1 space-y-3 overflow-y-auto px-4 py-4"
+            class="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-4"
           >
             <div
               id="messages-empty"
@@ -95,9 +127,13 @@ defmodule JosephWeb.DashboardLive do
                 message.who == :user && "rounded-br-sm bg-primary text-primary-content",
                 message.who == :joseph && "rounded-bl-sm bg-base-200"
               ]}>
-                <p :if={message.who == :user} class="whitespace-pre-wrap break-words">
-                  {message.text}
-                </p>
+                <%!-- The text stays on one line with its tags: the paragraph keeps
+                white space, so a line break here would show as padding. --%>
+                <p
+                  :if={message.who == :user}
+                  class="whitespace-pre-wrap break-words"
+                  phx-no-format
+                >{message.text}</p>
                 <div :if={message.who == :joseph} class="markdown break-words">
                   {JosephWeb.Markdown.to_html(message.text)}
                 </div>
@@ -116,9 +152,9 @@ defmodule JosephWeb.DashboardLive do
           </div>
 
           <div :if={!@coordinator} id="coordinator-missing" class="border-t border-base-300 p-4">
-            <p class="mb-2 text-sm text-base-content/70">The coordinator is not running.</p>
+            <p class="mb-2 text-sm text-base-content/70">Joseph is not running.</p>
             <.action id="start-coordinator" variant="primary" phx-click="start_coordinator">
-              Start the coordinator
+              Start Joseph
             </.action>
           </div>
 
@@ -129,14 +165,20 @@ defmodule JosephWeb.DashboardLive do
             phx-submit="send"
             class="flex items-end gap-2 border-t border-base-300 p-3"
           >
-            <textarea
-              id="message-body"
-              name={@form[:body].name}
-              rows="1"
-              phx-hook="Composer"
-              placeholder="Message Joseph"
-              class="max-h-40 min-h-10 flex-1 resize-none rounded-lg bg-base-200 px-3 py-2 text-sm outline-none ring-1 ring-transparent transition focus:bg-base-100 focus:ring-primary"
-            >{Phoenix.HTML.Form.normalize_value("textarea", @form[:body].value)}</textarea>
+            <%!-- The box is the browser's to keep: it holds a draft and its own
+            height, which a change from the server must not undo. --%>
+            <div id="message-composer" phx-update="ignore" class="flex min-w-0 flex-1">
+              <textarea
+                id="message-body"
+                name={@form[:body].name}
+                rows="1"
+                phx-hook="Composer"
+                data-max-lines="6"
+                aria-label="Message to Joseph"
+                placeholder="Message Joseph"
+                class="min-h-10 min-w-0 flex-1 resize-none overscroll-contain rounded-lg bg-base-200 px-3 py-2 text-sm outline-none ring-1 ring-transparent transition-colors focus:bg-base-100 focus:ring-primary"
+              ></textarea>
+            </div>
             <.action id="message-send" variant="primary" type="submit" class="h-10">
               <.icon name="hero-paper-airplane" class="size-4" />
               <span class="sr-only sm:not-sr-only">Send</span>
@@ -144,8 +186,18 @@ defmodule JosephWeb.DashboardLive do
           </.form>
         </section>
 
-        <aside class="flex min-h-0 flex-col gap-4 overflow-y-auto">
-          <section :if={@permissions != []} id="permissions" class="space-y-2">
+        <%!-- Below the lg width the aside is not a box of its own: a request
+        for a decision goes above the conversation, and the tasks are in a
+        panel that slides in from the right. --%>
+        <aside class="contents lg:flex lg:min-h-0 lg:flex-col lg:gap-4 lg:overflow-y-auto">
+          <%!-- On a narrow screen the requests take no more than two fifths of
+          its height and scroll past that, so the conversation keeps its
+          room. The padding leaves space for the cards' outlines. --%>
+          <section
+            :if={@permissions != []}
+            id="permissions"
+            class="space-y-2 max-lg:order-first max-lg:-m-1 max-lg:max-h-[40dvh] max-lg:shrink-0 max-lg:overflow-y-auto max-lg:overscroll-contain max-lg:p-1"
+          >
             <h2 class="px-1 text-xs font-semibold uppercase tracking-wide text-base-content/60">
               Needs your decision
             </h2>
@@ -156,10 +208,53 @@ defmodule JosephWeb.DashboardLive do
             />
           </section>
 
-          <section class="space-y-2">
-            <h2 class="flex items-center justify-between px-1 text-xs font-semibold uppercase tracking-wide text-base-content/60">
-              Tasks <span id="task-count" class="tabular-nums">{@task_count}</span>
-            </h2>
+          <div
+            id="tasks-backdrop"
+            aria-hidden="true"
+            phx-click={close_tasks()}
+            class={[
+              "invisible fixed inset-0 z-30 bg-black/50 opacity-0 lg:hidden",
+              "transition-[opacity,visibility] duration-200 motion-reduce:transition-none",
+              "data-[open]:visible data-[open]:opacity-100"
+            ]}
+          >
+          </div>
+
+          <%!-- Only the slide is animated on the way in, so the panel can take
+          the focus at once. On the way out it stays visible until the slide
+          has finished. --%>
+          <section
+            id="tasks-panel"
+            aria-label="Tasks"
+            phx-window-keydown={close_tasks()}
+            phx-key="escape"
+            class={[
+              "space-y-2",
+              "max-lg:invisible max-lg:fixed max-lg:inset-y-0 max-lg:right-0 max-lg:z-40",
+              "max-lg:w-[min(22rem,88vw)] max-lg:translate-x-full max-lg:overflow-y-auto",
+              "max-lg:overscroll-contain max-lg:border-l max-lg:border-base-300",
+              "max-lg:bg-base-200 max-lg:p-4 max-lg:shadow-2xl",
+              "max-lg:transition-[translate,visibility] max-lg:duration-200",
+              "motion-reduce:transition-none",
+              "max-lg:data-[open]:visible max-lg:data-[open]:translate-x-0",
+              "max-lg:data-[open]:transition-[translate]"
+            ]}
+          >
+            <div class="flex items-center gap-1">
+              <h2 class="flex flex-1 items-center justify-between px-1 text-xs font-semibold uppercase tracking-wide text-base-content/60">
+                Tasks <span id="task-count" class="tabular-nums">{@task_count}</span>
+              </h2>
+              <button
+                type="button"
+                id="tasks-close"
+                phx-click={close_tasks()}
+                aria-label="Close the tasks"
+                title="Close"
+                class="grid size-9 cursor-pointer place-items-center rounded-md text-base-content/70 transition hover:bg-base-300 hover:text-base-content focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary lg:hidden"
+              >
+                <.icon name="hero-x-mark" class="size-5" />
+              </button>
+            </div>
             <button
               type="button"
               id="toggle-archived"
@@ -181,8 +276,16 @@ defmodule JosephWeb.DashboardLive do
                 navigate={~p"/sessions/#{task.session.id}"}
                 class="group block rounded-xl bg-base-100 p-3 ring-1 ring-base-300 transition hover:-translate-y-px hover:shadow-md hover:ring-primary/40"
               >
-                <div class="flex items-start justify-between gap-2">
-                  <p class="truncate text-sm font-medium">{task.session.name || "Untitled task"}</p>
+                <%!-- The terminal icon marks the card as the way to the task's
+                terminal, as on the link to Joseph's own. --%>
+                <div class="flex items-center gap-2">
+                  <.icon
+                    name="hero-command-line-mini"
+                    class="size-4 shrink-0 text-base-content/50 transition group-hover:text-primary"
+                  />
+                  <p class="min-w-0 flex-1 truncate text-sm font-medium">
+                    {task.session.name || "Untitled task"}
+                  </p>
                   <.status status={task.session.status} />
                 </div>
                 <p class="mt-1 flex items-center gap-1.5 truncate text-xs text-base-content/60">
@@ -203,13 +306,17 @@ defmodule JosephWeb.DashboardLive do
           </section>
         </aside>
       </div>
+      <.image_viewer />
     </Layouts.app>
     """
   end
 
   @impl true
   def handle_event("send", %{"message" => %{"body" => body}}, socket) do
-    case String.trim(body) do
+    # A browser may send a line break as a carriage return and a line feed.
+    # The line breaks inside the message are kept. White space around it is
+    # dropped, and white space alone is not a message.
+    case body |> String.replace("\r\n", "\n") |> String.trim() do
       "" ->
         {:noreply, socket}
 
@@ -331,7 +438,37 @@ defmodule JosephWeb.DashboardLive do
     end
   end
 
-  defp count_tasks(socket), do: assign(socket, :task_count, length(Tasks.list_tasks()))
+  defp count_tasks(socket), do: count_tasks(socket, Tasks.list_tasks())
+
+  # How many tasks there are, and how many of them wait for the user. The
+  # second number is the marker on the button that opens the tasks panel.
+  defp count_tasks(socket, tasks) do
+    socket
+    |> assign(:task_count, length(tasks))
+    |> assign(:attention_count, Enum.count(tasks, &(&1.status == "waiting_input")))
+  end
+
+  defp tasks_button_label(0), do: "Tasks"
+  defp tasks_button_label(count), do: "Tasks, #{count} waiting for input"
+
+  # The tasks panel opens and closes in the browser, so it answers at once
+  # and stays as it is while the server sends changes to the list.
+  defp open_tasks do
+    %JS{}
+    |> JS.set_attribute({"data-open", "true"}, to: "#tasks-panel")
+    |> JS.set_attribute({"data-open", "true"}, to: "#tasks-backdrop")
+    |> JS.set_attribute({"aria-expanded", "true"}, to: "#tasks-open")
+    |> JS.push_focus(to: "#tasks-open")
+    |> JS.focus(to: "#tasks-close")
+  end
+
+  defp close_tasks do
+    %JS{}
+    |> JS.remove_attribute("data-open", to: "#tasks-panel")
+    |> JS.remove_attribute("data-open", to: "#tasks-backdrop")
+    |> JS.set_attribute({"aria-expanded", "false"}, to: "#tasks-open")
+    |> JS.pop_focus()
+  end
 
   defp load_coordinator(socket, reset_messages? \\ true) do
     coordinator = Sessions.coordinator()
@@ -359,7 +496,7 @@ defmodule JosephWeb.DashboardLive do
     permissions =
       for event <- Sessions.open_permissions() do
         session = Sessions.get_session(event.session_id)
-        {event, session.name || session.kind}
+        {event, session_title(session)}
       end
 
     assign(socket, :permissions, permissions)
@@ -386,4 +523,15 @@ defmodule JosephWeb.DashboardLive do
   end
 
   defp message_form, do: to_form(%{"body" => ""}, as: :message)
+
+  # A button in the conversation's header: a square with an icon on a narrow
+  # screen, and the icon with its words from `sm` up.
+  defp header_button_class do
+    [
+      "inline-flex h-9 min-w-9 shrink-0 cursor-pointer items-center justify-center gap-1.5",
+      "rounded-md px-2 text-xs whitespace-nowrap text-base-content/60 transition",
+      "hover:bg-base-200 hover:text-base-content active:scale-[0.97]",
+      "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+    ]
+  end
 end

@@ -116,9 +116,11 @@ Any browser that supports it offers to install Joseph as an app.
 
 ## Tell Joseph what to do
 
-The dashboard is a conversation with the coordinator. It does no work itself: it hands each piece of work to a task and reports back. What it says is shown as formatted Markdown. The list beside the conversation shows every task; a task's page has its terminal, its log, a box for sending it a message, and Cancel and Archive. Web addresses in the log are links. **Show archived tasks** under the list brings archived ones back into view.
+The dashboard is a conversation with the coordinator. It does no work itself: it hands each piece of work to a task and reports back. What it says is shown as formatted Markdown. The list beside the conversation shows every task; a task's page has its terminal, its log, a box for sending it a message, and Cancel and Archive. Web addresses in the log are links. **Show archived tasks** above the list brings archived ones back into view.
 
-**New conversation**, above the conversation, ends the coordinator's session and starts another that remembers nothing of this one. Use it when the conversation has grown long or gone astray. Tasks carry on and report to the new one.
+On a phone, and on any screen narrower than 1024 pixels, the task list is in a panel that slides in from the right. The button with the list icon at the top of the page opens it, and it shows a number when tasks are waiting for you. The cross, a tap outside the panel or Escape closes it. A request for your decision is shown above the conversation.
+
+**Reset conversation**, above the conversation, ends the coordinator's session and starts another that remembers nothing of this one. Use it when the conversation has grown long or gone astray. Tasks carry on and report to the new one.
 
 If an agent is stopped by a permission prompt, the request appears on the dashboard and on the task's page with **Allow** and **Deny**.
 
@@ -143,7 +145,7 @@ For rules that always apply, and for the defaults, see the next section.
 
 ### Files from a task
 
-A task can put files out for you to open: a screenshot, a report, a web page. The coordinator shows them in the conversation: a picture appears in place, a page or a document is a link that opens in a new tab, and any other file is a download button. They are also listed under **Files** on the task's page. Each has an address of the form `https://<your address>/files/<task id>/<file name>`, which the agent prints in its terminal too. Only logged-in browsers can open them.
+A task can put files out for you to open: a screenshot, a report, a web page. The coordinator shows them in the conversation: a picture appears in place and opens full screen over the conversation when you click or tap it (close it with the cross, Escape or a tap on the dark part; **Open original** there opens the file itself), a page or a document is a link that opens in a new tab, and any other file is a download button. They are also listed under **Files** on the task's page. Each has an address of the form `https://<your address>/files/<task id>/<file name>`, which the agent prints in its terminal too. Only logged-in browsers can open them.
 
 The agent has a folder for this, apart from the folder it works in, so nothing is put out by accident. A page among the files is shown sandboxed: its scripts run, but it cannot use your login or reach the rest of the app. Links inside the folder are not served. The files stay after the task is archived, so the conversation can go on showing them; the bin beside **Files** on the task's page deletes them. A video among them can be moved about in as it plays.
 
