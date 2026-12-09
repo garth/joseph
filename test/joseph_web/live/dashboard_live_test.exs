@@ -16,7 +16,7 @@ defmodule JosephWeb.DashboardLiveTest do
   test "offers to start the coordinator when there is none", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/")
 
-    assert has_element?(view, "#coordinator-missing")
+    assert has_element?(view, "#coordinator-missing", "Joseph is not running")
     refute has_element?(view, "#message-form")
 
     view |> element("#start-coordinator") |> render_click()
@@ -29,6 +29,11 @@ defmodule JosephWeb.DashboardLiveTest do
     session = coordinator()
     {:ok, view, _html} = live(conn, ~p"/")
     assert has_element?(view, "#messages-empty")
+
+    # The coordinator is Joseph to the user, and its area has no label that
+    # calls it anything else.
+    assert has_element?(view, "#conversation h1", "Joseph")
+    refute has_element?(view, "#conversation header", "Coordinator")
 
     view |> form("#message-form", message: %{body: "Fix ticket X"}) |> render_submit()
 

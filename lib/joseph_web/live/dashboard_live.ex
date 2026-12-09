@@ -1,7 +1,7 @@
 defmodule JosephWeb.DashboardLive do
   @moduledoc """
-  The front page: the conversation with the coordinator, what is waiting
-  for the user's decision, and every task.
+  The front page: the conversation with the coordinator (shown to the user
+  as Joseph), what is waiting for the user's decision, and every task.
   """
 
   use JosephWeb, :live_view
@@ -43,14 +43,14 @@ defmodule JosephWeb.DashboardLive do
           class="flex min-h-[60dvh] flex-col overflow-hidden rounded-xl bg-base-100 ring-1 ring-base-300 lg:min-h-0"
         >
           <header class="flex items-center gap-3 border-b border-base-300 px-4 py-2.5">
-            <h1 class="text-sm font-semibold">Coordinator</h1>
+            <h1 class="sr-only">Conversation with Joseph</h1>
             <.status :if={@coordinator} status={@coordinator.status} />
             <button
               :if={@coordinator}
               type="button"
               id="new-conversation"
               phx-click="new_conversation"
-              data-confirm="Start a new conversation? The coordinator will not remember this one. Tasks carry on."
+              data-confirm="Start a new conversation? Joseph will not remember this one. Tasks carry on."
               class="ml-auto cursor-pointer text-xs text-base-content/60 transition hover:text-base-content"
             >
               <.icon name="hero-arrow-path-mini" class="size-3.5" /> New conversation
@@ -113,9 +113,9 @@ defmodule JosephWeb.DashboardLive do
           </div>
 
           <div :if={!@coordinator} id="coordinator-missing" class="border-t border-base-300 p-4">
-            <p class="mb-2 text-sm text-base-content/70">The coordinator is not running.</p>
+            <p class="mb-2 text-sm text-base-content/70">Joseph is not running.</p>
             <.action id="start-coordinator" variant="primary" phx-click="start_coordinator">
-              Start the coordinator
+              Start Joseph
             </.action>
           </div>
 
@@ -342,7 +342,7 @@ defmodule JosephWeb.DashboardLive do
     permissions =
       for event <- Sessions.open_permissions() do
         session = Sessions.get_session(event.session_id)
-        {event, session.name || session.kind}
+        {event, session_title(session)}
       end
 
     assign(socket, :permissions, permissions)

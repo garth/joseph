@@ -119,6 +119,13 @@ defmodule JosephWeb.JosephComponents do
   defp tool_input(input), do: inspect(input)
 
   @doc """
+  What a session is called on the page: its name, or its kind when it has
+  none. The coordinator is shown to the user as Joseph.
+  """
+  def session_title(%{kind: "coordinator"}), do: "Joseph"
+  def session_title(%{name: name, kind: kind}), do: name || kind
+
+  @doc """
   Text with the web addresses in it made into links that open in a new
   tab. Everything else is escaped, so the text may come from an agent.
   """

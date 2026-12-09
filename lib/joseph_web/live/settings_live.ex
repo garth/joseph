@@ -299,8 +299,7 @@ defmodule JosephWeb.SettingsLive do
   defp push_text(nil), do: "Checking what this browser can do."
 
   defp push_text("on"),
-    do:
-      "On. Joseph tells you here when the coordinator has something to say or a task needs your decision."
+    do: "On. Joseph tells you here when it has something to say or a task needs your decision."
 
   defp push_text("off"),
     do: "Off. Turn them on to hear from Joseph when this page is not open."
