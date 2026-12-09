@@ -10,14 +10,17 @@ Pre-MVP. Phase 1 (the core loop) is built:
 
 - Session processes with an append-only event log and input queue in SQLite
 - MCP server over stdio (task and worker-reporting tools)
-- Claude Code adapter running workers in tmux on the host, in `scratch` areas or git worktrees
+- Claude Code adapter running workers in tmux on the host, in `scratch` areas or git worktrees, with permission prompts passed to the web app to allow or deny
 - Coordinator session with the AGENTS.md delegation policy enforced by the server
-- LiveView dashboard and session page with a shared terminal
-- Login by a link from the terminal (QR code or address) or an optional password
-- Web Push notifications, and an installable web app
-- NixOS module `services.joseph`
+- LiveView dashboard and session page with a shared terminal. The coordinator's replies are shown as Markdown, and the app follows the device's light or dark setting
+- A files area for each task, where a worker puts what you should open (a screenshot, a report, a page), served to logged-in browsers and shown in the conversation
+- Login by a link from the terminal (a QR code, an address, or a short code to type, which an installed app needs) or an optional password
+- Web Push notifications, held back from a device that already has the news on screen, and an installable web app
+- NixOS module `services.joseph`, with a `url` option for running behind a proxy that handles HTTPS
 
-It has been run in development, not yet as an installed service. See [MVP scope and roadmap](docs/design-spec.md#mvp-scope-and-roadmap) for the later phases.
+It runs in development and as an installed NixOS service. The Phase 1 exit test (the loop works, survives a server restart and resumes in the right harness) passed once by hand in development on 2026-12-08, and has not been recorded as run on an installed service.
+
+Claude Code is the only harness so far. Phase 2 is not built on `master`: schedules, the `ops` session, the vault, `named` workspaces and artefacts are still to come, and so is the `none` workspace. The next section describes the design as a whole, including those parts. See [MVP scope and roadmap](docs/design-spec.md#mvp-scope-and-roadmap) for the later phases.
 
 ## How it fits together
 
