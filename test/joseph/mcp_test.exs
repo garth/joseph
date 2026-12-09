@@ -236,6 +236,56 @@ defmodule Joseph.MCPTest do
       assert List.last(Sessions.list_events(worker.id)).type == "progress"
     end
 
+    # The bridge as an agent runs it: a process of its own, with the
+    # requests on its standard input.
+    defp bridge_process(socket, token, requests) do
+      file = Path.join(System.tmp_dir!(), "joseph-bridge-#{System.unique_integer([:positive])}")
+      File.write!(file, Enum.map_join(requests, &(Jason.encode!(&1) <> "\n")))
+      on_exit(fn -> File.rm(file) end)
+
+      paths =
+        Enum.flat_map([:joseph, :jason], &["-pa", Path.join(Application.app_dir(&1), "ebin")])
+
+      code =
+        "Joseph.MCP.Bridge.run(socket: System.fetch_env!(\"BRIDGE_SOCKET\"), token: System.fetch_env!(\"BRIDGE_TOKEN\"))"
+
+      {written, 0} =
+        System.cmd(
+          "sh",
+          ["-c", ~s(exec "$0" "$@" < "$BRIDGE_INPUT"), System.find_executable("elixir")] ++
+            paths ++ ["-e", code],
+          env: [{"BRIDGE_SOCKET", socket}, {"BRIDGE_TOKEN", token}, {"BRIDGE_INPUT", file}]
+        )
+
+      written |> String.split("\n", trim: true) |> Enum.map(&Jason.decode!/1)
+    end
+
+    test "text outside Latin-1 passes through the bridge's standard input and output",
+         %{socket: socket, worker: worker} do
+      message = "Halfway… 進捗 – naïve"
+
+      replies =
+        bridge_process(socket, MCP.token(worker.id), [
+          %{
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: %{name: "report_progress", arguments: %{message: message}}
+          },
+          %{jsonrpc: "2.0", id: 2, method: "tools/list"}
+        ])
+
+      # The bridge used to stop at the first such character, so the call
+      # got no answer and neither did anything after it.
+      assert [%{"id" => 1, "result" => result}, %{"id" => 2, "result" => %{"tools" => _}}] =
+               replies
+
+      assert result["isError"] == false
+      assert [%{"text" => text}] = result["content"]
+      assert text =~ message
+      assert List.last(Sessions.list_events(worker.id)).payload["message"] == message
+    end
+
     test "a bad token is refused on every request", %{socket: socket} do
       assert [%{"id" => 1, "error" => %{"code" => -32_001}}] =
                bridge(socket, "forged", [%{jsonrpc: "2.0", id: 1, method: "tools/list"}])

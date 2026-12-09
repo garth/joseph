@@ -639,6 +639,66 @@ defmodule Joseph.Tasks do
   end
 
   @doc """
+  Tells the session upstream of `session` that its agent's turn ended
+  without `request_input`, `complete_task` or `fail_task`, after the
+  server had reminded it once. `payload` has `:last_message`, the last
+  thing the agent wrote where the harness gives it, `:earlier_message`,
+  what it wrote before the reminder if that was something else, and
+  `:times`, how often this task has been reported so. `seq` is the number
+  of the event that recorded the stop, which makes the report one of a
+  kind.
+  """
+  def report_stopped(%Session{} = session, payload, seq) do
+    notify_upstream(session, "stopped_without_report", payload, "stopped:#{session.id}:#{seq}")
+    :ok
+  end
+
+  @doc """
+  Tells the session upstream of `session` that the session is in a turn
+  and has shown no sign of life since `payload.quiet_since`.
+  """
+  def report_stalled(%Session{} = session, payload, seq) do
+    notify_upstream(session, "task_stalled", payload, "stalled:#{session.id}:#{seq}")
+    :ok
+  end
+
+  @doc """
+  Tells the session upstream of `session` that its agent's turn ended in
+  an error, which left the session idle with nothing reported. `payload`
+  has `:error`, the harness's name for the kind of error, `:message`, its
+  text, and `:times`, how often this task has been reported so.
+  """
+  def report_turn_failed(%Session{} = session, payload, seq) do
+    notify_upstream(session, "turn_failed", payload, "turn_failed:#{session.id}:#{seq}")
+    :ok
+  end
+
+  @doc """
+  Tells the session upstream of `session` that its agent is in a turn and
+  waiting at a prompt in its terminal that nobody has been asked to
+  answer. `payload` has `:kind`, the harness's name for the prompt,
+  `:message`, what the harness said about it, and `:screen`, the last
+  lines on the agent's screen.
+  """
+  def report_blocked(%Session{} = session, payload, seq) do
+    notify_upstream(session, "task_blocked", payload, "blocked:#{session.id}:#{seq}")
+    :ok
+  end
+
+  @doc """
+  When the task last showed a sign of life: the later of its last event
+  and, for a task in a turn whose harness can say, the last time its
+  terminal showed anything new.
+  """
+  def last_activity_at(%Session{} = task) do
+    output = if task.status in ["starting", "running"], do: Harness.last_output(task)
+
+    [Sessions.last_event_at(task.id), output]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.max(DateTime, fn -> nil end)
+  end
+
+  @doc """
   Tells the session upstream of `session` that `inputs` never reached its
   agent, because the session failed or was cancelled (`reason`) first. The
   report names each input, with who sent it, so the receiver can send it
