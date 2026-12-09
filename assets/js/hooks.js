@@ -14,6 +14,7 @@ export const ScrollBottom = {
     this.jumping = false
     this.unseen = 0
     this.seen = new Set()
+    this.filter = this.el.dataset.filter
     this.fresh()
 
     const jump = document.getElementById(this.el.dataset.jump)
@@ -41,6 +42,19 @@ export const ScrollBottom = {
     this.toEnd()
   },
   updated() {
+    // A new filter, or none, is a list read afresh: it starts at its end,
+    // and nothing in it counts as new.
+    if (this.el.dataset.filter !== this.filter) {
+      this.filter = this.el.dataset.filter
+      this.seen = new Set()
+      this.fresh()
+      this.unseen = 0
+      this.atEnd = true
+      this.jumping = false
+      this.show()
+      this.toEnd()
+      return
+    }
     const fresh = this.fresh()
     if (this.atEnd) {
       this.toEnd()

@@ -49,6 +49,20 @@ window.addEventListener("phx:tasks:page", () => {
   for (const box of [panel, panel?.parentElement]) box?.scrollTo({top: 0})
 })
 
+// A task's card was clicked to filter the conversation. Where the tasks
+// are in a sliding panel, the panel closes and the focus goes to the
+// conversation it filters. Where they are beside it, nothing moves.
+window.addEventListener("joseph:task-filtered", () => {
+  const panel = document.getElementById("tasks-panel")
+  const close = document.getElementById("tasks-close")
+  if (!panel || !close || !panel.hasAttribute("data-open")) return
+  liveSocket.execJS(close, close.getAttribute("phx-click"))
+  // Closing gives the focus back to the button that opened the panel, two
+  // animation frames later; the conversation takes it after that.
+  const frame = f => window.requestAnimationFrame(f)
+  frame(() => frame(() => frame(() => document.getElementById("messages")?.focus())))
+})
+
 // Keep the dashboard above the on-screen keyboard.
 watchViewport()
 
