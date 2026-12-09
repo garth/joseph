@@ -10,8 +10,9 @@ defmodule JosephWeb.Markdown do
 
   Files that a task has put out (`Joseph.Files`) get more: a picture among
   them is shown in place and opens full screen over the page
-  (`JosephWeb.JosephComponents.image_viewer/1`), a page or document opens
-  in a new tab, and any other file is offered as a download.
+  (`JosephWeb.JosephComponents.image_viewer/1`), as does a link to one, a
+  page or document opens in a new tab, and any other file is offered as a
+  download.
   """
 
   @blocks ~w(p ul ol li blockquote pre h1 h2 h3 h4 h5 h6 table thead tbody tr th td)
@@ -100,27 +101,44 @@ defmodule JosephWeb.Markdown do
     ]
   end
 
-  # A file a browser can show opens in a new tab. Any other file is
-  # offered as a download.
-  @shown ~w(.html .htm .pdf .txt .md .log .json .csv .xml .png .jpg .jpeg .gif .webp .svg .avif .mp4 .webm .mp3 .wav)
+  # A link to a picture opens it over the page, as a picture shown in place
+  # does. Any other file a browser can show opens in a new tab, and the
+  # rest are offered as downloads.
+  @pictures ~w(.png .jpg .jpeg .gif .webp .svg .avif)
+  @shown ~w(.html .htm .pdf .txt .md .log .json .csv .xml .mp4 .webm .mp3 .wav)
 
   defp file_link(file, inner) do
-    if String.downcase(Path.extname(file)) in @shown do
-      [
-        ~s(<a class="file-open" href="),
-        escape(file),
-        ~s(" target="_blank" rel="noopener">),
-        inner,
-        "</a>"
-      ]
-    else
-      [
-        ~s(<a class="file-download" href="),
-        escape(file <> "?download=1"),
-        ~s(" download>),
-        inner,
-        "</a>"
-      ]
+    extension = String.downcase(Path.extname(file))
+
+    cond do
+      # The ImageViewer hook takes a plain click. Without the hook, and on a
+      # click the hook leaves alone, the link opens the file in a new tab.
+      extension in @pictures ->
+        [
+          ~s(<a class="file-view" href="),
+          escape(file),
+          ~s(" target="_blank" rel="noopener" aria-haspopup="dialog">),
+          inner,
+          "</a>"
+        ]
+
+      extension in @shown ->
+        [
+          ~s(<a class="file-open" href="),
+          escape(file),
+          ~s(" target="_blank" rel="noopener">),
+          inner,
+          "</a>"
+        ]
+
+      true ->
+        [
+          ~s(<a class="file-download" href="),
+          escape(file <> "?download=1"),
+          ~s(" download>),
+          inner,
+          "</a>"
+        ]
     end
   end
 
