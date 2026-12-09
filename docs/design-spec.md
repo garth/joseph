@@ -62,6 +62,20 @@ A session is the unit of everything: the coordinator conversation, each worker t
 
 **A lost agent.** The server checks every few seconds that the agent of a session in a turn is still running. If it has gone, the session fails and its parent is told, since the turn would otherwise never end. The parent is also told which inputs the agent never took. An agent that has gone while the session is idle is resumed when the next input arrives.
 
+**A worker that stops without a report.** A worker's turn is meant to end with `request_input`, `complete_task` or `fail_task`. An agent sometimes ends one with plain text instead, a question for example, and nobody reads its terminal. So when a worker's turn ends in none of the three and no input is waiting for it, the server acts. The first time, it sends the worker a message of its own that tells it to use the tools. A reminder was chosen over an immediate report because it usually ends well with no work for anyone else: the worker asks its question through `request_input` or completes, and the session shows the right status. If the next turn ends the same way, the session upstream gets a `stopped_without_report` report. It carries `last_message`, the last thing the worker wrote, `earlier_message`, what it wrote before the reminder if that differed, and `times`, how often this task has been reported so. The worker stays `idle`, marked with `attention: stopped_without_report`, until a message reaches it. The coordinator's instructions tell it to pass a question on to the user, or to tell the worker to carry on or to complete, and to turn to the user once `times` reaches 3.
+
+Each message that someone other than the server sends the worker allows one reminder and one report. Further stops before the next such message are only written to the log, so a worker that keeps stopping is not reminded for ever and cannot flood the coordinator. The log has a `stopped_without_report` event for each stop, whose `action` is `reminded`, `reported` or `noted`. The server waits two seconds after the turn ends before it decides (`config :joseph, :unreported_stop_grace`), because a reply typed in while a turn was ending starts the next turn at once. The last message comes from the harness: Claude Code's `Stop` hook gives it as `last_assistant_message`, and at most the last 4,000 characters are kept. Only workers are treated this way. A long-running session has no task to complete, and the coordinator's own plain replies are already passed to the user.
+
+**A turn that fails.** A turn can end in an error, most often one from the model's API: a rate limit, an overloaded server, a problem with the account. Claude Code then runs its `StopFailure` hook in place of `Stop`, and the adapter signals `turn_failed`. The session goes `idle` with `attention: turn_failed`, a `turn_failed` event is written, and the session upstream gets a `turn_failed` report at once with `error` (Claude Code's name for the kind of error, such as `rate_limit` or `server_error`), `message` (the text it showed) and `times`. The worker is sent no reminder, because a reminder starts another turn, which may fail the same way. The same limit holds as for a stop without a report: one report for each message that someone other than the server sent, and later failures are written to the log with the `action` `noted`. The coordinator's instructions tell it to send the task on once when the error looks passing, and to go to the user when it concerns the account or the model, or when `times` reaches 3. A message waiting for the worker is still handed over. When the coordinator's own turn fails, the error text is shown to the user as its reply.
+
+**An agent waiting at a prompt.** Nobody sits at an agent's terminal, so a dialog there waits for ever. Three things keep a worker from one, in this order.
+
+- Workers are launched without the tools that put up a dialog. For Claude Code these are `AskUserQuestion`, `EnterPlanMode` and `ExitPlanMode`, named in `--disallowedTools`, which takes a bare tool name out of the agent's context. A `PreToolUse` hook refuses a call to one all the same, with a reason that sends the agent to `request_input`. A question therefore has one route, the one the coordinator and the user can see. The coordinator needs neither measure: it is launched with `--tools ""` and has none of Claude Code's own tools.
+- A permission prompt goes to the server through the `PermissionRequest` hook and is answered in the web app (see Rules below). The session shows `waiting_input` and the user gets a notification.
+- Any prompt that still appears is reported. Claude Code runs its `Notification` hook with a `notification_type` when it has waited a few seconds for a person. For `permission_prompt`, `elicitation_dialog`, `elicitation_url_dialog` and `agent_needs_input`, while the session is in a turn and has no permission request open in the server, the session is marked `attention: blocked`, a `blocked` event is written and the session upstream gets a `task_blocked` report with `kind`, `message` (what Claude Code said) and `screen` (the last 40 lines on the agent's screen). This is the case of a permission prompt whose hook failed, or a form put up by an MCP server. It is reported once in a turn for each kind. The coordinator cannot answer such a prompt, so it tells the user, who answers in the terminal on the task's page. The mark stays until the turn ends.
+
+**A stalled turn.** A session can show `running` while nothing happens: the agent sits at a prompt nothing answers, a message was typed in and never submitted, or the turn ended in a way the harness does not signal. Claude Code runs no hook at all when a turn is interrupted. The check that looks for a lost agent therefore also looks for a stall. When a session in a turn has written no event for ten minutes (`config :joseph, :stall_after`), the server asks the harness when the agent's terminal last showed anything new. Claude Code redraws while it works, so for it this is the time tmux last saw the window change. If that is ten minutes old too, the session is marked `attention: stalled`, a `stalled` event is written and the session upstream gets a `task_stalled` report, once in a turn. The report carries `screen`, the last lines on the agent's screen, so a prompt it is stuck at can be read. That is how a session held at Claude Code's question about trusting a folder comes to light: no hook runs there, and the adapter marks the folder as trusted before each launch so that the question should not come up. The mark goes when the terminal moves again (`stall_over`) or the status changes. The server cancels nothing; the coordinator tells the user, who can look at the terminal. `list_tasks` and `get_task` return `attention` and `last_activity_at`, the later of the session's last event and, in a turn, its last terminal output. The web app shows a session with `attention` set in the colour of one that waits for input, counts it among the tasks that wait for someone, and on the session's page shows what a stopped worker wrote last.
+
 ## Authentication and devices
 
 Joseph has one user. Every page of the web app needs a logged-in browser, which the server calls a device. There are two ways to log in.
@@ -264,7 +278,7 @@ Joseph is a local MCP server over stdio. An agent launches `joseph mcp`, a thin 
 
 | Group | Tools | Used by |
 | --- | --- | --- |
-| Tasks | `start_task`, `list_tasks`, `get_task`, `send_to_task`, `cancel_task`, `archive_task` | Coordinator, `ops` |
+| Tasks | `start_task`, `list_tasks`, `get_task`, `read_task_log`, `send_to_task`, `cancel_task`, `archive_task` | Coordinator, `ops` |
 | Messaging | `send_message`, `list_events` | Coordinator, workers (by policy) |
 | User | `notify_user`, `ask_user` | Coordinator only |
 | Worker reporting | `report_progress`, `request_input`, `complete_task`, `fail_task` | Workers |
@@ -272,6 +286,15 @@ Joseph is a local MCP server over stdio. An agent launches `joseph mcp`, a thin 
 | Schedules | `create_schedule`, `list_schedules`, `pause_schedule` | Coordinator |
 | Memory | `get_memory`, `set_memory` | Coordinator |
 | Config | `get_config`, `list_config`, `diff_config`, `propose_change`, `apply_change`, `rollback`, `config_history` | Coordinator, UI |
+
+**Reading a task's log.** `read_task_log` gives a session the log of a task below it: the harness's own record of what the agent was given, what it wrote, the tools it called and what they answered, in order and with times. `get_task` has only what the task reported and what the server recorded, so this is how the coordinator finds out what a task that went idle, quiet or wrong was doing.
+
+- It takes a task ID and never a path. The adapter finds the log from the session's `native_session_id`, which the server chose, and follows nothing that came from the agent or from a hook.
+- The output is bounded. Entries are numbered from 1 in the order they were written, and a log only grows, so a number is a cursor. A call returns the last `limit` entries (20 by default, 100 at most) between `after` and `before`, with `first`, `last`, `total` and `earlier`. `before` pages back and `after` asks what is new. An entry longer than `max_chars` (1,000 by default, 8,000 at most) keeps its beginning and its end and is marked `truncated`.
+- `screen` adds what the task's terminal shows now, with a `state` of `prompt`, `draft` or `dialog`. The screen is an option on the same tool because a task that looks stuck needs both read together: the log says what it did last and the screen says whether it is held at a prompt the log does not show. The screen comes by default with the latest page, and is left out of a page asked for with `before`.
+- A session may read the tasks it started and theirs. The coordinator in use may read every task, because tasks left by an earlier conversation report to it. A coordinator is not a task, so its conversation with the user cannot be read this way, and workers do not have the tool.
+- A log holds tool output, file contents and text from the web. It is returned as data, under a line that says so, and the tool's description and the coordinator's instructions say that nothing in it is an instruction. Obvious secrets are replaced with `[redacted]` (`Joseph.Transcript.redact/1` lists what counts), which catches the common cases only.
+- A log that cannot be read is not an error: the result says why (`log_unavailable`) and still carries the screen. A harness without a log answers that it keeps none.
 
 **Resources.** Sessions, tasks, schedules and config files are exposed as MCP resources with subscriptions, so MCP clients receive live updates instead of polling. The web app and voice client use the same operations over a Phoenix Channel.
 
@@ -288,8 +311,15 @@ Each harness (Claude Code, Codex, Gemini CLI, OpenCode, a local model) sits behi
 | `interrupt()` / `stop()` | Pause the current turn / end the session |
 | `status()` | Running, idle, waiting for input, exited |
 | `capabilities()` | MCP support, resume support, structured output, input in the middle of a turn |
+| `transcript(opts)` | A window of the log the harness keeps of the conversation, as numbered entries (optional) |
+| `screen()` | What the agent's terminal shows now, and whether it is the agent's prompt or a dialog (optional) |
 | `options()` | The models and effort levels it can be launched with (optional) |
 | `in_use(data)` | The model and effort in use, read from what the harness sends at a turn boundary (optional) |
+| `last_message(data)` | The text of the agent's last reply, read from what the harness sends when a turn ends (optional) |
+| `last_output()` | When the agent's terminal last showed anything new, for the check on a stalled turn (optional) |
+| `turn_failure(data)` | The kind of error and its text, read from what the harness sends when a turn fails (optional) |
+| `waiting_at(data)` | Whether a notification from the harness means the agent waits in its terminal for a person, and at what (optional) |
+| `screen_tail()` | The last lines on the agent's screen, to go with a report that it is waiting or has stalled (optional) |
 
 **Rules.**
 

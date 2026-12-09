@@ -262,11 +262,38 @@ defmodule JosephWeb.DashboardLiveTest do
 
     {:ok, _} = Tasks.request_input(task, "Which branch?")
     assert has_element?(view, "#tasks-open #tasks-attention", "1")
-    assert has_element?(view, "#tasks-open[aria-label='Tasks, 1 waiting for input']")
+    assert has_element?(view, "#tasks-open[aria-label='Tasks, 1 waiting for someone']")
 
     {:ok, _} = Tasks.complete_task(Sessions.get_session(task.id), %{outcome: "done"})
     refute has_element?(view, "#tasks-attention")
     assert has_element?(view, "#tasks-open[aria-label='Tasks']")
+  end
+
+  test "a task that stopped without a report stands out and is counted", %{conn: conn} do
+    Application.put_env(:joseph, :unreported_stop_grace, 0)
+    on_exit(fn -> Application.put_env(:joseph, :unreported_stop_grace, nil) end)
+
+    session = coordinator()
+    {:ok, task} = Tasks.start_task(session, %{brief: "a", name: "fix-login"})
+    {:ok, view, _html} = live(conn, ~p"/")
+    refute has_element?(view, "#task-#{task.id} [data-attention]")
+
+    # The first stop gets the task a reminder, the second is reported.
+    :ok = Sessions.signal(task.id, "turn_ended", %{"last_assistant_message" => "Which branch?"})
+    refute has_element?(view, "#tasks-attention")
+    :ok = Sessions.signal(task.id, "turn_ended", %{"last_assistant_message" => "Which branch?"})
+
+    assert has_element?(
+             view,
+             "#task-#{task.id} [data-attention=stopped_without_report]",
+             "stopped, no report"
+           )
+
+    assert has_element?(view, "#tasks-open #tasks-attention", "1")
+
+    {:ok, _} = Tasks.send_to_task(session, task.id, "main")
+    refute has_element?(view, "#task-#{task.id} [data-attention]")
+    refute has_element?(view, "#tasks-attention")
   end
 
   test "each task and the coordinator show their harness, model and effort", %{conn: conn} do

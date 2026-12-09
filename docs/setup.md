@@ -125,6 +125,10 @@ On a phone, and on any screen narrower than 1024 pixels, the task list is in a p
 
 If an agent is stopped by a permission prompt, the request appears on the dashboard and on the task's page with **Allow** and **Deny**.
 
+A task sometimes stops and waits without telling anyone, for example by writing a question in its terminal. Joseph reminds it once to use its tools. If it stops again, Joseph is told what the task wrote and puts the question to you or tells the task to carry on. Such a task is labelled **stopped, no report** in the task list, and its page shows what it wrote last. A task that has been running for ten minutes with nothing new in its log or its terminal is labelled **running, gone quiet**, and Joseph tells you about it: open its page and look at the terminal. A task whose turn ended in an error, such as a rate limit, is labelled **stopped on an error**: Joseph hears of it at once, sends the task on if the error looks passing, and otherwise tells you what it says. A task whose agent has put up a prompt in its own terminal that the dashboard cannot answer is labelled **waiting at a prompt**: Joseph tells you what the prompt asks, and you answer it in the terminal on the task's page. All of these count in the number on the tasks button.
+
+Workers cannot use Claude Code's own question dialog or its plan mode, since nobody is at their terminal to answer. They are launched without those tools and ask through Joseph, so a question from a task always reaches you through the coordinator.
+
 ### Harness, model and effort
 
 Every session runs in a harness (Claude Code is the only one so far), with a model and an effort level. Each task in the list shows all three, and so do the top of a task's page and the header above the conversation, for the coordinator itself. You can also ask the coordinator what a task is running with.
@@ -155,6 +159,16 @@ The agent has a folder for this, apart from the folder it works in, so nothing i
 When a task completes it names what it produced. A file or folder among those, in the directory the task worked in or in its files folder, is copied into the vault under `artefacts/<date>/<task name and ID>/`, so it is still there after the task's scratch area has been removed. A web address is recorded as a link, and anything else as a note. Nothing is copied from outside the task's own directories, and links between files are not followed.
 
 The coordinator can list what is in the store and tell a later task where to find it. The store has no page in the web app yet: open the files in the vault, or ask for one to be put in a task's files folder.
+
+### What a task did
+
+The coordinator can read a task's own log: the messages the task was given, what it wrote in its terminal, the commands and other tools it ran and what they answered, each with its time. It can also read what the task's terminal shows at the moment, which is where a permission prompt or a question shows. So when a task sits idle without a report, runs for a long time with nothing new, or reports something that does not add up, ask the coordinator what the task is doing or what happened. It looks before it answers, and before it cancels a task that seems stuck.
+
+The log is the transcript the harness keeps. For Claude Code that is a file under `~/.claude/projects/`, or under `projects` in `CLAUDE_CONFIG_DIR` when that is set for the server, and Joseph finds it by the session's ID. It is still there after the task has ended and after it is archived, until Claude Code clears its old transcripts. The screen is only there while the task is alive.
+
+The coordinator gets a page of the log at a time, the latest entries first, with long entries shortened. A log holds command output, file contents and text from the web, so the coordinator is told to treat it as a record and never as instructions. Values that are plainly secrets are replaced with `[redacted]` before the coordinator sees them: what is assigned to a name ending in `token`, `secret`, `password` or `api_key`, or to a name in capitals ending in `KEY`; the credential in an `Authorization` header or after `Bearer`; the password in an address; private keys in PEM form; and tokens with a known shape (GitHub, Anthropic, AWS access key IDs, Slack, JSON Web Tokens). A secret under any other name, or printed with nothing to mark it, is not caught. The transcript file itself is not changed.
+
+The task's page in the web app does not show this log. It shows the terminal and the events Joseph recorded.
 
 The terminal on a task's page is the agent's own. Any number of browsers can watch it. **Take control** makes yours the only one that can type and resize until you release it. Hold Shift to select text with the mouse when the program in the terminal is using the mouse itself.
 

@@ -89,6 +89,44 @@ defmodule Joseph.Harness do
               optional(:mid_turn_input) => boolean()
             }
 
+  @doc """
+  A window of the log the harness keeps of the session's conversation:
+  what the agent was given, what it wrote, the tools it called and what
+  they answered. `opts` are those of `Joseph.Transcript.new/1`, and the
+  entries are the ones `Joseph.Transcript` describes.
+
+  Returns `{:ok, map}` with `:entries`, `:total` and `:earlier` as
+  `Joseph.Transcript.finish/1` gives them and `:skipped`, how many
+  entries could not be read. `{:error, :not_started}` is for a session
+  that has no log yet and `{:error, :missing}` for one whose log has
+  gone. A harness without this callback keeps no log that can be read.
+
+  The adapter finds the log from the session alone. It never follows a
+  path that came from the agent.
+  """
+  @callback transcript(Session.t(), opts :: keyword()) ::
+              {:ok,
+               %{
+                 entries: [map()],
+                 total: non_neg_integer(),
+                 earlier: boolean(),
+                 skipped: non_neg_integer()
+               }}
+              | {:error, :not_started | :missing | term()}
+
+  @doc """
+  What the agent's terminal shows now: `{:ok, %{text: text, state: state}}`,
+  where `state` is `"prompt"` when the agent's own prompt is showing,
+  `"draft"` when the prompt holds text nobody has sent, `"dialog"` when
+  something else has taken its place, such as a question or a permission
+  prompt, and `nil` when the adapter cannot tell. `{:error, :gone}` when
+  the terminal is no longer there.
+  """
+  @callback screen(Session.t()) ::
+              {:ok, %{text: String.t(), state: String.t() | nil}} | {:error, :gone | term()}
+
+  @optional_callbacks transcript: 2, screen: 1
+
   @typedoc """
   The models and effort levels a harness can be launched with:
 
@@ -120,7 +158,57 @@ defmodule Joseph.Harness do
               optional(:effort) => String.t()
             }
 
-  @optional_callbacks options: 0, in_use: 2
+  @doc """
+  The text of the agent's last reply, as far as `data` from a signal that
+  a turn ended shows, or `nil`. Without this callback the server looks for
+  `last_assistant_message` in `data`.
+  """
+  @callback last_message(Session.t(), data :: map()) :: String.t() | nil
+
+  @doc """
+  When the agent's terminal last showed anything new, or `nil` if that
+  cannot be told. An agent at work keeps writing, so a session in a turn
+  whose terminal has been still for a long time has probably stalled. A
+  harness without this callback is not checked for stalls.
+  """
+  @callback last_output(Session.t()) :: DateTime.t() | nil
+
+  @doc """
+  What `data` from a signal that a turn failed says went wrong: a map
+  with `:error`, the harness's name for the kind of error, and `:message`,
+  its text, either of which may be `nil`. Without this callback the server
+  looks for `error` and `last_assistant_message` in `data`.
+  """
+  @callback turn_failure(Session.t(), data :: map()) :: %{
+              error: String.t() | nil,
+              message: String.t() | nil
+            }
+
+  @doc """
+  Whether `data` from a notification says the agent is waiting in its
+  terminal for a person: at a permission prompt, a form, or any other
+  dialog. Returns a map with `:kind`, the harness's name for what it waits
+  at, and `:message`, what the harness says about it, or `nil` when the
+  notification means nothing of the sort. A harness without this callback
+  is never taken to be waiting.
+  """
+  @callback waiting_at(Session.t(), data :: map()) ::
+              %{kind: String.t(), message: String.t() | nil} | nil
+
+  @doc """
+  The last lines on the agent's screen as text, or `nil`. They go with a
+  report that the agent is waiting or has stalled, so that whoever reads
+  it can see the question.
+  """
+  @callback screen_tail(Session.t()) :: String.t() | nil
+
+  @optional_callbacks options: 0,
+                      in_use: 2,
+                      last_message: 2,
+                      last_output: 1,
+                      turn_failure: 2,
+                      waiting_at: 2,
+                      screen_tail: 1
 
   @doc "The adapter registered for a harness name."
   def fetch(nil), do: :error
@@ -134,6 +222,34 @@ defmodule Joseph.Harness do
 
   @doc "The names of the registered harnesses, in order."
   def names, do: :joseph |> Application.get_env(:harnesses, %{}) |> Map.keys() |> Enum.sort()
+
+  @doc """
+  A window of the session's log, as the `transcript/2` callback gives it.
+  `{:error, :not_supported}` when the session's harness keeps no log that
+  can be read.
+  """
+  def transcript(%Session{harness: harness} = session, opts \\ []) do
+    with {:ok, adapter} <- fetch(harness),
+         true <- exports?(adapter, :transcript, 2) do
+      adapter.transcript(session, opts)
+    else
+      _ -> {:error, :not_supported}
+    end
+  end
+
+  @doc """
+  What the session's terminal shows now, as the `screen/1` callback gives
+  it. `{:error, :not_supported}` when the session's harness has no
+  terminal to read.
+  """
+  def screen(%Session{harness: harness} = session) do
+    with {:ok, adapter} <- fetch(harness),
+         true <- exports?(adapter, :screen, 1) do
+      adapter.screen(session)
+    else
+      _ -> {:error, :not_supported}
+    end
+  end
 
   @doc """
   The `t:options/0` of a harness: `{:ok, options}`, or `:error` if there
@@ -239,6 +355,86 @@ defmodule Joseph.Harness do
 
   def in_use(_session, _data), do: %{}
 
+  @doc """
+  The text of the agent's last reply, from the `data` of the signal that
+  its turn ended, or `nil` when the harness gave none.
+  """
+  def last_message(%Session{harness: harness} = session, %{} = data) do
+    text =
+      with {:ok, adapter} <- fetch(harness),
+           true <- exports?(adapter, :last_message, 2) do
+        adapter.last_message(session, data)
+      else
+        _ -> data["last_assistant_message"]
+      end
+
+    if is_binary(text) and String.trim(text) != "", do: text
+  end
+
+  def last_message(_session, _data), do: nil
+
+  @doc """
+  When the session's agent last wrote to its terminal, or `nil` when its
+  harness cannot say.
+  """
+  def last_output(%Session{harness: harness} = session) do
+    with {:ok, adapter} <- fetch(harness),
+         true <- exports?(adapter, :last_output, 1),
+         %DateTime{} = at <- adapter.last_output(session) do
+      at
+    else
+      _ -> nil
+    end
+  end
+
+  @doc """
+  What went wrong in a turn that failed, from the `data` of its signal: a
+  map with `:error` and `:message`, each a string or `nil`.
+  """
+  def turn_failure(%Session{harness: harness} = session, %{} = data) do
+    failure =
+      with {:ok, adapter} <- fetch(harness),
+           true <- exports?(adapter, :turn_failure, 2) do
+        adapter.turn_failure(session, data)
+      else
+        _ -> %{error: data["error"], message: data["last_assistant_message"]}
+      end
+
+    %{error: text(failure[:error]), message: text(failure[:message])}
+  end
+
+  def turn_failure(_session, _data), do: %{error: nil, message: nil}
+
+  @doc """
+  What the session's agent is waiting at in its terminal, as far as the
+  `data` of a notification shows: a map with `:kind` and `:message`, or
+  `nil`.
+  """
+  def waiting_at(%Session{harness: harness} = session, %{} = data) do
+    with {:ok, adapter} <- fetch(harness),
+         true <- exports?(adapter, :waiting_at, 2),
+         %{kind: kind} = waiting when is_binary(kind) <- adapter.waiting_at(session, data) do
+      %{kind: kind, message: text(waiting[:message])}
+    else
+      _ -> nil
+    end
+  end
+
+  def waiting_at(_session, _data), do: nil
+
+  @doc "The last lines on the agent's screen, or `nil` when its harness cannot show them."
+  def screen_tail(%Session{harness: harness} = session) do
+    with {:ok, adapter} <- fetch(harness),
+         true <- exports?(adapter, :screen_tail, 1) do
+      text(adapter.screen_tail(session))
+    else
+      _ -> nil
+    end
+  end
+
+  defp text(value) when is_binary(value), do: if(String.trim(value) != "", do: value)
+  defp text(_value), do: nil
+
   defp exports?(adapter, name, arity) do
     Code.ensure_loaded?(adapter) and function_exported?(adapter, name, arity)
   end
@@ -315,10 +511,19 @@ defmodule Joseph.Harness do
     You are running as a worker in Joseph, which delegates tasks to sessions like this one \
     and tracks them. Your first message is the brief for your task.
 
+    Nobody reads your terminal. Text you write there reaches nobody, the user included, unless \
+    you also send it through one of the joseph MCP tools. Every turn of yours has to end with \
+    request_input, complete_task or fail_task. A turn that ends with only text, such as a \
+    question, a summary or "let me know how to proceed", leaves the task sitting with nobody \
+    told. A question dialog or a plan put up for approval in the terminal is answered by \
+    nobody either, so do not use one.
+
     Report through the joseph MCP tools:
-    - report_progress when you reach a milestone or change approach.
-    - request_input when you need an answer you cannot work out yourself. Then stop and wait; \
-    the reply arrives as your next message.
+    - report_progress when you reach a milestone or change approach. It does not end a turn \
+    and nobody is asked to answer it.
+    - request_input when you need an answer or a decision you cannot work out yourself. It is \
+    the only way to ask: put the whole question in the call, with what the reader needs to \
+    answer it. Then stop and wait; the reply arrives as your next message.
     - complete_task when the work is done, with the outcome, what changed, any artefacts and \
     anything that needs attention. A file or folder you name among the artefacts, by its path \
     in your working directory or your files folder, is copied to a store that is kept after \
@@ -347,8 +552,9 @@ defmodule Joseph.Harness do
     browser the user has logged in, so you cannot fetch it yourself to check it; check the \
     file in the folder. Put only what is meant to be seen there.
 
-    Always end a task with complete_task or fail_task. Nobody reads your terminal output \
-    unless they choose to attach.
+    Always end a task with complete_task or fail_task, and never stop to wait without \
+    request_input. If a turn of yours ends with none of the three, the server reminds you \
+    once, and after that passes what you wrote last upstream as it stands.
     """
   end
 
