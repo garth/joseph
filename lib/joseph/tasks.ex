@@ -16,6 +16,8 @@ defmodule Joseph.Tasks do
   alias Joseph.Artefacts
   alias Joseph.Harness
   alias Joseph.Policy
+  alias Joseph.Preferences
+  alias Joseph.Projects
   alias Joseph.Sessions
   alias Joseph.Sessions.Session
   alias Joseph.Tasks.Dispatcher
@@ -34,7 +36,7 @@ defmodule Joseph.Tasks do
   `attrs` takes `:brief`, and optionally `:name`, `:harness`, `:model`,
   `:effort`, `:priority` and `:workspace`: `%{type: "scratch"}`,
   `%{type: "none"}`, `%{type: "named", name: name}` or
-  `%{type: "repo", repo: name}` with an optional `:branch` (see
+  `%{type: "repo", repo: name}` with an optional `:branch` and `:lane` (see
   `Joseph.Workspaces.create/2`). Harness and workspace default to what the
   policy says. So do model and effort, when the harness is the policy's
   default one; `"default"` for either leaves it to the harness. A model or
@@ -58,12 +60,16 @@ defmodule Joseph.Tasks do
   `policy_decision` event (for `"ask"`, the caller's log).
   """
   def delegate(%Session{} = caller, %{brief: brief} = attrs) when is_binary(brief) do
-    with {:ok, policy} <- Policy.load(),
+    with {:ok, policy} <- Preferences.policy(),
          settings = settings(attrs, policy),
          :ok <- Harness.check(settings.harness, settings.model, settings.effort),
          spec = attrs[:workspace] || %{type: policy.default_workspace},
          {:ok, workspace} <-
-           Workspaces.create(spec, name: attrs[:name], scratch_ttl: policy.scratch_ttl) do
+           Workspaces.create(spec,
+             name: attrs[:name],
+             scratch_ttl: policy.scratch_ttl,
+             git_mode: policy.git_mode
+           ) do
       occupant = Workspaces.active_session(workspace)
 
       case decide(policy, occupant, asked(attrs)) do
@@ -102,7 +108,8 @@ defmodule Joseph.Tasks do
   end
 
   # What a new session is launched with: what the request names, and for
-  # the rest the policy's defaults. The policy's default model and effort
+  # the rest the policy's defaults, where what the user chose in the web
+  # app comes before AGENTS.md. The policy's default model and effort
   # belong to its default harness, so they are not carried over to another.
   # A request that says `default` gets the harness's own choice.
   defp settings(attrs, policy) do
@@ -193,9 +200,18 @@ defmodule Joseph.Tasks do
     end
   end
 
-  @doc "Lists tasks, oldest first. Options: `:status` and `:include_archived`."
+  @doc """
+  Lists tasks, oldest first. Options: `:status` and `:include_archived`,
+  and the others `Joseph.Sessions.list_sessions/1` takes, among them
+  `order: :newest`, `:limit` and `:offset` for one page of the list.
+  """
   def list_tasks(opts \\ []) do
     opts |> Keyword.put(:kinds, @task_kinds) |> Sessions.list_sessions()
+  end
+
+  @doc "How many tasks `list_tasks/1` would list with the same options."
+  def count_tasks(opts \\ []) do
+    opts |> Keyword.put(:kinds, @task_kinds) |> Sessions.count_sessions()
   end
 
   @doc "Fetches a task with its most recent events."
@@ -367,12 +383,21 @@ defmodule Joseph.Tasks do
   @doc """
   Records `message` for the user as a `user_notified` event in the
   coordinator's log. Only the coordinator contacts the user.
+
+  `about` says which projects the message is about, as a list of task IDs,
+  task names and project names (see `Joseph.Projects.about/1`). An empty
+  list means none. Left out, the projects are worked out from the turn
+  (`Joseph.Projects.inferred/1`). The event holds them as `projects`, and
+  the web app colours the message by them.
   """
-  def notify_user(%Session{kind: "coordinator"} = caller, message) when is_binary(message) do
+  def notify_user(%Session{kind: "coordinator"} = caller, message, about \\ nil)
+      when is_binary(message) do
+    projects = if about == nil, do: Projects.inferred(caller), else: Projects.about(about)
+
     Sessions.append_event(caller.id, %{
       type: "user_notified",
       sender: sender(caller),
-      payload: %{message: message}
+      payload: %{message: message, projects: projects}
     })
   end
 
@@ -463,7 +488,7 @@ defmodule Joseph.Tasks do
 
         with {:ok, given} <- given_pr_url(summary[:pr_url]),
              {:ok, at_risk} <- check_saved(caller, workspace, summary[:unpushed_reason]),
-             pr_url = given || caller.pr_url || Workspaces.pull_request(workspace),
+             pr_url = pr_url(caller, workspace, given),
              {:ok, _session} <- record_pr_url(caller, pr_url) do
           summary = Map.take(summary, [:outcome, :changes, :artefacts, :needs_attention])
           artefacts = List.wrap(summary[:artefacts])
@@ -478,10 +503,48 @@ defmodule Joseph.Tasks do
             |> Map.put(:pr_url, pr_url)
             |> flag(at_risk)
 
-          finish(caller, "completed", "task_completed", payload, artefacts)
+          with {:ok, session} <- finish(caller, "completed", "task_completed", payload, artefacts) do
+            catch_up(session, workspace, at_risk)
+            {:ok, session}
+          end
         end
     end
   end
+
+  # A task on the direct lane pushes to the default branch and has no pull
+  # request, whatever it says.
+  defp pr_url(_caller, %Workspace{lane: "direct"}, _given), do: nil
+
+  defp pr_url(caller, workspace, given),
+    do: given || caller.pr_url || Workspaces.pull_request(workspace)
+
+  # Once a task on the direct lane has pushed, the listed checkout is
+  # behind the remote. It is moved forward when that is safe, and the
+  # task's log says which happened.
+  defp catch_up(
+         %Session{status: "completed"} = session,
+         %Workspace{lane: "direct"} = workspace,
+         []
+       ) do
+    payload =
+      case Workspaces.catch_up(workspace) do
+        {:updated, path} -> %{path: path, action: "fast_forwarded", branch: workspace.branch}
+        {:left, path, why} -> %{path: path, action: "left", reason: why}
+        nil -> nil
+      end
+
+    if payload do
+      Sessions.append_event(session.id, %{
+        type: "checkout_caught_up",
+        sender: "server",
+        payload: payload
+      })
+    end
+
+    :ok
+  end
+
+  defp catch_up(_session, _workspace, _at_risk), do: :ok
 
   defp artefact_name(%{} = artefact), do: artefact[:path] || artefact["path"]
   defp artefact_name(artefact), do: artefact
@@ -568,7 +631,12 @@ defmodule Joseph.Tasks do
     })
 
     details =
-      Map.merge(unsaved, %{path: workspace.path, branch: workspace.branch, finish: finish})
+      Map.merge(unsaved, %{
+        path: workspace.path,
+        branch: workspace.branch,
+        lane: workspace.lane || "branch",
+        finish: finish
+      })
 
     {:error, {:work_not_saved, details}}
   end

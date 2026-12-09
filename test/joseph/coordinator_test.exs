@@ -117,6 +117,46 @@ defmodule Joseph.CoordinatorTest do
     assert instructions =~ "Use haiku for README edits."
   end
 
+  test "its instructions say to pass a model and effort the user or a rule names" do
+    File.mkdir_p!(Joseph.Paths.get(:config))
+
+    File.write!(Policy.path(), """
+    ---
+    delegation:
+      default_model: sonnet
+    ---
+    Use haiku at low effort for documentation.
+    Use opus at high effort for coding.
+    """)
+
+    {:ok, _} = Joseph.Preferences.put(:tasks, %{model: "fable", effort: nil})
+    {:ok, session} = Coordinator.ensure_started()
+
+    # The text is wrapped, so compare it with the line breaks taken out.
+    instructions =
+      Harness.context(session).instructions |> String.split() |> Enum.join(" ")
+
+    # What the user asks for in a message.
+    assert instructions =~ "start_task takes harness, model and effort."
+    assert instructions =~ "Give them when the user asks for them"
+
+    # A rule in AGENTS.md, which comes with the instructions.
+    assert instructions =~
+             "or when your guidance from AGENTS.md has a rule for that kind of work"
+
+    assert instructions =~ "Use haiku at low effort for documentation."
+    assert instructions =~ "Use opus at high effort for coding."
+
+    # Both come before the default, the one chosen in settings included.
+    assert instructions =~ "What the user asks for in a message comes before a rule."
+
+    assert instructions =~
+             "What you give to start_task comes before every default, the ones the user " <>
+               "set in the app's settings included."
+
+    assert instructions =~ "The defaults are the claude-code harness, model fable"
+  end
+
   describe "a reply written in the terminal" do
     defp notes(session) do
       for %{type: "user_notified", payload: payload} <- Sessions.list_events(session.id),
