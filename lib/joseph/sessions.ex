@@ -166,7 +166,14 @@ defmodule Joseph.Sessions do
     end
   end
 
-  @doc "Moves a session to `status` if the transition is allowed."
+  @doc """
+  Moves a session to `status` if the transition is allowed.
+
+  A move to `completed` is refused with `{:error, {:unread_input, inputs}}`
+  while the session has inputs that are `queued` or `sent`. Those inputs
+  are returned for the caller to show to the agent and become `delivered`,
+  so the next attempt succeeds unless more have arrived.
+  """
   def set_status(session_id, status, meta \\ %{}) do
     call(session_id, {:set_status, status, meta})
   end
@@ -275,9 +282,17 @@ defmodule Joseph.Sessions do
   Queues input for a session. `attrs` takes `:body`, `:sender`, `:device`,
   `:idempotency_key`, `:chain_id` and `:hop`.
 
-  The input is delivered straight away if the session is `idle` or
-  `waiting_input`, and otherwise when the current turn ends. Sessions that
-  are completed, failed, cancelled or archived refuse input.
+  Returns the input as it stands once the session has done what it can
+  with it. Its `state` is `delivered` if the session was `idle` or
+  `waiting_input`, `sent` if the agent is in the middle of a turn and its
+  harness could give it the input there, and otherwise `queued` until the
+  turn ends or the agent can take it. Sessions that are completed, failed,
+  cancelled or archived refuse input.
+
+  An input that is accepted is not dropped. A session cannot complete
+  while it has input its agent may not have read (see `set_status/3`),
+  and one that fails or is cancelled with such input reports it upstream
+  (`Joseph.Tasks.report_undelivered/4`).
   """
   def send_input(session_id, attrs), do: call(session_id, {:send_input, attrs})
 

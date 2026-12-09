@@ -28,8 +28,10 @@ defmodule Joseph.MCP.Tools do
         "Delegate a piece of work. The brief should give the goal, context, acceptance " <>
           "criteria and what to report back. The result's decision says what happened: " <>
           "started (a new session has the brief), queued (a new session waits and starts " <>
-          "by itself), joined (the brief went to the session already working in that " <>
-          "workspace) or ask (nothing was done; ask the user what they want). " <>
+          "by itself), joined (no new session: the brief went as a message to the task " <>
+          "already working in that workspace, and the result's input.state says how far " <>
+          "it has got, as for send_to_task) or ask (nothing was done; ask the user what " <>
+          "they want). " <>
           "Give harness, model or effort only when the user or your guidance calls for " <>
           "it; whatever you leave out takes the configured default. A session keeps " <>
           "the harness, model and effort it was launched with, so a request that would " <>
@@ -100,8 +102,8 @@ defmodule Joseph.MCP.Tools do
       name: "get_task",
       roles: [:coordinator, :ops],
       description:
-        "Get one task with its most recent events. The task gives its harness, model " <>
-          "and effort as list_tasks does.",
+        "Get one task with its most recent events and the state of each message sent " <>
+          "to it. The task gives its harness, model and effort as list_tasks does.",
       inputSchema: %{
         type: "object",
         properties: %{
@@ -115,7 +117,14 @@ defmodule Joseph.MCP.Tools do
       name: "send_to_task",
       roles: [:coordinator, :ops],
       description:
-        "Queue a message for a task. It is delivered when the task's current turn ends.",
+        "Send a message to a task. The result's input.state says how far it has got: " <>
+          "delivered (the task was waiting and has it), sent (typed into the task's " <>
+          "session while it works, to be read at its next step) or queued (held until " <>
+          "the task's turn ends or the prompt it is showing closes). In every case the " <>
+          "message is kept: a task cannot complete without being shown it, and if the " <>
+          "task fails or is cancelled first you get an input_undelivered report that " <>
+          "names it. A call with the same idempotency_key sends nothing more and " <>
+          "returns the message's present state.",
       inputSchema: %{
         type: "object",
         properties: %{task_id: @string, body: @string, idempotency_key: @key},
@@ -125,7 +134,7 @@ defmodule Joseph.MCP.Tools do
     %{
       name: "cancel_task",
       roles: [:coordinator, :ops],
-      description: "Cancel a task and any messages still queued for it.",
+      description: "Cancel a task and any messages it has not taken yet.",
       inputSchema: %{
         type: "object",
         properties: %{task_id: @string, reason: @string, idempotency_key: @key},
@@ -178,7 +187,10 @@ defmodule Joseph.MCP.Tools do
     %{
       name: "complete_task",
       roles: [:worker],
-      description: "Finish your task with a summary.",
+      description:
+        "Finish your task with a summary. If messages arrived that you may not have " <>
+          "read, the task is not completed and the answer holds them: deal with them " <>
+          "and call this again.",
       inputSchema: %{
         type: "object",
         properties: %{
@@ -278,7 +290,10 @@ defmodule Joseph.MCP.Tools do
 
   defp run(_caller, "get_task", args) do
     count = if is_integer(args["events"]) and args["events"] >= 0, do: args["events"]
-    Tasks.get_task(args["task_id"], events: count)
+
+    with {:ok, task, events} <- Tasks.get_task(args["task_id"], events: count) do
+      {:ok, task, events, Joseph.Sessions.list_inputs(task.id)}
+    end
   end
 
   defp run(caller, "send_to_task", args) do
@@ -323,14 +338,26 @@ defmodule Joseph.MCP.Tools do
 
   defp opts(args), do: %{reason: args["reason"], idempotency_key: args["idempotency_key"]}
 
-  defp result({:ok, %Session{} = task, events}) do
-    {:ok, %{task: task(task), events: Enum.map(events, &event/1)}}
+  # The inputs come without their bodies, which the events have.
+  defp result({:ok, %Session{} = task, events, inputs}) do
+    {:ok,
+     %{
+       task: task(task),
+       events: Enum.map(events, &event/1),
+       inputs: Enum.map(inputs, &(&1 |> input() |> Map.delete(:body)))
+     }}
   end
 
   defp result({:ok, %Session{} = task}), do: {:ok, %{task: task(task)}}
 
-  defp result({:ok, %{task: %Session{} = task, decision: decision, rule: rule}}),
-    do: {:ok, %{task: task(task), decision: decision, rule: rule}}
+  defp result({:ok, %{task: %Session{} = task, decision: decision, rule: rule} = delegated}) do
+    result = %{task: task(task), decision: decision, rule: rule}
+
+    case delegated do
+      %{input: %Input{} = input} -> {:ok, Map.put(result, :input, input(input))}
+      _ -> {:ok, result}
+    end
+  end
 
   defp result({:ok, %Input{} = input}), do: {:ok, %{input: input(input)}}
   defp result({:ok, %Event{} = event}), do: {:ok, %{event: event(event)}}
@@ -402,6 +429,23 @@ defmodule Joseph.MCP.Tools do
 
   defp message({:not_accepting_input, status}),
     do: "the task is #{status} and takes no more input"
+
+  # Read by the worker, and the only place it is sure to see these
+  # messages, so they are given in full.
+  defp message({:unread_input, inputs}) do
+    messages =
+      Enum.map_join(inputs, "\n\n", fn input ->
+        "Message #{input.seq}, from #{input.sender}:\n#{input.body}"
+      end)
+
+    "The task is not completed. " <>
+      "#{length(inputs)} #{if length(inputs) == 1, do: "message", else: "messages"} " <>
+      "arrived for it that you may not have read:\n\n" <>
+      messages <>
+      "\n\nDeal with each one, or say in your summary why you did not, then call " <>
+      "complete_task again. If you have already read and dealt with a message, " <>
+      "it needs nothing more."
+  end
 
   defp message(%Ecto.Changeset{} = changeset) do
     changeset

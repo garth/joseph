@@ -190,7 +190,7 @@ Standing rules about which harness, model and effort to use for which kind of wo
 | `reuse: per-workspace` | A repository and branch has one session at a time. More work for that branch goes to the session already there. |
 | `reuse: new` | Every request is its own session. A second one for the same branch waits for the first. |
 | `reuse: per-topic` | Enforced as `per-workspace`. Matching by subject is left to the coordinator. |
-| `when_busy: queue` | Work for a session that is in the middle of a turn waits in its queue. |
+| `when_busy: queue` | Work for a session that is in the middle of a turn is sent to it as a message. Claude Code reads it during the turn; the session cannot complete without having been shown it. |
 | `when_busy: new-session` | A second session is made, and waits until the first has finished with the workspace. |
 | `when_busy: ask` | Nothing is done and the coordinator asks you. |
 | `max_concurrent` | How many tasks may be in a turn at once. `0` means no limit. Tasks over the limit wait and start by themselves. |
