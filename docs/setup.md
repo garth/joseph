@@ -28,6 +28,10 @@ Add the flake as an input of your host's flake and import the module:
             host = "joseph.example";
             origins = [ "https://joseph.example" ];
             repos.albaticket = "/home/garth/src/albaticket";
+            repos.fitness = {
+              path = "/home/garth/src/fitness";
+              mode = "direct";
+            };
             pushContact = "mailto:you@example.com";
             extraPackages = [ ];
           };
@@ -54,7 +58,7 @@ Add the flake as an input of your host's flake and import the module:
 | `paths.files` | `/var/lib/joseph/files` | Where each task's files area is made. The web app serves it at `/files`. |
 | `paths.vault` | `/var/lib/joseph/vault` | The vault: what is worth keeping, each kind in a folder of its own. Point a sync or backup tool at it. |
 | `paths.config` | `/var/lib/joseph/config` | The folder that holds the coordinator's `AGENTS.md`. |
-| `repos` | `{ }` | The repositories tasks may work on, as name and path of a checkout the user can write to. |
+| `repos` | `{ }` | The repositories tasks may work on, by name. Each is the path of a checkout the user can write to, or a set with that `path` and a `mode`: `branch`, `direct` or `mixed`. See [Git modes](#git-modes). |
 | `secretKeyBaseFile` | `null` | A file with the key that signs browser sessions and agents' tokens. When unset, a key is made on first start and kept in `/var/lib/joseph`. |
 | `pushContact` | `null` | A `mailto:` or `https:` address sent with notifications, so a push service can reach whoever runs the server. Some services refuse a made-up one. |
 | `extraPackages` | `[ ]` | Packages added to the `PATH` of the server and its agents. |
@@ -101,6 +105,31 @@ Use the short code for the installed app. A phone keeps an installed app's login
 
 Once logged in, open **Settings** and set a password of at least 10 characters. After that the login page also takes the password, so you can log in when you cannot reach the terminal. There is no password until you set one, and you can remove it again. Five wrong passwords in a row start a wait of 30 seconds that doubles with each further one, up to an hour.
 
+### Model and effort
+
+**Settings** has a **Model and effort** section with two groups: **Joseph**, for the agent you talk to, and **Session agents**, for the agents it starts for tasks. Each has a model and an effort level, chosen from what the harness takes. For Claude Code, **Another model** takes a full model name beginning `claude-`. A name the harness does not take is refused, with the choices.
+
+What you choose is kept in the database and comes before `AGENTS.md`. **Default** means what `AGENTS.md` says (`coordinator.model` and `coordinator.effort`, `delegation.default_model` and `default_effort`), or the harness's own choice where it says nothing; the entry tells you which. **Back to the defaults** clears a group. The harness itself is still set in `AGENTS.md`.
+
+- Session agents: the next task started without a model or effort of its own uses the new values. Tasks already running are not changed. A task you ask Joseph to run on a particular model or effort still gets that, and so does one that a rule in `AGENTS.md` covers.
+- Joseph: a conversation keeps what it was started with, so a change applies from the next one. **Reset conversation** on the front page starts it.
+
+If the harness in `AGENTS.md` is changed to one that does not take a saved value, the value is passed over and the page says so.
+
+The page sets defaults. Two things come before them for a task:
+
+- What you ask for in the conversation: "run this one on opus at high effort". Joseph passes that model and effort to `start_task` for that task alone.
+- A rule in the text of `AGENTS.md`, below the front matter. Joseph reads the text when a conversation starts and passes the model and effort a rule names when it starts work of that kind. For example:
+
+  ```markdown
+  # Which harness, model and effort
+
+  - Use haiku at low effort for documentation.
+  - Use opus at high effort for coding.
+  ```
+
+A rule is plain language, so it holds as far as Joseph can tell which kind of work a request is. The order for a task is: what you ask for in a message, a rule in `AGENTS.md`, the choice on this page, `default_model` and `default_effort` in the front matter of `AGENTS.md`, then the harness's own choice. See [Delegation policy: AGENTS.md](#delegation-policy-agentsmd) for more on rules.
+
 ### Logging out
 
 **Settings** (the cog in the page header) lists every logged-in browser and can log any of them out, the one you are using included.
@@ -117,9 +146,15 @@ Any browser that supports it offers to install Joseph as an app.
 
 ## Tell Joseph what to do
 
-The dashboard is a conversation with the coordinator. It does no work itself: it hands each piece of work to a task and reports back. What it says is shown as formatted Markdown. The list beside the conversation shows every task; a task's page has its terminal, its log, a box for sending it a message, and Cancel and Archive. Web addresses in the log are links. **Show archived tasks** above the list brings archived ones back into view.
+The dashboard is a conversation with the coordinator. It does no work itself: it hands each piece of work to a task and reports back. What it says is shown as formatted Markdown. The list beside the conversation shows the tasks, newest first and twenty to a page; a task's page has its terminal, its log, a box for sending it a message, and Cancel and Archive. Web addresses in the log are links. **Show archived tasks** above the list brings archived ones back into view.
+
+**Previous** and **Next** under the list turn the page, and between them the list says which tasks it shows, such as `21 to 40 of 57`. The page is in the address (`/?page=2`), so a reload or the back button returns to it. A task that waits for someone and is on another page is also listed above the page you are reading, so none of those is out of sight. A task on the page changes where it stands. A new task joins the first page at once; on a later page the list stays as you have it, and a line above it offers the new tasks.
 
 On a phone, and on any screen narrower than 1024 pixels, the task list is in a panel that slides in from the right. The button with the list icon at the top of the page opens it, and it shows a number when tasks are waiting for you. The cross, a tap outside the panel or Escape closes it. A request for your decision is shown above the conversation.
+
+Tasks and the coordinator's messages are coloured by project, so that you can see which belong together when several projects are under way. A project is the repository a task works in, or its named workspace. Each task in the list has its project's colour down its left edge, with the folder icon beside the project's name in the same colour, and so has the header of the task's own page. A message from the coordinator has the colour of the project it is about down its left edge and the project's name above its text. A message about two or more projects has a band of each colour, and all the names. A task in a scratch directory, and a message about no project, has a grey edge. Messages from before Joseph kept a message's project are grey as well.
+
+There are eight colours. A project's colour comes from its name, so it is the same on every device and after a restart, and the repositories you have listed never share one while there are eight or fewer of them. Other names, such as named workspaces, can share a colour with each other. The coordinator says which project each message is about. When it does not, the server takes the project of the task whose report the coordinator is answering and of any tasks it has just started, which is sometimes wrong.
 
 **Reset conversation**, above the conversation, ends the coordinator's session and starts another that remembers nothing of this one. Use it when the conversation has grown long or gone astray. Tasks carry on and report to the new one.
 
@@ -140,13 +175,13 @@ Every session runs in a harness (Claude Code is the only one so far), with a mod
 | `model claude-opus-5-5 (default)` | The choice was left to the harness, which reports this one. |
 | `model opus (claude-opus-5-5 in use)` | Launched with `opus`; the harness reports the full name. |
 
-Effort reads the same way. Claude Code reports what it is using at the end of each turn, so a session shows `default` until its first turn has ended. If you change the model in a session's terminal, the page follows at the end of the next turn.
+Effort reads the same way. Joseph reads both from the transcript Claude Code keeps, where each reply is written with the model and the effort it was made with. It looks every few seconds while a turn runs, so a session shows `default` only until its agent's first reply. If you change the model or the effort in a session's terminal, the page follows about half a minute after the next reply. When Joseph starts, it also fills in sessions that closed without these recorded, for as long as Claude Code still has their transcripts.
 
 To choose for one piece of work, say so in the conversation: "run this one on opus at high effort". The coordinator passes that to `start_task`. Claude Code takes the models `fable`, `opus`, `sonnet` and `haiku`, or a full model name beginning `claude-`, and the effort levels `low`, `medium`, `high`, `xhigh` and `max`. Anything else is refused before a session is made, and the coordinator tells you what the choices are. Joseph does not know which effort levels each model supports. Where a model lacks the level asked for, Claude Code picks its own, and the page shows both.
 
 A session keeps what it was launched with. When work for a branch would go to the session already on it and you have asked for a different model or effort, nothing is started: the coordinator tells you what that session is running with and asks what you want. You can send the work to that session as it is, or cancel or finish it first.
 
-For rules that always apply, and for the defaults, see the next section.
+The defaults, for tasks and for the coordinator, are chosen under **Settings** (see [Model and effort](#model-and-effort)) or in `AGENTS.md`. For rules that always apply, see the next section.
 
 ### Files from a task
 
@@ -172,6 +207,16 @@ The task's page in the web app does not show this log. It shows the terminal and
 
 The terminal on a task's page is the agent's own. Any number of browsers can watch it. **Take control** makes yours the only one that can type and resize until you release it. Hold Shift to select text with the mouse when the program in the terminal is using the mouse itself.
 
+Copy and paste work with the browser's clipboard:
+
+- Claude Code uses the mouse itself. Drag over text in it and it copies the selection when you let go; Joseph passes the copy on to your browser's clipboard, and the bar above the terminal says how many characters were copied. Anything else a program in the terminal copies, to a tmux buffer or with an OSC 52 sequence, arrives the same way.
+- Shift and drag selects in the browser instead, and copies when you let go. So does a double click on a word where the program is not using the mouse. A selection made this way covers what is on screen and the scrollback the page holds; a full-screen program such as Claude Code keeps its own history, so scroll and select inside it without Shift.
+- Paste with the keyboard (Ctrl+V, or Cmd+V on a Mac), the browser's menu or the **Paste** button. A paste of several lines goes in as one piece when the program has asked for bracketed paste, as Claude Code and most shells do, so nothing runs until you press Enter. One paste can be up to 1 MB.
+- **Copy** on the bar copies the selection if there is one and otherwise the whole screen as it shows. On a phone, where you cannot drag over the terminal, use **Copy** for the screen and **Paste** for the clipboard.
+- Some browsers, Safari on an iPhone among them, only let a page write to the clipboard right after a tap. When that happens the button reads **Copy ready**: tap it and the text is on the clipboard. The same happens when the page was in the background at the time of the copy.
+
+A program in the terminal can put text on your clipboard but cannot read it. The clipboard is read only when you paste. tmux's paste buffers belong to Joseph's whole tmux server, so a copy made in one task's terminal also reaches the terminal of any other task you have open.
+
 ## Delegation policy: AGENTS.md
 
 The coordinator's policy is `AGENTS.md` in the config folder (`paths.config`, or `JOSEPH_CONFIG_DIR`). Without a file, the starter template in `priv/templates/AGENTS.md` applies. The front matter is enforced by the server and the text below it is guidance for the coordinator. An edit to the front matter takes effect on the next task. A file the server cannot read as a policy, or one that names a model or effort its harness does not take, stops new tasks until it is fixed.
@@ -192,6 +237,7 @@ workspaces:
   default: scratch
   scratch_ttl: 7d
   repo_finish: pull-request # pull-request | push | none
+  git_mode: mixed          # branch | direct | mixed
 ---
 
 # How to coordinate
@@ -209,8 +255,8 @@ Standing rules about which harness, model and effort to use for which kind of wo
 
 | Setting | Meaning |
 | --- | --- |
-| `default_model`, `default_effort` | What a task in the default harness is launched with when the coordinator names neither. Left out, or set to `default`, the harness chooses. They are not carried over to a task started in another harness. |
-| `coordinator.harness`, `coordinator.model`, `coordinator.effort` | The same for the coordinator's own session. The harness is `default_harness` unless set. A change applies to the next conversation. |
+| `default_model`, `default_effort` | What a task in the default harness is launched with when the coordinator names neither. Left out, or set to `default`, the harness chooses. They are not carried over to a task started in another harness. A value chosen under **Settings** in the web app comes before these. |
+| `coordinator.harness`, `coordinator.model`, `coordinator.effort` | The same for the coordinator's own session. The harness is `default_harness` unless set. A change applies to the next conversation. A model or effort chosen under **Settings** comes before these. |
 | `reuse: per-workspace` | A repository and branch, or a named workspace, has one session at a time. More work for it goes to the session already there. |
 | `reuse: new` | Every request is its own session. A second one for the same branch waits for the first. |
 | `reuse: per-topic` | Enforced as `per-workspace`. Matching by subject is left to the coordinator. |
@@ -221,13 +267,14 @@ Standing rules about which harness, model and effort to use for which kind of wo
 | `workspaces.default` | Where a task works when the coordinator does not say: `scratch` or `none`. |
 | `workspaces.scratch_ttl` | How long a scratch area is kept after its task has finished: `7d`, `12h`, `30m`. |
 | `workspaces.repo_finish` | How a task in a repository has to end: `pull-request` (the default), `push` or `none`. See below. |
+| `workspaces.git_mode` | The git mode of a repository that names none in the server's configuration: `branch`, `direct` or `mixed` (the default). See [Git modes](#git-modes). |
 
 The coordinator chooses where each task works:
 
 | Workspace | What the task gets | What happens to it |
 | --- | --- | --- |
 | `scratch` | An empty directory. | Removed when the task is archived, or once the task has been finished for `scratch_ttl`. |
-| `repo` | A git worktree of a listed repository, on its own branch. | Removed when the task is archived. A worktree with work that is not committed is kept, and the branch always stays. |
+| `repo` | A place to work on a listed repository. On the branch lane it is a git worktree on a branch of its own. On the direct lane it is the default branch, in a clone that Joseph keeps. See [Git modes](#git-modes). | A worktree is removed when the task is archived. One with work that is not committed is kept, and the branch always stays. The direct lane's clone is kept for the next task. |
 | `named` | A directory in the vault, under `workspaces/`, with a name such as `research/espresso`. A later task that gives the same name works in the same directory. | Kept. Joseph never removes it; delete the directory yourself when you are done with it. |
 | `none` | Nothing, for a task that only uses tools. Its agent starts in an empty directory. | That directory is removed when the task is archived. |
 
@@ -272,9 +319,58 @@ A file that cannot be read as a schedule is left out, and the server's log says 
 
 Schedules do not fire yet. Joseph reads and checks the files, and the scheduler that runs them is still to be built. Until it is, a cron expression and a zone name are checked for their shape only.
 
+### Git modes
+
+A task works on a repository in one of two ways, called lanes:
+
+- On the branch lane the task gets a git worktree of the listed checkout, on a branch of its own. A new branch is cut from the remote's default branch as it is after a fetch, so a stale checkout does not give a task old files. If the fetch fails, the branch is cut from what the machine last saw of the remote, and in a repository with no remote from the checkout's current commit. The task ends by pushing its branch and opening a pull request.
+- On the direct lane the task works on the repository's default branch itself and ends by pushing to it, with no pull request. One task works there at a time.
+
+Each repository has a git mode that says which lanes are open:
+
+| Mode | What tasks do | Use it for |
+| --- | --- | --- |
+| `branch` | Every task takes the branch lane. A request for the direct lane is refused and nothing starts. | A repository whose changes should all go through a pull request. |
+| `direct` | Every task takes the direct lane. A request for a task branch is refused and nothing starts. | A repository where each piece of work builds on the last and nothing waits for review, such as a log that is added to several times a day. |
+| `mixed` | The coordinator chooses the lane for each task. A task takes the branch lane when the coordinator does not say, since that lane cannot put work on the default branch that nobody has looked at. | A repository that gets both kinds of work. |
+
+Set the mode with the repository, in the NixOS configuration:
+
+```nix
+services.joseph.repos = {
+  albaticket = "/home/garth/src/albaticket";   # no mode of its own
+  joseph = {
+    path = "/home/garth/src/joseph";
+    mode = "branch";
+  };
+  fitness = {
+    path = "/home/garth/src/fitness";
+    mode = "direct";
+  };
+};
+```
+
+Without NixOS, list the modes in `JOSEPH_REPO_MODES` beside `JOSEPH_REPOS`. A repository that names no mode has `workspaces.git_mode` from AGENTS.md, and that is `mixed` unless you set it. A repository given as a path alone, which was the only form before there were modes, is therefore `mixed`: set `branch` on any repository that must never be pushed to directly.
+
+The coordinator sees each repository's mode (`list_repos`, and its instructions list them when it starts) and each task's lane (`list_tasks` and `get_task`, under `workspace`). You can tell it which lane to use in a message, as in "log this straight to main", or write a rule in the text of AGENTS.md.
+
+#### The direct lane
+
+The direct lane does not use your checkout. Joseph makes a clone of the repository's remote (`origin`, or the first remote when there is no `origin`) at `<paths.workspaces>/<name>/direct` the first time a task needs it, and keeps it. A half-finished task therefore never leaves your own checkout dirty. A git worktree would not do here, because git does not let a worktree check out a branch that the main checkout already has. The repository must have a remote.
+
+Before a task's agent starts, the server fetches and moves the clone's default branch forward to where the remote has it. It only ever fast-forwards, and it only starts from a clone that is as a finished task leaves it: on the default branch, with nothing that is not committed and no commit the remote lacks. If it finds anything else, an earlier task left it behind and it may be the only copy of that work. The server then changes nothing, the task fails before its agent is launched, and the coordinator is told what was found and where, so that it can ask you. The same happens when the remote cannot be reached. To put it right, go to the folder and push or discard what is there, or have the coordinator send a task in a scratch workspace to do one or the other. If nothing in the clone is worth keeping, delete the folder, and Joseph clones it again for the next task.
+
+The default branch is the one the remote names as its default when the clone is made. If you rename the default branch, delete the clone.
+
+Only one session works in the clone at a time. A second request for the direct lane of the same repository is handled like any request for a busy workspace: `reuse` and `when_busy` decide whether it goes to the session already there as a message, waits as a session of its own, or comes back to you as a question. A session that waited gets its own fetch and fast-forward when it starts.
+
+The task is told to commit on the default branch and push with `git push origin <branch>`, and to open no pull request. If the push is rejected because someone else pushed first, it is told to run `git pull --rebase origin <branch>`, settle any conflict and push again, and never to force a push. `complete_task` is refused while the clone has changes that are not committed or commits that are not pushed, as on the branch lane, and the task's `pr_url` stays empty.
+
+After such a task completes, the server looks at the listed checkout, which is now behind. If it is on the default branch and has nothing that is not committed, the server fetches there and fast-forwards it. If it is on another branch or has changes of yours, it is left exactly as it is until you pull. The task's log says which happened (`checkout_caught_up`).
+
 ### How a task in a repository ends
 
-Work that exists only in a task's worktree can be lost, so there is a standing rule for every task in a repository. The task commits all of its work on its own branch, pushes the branch to `origin`, and opens a pull request against the repository's default branch, or updates the one the branch already has. It never merges into the default branch or pushes to it. Merging is yours to do, from the pull request.
+Work that exists only in a task's worktree can be lost, so there is a standing rule for every task in a repository. This section describes it for a task on a branch of its own; the direct lane's version is above. The task commits all of its work on its own branch, pushes the branch to `origin`, and opens a pull request against the repository's default branch, or updates the one the branch already has. It never merges into the default branch or pushes to it. Merging is yours to do, from the pull request.
 
 The server tells each such task the rule when it starts it, so the coordinator does not have to write it into a brief, and the server checks the worktree when the task calls `complete_task`:
 
@@ -301,7 +397,19 @@ To change the rule, set `workspaces.repo_finish` in the front matter of AGENTS.m
 
 With `none`, say in the text of AGENTS.md, or in the conversation, what you want done with a task's branch, and the coordinator will put it in the brief. Rules that add to the standing one, such as a naming scheme for branches or who should review, go in the text too. If AGENTS.md cannot be read as a policy, `pull-request` applies, so a slip in the file does not switch the check off.
 
+`repo_finish` is about the branch lane. On the direct lane, `pull-request` and `push` both mean commit and push to the default branch, and `none` switches the rule and the check off there as well.
+
 Agents open pull requests with `gh`, so it has to be installed and logged in (`gh auth login`, or a `GH_TOKEN` in the service's environment) for the user the service runs as, and that user has to be able to push to `origin`.
+
+## Health check
+
+`GET /health` answers `200` with `{"status":"ok"}` when the app is up and its database answers a query, and `503` with `{"status":"unavailable"}` when the database does not. It needs no login and says nothing about you, your sessions or the configuration, so a monitor or a script run after a deploy can call it:
+
+```sh
+curl -fsS http://127.0.0.1:4000/health
+```
+
+It is answered ahead of the request log, so a monitor that calls it every few seconds fills no log. There are no other names for it: `/healthz` and `/up` are not answered.
 
 ## Environment variables
 
@@ -324,6 +432,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_MCP_SOCKET` | The Unix socket that the `joseph` command talks to. |
 | `JOSEPH_CLI` | The path of the `joseph` command as agents see it. |
 | `JOSEPH_REPOS` | Repositories tasks may work on: `name=path:name=path`. |
+| `JOSEPH_REPO_MODES` | The git mode of any of those repositories that names one: `name=mode:name=mode`, where a mode is `branch`, `direct` or `mixed`. The server does not start with a mode it does not know or a name `JOSEPH_REPOS` does not list. |
 | `JOSEPH_PUSH_CONTACT` | The contact address sent with notifications. |
 | `JOSEPH_COORDINATOR` | `0` stops the coordinator from starting with the server. |
 
@@ -343,6 +452,17 @@ The NixOS module sets these from its options. Set them yourself when running a r
 - Agents run in a tmux server of Joseph's own. `tmux -L joseph attach` shows them from a terminal (`tmux -L joseph-dev attach` for a server started from a checkout).
 - The vault (`paths.vault`) holds what is worth keeping, each kind in a folder of its own. So far that is `workspaces/`, the named workspaces, `artefacts/`, what tasks handed over when they completed, and `schedules/`, the schedule files. Sync it or back it up with whatever you use; see [Restoring a server](#restoring-a-server).
 - Claude Code asks before working in a directory it has not seen. Joseph marks the scratch location, the vault's `workspaces/` folder and each listed repository as trusted in `~/.claude.json`, so workers do not wait at that question.
+
+## Restarting and updating the service
+
+The unit has `KillMode=process`, so a restart of `joseph.service` stops the server alone. The tmux server and the agents in it keep running, and so does each agent's `joseph mcp` bridge, which connects again when the socket is back. A coordinator or worker that was open before the restart carries on in the same conversation.
+
+- A tool call made while the server is down waits for it for up to a minute. After that the agent gets an error that says the call was not made, and it can call again later.
+- A call that was in the middle of being handled when the server was killed gets an error that says nobody knows whether it took effect. On an ordinary stop the server finishes and answers such a call first.
+- A hook that fires while the server is down (`joseph signal`, `joseph permission`) waits for up to thirty seconds. If the server stays down longer, a turn that ended in that time is not recorded as ended, and the session shows as running until its next message or until the report on a quiet task comes.
+- When a new version has other tools, the agent reads the list again after the bridge has connected. Its instructions are still the ones it was started with, so start a new conversation with the coordinator after an update that changes them.
+- Each time a bridge connects again, the session's log gets a `bridge_reconnected` entry. After a restart, look for it on the coordinator's page.
+- A session that was started by a version from before the bridge could reconnect loses its tools at the restart that installs this one, because its bridge is the old program. Start a new conversation with the coordinator after that one update.
 
 ## Restoring a server
 
