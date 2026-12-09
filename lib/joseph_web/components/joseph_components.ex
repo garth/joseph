@@ -160,6 +160,7 @@ defmodule JosephWeb.JosephComponents do
   """
   attr :event, :map, required: true
   attr :session_name, :string, default: nil
+  attr :project, :string, default: nil
 
   def permission(assigns) do
     assigns = assign(assigns, :key, "#{assigns.event.session_id}-#{assigns.event.seq}")
@@ -167,7 +168,13 @@ defmodule JosephWeb.JosephComponents do
     ~H"""
     <div
       id={"permission-#{@key}"}
-      class="rounded-lg bg-warning/10 ring-1 ring-warning/40 p-3 space-y-2"
+      data-project={@project}
+      title={project_title(@project)}
+      style={project_bar_style(@project)}
+      class={[
+        "rounded-lg bg-warning/10 ring-1 ring-warning/40 p-3 space-y-2",
+        @project && "project-bar pl-4"
+      ]}
     >
       <div class="flex items-center gap-2 text-sm font-medium">
         <.icon name="hero-shield-exclamation" class="size-4 text-warning" />
@@ -282,8 +289,66 @@ defmodule JosephWeb.JosephComponents do
     end
   end
 
+  @doc """
+  The style that gives an element with the `project-bar` class its left
+  edge in the colours of `projects`: a project's name, a list of names, or
+  `nil`. One project is one colour. Several share the edge in equal bands,
+  from the top, and no more than four are shown. With no project there is
+  no style, and the edge is grey.
+  """
+  def project_bar_style(nil), do: nil
+  def project_bar_style([]), do: nil
+  def project_bar_style(name) when is_binary(name), do: project_bar_style([name])
+
+  def project_bar_style(names) when is_list(names) do
+    colours = names |> Enum.map(&project_colour/1) |> Enum.uniq() |> Enum.take(4)
+    share = 100 / length(colours)
+
+    bands =
+      colours
+      |> Enum.with_index()
+      |> Enum.map_join(", ", fn {colour, index} ->
+        "#{colour} #{Float.round(index * share, 2)}% #{Float.round((index + 1) * share, 2)}%"
+      end)
+
+    "--project-bar: linear-gradient(to bottom, #{bands})"
+  end
+
+  @doc "The CSS colour of the project called `name`."
+  def project_colour(name), do: "var(--project-#{Joseph.Projects.colour(name)})"
+
+  @doc """
+  What says in words which projects an element's colours stand for, as a
+  `title`: `Project: joseph`. `nil` when there are none.
+  """
+  def project_title(nil), do: nil
+  def project_title([]), do: nil
+  def project_title(name) when is_binary(name), do: "Project: #{name}"
+  def project_title([name]), do: project_title(name)
+  def project_title(names), do: "Projects: #{Enum.join(names, ", ")}"
+
+  @doc "A project's name beside a dot in its colour."
+  attr :name, :string, required: true
+
+  def project(assigns) do
+    ~H"""
+    <span
+      data-project={@name}
+      title={project_title(@name)}
+      class="inline-flex min-w-0 items-center gap-1"
+    >
+      <span class="size-2 shrink-0 rounded-full" style={"background-color: #{project_colour(@name)}"} />
+      <span class="truncate">{@name}</span>
+    </span>
+    """
+  end
+
   @doc "A workspace in a few words: the repository and branch, or the kind of area."
   def workspace_label(nil), do: nil
+
+  def workspace_label(%{type: "repo", lane: "direct", repo: repo, branch: branch}),
+    do: "#{repo} · #{branch || "default branch"} (direct)"
+
   def workspace_label(%{type: "repo", repo: repo, branch: branch}), do: "#{repo} · #{branch}"
   def workspace_label(%{type: "named", vault_path: "workspaces/" <> name}), do: name
   def workspace_label(%{type: type}), do: type
@@ -314,6 +379,46 @@ defmodule JosephWeb.JosephComponents do
   defp setting_label(what, asked, in_use), do: "#{what} #{asked} (#{in_use} in use)"
 
   @doc """
+  The button that takes a scrolled list back to its end. Put it straight
+  after the list and name it in the list's `data-jump`. The `ScrollBottom`
+  hook shows it while the reader is scrolled back, and counts on it what
+  has arrived since. The hook owns the button, so patches leave it alone.
+  """
+  attr :id, :string, required: true
+  attr :label, :string, required: true
+
+  def jump_to_end(assigns) do
+    ~H"""
+    <div id={@id} phx-update="ignore" class="relative z-10 h-0">
+      <button
+        type="button"
+        id={"#{@id}-button"}
+        inert
+        aria-label={@label}
+        title={@label}
+        data-label={@label}
+        class={[
+          "absolute bottom-3 left-1/2 flex size-10 -translate-x-1/2 items-center justify-center",
+          "cursor-pointer rounded-full bg-base-100 text-base-content shadow-md ring-1 ring-base-300",
+          "transition duration-200 hover:bg-base-200 active:scale-95 motion-reduce:transition-none",
+          "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
+          "inert:pointer-events-none inert:translate-y-2 inert:opacity-0"
+        ]}
+      >
+        <.icon name="hero-arrow-down-mini" class="size-5" />
+        <span
+          data-count
+          hidden
+          aria-hidden="true"
+          class="absolute -right-1.5 -top-1.5 min-w-5 rounded-full bg-primary px-1.5 text-center text-[11px] font-semibold leading-5 tabular-nums text-primary-content"
+        >
+        </span>
+      </button>
+    </div>
+    """
+  end
+
+  @doc """
   A time. It is rendered in UTC and the browser rewrites it in the
   reader's time zone.
   """
@@ -331,6 +436,37 @@ defmodule JosephWeb.JosephComponents do
     >
       {Calendar.strftime(@at, "%H:%M")} UTC
     </time>
+    """
+  end
+
+  @doc """
+  A file box with a plus in it, for putting something into a box. Heroicons
+  has no such icon, so this is its outline `archive-box` with the handle
+  replaced by a plus, drawn to the same rules: a 24 by 24 view box, a 1.5
+  stroke with round ends, and the colour of the text around it. Its outer
+  shape is the same as `hero-archive-box-solid`, so the two can stand in
+  for each other in one place.
+  """
+  attr :class, :any, default: "size-4"
+
+  def archive_box_plus_icon(assigns) do
+    ~H"""
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      fill="none"
+      viewBox="0 0 24 24"
+      stroke-width="1.5"
+      stroke="currentColor"
+      aria-hidden="true"
+      data-icon="archive-box-plus"
+      class={@class}
+    >
+      <path
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        d="m20.25 7.5-.625 10.632a2.25 2.25 0 0 1-2.247 2.118H6.622a2.25 2.25 0 0 1-2.247-2.118L3.75 7.5M12 10.75v6M9 13.75h6M3.375 7.5h17.25c.621 0 1.125-.504 1.125-1.125v-1.5c0-.621-.504-1.125-1.125-1.125H3.375c-.621 0-1.125.504-1.125 1.125v1.5c0 .621.504 1.125 1.125 1.125Z"
+      />
+    </svg>
     """
   end
 

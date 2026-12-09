@@ -17,6 +17,7 @@ defmodule Joseph.Workspaces.Workspace do
     field :path, :string
     field :repo, :string
     field :branch, :string
+    field :lane, :string
     field :vault_path, :string
     field :ttl, :integer
     field :promoted_at, :utc_datetime_usec

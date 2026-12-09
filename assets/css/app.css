@@ -133,6 +133,46 @@
 .markdown a.file-download::before { content: "↓"; opacity: 0.7; }
 .markdown a.file-download:hover { background: var(--color-base-300); }
 
+/* The colours of projects (Joseph.Projects), numbered as that module
+   numbers them. They mark the left edge of a task and of a message from
+   Joseph, so they keep clear of the colours a status has: blue, green,
+   yellow and red, and the accent's mauve. Each is lighter in dark mode. */
+:root {
+  --project-1: oklch(0.68 0.17 50);
+  --project-2: oklch(0.62 0.11 185);
+  --project-3: oklch(0.62 0.21 340);
+  --project-4: oklch(0.62 0.14 115);
+  --project-5: oklch(0.55 0.19 277);
+  --project-6: oklch(0.7 0.13 228);
+  --project-7: oklch(0.5 0.08 55);
+  --project-8: oklch(0.74 0.12 15);
+  --project-none: color-mix(in oklab, var(--color-base-content) 22%, transparent);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --project-1: oklch(0.78 0.14 50);
+    --project-2: oklch(0.8 0.1 185);
+    --project-3: oklch(0.74 0.17 340);
+    --project-4: oklch(0.78 0.13 115);
+    --project-5: oklch(0.7 0.15 277);
+    --project-6: oklch(0.8 0.1 228);
+    --project-7: oklch(0.62 0.07 55);
+    --project-8: oklch(0.85 0.08 15);
+  }
+}
+
+/* The left edge of a task or a message, in its project's colour. The
+   element's style sets --project-bar to a gradient: one colour, or a band
+   for each project when there are several. Without it the edge is grey. It
+   is drawn as a background, which follows the rounded corners and can hold
+   more than one colour. */
+.project-bar {
+  background-image: var(--project-bar, linear-gradient(var(--project-none), var(--project-none)));
+  background-position: left;
+  background-size: 4px 100%;
+  background-repeat: no-repeat;
+}
+
 /* Safari on an iPhone zooms the page when a field with text smaller than
    16px takes the focus, and does not zoom back. On a touch screen every
    field is 16px, which also covers the terminal's hidden one. */
@@ -151,6 +191,13 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
 @supports (height: 100dvh) {
   .app-fill { height: var(--viewport-height, 100dvh); }
 }
+
+/* The message box shows one stash button at a time. The Composer hook puts
+   `has-text` on the box while it holds more than white space. Then the
+   button that stashes shows; without it, the button that opens the list of
+   drafts shows, if there are any. The list is only for an empty box. */
+#message-composer.has-text ~ #drafts :is([data-restore], #drafts-list),
+#message-composer:not(.has-text) ~ #drafts [data-stash] { display: none; }
 
 /* A picture shown full screen (the image_viewer component). It fades in,
    unless the device asks for less motion. */

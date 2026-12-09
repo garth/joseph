@@ -53,6 +53,11 @@ function isReply(data) {
   return REPLY.test(data) && !MODIFIED_F3.test(data)
 }
 
+function copiedMessage(text) {
+  const count = [...text].length
+  return count === 1 ? "Copied 1 character" : `Copied ${count} characters`
+}
+
 export const TerminalHook = {
   async mounted() {
     this.client = newClientId()
@@ -61,6 +66,10 @@ export const TerminalHook = {
     this.stateEl = this.el.querySelector("[data-terminal-state]")
     this.sizeEl = this.el.querySelector("[data-terminal-size]")
     this.button = this.el.querySelector("[data-terminal-control]")
+    this.copyButton = this.el.querySelector("[data-terminal-copy]")
+    this.pasteButton = this.el.querySelector("[data-terminal-paste]")
+    this.state = ""
+    this.pending = null
 
     ready = ready || init()
     await ready
@@ -132,6 +141,19 @@ export const TerminalHook = {
       this.term.focus()
     })
 
+    // Every paste goes through the server, which knows whether the program
+    // has asked for bracketed paste. This is ahead of ghostty-web's own
+    // paste handlers, which would type the text as well.
+    this.screen.addEventListener("paste", event => {
+      event.preventDefault()
+      event.stopPropagation()
+      const text = event.clipboardData && event.clipboardData.getData("text/plain")
+      if (text) this.paste(text)
+    }, true)
+
+    this.copyButton.addEventListener("click", () => this.copyNow())
+    this.pasteButton.addEventListener("click", () => this.pasteClipboard())
+
     this.reportMouse()
 
     this.observer = new ResizeObserver(() => {
@@ -153,6 +175,8 @@ export const TerminalHook = {
     this.channel.on("resized", ({cols, rows}) => this.setSize(cols, rows))
     this.channel.on("control", ({controller}) => this.setController(controller))
     this.channel.on("closed", () => this.setState("The session has ended"))
+    this.channel.on("clipboard", ({text}) => this.offer(text))
+    this.channel.on("clipboard_refused", () => this.say("That was too much to copy"))
 
     // The same reply arrives again whenever the connection comes back, and
     // its snapshot begins by resetting the terminal.
@@ -174,7 +198,8 @@ export const TerminalHook = {
 
   // ghostty-web does not tell the program about the mouse, so this does,
   // in the SGR form, whenever the program has asked for mouse reports.
-  // Holding Shift leaves the mouse to the browser, for selecting text.
+  // Holding Shift leaves the mouse to the browser, for selecting text:
+  // ghostty-web copies a selection made that way when the button comes up.
   reportMouse() {
     const tracking = event => this.joined && this.mayDrive() && this.term.hasMouseTracking() && !event.shiftKey
 
@@ -228,6 +253,113 @@ export const TerminalHook = {
     })
   },
 
+  // Text a program in the terminal has copied. A browser may refuse to
+  // write to the clipboard when the user has not just pressed something,
+  // as Safari does, or when the page is in the background. The text then
+  // waits for the Copy button.
+  async offer(text) {
+    if (document.hasFocus() && await this.write(text)) {
+      this.setPending(null)
+      this.say(copiedMessage(text))
+    } else {
+      this.setPending(text)
+      this.say("Press Copy to put it on the clipboard")
+    }
+  },
+
+  // The Copy button: what a program has copied and the browser would not
+  // take, or else the selection, or else the whole screen as it shows.
+  async copyNow() {
+    const text = this.pending || this.term.getSelection() || this.screenText()
+    if (!text) return this.say("Nothing to copy")
+    if (await this.write(text)) {
+      this.setPending(null)
+      this.say(copiedMessage(text))
+    } else {
+      this.say("The browser did not allow the copy")
+    }
+    this.term.focus()
+  },
+
+  async write(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      try {
+        await navigator.clipboard.writeText(text)
+        return true
+      } catch (_error) {
+        // Fall through to the older way.
+      }
+    }
+    const focused = document.activeElement
+    const area = document.createElement("textarea")
+    area.value = text
+    area.setAttribute("readonly", "")
+    area.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0"
+    document.body.appendChild(area)
+    area.select()
+    let done = false
+    try {
+      done = document.execCommand("copy")
+    } catch (_error) {
+      done = false
+    }
+    area.remove()
+    if (focused && focused.focus) focused.focus()
+    return done
+  },
+
+  // The lines on screen, with the space at the end of each taken off.
+  screenText() {
+    const buffer = this.term.buffer.active
+    const scrolled = typeof this.term.getViewportY === "function" ? Math.round(this.term.getViewportY()) : 0
+    const first = Math.max(0, buffer.length - this.term.rows - scrolled)
+    const lines = []
+    for (let y = first; y < first + this.term.rows; y++) {
+      const line = buffer.getLine(y)
+      let text = ""
+      // An empty cell is a space, except the second half of a wide character.
+      for (let x = 0; line && x < line.length; x++) {
+        const cell = line.getCell(x)
+        if (cell && cell.getWidth() !== 0) text += cell.getChars() || " "
+      }
+      lines.push(text.trimEnd())
+    }
+    while (lines.length && lines[lines.length - 1] === "") lines.pop()
+    return lines.join("\n")
+  },
+
+  setPending(text) {
+    this.pending = text
+    this.copyButton.textContent = text === null ? "Copy" : "Copy ready"
+    this.copyButton.classList.toggle("bg-white/20", text !== null)
+    this.copyButton.classList.toggle("text-white", text !== null)
+  },
+
+  // The Paste button. The clipboard is only ever read here and in the
+  // browser's own paste, both of them the user's doing: nothing the
+  // terminal or the server sends can ask for it.
+  async pasteClipboard() {
+    if (!navigator.clipboard || !navigator.clipboard.readText) {
+      return this.say("This browser only pastes from the keyboard or its menu")
+    }
+    try {
+      const text = await navigator.clipboard.readText()
+      if (text) this.paste(text)
+      else this.say("The clipboard has no text")
+    } catch (_error) {
+      this.say("The browser did not allow the paste")
+    }
+    this.term.focus()
+  },
+
+  paste(text) {
+    if (!this.joined) return
+    if (!this.mayDrive()) return this.say("Another window has control")
+    this.channel.push("paste", {text}).receive("error", ({reason}) => {
+      this.say(reason === "too_large" ? "That is too much to paste at once" : "Could not paste")
+    })
+  },
+
   mayDrive() {
     return this.controller === null || this.controller === this.client
   },
@@ -266,12 +398,24 @@ export const TerminalHook = {
   },
 
   setState(text) {
+    this.state = text
+    if (!this.saying) this.stateEl.textContent = text
+  },
+
+  // Shows a message in place of the state for a few seconds.
+  say(text) {
+    clearTimeout(this.saying)
     this.stateEl.textContent = text
+    this.saying = setTimeout(() => {
+      this.saying = null
+      this.stateEl.textContent = this.state
+    }, 4000)
   },
 
   destroyed() {
     this.gone = true
     clearTimeout(this.resizeTimer)
+    clearTimeout(this.saying)
     if (this.observer) this.observer.disconnect()
     if (this.onMouseUp) window.removeEventListener("mouseup", this.onMouseUp, true)
     if (this.channel) this.channel.leave()
