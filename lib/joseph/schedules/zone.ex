@@ -44,6 +44,55 @@ defmodule Joseph.Schedules.Zone do
 
   def valid?(_name), do: false
 
+  # Every name the database answers to: the zones and the links (old or
+  # other names for a zone, such as US/Eastern) in the IANA files it was
+  # compiled from, read once when this module is compiled.
+  @iana_files ~w(africa antarctica asia australasia backward etcetera europe northamerica southamerica)
+  @iana_dir Path.join(to_string(:code.priv_dir(:tz)), "tzdata#{Tz.iana_version()}")
+  for file <- @iana_files, do: @external_resource(Path.join(@iana_dir, file))
+
+  @names for(
+           file <- @iana_files,
+           line <- File.stream!(Path.join(@iana_dir, file)),
+           name <-
+             case String.split(line) do
+               ["Zone", name | _] -> [name]
+               ["Link", _target, name | _] -> [name]
+               _ -> []
+             end,
+           uniq: true,
+           do: name
+         )
+         |> Enum.sort()
+
+  @doc """
+  Every zone name `valid?/1` accepts, in order. They come from the IANA
+  files the database was compiled from, so the list changes with the
+  `tz` package and with nothing else.
+  """
+  def names, do: Enum.filter(@names, &valid?/1)
+
+  @doc """
+  The zones with the offset from UTC each has at `at`, such as
+  `{"America/Toronto", "UTC-05:00"}`, for a list to choose from.
+  """
+  def choices(%DateTime{} = at \\ DateTime.utc_now()) do
+    for name <- names(), do: {name, "UTC" <> offset(local(at, name))}
+  end
+
+  @doc """
+  What a search for a zone is matched against: the name in lower case,
+  with underscores and runs of white space as one space, so that
+  `America/New_York` is found by "new york" as well as "York". The
+  zone picker in the browser (`assets/js/zone_search.js`) does the same.
+  """
+  def search_key(text) when is_binary(text) do
+    text |> String.downcase() |> String.replace(~r/[\s_]+/u, " ") |> String.trim()
+  end
+
+  @doc "Whether the zone `name` matches what someone typed."
+  def matches?(name, query), do: String.contains?(search_key(name), search_key(query))
+
   @doc "The instant `at` as the clock shows it in `zone`."
   def local(%DateTime{} = at, zone), do: DateTime.shift_zone!(at, zone, @database)
 

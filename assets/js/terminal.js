@@ -4,6 +4,7 @@
 
 import {Socket} from "phoenix"
 import {init, Terminal, FitAddon} from "../vendor/ghostty-web/ghostty-web.js"
+import {wheelLines} from "./wheel.js"
 
 let ready = null
 let socket = null
@@ -62,6 +63,7 @@ export const TerminalHook = {
   async mounted() {
     this.client = newClientId()
     this.controller = null
+    this.clients = 1
     this.screen = this.el.querySelector("[data-terminal-screen]")
     this.stateEl = this.el.querySelector("[data-terminal-state]")
     this.sizeEl = this.el.querySelector("[data-terminal-size]")
@@ -174,6 +176,7 @@ export const TerminalHook = {
     this.channel.on("output", ({data}) => this.term.write(bytes(data)))
     this.channel.on("resized", ({cols, rows}) => this.setSize(cols, rows))
     this.channel.on("control", ({controller}) => this.setController(controller))
+    this.channel.on("clients", ({count}) => this.setClients(count))
     this.channel.on("closed", () => this.setState("The session has ended"))
     this.channel.on("clipboard", ({text}) => this.offer(text))
     this.channel.on("clipboard_refused", () => this.say("That was too much to copy"))
@@ -186,6 +189,7 @@ export const TerminalHook = {
         this.joined = true
         this.setSize(reply.cols, reply.rows)
         this.term.write(bytes(reply.snapshot))
+        this.clients = reply.clients || 1
         this.setController(reply.controller)
         this.claimSize()
       })
@@ -203,7 +207,7 @@ export const TerminalHook = {
   reportMouse() {
     const tracking = event => this.joined && this.mayDrive() && this.term.hasMouseTracking() && !event.shiftKey
 
-    const send = (button, event, release = false) => {
+    const send = (button, event, release = false, count = 1) => {
       const canvas = this.screen.querySelector("canvas") || this.screen
       const box = canvas.getBoundingClientRect()
       const clamp = (value, max) => Math.min(max, Math.max(1, value))
@@ -213,12 +217,31 @@ export const TerminalHook = {
       const report = `${code};${x};${y}`
       if (button >= 32 && button < 64 && report === this.lastMotion) return
       this.lastMotion = report
-      this.channel.push("input", {data: `\x1b[<${report}${release ? "m" : "M"}`})
+      this.channel.push("input", {data: `\x1b[<${report}${release ? "m" : "M"}`.repeat(count)})
     }
 
+    // The wheel scrolls one line for each line's height of movement, and it
+    // does so wherever the scrolling goes: to the program as wheel reports
+    // when it has asked for the mouse, as arrow keys on the alternate
+    // screen, and otherwise to the scrollback kept here. ghostty-web's own
+    // handling is never reached. It sends arrow keys by the event with the
+    // remainder lost, and nothing there can be set.
+    const lines = wheelLines()
+
     this.term.attachCustomWheelEventHandler(event => {
-      if (!tracking(event)) return false
-      send(event.deltaY < 0 ? 64 : 65, event)
+      const canvas = this.screen.querySelector("canvas") || this.screen
+      const lineHeight = canvas.getBoundingClientRect().height / this.term.rows
+      const count = lines(event, {lineHeight, rows: this.term.rows})
+      if (count === 0) return true
+
+      if (tracking(event)) {
+        send(count < 0 ? 64 : 65, event, false, Math.abs(count))
+      } else if (this.term.buffer.active.type === "alternate") {
+        const key = count < 0 ? "\x1b[A" : "\x1b[B"
+        if (this.joined && this.mayDrive()) this.channel.push("input", {data: key.repeat(Math.abs(count))})
+      } else {
+        this.term.scrollLines(count)
+      }
       return true
     })
 
@@ -380,20 +403,36 @@ export const TerminalHook = {
 
   setController(controller) {
     this.controller = controller
-    if (controller === null) {
+    this.showControl()
+    if (this.mayDrive()) this.claimSize()
+  },
+
+  setClients(count) {
+    this.clients = count
+    this.showControl()
+  },
+
+  // The lock only matters while another window is attached, so on its own
+  // a window shows no button and simply drives the terminal.
+  showControl() {
+    const others = this.clients - 1
+    const mine = this.controller === this.client
+    const theirs = this.controller !== null && !mine
+    const shared = others > 0 || theirs
+    this.button.hidden = !shared
+    this.button.disabled = !shared
+
+    if (!shared) {
       this.setState("Attached")
-      this.button.textContent = "Take control"
-      this.button.disabled = false
-      this.claimSize()
-    } else if (controller === this.client) {
+    } else if (mine) {
       this.setState("You have control")
       this.button.textContent = "Release control"
-      this.button.disabled = false
-      this.claimSize()
+      this.button.title = "Let the other windows type and resize the terminal again"
     } else {
-      this.setState("Watching: another window has control")
+      if (theirs) this.setState("Watching: another window has control")
+      else this.setState(others === 1 ? "Another window is attached" : "Other windows are attached")
       this.button.textContent = "Take control"
-      this.button.disabled = false
+      this.button.title = "Stop the other windows typing here, and fix the terminal's size to this window"
     }
   },
 

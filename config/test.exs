@@ -94,3 +94,5 @@ config :phoenix_live_view,
 # checked for a stall, except in the tests of those two.
 config :joseph, :unreported_stop_grace, nil
 config :joseph, :stall_after, nil
+# Nor is a worker reminded to write a progress note, except in those tests.
+config :joseph, :progress_reminder_after, nil
