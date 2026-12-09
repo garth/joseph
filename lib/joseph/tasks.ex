@@ -396,7 +396,9 @@ defmodule Joseph.Tasks do
   task names and project names (see `Joseph.Projects.about/1`). An empty
   list means none. Left out, the projects are worked out from the turn
   (`Joseph.Projects.inferred/1`). The event holds them as `projects`, and
-  the web app colours the message by them.
+  the web app colours the message by them. It holds the IDs of the tasks
+  the message is about as `tasks`, given or worked out in the same way
+  (`Joseph.Projects.tags/2`), and the dashboard filters by them.
 
   `reactions` is a list of emoji the user may answer with at a tap (see
   `Joseph.Reactions.options/1`). The event holds them as `reactions`, and
@@ -406,8 +408,8 @@ defmodule Joseph.Tasks do
   def notify_user(%Session{kind: "coordinator"} = caller, message, about \\ nil, reactions \\ nil)
       when is_binary(message) do
     with {:ok, options} <- Joseph.Reactions.options(reactions) do
-      projects = if about == nil, do: Projects.inferred(caller), else: Projects.about(about)
-      payload = %{message: message, projects: projects}
+      %{projects: projects, tasks: tasks} = Projects.tags(caller, about)
+      payload = %{message: message, projects: projects, tasks: tasks}
       payload = if options == [], do: payload, else: Map.put(payload, :reactions, options)
 
       Sessions.append_event(caller.id, %{

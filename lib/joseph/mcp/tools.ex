@@ -297,7 +297,8 @@ defmodule Joseph.MCP.Tools do
             description:
               "What the message is about: the task_id of each task it concerns, or the " <>
                 "name of the repository or named workspace when there is no task yet. " <>
-                "The user sees the message in that project's colour. Give an empty list " <>
+                "The user sees the message in that project's colour, and under each task " <>
+                "named here when they filter the conversation by task. Give an empty list " <>
                 "for a message about no project."
           },
           reactions: %{

@@ -678,6 +678,8 @@ defmodule Joseph.Sessions.Server do
     text = data["last_assistant_message"]
 
     if is_binary(text) and String.trim(text) != "" and not said_enough?(state) do
+      tags = Joseph.Projects.tags(state.session, nil)
+
       {_event, state} =
         transact(
           state,
@@ -687,7 +689,8 @@ defmodule Joseph.Sessions.Server do
             payload: %{
               message: text,
               source: "reply",
-              projects: Joseph.Projects.inferred(state.session)
+              projects: tags.projects,
+              tasks: tags.tasks
             }
           })
         )
