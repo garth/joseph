@@ -478,10 +478,10 @@ defmodule JosephWeb.SessionLive do
   defp event_detail(%{type: "policy_decision"} = event), do: get(event, "rule")
 
   defp event_detail(%{type: type} = event)
-       when type in ~w(task_failed harness_error workspace_kept permission_expired),
+       when type in ~w(task_failed harness_error workspace_kept workspace_not_ready permission_expired),
        do: get(event, "reason")
 
-  defp event_detail(%{type: type} = event) when type in ~w(workspace_removed),
+  defp event_detail(%{type: type} = event) when type in ~w(workspace_removed workspace_prepared),
     do: get(event, "path")
 
   defp event_detail(%{type: "pr_recorded"} = event), do: get(event, "pr_url")

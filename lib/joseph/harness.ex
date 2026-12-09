@@ -477,6 +477,10 @@ defmodule Joseph.Harness do
   # location.
   defp working_dir(%Session{} = session) do
     case Workspaces.get(session.workspace_id) do
+      # The direct lane's checkout is a repository of its own.
+      %Workspace{type: "repo", lane: "direct", path: path} ->
+        {path, path}
+
       %Workspace{type: "repo", path: path, repo: repo} ->
         {path, Workspaces.repo_path(repo) || Paths.get(:workspaces)}
 
@@ -562,36 +566,69 @@ defmodule Joseph.Harness do
   # `workspaces.repo_finish` has it. The server checks the worktree when
   # the task completes, so this tells the agent what the check wants.
   defp repo_finish(%Session{} = session) do
-    with %Workspace{type: "repo", branch: branch} <- Workspaces.get(session.workspace_id),
+    with %Workspace{type: "repo"} = workspace <- Workspaces.get(session.workspace_id),
          finish when finish != "none" <- Joseph.Policy.repo_finish() do
-      pull_request =
-        if finish == "pull-request" do
-          """
-          - Open a pull request against the repository's default branch, with gh pr create. If \
-          the branch already has one, update that one. Give its address to complete_task as \
-          pr_url.
-          """
-        else
-          ""
-        end
-
-      """
-
-      You are working in a git worktree of a repository, on the branch #{branch}, which is \
-      yours for this task. Work left only in the worktree can be lost, so if you changed \
-      anything, finish like this:
-      - Commit all of your work on #{branch}.
-      - Push the branch: git push -u origin #{branch}.
-      #{pull_request}\
-      - Do not merge into the default branch and do not push to it. Do not force a push.
-
-      complete_task checks the worktree. If it holds changes that are not committed or commits \
-      that are not pushed, the task is not completed and the answer says what is left. If the \
-      work cannot be pushed at all, call complete_task again with unpushed_reason saying why. \
-      A task that changed nothing needs no commit, push or pull request.
-      """
+      lane_finish(workspace, finish)
     else
       _ -> ""
     end
+  end
+
+  # The direct lane: the task works on the default branch and pushes to it.
+  defp lane_finish(%Workspace{lane: "direct", branch: branch}, _finish) do
+    # The name is known once the checkout has been made ready, which is
+    # before the agent is launched.
+    branch = branch || "the default branch"
+
+    """
+
+    You are working in a checkout of a repository, on its default branch #{branch}. Joseph \
+    keeps this checkout for tasks that work on that branch directly, one at a time, and \
+    brought it up to date with the remote just before you started. If you changed anything, \
+    finish like this:
+    - Commit all of your work on #{branch}.
+    - Push it: git push origin #{branch}.
+    - If the push is rejected because the remote has moved on, run \
+    git pull --rebase origin #{branch}, settle any conflict, and push again. Do not force a push.
+    - Do not make a branch for this work and do not open a pull request. Leave pr_url out of \
+    complete_task.
+
+    If a later message brings more work after you have pushed, start it with \
+    git pull --ff-only origin #{branch}, so that you work on what the remote has now.
+
+    complete_task checks the checkout. If it holds changes that are not committed or commits \
+    that are not pushed, the task is not completed and the answer says what is left. If the \
+    work cannot be pushed at all, call complete_task again with unpushed_reason saying why. \
+    A task that changed nothing needs no commit or push.
+    """
+  end
+
+  defp lane_finish(%Workspace{branch: branch}, finish) do
+    pull_request =
+      if finish == "pull-request" do
+        """
+        - Open a pull request against the repository's default branch, with gh pr create. If \
+        the branch already has one, update that one. Give its address to complete_task as \
+        pr_url.
+        """
+      else
+        ""
+      end
+
+    """
+
+    You are working in a git worktree of a repository, on the branch #{branch}, which is \
+    yours for this task. Work left only in the worktree can be lost, so if you changed \
+    anything, finish like this:
+    - Commit all of your work on #{branch}.
+    - Push the branch: git push -u origin #{branch}.
+    #{pull_request}\
+    - Do not merge into the default branch and do not push to it. Do not force a push.
+
+    complete_task checks the worktree. If it holds changes that are not committed or commits \
+    that are not pushed, the task is not completed and the answer says what is left. If the \
+    work cannot be pushed at all, call complete_task again with unpushed_reason saying why. \
+    A task that changed nothing needs no commit, push or pull request.
+    """
   end
 end
