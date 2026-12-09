@@ -9,8 +9,9 @@ defmodule JosephWeb.Markdown do
   an `http`, `https` or `mailto` address.
 
   Files that a task has put out (`Joseph.Files`) get more: a picture among
-  them is shown in place, a page or document opens in a new tab, and any
-  other file is offered as a download.
+  them is shown in place and opens full screen over the page
+  (`JosephWeb.JosephComponents.image_viewer/1`), a page or document opens
+  in a new tab, and any other file is offered as a download.
   """
 
   @blocks ~w(p ul ol li blockquote pre h1 h2 h3 h4 h5 h6 table thead tbody tr th td)
@@ -61,10 +62,15 @@ defmodule JosephWeb.Markdown do
 
     cond do
       file = own_file(src) ->
+        # The link opens the picture over the page, in the same window (the
+        # ImageViewer hook). Without the hook it is a plain link to the file.
+        # A picture with no description would leave the link without a name.
         [
           ~s(<a class="file-image" href="),
           escape(file),
-          ~s(" target="_blank" rel="noopener"><img src="),
+          ~s(" aria-haspopup="dialog"),
+          if(String.trim(alt) == "", do: ~s( aria-label="Image"), else: ""),
+          ~s(><img src="),
           escape(file),
           ~s(" alt="),
           escape(alt),

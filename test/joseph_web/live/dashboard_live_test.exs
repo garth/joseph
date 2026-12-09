@@ -16,7 +16,7 @@ defmodule JosephWeb.DashboardLiveTest do
   test "offers to start the coordinator when there is none", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/")
 
-    assert has_element?(view, "#coordinator-missing")
+    assert has_element?(view, "#coordinator-missing", "Joseph is not running")
     refute has_element?(view, "#message-form")
 
     view |> element("#start-coordinator") |> render_click()
@@ -30,12 +30,20 @@ defmodule JosephWeb.DashboardLiveTest do
     {:ok, view, _html} = live(conn, ~p"/")
     assert has_element?(view, "#messages-empty")
 
+    # The coordinator is Joseph to the user, and its area has no label that
+    # calls it anything else.
+    assert has_element?(view, "#conversation h1", "Joseph")
+    refute has_element?(view, "#conversation header", "Coordinator")
+
     view |> form("#message-form", message: %{body: "Fix ticket X"}) |> render_submit()
 
     assert [%{body: "Fix ticket X", sender: "user"}] =
              Sessions.list_inputs(session.id)
 
     assert render(view) =~ "Fix ticket X"
+
+    # The paragraph keeps white space, so there must be none around the text.
+    assert view |> element("#messages p", "Fix ticket X") |> render() =~ ">Fix ticket X</p>"
 
     {:ok, _} = Tasks.notify_user(Sessions.get_session(session.id), "On it.")
     assert render(view) =~ "On it."
@@ -46,12 +54,113 @@ defmodule JosephWeb.DashboardLiveTest do
     refute has_element?(view, "#messages .markdown", "Fix ticket X")
   end
 
+  test "the conversation's buttons have names when they are only icons", %{conn: conn} do
+    session = coordinator()
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    assert has_element?(
+             view,
+             "button#new-conversation[aria-label='Reset conversation'][title='Reset conversation']"
+           )
+
+    assert has_element?(
+             view,
+             "a#coordinator-session-link[aria-label='Terminal and log'][title='Terminal and log']" <>
+               "[href='/sessions/#{session.id}']"
+           )
+  end
+
+  test "what opens a terminal carries the terminal icon", %{conn: conn} do
+    session = coordinator()
+    {:ok, task} = Tasks.start_task(session, %{brief: "a", name: "fix-login"})
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    assert has_element?(view, "#coordinator-session-link .hero-command-line-mini")
+    assert has_element?(view, "a#task-#{task.id}-link .hero-command-line-mini")
+  end
+
   test "an empty message is not sent", %{conn: conn} do
     session = coordinator()
     {:ok, view, _html} = live(conn, ~p"/")
 
     view |> form("#message-form", message: %{body: "   "}) |> render_submit()
     assert Sessions.list_inputs(session.id) == []
+
+    # Line breaks and tabs alone are white space too.
+    view |> form("#message-form", message: %{body: " \r\n\n\t \n"}) |> render_submit()
+    assert Sessions.list_inputs(session.id) == []
+    assert has_element?(view, "#messages-empty")
+    refute has_element?(view, "#messages p.whitespace-pre-wrap")
+  end
+
+  test "a message keeps its line breaks", %{conn: conn} do
+    session = coordinator()
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    # A browser may send each line break as a carriage return and a line
+    # feed. The empty line in the middle is part of the message.
+    body = "\r\nFirst line\r\nSecond line\r\n\r\nLast line\r\n"
+    view |> form("#message-form", message: %{body: body}) |> render_submit()
+
+    text = "First line\nSecond line\n\nLast line"
+    assert [%{body: ^text, sender: "user"}] = Sessions.list_inputs(session.id)
+
+    # The bubble keeps white space, so the text is there as it was typed,
+    # with nothing before or after it to show as an empty line.
+    assert has_element?(view, "#messages p.whitespace-pre-wrap")
+    assert view |> element("#messages p.whitespace-pre-wrap") |> render() =~ ">#{text}</p>"
+
+    # It is the same when the page is loaded again from the log.
+    {:ok, again, _html} = live(conn, ~p"/")
+    assert again |> element("#messages p.whitespace-pre-wrap") |> render() =~ ">#{text}</p>"
+  end
+
+  test "the message box takes several lines and has a name", %{conn: conn} do
+    coordinator()
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    assert has_element?(view, "textarea#message-body[phx-hook=Composer][rows='1'][aria-label]")
+    assert has_element?(view, "#message-send[type=submit]", "Send")
+
+    # The browser keeps the draft and the box's height, so the server must
+    # leave the box alone when it sends a change to the page.
+    assert has_element?(view, "#message-form [phx-update=ignore] > #message-body")
+  end
+
+  test "a picture in a message opens over the page, in the same window", %{conn: conn} do
+    session = coordinator()
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    file = "/files/#{session.id}/shot.png"
+    {:ok, _} = Tasks.notify_user(Sessions.get_session(session.id), "![The new page](#{file})")
+
+    # The picture is a link to its file, so the keyboard reaches it and it
+    # can still be opened in a new tab by hand. It does not ask for one.
+    picture = "#messages a.file-image[href='#{file}'][aria-haspopup=dialog]"
+    assert has_element?(view, picture <> " > img[src='#{file}'][alt='The new page']")
+    refute has_element?(view, "#messages a.file-image[target]")
+
+    # Any other link in a message still opens in a new tab.
+    {:ok, _} = Tasks.notify_user(Sessions.get_session(session.id), "[docs](https://example.com)")
+    assert has_element?(view, "#messages a[href='https://example.com'][target=_blank]")
+
+    # The browser opens and closes the dialog, so the server must leave it
+    # alone when it sends a change to the page.
+    assert has_element?(view, "#image-viewer[phx-hook=ImageViewer][phx-update=ignore]")
+    dialog = "#image-viewer > dialog[role=dialog][aria-modal=true][aria-label]"
+    assert has_element?(view, dialog <> ":not([open])")
+    assert has_element?(view, dialog <> " img#image-viewer-image[alt]")
+
+    assert has_element?(
+             view,
+             dialog <> " button#image-viewer-close[aria-label='Close the image']"
+           )
+
+    assert has_element?(
+             view,
+             dialog <> " a#image-viewer-original[target=_blank]",
+             "Open original"
+           )
   end
 
   test "tasks appear, change and go as they do on the server", %{conn: conn} do
@@ -77,6 +186,83 @@ defmodule JosephWeb.DashboardLiveTest do
 
     view |> element("#toggle-archived") |> render_click()
     refute has_element?(view, "#task-#{task.id}")
+  end
+
+  test "on a narrow screen the tasks are in a panel with a button to open it", %{conn: conn} do
+    session = coordinator()
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    # The button is in the page's header and names the panel it opens.
+    assert has_element?(
+             view,
+             "header button#tasks-open[aria-label='Tasks'][aria-controls='tasks-panel']" <>
+               "[aria-expanded='false'][title='Tasks']"
+           )
+
+    # The list is inside the panel, which starts closed.
+    assert has_element?(view, "section#tasks-panel[aria-label='Tasks'] #tasks")
+    refute has_element?(view, "#tasks-panel[data-open]")
+    refute has_element?(view, "#tasks-backdrop[data-open]")
+
+    # It closes by its own button, by the backdrop and by Escape.
+    assert has_element?(view, "#tasks-panel button#tasks-close[aria-label='Close the tasks']")
+    assert has_element?(view, "#tasks-backdrop[phx-click]")
+    assert has_element?(view, "#tasks-panel[phx-window-keydown][phx-key='escape']")
+
+    # Opening and closing happen in the browser, with nothing sent to the
+    # server, so the list in the panel goes on changing either way.
+    {:ok, task} = Tasks.start_task(session, %{brief: "a", name: "fix-login"})
+    assert has_element?(view, "#tasks-panel #task-#{task.id}", "running")
+
+    {:ok, _} = Tasks.complete_task(task, %{outcome: "done"})
+    assert has_element?(view, "#tasks-panel #task-#{task.id}", "completed")
+  end
+
+  test "the dashboard fills the screen and other pages scroll as documents", %{conn: conn} do
+    coordinator()
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    # The page itself does not scroll; the messages do, inside it.
+    assert has_element?(view, "#app.app-fill.overflow-hidden")
+    assert has_element?(view, "#app.app-fill #conversation #messages.overflow-y-auto")
+    assert has_element?(view, "#app.app-fill #conversation #message-form")
+
+    {:ok, settings, _html} = live(conn, ~p"/settings")
+    refute has_element?(settings, "#app.app-fill")
+  end
+
+  test "with no messages the message box is still at the bottom of the screen", %{conn: conn} do
+    # The messages take the room that is left in the conversation, whatever
+    # is in them, so what comes after them is at the bottom.
+    messages = "#app.app-fill #conversation.flex-1 > #messages.flex-1.min-h-0"
+
+    # Joseph not running: the button to start it stands where the box will.
+    {:ok, view, _html} = live(conn, ~p"/")
+    assert has_element?(view, messages <> " > #messages-empty")
+    assert has_element?(view, messages <> " ~ #coordinator-missing")
+
+    # A conversation with nothing said in it yet. The words for that are
+    # inside the messages, where they cannot push the box.
+    coordinator()
+    {:ok, view, _html} = live(conn, ~p"/")
+    assert has_element?(view, messages <> " > #messages-empty")
+    assert has_element?(view, messages <> " ~ #message-form")
+    refute has_element?(view, "#messages > :not(#messages-empty)")
+  end
+
+  test "the tasks button counts the tasks that wait for the user", %{conn: conn} do
+    session = coordinator()
+    {:ok, task} = Tasks.start_task(session, %{brief: "a", name: "fix-login"})
+    {:ok, view, _html} = live(conn, ~p"/")
+    refute has_element?(view, "#tasks-attention")
+
+    {:ok, _} = Tasks.request_input(task, "Which branch?")
+    assert has_element?(view, "#tasks-open #tasks-attention", "1")
+    assert has_element?(view, "#tasks-open[aria-label='Tasks, 1 waiting for input']")
+
+    {:ok, _} = Tasks.complete_task(Sessions.get_session(task.id), %{outcome: "done"})
+    refute has_element?(view, "#tasks-attention")
+    assert has_element?(view, "#tasks-open[aria-label='Tasks']")
   end
 
   test "each task and the coordinator show their harness, model and effort", %{conn: conn} do
