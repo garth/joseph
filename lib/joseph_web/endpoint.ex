@@ -30,6 +30,9 @@ defmodule JosephWeb.Endpoint do
     gzip: not code_reloading?,
     only: JosephWeb.static_paths()
 
+  # Answers `GET /health` here, ahead of the request log and the session.
+  plug JosephWeb.Health
+
   # Code reloading can be explicitly enabled under the
   # :code_reloader configuration of your endpoint.
   if code_reloading? do

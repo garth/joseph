@@ -10,6 +10,9 @@
     <%!-- A plain address: a fingerprinted one is not served, and the phone
     then never reads the manifest. --%>
     <link rel="manifest" href="/manifest.webmanifest" />
+    <%!-- A plain address here too: it is the one a browser asks for when a
+    page names no icon, so it has to be the file's own. --%>
+    <link rel="icon" href="/favicon.ico" sizes="32x32" />
     <link rel="icon" type="image/svg+xml" href={~p"/icons/icon.svg"} />
     <link rel="icon" type="image/png" sizes="32x32" href={~p"/icons/favicon-32.png"} />
     <link rel="apple-touch-icon" href={~p"/icons/apple-touch-icon.png"} />

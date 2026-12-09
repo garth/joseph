@@ -20,7 +20,62 @@ let
     types
     ;
 
-  repos = lib.concatStringsSep ":" (lib.mapAttrsToList (name: path: "${name}=${path}") cfg.repos);
+  # A repository is given as a path, or as a set with a path and a mode.
+  repoPath = repo: if builtins.isAttrs repo then repo.path else repo;
+  repoMode = repo: if builtins.isAttrs repo then repo.mode else null;
+
+  repos = lib.concatStringsSep ":" (
+    lib.mapAttrsToList (name: repo: "${name}=${repoPath repo}") cfg.repos
+  );
+
+  repoModes = lib.concatStringsSep ":" (
+    lib.mapAttrsToList (name: repo: "${name}=${repoMode repo}") (
+      lib.filterAttrs (_: repo: repoMode repo != null) cfg.repos
+    )
+  );
+
+  repoOptions = types.submodule {
+    options = {
+      path = mkOption {
+        type = types.path;
+        description = "The path of a checkout of the repository that the user can write to.";
+      };
+      mode = mkOption {
+        type = types.nullOr (
+          types.enum [
+            "branch"
+            "direct"
+            "mixed"
+          ]
+        );
+        default = null;
+        example = "direct";
+        description = ''
+          How tasks work on the repository.
+
+          `branch`: every task gets a branch of its own in a worktree of
+          the checkout, pushes the branch and opens a pull request. Tasks
+          cannot work on the default branch. Use it for a repository
+          whose changes should all be reviewed.
+
+          `direct`: every task works on the default branch, one task at a
+          time, in a clone that Joseph keeps under `paths.workspaces`.
+          The clone is brought up to date with the remote before each
+          task starts, and the task commits and pushes to the default
+          branch, with no pull request. Use it for a repository where
+          each piece of work builds on the last, such as a log. The
+          repository needs a remote.
+
+          `mixed`: both, and the coordinator chooses for each task. A
+          task gets a branch of its own unless the coordinator asks for
+          the default branch.
+
+          `null` leaves it to `workspaces.git_mode` in the coordinator's
+          AGENTS.md, which is `mixed` unless set.
+        '';
+      };
+    };
+  };
 
   start = pkgs.writeShellScript "joseph-start" ''
     set -eu
@@ -171,14 +226,28 @@ in
     };
 
     repos = mkOption {
-      type = types.attrsOf types.path;
+      type = types.attrsOf (types.either types.path repoOptions);
       default = { };
-      example = {
-        albaticket = "/home/garth/src/albaticket";
-      };
+      example = lib.literalExpression ''
+        {
+          albaticket = "/home/garth/src/albaticket";
+          joseph = {
+            path = "/home/garth/src/joseph";
+            mode = "branch";
+          };
+          fitness = {
+            path = "/home/garth/src/fitness";
+            mode = "direct";
+          };
+        }
+      '';
       description = ''
         The repositories tasks may work on, by name. Each is a checkout
-        the user can write to; tasks get worktrees of it.
+        the user can write to, given as its path, or as a set with the
+        `path` and a `mode` that says how tasks work on the repository:
+        `branch`, `direct` or `mixed`. A repository given as a path alone
+        has the mode in `workspaces.git_mode` of the coordinator's
+        AGENTS.md, which is `mixed` unless set.
       '';
     };
 
@@ -268,6 +337,7 @@ in
         JOSEPH_MCP_SOCKET = "/run/joseph/mcp.sock";
         JOSEPH_CLI = "${cfg.package}/bin/joseph";
         JOSEPH_REPOS = repos;
+        JOSEPH_REPO_MODES = repoModes;
         RELEASE_TMP = "/run/joseph/release";
         RELEASE_DISTRIBUTION = "none";
         LANG = "C.UTF-8";

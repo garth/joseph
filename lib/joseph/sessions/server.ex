@@ -131,7 +131,7 @@ defmodule Joseph.Sessions.Server do
 
       true ->
         {_session, state} = transact(state, &change_status!(&1, "starting", meta))
-        state = launch(state)
+        state = prepare_and_launch(state)
         reply({:ok, state.session}, state)
     end
   end
@@ -259,6 +259,9 @@ defmodule Joseph.Sessions.Server do
         reply({:error, {:unread_input, inputs}}, state)
 
       true ->
+        # A last look at what the agent ran with, before the session closes.
+        state = if to in Session.closed_statuses(), do: note_in_use(state, %{}), else: state
+
         {{session, lost}, state} =
           transact(state, fn state ->
             {lost, state} = if to == "failed", do: lose_inputs!(state, to), else: {[], state}
@@ -269,6 +272,12 @@ defmodule Joseph.Sessions.Server do
         Joseph.Tasks.report_undelivered(session, lost, to)
         reply({:ok, session}, maybe_deliver(state))
     end
+  end
+
+  # Asks the harness once what the session's agent runs with, or ran with.
+  def handle_call(:refresh_in_use, _from, state) do
+    state = note_in_use(state, %{})
+    reply({:ok, state.session}, state)
   end
 
   def handle_call({:set_pr_url, url, _meta}, _from, %{session: %{pr_url: url}} = state),
@@ -418,10 +427,14 @@ defmodule Joseph.Sessions.Server do
         _ -> state
       end
 
-    state = check_stall(state)
+    state = state |> check_stall() |> check_in_use()
     unless Session.closed?(state.session), do: schedule_agent_check()
     # Input the agent could not take a moment ago is tried again.
     {:noreply, maybe_deliver(state)}
+  end
+
+  def handle_info({:workspace_prepared, workspace_id, result}, state) do
+    {:noreply, workspace_prepared(state, workspace_id, result)}
   end
 
   def handle_info(_message, state), do: {:noreply, state}
@@ -697,7 +710,34 @@ defmodule Joseph.Sessions.Server do
     end
   end
 
+  # A signal with nothing in it still lets the harness look for itself.
+  defp note_in_use(state, nil), do: note_in_use(state, %{})
   defp note_in_use(state, _data), do: state
+
+  # How often a turn is asked what it runs with once both are known.
+  @in_use_interval :timer.seconds(30)
+
+  # Asks the harness what the agent runs with while a turn is going, so
+  # that it is known soon after the first reply and followed if it
+  # changes. A worker that does its task in one turn completes before any
+  # signal that ends a turn, so the signals alone would never show it.
+  # Until both values are known every check asks; after that one in a
+  # while does.
+  defp check_in_use(%{session: %Session{status: status} = session} = state)
+       when status in ["starting", "running"] and is_binary(session.native_session_id) do
+    now = System.monotonic_time(:millisecond)
+    known? = session.model_in_use != nil and session.effort_in_use != nil
+    interval = Application.get_env(:joseph, :in_use_interval, @in_use_interval)
+    asked_at = Map.get(state, :in_use_asked_at)
+
+    if known? and asked_at != nil and now - asked_at < interval do
+      state
+    else
+      state |> Map.put(:in_use_asked_at, now) |> note_in_use(%{})
+    end
+  end
+
+  defp check_in_use(state), do: state
 
   # Whether there is nothing to pass on: the session has said something
   # to the user since its last input was delivered, or no input has been
@@ -1066,6 +1106,81 @@ defmodule Joseph.Sessions.Server do
 
   ## Harness
 
+  # A workspace on a repository's direct lane is brought up to date with
+  # the remote before the agent starts in it. That talks to the network,
+  # so it runs in a process of its own while the session stays `starting`,
+  # and the answer comes back as a `:workspace_prepared` message. Any
+  # other session is launched at once.
+  defp prepare_and_launch(state) do
+    workspace = Workspaces.get(state.session.workspace_id)
+
+    if Workspaces.needs_preparing?(workspace) do
+      server = self()
+
+      Task.start(fn ->
+        result =
+          try do
+            Workspaces.prepare(workspace)
+          rescue
+            error -> {:error, Exception.message(error)}
+          end
+
+        send(server, {:workspace_prepared, workspace.id, result})
+      end)
+
+      state
+    else
+      launch(state)
+    end
+  end
+
+  defp workspace_prepared(
+         %{session: %Session{status: "starting", native_session_id: nil}} = state,
+         workspace_id,
+         result
+       ) do
+    workspace = Workspaces.get(workspace_id)
+
+    with {:ok, branch} <- result,
+         {:ok, workspace} <- Workspaces.set_branch(workspace, branch) do
+      {_event, state} =
+        transact(
+          state,
+          &insert_event!(&1, %{
+            type: "workspace_prepared",
+            payload: %{workspace_id: workspace.id, path: workspace.path, branch: branch}
+          })
+        )
+
+      launch(state)
+    else
+      {:error, reason} -> workspace_failed(state, reason)
+    end
+  end
+
+  # The session was cancelled, or launched some other way, in the meantime.
+  defp workspace_prepared(state, _workspace_id, _result), do: state
+
+  # The workspace could not be made ready, so the agent is never started.
+  # The session upstream is told why in words it can pass on.
+  defp workspace_failed(state, reason) do
+    text = Workspaces.explain(reason) || inspect(reason)
+
+    {lost, state} =
+      transact(state, fn state ->
+        {_event, state} =
+          insert_event!(state, %{type: "workspace_not_ready", payload: %{reason: text}})
+
+        {lost, state} = lose_inputs!(state, "failed")
+        {_session, state} = change_status!(state, "failed", %{reason: "workspace_not_ready"})
+        {lost, state}
+      end)
+
+    Joseph.Tasks.report_failure(state.session, text)
+    Joseph.Tasks.report_undelivered(state.session, lost, "failed")
+    state
+  end
+
   # Starts the agent. The oldest queued input, if there is one, goes with
   # it as the brief; otherwise the session stays `starting` until the
   # harness signals that it is ready.
@@ -1135,7 +1250,7 @@ defmodule Joseph.Sessions.Server do
       {:ok, adapter} ->
         cond do
           status == "starting" and is_nil(session.native_session_id) ->
-            launch(state)
+            prepare_and_launch(state)
 
           # Nobody can say whether the agent read what was typed in before
           # it went, so that goes back in the queue for when it is resumed.
@@ -1349,6 +1464,10 @@ defmodule Joseph.Sessions.Server do
       %Workspace{type: "none"} = workspace ->
         Workspaces.release(workspace)
         remove_private_dir(state)
+
+      # The direct lane's checkout is kept for the next task.
+      %Workspace{lane: "direct"} ->
+        state
 
       %Workspace{type: "named"} ->
         state
