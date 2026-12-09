@@ -534,7 +534,8 @@ defmodule Joseph.Harness do
     blocker you worked round, a risk, or a decision of yours they might want to overrule. An \
     important note is sent at once to whoever started your task, who can tell the user. Do \
     not mark routine steps as important, and when you need an answer before you go on, use \
-    request_input.
+    request_input. If you work long with no note, the server sends you one short reminder \
+    while you work: write the note and carry on, as it does not end your task.
     - request_input when you need an answer or a decision you cannot work out yourself. It is \
     the only way to ask: put the whole question in the call, with what the reader needs to \
     answer it. Then stop and wait; the reply arrives as your next message.

@@ -194,6 +194,20 @@ The page sets defaults. Two things come before them for a task:
 
 A rule is plain language, so it holds as far as Joseph can tell which kind of work a request is. The order for a task is: what you ask for in a message, a rule in `AGENTS.md`, the choice on this page, `default_model` and `default_effort` in the front matter of `AGENTS.md`, then the harness's own choice. The first two reach the server as what Joseph passes to `start_task`. For Joseph's own session the order is the choice on this page, `coordinator.model` and `coordinator.effort` in `AGENTS.md`, then the harness's own choice. See [Delegation policy: AGENTS.md](#delegation-policy-agentsmd) for more on rules.
 
+### Progress of tasks
+
+A worker writes progress notes as it goes. The latest one of an open task is on its card on the front page and at the top of its page, and a note the worker marked as important has a flag there and in the task's log. A task that has been working for 15 minutes with no note shows "No progress note for 15 min" instead, counting up. At that point the server also reminds the worker, once, to write one. If another 15 minutes pass with nothing, Joseph is told, looks at what the task is doing and gives you a line. A task that has gone quiet altogether is reported as stalled instead, never as both.
+
+**Settings** has a **Progress of tasks** section with three choices:
+
+- **Off**: Joseph is told nothing of progress. You still hear when a task ends or needs you, and the card still shows the notes.
+- **Important only**, the default: Joseph passes on notes a task marks as important, such as a change of plan, and tells you when a task has worked a long time with no note.
+- **Everything**: as important only, and Joseph also gets the routine notes, at most a batch every five minutes for each task, and gives you a line when they say something new.
+
+A change applies at once, to tasks already running too. To treat one task differently, say so when you ask for it ("keep me posted on every step of this one", or "don't tell me about this one until it's done"); Joseph passes `progress` to `start_task` for that task alone. Schedules do not take this yet.
+
+The waits are set in the server's configuration, in milliseconds or `nil` to turn a step off: `config :joseph, :progress_reminder_after` (15 minutes, for the line and the reminder), `:no_progress_report_after` (15 minutes after the reminder), `:no_progress_report_every` (at most one report an hour for a task) and `:progress_batch_every` (5 minutes, for **Everything**).
+
 ### Files from a task
 
 A task can put files out for you to open: a screenshot, a report, a web page. Joseph shows them in the conversation: a picture appears in place and opens full screen over the conversation when you click or tap it (close it with the cross, Escape or a tap on the dark part; **Open original** there opens the file itself), a page or a document is a link that opens in a new tab, and any other file is a download button. They are also listed under **Files** on the task's page. Each has an address of the form `https://<your address>/files/<task id>/<file name>`, which the agent prints in its terminal too. Only logged-in browsers can open them.
@@ -488,7 +502,7 @@ In each case the run is in the log and on the Schedules page, and the next run c
 | `/` | The dashboard: the conversation with Joseph, requests for your decision and the task list. |
 | `/sessions/<id>` | One session's page: its terminal, log and files. Joseph's own session has one too. |
 | `/schedules` | The schedules. |
-| `/settings` | Notifications, the password, model and effort, and logged-in browsers. |
+| `/settings` | Notifications, the password, model and effort, how much you hear of tasks' progress, and logged-in browsers. |
 | `/login` | The login page. |
 | `/files/<session id>/<file>` | A file a task put out. |
 | `/health` | The health check, the only address that needs no login besides the login page. |
