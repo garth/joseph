@@ -84,6 +84,12 @@ defmodule Joseph.Harness.Fake do
         do: {key, data[name]}
   end
 
+  @doc "Sets when the agent's terminal last showed anything, for `last_output/1`."
+  def output_at(at), do: put(:output_at, at)
+
+  @impl true
+  def last_output(_session), do: config()[:output_at]
+
   defp record(operation, session, argument) do
     if observer = config()[:observer] do
       Kernel.send(observer, {:harness, operation, session.id, argument})

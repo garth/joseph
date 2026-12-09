@@ -292,7 +292,7 @@ defmodule JosephWeb.DashboardLive do
                     <p class="min-w-0 flex-1 truncate text-sm font-medium">
                       {task.session.name || "Untitled task"}
                     </p>
-                    <.status status={task.session.status} />
+                    <.status status={task.session.status} attention={task.session.attention} />
                   </div>
                   <p class="mt-1 flex items-center gap-1.5 truncate text-xs text-base-content/60">
                     <.icon name="hero-folder-mini" class="size-3.5 shrink-0" />
@@ -440,8 +440,9 @@ defmodule JosephWeb.DashboardLive do
         socket |> stream_insert(:tasks, task(session), at: 0) |> count_tasks()
 
       # The task stays where it is in the list, with what it now runs with.
-      %Session{} = session when event.type in ["settings_in_use", "pr_recorded"] ->
-        stream_insert(socket, :tasks, task(session))
+      %Session{} = session
+      when event.type in ~w(settings_in_use pr_recorded stopped_without_report stalled stall_over) ->
+        socket |> stream_insert(:tasks, task(session)) |> count_tasks()
 
       _ ->
         socket
@@ -450,16 +451,20 @@ defmodule JosephWeb.DashboardLive do
 
   defp count_tasks(socket), do: count_tasks(socket, Tasks.list_tasks())
 
-  # How many tasks there are, and how many of them wait for the user. The
+  # How many tasks there are, and how many of them wait for someone: for
+  # input, or because they stopped without a report or went quiet. The
   # second number is the marker on the button that opens the tasks panel.
   defp count_tasks(socket, tasks) do
     socket
     |> assign(:task_count, length(tasks))
-    |> assign(:attention_count, Enum.count(tasks, &(&1.status == "waiting_input")))
+    |> assign(
+      :attention_count,
+      Enum.count(tasks, &(&1.status == "waiting_input" or &1.attention != nil))
+    )
   end
 
   defp tasks_button_label(0), do: "Tasks"
-  defp tasks_button_label(count), do: "Tasks, #{count} waiting for input"
+  defp tasks_button_label(count), do: "Tasks, #{count} waiting for someone"
 
   # The tasks panel opens and closes in the browser, so it answers at once
   # and stays as it is while the server sends changes to the list.

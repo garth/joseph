@@ -232,6 +232,30 @@ defmodule Joseph.Harness.ClaudeCodeTest do
     assert :ok = ClaudeCode.stop(session)
   end
 
+  test "last_output says when the terminal last showed anything new",
+       %{dir: dir, session: session, context: context} do
+    assert ClaudeCode.last_output(session) == nil
+
+    {:ok, _} = ClaudeCode.start(session, nil, context)
+    read(dir, "args")
+    assert %DateTime{} = first = wait_for(fn -> ClaudeCode.last_output(session) end)
+    assert abs(DateTime.diff(DateTime.utc_now(), first)) < 10
+
+    # tmux keeps the time in whole seconds.
+    Process.sleep(1_100)
+    assert ClaudeCode.last_output(session) == first
+
+    assert :ok = ClaudeCode.send(session, "hello")
+    assert wait_for(fn -> DateTime.compare(ClaudeCode.last_output(session), first) == :gt end)
+  end
+
+  test "last_message is the text the Stop hook gives", %{session: session} do
+    assert ClaudeCode.last_message(session, %{"last_assistant_message" => "Which one?"}) ==
+             "Which one?"
+
+    assert ClaudeCode.last_message(session, %{"transcript_path" => "/nowhere.jsonl"}) == nil
+  end
+
   test "sending to an agent that has gone is an error", %{session: session} do
     assert {:error, {:tmux, _}} = ClaudeCode.send(session, "anyone there?")
   end

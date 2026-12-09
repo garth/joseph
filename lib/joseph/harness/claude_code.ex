@@ -151,6 +151,17 @@ defmodule Joseph.Harness.ClaudeCode do
         do: {key, value}
   end
 
+  # The `Stop` hook gives the text of the agent's final reply as
+  # `last_assistant_message`, and Claude Code's hooks reference says to
+  # use that and not the transcript, which can lag behind.
+  @impl true
+  def last_message(_session, data), do: data["last_assistant_message"]
+
+  # Claude Code redraws its spinner for as long as a turn runs, so the
+  # time tmux last saw the pane change says whether it is still going.
+  @impl true
+  def last_output(session), do: Tmux.last_output(session)
+
   # How much of the end of a transcript is searched for the last reply.
   @tail 256 * 1024
 
