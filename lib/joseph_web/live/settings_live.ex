@@ -677,6 +677,11 @@ defmodule JosephWeb.SettingsLive do
       "On an iPhone or iPad, add Joseph to the Home Screen first (Share, then Add to Home Screen) and turn notifications on from there."
 
   defp push_text("unsupported"), do: "This browser does not support notifications."
+
+  defp push_text("app"),
+    do:
+      "The Android app has no notifications yet. Until it does, turn them on in the web app installed from the browser."
+
   defp push_text("failed"), do: "Turning notifications on did not work. Try again."
   defp push_text(_other), do: "Off."
 

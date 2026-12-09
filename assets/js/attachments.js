@@ -10,7 +10,8 @@
 //     library, the camera and the files are offered;
 //   * a paste into the message box named by data-box, when the clipboard
 //     holds files, such as a screenshot or files copied in a file manager;
-//   * a drop, which LiveView handles itself (phx-drop-target).
+//   * a drop, which LiveView handles itself (phx-drop-target);
+//   * in the Android app, a share from another app (android.js).
 //
 // A paste of text is left alone. Text copied from a document or a
 // spreadsheet often comes with a picture of itself as well, and that is
@@ -18,6 +19,8 @@
 //
 // The server does the rest: it checks each file, takes it in pieces and
 // draws the list of what is waiting to be sent.
+
+import {attachMounted, attachDestroyed} from "./android"
 
 // A screenshot on the clipboard is called image.png every time. It gets
 // the time in its name, so that two of them can be told apart.
@@ -72,8 +75,11 @@ export const Attach = {
     }
     this.box = document.getElementById(this.el.dataset.box)
     if (this.box) this.box.addEventListener("paste", this.paste)
+
+    attachMounted(this)
   },
   destroyed() {
+    attachDestroyed(this)
     document.removeEventListener("click", this.press)
     if (this.box) this.box.removeEventListener("paste", this.paste)
   },

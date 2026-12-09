@@ -135,6 +135,65 @@ Even while you are away, a device that has the news on screen is not notified: t
 
 Any browser that supports it offers to install Joseph as an app.
 
+## The Android app
+
+`android/` in the repository is an Android app that shows Joseph's web app and adds what a browser tab does not give it on a phone. It needs Android 14 or later. So far it does this:
+
+- It opens the server it was built for and nothing else. A link to any other site opens in the phone's browser.
+- For the server's host it trusts the certificate authority it was built with and no other, so a server behind a private CA works without adding that CA to the phone.
+- The attach button offers the camera beside the phone's files. The camera takes one photo for each press, and several files can be chosen at once.
+- Other apps can share files and text to Joseph. They land in the message box of the conversation, or of the session page if that is the page showing, and are sent when you send the message.
+- A file the server offers as a download is saved to the phone's Downloads.
+- When the server cannot be reached, the app says so and offers to try again.
+
+It has no notifications yet ([#51](https://github.com/garth/joseph/issues/51)). Until it has, keep the web app installed from the browser for those. The rest of what is planned for the app is in [#46](https://github.com/garth/joseph/issues/46).
+
+### Building it
+
+The app is built with Gradle, inside the repository. It is not an output of the flake. On a machine with Nix, `android/shell.nix` brings a JDK, Gradle and the Android SDK, from the nixpkgs revision the flake is locked to:
+
+```sh
+cd android
+nix-shell
+gradle assembleDebug -Pjoseph.url=https://joseph.example -Pjoseph.ca=/path/to/ca.crt
+```
+
+Entering the shell accepts the Android SDK's licence. Without Nix, install JDK 21, Gradle 9 and the Android SDK (platform `android-37.0` and build tools 37.0.0) and set `ANDROID_HOME`.
+
+The app is built for one server. The settings below are given with `-P` on the command line or as lines in `android/local.properties`, which git ignores.
+
+| Setting | What it is |
+| --- | --- |
+| `joseph.url` | The address the phone reaches the server at, for example `https://joseph.example`. Required. |
+| `joseph.ca` | The certificate of a private CA, as a PEM file, when the server's certificate comes from one. Leave it out for a certificate from a public CA. Give the certificate only, never the CA's key. |
+| `joseph.keystore` | A keystore to sign a release build with. |
+| `joseph.keystore.password`, `joseph.key.alias`, `joseph.key.password` | The keystore's password, and the key's name and password. |
+
+`gradle assembleDebug` writes `android/app/build/outputs/apk/debug/app-debug.apk`. A debug build is a different app to the phone (`io.github.garth.joseph.debug`), so it can sit beside a release build. `gradle assembleRelease` writes a release build, signed when a keystore is given and unsigned when not. Keep the keystore outside the repository and outside the vault.
+
+`gradle test -Pjoseph.url=http://localhost:4000` runs the app's unit tests.
+
+### Installing it and logging in
+
+Install the file with adb, over USB or over the network:
+
+```sh
+adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+Open the app. It shows the login page. Run `joseph login` on the server and type the short code into the page, as for an installed web app: the app keeps its own cookies, so a link opened in the phone's browser does not log it in. The password works too, if one is set.
+
+The app is then listed under **Settings** as "Joseph app on Android", and logging it out there logs the app out.
+
+### Trying it against a development server
+
+An `http` address is allowed for the host in `joseph.url` and for no other, which is how the app reaches a server run from a checkout. With the phone attached over adb:
+
+```sh
+adb reverse tcp:4000 tcp:4000
+gradle assembleDebug -Pjoseph.url=http://localhost:4000
+```
+
 ## Tell Joseph what to do
 
 The dashboard is a conversation with Joseph. Joseph does no work itself: it hands each piece of work to a task and reports back. What it says is shown as formatted Markdown. The conversation stays at its end as messages arrive. While you are scrolled back it stays where you are, and a button at the bottom goes to the latest message and counts what has arrived since. A task's log does the same. The list beside the conversation shows the tasks, newest first and twenty to a page; a task's page has its terminal, its log, a box for sending it a message, and Cancel and Archive. Each task in the list shows how long it has run, or how long it took once it has ended, and when it started, in your time zone. The time is time on the clock from the start to the end, so time a task spent waiting for an answer counts. A task that is still in the queue says **waiting to start**. The task's page gives the start and the end to the second, and how long the task was queued if it had to wait. Web addresses in the log are links. **Show archived tasks** above the list brings archived ones back into view.

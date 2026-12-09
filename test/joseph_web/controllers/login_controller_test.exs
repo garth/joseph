@@ -127,4 +127,16 @@ defmodule JosephWeb.LoginControllerTest do
 
     assert JosephWeb.Auth.device_name(conn) == "Browser"
   end
+
+  test "names the Android app, whose WebView calls itself Chrome", %{conn: conn} do
+    webview =
+      "Mozilla/5.0 (Linux; Android 17; Pixel 8 Pro Build/BP4A; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/140.0.0.0 Mobile Safari/537.36"
+
+    assert conn |> put_req_header("user-agent", webview) |> JosephWeb.Auth.device_name() ==
+             "Chrome on Android"
+
+    assert conn
+           |> put_req_header("user-agent", webview <> " JosephAndroid/0.1.0")
+           |> JosephWeb.Auth.device_name() == "Joseph app on Android"
+  end
 end

@@ -30,6 +30,7 @@ import {Activity} from "./activity"
 import {Attach} from "./attachments"
 import {Notifications, registerServiceWorker} from "./notifications"
 import {watchViewport} from "./viewport"
+import {watchAndroid} from "./android"
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 const liveSocket = new LiveSocket("/live", Socket, {
@@ -67,6 +68,7 @@ window.addEventListener("joseph:task-filtered", () => {
 
 // Keep every page above the on-screen keyboard.
 watchViewport()
+watchAndroid()
 
 // The service worker shows notifications and makes Joseph installable.
 window.addEventListener("load", () => registerServiceWorker())
