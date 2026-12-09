@@ -59,7 +59,7 @@ defmodule JosephWeb.DashboardAttachmentsTest do
 
       assert has_element?(
                view,
-               "#message-form button#attach-files[type=button][aria-label='Attach files']" <>
+               "#message-box > button#attach-files[type=button][aria-label='Attach files']" <>
                  "[data-attach=attach-form]"
              )
 

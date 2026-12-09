@@ -140,7 +140,9 @@ defmodule JosephWeb.DashboardLiveTest do
     {:ok, view, _html} = live(conn, ~p"/")
 
     assert has_element?(view, "textarea#message-body[phx-hook=Composer][rows='1'][aria-label]")
-    assert has_element?(view, "#message-send[type=submit]", "Send")
+    # The send button is an icon alone, with its name for a screen reader.
+    assert has_element?(view, "#message-send[type=submit][aria-label=Send]")
+    refute has_element?(view, "#message-send", "Send")
 
     # The browser keeps the draft and the box's height, so the server must
     # leave the box alone when it sends a change to the page.
