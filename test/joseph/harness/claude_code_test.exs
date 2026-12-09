@@ -154,6 +154,18 @@ defmodule Joseph.Harness.ClaudeCodeTest do
     assert state["projects"][dir]["hasTrustDialogAccepted"] == true
   end
 
+  test "start takes instructions and a brief longer than tmux allows in a command",
+       %{dir: dir, session: session, context: context} do
+    instructions = String.duplicate("It's a long rule. ", 2_000)
+    brief = String.duplicate("Do the 'next' thing. ", 2_000)
+
+    assert {:ok, _} = ClaudeCode.start(session, brief, %{context | instructions: instructions})
+
+    args = wait_for(fn -> (args = read(dir, "args")) && args =~ "\n--\n" && args end)
+    assert args =~ "--append-system-prompt\n#{instructions}\n"
+    assert args =~ "--\n#{brief}\n"
+  end
+
   test "start and resume pass the session's model and effort",
        %{dir: dir, session: session, context: context} do
     assert {:ok, _} = ClaudeCode.start(session, "Fix it.", context)
