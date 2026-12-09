@@ -4,28 +4,103 @@
 // has scrolled back to look at something. It also stays at its end when
 // the list itself changes height, as it does when an on-screen keyboard
 // opens, so the newest item is not left behind the keyboard.
+//
+// While the reader is scrolled back, the button named by data-jump (see
+// jump_to_end/1) shows, with a count of the items that have arrived
+// since. Items marked data-own are the reader's own and are not counted.
 export const ScrollBottom = {
   mounted() {
     this.atEnd = true
+    this.jumping = false
+    this.unseen = 0
+    this.seen = new Set()
+    this.fresh()
+
+    const jump = document.getElementById(this.el.dataset.jump)
+    this.button = jump && jump.querySelector("button")
+    this.count = jump && jump.querySelector("[data-count]")
+    if (this.button) this.button.addEventListener("click", () => this.jump())
+
     this.height = this.el.clientHeight
     this.el.addEventListener("scroll", () => {
       // A change of height moves the end and fires this too. That is not
       // the reader scrolling back, so it is left to the observer below.
       if (this.el.clientHeight !== this.height) return
-      this.atEnd = this.el.scrollHeight - this.el.scrollTop - this.el.clientHeight < 40
+      this.scrolled()
     })
+    // A jump in progress ends when it arrives or the reader takes over.
+    for (const name of ["scrollend", "wheel", "touchmove"]) {
+      this.el.addEventListener(name, () => this.landed(), {passive: true})
+    }
     this.resized = new ResizeObserver(() => {
       this.height = this.el.clientHeight
       if (this.atEnd) this.toEnd()
+      else this.scrolled()
     })
     this.resized.observe(this.el)
     this.toEnd()
   },
   updated() {
-    if (this.atEnd) this.toEnd()
+    const fresh = this.fresh()
+    if (this.atEnd) {
+      this.toEnd()
+    } else if (fresh > 0) {
+      this.unseen += fresh
+      this.show()
+    }
   },
   destroyed() {
     this.resized.disconnect()
+    clearTimeout(this.timer)
+  },
+  // Counts the items that were not here before. It goes by id, so an item
+  // that is patched, or sent again after a reconnect, is not counted twice.
+  fresh() {
+    let fresh = 0
+    for (const item of this.el.children) {
+      if (!item.id || this.seen.has(item.id)) continue
+      this.seen.add(item.id)
+      if (!("own" in item.dataset)) fresh += 1
+    }
+    return fresh
+  },
+  scrolled() {
+    const atEnd = this.el.scrollHeight - this.el.scrollTop - this.el.clientHeight < 40
+    // On the way down the list is not at its end yet, but it is meant to be.
+    if (this.jumping && !atEnd) return
+    this.jumping = false
+    this.atEnd = atEnd
+    if (atEnd) this.unseen = 0
+    this.show()
+  },
+  jump() {
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    this.atEnd = true
+    this.unseen = 0
+    this.jumping = !still
+    this.show()
+    this.el.scrollTo({top: this.el.scrollHeight, behavior: still ? "auto" : "smooth"})
+    // For browsers without scrollend.
+    clearTimeout(this.timer)
+    this.timer = setTimeout(() => this.landed(), 1500)
+  },
+  landed() {
+    if (!this.jumping) return
+    this.jumping = false
+    this.scrolled()
+  },
+  show() {
+    if (!this.button) return
+    const focused = document.activeElement === this.button
+    const label = this.button.dataset.label
+    const text = this.unseen > 0 ? `${label}, ${this.unseen} new` : label
+    this.button.inert = this.atEnd
+    this.button.setAttribute("aria-label", text)
+    this.button.title = text
+    this.count.hidden = this.unseen === 0
+    this.count.textContent = this.unseen > 99 ? "99+" : `${this.unseen}`
+    // A hidden button cannot keep the focus, so the list takes it.
+    if (focused && this.atEnd) this.el.focus({preventScroll: true})
   },
   toEnd() {
     this.el.scrollTop = this.el.scrollHeight

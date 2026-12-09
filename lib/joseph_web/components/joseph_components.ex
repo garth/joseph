@@ -314,6 +314,46 @@ defmodule JosephWeb.JosephComponents do
   defp setting_label(what, asked, in_use), do: "#{what} #{asked} (#{in_use} in use)"
 
   @doc """
+  The button that takes a scrolled list back to its end. Put it straight
+  after the list and name it in the list's `data-jump`. The `ScrollBottom`
+  hook shows it while the reader is scrolled back, and counts on it what
+  has arrived since. The hook owns the button, so patches leave it alone.
+  """
+  attr :id, :string, required: true
+  attr :label, :string, required: true
+
+  def jump_to_end(assigns) do
+    ~H"""
+    <div id={@id} phx-update="ignore" class="relative z-10 h-0">
+      <button
+        type="button"
+        id={"#{@id}-button"}
+        inert
+        aria-label={@label}
+        title={@label}
+        data-label={@label}
+        class={[
+          "absolute bottom-3 left-1/2 flex size-10 -translate-x-1/2 items-center justify-center",
+          "cursor-pointer rounded-full bg-base-100 text-base-content shadow-md ring-1 ring-base-300",
+          "transition duration-200 hover:bg-base-200 active:scale-95 motion-reduce:transition-none",
+          "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary",
+          "inert:pointer-events-none inert:translate-y-2 inert:opacity-0"
+        ]}
+      >
+        <.icon name="hero-arrow-down-mini" class="size-5" />
+        <span
+          data-count
+          hidden
+          aria-hidden="true"
+          class="absolute -right-1.5 -top-1.5 min-w-5 rounded-full bg-primary px-1.5 text-center text-[11px] font-semibold leading-5 tabular-nums text-primary-content"
+        >
+        </span>
+      </button>
+    </div>
+    """
+  end
+
+  @doc """
   A time. It is rendered in UTC and the browser rewrites it in the
   reader's time zone.
   """

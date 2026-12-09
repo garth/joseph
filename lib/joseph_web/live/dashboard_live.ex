@@ -108,7 +108,9 @@ defmodule JosephWeb.DashboardLive do
             id="messages"
             phx-update="stream"
             phx-hook="ScrollBottom"
-            class="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-4"
+            data-jump="messages-jump"
+            tabindex="-1"
+            class="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-4 outline-none"
           >
             <div
               id="messages-empty"
@@ -120,6 +122,7 @@ defmodule JosephWeb.DashboardLive do
             <div
               :for={{id, message} <- @streams.messages}
               id={id}
+              data-own={message.who == :user}
               class={["flex", message.who == :user && "justify-end"]}
             >
               <div class={[
@@ -141,6 +144,7 @@ defmodule JosephWeb.DashboardLive do
               </div>
             </div>
           </div>
+          <.jump_to_end id="messages-jump" label="Go to the latest message" />
 
           <div
             :if={@coordinator && @coordinator.status in ~w(starting running)}

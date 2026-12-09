@@ -237,7 +237,9 @@ defmodule JosephWeb.SessionLive do
                 id="events"
                 phx-update="stream"
                 phx-hook="ScrollBottom"
-                class="max-h-[40rem] space-y-1 overflow-y-auto rounded-xl bg-base-100 p-2 ring-1 ring-base-300"
+                data-jump="events-jump"
+                tabindex="-1"
+                class="max-h-[40rem] space-y-1 overflow-y-auto rounded-xl bg-base-100 p-2 outline-none ring-1 ring-base-300"
               >
                 <li
                   :for={{id, event} <- @streams.events}
@@ -262,6 +264,7 @@ defmodule JosephWeb.SessionLive do
                   >{linkify(detail)}</p>
                 </li>
               </ol>
+              <.jump_to_end id="events-jump" label="Go to the end of the log" />
             </div>
           </section>
         </div>
