@@ -104,6 +104,44 @@ defmodule Joseph.MCPTest do
       assert Enum.map(tasks, & &1["id"]) == [task["id"]]
     end
 
+    test "list_tasks and get_task give when a task started and ended and how long it ran",
+         %{coordinator: coordinator} do
+      %{"result" => %{"structuredContent" => %{"task" => %{"id" => id}}}} =
+        call_tool(coordinator, "start_task", %{brief: "Fix ticket X"})
+
+      assert %{"result" => %{"structuredContent" => %{"task" => open}}} =
+               call_tool(coordinator, "get_task", %{task_id: id})
+
+      assert {:ok, _started, 0} = DateTime.from_iso8601(open["started_at"])
+      assert open["ended_at"] == nil
+      assert is_integer(open["duration_seconds"])
+
+      # The total is from the start to the end, whenever it is asked for.
+      started = ~U[2026-12-01 10:00:00.000000Z]
+      ended = ~U[2026-12-01 10:12:30.000000Z]
+      {:ok, _} = Joseph.Tasks.complete_task(Sessions.get_session(id), %{outcome: "Fixed"})
+
+      Repo.update_all(from(s in Sessions.Session, where: s.id == ^id),
+        set: [started_at: started, ended_at: ended]
+      )
+
+      assert %{"result" => %{"structuredContent" => %{"tasks" => [done]}}} =
+               call_tool(coordinator, "list_tasks", %{status: "completed"})
+
+      assert done["started_at"] == DateTime.to_iso8601(started)
+      assert done["ended_at"] == DateTime.to_iso8601(ended)
+      assert done["duration_seconds"] == 750
+
+      # A task that closed before it started has no duration.
+      Repo.update_all(from(s in Sessions.Session, where: s.id == ^id), set: [started_at: nil])
+
+      assert %{"result" => %{"structuredContent" => %{"task" => never}}} =
+               call_tool(coordinator, "get_task", %{task_id: id})
+
+      assert never["started_at"] == nil
+      assert never["duration_seconds"] == nil
+    end
+
     test "start_task says which harnesses, models and effort levels there are",
          %{coordinator: coordinator} do
       %{"result" => %{"tools" => tools}} = rpc(coordinator, "tools/list")

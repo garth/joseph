@@ -290,6 +290,41 @@ defmodule Joseph.TerminalTest do
     assert :ok = Terminal.input(id, "watcher", "echo mine\r")
   end
 
+  test "clients are told how many are attached, counted by ID", %{id: id} do
+    assert {:ok, %{clients: 1}} = Terminal.attach(id, "a")
+
+    other = attach_elsewhere(id, "b")
+    assert_receive {:terminal_clients, ^id, 2}
+
+    # A second connection of the same client does not count again.
+    again = attach_elsewhere(id, "b")
+    refute_receive {:terminal_clients, ^id, _}, 200
+
+    send(again, :stop)
+    refute_receive {:terminal_clients, ^id, _}, 200
+
+    send(other, :stop)
+    assert_receive {:terminal_clients, ^id, 1}, 2_000
+  end
+
+  test "control is let go when the clients come down to one", %{id: id} do
+    {:ok, _} = Terminal.attach(id, "driver")
+    watcher = attach_elsewhere(id, "watcher")
+    assert_receive {:terminal_clients, ^id, 2}
+
+    :ok = Terminal.take_control(id, "driver")
+    assert_receive {:terminal_control, ^id, "driver"}
+
+    # The watcher leaves: the driver is alone, and the lock goes.
+    send(watcher, :stop)
+    assert_receive {:terminal_clients, ^id, 1}, 2_000
+    assert_receive {:terminal_control, ^id, nil}, 2_000
+
+    # A newcomer finds no controller.
+    assert {:ok, %{controller: nil, clients: 2}} =
+             Task.async(fn -> Terminal.attach(id, "newcomer") end) |> Task.await()
+  end
+
   test "clients are told when the session ends", %{id: id, session: session} do
     {:ok, _} = Terminal.attach(id, "a")
     Tmux.kill(session)

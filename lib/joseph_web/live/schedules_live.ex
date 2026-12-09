@@ -1,7 +1,9 @@
 defmodule JosephWeb.SchedulesLive do
   @moduledoc """
-  The schedules: when each fires next and fired last, the time zone it
-  keeps, and buttons to pause it or move it to another zone.
+  The schedules: when each fires, in words (`JosephWeb.ScheduleWords`)
+  with the expression from its file below them, when it fires next and
+  fired last, the time zone it keeps, and buttons to pause it or move it
+  to another zone.
 
   Times are instants in UTC on the server, and the browser shows them in
   its own zone (the `LocalTime` hook). A schedule that names times on the
@@ -14,6 +16,7 @@ defmodule JosephWeb.SchedulesLive do
 
   alias Joseph.Schedules
   alias Joseph.Schedules.{Schedule, Scheduler, Zone}
+  alias JosephWeb.ScheduleWords
 
   @refresh :timer.seconds(30)
 
@@ -24,7 +27,11 @@ defmodule JosephWeb.SchedulesLive do
       Process.send_after(self(), :refresh, @refresh)
     end
 
-    {:ok, socket |> assign(:page_title, "Schedules") |> load()}
+    {:ok,
+     socket
+     |> assign(:page_title, "Schedules")
+     |> assign(:zone_choices, Zone.choices())
+     |> load()}
   end
 
   @impl true
@@ -76,15 +83,32 @@ defmodule JosephWeb.SchedulesLive do
                   </span>
                 </p>
                 <p class="mt-0.5 text-sm text-base-content/70">
-                  <code class="rounded bg-base-200 px-1 py-0.5 text-xs">
-                    {trigger(entry.schedule)}
-                  </code>
+                  <%= if ScheduleWords.described?(entry.schedule) do %>
+                    <span
+                      id={"#{dom_id}-when"}
+                      title={ScheduleWords.raw(entry.schedule)}
+                      class="text-base-content"
+                    >
+                      {ScheduleWords.describe(entry.schedule)}
+                    </span>
+                  <% else %>
+                    <code id={"#{dom_id}-when"} class="rounded bg-base-200 px-1 py-0.5 text-xs">
+                      {ScheduleWords.raw(entry.schedule)}
+                    </code>
+                  <% end %>
                   <span :if={entry.zone} id={"#{dom_id}-zone"} class="ml-1">
                     in <span class="font-medium text-base-content">{entry.zone}</span>
                   </span>
                   <span :if={!entry.zone} class="ml-1">
                     no time zone: it does not go by the clock
                   </span>
+                </p>
+                <p
+                  :if={ScheduleWords.described?(entry.schedule)}
+                  id={"#{dom_id}-raw"}
+                  class="mt-0.5 font-mono text-xs text-base-content/50"
+                >
+                  {ScheduleWords.raw(entry.schedule)}
                 </p>
               </div>
               <.action
@@ -137,6 +161,16 @@ defmodule JosephWeb.SchedulesLive do
                 <span class="font-medium">{entry.repo}</span>
                 <span class="text-base-content/60">· {lane(entry)}</span>
               </dd>
+              <dt :if={entry.schedule.action == "new-session"} class="text-base-content/60">
+                Runs with
+              </dt>
+              <dd :if={entry.schedule.action == "new-session"} id={"#{dom_id}-settings"}>
+                <span :if={entry.schedule.harness} class="font-medium">
+                  {entry.schedule.harness} ·
+                </span>
+                <span id={"#{dom_id}-model"}>{setting("model", entry.schedule.model)}</span>
+                · <span id={"#{dom_id}-effort"}>{setting("effort", entry.schedule.effort)}</span>
+              </dd>
             </dl>
 
             <p
@@ -159,14 +193,14 @@ defmodule JosephWeb.SchedulesLive do
               class="mt-4 flex flex-wrap items-end gap-2 border-t border-base-300 pt-3"
             >
               <input type="hidden" name={entry.lane_form[:id].name} value={entry.schedule.id} />
-              <div class="min-w-0 flex-1">
+              <div class="min-w-0 flex-[1_1_16rem]">
                 <label for={"#{dom_id}-lane-input"} class="block text-xs text-base-content/60">
                   Lane
                 </label>
                 <select
                   id={"#{dom_id}-lane-input"}
                   name={entry.lane_form[:lane].name}
-                  class="mt-1 w-full rounded-lg bg-base-200 px-3 py-2 text-base outline-none ring-1 ring-base-300 transition focus:bg-base-100 focus:ring-primary sm:text-sm"
+                  class="mt-1 min-h-11 w-full sm:min-h-0 rounded-lg bg-base-200 px-3 py-2 text-base outline-none ring-1 ring-base-300 transition focus:bg-base-100 focus:ring-primary sm:text-sm"
                 >
                   <option
                     :for={{label, value} <- lanes()}
@@ -177,7 +211,9 @@ defmodule JosephWeb.SchedulesLive do
                   </option>
                 </select>
               </div>
-              <.action id={"#{dom_id}-lane-save"} type="submit">Change lane</.action>
+              <.action id={"#{dom_id}-lane-save"} type="submit" class="min-h-11 sm:min-h-0">
+                Change lane
+              </.action>
             </.form>
 
             <.form
@@ -188,27 +224,43 @@ defmodule JosephWeb.SchedulesLive do
               class="mt-4 flex flex-wrap items-end gap-2 border-t border-base-300 pt-3"
             >
               <input type="hidden" name={entry.form[:id].name} value={entry.schedule.id} />
-              <div class="min-w-0 flex-1">
+              <div class="min-w-0 flex-[1_1_16rem]">
                 <label for={"#{dom_id}-zone-input"} class="block text-xs text-base-content/60">
                   Time zone
                 </label>
-                <input
-                  id={"#{dom_id}-zone-input"}
-                  name={entry.form[:tz].name}
-                  value={entry.form[:tz].value}
-                  type="text"
-                  autocomplete="off"
-                  autocapitalize="off"
-                  spellcheck="false"
-                  placeholder="Europe/London"
-                  class="mt-1 w-full rounded-lg bg-base-200 px-3 py-2 text-base outline-none ring-1 ring-base-300 transition focus:bg-base-100 focus:ring-primary sm:text-sm"
-                />
+                <%!-- A search of the zones in the shared #time-zones list. --%>
+                <div
+                  id={"#{dom_id}-zone-picker"}
+                  phx-hook="ZonePicker"
+                  data-zones="time-zones"
+                  class="relative mt-1"
+                >
+                  <input
+                    id={"#{dom_id}-zone-input"}
+                    name={entry.form[:tz].name}
+                    value={entry.form[:tz].value}
+                    type="text"
+                    role="combobox"
+                    aria-autocomplete="list"
+                    aria-expanded="false"
+                    aria-controls={"#{dom_id}-zone-options"}
+                    autocomplete="off"
+                    autocapitalize="off"
+                    spellcheck="false"
+                    placeholder="Search, such as London"
+                    class="min-h-11 w-full rounded-lg bg-base-200 px-3 py-2 text-base outline-none ring-1 ring-base-300 transition focus:bg-base-100 focus:ring-primary sm:min-h-0 sm:text-sm"
+                  />
+                  <div id={"#{dom_id}-zone-popup"} phx-update="ignore" data-zone-options></div>
+                </div>
               </div>
-              <.action id={"#{dom_id}-zone-save"} type="submit">Change zone</.action>
+              <.action id={"#{dom_id}-zone-save"} type="submit" class="min-h-11 sm:min-h-0">
+                Change zone
+              </.action>
               <.action
                 :if={@viewer_zone && @viewer_zone != entry.zone}
                 id={"#{dom_id}-zone-mine"}
                 type="button"
+                class="min-h-11 sm:min-h-0"
                 phx-click="set_zone"
                 phx-value-id={entry.schedule.id}
                 phx-value-tz={@viewer_zone}
@@ -219,6 +271,11 @@ defmodule JosephWeb.SchedulesLive do
             </.form>
           </li>
         </ul>
+
+        <%!-- Every zone the server takes, once for the page: the zone pickers search it. --%>
+        <datalist id="time-zones">
+          <option :for={{name, offset} <- @zone_choices} value={name} label={offset} />
+        </datalist>
 
         <section
           :if={@problems != []}
@@ -339,6 +396,12 @@ defmodule JosephWeb.SchedulesLive do
 
   defp repo(%Schedule{}), do: %{repo: nil, mode: nil, lane: nil, lane_form: nil}
 
+  # A schedule's model or effort as its tasks are started with it.
+  defp setting(what, nil), do: "the configured #{what}"
+
+  defp setting(what, value),
+    do: if(value == "default", do: "the harness's #{what}", else: "#{what} #{value}")
+
   defp lanes do
     [
       {"The repository's usual lane", ""},
@@ -351,15 +414,6 @@ defmodule JosephWeb.SchedulesLive do
   defp lane(%{mode: "direct"}), do: "direct lane, as the repository's mode has it"
   defp lane(%{mode: nil}), do: "a repository that is not listed"
   defp lane(%{mode: _branch_or_mixed}), do: "branch lane, as the repository's mode has it"
-
-  defp trigger(%Schedule{trigger: {:cron, cron}}), do: cron
-  defp trigger(%Schedule{trigger: {:every, seconds}}), do: "every " <> Schedules.interval(seconds)
-
-  defp trigger(%Schedule{trigger: {:at, %DateTime{} = at}}),
-    do: "once at " <> DateTime.to_iso8601(at)
-
-  defp trigger(%Schedule{trigger: {:at, at}}),
-    do: "once at " <> Calendar.strftime(at, "%Y-%m-%d %H:%M")
 
   # An instant as the clock shows it in the schedule's own zone.
   defp there(at, zone) do
