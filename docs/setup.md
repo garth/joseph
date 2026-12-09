@@ -183,6 +183,43 @@ A name for a named workspace is one or more parts joined by `/`. Each part begin
 
 If a task's scratch area turns out to be worth keeping, ask the coordinator to keep it. Once the task has finished and before it is archived, the coordinator can move the area into the vault as a named workspace (`promote_workspace`).
 
+## Schedules
+
+A schedule is a file in the vault, in `schedules/` (`/var/lib/joseph/vault/schedules/` unless `paths.vault` says otherwise), named `<id>.md`. The ID is lower-case letters, digits, `-` and `_`. The front matter says when the schedule fires and what a firing does, and the text below it is the brief or message that is sent:
+
+```markdown
+---
+when: "0 7 * * MON"        # or: every: 6h / at: 2026-12-20T09:00
+tz: America/Toronto
+action: new-session        # new-session | send-to-session
+workspace: { type: repo, repo: albaticket }
+harness: claude-code
+overlap: skip              # skip | queue | parallel
+missed: run-once           # skip | run-once | run-all
+report: digest             # digest | interrupt | silent-unless-attention
+---
+Check for outdated NuGet and npm packages, update patch
+versions, run the tests, and open a PR if they pass.
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `when`, `every` or `at` | none; give exactly one | A cron expression of five fields, an interval such as `6h`, `30m` or `1d`, or one date and time, written without an offset. |
+| `tz` | `Etc/UTC` | The time zone `when` and `at` are read in. |
+| `action` | `new-session` | `new-session` starts a task with the text as its brief. `send-to-session` sends the text to the session named by `session`. |
+| `session` | | The session to send to. Needed with `send-to-session`, and only allowed there. |
+| `workspace`, `harness` | what `AGENTS.md` says | Where and in what a new session runs, as for any task. Only with `new-session`. |
+| `overlap` | `skip` | What to do when the last run is still going. |
+| `missed` | `run-once` | What to do about runs that fell while the server was down. |
+| `report` | `digest` | How the coordinator tells you about a run. |
+| `paused` | `false` | `true` keeps the schedule from firing. |
+
+Add, edit or delete a file at any time. Joseph reads the folder again every five seconds, so there is nothing to restart and nothing to rebuild; schedules are never part of the NixOS configuration. The files may equally arrive through whatever syncs the vault.
+
+A file that cannot be read as a schedule is left out, and the server's log says why, with every problem found in the file (`journalctl -u joseph` on NixOS). The other schedules are not affected, and the file is taken up again once it is mended. Any other key in the front matter counts as a problem, so a misspelt one is caught. Every `.md` file in the folder is taken for a schedule; files of other kinds, and names that begin with a dot, are ignored.
+
+Schedules do not fire yet. Joseph reads and checks the files, and the scheduler that runs them is still to be built. Until it is, a cron expression and a zone name are checked for their shape only.
+
 ## Environment variables
 
 The NixOS module sets these from its options. Set them yourself when running a release or a checkout another way.
@@ -221,5 +258,18 @@ The NixOS module sets these from its options. Set them yourself when running a r
 
 - The database holds sessions, their logs, devices and push subscriptions. Back it up with whatever you use.
 - Agents run in a tmux server of Joseph's own. `tmux -L joseph attach` shows them from a terminal (`tmux -L joseph-dev attach` for a server started from a checkout).
-- The vault (`paths.vault`) holds what is worth keeping, each kind in a folder of its own. So far that is `workspaces/`, the named workspaces, and `artefacts/`, what tasks handed over when they completed. Sync it or back it up with whatever you use.
+- The vault (`paths.vault`) holds what is worth keeping, each kind in a folder of its own. So far that is `workspaces/`, the named workspaces, `artefacts/`, what tasks handed over when they completed, and `schedules/`, the schedule files. Sync it or back it up with whatever you use; see [Restoring a server](#restoring-a-server).
 - Claude Code asks before working in a directory it has not seen. Joseph marks the scratch location, the vault's `workspaces/` folder and each listed repository as trusted in `~/.claude.json`, so workers do not wait at that question.
+
+## Restoring a server
+
+Joseph makes no backups of its own, so a rebuilt server has what you bring back to it:
+
+| What | Where it is | How it comes back |
+| --- | --- | --- |
+| The machine and the service's settings | Your host's flake | `nixos-rebuild`, or `nixos-anywhere` on a new machine. |
+| Schedules, named workspaces, artefacts | The vault (`paths.vault`) | From the tool you sync or back the vault up with. Restore the directory before starting the service, or while it runs: schedule files are picked up as they arrive. |
+| `AGENTS.md` | The config folder (`paths.config`) | From your own copy. Keeping the folder in a git repository with a remote is the simplest. Without the file, the starter policy applies. |
+| Sessions, logs, logged-in devices | The database (`paths.database`) | From a backup of the file. Without one the server starts empty, and you log in again with `joseph login`. |
+
+Schedules need only the vault. Each file is the whole of its schedule, so they are back as soon as the files are, whether or not the database was restored. If nothing syncs or backs up the vault, the schedules are lost with the machine.

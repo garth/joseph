@@ -110,7 +110,7 @@ Tasks hand outputs to an artefact store via `complete_task(…, artefacts)` befo
 
 **Trust.** Claude Code asks before it works in a directory it has not seen. The server marks the scratch location, the vault's folder of named workspaces and each listed repository as trusted in Claude Code's own state, so a worker never waits at that question.
 
-**The vault** is a directory for everything worth keeping. Its location is configurable (default `/var/lib/joseph/vault`), as are the locations of workspaces, scratch areas, artefacts and the database. Sync and backup are up to the user: point any tool (Resilio Sync, Syncthing, restic, filesystem snapshots) at these directories.
+**The vault** is a directory for everything worth keeping. Its location is configurable (default `/var/lib/joseph/vault`), as are the locations of workspaces, scratch areas, artefacts and the database. Sync and backup are up to the user: point any tool (Resilio Sync, Syncthing, restic, filesystem snapshots) at these directories. Whatever is in the vault comes back when the vault is restored, and Joseph has no other copy of it, so a vault that nothing syncs or backs up is lost with the machine.
 
 ```
 vault/
@@ -206,7 +206,7 @@ All limits are configurable under `limits:` in the AGENTS.md front matter; `0` d
 
 **Scheduler.** A non-AI service that fires schedules with correct time zones (`America/Toronto`, including daylight-saving changes), missed-run handling and overlap rules. A firing either starts a new session from a template or sends a message to an existing session.
 
-**Schedules are files** in `vault/schedules/`, also created by the coordinator via `create_schedule`:
+**Schedules are files** in `vault/schedules/`, one per schedule, named `<id>.md`. They are also created by the coordinator via `create_schedule`:
 
 ```markdown
 ---
@@ -223,6 +223,16 @@ report: digest             # digest | interrupt | silent-unless-attention
 Check for outdated NuGet and npm packages, update patch
 versions, run the tests, and open a PR if they pass.
 ```
+
+Exactly one of `when`, `every` and `at` is needed, and so is the text below the front matter, which is what a firing sends. The rest have defaults: `tz` is `Etc/UTC`, `action` is `new-session`, `overlap` is `skip`, `missed` is `run-once` and `report` is `digest`. `harness` and `workspace` default to what the delegation policy says. With `action: send-to-session`, `session` names the session that gets the text. `paused: true` keeps a schedule from firing. An `id` in the file has to match the file's name, and a key that is not one of these is an error, so that a misspelt key does not pass unnoticed.
+
+**Why the vault.** Two things are asked of schedules: that they can be changed while the server runs, with no `nixos-rebuild`, and that they come back when a server is restored. The vault gives both. It is an ordinary writable directory, so a schedule is never part of the Nix module or the Nix store, and it is the directory the user already syncs or backs up, so schedules are restored with it. The `config/` folder of the host repository was the other candidate. It would give the same only once the server commits and pushes its own changes there, which belongs to Phase 3.
+
+**Picking up changes.** The server reads the folder again every few seconds (five by default) and compares each file with what it read before, so a file may come from an editor, from `create_schedule` or from a sync tool on another machine. A new file is a new schedule, an edit takes effect, and a schedule whose file is removed is gone. A file that cannot be read as a schedule is reported with every problem found in it and is out of use until it is mended; the other schedules carry on.
+
+**What is restored.** The files hold the whole definition of each schedule, so restoring the vault restores the schedules. The `schedules` table holds only what the server works out as it runs (last and next run, failure count). If the database is restored too, that comes back with it; if not, the scheduler starts each schedule afresh from its file.
+
+*Built so far:* the file format, the checks, and the store that reads the folder and keeps up with it. The scheduler that fires schedules, the `schedules` table and the three tools are still to come, so a schedule in the folder is read and checked but never runs. Cron expressions and zone names are checked for shape only until the scheduler is there to say what they mean.
 
 **Reporting.** Scheduled tasks carry `origin: schedule/<id>`. The coordinator applies the schedule's `report` setting with the user's interrupt rules and presence. A schedule that fails repeatedly pauses itself and the coordinator reports it. Scheduled runs count towards `max_concurrent` and can run at lower priority than user-started tasks.
 
@@ -286,7 +296,9 @@ Claude Code's fullscreen renderer works through this path. ghostty-web 0.4.0 doe
 
 The coordinator can reconfigure the whole system on request, through AGENTS.md edits or the config tools, within risk tiers it cannot change on its own.
 
-**Config as code.** AGENTS.md, delegation policy, schedules, harness profiles, workspace defaults, interrupt and messaging rules live in the git-backed `config/` folder of the host repository (see [Host](#host-nixos-reference-platform)), validated against schemas that ship with Joseph. `propose_change` validates and dry-runs a change and returns the diff; `apply_change` commits it with reason and origin; the server hot-reloads.
+**Config as code.** AGENTS.md, delegation policy, harness profiles, workspace defaults, interrupt and messaging rules live in the git-backed `config/` folder of the host repository (see [Host](#host-nixos-reference-platform)), validated against schemas that ship with Joseph. `propose_change` validates and dry-runs a change and returns the diff; `apply_change` commits it with reason and origin; the server hot-reloads.
+
+Schedules are the exception: they are files in `vault/schedules/` (see [Messaging and scheduling](#messaging-and-scheduling)). A change to a schedule goes through the same tools, tiers and provenance checks and is recorded in `config_changes`, but it is written to the vault and has no git commit.
 
 | Tier | Examples | Behaviour |
 | --- | --- | --- |
@@ -309,11 +321,11 @@ Joseph runs anywhere, but a dedicated NixOS host is the reference platform becau
 **One host repository, two apply paths.** Each host has its own private repository, separate from the Joseph source, which it uses as a flake input. It holds both the host flake and the runtime config.
 
 - **Host flake** (changes rarely, applied with `nixos-rebuild`): OS, users, Joseph as `services.joseph.enable = true;` with `services.joseph.paths.*` for data locations, pinned harness versions in `flake.lock`, secrets via sops-nix or agenix.
-- **Runtime config** (changes often, hot-reloaded): AGENTS.md, policy, schedules, harness profiles, in the repository's `config/` folder. `services.joseph.paths.config` points the service at that folder in a writable checkout of the repository (for example in the user's home), not at the flake's copy in the Nix store, which is read-only and could not take the coordinator's commits.
+- **Runtime config** (changes often, hot-reloaded): AGENTS.md, policy, harness profiles, in the repository's `config/` folder. Schedules are not here; they are in the vault. `services.joseph.paths.config` points the service at that folder in a writable checkout of the repository (for example in the user's home), not at the flake's copy in the Nix store, which is read-only and could not take the coordinator's commits.
 
 **Storage.** btrfs subvolumes for `/`, `/home`, `/nix`, `/var` and the vault, mounted with `compress=zstd,noatime`; monthly scrub.
 
-**Recovery.** `disko` declares the disk layout and `nixos-anywhere` installs it, so a replacement machine is one command from the laptop. Data directories are restored from the user's own backups.
+**Recovery.** `disko` declares the disk layout and `nixos-anywhere` installs it, so a replacement machine is one command from the laptop. Data directories are restored from the user's own backups. Each kind of state comes back its own way: the machine from the host flake, the runtime config from the host repository's remote, and the vault, with the schedules, named workspaces and artefacts in it, from whatever syncs or backs it up. The database comes from a backup too, and a server without one starts with no sessions but with its schedules.
 
 **Access.** Network exposure is the user's choice (VPN, firewall, reverse proxy). Joseph binds its web app to a configurable address, localhost by default. Deploys run from the laptop with `nixos-rebuild switch --target-host joseph`, or through an approved coordinator proposal.
 
