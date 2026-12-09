@@ -67,6 +67,7 @@ defmodule Joseph.Sessions.Server do
   import Ecto.Query
 
   alias Joseph.Harness
+  alias Joseph.Preferences
   alias Joseph.Repo
   alias Joseph.Sessions
   alias Joseph.Sessions.{Event, Input, Session}
@@ -150,7 +151,7 @@ defmodule Joseph.Sessions.Server do
     # the harness wrote last is then the error.
     state =
       if event in ["turn_ended", "turn_failed"],
-        do: state |> relay_reply(data) |> settle_sent(),
+        do: state |> relay_reply(data) |> settle_sent() |> drop_progress_reminders(),
         else: state
 
     state = if event in @signals, do: note_in_use(state, data), else: state
@@ -427,7 +428,7 @@ defmodule Joseph.Sessions.Server do
         _ -> state
       end
 
-    state = state |> check_stall() |> check_in_use()
+    state = state |> check_stall() |> check_progress() |> relay_progress() |> check_in_use()
     unless Session.closed?(state.session), do: schedule_agent_check()
     # Input the agent could not take a moment ago is tried again.
     {:noreply, maybe_deliver(state)}
@@ -518,15 +519,24 @@ defmodule Joseph.Sessions.Server do
         device: input.device,
         chain_id: attrs[:chain_id],
         hop: attrs[:hop],
-        payload: %{
-          input_seq: input.seq,
-          body: input.body,
-          idempotency_key: input.idempotency_key
-        }
+        payload:
+          reaction_payload(attrs, %{
+            input_seq: input.seq,
+            body: input.body,
+            idempotency_key: input.idempotency_key
+          })
       })
 
     {input, %{state | next_input_seq: input.seq + 1}}
   end
+
+  # An input that is the user's reaction to one of Joseph's messages says
+  # so in its event (see `Joseph.Reactions`), which is how the conversation
+  # tells it from a message the user typed.
+  defp reaction_payload(%{reaction: %{} = reaction}, payload),
+    do: Map.put(payload, :reaction, reaction)
+
+  defp reaction_payload(_attrs, payload), do: payload
 
   # Writes down, once, that an input is waiting and why. The process
   # remembers which one it last wrote about, so the retries stay quiet.
@@ -644,7 +654,11 @@ defmodule Joseph.Sessions.Server do
     {inputs, state}
   end
 
-  defp outstanding(state), do: inputs_in(state, Input.outstanding_states())
+  # A reminder to write a progress note is no message the agent has to
+  # read before it may finish.
+  defp outstanding(state),
+    do: state |> inputs_in(Input.outstanding_states()) |> Enum.reject(&progress_reminder?/1)
+
   defp outstanding?(state), do: outstanding(state) != []
 
   defp inputs_in(state, states) do
@@ -747,6 +761,11 @@ defmodule Joseph.Sessions.Server do
   # to the user since its last input was delivered, or no input has been
   # delivered yet and the turn was its answer to the server's opening
   # message.
+  #
+  # A reaction to the user's message (`reacted_to_user`) is an answer too,
+  # in a turn that began with something from the user. In a turn that
+  # began with a task's report it is not, so that a reaction cannot stand
+  # in for what the user should read about the task.
   defp said_enough?(state) do
     id = state.session.id
 
@@ -759,15 +778,25 @@ defmodule Joseph.Sessions.Server do
           where: e.session_id == ^id and e.type in ["input_delivered", "input_sent"],
           order_by: [desc: e.seq],
           limit: 50,
-          select: {e.seq, e.payload}
+          select: {e.seq, e.sender, e.payload}
       )
-      |> Enum.find_value(fn {seq, payload} -> if payload["reason"] == nil, do: seq end)
+      |> Enum.find(fn {_seq, _sender, payload} -> payload["reason"] == nil end)
 
-    turn_began == nil or
-      Repo.exists?(
-        from e in Event,
-          where: e.session_id == ^id and e.type == "user_notified" and e.seq > ^turn_began
-      )
+    case turn_began do
+      nil ->
+        true
+
+      {seq, sender, _payload} ->
+        answers =
+          if sender == "user",
+            do: ["user_notified", "reacted_to_user"],
+            else: ["user_notified"]
+
+        Repo.exists?(
+          from e in Event,
+            where: e.session_id == ^id and e.type in ^answers and e.seq > ^seq
+        )
+    end
   end
 
   ## A worker that stops without a report
@@ -1107,6 +1136,297 @@ defmodule Joseph.Sessions.Server do
       end)
 
     %{active | last_event_at: state.last_event_at}
+  end
+
+  ## A long turn with no progress note
+
+  # A worker that is busy in a long turn and has written no progress note
+  # leaves the user with no news of it. That is not a stall: the terminal
+  # keeps moving. The spell without news counts from the latest of the
+  # start of the turn, the last note, the last reminder, the last report
+  # of no progress and the end of the last stall. After
+  # `:progress_reminder_after` of it the worker is sent one short
+  # reminder, typed in during the turn as any message is, which does not
+  # end the turn. A spell that began with a reminder and has gone on for
+  # `:no_progress_report_after` is reported upstream as `task_no_progress`,
+  # at most once in `:no_progress_report_every`.
+  #
+  # The rule that keeps this apart from a stall: it only runs while the
+  # session has no `attention`, so never while it is marked stalled or
+  # blocked; a spell with a `stalled` event in it is passed over; and the
+  # session must have shown a sign of life (an event, or output in its
+  # terminal) within `stall_after`. A quiet task is the stall check's.
+
+  @progress_nudge """
+  This message is from the Joseph server, not from the user and not from Joseph. Your task \
+  has been working for a while with no progress note. Call report_progress now with one or \
+  two sentences on where the work stands, then carry on where you were. This needs no other \
+  answer and does not end your task.\
+  """
+
+  @doc "The message a worker gets when it has worked long with no progress note."
+  def progress_nudge, do: @progress_nudge
+
+  @reminder_key "progress_reminder:"
+
+  defp progress_reminder?(%Input{sender: "server", idempotency_key: @reminder_key <> _}),
+    do: true
+
+  defp progress_reminder?(_input), do: false
+
+  @spell_events ~w(progress progress_reminded no_progress stalled stall_over)
+
+  defp check_progress(
+         %{
+           session: %Session{kind: "worker", status: "running", attention: nil},
+           permissions: permissions
+         } = state
+       )
+       when permissions == %{} do
+    with remind_after when is_integer(remind_after) <-
+           Application.get_env(:joseph, :progress_reminder_after, :timer.minutes(15)),
+         %{} = spell <- progress_spell(state) do
+      report_after =
+        Application.get_env(:joseph, :no_progress_report_after, :timer.minutes(15))
+
+      cond do
+        spell.stalled? ->
+          state
+
+        spell.start.type == "progress_reminded" and is_integer(report_after) and
+          quiet_ms(spell.start.inserted_at) >= report_after and
+          no_progress_report_due?(state) and busy?(state) ->
+          no_progress(state, spell)
+
+        quiet_ms(spell.since) >= remind_after and busy?(state) ->
+          remind_progress(state, spell)
+
+        true ->
+          state
+      end
+    else
+      _ -> state
+    end
+  end
+
+  defp check_progress(state), do: state
+
+  # The events of this turn that start or end a spell without news, and
+  # where the current spell began.
+  defp progress_spell(state) do
+    turn = state.status_seq || 0
+
+    events =
+      Repo.all(
+        from e in Event,
+          where:
+            e.session_id == ^state.session.id and e.seq >= ^turn and
+              (e.seq == ^turn or e.type in @spell_events),
+          order_by: e.seq
+      )
+
+    case events do
+      [%Event{seq: ^turn} | _] ->
+        start =
+          events
+          |> Enum.filter(&(&1.seq == turn or &1.type != "stalled"))
+          |> List.last()
+
+        %{
+          start: start,
+          since: start.inserted_at,
+          stalled?: Enum.any?(events, &(&1.type == "stalled" and &1.seq > start.seq)),
+          last_note: events |> Enum.filter(&(&1.type == "progress")) |> List.last()
+        }
+
+      _ ->
+        nil
+    end
+  end
+
+  # Whether the session has shown a sign of life recently enough that it
+  # is not the stall check's business.
+  defp busy?(state) do
+    limit = Application.get_env(:joseph, :stall_after) || :timer.minutes(10)
+
+    [state.last_event_at, Harness.last_output(state.session)]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.max(DateTime, fn -> nil end)
+    |> case do
+      nil -> false
+      at -> quiet_ms(at) < limit
+    end
+  end
+
+  defp no_progress_report_due?(state) do
+    every = Application.get_env(:joseph, :no_progress_report_every, :timer.minutes(60))
+
+    last =
+      Repo.one(
+        from e in Event,
+          where: e.session_id == ^state.session.id and e.type == "no_progress",
+          order_by: [desc: e.seq],
+          limit: 1,
+          select: e.inserted_at
+      )
+
+    last == nil or (is_integer(every) and quiet_ms(last) >= every)
+  end
+
+  # A harness that cannot take a message in the middle of a turn is not
+  # given one: it would wait for the end of the turn and start another.
+  # The reminder is then only written down, and the report follows it as
+  # if it had been sent.
+  defp remind_progress(state, spell) do
+    quiet_since = progress_quiet_since(spell)
+
+    mid_turn? =
+      case Harness.fetch(state.session.harness) do
+        {:ok, adapter} -> Harness.mid_turn_input?(adapter)
+        :error -> false
+      end
+
+    payload = %{
+      quiet_since: quiet_since,
+      minutes: div(quiet_ms(quiet_since), 60_000),
+      sent: mid_turn?
+    }
+
+    {_result, reminded} =
+      transact(state, fn state ->
+        {event, state} = insert_event!(state, %{type: "progress_reminded", payload: payload})
+
+        if mid_turn? do
+          changeset =
+            Input.changeset(state.session.id, state.next_input_seq, %{
+              sender: "server",
+              body: @progress_nudge,
+              idempotency_key: @reminder_key <> "#{state.session.id}:#{event.seq}"
+            })
+
+          queue_input!(state, changeset, %{})
+        else
+          {nil, state}
+        end
+      end)
+
+    reminded = maybe_deliver(reminded)
+    # These are the server's own, and are no sign that the agent is busy.
+    %{reminded | last_event_at: state.last_event_at}
+  end
+
+  defp no_progress(state, spell) do
+    if Preferences.progress(state.session) == "off" do
+      state
+    else
+      quiet_since = progress_quiet_since(spell)
+
+      payload = %{
+        quiet_since: quiet_since,
+        minutes: div(quiet_ms(quiet_since), 60_000),
+        reminded_at: spell.start.inserted_at,
+        last_note: spell.last_note && spell.last_note.payload["message"]
+      }
+
+      {_event, reported} =
+        transact(state, fn state ->
+          insert_event!(state, %{
+            type: "no_progress",
+            payload: Map.put(payload, :reminder_seq, spell.start.seq)
+          })
+        end)
+
+      Joseph.Tasks.report_no_progress(reported.session, payload, spell.start.seq)
+      %{reported | last_event_at: state.last_event_at}
+    end
+  end
+
+  # When the task was last heard of: its last note in this turn, or the
+  # start of the turn.
+  defp progress_quiet_since(%{last_note: %Event{inserted_at: at}}), do: at
+
+  defp progress_quiet_since(spell) do
+    if spell.start.type == "status_changed", do: spell.start.inserted_at, else: spell.since
+  end
+
+  # At the end of a turn the agent no longer needs a reminder that is
+  # still waiting to be typed in; delivered then, it would start a turn.
+  defp drop_progress_reminders(state) do
+    case state |> inputs_in(["queued"]) |> Enum.filter(&progress_reminder?/1) do
+      [] ->
+        state
+
+      inputs ->
+        {_inputs, state} =
+          transact(state, fn state ->
+            Enum.map_reduce(inputs, state, &cancel_input!(&2, &1, %{reason: "turn_ended"}))
+          end)
+
+        state
+    end
+  end
+
+  # Under the progress level `all`, routine notes are passed upstream in
+  # batches: whatever has come since the last batch, at most once in
+  # `:progress_batch_every`, so that they never cost a turn each. An
+  # important note has gone up already, by itself.
+  @batch_limit 10
+
+  defp relay_progress(%{session: %Session{kind: "worker"} = session} = state) do
+    with false <- Session.closed?(session),
+         every when is_integer(every) <-
+           Application.get_env(:joseph, :progress_batch_every, :timer.minutes(5)),
+         last = last_relayed(state),
+         true <- last == nil or quiet_ms(last.inserted_at) >= every,
+         [_ | _] = notes <- routine_notes(state, last),
+         "all" <- Preferences.progress(session) do
+      batch = Enum.take(notes, -@batch_limit)
+      up_to = List.last(batch).seq
+
+      {_event, state} =
+        transact(state, fn state ->
+          insert_event!(state, %{
+            type: "progress_relayed",
+            payload: %{
+              up_to: up_to,
+              notes: length(batch),
+              left_out: length(notes) - length(batch)
+            }
+          })
+        end)
+
+      Joseph.Tasks.report_progress_batch(
+        state.session,
+        Enum.map(batch, &%{message: &1.payload["message"], at: &1.inserted_at}),
+        up_to
+      )
+
+      state
+    else
+      _ -> state
+    end
+  end
+
+  defp relay_progress(state), do: state
+
+  defp last_relayed(state) do
+    Repo.one(
+      from e in Event,
+        where: e.session_id == ^state.session.id and e.type == "progress_relayed",
+        order_by: [desc: e.seq],
+        limit: 1
+    )
+  end
+
+  defp routine_notes(state, last) do
+    after_seq = (last && last.payload["up_to"]) || 0
+
+    Repo.all(
+      from e in Event,
+        where: e.session_id == ^state.session.id and e.type == "progress" and e.seq > ^after_seq,
+        order_by: e.seq
+    )
+    |> Enum.reject(&(&1.payload["important"] == true))
   end
 
   ## Harness
@@ -1535,7 +1855,17 @@ defmodule Joseph.Sessions.Server do
   # is leaving.
   defp change_status!(state, to, meta) do
     from = state.session.status
-    changes = if to == "archived", do: %{archived_at: DateTime.utc_now()}, else: %{}
+    now = DateTime.utc_now()
+
+    # The start and the end are each written once: `starting` is only
+    # reached from `queued`, and a closed session only goes on to `archived`.
+    changes =
+      cond do
+        to == "archived" -> %{archived_at: now}
+        to == "starting" -> %{started_at: state.session.started_at || now}
+        to in ~w(completed failed cancelled) -> %{ended_at: state.session.ended_at || now}
+        true -> %{}
+      end
 
     session =
       state.session
