@@ -61,6 +61,33 @@ defmodule Joseph.SessionsTest do
       assert Enum.map(Sessions.list_sessions(), & &1.id) == [kept.id]
       assert length(Sessions.list_sessions(include_archived: true)) == 2
     end
+
+    test "takes one page of the list, newest first, and counts the whole of it" do
+      ids = for _ <- 1..5, do: create_session().id
+      newest_first = Enum.reverse(ids)
+
+      page = fn opts -> opts |> Sessions.list_sessions() |> Enum.map(& &1.id) end
+
+      assert page.(order: :newest, limit: 2) == Enum.take(newest_first, 2)
+      assert page.(order: :newest, limit: 2, offset: 2) == Enum.slice(newest_first, 2, 2)
+      assert page.(order: :newest, limit: 2, offset: 4) == Enum.drop(newest_first, 4)
+      assert page.(limit: 2) == Enum.take(ids, 2)
+
+      assert Sessions.count_sessions() == 5
+      assert Sessions.count_sessions(kinds: ["coordinator"]) == 0
+    end
+
+    test "attention: true keeps the sessions that wait for someone" do
+      _quiet = create_session()
+      waiting = create_session()
+
+      for status <- ~w(starting running waiting_input),
+          do: {:ok, _} = Sessions.set_status(waiting.id, status)
+
+      assert [%{id: id}] = Sessions.list_sessions(attention: true)
+      assert id == waiting.id
+      assert Sessions.count_sessions(attention: true) == 1
+    end
   end
 
   describe "events" do

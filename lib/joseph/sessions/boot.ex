@@ -21,9 +21,25 @@ defmodule Joseph.Sessions.Boot do
         {:error, reason} -> Logger.warning("Coordinator not started: #{inspect(reason)}")
       end
     end
+
+    backfill_in_use()
   rescue
     # A database that has not been migrated yet should not stop the boot.
     error -> Logger.warning("Could not resume sessions: #{Exception.message(error)}")
+  end
+
+  # Sessions that closed before their model and effort were recorded get
+  # them now, where the harness still knows. It comes last and on its own,
+  # so that nothing it meets keeps the coordinator from starting.
+  defp backfill_in_use do
+    case Joseph.Sessions.backfill_in_use() do
+      0 -> :ok
+      count -> Logger.info("Recorded the model and effort of #{count} closed sessions")
+    end
+  rescue
+    error -> Logger.warning("Could not record models in use: #{Exception.message(error)}")
+  catch
+    :exit, reason -> Logger.warning("Could not record models in use: #{inspect(reason)}")
   end
 
   defp start_coordinator? do

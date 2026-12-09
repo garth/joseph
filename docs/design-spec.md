@@ -50,6 +50,7 @@ A session is the unit of everything: the coordinator conversation, each worker t
 
 - Any number of clients attach to any session at once: the web app, a phone, Claude Code or Codex over MCP, voice.
 - Terminal access is tmux-style multi-attach with an optional *take control* lock: one client types, others watch.
+- Copy and paste go through the server. A program that uses the mouse, as Claude Code does, selects and copies on the host, into a tmux paste buffer or with an OSC 52 sequence. The server sets tmux's `set-clipboard` to `on`, so both end up as a paste buffer, and tmux reports each new buffer to the control-mode client. The server reads the buffer and sends the text (1 MB at most) to the attached clients, which write it to the browser's clipboard, or hold it for the Copy button when the browser refuses. A paste is a message from the client with the text. The server asks tmux whether the pane has bracketed paste on, wraps the text in the marks if so, removes any end mark inside it and types it. No message or escape sequence asks a client for its clipboard, so a program can write to the user's clipboard and cannot read it. A watcher without control receives copies and cannot paste.
 - Presence records who is attached from which device; the coordinator uses it to choose how and when to reach the user.
 
 **Coordination rules.**
@@ -198,7 +199,7 @@ interrupts:
 
 `max_concurrent` is how many tasks may be in a turn at once; idle tasks and tasks waiting for input do not count, and `0` means no limit. A task that has to wait is created in status `queued` and starts by itself, in order of priority and then age. `start_task` answers with what happened (`started`, `queued`, `joined` or `ask`) and the rule that decided, and the same is written to the session's log as a `policy_decision` event.
 
-**Harness, model and effort.** Every session records the harness it runs in and the model and effort it was launched with. An empty model or effort means the choice was left to the harness. Where the harness reports what it is using, the session records that too, as `model_in_use` and `effort_in_use`; Claude Code reports both at the end of each turn. `list_tasks` and `get_task` return all five, with `default` standing for a choice left to the harness, and the web app shows them for every session, the coordinator included.
+**Harness, model and effort.** Every session records the harness it runs in and the model and effort it was launched with. An empty model or effort means the choice was left to the harness. Where the harness reports what it is using, the session records that too, as `model_in_use` and `effort_in_use`; Claude Code writes both on each reply in its transcript, and the server reads them from there every few seconds while a turn runs, at each turn boundary and once more when the session closes. A worker that does its task in one turn completes before the hook that ends a turn has run, so the turn boundaries alone would never show them. `list_tasks` and `get_task` return all five, with `default` standing for a choice left to the harness, and the web app shows them for every session, the coordinator included.
 
 `start_task` takes optional `harness`, `model` and `effort`. Each adapter lists the models and effort levels it takes, and the server checks a request against that list before it creates anything, so a value the harness does not take is an error that names the choices. What the request leaves out comes from `delegation.default_harness`, `default_model` and `default_effort`. The default model and effort belong to the default harness and are not carried over to another. The word `default` in a request asks for the harness's own choice in place of the policy's. `coordinator.harness`, `coordinator.model` and `coordinator.effort` set the same three for the coordinator's own session. A policy that names a model or effort its harness does not take is invalid.
 
@@ -276,6 +277,8 @@ Exactly one of `when`, `every` and `at` is needed, and so is the text below the 
 
 Joseph is a local MCP server over stdio. An agent launches `joseph mcp`, a thin bridge that connects to the running server over a Unix socket, so each agent gets its own MCP session and any number can be connected at once. There is no network MCP endpoint; remote use goes through the web app. The protocol layer is hand-written JSON-RPC, modelled on existing in-house Elixir MCP projects. Which tools a caller sees depends on its role.
 
+The bridge lasts as long as its agent and outlives the server. Claude Code does not start a stdio MCP server again once it has exited in an interactive session, so a bridge that ended with the server would leave the agent without Joseph's tools. When the socket goes, the bridge tries again every two seconds at most until it is back, and the new connection is the same session, because the token and the socket path do not change. A call made in the meantime waits up to a minute and is then answered with an error that says it was not made. A call that had been sent and not answered is answered with an error that says its outcome is unknown, and is never made a second time by the bridge. After connecting again the bridge sends `notifications/tools/list_changed`, since the server may have come back as a version with other tools, and the session's log gets a `bridge_reconnected` event. `joseph signal` and `joseph permission` wait up to thirty seconds for a server that is not there.
+
 | Group | Tools | Used by |
 | --- | --- | --- |
 | Tasks | `start_task`, `list_tasks`, `get_task`, `read_task_log`, `send_to_task`, `cancel_task`, `archive_task` | Coordinator, `ops` |
@@ -314,7 +317,7 @@ Each harness (Claude Code, Codex, Gemini CLI, OpenCode, a local model) sits behi
 | `transcript(opts)` | A window of the log the harness keeps of the conversation, as numbered entries (optional) |
 | `screen()` | What the agent's terminal shows now, and whether it is the agent's prompt or a dialog (optional) |
 | `options()` | The models and effort levels it can be launched with (optional) |
-| `in_use(data)` | The model and effort in use, read from what the harness sends at a turn boundary (optional) |
+| `in_use(data)` | The model and effort in use, read from what the harness sends at a turn boundary, or found by the adapter itself when `data` is empty (optional) |
 | `last_message(data)` | The text of the agent's last reply, read from what the harness sends when a turn ends (optional) |
 | `last_output()` | When the agent's terminal last showed anything new, for the check on a stalled turn (optional) |
 | `turn_failure(data)` | The kind of error and its text, read from what the harness sends when a turn fails (optional) |

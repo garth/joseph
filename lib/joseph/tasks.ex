@@ -193,9 +193,18 @@ defmodule Joseph.Tasks do
     end
   end
 
-  @doc "Lists tasks, oldest first. Options: `:status` and `:include_archived`."
+  @doc """
+  Lists tasks, oldest first. Options: `:status` and `:include_archived`,
+  and the others `Joseph.Sessions.list_sessions/1` takes, among them
+  `order: :newest`, `:limit` and `:offset` for one page of the list.
+  """
   def list_tasks(opts \\ []) do
     opts |> Keyword.put(:kinds, @task_kinds) |> Sessions.list_sessions()
+  end
+
+  @doc "How many tasks `list_tasks/1` would list with the same options."
+  def count_tasks(opts \\ []) do
+    opts |> Keyword.put(:kinds, @task_kinds) |> Sessions.count_sessions()
   end
 
   @doc "Fetches a task with its most recent events."

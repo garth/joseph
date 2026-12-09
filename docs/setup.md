@@ -117,7 +117,9 @@ Any browser that supports it offers to install Joseph as an app.
 
 ## Tell Joseph what to do
 
-The dashboard is a conversation with the coordinator. It does no work itself: it hands each piece of work to a task and reports back. What it says is shown as formatted Markdown. The list beside the conversation shows every task; a task's page has its terminal, its log, a box for sending it a message, and Cancel and Archive. Web addresses in the log are links. **Show archived tasks** above the list brings archived ones back into view.
+The dashboard is a conversation with the coordinator. It does no work itself: it hands each piece of work to a task and reports back. What it says is shown as formatted Markdown. The list beside the conversation shows the tasks, newest first and twenty to a page; a task's page has its terminal, its log, a box for sending it a message, and Cancel and Archive. Web addresses in the log are links. **Show archived tasks** above the list brings archived ones back into view.
+
+**Previous** and **Next** under the list turn the page, and between them the list says which tasks it shows, such as `21 to 40 of 57`. The page is in the address (`/?page=2`), so a reload or the back button returns to it. A task that waits for someone and is on another page is also listed above the page you are reading, so none of those is out of sight. A task on the page changes where it stands. A new task joins the first page at once; on a later page the list stays as you have it, and a line above it offers the new tasks.
 
 On a phone, and on any screen narrower than 1024 pixels, the task list is in a panel that slides in from the right. The button with the list icon at the top of the page opens it, and it shows a number when tasks are waiting for you. The cross, a tap outside the panel or Escape closes it. A request for your decision is shown above the conversation.
 
@@ -140,7 +142,7 @@ Every session runs in a harness (Claude Code is the only one so far), with a mod
 | `model claude-opus-5-5 (default)` | The choice was left to the harness, which reports this one. |
 | `model opus (claude-opus-5-5 in use)` | Launched with `opus`; the harness reports the full name. |
 
-Effort reads the same way. Claude Code reports what it is using at the end of each turn, so a session shows `default` until its first turn has ended. If you change the model in a session's terminal, the page follows at the end of the next turn.
+Effort reads the same way. Joseph reads both from the transcript Claude Code keeps, where each reply is written with the model and the effort it was made with. It looks every few seconds while a turn runs, so a session shows `default` only until its agent's first reply. If you change the model or the effort in a session's terminal, the page follows about half a minute after the next reply. When Joseph starts, it also fills in sessions that closed without these recorded, for as long as Claude Code still has their transcripts.
 
 To choose for one piece of work, say so in the conversation: "run this one on opus at high effort". The coordinator passes that to `start_task`. Claude Code takes the models `fable`, `opus`, `sonnet` and `haiku`, or a full model name beginning `claude-`, and the effort levels `low`, `medium`, `high`, `xhigh` and `max`. Anything else is refused before a session is made, and the coordinator tells you what the choices are. Joseph does not know which effort levels each model supports. Where a model lacks the level asked for, Claude Code picks its own, and the page shows both.
 
@@ -171,6 +173,16 @@ The coordinator gets a page of the log at a time, the latest entries first, with
 The task's page in the web app does not show this log. It shows the terminal and the events Joseph recorded.
 
 The terminal on a task's page is the agent's own. Any number of browsers can watch it. **Take control** makes yours the only one that can type and resize until you release it. Hold Shift to select text with the mouse when the program in the terminal is using the mouse itself.
+
+Copy and paste work with the browser's clipboard:
+
+- Claude Code uses the mouse itself. Drag over text in it and it copies the selection when you let go; Joseph passes the copy on to your browser's clipboard, and the bar above the terminal says how many characters were copied. Anything else a program in the terminal copies, to a tmux buffer or with an OSC 52 sequence, arrives the same way.
+- Shift and drag selects in the browser instead, and copies when you let go. So does a double click on a word where the program is not using the mouse. A selection made this way covers what is on screen and the scrollback the page holds; a full-screen program such as Claude Code keeps its own history, so scroll and select inside it without Shift.
+- Paste with the keyboard (Ctrl+V, or Cmd+V on a Mac), the browser's menu or the **Paste** button. A paste of several lines goes in as one piece when the program has asked for bracketed paste, as Claude Code and most shells do, so nothing runs until you press Enter. One paste can be up to 1 MB.
+- **Copy** on the bar copies the selection if there is one and otherwise the whole screen as it shows. On a phone, where you cannot drag over the terminal, use **Copy** for the screen and **Paste** for the clipboard.
+- Some browsers, Safari on an iPhone among them, only let a page write to the clipboard right after a tap. When that happens the button reads **Copy ready**: tap it and the text is on the clipboard. The same happens when the page was in the background at the time of the copy.
+
+A program in the terminal can put text on your clipboard but cannot read it. The clipboard is read only when you paste. tmux's paste buffers belong to Joseph's whole tmux server, so a copy made in one task's terminal also reaches the terminal of any other task you have open.
 
 ## Delegation policy: AGENTS.md
 
@@ -303,6 +315,16 @@ With `none`, say in the text of AGENTS.md, or in the conversation, what you want
 
 Agents open pull requests with `gh`, so it has to be installed and logged in (`gh auth login`, or a `GH_TOKEN` in the service's environment) for the user the service runs as, and that user has to be able to push to `origin`.
 
+## Health check
+
+`GET /health` answers `200` with `{"status":"ok"}` when the app is up and its database answers a query, and `503` with `{"status":"unavailable"}` when the database does not. It needs no login and says nothing about you, your sessions or the configuration, so a monitor or a script run after a deploy can call it:
+
+```sh
+curl -fsS http://127.0.0.1:4000/health
+```
+
+It is answered ahead of the request log, so a monitor that calls it every few seconds fills no log. There are no other names for it: `/healthz` and `/up` are not answered.
+
 ## Environment variables
 
 The NixOS module sets these from its options. Set them yourself when running a release or a checkout another way.
@@ -343,6 +365,17 @@ The NixOS module sets these from its options. Set them yourself when running a r
 - Agents run in a tmux server of Joseph's own. `tmux -L joseph attach` shows them from a terminal (`tmux -L joseph-dev attach` for a server started from a checkout).
 - The vault (`paths.vault`) holds what is worth keeping, each kind in a folder of its own. So far that is `workspaces/`, the named workspaces, `artefacts/`, what tasks handed over when they completed, and `schedules/`, the schedule files. Sync it or back it up with whatever you use; see [Restoring a server](#restoring-a-server).
 - Claude Code asks before working in a directory it has not seen. Joseph marks the scratch location, the vault's `workspaces/` folder and each listed repository as trusted in `~/.claude.json`, so workers do not wait at that question.
+
+## Restarting and updating the service
+
+The unit has `KillMode=process`, so a restart of `joseph.service` stops the server alone. The tmux server and the agents in it keep running, and so does each agent's `joseph mcp` bridge, which connects again when the socket is back. A coordinator or worker that was open before the restart carries on in the same conversation.
+
+- A tool call made while the server is down waits for it for up to a minute. After that the agent gets an error that says the call was not made, and it can call again later.
+- A call that was in the middle of being handled when the server was killed gets an error that says nobody knows whether it took effect. On an ordinary stop the server finishes and answers such a call first.
+- A hook that fires while the server is down (`joseph signal`, `joseph permission`) waits for up to thirty seconds. If the server stays down longer, a turn that ended in that time is not recorded as ended, and the session shows as running until its next message or until the report on a quiet task comes.
+- When a new version has other tools, the agent reads the list again after the bridge has connected. Its instructions are still the ones it was started with, so start a new conversation with the coordinator after an update that changes them.
+- Each time a bridge connects again, the session's log gets a `bridge_reconnected` entry. After a restart, look for it on the coordinator's page.
+- A session that was started by a version from before the bridge could reconnect loses its tools at the restart that installs this one, because its bridge is the old program. Start a new conversation with the coordinator after that one update.
 
 ## Restoring a server
 
