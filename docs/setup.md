@@ -218,7 +218,9 @@ The task's page in the web app does not show this log. It shows the terminal and
 
 ### The terminal
 
-The terminal on a task's page is the agent's own. Any number of browsers can watch it. **Take control** makes yours the only one that can type and resize until you release it. Hold Shift to select text with the mouse when the program in the terminal is using the mouse itself.
+The terminal on a task's page is the agent's own. Any number of browsers can watch it. A window on its own just types into it and sets its size. When another window is attached to the same task, the bar above the terminal says so and offers **Take control**, which makes yours the only window that can type and resize until you release it or the other windows leave; the others then show "Watching: another window has control".
+
+Below the terminal is a message box. Typing in the terminal sends keystrokes straight to the program, whatever it is doing, and nothing is recorded. A message sent from the box goes into the task's input queue instead: it is recorded in the log with your device, delivered when the agent is ready for it (during a turn if the agent can take it then, otherwise when the turn ends), and never dropped. On a phone the box is also the easier place to write a long message. Hold Shift to select text with the mouse when the program in the terminal is using the mouse itself.
 
 Copy and paste work with the browser's clipboard:
 
