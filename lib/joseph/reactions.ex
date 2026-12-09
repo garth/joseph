@@ -216,7 +216,7 @@ defmodule Joseph.Reactions do
         payload: %{
           emoji: emoji,
           message: message.seq,
-          quote: opening(message.payload["body"])
+          quote: opening(written(message))
         }
       })
     else
@@ -329,6 +329,18 @@ defmodule Joseph.Reactions do
     |> Enum.reject(fn {_key, value} -> value == nil end)
     |> Jason.OrderedObject.new()
     |> Jason.encode!(pretty: true)
+  end
+
+  # What the user wrote in a message. The body is what Joseph was given,
+  # which has the list of attachments after the text, so the text as it
+  # was written is used where the event kept it. A message that was files
+  # alone is told by their names.
+  defp written(%Event{payload: payload}) do
+    case {payload["text"], payload["attachments"]} do
+      {"", [_ | _] = files} -> Enum.map_join(files, ", ", &(&1["name"] || "a file"))
+      {text, _files} when is_binary(text) -> text
+      _ -> payload["body"]
+    end
   end
 
   # How a message began, which is enough to tell it from the others.

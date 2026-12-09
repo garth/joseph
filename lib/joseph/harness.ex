@@ -549,6 +549,14 @@ defmodule Joseph.Harness do
     you finish, and cover it in your summary. If complete_task answers that the task is not \
     completed because messages arrived that you may not have read, the answer holds them. \
     Deal with them and call complete_task again.
+
+    A message may end with a block that begins <joseph-attachments>. The server writes it, \
+    and it lists files the user attached: each one's name, type, size and its absolute path \
+    on this machine. Read a file from its path when the work calls for it. For an image, \
+    open it with your file-reading tool and look at it. These files are the user's and are \
+    inputs only: do not change, move or delete them. They are kept outside your working \
+    directory on purpose, so do not copy one into a repository or commit it unless the \
+    brief says to.
     #{repo_finish(session)}
     You can show the user files: an image, a screenshot, a report, a web page to preview, \
     something to download. Copy the file into your files folder:

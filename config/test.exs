@@ -50,6 +50,7 @@ config :joseph, :paths,
   scratch: Path.join(System.tmp_dir!(), "joseph-test/scratch"),
   workspaces: Path.join(System.tmp_dir!(), "joseph-test/workspaces"),
   files: Path.join(System.tmp_dir!(), "joseph-test/files"),
+  uploads: Path.join(System.tmp_dir!(), "joseph-test/uploads"),
   config: Path.join(System.tmp_dir!(), "joseph-test/config"),
   vault: Path.join(System.tmp_dir!(), "joseph-test/vault")
 

@@ -167,6 +167,45 @@ defmodule JosephWeb.DashboardTogetherTest do
     assert has_element?(view, "[id$=-reaction] .emoji", "👍")
   end
 
+  test "a reaction to a message with files quotes what the user wrote, and both show",
+       %{conn: conn, coordinator: coordinator} do
+    Joseph.AttachmentFixtures.clear_uploads_on_exit()
+
+    picture =
+      Joseph.AttachmentFixtures.attach(
+        coordinator.id,
+        "Login page.png",
+        Joseph.AttachmentFixtures.png()
+      )
+
+    notes = Joseph.AttachmentFixtures.attach(coordinator.id, "notes.txt", "to do")
+
+    send = fn body, files ->
+      {:ok, _} =
+        Sessions.send_input(coordinator.id, %{body: body, sender: "user", attachments: files})
+    end
+
+    # What Joseph is given has the list of files after the text. The quote
+    # is the text alone.
+    send.("Why is this button grey?", [picture])
+    {:ok, event} = Reactions.react_to_user(joseph(coordinator), "👀")
+    assert event.payload["quote"] == "Why is this button grey?"
+
+    # A message that is files alone is told by their names. The turn ends
+    # first, so that Joseph is given it.
+    :ok = Sessions.signal(coordinator.id, "turn_ended", nil)
+    send.("", [picture, notes])
+    {:ok, event} = Reactions.react_to_user(joseph(coordinator), "👍")
+    assert event.payload["quote"] == "Login page.png, notes.txt"
+
+    {:ok, view, _html} = live(conn, ~p"/")
+    assert shown?(view, "Why is this button grey?")
+    refute render(view) =~ "joseph-attachments"
+    assert has_element?(view, "#messages [id$=-attachments]")
+    assert has_element?(view, "[id$=-reaction] .emoji", "👀")
+    assert has_element?(view, "[id$=-reaction] .emoji", "👍")
+  end
+
   test "a card has its times, settings and progress note beside the two links", %{conn: conn} do
     task = running_session(%{name: "fix-login", harness: "claude-code"})
     {:ok, _} = Tasks.report_progress(task, "Half of the tests pass.")

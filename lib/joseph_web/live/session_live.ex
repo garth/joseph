@@ -6,9 +6,12 @@ defmodule JosephWeb.SessionLive do
 
   use JosephWeb, :live_view
 
+  import JosephWeb.AttachmentComponents
+
   alias Joseph.Sessions
   alias Joseph.Sessions.Session
   alias Joseph.Workspaces
+  alias JosephWeb.AttachmentUploads
   alias JosephWeb.TerminalChannel
 
   # Statuses in which the agent has a terminal to attach to.
@@ -35,6 +38,7 @@ defmodule JosephWeb.SessionLive do
         |> stream_configure(:events, dom_id: &"event-#{&1.seq}")
         |> stream(:events, events)
         |> load(session)
+        |> AttachmentUploads.init()
 
       {:ok, socket}
     else
@@ -189,7 +193,14 @@ defmodule JosephWeb.SessionLive do
         </section>
 
         <div class="grid gap-4 xl:grid-cols-[minmax(0,1fr)_26rem]">
-          <section class="min-w-0 space-y-3">
+          <%!-- Files dropped on the terminal or the message box are attached
+          to the message being written. --%>
+          <section
+            id="session-main"
+            phx-drop-target={@accepts_input? && @uploads.attachments.ref}
+            data-drop-label="Drop files to attach them"
+            class={["min-w-0 space-y-3", @accepts_input? && "attach-drop"]}
+          >
             <div
               :if={@terminal?}
               id={"terminal-#{@session.id}"}
@@ -245,8 +256,15 @@ defmodule JosephWeb.SessionLive do
               for={@form}
               id="input-form"
               phx-submit="send"
-              class="flex items-end gap-2"
+              data-has-attachments={@uploads.attachments.entries != []}
+              class="flex flex-wrap items-end gap-2"
             >
+              <.pending_attachments
+                id="attachments-pending"
+                upload={@uploads.attachments}
+                notice={@attachment_notice}
+              />
+              <.attach_button id="attach-files" for="attach-form" />
               <textarea
                 id="input-body"
                 name={@form[:body].name}
@@ -267,6 +285,12 @@ defmodule JosephWeb.SessionLive do
             >
               A message here is queued, recorded in the log and never dropped. Typing in the terminal goes straight to the program as keystrokes and is not recorded.
             </p>
+            <.attach_form
+              :if={@accepts_input?}
+              id="attach-form"
+              upload={@uploads.attachments}
+              box="input-body"
+            />
           </section>
 
           <section class="min-w-0 space-y-4">
@@ -372,20 +396,32 @@ defmodule JosephWeb.SessionLive do
 
   @impl true
   def handle_event("send", %{"message" => %{"body" => body}}, socket) do
-    case String.trim(body) do
-      "" ->
-        {:noreply, socket}
+    # White space alone is not a message, unless files are attached to it.
+    text = String.trim(body)
 
-      text ->
-        attrs = %{body: text, sender: "user", device: socket.assigns.current_device.id}
+    if text == "" and not AttachmentUploads.pending?(socket) do
+      {:noreply, socket}
+    else
+      id = socket.assigns.session.id
+      device = socket.assigns.current_device.id
 
-        socket =
-          case Sessions.send_input(socket.assigns.session.id, attrs) do
-            {:ok, _input} -> socket
-            {:error, reason} -> put_flash(socket, :error, "Not sent: #{inspect(reason)}")
-          end
+      send = fn attachments ->
+        Sessions.send_input(id, %{
+          body: text,
+          sender: "user",
+          device: device,
+          attachments: attachments
+        })
+      end
 
-        {:noreply, socket |> assign(:form, message_form()) |> push_event("composer:clear", %{})}
+      case AttachmentUploads.deliver(socket, id, device, send) do
+        # Nothing was sent, and the box keeps what was typed.
+        {:held, socket} ->
+          {:noreply, socket}
+
+        {_sent_or_failed, socket} ->
+          {:noreply, socket |> assign(:form, message_form()) |> push_event("composer:clear", %{})}
+      end
     end
   end
 
@@ -457,6 +493,7 @@ defmodule JosephWeb.SessionLive do
     socket
     |> assign(:session, session)
     |> assign(:terminal?, session.status in @live and session.harness != nil)
+    |> assign(:accepts_input?, session.status not in ~w(completed failed cancelled archived))
     |> assign(:attention_message, attention_message(session))
     |> assign(:note, latest_note(session))
     |> assign(:quiet_since, session_quiet_since(session))

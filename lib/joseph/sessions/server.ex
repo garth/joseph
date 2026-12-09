@@ -519,12 +519,17 @@ defmodule Joseph.Sessions.Server do
         device: input.device,
         chain_id: attrs[:chain_id],
         hop: attrs[:hop],
+        # With the reaction the input is, if it is one, and with the text
+        # as it was written and the files that came with it, when the body
+        # differs from that text.
         payload:
-          reaction_payload(attrs, %{
+          attrs
+          |> reaction_payload(%{
             input_seq: input.seq,
             body: input.body,
             idempotency_key: input.idempotency_key
           })
+          |> Joseph.Attachments.payload(attrs)
       })
 
     {input, %{state | next_input_seq: input.seq + 1}}

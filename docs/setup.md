@@ -63,6 +63,7 @@ Add the flake as an input of your host's flake and import the module:
 | `paths.scratch` | `/var/lib/joseph/scratch` | Where scratch areas are made. |
 | `paths.workspaces` | `/var/lib/joseph/workspaces` | Where git worktrees are made, and the clone each repository's direct lane works in. |
 | `paths.files` | `/var/lib/joseph/files` | Where each task's files area is made. The web app serves it at `/files`. |
+| `paths.uploads` | `/var/lib/joseph/uploads` | Where the files you attach to messages are kept. The web app serves them at `/uploads`. Keep it outside `paths.workspaces`, `paths.scratch` and every repository. See [Attaching files](#attaching-files). |
 | `paths.vault` | `/var/lib/joseph/vault` | The vault: what is worth keeping, each kind in a folder of its own. Point a sync or backup tool at it. |
 | `paths.config` | `/var/lib/joseph/config` | The folder that holds Joseph's `AGENTS.md`. |
 | `repos` | `{ }` | The repositories tasks may work on, by name. Each is the path of a checkout the user can write to, or a set with that `path` and a `mode`: `branch`, `direct` or `mixed`. See [Git modes](#git-modes). |
@@ -223,6 +224,38 @@ The waits are set in the server's configuration, in milliseconds or `nil` to tur
 A task can put files out for you to open: a screenshot, a report, a web page. Joseph shows them in the conversation: a picture appears in place and opens full screen over the conversation when you click or tap it (close it with the cross, Escape or a tap on the dark part; **Open original** there opens the file itself), a link to a picture opens it the same way, a page or a document is a link that opens in a new tab, and any other file is a download button. When a message has several pictures or links to pictures, the arrows at the sides and the left and right arrow keys step through them. Ctrl, Cmd or Shift with a click, or the middle button, opens a picture in a new tab. They are also listed under **Files** on the task's page. Each has an address of the form `https://<your address>/files/<task id>/<file name>`, which the agent prints in its terminal too. Only logged-in browsers can open them.
 
 The agent has a folder for this, apart from the folder it works in, so nothing is put out by accident. A page among the files is shown sandboxed: its scripts run, but it cannot use your login or reach the rest of the app. Links inside the folder are not served. The files stay after the task is archived, so the conversation can go on showing them; the bin beside **Files** on the task's page deletes them. A video among them can be moved about in as it plays.
+
+### Attaching files
+
+You can attach files to a message, on the dashboard and in the message box of a task's page. Press the paperclip beside the box to choose them; on a phone that offers the photo library, the camera and your files. You can also drop files on the conversation, or paste them into the box: a screenshot on the clipboard is attached, and so are files copied in a file manager. Pasting text still pastes text.
+
+Each file starts to upload at once and appears above the box with its name, its size and its progress. The cross beside it takes it off again. A message can be files with no text. It is not sent while a file is still uploading, and a file that was refused has to be taken off first. In the conversation your message shows its pictures small, and a click or tap opens one full screen; any other file is a button that downloads it.
+
+Joseph cannot open a file itself. It gets the name, type, size and place of each one, and passes the files to the task that does the work, which opens them from the server's disk. On a task's page the files go straight to that task.
+
+A message takes 10 files of up to 25 MB each, of any type. Three environment variables change that (set them through `environment` in the NixOS module):
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `JOSEPH_UPLOAD_MAX_MB` | `25` | The most megabytes in one file. |
+| `JOSEPH_UPLOAD_MAX_FILES` | `10` | The most files in one message. |
+| `JOSEPH_UPLOAD_TYPES` | any type | The extensions that are taken, separated by commas, such as `.png,.jpg,.pdf`. |
+
+The server checks all three, whatever the browser says.
+
+The files are kept in `paths.uploads` (`JOSEPH_UPLOADS_DIR`), each in a folder named after a random id, under a name the server makes from the one the file came with. They can be read by the account the server runs as and by nobody else, and are never executable. A file that is still uploading, or waiting for you to press send, is held the same way in `.staging` inside that directory, and never in `/tmp`. Only logged-in browsers can open `/uploads/...`. A PNG, JPEG, GIF, WebP or AVIF picture is shown as it is, and every other file, an HTML page or an SVG included, is only ever handed over as a download, so nothing you attach can run as a page of the app.
+
+Attachments are kept until you delete them, so the conversation can go on showing them. To clear them, delete the folders under `paths.uploads`, all of them or the older ones, and leave `.staging` alone:
+
+```sh
+find /var/lib/joseph/uploads -mindepth 1 -maxdepth 1 -type d ! -name .staging -mtime +90 -exec rm -r {} +
+```
+
+A message whose file has gone shows it as deleted, and Joseph is told so if it tries to pass the file on. The uploads are not in the vault, so whatever backs up the vault does not back them up; see [Restoring a server](#restoring-a-server).
+
+A proxy in front of the app needs no larger request size for this. Uploads travel over the app's WebSocket in pieces of 64 kB, which a limit on request bodies such as nginx's `client_max_body_size` does not count. The proxy does have to pass WebSockets, as it does for the rest of the app. If a browser has fallen back to long polling, each piece is sent as about 90 kB of a request, and the pieces of files that upload at the same moment can share one request: with the default of 10 files that stays under the 1 MB nginx allows by default. If you raise `JOSEPH_UPLOAD_MAX_FILES` above 12, raise `client_max_body_size` as well, by 90 kB for each file.
+
+Stashing a draft stashes its text only. Files waiting above the box stay there, and are lost if you close the page before sending.
 
 ### Artefacts
 
@@ -522,6 +555,7 @@ In each case the run is in the log and on the Schedules page, and the next run c
 | `/settings` | Notifications, the password, model and effort, how much you hear of tasks' progress, and logged-in browsers. |
 | `/login` | The login page. |
 | `/files/<session id>/<file>` | A file a task put out. |
+| `/uploads/<id>/<file>` | A file you attached to a message. |
 | `/health` | The health check, the only address that needs no login besides the login page. |
 
 ## Health check
@@ -549,6 +583,8 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `DATABASE_PATH` | The SQLite database file. Required in a release. |
 | `JOSEPH_SCRATCH_DIR`, `JOSEPH_WORKSPACES_DIR` | Where scratch areas and worktrees are made. |
 | `JOSEPH_FILES_DIR` | Where each task's files area is made. Agents see their own folder under the same name. |
+| `JOSEPH_UPLOADS_DIR` | Where the files attached to messages are kept. It must be outside the workspaces, the scratch areas and every repository, or the server refuses to store an attachment. |
+| `JOSEPH_UPLOAD_MAX_MB`, `JOSEPH_UPLOAD_MAX_FILES`, `JOSEPH_UPLOAD_TYPES` | The limits on attachments: megabytes in a file (25), files in a message (10) and the extensions taken (any). See [Attaching files](#attaching-files). |
 | `JOSEPH_VAULT_DIR` | The vault. |
 | `JOSEPH_DEFAULT_TIME_ZONE` | The IANA name of the zone to make a schedule in when no browser has reported one, such as `America/Toronto`. Without it such a schedule is refused until a zone is known. |
 | `JOSEPH_CONFIG_DIR` | The folder that holds `AGENTS.md`. |
@@ -576,6 +612,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 - The database holds sessions, their logs, devices and push subscriptions, stashed drafts, the model and effort chosen under **Settings**, and each schedule's last and next run. Back it up with whatever you use.
 - Agents run in a tmux server kept for them. `tmux -L joseph attach` shows them from a terminal (`tmux -L joseph-dev attach` for a server started from a checkout).
 - The vault (`paths.vault`) holds what is worth keeping, each kind in a folder of its own. So far that is `workspaces/`, the named workspaces, `artefacts/`, what tasks handed over when they completed, and `schedules/`, the schedule files. Sync it or back it up with whatever you use; see [Restoring a server](#restoring-a-server).
+- The uploads location (`paths.uploads`) holds the files you attached to messages, one folder for each. Nothing removes them; see [Attaching files](#attaching-files) for how to clear them. It is outside the vault, so back it up separately if you want the attachments kept.
 - Claude Code asks before working in a directory it has not seen. The server marks the scratch location, the vault's `workspaces/` folder and each listed repository as trusted in `~/.claude.json`, so workers do not wait at that question.
 
 ## Restarting and updating the service
@@ -598,6 +635,7 @@ The server makes no backups of its own, so a rebuilt server has what you bring b
 | The machine and the service's settings | Your host's flake | `nixos-rebuild`, or `nixos-anywhere` on a new machine. |
 | Schedules, named workspaces, artefacts | The vault (`paths.vault`) | From the tool you sync or back the vault up with. Restore the directory before starting the service, or while it runs: schedule files are picked up as they arrive. |
 | `AGENTS.md` | The config folder (`paths.config`) | From your own copy. Keeping the folder in a git repository with a remote is the simplest. Without the file, the starter policy applies. |
+| Files attached to messages | The uploads location (`paths.uploads`) | From a backup of the directory, if you make one. Without it, restored conversations name their attachments and show them as deleted. |
 | Sessions, logs, logged-in devices, stashed drafts, the choices under **Settings** | The database (`paths.database`) | From a backup of the file. Without one the server starts empty, and you log in again with `joseph login`. |
 
 Schedules need only the vault. Each file is the whole of its schedule, so they are back as soon as the files are, whether or not the database was restored. If nothing syncs or backs up the vault, the schedules are lost with the machine.
