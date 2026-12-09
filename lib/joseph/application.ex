@@ -26,7 +26,7 @@ defmodule Joseph.Application do
       {Joseph.MCP.Server, socket: Joseph.MCP.socket_path()}
     ]
 
-    children = children ++ sweeper() ++ notifier() ++ [JosephWeb.Endpoint]
+    children = children ++ sweeper() ++ notifier() ++ scheduler() ++ [JosephWeb.Endpoint]
 
     # See https://hexdocs.pm/elixir/Supervisor.html
     # for other strategies and supported options
@@ -48,6 +48,15 @@ defmodule Joseph.Application do
       [{Task.Supervisor, name: Joseph.Push.TaskSupervisor}, Joseph.Push.Notifier]
     else
       []
+    end
+  end
+
+  # The scheduler looks for schedules that are due this often. Tests fire
+  # them themselves.
+  defp scheduler do
+    case :joseph |> Application.get_env(:schedules, []) |> Keyword.get(:tick, 1_000) do
+      nil -> []
+      tick -> [{Joseph.Schedules.Scheduler, tick}]
     end
   end
 

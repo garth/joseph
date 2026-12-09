@@ -60,6 +60,15 @@ defmodule JosephWeb.Layouts do
           </.link>
           <div class="ml-auto flex items-center gap-1">
             <.link
+              navigate={~p"/schedules"}
+              id="nav-schedules"
+              title="Schedules"
+              class="grid size-9 place-items-center rounded-md text-base-content/70 transition hover:bg-base-200 hover:text-base-content"
+            >
+              <.icon name="hero-clock" class="size-5" />
+              <span class="sr-only">Schedules</span>
+            </.link>
+            <.link
               navigate={~p"/settings"}
               id="nav-settings"
               title="Settings"

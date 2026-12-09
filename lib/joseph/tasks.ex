@@ -92,7 +92,7 @@ defmodule Joseph.Tasks do
             model: settings.model,
             effort: settings.effort,
             parent_id: caller.id,
-            origin: sender(caller),
+            origin: attrs[:origin] || sender(caller),
             priority: attrs[:priority] || 0,
             config_version: policy.version
           }

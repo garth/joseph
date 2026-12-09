@@ -66,7 +66,21 @@ defmodule JosephWeb.Auth do
         {:halt, Phoenix.LiveView.redirect(socket, to: ~p"/login")}
 
       device ->
+        device = time_zone(device, socket)
         {:cont, socket |> Phoenix.Component.assign(:current_device, device) |> track(params)}
+    end
+  end
+
+  # The browser sends its time zone when a page connects (`time_zone` in
+  # the connect params, set in app.js). A name the zone database does not
+  # know is dropped, and the device keeps the zone it had.
+  defp time_zone(device, socket) do
+    with true <- Phoenix.LiveView.connected?(socket),
+         %{"time_zone" => zone} <- Phoenix.LiveView.get_connect_params(socket),
+         {:ok, device} <- Auth.report_time_zone(device, zone) do
+      device
+    else
+      _ -> device
     end
   end
 
@@ -80,9 +94,15 @@ defmodule JosephWeb.Auth do
     end
 
     Phoenix.LiveView.attach_hook(socket, :visibility, :handle_event, fn
-      "visibility", %{"visible" => visible?}, socket when is_boolean(visible?) ->
+      # The same event carries the browser's zone again, since a laptop or
+      # a phone can change zone while a page stays open.
+      "visibility", %{"visible" => visible?} = params, socket when is_boolean(visible?) ->
         JosephWeb.Presence.set_visible(device_id, visible?)
-        {:halt, socket}
+
+        case Auth.report_time_zone(socket.assigns.current_device, params["time_zone"]) do
+          {:ok, device} -> {:halt, Phoenix.Component.assign(socket, :current_device, device)}
+          {:error, _} -> {:halt, socket}
+        end
 
       _event, _params, socket ->
         {:cont, socket}
