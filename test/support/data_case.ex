@@ -8,10 +8,8 @@ defmodule Joseph.DataCase do
 
   Finally, if the test case interacts with the database,
   we enable the SQL sandbox, so changes done to the database
-  are reverted at the end of every test. If you are using
-  PostgreSQL, you can even run database tests asynchronously
-  by setting `use Joseph.DataCase, async: true`, although
-  this option is not recommended for other databases.
+  are reverted at the end of every test. The database is SQLite,
+  which has one writer, so these tests cannot be `async: true`.
   """
 
   use ExUnit.CaseTemplate
@@ -36,6 +34,13 @@ defmodule Joseph.DataCase do
   Sets up the sandbox based on the test tags.
   """
   def setup_sandbox(tags) do
+    # SQLite has one writer. A test holds its transaction open until it
+    # ends, so a second test that writes at the same time waits for the
+    # lock and fails with "Database busy" when the machine is slow.
+    if tags[:async] do
+      raise "tests that use the database cannot be async: SQLite has one writer"
+    end
+
     pid = Ecto.Adapters.SQL.Sandbox.start_owner!(Joseph.Repo, shared: not tags[:async])
     # Wrong passwords in one test must not hold up logging in in the next.
     Joseph.Auth.Throttle.succeeded()

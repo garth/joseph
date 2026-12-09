@@ -14,8 +14,7 @@ defmodule Joseph.TerminalTest do
     dir = Path.join(System.tmp_dir!(), "joseph-term-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
     :ok = Tmux.start(session, ["env", "PS1=$ ", "sh"], dir, %{})
-    # Time for the shell to print its prompt.
-    Process.sleep(200)
+    wait_for_prompt(session)
 
     on_exit(fn ->
       Tmux.kill(session)
@@ -73,9 +72,11 @@ defmodule Joseph.TerminalTest do
       Terminal.input(
         id,
         "a",
-        "printf '\\033[?1049h\\033[?1000h\\033[?1006h\\033[?2004hFULL'; read x\r"
+        "printf '\\033[?1049h\\033[?1000h\\033[?1006h\\033[?2004hFU%s' LL; read x\r"
       )
 
+    # The word is in two parts in the command, so that this waits for the
+    # program to print it and not for the shell to echo the command.
     output_with(id, "FULL")
 
     assert {:ok, %{snapshot: snapshot}} = Terminal.attach(id, "b")
@@ -84,6 +85,38 @@ defmodule Joseph.TerminalTest do
     assert snapshot =~ "\e[?1006h"
     assert snapshot =~ "\e[?2004h"
     assert snapshot =~ "FULL"
+  end
+
+  test "a snapshot is of one moment, while the program goes on changing the screen", %{id: id} do
+    {:ok, _} = Terminal.attach(id, "a")
+
+    # A program that goes to the alternate screen and back without a
+    # pause. It is in a file so that the shell's echo of the command does
+    # not hold the words that tell the two screens apart.
+    script =
+      Path.join(System.tmp_dir!(), "joseph-term-flip-#{System.unique_integer([:positive])}")
+
+    on_exit(fn -> File.rm(script) end)
+
+    File.write!(script, """
+    printf 'ORDINARY\\n'
+    while :; do
+      printf '\\033[?1049hALTERNATE'
+      printf '\\033[?1049l'
+    done
+    """)
+
+    :ok = Terminal.input(id, "a", "sh #{script}\r")
+    output_with(id, "ALTERNATE")
+
+    for n <- 1..100 do
+      assert {:ok, %{snapshot: snapshot}} = Terminal.attach(id, "again-#{n}")
+      alternate? = snapshot =~ "\e[?1049h"
+
+      # The modes and the text are those of the same screen.
+      if snapshot =~ "ALTERNATE", do: assert(alternate?)
+      if snapshot =~ "ORDINARY", do: refute(alternate?)
+    end
   end
 
   test "input of any length and any bytes arrives intact", %{id: id} do

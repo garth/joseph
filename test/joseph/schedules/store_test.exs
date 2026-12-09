@@ -69,13 +69,13 @@ defmodule Joseph.Schedules.StoreTest do
     store = start(opts)
 
     put(dir, "nightly.md", @good)
-    assert_receive {:schedules_changed, %{added: ["nightly"]}}, 2_000
+    assert_receive {:schedules_changed, %{added: ["nightly"]}}, 10_000
 
     put(dir, "nightly.md", "---\nevery: 12h\n---\nDo the thing.\n")
-    assert_receive {:schedules_changed, %{changed: ["nightly"]}}, 2_000
+    assert_receive {:schedules_changed, %{changed: ["nightly"]}}, 10_000
 
     File.rm!(Path.join(dir, "nightly.md"))
-    assert_receive {:schedules_changed, %{removed: ["nightly"]}}, 2_000
+    assert_receive {:schedules_changed, %{removed: ["nightly"]}}, 10_000
     assert Store.list(store) == []
   end
 

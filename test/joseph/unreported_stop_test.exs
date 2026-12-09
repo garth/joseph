@@ -199,12 +199,20 @@ defmodule Joseph.UnreportedStopTest do
 
   describe "the moment allowed after a turn ends" do
     test "a turn that starts within it is no stop", %{task: task} do
-      Application.put_env(:joseph, :unreported_stop_grace, 60)
+      # Longer than the test, so that the moment ends only when the test
+      # says so, however slow the machine is.
+      Application.put_env(:joseph, :unreported_stop_grace, 60_000)
+      :ok = stop(task)
+      [{pid, _}] = Registry.lookup(Joseph.Sessions.Registry, task.id)
+      %{status_seq: ended} = :sys.get_state(pid)
 
       # A reply typed in while the turn was ending starts the next one.
-      :ok = stop(task)
       :ok = Sessions.signal(task.id, "turn_started")
-      Process.sleep(120)
+
+      # The moment is over. The check was for the turn that ended.
+      send(pid, {:unreported_stop, ended, @question})
+      # Any call is answered after the check has been made.
+      Sessions.pending_permissions(task.id)
 
       assert Sessions.get_session(task.id).status == "running"
       assert stops(task) == []
@@ -212,14 +220,20 @@ defmodule Joseph.UnreportedStopTest do
     end
 
     test "after it, a worker that is still idle is reminded", %{task: task} do
-      Application.put_env(:joseph, :unreported_stop_grace, 30)
+      Application.put_env(:joseph, :unreported_stop_grace, 50)
 
       :ok = stop(task)
-      assert Sessions.get_session(task.id).status == "idle"
 
       nudge = Server.nudge()
-      assert_receive {:harness, :send, _, ^nudge}, 500
+      assert_receive {:harness, :send, _, ^nudge}, 5_000
       assert stops(task) == ["reminded"]
+
+      # The reminder waited for the moment to pass. The two clocks are not
+      # the same one, so a little less than the whole of it is enough.
+      events = Sessions.list_events(task.id)
+      ended = Enum.find(events, &match?(%{payload: %{"reason" => "turn_ended"}}, &1))
+      reminded = Enum.find(events, &(&1.type == "stopped_without_report"))
+      assert DateTime.diff(reminded.inserted_at, ended.inserted_at, :millisecond) >= 40
     end
 
     test "is made again after a restart of the session's process", %{task: task} do
@@ -236,7 +250,7 @@ defmodule Joseph.UnreportedStopTest do
       assert Sessions.pending_permissions(task.id) == []
 
       nudge = Server.nudge()
-      assert_receive {:harness, :send, _, ^nudge}, 500
+      assert_receive {:harness, :send, _, ^nudge}, 5_000
       assert stops(task) == ["reminded"]
     end
   end
@@ -256,6 +270,10 @@ defmodule Joseph.UnreportedStopTest do
           do: type
     end
 
+    # A time for the terminal's last output that is new whenever the check
+    # is made, however slow the machine is.
+    defp just_now, do: DateTime.add(DateTime.utc_now(), 60, :second)
+
     setup do
       Application.put_env(:joseph, :stall_after, 40)
       :ok
@@ -266,8 +284,10 @@ defmodule Joseph.UnreportedStopTest do
       Fake.output_at(DateTime.add(DateTime.utc_now(), -900, :second))
 
       # The log has not been quiet for long enough yet.
+      Application.put_env(:joseph, :stall_after, 60_000)
       assert check(task).attention == nil
 
+      Application.put_env(:joseph, :stall_after, 40)
       Process.sleep(60)
       assert %Session{status: "running", attention: "stalled"} = check(task)
       assert check(task).attention == "stalled"
@@ -281,9 +301,8 @@ defmodule Joseph.UnreportedStopTest do
 
     test "is not marked while its terminal still shows something new",
          %{coordinator: coordinator, task: task} do
-      Fake.output_at(DateTime.utc_now())
       Process.sleep(60)
-      Fake.output_at(DateTime.utc_now())
+      Fake.output_at(just_now())
 
       assert check(task).attention == nil
       assert reports(coordinator) == []
@@ -303,7 +322,7 @@ defmodule Joseph.UnreportedStopTest do
       Process.sleep(60)
       assert check(task).attention == "stalled"
 
-      Fake.output_at(DateTime.utc_now())
+      Fake.output_at(just_now())
       assert check(task).attention == nil
 
       Fake.output_at(old)

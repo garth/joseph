@@ -13,7 +13,7 @@ defmodule Joseph.MCP.BridgeTest do
     stop_sessions_on_exit()
     coordinator = running_session(%{kind: "coordinator", name: "coordinator"})
     worker = running_session(%{parent_id: coordinator.id})
-    socket = Path.join(System.tmp_dir!(), "joseph-#{System.unique_integer([:positive])}.sock")
+    socket = socket_path()
     %{worker: worker, socket: socket}
   end
 
