@@ -122,11 +122,24 @@ defmodule JosephWeb.DashboardLive do
               id={id}
               class={["flex", message.who == :user && "justify-end"]}
             >
-              <div class={[
-                "max-w-[85%] rounded-2xl px-3.5 py-2 text-sm leading-relaxed shadow-xs",
-                message.who == :user && "rounded-br-sm bg-primary text-primary-content",
-                message.who == :joseph && "rounded-bl-sm bg-base-200"
-              ]}>
+              <%!-- A message from Joseph has its left edge in the colour of
+              the project it is about, and the project's name above it. --%>
+              <div
+                data-projects={message.who == :joseph && Enum.join(message.projects, " ")}
+                style={project_bar_style(message.projects)}
+                class={[
+                  "max-w-[85%] rounded-2xl py-2 pr-3.5 text-sm leading-relaxed shadow-xs",
+                  message.who == :user && "rounded-br-sm bg-primary pl-3.5 text-primary-content",
+                  message.who == :joseph && "project-bar rounded-bl-sm bg-base-200 pl-4.5"
+                ]}
+              >
+                <p
+                  :if={message.projects != []}
+                  id={"#{id}-projects"}
+                  class="mb-1 flex flex-wrap items-center gap-x-2.5 text-[11px] font-medium leading-4 text-base-content/70"
+                >
+                  <.project :for={name <- message.projects} name={name} />
+                </p>
                 <%!-- The text stays on one line with its tags: the paragraph keeps
                 white space, so a line break here would show as padding. --%>
                 <p
@@ -202,9 +215,10 @@ defmodule JosephWeb.DashboardLive do
               Needs your decision
             </h2>
             <.permission
-              :for={{event, name} <- @permissions}
+              :for={{event, name, project} <- @permissions}
               event={event}
               session_name={name}
+              project={project}
             />
           </section>
 
@@ -275,12 +289,15 @@ defmodule JosephWeb.DashboardLive do
               <div
                 :for={{id, task} <- @streams.tasks}
                 id={id}
-                class="group rounded-xl bg-base-100 ring-1 ring-base-300 transition hover:-translate-y-px hover:shadow-md hover:ring-primary/40"
+                data-project={task.project}
+                title={project_title(task.project)}
+                style={project_bar_style(task.project)}
+                class="project-bar group rounded-xl bg-base-100 ring-1 ring-base-300 transition hover:-translate-y-px hover:shadow-md hover:ring-primary/40"
               >
                 <.link
                   id={"#{id}-link"}
                   navigate={~p"/sessions/#{task.session.id}"}
-                  class="block rounded-xl p-3"
+                  class="block rounded-xl py-3 pl-4 pr-3"
                 >
                   <%!-- The terminal icon marks the card as the way to the task's
                   terminal, as on the link to Joseph's own. --%>
@@ -295,7 +312,14 @@ defmodule JosephWeb.DashboardLive do
                     <.status status={task.session.status} attention={task.session.attention} />
                   </div>
                   <p class="mt-1 flex items-center gap-1.5 truncate text-xs text-base-content/60">
-                    <.icon name="hero-folder-mini" class="size-3.5 shrink-0" />
+                    <%!-- The folder is in the project's colour, which the
+                    name beside it explains. --%>
+                    <span
+                      class="inline-flex shrink-0"
+                      style={task.project && "color: #{project_colour(task.project)}"}
+                    >
+                      <.icon name="hero-folder-mini" class="size-3.5" />
+                    </span>
                     <span class="truncate">{task.workspace || "no workspace"}</span>
                     <.clock id={"#{id}-at"} at={task.session.created_at} class="ml-auto shrink-0" />
                   </p>
@@ -308,7 +332,7 @@ defmodule JosephWeb.DashboardLive do
                     <span class="truncate">{settings_label(task.session)}</span>
                   </p>
                 </.link>
-                <p :if={task.session.pr_url} class="flex border-t border-base-300 px-3 py-2">
+                <p :if={task.session.pr_url} class="flex border-t border-base-300 py-2 pl-4 pr-3">
                   <.pr_link id={"#{id}-pr"} url={task.session.pr_url} />
                 </p>
               </div>
@@ -512,7 +536,7 @@ defmodule JosephWeb.DashboardLive do
     permissions =
       for event <- Sessions.open_permissions() do
         session = Sessions.get_session(event.session_id)
-        {event, session_title(session)}
+        {event, session_title(session), Joseph.Projects.of(session)}
       end
 
     assign(socket, :permissions, permissions)
@@ -521,12 +545,33 @@ defmodule JosephWeb.DashboardLive do
   # The parts of the coordinator's log that are the conversation: what the
   # user sent and what the coordinator said to the user.
   defp message(%{type: "input_queued", sender: "user"} = event),
-    do: %{id: event.seq, who: :user, text: payload(event, "body"), at: event.inserted_at}
+    do: %{
+      id: event.seq,
+      who: :user,
+      text: payload(event, "body"),
+      at: event.inserted_at,
+      projects: []
+    }
 
   defp message(%{type: "user_notified"} = event),
-    do: %{id: event.seq, who: :joseph, text: payload(event, "message"), at: event.inserted_at}
+    do: %{
+      id: event.seq,
+      who: :joseph,
+      text: payload(event, "message"),
+      at: event.inserted_at,
+      projects: projects(event)
+    }
 
   defp message(_event), do: nil
+
+  # The projects a message from Joseph is about. A message from before
+  # messages carried them has none.
+  defp projects(event) do
+    case event.payload["projects"] || event.payload[:projects] do
+      names when is_list(names) -> Enum.filter(names, &is_binary/1)
+      _ -> []
+    end
+  end
 
   # A payload has string keys when read from the database and atom keys
   # when the event has just been written.
@@ -535,7 +580,13 @@ defmodule JosephWeb.DashboardLive do
   end
 
   defp task(%Session{} = session) do
-    %{session: session, workspace: workspace_label(Workspaces.get(session.workspace_id))}
+    workspace = Workspaces.get(session.workspace_id)
+
+    %{
+      session: session,
+      workspace: workspace_label(workspace),
+      project: Joseph.Projects.of(workspace)
+    }
   end
 
   defp message_form, do: to_form(%{"body" => ""}, as: :message)

@@ -16,6 +16,7 @@ defmodule Joseph.Tasks do
   alias Joseph.Artefacts
   alias Joseph.Harness
   alias Joseph.Policy
+  alias Joseph.Projects
   alias Joseph.Sessions
   alias Joseph.Sessions.Session
   alias Joseph.Tasks.Dispatcher
@@ -367,12 +368,21 @@ defmodule Joseph.Tasks do
   @doc """
   Records `message` for the user as a `user_notified` event in the
   coordinator's log. Only the coordinator contacts the user.
+
+  `about` says which projects the message is about, as a list of task IDs,
+  task names and project names (see `Joseph.Projects.about/1`). An empty
+  list means none. Left out, the projects are worked out from the turn
+  (`Joseph.Projects.inferred/1`). The event holds them as `projects`, and
+  the web app colours the message by them.
   """
-  def notify_user(%Session{kind: "coordinator"} = caller, message) when is_binary(message) do
+  def notify_user(%Session{kind: "coordinator"} = caller, message, about \\ nil)
+      when is_binary(message) do
+    projects = if about == nil, do: Projects.inferred(caller), else: Projects.about(about)
+
     Sessions.append_event(caller.id, %{
       type: "user_notified",
       sender: sender(caller),
-      payload: %{message: message}
+      payload: %{message: message, projects: projects}
     })
   end
 

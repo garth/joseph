@@ -160,6 +160,7 @@ defmodule JosephWeb.JosephComponents do
   """
   attr :event, :map, required: true
   attr :session_name, :string, default: nil
+  attr :project, :string, default: nil
 
   def permission(assigns) do
     assigns = assign(assigns, :key, "#{assigns.event.session_id}-#{assigns.event.seq}")
@@ -167,7 +168,13 @@ defmodule JosephWeb.JosephComponents do
     ~H"""
     <div
       id={"permission-#{@key}"}
-      class="rounded-lg bg-warning/10 ring-1 ring-warning/40 p-3 space-y-2"
+      data-project={@project}
+      title={project_title(@project)}
+      style={project_bar_style(@project)}
+      class={[
+        "rounded-lg bg-warning/10 ring-1 ring-warning/40 p-3 space-y-2",
+        @project && "project-bar pl-4"
+      ]}
     >
       <div class="flex items-center gap-2 text-sm font-medium">
         <.icon name="hero-shield-exclamation" class="size-4 text-warning" />
@@ -280,6 +287,60 @@ defmodule JosephWeb.JosephComponents do
       [_, number] -> "Pull request ##{number}"
       nil -> "Pull request"
     end
+  end
+
+  @doc """
+  The style that gives an element with the `project-bar` class its left
+  edge in the colours of `projects`: a project's name, a list of names, or
+  `nil`. One project is one colour. Several share the edge in equal bands,
+  from the top, and no more than four are shown. With no project there is
+  no style, and the edge is grey.
+  """
+  def project_bar_style(nil), do: nil
+  def project_bar_style([]), do: nil
+  def project_bar_style(name) when is_binary(name), do: project_bar_style([name])
+
+  def project_bar_style(names) when is_list(names) do
+    colours = names |> Enum.map(&project_colour/1) |> Enum.uniq() |> Enum.take(4)
+    share = 100 / length(colours)
+
+    bands =
+      colours
+      |> Enum.with_index()
+      |> Enum.map_join(", ", fn {colour, index} ->
+        "#{colour} #{Float.round(index * share, 2)}% #{Float.round((index + 1) * share, 2)}%"
+      end)
+
+    "--project-bar: linear-gradient(to bottom, #{bands})"
+  end
+
+  @doc "The CSS colour of the project called `name`."
+  def project_colour(name), do: "var(--project-#{Joseph.Projects.colour(name)})"
+
+  @doc """
+  What says in words which projects an element's colours stand for, as a
+  `title`: `Project: joseph`. `nil` when there are none.
+  """
+  def project_title(nil), do: nil
+  def project_title([]), do: nil
+  def project_title(name) when is_binary(name), do: "Project: #{name}"
+  def project_title([name]), do: project_title(name)
+  def project_title(names), do: "Projects: #{Enum.join(names, ", ")}"
+
+  @doc "A project's name beside a dot in its colour."
+  attr :name, :string, required: true
+
+  def project(assigns) do
+    ~H"""
+    <span
+      data-project={@name}
+      title={project_title(@name)}
+      class="inline-flex min-w-0 items-center gap-1"
+    >
+      <span class="size-2 shrink-0 rounded-full" style={"background-color: #{project_colour(@name)}"} />
+      <span class="truncate">{@name}</span>
+    </span>
+    """
   end
 
   @doc "A workspace in a few words: the repository and branch, or the kind of area."
