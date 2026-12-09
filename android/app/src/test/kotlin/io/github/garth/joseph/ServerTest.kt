@@ -1,0 +1,91 @@
+package io.github.garth.joseph
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Test
+
+class ServerTest {
+    private val server = Server("https://joseph.example")
+
+    @Test
+    fun `the app opens on the server's first page`() {
+        assertEquals("https://joseph.example/", server.start)
+        assertEquals("https://joseph.example/", Server("https://joseph.example/").start)
+    }
+
+    @Test
+    fun `the origin leaves out a port that is the scheme's own`() {
+        assertEquals("https://joseph.example", Server("https://Joseph.Example:443/").origin)
+        assertEquals("https://joseph.example:8443", Server("https://joseph.example:8443").origin)
+        assertEquals("http://localhost:4000", Server("http://localhost:4000").origin)
+    }
+
+    @Test
+    fun `an address that is not a web address is refused`() {
+        assertThrows(IllegalArgumentException::class.java) { Server("joseph.example") }
+        assertThrows(IllegalArgumentException::class.java) { Server("ftp://joseph.example") }
+    }
+
+    @Test
+    fun `the server's own pages stay in the app`() {
+        assertEquals(Destination.APP, server.destination("https://joseph.example/"))
+        assertEquals(Destination.APP, server.destination("https://joseph.example/sessions/1?page=2#log"))
+        assertEquals(Destination.APP, server.destination("https://JOSEPH.example:443/files/1/report.html"))
+    }
+
+    @Test
+    fun `any other web page goes to the browser`() {
+        assertEquals(Destination.OUTSIDE, server.destination("https://example.org/"))
+        // The same host by another scheme or port is another place.
+        assertEquals(Destination.OUTSIDE, server.destination("http://joseph.example/"))
+        assertEquals(Destination.OUTSIDE, server.destination("https://joseph.example:8443/"))
+        // A host that only begins or ends like the server's.
+        assertEquals(Destination.OUTSIDE, server.destination("https://joseph.example.evil.test/"))
+        assertEquals(Destination.OUTSIDE, server.destination("https://notjoseph.example/"))
+        assertEquals(Destination.OUTSIDE, server.destination("https://joseph.example@evil.test/"))
+    }
+
+    @Test
+    fun `links for other apps are handed over`() {
+        assertEquals(Destination.OUTSIDE, server.destination("mailto:someone@example.org"))
+        assertEquals(Destination.OUTSIDE, server.destination("tel:+441234567890"))
+    }
+
+    @Test
+    fun `everything else is dropped`() {
+        assertEquals(Destination.NOWHERE, server.destination("javascript:alert(1)"))
+        assertEquals(Destination.NOWHERE, server.destination("file:///data/data/app/cookies"))
+        assertEquals(Destination.NOWHERE, server.destination("intent://scan/#Intent;scheme=zxing;end"))
+        assertEquals(Destination.NOWHERE, server.destination("content://media/external/file/1"))
+        assertEquals(Destination.NOWHERE, server.destination("not a link"))
+        assertEquals(Destination.NOWHERE, server.destination(""))
+    }
+
+    @Test
+    fun `a shared file's address is read back as its share and place`() {
+        val url = server.shareUrl("abc123", 2)
+        assertEquals("https://joseph.example/.joseph-app/share/abc123/2", url)
+        assertEquals("abc123" to 2, server.shareRequest("/.joseph-app/share/abc123/2"))
+    }
+
+    @Test
+    fun `no other path is a shared file's`() {
+        assertNull(server.shareRequest(null))
+        assertNull(server.shareRequest("/"))
+        assertNull(server.shareRequest("/files/abc123/2"))
+        assertNull(server.shareRequest("/.joseph-app/share/abc123"))
+        assertNull(server.shareRequest("/.joseph-app/share/abc123/two"))
+        assertNull(server.shareRequest("/.joseph-app/share/abc123/-1"))
+        assertNull(server.shareRequest("/.joseph-app/share//0"))
+        assertNull(server.shareRequest("/.joseph-app/share/abc123/0/extra"))
+    }
+
+    @Test
+    fun `the app adds its name to the browser's`() {
+        assertEquals(
+            "Mozilla/5.0 (Linux; Android 17) Chrome/140.0 Mobile Safari/537.36 JosephAndroid/0.1.0",
+            Server.userAgent("Mozilla/5.0 (Linux; Android 17) Chrome/140.0 Mobile Safari/537.36", "0.1.0"),
+        )
+    }
+}

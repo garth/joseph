@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Light by day and dark by night, as the phone is set. The web app
+         follows the same setting through prefers-color-scheme. -->
+    <style name="Theme.Joseph" parent="@android:style/Theme.DeviceDefault.DayNight">
+        <item name="android:windowActionBar">false</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowBackground">@color/surface</item>
+    </style>
+</resources>

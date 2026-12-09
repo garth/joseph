@@ -158,6 +158,42 @@ Every page needs a logged-in device, except the login page.
 - Tasks and Joseph's messages are coloured by project (see [Projects and their colours](#joseph-and-the-delegation-policy)).
 - The app follows the device's light or dark setting.
 
+## Android app
+
+*Phase 1 of the app is built: the wrapper. The rest is planned, and each part has an issue, listed below.* The app and its features were asked for in [#46](https://github.com/garth/joseph/issues/46).
+
+The app wraps the web app and gives Joseph what a web page on a phone cannot reach. The web app stays the client everywhere else, on an iPhone included.
+
+**Decided.**
+
+- The wrapper is a plain WebView app written in Kotlin. A Trusted Web Activity would keep Web Push but leaves almost no room for native code, and a framework such as Capacitor adds a toolchain for plugins that do not cover what is wanted.
+- The source is `android/` in this repository. It is built with Gradle there and is not an output of the flake. `android/shell.nix` gives the tools from the nixpkgs revision the flake is locked to.
+- An app is built for one server. The server's address and the certificate of its private CA are build settings and are not in the repository. For the server's host the app trusts that CA and no other, through Android's network security configuration, which the WebView follows (checked on a Pixel 8 Pro with LineageOS 24.0). Other hosts are never shown in the app: a link to one opens in the phone's browser.
+- The app logs in as a device like any browser, with the short code from `joseph login` or the password, and keeps the token in the WebView's cookie. It adds `JosephAndroid/<version>` to the WebView's User-Agent, and the server names the device "Joseph app on Android" from that. Nothing of the app is backed up or copied to another phone.
+- The minimum is Android 14, the first version with Health Connect built in.
+- Notifications in the app are to be Android's own. A WebView is believed to offer no Web Push, which was not checked on the phone. They are not built ([#51](https://github.com/garth/joseph/issues/51)), and the settings page says so inside the app.
+- For adb, the app's part is to report the phone's adb connection status and to show it. It does not relay or tunnel adb and does not keep adb reachable itself. The route to adb is set up on the phone outside the app ([#55](https://github.com/garth/joseph/issues/55)).
+
+**What the wrapper does.**
+
+- The attach button's file chooser is the app's: the camera, which writes one photo into the app's cache, and the phone's files, several at once.
+- It is a share target for files and text. A share waits in the app until a page with a message box takes it. The page and the app speak through `window.JosephAndroid`, a message channel the WebView gives only to the server's own origin, so a page from a task's files area, which the server sandboxes, does not get it. The page says `hello` when it loads and when a message box is drawn, the app answers with the share, the page fetches each file from an address under `/.joseph-app/share/` that the app answers itself, uploads the files as attachments and says `taken`. On a page with no message box the app goes to the conversation first. Only `content:` addresses are taken from a share, and none of the app's own, so another app cannot have the app's private files sent.
+- It saves downloads itself, because Android's download manager has neither the app's login nor its trust in the private CA.
+- It shows a screen of its own, with a button to try again, when the server cannot be reached.
+
+**Planned**, in the order suggested in #46:
+
+| Part | Issue |
+| --- | --- |
+| Native notifications | [#51](https://github.com/garth/joseph/issues/51) |
+| Joseph as the phone's assistant, with push-to-talk | [#52](https://github.com/garth/joseph/issues/52) |
+| The phone's location for Joseph's tasks | [#53](https://github.com/garth/joseph/issues/53) |
+| Health and fitness data from Health Connect | [#54](https://github.com/garth/joseph/issues/54) |
+| The phone's adb connection status | [#55](https://github.com/garth/joseph/issues/55) |
+| Signed release builds, updates and what else phase 1 left out | [#56](https://github.com/garth/joseph/issues/56) |
+
+Each of these still has decisions open, which its issue lists: how a request from Joseph reaches a phone whose app is closed, the tools Joseph gets and who may call them, and what is kept of location and health data and for how long.
+
 ## Workspaces and the vault
 
 A workspace is separate from a session: each task declares the workspace it needs, and the server creates, mounts and cleans it up.
@@ -550,9 +586,10 @@ The server is Elixir/OTP with Phoenix, because supervised processes, PubSub and 
 | Notifications | Web Push to the browser or the installed PWA; the encryption and signing are written on Erlang's `:crypto`, sent with Req |
 | Login | One-time links from `joseph login` (QR code by `eqrcode`) and an optional password hashed with PBKDF2 from `:crypto` |
 | Policy file | YAML front matter read with `yaml_elixir` |
+| Android app | Kotlin and a WebView, built with Gradle in `android/`; AndroidX `activity`, `core` and `webkit` are its only libraries |
 | Packaging | A Mix release built by the flake (`nix build .#joseph`), whose `joseph` command also serves agents and `joseph login` |
 
-**Mobile.** The LiveView app is installed on the phone as a PWA and receives Web Push notifications. LiveView needs a live connection and reconnects cleanly; if the PWA cannot cover everything, a native mobile app can be added later over the same Channels without server changes.
+**Mobile.** The LiveView app is installed on the phone as a PWA and receives Web Push notifications. LiveView needs a live connection and reconnects cleanly. On Android there is also an app that wraps the web app in a WebView (see [Android app](#android-app)), for what a web page cannot reach on a phone.
 
 **Alternative considered.** .NET with Orleans or Akka.NET offers a similar actor model in a familiar stack, but Presence, PubSub fan-out and live UI updates would have to be built by hand.
 
@@ -613,5 +650,5 @@ The MVP proves one loop end to end: "Fix AlbaTicket ticket X and run the e2e tes
 4. **Phase 4: breadth**
    - Second harness (Codex or Gemini CLI) to prove agent-agnosticism; another harness for Joseph itself
    - Email, calendar and AlbaTicket event sources; voice (push-to-talk) and presence signals
-   - Server-side libghostty-vt snapshots; native mobile app if the PWA falls short
-   - *Status:* not started.
+   - Server-side libghostty-vt snapshots; a native mobile app
+   - *Status:* the Android app was started ahead of the rest on 2026-12-09 (see [Android app](#android-app)): its wrapper is built, and notifications, voice with push-to-talk, location, Health Connect and the adb status are planned in issues #51 to #56. Nothing else here is started.
