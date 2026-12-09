@@ -32,6 +32,9 @@ config :joseph, :push_req_options, plug: {Req.Test, Joseph.Push}
 config :joseph, :password_iterations, 1_000
 config :joseph, :workspaces, sweep_interval: nil
 
+# Tests read the schedule files when they choose to.
+config :joseph, :schedules, poll_interval: nil
+
 config :joseph, Joseph.Harness.Tmux, socket: "joseph-test"
 
 # We don't run a server during test. If one is required,

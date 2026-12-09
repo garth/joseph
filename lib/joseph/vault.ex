@@ -90,7 +90,8 @@ defmodule Joseph.Vault do
     :global.trans({{__MODULE__, folder}, self()}, fun, [node()])
   end
 
-  defp location(folder) do
+  @doc "Where a vault folder is, whether or not it exists yet."
+  def location(folder) when folder in @folders do
     :joseph
     |> Application.get_env(:vault_folders, [])
     |> Keyword.get(folder) ||
