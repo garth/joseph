@@ -69,7 +69,9 @@ defmodule Joseph.MCP.Protocol do
     {:ok,
      %{
        protocolVersion: if(requested in @versions, do: requested, else: @default_version),
-       capabilities: %{tools: %{listChanged: false}},
+       # The bridge sends the notification after it has connected again,
+       # since the server may have come back as another version.
+       capabilities: %{tools: %{listChanged: true}},
        serverInfo: %{name: "joseph", version: to_string(Application.spec(:joseph, :vsn))}
      }}
   end
