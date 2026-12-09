@@ -61,7 +61,7 @@ defmodule JosephWeb.SessionLive do
           <h1 class="text-lg font-semibold tracking-tight">{@session.name || @session.kind}</h1>
           <.status status={@session.status} />
           <span class="text-xs text-base-content/60">
-            {@session.kind}<span :if={@session.harness}> · {@session.harness}</span>
+            {@session.kind}<span :if={@session.harness} id="session-settings"> · {settings_label(@session)}</span>
           </span>
 
           <div class="ml-auto flex items-center gap-2">
@@ -388,6 +388,13 @@ defmodule JosephWeb.SessionLive do
 
   defp event_detail(%{type: "permission_answered"} = event), do: get(event, "message")
   defp event_detail(%{type: "harness_started"} = event), do: get(event, "native_session_id")
+
+  defp event_detail(%{type: "settings_in_use"} = event) do
+    [{"model", get(event, "model")}, {"effort", get(event, "effort")}]
+    |> Enum.reject(fn {_what, value} -> value in [nil, ""] end)
+    |> Enum.map_join(" · ", fn {what, value} -> "#{what} #{value}" end)
+  end
+
   defp event_detail(_event), do: nil
 
   defp list(_label, items) when items in [nil, []], do: nil

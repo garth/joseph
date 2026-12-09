@@ -34,6 +34,12 @@ defmodule Joseph.Sessions.Session do
     field :name, :string
     field :status, :string, default: "queued"
     field :harness, :string
+    # What the session was launched with. `nil` leaves it to the harness.
+    field :model, :string
+    field :effort, :string
+    # What the harness last said it was running with, where it says.
+    field :model_in_use, :string
+    field :effort_in_use, :string
     field :native_session_id, :string
     field :container_id, :string
     field :workspace_id, :binary_id
@@ -63,6 +69,8 @@ defmodule Joseph.Sessions.Session do
       :kind,
       :name,
       :harness,
+      :model,
+      :effort,
       :workspace_id,
       :parent_id,
       :origin,

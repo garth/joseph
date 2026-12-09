@@ -137,9 +137,14 @@ The coordinator is one long-running session, owned by the server, running whiche
 ---
 delegation:
   default_harness: claude-code
+  default_model: sonnet    # left out, the harness chooses
+  default_effort: medium   # left out, the harness chooses
   reuse: per-workspace     # new | per-workspace | per-topic
   when_busy: queue         # queue | new-session | ask
   max_concurrent: 4
+coordinator:
+  model: opus              # the coordinator's own session
+  effort: high
 workspaces:
   default: scratch
   scratch_ttl: 7d
@@ -169,6 +174,14 @@ interrupts:
 **What the settings mean.** With `reuse: per-workspace`, one workspace (a repository and branch) has one session at a time, and a request for a workspace that a session holds goes to that session. `when_busy` decides what happens when that session is in the middle of a turn: `queue` puts the request in its input queue, `new-session` makes a second session that waits until the first has finished with the workspace, and `ask` does nothing and tells the coordinator to ask the user. With `reuse: new` a request never joins a session; a second one for the same workspace waits for it. `per-topic` means the same for work on one subject that shares no workspace. The server cannot tell what a request is about, so it enforces `per-topic` as `per-workspace` and the rest is left to the coordinator's judgement.
 
 `max_concurrent` is how many tasks may be in a turn at once; idle tasks and tasks waiting for input do not count, and `0` means no limit. A task that has to wait is created in status `queued` and starts by itself, in order of priority and then age. `start_task` answers with what happened (`started`, `queued`, `joined` or `ask`) and the rule that decided, and the same is written to the session's log as a `policy_decision` event.
+
+**Harness, model and effort.** Every session records the harness it runs in and the model and effort it was launched with. An empty model or effort means the choice was left to the harness. Where the harness reports what it is using, the session records that too, as `model_in_use` and `effort_in_use`; Claude Code reports both at the end of each turn. `list_tasks` and `get_task` return all five, with `default` standing for a choice left to the harness, and the web app shows them for every session, the coordinator included.
+
+`start_task` takes optional `harness`, `model` and `effort`. Each adapter lists the models and effort levels it takes, and the server checks a request against that list before it creates anything, so a value the harness does not take is an error that names the choices. What the request leaves out comes from `delegation.default_harness`, `default_model` and `default_effort`. The default model and effort belong to the default harness and are not carried over to another. The word `default` in a request asks for the harness's own choice in place of the policy's. `coordinator.harness`, `coordinator.model` and `coordinator.effort` set the same three for the coordinator's own session. A policy that names a model or effort its harness does not take is invalid.
+
+A session keeps the harness, model and effort it was launched with. When a request would join the session in its workspace and names a harness, model or effort that session is not running with, the server does not join it and does not start a second session: the decision is `ask`, the rule says which of them differ, and the coordinator asks the user. Only what the request names is compared, so a request that names nothing always joins, whatever the defaults are.
+
+Standing rules about which harness, model and effort suit which kind of work are judgement, so they live in the body of AGENTS.md in plain language ("use the cheapest model for README edits, the highest effort for anything touching the scheduler"). The coordinator's instructions list the harnesses, what each takes and the policy's defaults, so that it can follow such a rule when it calls `start_task`. What the user asks for in a message comes before a rule.
 
 **Where the file lives.** The server reads `AGENTS.md` from the config location each time a task is requested, so an edit takes effect on the next task. Without a file it uses the starter template that ships with Joseph. A file it cannot read as a policy stops new tasks until it is fixed. Each task records a hash of the file it ran under as its config version.
 
@@ -265,11 +278,14 @@ Each harness (Claude Code, Codex, Gemini CLI, OpenCode, a local model) sits behi
 | `interrupt()` / `stop()` | Pause the current turn / end the session |
 | `status()` | Running, idle, waiting for input, exited |
 | `capabilities()` | MCP support, resume support, structured output |
+| `options()` | The models and effort levels it can be launched with (optional) |
+| `in_use(data)` | The model and effort in use, read from what the harness sends at a turn boundary (optional) |
 
 **Rules.**
 
 - Every worker gets the Joseph MCP server, so status arrives through `report_progress` and `complete_task` rather than being scraped from terminal output.
 - The registry stores `harness` and `native_session_id` per task; resume never crosses harnesses.
+- The registry also stores each session's `model` and `effort`, and the adapter passes them at launch and again at each resume. For Claude Code they are `--model` and `--effort`. Claude Code ignores an effort level it does not know and fails on an unknown model only once it is running, which is why the server checks both first.
 - Workers run on the host as the user the server runs as, so they have the tools and logins that user already has. They do not run in containers: a container lacks what a project needs and is slow to set up.
 - Credentials are injected per harness from the host's secrets, never from the vault.
 - The harness tells the server where its turns begin and end. For Claude Code these are hooks that run `joseph signal`, which is how the server knows when to deliver the next queued input.
@@ -362,7 +378,7 @@ Six core tables in SQLite; the event log is the source of truth and everything e
 
 | Table | Key fields |
 | --- | --- |
-| `sessions` | id, kind (coordinator / worker / long-running), name, status, harness, native\_session\_id, container\_id, workspace\_id, parent\_id, origin (user / schedule/\<id> / session/\<id>), priority, config\_version, created\_at, archived\_at |
+| `sessions` | id, kind (coordinator / worker / long-running), name, status, harness, model, effort, model\_in\_use, effort\_in\_use, native\_session\_id, container\_id, workspace\_id, parent\_id, origin (user / schedule/\<id> / session/\<id>), priority, config\_version, created\_at, archived\_at |
 | `events` | session\_id, seq, type, sender, device, chain\_id, hop, payload (JSON), inserted\_at |
 | `inputs` | session\_id, seq, sender, device, idempotency\_key, body, state (queued / delivered / cancelled) |
 | `workspaces` | id, type (repo / scratch / named / none), path, repo, branch, vault\_path, ttl, promoted\_at, removed\_at |
