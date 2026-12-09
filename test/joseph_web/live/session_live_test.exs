@@ -51,6 +51,28 @@ defmodule JosephWeb.SessionLiveTest do
            )
   end
 
+  test "a task that stopped without a report says so, with what it wrote last",
+       %{conn: conn, coordinator: coordinator, task: task} do
+    Application.put_env(:joseph, :unreported_stop_grace, 0)
+    on_exit(fn -> Application.put_env(:joseph, :unreported_stop_grace, nil) end)
+
+    {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
+    refute has_element?(view, "#attention")
+
+    :ok = Sessions.signal(task.id, "turn_ended", %{"last_assistant_message" => "Which branch?"})
+    refute has_element?(view, "#attention")
+    assert has_element?(view, "#events", "The task was reminded to use its tools.")
+
+    :ok = Sessions.signal(task.id, "turn_ended", %{"last_assistant_message" => "main or dev?"})
+    assert has_element?(view, "#attention", "Stopped without a report")
+    assert has_element?(view, "#attention-message", "main or dev?")
+    assert has_element?(view, "header [data-attention=stopped_without_report]")
+    assert has_element?(view, "#events", "Reported upstream.")
+
+    {:ok, _} = Tasks.send_to_task(coordinator, task.id, "main")
+    refute has_element?(view, "#attention")
+  end
+
   test "the log grows as things happen", %{conn: conn, task: task} do
     {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
 

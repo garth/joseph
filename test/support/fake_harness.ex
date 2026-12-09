@@ -84,6 +84,25 @@ defmodule Joseph.Harness.Fake do
         do: {key, data[name]}
   end
 
+  @doc "Sets when the agent's terminal last showed anything, for `last_output/1`."
+  def output_at(at), do: put(:output_at, at)
+
+  @impl true
+  def last_output(_session), do: config()[:output_at]
+
+  # A test's notification says outright that the agent waits, with `waiting`.
+  @impl true
+  def waiting_at(_session, %{"waiting" => kind} = data) when is_binary(kind),
+    do: %{kind: kind, message: data["message"]}
+
+  def waiting_at(_session, _data), do: nil
+
+  @doc "Sets what is on the agent's screen, for `screen_tail/1`."
+  def screen(text), do: put(:screen, text)
+
+  @impl true
+  def screen_tail(_session), do: config()[:screen]
+
   defp record(operation, session, argument) do
     if observer = config()[:observer] do
       Kernel.send(observer, {:harness, operation, session.id, argument})

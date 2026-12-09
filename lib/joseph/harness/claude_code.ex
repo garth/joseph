@@ -29,6 +29,25 @@ defmodule Joseph.Harness.ClaudeCode do
   A coordinator is launched with `--tools ""` and `--strict-mcp-config`,
   which leave it Joseph's MCP tools and nothing else.
 
+  Every other agent is launched without the tools that put up a dialog
+  for a person to answer: `AskUserQuestion`, and `EnterPlanMode` and
+  `ExitPlanMode`, whose plan waits for approval. Nobody sits at an
+  agent's terminal, so such a dialog would wait for ever. They are named
+  in `--disallowedTools`, which takes a bare tool name out of the agent's
+  context, and a `PreToolUse` hook refuses a call to one all the same,
+  with a reason that sends the agent to `request_input`. The coordinator
+  needs neither, having none of Claude Code's own tools.
+
+  A turn that ends in an API error runs the `StopFailure` hook and not
+  `Stop`, and the adapter signals `turn_failed` with the error. A turn a
+  person interrupts runs no hook at all, so the server only learns of
+  that from its check on a stalled turn.
+
+  A `Notification` whose type says Claude Code is waiting for a person (a
+  permission prompt the `PermissionRequest` hook did not settle, or a
+  form an MCP server put up) is what `waiting_at/2` picks out, and
+  `screen_tail/1` gives the end of the screen to go with it.
+
   A session's `model` and `effort` are passed as `--model` and `--effort`,
   at launch and again at each resume. Without them Claude Code uses its
   own settings. Claude Code ignores an effort level it does not know and
@@ -70,8 +89,23 @@ defmodule Joseph.Harness.ClaudeCode do
     "SessionStart" => "ready",
     "UserPromptSubmit" => "turn_started",
     "Stop" => "turn_ended",
+    "StopFailure" => "turn_failed",
     "Notification" => "notification"
   }
+
+  # Tools that put a dialog on the screen and wait for a person.
+  @dialog_tools ~w(AskUserQuestion EnterPlanMode ExitPlanMode)
+
+  @dialog_refusal "Nobody is at this terminal to answer a dialog, so this tool is switched " <>
+                    "off in Joseph. To ask a question or get a decision, call the joseph " <>
+                    "request_input tool with the whole question and the choices. To show a " <>
+                    "plan, put it in request_input or report_progress."
+
+  # The notification types that mean Claude Code waits for a person.
+  @waiting ~w(permission_prompt elicitation_dialog elicitation_url_dialog agent_needs_input)
+
+  # How many lines from the end of the screen go into a report.
+  @screen_lines 40
 
   @impl true
   def start(session, brief, context) do
@@ -149,6 +183,57 @@ defmodule Joseph.Harness.ClaudeCode do
         is_binary(value) and value != "",
         into: %{},
         do: {key, value}
+  end
+
+  # The `Stop` hook gives the text of the agent's final reply as
+  # `last_assistant_message`, and Claude Code's hooks reference says to
+  # use that and not the transcript, which can lag behind.
+  @impl true
+  def last_message(_session, data), do: data["last_assistant_message"]
+
+  # Claude Code redraws its spinner for as long as a turn runs, so the
+  # time tmux last saw the pane change says whether it is still going.
+  @impl true
+  def last_output(session), do: Tmux.last_output(session)
+
+  # The `StopFailure` hook gives the kind of error as `error`, sometimes
+  # more as `error_details`, and the text Claude Code showed for it as
+  # `last_assistant_message`.
+  @impl true
+  def turn_failure(_session, data) do
+    message =
+      [data["last_assistant_message"], data["error_details"]]
+      |> Enum.filter(&is_binary/1)
+      |> Enum.uniq()
+      |> Enum.join("\n")
+
+    %{error: data["error"], message: message}
+  end
+
+  @impl true
+  def waiting_at(_session, %{"notification_type" => type} = data) when type in @waiting do
+    message =
+      [data["title"], data["message"]] |> Enum.filter(&is_binary/1) |> Enum.join(": ")
+
+    %{kind: type, message: message}
+  end
+
+  def waiting_at(_session, _data), do: nil
+
+  @impl true
+  def screen_tail(session) do
+    case Tmux.capture(session) do
+      {:ok, screen} ->
+        screen
+        |> String.split("\n")
+        |> Enum.map(&String.trim_trailing/1)
+        |> Enum.reject(&(&1 == ""))
+        |> Enum.take(-@screen_lines)
+        |> Enum.join("\n")
+
+      _ ->
+        nil
+    end
   end
 
   # How much of the end of a transcript is searched for the last reply.
@@ -234,7 +319,9 @@ defmodule Joseph.Harness.ClaudeCode do
   # The coordinator gets none of Claude Code's own tools, and no MCP
   # server but Joseph's, whatever the user has set up for themselves.
   defp role_args(:coordinator), do: ["--tools", "", "--strict-mcp-config"]
-  defp role_args(_role), do: []
+  # Any other agent has Claude Code's tools, less the ones that would
+  # leave it waiting at a dialog.
+  defp role_args(_role), do: ["--disallowedTools", Enum.join(@dialog_tools, ",")]
 
   defp flag(_name, nil), do: []
   defp flag(name, value), do: [name, value]
@@ -253,7 +340,31 @@ defmodule Joseph.Harness.ClaudeCode do
         {event, [%{hooks: [%{type: "command", command: command}]}]}
       end)
 
-    %{hooks: Map.put(hooks, "PermissionRequest", [%{hooks: [permission_hook(context)]}])}
+    hooks = Map.put(hooks, "PermissionRequest", [%{hooks: [permission_hook(context)]}])
+
+    %{hooks: Map.merge(hooks, dialog_hooks(context[:role]))}
+  end
+
+  defp dialog_hooks(:coordinator), do: %{}
+
+  # Should one of the dialog tools reach an agent after all, the call is
+  # refused and the agent is given the reason, which lets it carry on.
+  defp dialog_hooks(_role) do
+    refusal = %{
+      hookSpecificOutput: %{
+        hookEventName: "PreToolUse",
+        permissionDecision: "deny",
+        permissionDecisionReason: @dialog_refusal
+      }
+    }
+
+    command = "printf '%s\\n' #{shell_quote(Jason.encode!(refusal))}"
+
+    %{
+      "PreToolUse" => [
+        %{matcher: Enum.join(@dialog_tools, "|"), hooks: [%{type: "command", command: command}]}
+      ]
+    }
   end
 
   # The hook waits for a person, so it is allowed a little longer than the

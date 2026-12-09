@@ -227,6 +227,17 @@ defmodule Joseph.Sessions do
     |> Enum.reverse()
   end
 
+  @doc "When the session's last event was written, or `nil` for a session with none."
+  def last_event_at(session_id) do
+    Repo.one(
+      from e in Event,
+        where: e.session_id == ^session_id,
+        order_by: [desc: e.seq],
+        limit: 1,
+        select: e.inserted_at
+    )
+  end
+
   @doc """
   Subscribes the calling process to a session and returns the events after
   `after_seq`, so a reconnecting client passes the last number it saw.
