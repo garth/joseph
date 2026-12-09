@@ -380,20 +380,22 @@ defmodule JosephWeb.JosephComponents do
   defp setting_label(what, asked, in_use), do: "#{what} #{asked} (#{in_use} in use)"
 
   @doc """
-  A session's model and effort in as few words as the task card has room
-  for, such as `opus 5.5 · medium`, or `nil` when neither is known. Each
-  part is what the harness reported if it has, and otherwise what the
-  session was launched with. A part left to the harness that it has not
-  reported yet is left out. `settings_label/1` has the full story.
+  A session's harness, model and effort in as few words as the task card
+  has room for, such as `claude-code · opus 5.5 · medium`, or `nil` for a
+  session with no harness. The model and effort are each what the harness
+  reported if it has, and otherwise what the session was launched with. A
+  part left to the harness that it has not reported yet is left out, so the
+  label can be the harness alone. `settings_label/1` has the full story.
   """
-  def short_settings_label(session) do
+  def short_settings_label(%{harness: nil}), do: nil
+
+  def short_settings_label(%{harness: harness} = session) do
     model = known(session.model_in_use) || known(session.model)
     effort = known(session.effort_in_use) || known(session.effort)
 
-    case Enum.reject([model && short_model(model), effort], &is_nil/1) do
-      [] -> nil
-      parts -> Enum.join(parts, " · ")
-    end
+    [harness, model && short_model(model), effort]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.join(" · ")
   end
 
   defp known(value) when value in [nil, "", "default"], do: nil

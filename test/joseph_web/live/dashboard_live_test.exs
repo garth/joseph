@@ -330,16 +330,16 @@ defmodule JosephWeb.DashboardLiveTest do
     assert has_element?(view, "#coordinator-settings", "effort medium (default)")
   end
 
-  test "a task card shows its model and effort in short", %{conn: conn} do
+  test "a task card shows its harness, with its model and effort in short", %{conn: conn} do
     session = coordinator()
     {:ok, plain} = Tasks.start_task(session, %{brief: "a", name: "plain"})
     {:ok, view, _html} = live(conn, ~p"/")
 
-    # Left to the harness, with nothing reported, there is nothing to say.
-    refute has_element?(view, "#task-#{plain.id}-settings")
+    # Left to the harness, with nothing reported, the harness is shown alone.
+    assert settings_text(view, plain.id) == "claude-code"
 
     {:ok, chosen} = Tasks.start_task(session, %{brief: "a", model: "opus", effort: "high"})
-    assert settings_text(view, chosen.id) == "opus · high"
+    assert settings_text(view, chosen.id) == "claude-code · opus · high"
 
     assert has_element?(
              view,
@@ -347,7 +347,7 @@ defmodule JosephWeb.DashboardLiveTest do
            )
 
     :ok = Sessions.signal(plain.id, "turn_ended", %{"model" => "claude-fable-5-2"})
-    assert settings_text(view, plain.id) == "fable 5.2"
+    assert settings_text(view, plain.id) == "claude-code · fable 5.2"
 
     :ok =
       Sessions.signal(chosen.id, "turn_ended", %{
@@ -355,7 +355,7 @@ defmodule JosephWeb.DashboardLiveTest do
         "effort" => "medium"
       })
 
-    assert settings_text(view, chosen.id) == "opus 5.5 · medium"
+    assert settings_text(view, chosen.id) == "claude-code · opus 5.5 · medium"
 
     assert has_element?(
              view,
