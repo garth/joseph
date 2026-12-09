@@ -397,6 +397,8 @@ tz: America/Toronto
 action: new-session        # new-session | send-to-session
 workspace: { type: repo, repo: albaticket }
 harness: claude-code
+model: opus                # or default; leave out for the configured default
+effort: high
 overlap: skip              # skip | queue | parallel
 missed: run-once           # skip | run-once | run-all
 report: digest             # digest | interrupt | silent-unless-attention
@@ -412,6 +414,7 @@ versions, run the tests, and open a PR if they pass.
 | `action` | `new-session` | `new-session` starts a task with the text as its brief. `send-to-session` sends the text to the session named by `session`. |
 | `session` | | The session to send to. Needed with `send-to-session`, and only allowed there. |
 | `workspace`, `harness` | what `AGENTS.md` says | Where and in what a new session runs, as for any task. Only with `new-session`. A `repo` workspace takes `repo` and an optional `branch`, and may name a `lane`; see [The lane of a scheduled task](#the-lane-of-a-scheduled-task). |
+| `model`, `effort` | the configured default | What each task the schedule starts runs with, as `start_task`'s `model` and `effort`: they come before the model and effort chosen under **Settings** and in `AGENTS.md`, and `default` leaves the choice to the harness. Only with `new-session`. A value the harness (the schedule's own, or the default harness) does not take is refused when the schedule is written, and a file that has one is listed with the problem and fails each run. |
 | `id` | the file's name | May be left out. If given, it has to match the file's name. |
 | `overlap` | `skip` | What to do when the last run is still going. |
 | `missed` | `run-once` | What to do about runs that fell while the server was down. |

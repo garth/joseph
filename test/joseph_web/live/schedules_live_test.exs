@@ -123,6 +123,19 @@ defmodule JosephWeb.SchedulesLiveTest do
       refute has_element?(view, "#schedule-evening-next-there")
     end
 
+    test "shows the model and effort a schedule's tasks run with", %{conn: conn} do
+      write("chosen", "every: 1d\nmodel: opus\neffort: high")
+      write("plain", "every: 1d")
+      write("remind", "every: 1d\naction: send-to-session\nsession: coordinator")
+      {:ok, view, _html} = live(conn, ~p"/schedules")
+
+      assert has_element?(view, "#schedule-chosen-model", "model opus")
+      assert has_element?(view, "#schedule-chosen-effort", "effort high")
+      assert has_element?(view, "#schedule-plain-model", "the configured model")
+      assert has_element?(view, "#schedule-plain-effort", "the configured effort")
+      refute has_element?(view, "#schedule-remind-settings")
+    end
+
     test "pauses and resumes", %{conn: conn} do
       write("evening", ~s(when: "0 21 * * *"\ntz: Europe/London))
       {:ok, view, _html} = live(conn, ~p"/schedules")

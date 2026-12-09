@@ -42,7 +42,10 @@ defmodule Joseph.MCP.ScheduleTools do
           "so that they can see it is what they meant. A schedule keeps its zone: it " <>
           "does not move if the user later travels. " <>
           "If the result is an error that no time zone is known, ask the user which " <>
-          "zone they are in and call again with time_zone.",
+          "zone they are in and call again with time_zone. " <>
+          "A new-session schedule may name a harness, model and effort for the tasks " <>
+          "it starts; a model or effort the harness does not take is refused, and " <>
+          "nothing is made.",
       inputSchema: %{
         type: "object",
         properties: %{
@@ -136,6 +139,22 @@ defmodule Joseph.MCP.ScheduleTools do
             required: ["type"]
           },
           harness: @string,
+          model: %{
+            type: "string",
+            description:
+              "With new-session: the model for each task the schedule starts, such as " <>
+                "opus. It must be one the harness takes. The word default leaves the " <>
+                "choice to the harness. Leave it out and each task takes the configured " <>
+                "default, as for start_task."
+          },
+          effort: %{
+            type: "string",
+            description:
+              "With new-session: how hard the model of each task the schedule starts " <>
+                "thinks, such as high. It must be a level the harness takes. The word " <>
+                "default leaves the choice to the harness. Leave it out and each task " <>
+                "takes the configured default, as for start_task."
+          },
           overlap: %{
             type: "string",
             enum: ["skip", "queue", "parallel"],
@@ -159,7 +178,9 @@ defmodule Joseph.MCP.ScheduleTools do
             type: "boolean",
             description:
               "True to change a schedule that exists: send the whole schedule again " <>
-                "with the same id. Without it an id in use is refused."
+                "with the same id. Anything you leave out goes back to its default, " <>
+                "so a model or effort left out is cleared. Without it an id in use " <>
+                "is refused."
           }
         },
         required: ["id", "prompt"]
@@ -173,10 +194,12 @@ defmodule Joseph.MCP.ScheduleTools do
           "last, as the clock shows it in the schedule's zone and in UTC. now is the " <>
           "date and time where the user is, as their browser's time zone has it: use " <>
           "it whenever you need today's date or the time, since you have no clock. " <>
-          "A schedule's workspace gives its lane when it names one. A schedule whose " <>
-          "problem is not null cannot start its tasks as things stand, because the " <>
-          "git mode of its repository does not allow its lane: each firing fails " <>
-          "until the schedule or the mode is changed. " <>
+          "A schedule's workspace gives its lane when it names one. model and effort " <>
+          "are what its tasks are started with, and null means the configured " <>
+          "default. A schedule whose problem is not null cannot start its tasks as " <>
+          "things stand, because the git mode of its repository does not allow its " <>
+          "lane or its harness does not take its model or effort: each firing fails " <>
+          "until the schedule, the mode or the harness is changed. " <>
           "problems lists schedule files that are not in use and why.",
       inputSchema: %{type: "object", properties: %{}}
     },
@@ -369,7 +392,7 @@ defmodule Joseph.MCP.ScheduleTools do
     lines =
       [trigger] ++
         if(zone, do: ["tz: " <> Jason.encode!(zone)], else: []) ++
-        for key <- ~w(action session workspace harness overlap missed report),
+        for key <- ~w(action session workspace harness model effort overlap missed report),
             args[key] != nil,
             do: "#{key}: " <> Jason.encode!(args[key])
 
@@ -409,6 +432,8 @@ defmodule Joseph.MCP.ScheduleTools do
       session: schedule.session,
       workspace: schedule.workspace,
       harness: schedule.harness,
+      model: schedule.model,
+      effort: schedule.effort,
       overlap: schedule.overlap,
       missed: schedule.missed,
       report: schedule.report,
