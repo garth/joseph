@@ -29,6 +29,15 @@ workspaces:
   of work, pass it to start_task.
 - Otherwise leave them out, so the defaults apply.
 
+<!-- An example of rules for kinds of work, not in force while
+     it is inside this comment. To use the rules, move them out
+     of it and change the names. A rule comes before the
+     defaults, the ones chosen in the app's settings included.
+
+- Use haiku at low effort for documentation.
+- Use opus at high effort for coding.
+-->
+
 # Work on a repository
 
 - Give a coding task a repo workspace.

@@ -1,7 +1,8 @@
 defmodule JosephWeb.SettingsLive do
   @moduledoc """
-  The user's preferences: the optional password, and the browsers that are
-  logged in.
+  The user's preferences: the model and effort of the coordinator and of
+  tasks (`Joseph.Preferences`), the optional password, and the browsers
+  that are logged in.
 
   A browser that logged in with a link from `joseph login` may set, change
   or remove the password freely, because that link already shows access to
@@ -12,7 +13,10 @@ defmodule JosephWeb.SettingsLive do
   use JosephWeb, :live_view
 
   alias Joseph.Auth
+  alias Joseph.Harness
+  alias Joseph.Preferences
   alias Joseph.Push
+  alias Joseph.Sessions
 
   @impl true
   def mount(_params, _session, socket) do
@@ -22,6 +26,7 @@ defmodule JosephWeb.SettingsLive do
       |> assign(:push_state, nil)
       |> assign(:form, password_form())
       |> load()
+      |> load_agents()
 
     {:ok, socket}
   end
@@ -32,6 +37,22 @@ defmodule JosephWeb.SettingsLive do
     <Layouts.app flash={@flash}>
       <div class="mx-auto max-w-2xl space-y-6">
         <h1 class="text-lg font-semibold tracking-tight">Settings</h1>
+
+        <section id="agents" class="rounded-xl bg-base-100 p-5 ring-1 ring-base-300">
+          <h2 class="text-sm font-semibold">Model and effort</h2>
+          <p class="mt-1 text-sm text-base-content/70">
+            Which model the agents run on and how hard they think. What you choose here comes
+            before the defaults in AGENTS.md. It does not override a request or a rule: a task
+            you ask Joseph to run on a particular model or effort still gets what you asked
+            for, and so does one that a rule written in AGENTS.md names a model or effort for.
+          </p>
+          <p :if={@agents_error} id="agents-error" class="mt-3 text-sm text-error">
+            {@agents_error}
+          </p>
+          <div class="mt-4 divide-y divide-base-300">
+            <.agent_group :for={group <- @agents} group={group} />
+          </div>
+        </section>
 
         <section id="password" class="rounded-xl bg-base-100 p-5 ring-1 ring-base-300">
           <h2 class="text-sm font-semibold">Password</h2>
@@ -189,7 +210,141 @@ defmodule JosephWeb.SettingsLive do
     """
   end
 
+  attr :group, :map, required: true
+
+  # The model and effort of one kind of agent. The choices are the ones
+  # its harness declares.
+  defp agent_group(assigns) do
+    ~H"""
+    <.form
+      for={@group.form}
+      id={"#{@group.id}-form"}
+      phx-change="agent_change"
+      phx-submit="agent_save"
+      class="space-y-3 py-4 first:pt-0 last:pb-0"
+    >
+      <input type="hidden" name={@group.form[:scope].name} value={@group.id} />
+      <div>
+        <h3 class="text-sm font-medium">{@group.title}</h3>
+        <p id={"#{@group.id}-note"} class="mt-1 text-sm text-base-content/70">{@group.note}</p>
+      </div>
+      <p
+        :if={@group.models == [] and !@group.custom? and @group.efforts == []}
+        id={"#{@group.id}-none"}
+        class="text-sm text-base-content/70"
+      >
+        The {@group.harness} harness takes neither a model nor an effort level.
+      </p>
+      <div class="grid gap-3 sm:grid-cols-2">
+        <div :if={@group.models != [] or @group.custom?}>
+          <label for={"#{@group.id}-model"} class="block text-sm font-medium">Model</label>
+          <select id={"#{@group.id}-model"} name={@group.form[:model].name} class={field_class()}>
+            {Phoenix.HTML.Form.options_for_select(
+              model_choices(@group),
+              @group.form[:model].value
+            )}
+          </select>
+          <input
+            :if={@group.form[:model].value == other()}
+            id={"#{@group.id}-model-name"}
+            name={@group.form[:model_name].name}
+            value={@group.form[:model_name].value}
+            type="text"
+            placeholder="The model's full name"
+            aria-label="The model's full name"
+            autocapitalize="none"
+            autocorrect="off"
+            autocomplete="off"
+            spellcheck="false"
+            class={field_class()}
+          />
+          <p
+            :if={@group.form[:model].value == other() and @group.model_hint}
+            id={"#{@group.id}-model-hint"}
+            class="mt-1 text-xs text-base-content/60"
+          >
+            {@group.models |> Enum.join(", ")}, {@group.model_hint}.
+          </p>
+        </div>
+        <div :if={@group.efforts != []}>
+          <label for={"#{@group.id}-effort"} class="block text-sm font-medium">Effort</label>
+          <select id={"#{@group.id}-effort"} name={@group.form[:effort].name} class={field_class()}>
+            {Phoenix.HTML.Form.options_for_select(
+              [{default_label(@group.configured.effort), ""} | @group.efforts],
+              @group.form[:effort].value
+            )}
+          </select>
+        </div>
+      </div>
+      <p
+        :for={what <- @group.ignored}
+        id={"#{@group.id}-ignored-#{what}"}
+        class="text-sm text-warning"
+      >
+        The {@group.harness} harness no longer takes the {what} saved here ({Map.get(
+          @group.chosen,
+          what
+        )}), so the default applies until you choose another.
+      </p>
+      <p :if={@group.error} id={"#{@group.id}-error"} class="text-sm text-error">
+        {@group.error}
+      </p>
+      <p id={"#{@group.id}-state"} class="text-xs text-base-content/60">{@group.state}</p>
+      <div class="flex flex-wrap gap-2">
+        <.action id={"#{@group.id}-save"} variant="primary" type="submit">Save</.action>
+        <.action
+          :if={@group.chosen.model || @group.chosen.effort}
+          id={"#{@group.id}-clear"}
+          type="submit"
+          name="clear"
+          value="true"
+        >
+          Back to the defaults
+        </.action>
+      </div>
+    </.form>
+    """
+  end
+
   @impl true
+  def handle_event("agent_change", %{"agent" => params}, socket) do
+    {:noreply, update_group(socket, params["scope"], &put_params(&1, params, nil))}
+  end
+
+  def handle_event("agent_save", %{"agent" => params} = all, socket) do
+    clear? = all["clear"] == "true"
+
+    case Enum.find(socket.assigns.agents, &(&1.id == params["scope"])) do
+      nil ->
+        {:noreply, socket}
+
+      group ->
+        attrs =
+          if clear?,
+            do: %{model: nil, effort: nil},
+            else: %{model: model_param(params), effort: params["effort"]}
+
+        socket =
+          case attrs.model == :missing || Preferences.put(group.scope, attrs) do
+            {:ok, _chosen} ->
+              socket |> put_flash(:info, saved_text(group.scope)) |> load_agents()
+
+            true ->
+              message = "Give the model's full name, or choose one from the list."
+              update_group(socket, group.id, &put_params(&1, params, message))
+
+            {:error, {:unsupported, _, _, _, _} = refusal} ->
+              message = refusal |> Harness.refusal() |> capitalise()
+              update_group(socket, group.id, &put_params(&1, params, message))
+
+            {:error, _reason} ->
+              load_agents(socket)
+          end
+
+        {:noreply, socket}
+    end
+  end
+
   def handle_event("set_password", %{"password" => params} = all, socket) do
     remove? = all["remove"] == "true"
 
@@ -295,6 +450,141 @@ defmodule JosephWeb.SettingsLive do
     |> assign(:needs_current?, password? and socket.assigns.current_device.method == "password")
     |> assign(:devices, Auth.list_devices())
   end
+
+  # The value of the entry in the list of models that stands for a name
+  # typed in. No harness has a model called this.
+  @other "~other"
+  defp other, do: @other
+
+  @groups [
+    {:coordinator, "coordinator", "Joseph"},
+    {:tasks, "tasks", "Session agents"}
+  ]
+
+  defp load_agents(socket) do
+    described =
+      for {scope, id, title} <- @groups, do: {scope, id, title, Preferences.describe(scope)}
+
+    agents =
+      for {scope, id, title, {:ok, about}} <- described do
+        models = about.options.models
+        custom? = about.options[:model_pattern] != nil
+        model = about.chosen.model
+
+        params =
+          cond do
+            model == nil or :model in about.ignored -> %{"model" => "", "model_name" => ""}
+            model in models -> %{"model" => model, "model_name" => ""}
+            true -> %{"model" => @other, "model_name" => model}
+          end
+
+        effort = if :effort in about.ignored, do: "", else: about.chosen.effort || ""
+
+        %{
+          scope: scope,
+          id: id,
+          title: title,
+          note: note(scope),
+          state: state(scope),
+          harness: about.harness,
+          models: models,
+          custom?: custom?,
+          model_hint: about.options[:model_hint],
+          efforts: about.options.efforts,
+          chosen: about.chosen,
+          configured: about.configured,
+          ignored: about.ignored,
+          error: nil,
+          form: agent_form(id, Map.put(params, "effort", effort))
+        }
+      end
+
+    error =
+      Enum.find_value(described, fn
+        {_scope, _id, _title, {:error, {:invalid_policy, problems}}} ->
+          "AGENTS.md cannot be read as a policy, so nothing can be chosen here until it is " <>
+            "put right: #{Enum.join(problems, "; ")}"
+
+        {_scope, _id, _title, {:error, reason}} ->
+          "The policy cannot be read: #{inspect(reason)}"
+
+        _ ->
+          nil
+      end)
+
+    socket |> assign(:agents, agents) |> assign(:agents_error, error)
+  end
+
+  defp agent_form(id, params) do
+    to_form(Map.put(params, "scope", id), as: :agent, id: id)
+  end
+
+  defp update_group(socket, id, fun) do
+    agents = Enum.map(socket.assigns.agents, &if(&1.id == id, do: fun.(&1), else: &1))
+    assign(socket, :agents, agents)
+  end
+
+  defp put_params(group, params, error) do
+    params = Map.take(params, ~w(model model_name effort))
+    %{group | form: agent_form(group.id, params), error: error}
+  end
+
+  # The model the form asks for: one from the list, or the name typed in.
+  defp model_param(%{"model" => @other} = params) do
+    case String.trim(params["model_name"] || "") do
+      "" -> :missing
+      name -> name
+    end
+  end
+
+  defp model_param(params), do: params["model"]
+
+  defp model_choices(group) do
+    other =
+      if group.custom?,
+        do: [{"Another model", @other}],
+        else: []
+
+    [{default_label(group.configured.model), ""} | group.models] ++ other
+  end
+
+  # What "default" means at present: what AGENTS.md says, or the harness.
+  defp default_label(nil), do: "Default (the harness chooses)"
+  defp default_label(configured), do: "Default (#{configured}, from AGENTS.md)"
+
+  defp note(:coordinator),
+    do:
+      "The agent you talk to, as opposed to the agents it starts for tasks. A conversation " <>
+        "keeps the model and effort it was started with, so a change here applies from the " <>
+        "next conversation. Use Reset conversation on the front page to start one."
+
+  defp note(:tasks),
+    do:
+      "The agents that tasks run in. The next task started without a model or effort of " <>
+        "its own uses these. Tasks that are already running are not changed."
+
+  # What the conversation in progress was started with, which a change
+  # here does not touch.
+  defp state(:coordinator) do
+    case Sessions.coordinator() do
+      %{model: model, effort: effort} ->
+        "The conversation in progress was started with #{launched(model, "model")} and " <>
+          "#{launched(effort, "effort")}."
+
+      nil ->
+        "No conversation is in progress."
+    end
+  end
+
+  defp state(:tasks), do: "A task in a harness other than the default one does not use these."
+
+  defp launched(nil, what), do: "the harness's own choice of #{what}"
+  defp launched(value, what), do: "#{what} #{value}"
+
+  defp saved_text(:coordinator), do: "Saved. It applies from the next conversation."
+  defp saved_text(:tasks), do: "Saved. It applies from the next task."
+
+  defp capitalise(<<first::utf8, rest::binary>>), do: String.upcase(<<first::utf8>>) <> rest
 
   defp push_text(nil), do: "Checking what this browser can do."
 
