@@ -603,6 +603,48 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
   #tasks-panel.glass::before { display: none; }
 }
 
+/* The dot on the button that opens the tasks panel: where the tasks stand,
+   in the colours of their status chips (glass.css). Pending is the colour
+   of a task that waits for the user, running is the colour of a running
+   task and pulses as its chip's dot does, and done is the colour of a
+   completed task. A ring in the colour of the bar sets it off from the
+   icon under it. */
+.tasks-dot {
+  --_tone: var(--glass-success);
+  position: absolute;
+  top: 0.45rem;
+  right: 0.45rem;
+  width: 0.625rem;
+  height: 0.625rem;
+  border-radius: 50%;
+  background: var(--_tone);
+  box-shadow: 0 0 0 2px light-dark(#ffffff, #1e1e2e);
+  pointer-events: none;
+}
+.tasks-dot[data-state="pending"] { --_tone: var(--glass-warning); }
+.tasks-dot[data-state="running"] {
+  --_tone: var(--glass-info);
+  animation: glass-pulse 1.6s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tasks-dot[data-state="running"] { animation: none; }
+}
+/* More contrast: the ring takes the rim's colour, so the dot has a hard
+   edge on any bar. */
+@media (prefers-contrast: more) {
+  .tasks-dot { box-shadow: 0 0 0 1px light-dark(#ffffff, #11111b), 0 0 0 2.5px var(--glass-rim); }
+}
+/* Forced colours would take the fill away. The system's text colour on a
+   ring of its background keeps the dot there; the button's name says
+   which state it is. */
+@media (forced-colors: active) {
+  .tasks-dot {
+    forced-color-adjust: none;
+    background: CanvasText;
+    box-shadow: 0 0 0 2px Canvas;
+  }
+}
+
 /* A task's card. Beside the conversation it is glass that blurs the
    picture. In the sheet of a narrow screen it sits on thick glass that
    has blurred the page already, and a phone would pay for every card

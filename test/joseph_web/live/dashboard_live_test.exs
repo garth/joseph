@@ -316,11 +316,11 @@ defmodule JosephWeb.DashboardLiveTest do
 
     {:ok, _} = Tasks.request_input(task, "Which branch?")
     assert has_element?(view, "#tasks-open #tasks-attention", "1")
-    assert has_element?(view, "#tasks-open[aria-label='Tasks, 1 waiting for someone']")
+    assert has_element?(view, "#tasks-open[aria-label='Tasks, 1 needs you']")
 
     {:ok, _} = Tasks.complete_task(Sessions.get_session(task.id), %{outcome: "done"})
     refute has_element?(view, "#tasks-attention")
-    assert has_element?(view, "#tasks-open[aria-label='Tasks']")
+    assert has_element?(view, "#tasks-open[aria-label='Tasks, all done']")
   end
 
   test "a task that stopped without a report stands out and is counted", %{conn: conn} do
