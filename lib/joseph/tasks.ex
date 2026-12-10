@@ -238,6 +238,48 @@ defmodule Joseph.Tasks do
     opts |> Keyword.put(:kinds, @task_kinds) |> Sessions.count_sessions()
   end
 
+  @doc """
+  Where the tasks that are not archived stand, all together, for the dot on
+  the button that opens the tasks panel. Returns a map of counts and the
+  state the counts come to:
+
+    * `:needs_you`, tasks waiting for input or with an `attention`
+    * `:queued`, tasks queued or starting
+    * `:running`, tasks in a turn
+    * `:total`, every task that is not archived
+    * `:state`, the first that applies of `:pending` (a task needs the
+      user, or is queued or starting), `:running`, `:done` (there are
+      tasks and none of the above) and `:none` (no tasks)
+
+  A task that failed or was cancelled counts as done: it has told Joseph
+  already, and its card says how it ended.
+  """
+  def summary do
+    counts = Sessions.count_by_status(kinds: @task_kinds)
+
+    count = fn keep? ->
+      for {status, attention?, n} <- counts,
+          keep?.(status, attention?),
+          reduce: 0,
+          do: (acc -> acc + n)
+    end
+
+    summary = %{
+      needs_you: count.(fn status, attention? -> attention? or status == "waiting_input" end),
+      queued:
+        count.(fn status, attention? -> not attention? and status in ~w(queued starting) end),
+      running: count.(fn status, attention? -> not attention? and status == "running" end),
+      total: count.(fn _status, _attention? -> true end)
+    }
+
+    Map.put(summary, :state, summary_state(summary))
+  end
+
+  defp summary_state(%{needs_you: n, queued: q}) when n + q > 0, do: :pending
+  defp summary_state(%{running: r}) when r > 0, do: :running
+  defp summary_state(%{total: t}) when t > 0, do: :done
+  defp summary_state(_summary), do: :none
+
   @doc "Fetches a task with its most recent events."
   def get_task(id, opts \\ []) do
     with {:ok, task} <- fetch_task(id) do
