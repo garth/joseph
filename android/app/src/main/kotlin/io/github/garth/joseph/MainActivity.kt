@@ -89,7 +89,15 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // The page is drawn under the status bar and the navigation bar,
+        // which are both clear. Their icons are dark in the light theme and
+        // light in the dark, as the page is, and stay readable on the
+        // picture behind the page.
         enableEdgeToEdge()
+        // With three-button navigation Android would lay a pale or dark
+        // band behind the buttons. The page keeps its own controls clear of
+        // the buttons, so the band is not needed.
+        window.isNavigationBarContrastEnforced = false
         super.onCreate(savedInstanceState)
 
         web = WebView(this)
@@ -100,16 +108,33 @@ class MainActivity : ComponentActivity() {
         }
         setContentView(root)
 
-        // The page is kept clear of the system's bars and of the keyboard,
-        // so it is laid out in the space that is left, as in a browser.
+        // The WebView fills the screen, and the page keeps its header and
+        // message box clear of the system's bars and the camera's cutout
+        // itself: the WebView passes the insets it is given on to the page
+        // as env(safe-area-inset-*), which the page reads with
+        // viewport-fit=cover (root.html.heex). The keyboard is the
+        // exception. The WebView is made shorter by the keyboard's height,
+        // so the page is laid out above it as in a browser and the
+        // keyboard handling in assets/js/viewport.js sees what it expects.
+        // The insets passed on are cut by as much, so that the navigation
+        // bar the keyboard covers is not kept clear as well.
+        //
+        // A WebView too old to pass the insets on would put the header
+        // under the status bar, so with one of those the page is kept
+        // clear of the bars, which then show the window's colour.
+        val underBars = SafeArea.reported(WebViewCompat.getCurrentWebViewPackage(this)?.versionName)
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
-            val edges = insets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or
-                    WindowInsetsCompat.Type.displayCutout() or
-                    WindowInsetsCompat.Type.ime()
-            )
-            view.setPadding(edges.left, edges.top, edges.right, edges.bottom)
-            WindowInsetsCompat.CONSUMED
+            val keyboard = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+            if (underBars) {
+                view.setPadding(0, 0, 0, keyboard)
+                insets.inset(0, 0, 0, keyboard)
+            } else {
+                val edges = insets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+                )
+                view.setPadding(edges.left, edges.top, edges.right, maxOf(edges.bottom, keyboard))
+                insets.inset(edges.left, edges.top, edges.right, maxOf(edges.bottom, keyboard))
+            }
         }
 
         configure(web)
@@ -390,6 +415,20 @@ class MainActivity : ComponentActivity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding(padding, padding, padding, padding)
+            // It fills the screen behind the system's bars, as the page
+            // does, and keeps its words and button clear of them.
+            ViewCompat.setOnApplyWindowInsetsListener(this) { view, insets ->
+                val edges = insets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+                )
+                view.setPadding(
+                    padding + edges.left,
+                    padding + edges.top,
+                    padding + edges.right,
+                    padding + edges.bottom,
+                )
+                insets
+            }
             setBackgroundColor(getColor(R.color.surface))
             // Presses do not fall through to the page behind.
             isClickable = true
