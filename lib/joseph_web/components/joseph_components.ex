@@ -108,7 +108,7 @@ defmodule JosephWeb.JosephComponents do
           hidden
           aria-label="Previous image"
           title="Previous"
-          class="absolute left-[max(0.5rem,env(safe-area-inset-left))] top-1/2 grid size-11 -translate-y-1/2 cursor-pointer place-items-center rounded-full bg-[#11111b]/70 text-white ring-1 ring-white/20 transition hover:bg-[#313244] active:scale-95 disabled:cursor-default disabled:opacity-30 disabled:hover:bg-[#11111b]/70 disabled:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#cba6f7]"
+          class="absolute left-[max(0.5rem,env(safe-area-inset-left))] top-1/2 grid size-11 -translate-y-1/2 cursor-pointer place-items-center rounded-full bg-[#11111b]/70 text-white ring-1 ring-white/20 transition hover:bg-[#313244] active:scale-95 disabled:cursor-default disabled:opacity-30 disabled:hover:bg-[#11111b]/70 disabled:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#b4a6fa]"
         >
           <.icon name="hero-chevron-left" class="size-6" />
         </button>
@@ -119,7 +119,7 @@ defmodule JosephWeb.JosephComponents do
           hidden
           aria-label="Next image"
           title="Next"
-          class="absolute right-[max(0.5rem,env(safe-area-inset-right))] top-1/2 grid size-11 -translate-y-1/2 cursor-pointer place-items-center rounded-full bg-[#11111b]/70 text-white ring-1 ring-white/20 transition hover:bg-[#313244] active:scale-95 disabled:cursor-default disabled:opacity-30 disabled:hover:bg-[#11111b]/70 disabled:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#cba6f7]"
+          class="absolute right-[max(0.5rem,env(safe-area-inset-right))] top-1/2 grid size-11 -translate-y-1/2 cursor-pointer place-items-center rounded-full bg-[#11111b]/70 text-white ring-1 ring-white/20 transition hover:bg-[#313244] active:scale-95 disabled:cursor-default disabled:opacity-30 disabled:hover:bg-[#11111b]/70 disabled:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#b4a6fa]"
         >
           <.icon name="hero-chevron-right" class="size-6" />
         </button>
@@ -128,7 +128,7 @@ defmodule JosephWeb.JosephComponents do
             id={"#{@id}-original"}
             target="_blank"
             rel="noopener"
-            class="inline-flex h-10 items-center gap-1.5 rounded-md px-2 text-sm text-[#cdd6f4]/80 underline-offset-4 transition hover:text-white hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#cba6f7]"
+            class="inline-flex h-10 items-center gap-1.5 rounded-md px-2 text-sm text-[#cdd6f4]/80 underline-offset-4 transition hover:text-white hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#b4a6fa]"
           >
             Open original <.icon name="hero-arrow-top-right-on-square-mini" class="size-4" />
           </a>
@@ -147,7 +147,7 @@ defmodule JosephWeb.JosephComponents do
             autofocus
             aria-label="Close the image"
             title="Close"
-            class="ml-auto grid size-11 cursor-pointer place-items-center rounded-full bg-white/10 text-white transition hover:bg-white/20 active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#cba6f7]"
+            class="ml-auto grid size-11 cursor-pointer place-items-center rounded-full bg-white/10 text-white transition hover:bg-white/20 active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#b4a6fa]"
           >
             <.icon name="hero-x-mark" class="size-6" />
           </button>
