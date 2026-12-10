@@ -61,10 +61,11 @@
        and the message box). They are clearer than the other glass, so
        what scrolls under shows through as soft shapes, and they are
        checked against the brightest thing that passes under them, a
-       message of the user's in the accent, with the frost behind them
-       (app.css): ink and muted ink keep 4.5 to 1 in both modes. A bar
-       draws faint ink as muted (see .glass-bar below). */
-    --glass-tint-bar:     light-dark(rgb(255 255 255 / 0.58), rgb(22 22 34 / 0.55));
+       message of the user's in the accent: ink and muted ink keep 4.5 to
+       1 in both modes. The frost behind them (app.css) has no tint of its
+       own, so the bar's tint is all there is. A bar draws faint ink as
+       muted (see .glass-bar below). */
+    --glass-tint-bar:     light-dark(rgb(255 255 255 / 0.62), rgb(22 22 34 / 0.62));
     /* A halo behind the words on a bar, so that a blurred line of text
        passing under one never runs into it. */
     --glass-halo:         light-dark(rgb(255 255 255 / 0.75), rgb(22 22 34 / 0.75));
@@ -308,12 +309,11 @@
     box-shadow:
       inset 0 1px 2px rgb(0 0 0 / 0.10),
       inset 0 0 0 1px var(--glass-rim);
-    transition:
-      box-shadow var(--glass-speed) var(--glass-ease),
-      background-color var(--glass-speed) var(--glass-ease);
+    transition: box-shadow var(--glass-speed) var(--glass-ease);
   }
+  /* Focus adds the ring and nothing else: the well keeps its fill, so the
+     glass looks the same with the keyboard in it. */
   .glass-field:focus-within {
-    background-color: var(--glass-fill-hover);
     box-shadow:
       inset 0 1px 2px rgb(0 0 0 / 0.08),
       inset 0 0 0 2px var(--glass-accent);
@@ -346,12 +346,9 @@
     box-shadow:
       inset 0 1px 2px rgb(0 0 0 / 0.10),
       inset 0 0 0 1px var(--glass-rim);
-    transition:
-      box-shadow var(--glass-speed) var(--glass-ease),
-      background-color var(--glass-speed) var(--glass-ease);
+    transition: box-shadow var(--glass-speed) var(--glass-ease);
   }
   .glass-input:focus {
-    background-color: var(--glass-fill-hover);
     box-shadow:
       inset 0 1px 2px rgb(0 0 0 / 0.08),
       inset 0 0 0 2px var(--glass-accent);
