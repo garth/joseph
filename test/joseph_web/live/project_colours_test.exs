@@ -91,6 +91,11 @@ defmodule JosephWeb.ProjectColoursTest do
 
     # A message from Joseph has an outline, and the user's own has none.
     assert has_element?(view, "#messages-#{one.seq} .project-bar.ring-1")
+
+    # On the right edge, with the corners all alike.
+    assert has_element?(view, "#messages-#{one.seq} .project-bar.project-bar-end")
+    refute has_element?(view, "#messages-#{one.seq} .project-bar[class*=rounded-bl]")
+    refute has_element?(view, "#task-#{task.id}.project-bar-end")
     assert has_element?(view, "#messages-#{none.seq} .project-bar.ring-1")
     refute has_element?(view, "#messages .bg-primary.ring-1")
 
