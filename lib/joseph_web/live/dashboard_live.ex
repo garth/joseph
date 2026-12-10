@@ -432,7 +432,9 @@ defmodule JosephWeb.DashboardLive do
 
           <%!-- What floats over the end of the list: the button that goes to
           the latest message, the line that says Joseph is at work, and the
-          message box. --%>
+          message box. The line floats above the stack on its own glass
+          (`data-underlay-float`), so the frost behind the message box does
+          not grow when it shows. --%>
           <div
             id="conversation-bottom"
             phx-hook="Underlay"
@@ -444,7 +446,8 @@ defmodule JosephWeb.DashboardLive do
             <div
               :if={@coordinator && @coordinator.status in ~w(starting running)}
               id="coordinator-busy"
-              class="glass glass-thin ml-1 flex items-center gap-2 self-start rounded-full px-3 py-1 text-xs text-ink-muted"
+              data-underlay-float
+              class="under-float glass flex items-center gap-2 rounded-full px-3 py-1 text-xs text-ink-muted"
             >
               <span class="size-1.5 rounded-full bg-info motion-safe:animate-pulse" />
               {if @coordinator.status == "starting", do: "Starting", else: "Working"}

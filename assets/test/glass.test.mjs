@@ -4,7 +4,7 @@
 import assert from "node:assert/strict"
 import {test} from "node:test"
 import {displacement, isChromium} from "../js/glass.js"
-import {measured} from "../js/underlay.js"
+import {edgeIndex, measured, room} from "../js/underlay.js"
 
 const nav = (userAgent, brands) => ({userAgent, userAgentData: brands && {brands}})
 
@@ -55,4 +55,25 @@ test("what floats over a list is measured in whole pixels, rounded up", () => {
   assert.equal(measured(88.2), "89px")
   assert.equal(measured(0), "0px")
   assert.equal(measured(-3), "0px")
+})
+
+test("the frost's edge bar is the one nearest the open part of the list", () => {
+  // An upper stack: the header, then the filter strip.
+  const top = [{height: 52, float: false}, {height: 48, float: false}]
+  assert.equal(edgeIndex(top, "top"), 1)
+
+  // A lower stack: the jump button's wrapper has no height and the
+  // "Working" line floats, so the message box is the edge.
+  const bottom = [{height: 0, float: false}, {height: 26, float: true}, {height: 60, float: false}]
+  assert.equal(edgeIndex(bottom, "bottom"), 2)
+
+  assert.equal(edgeIndex([{height: 0, float: false}], "bottom"), -1)
+  assert.equal(edgeIndex([], "top"), -1)
+})
+
+test("the list keeps room for what floats beside a stack", () => {
+  assert.equal(room(100, [], 8), 100)
+  assert.equal(room(100, [26], 8), 134)
+  // Something floating that is not shown takes no room.
+  assert.equal(room(100, [0], 8), 100)
 })

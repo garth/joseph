@@ -431,7 +431,7 @@
 
   /* A sheet: a panel that slides over the page (the phone's task list) or
      a dialog. The thickest glass, so what is behind it stays out of the
-     way. A <dialog> with this class gets the scrim as its ::backdrop. */
+     way. A <dialog> with this class gets a scrim as its ::backdrop. */
   .glass-sheet {
     --_tint: var(--glass-tint-thick);
     --_blur: var(--glass-blur-thick);
@@ -446,12 +446,19 @@
     border-radius: var(--glass-radius-l) 0 0 var(--glass-radius-l);
   }
   dialog.glass-sheet { color: var(--glass-ink); padding: 0; max-width: min(28rem, calc(100vw - 2rem)); }
+  /* The scrim behind a sheet blurs the page and does not darken it: the
+     blur, and the sheet's own rim and raised shadow, set the sheet apart.
+     It still takes the tap that closes the sheet. A modal dialog keeps a
+     light dimming as well, as the cue that nothing behind it can be used
+     until it is answered. Where there is no blur (less transparency, more
+     contrast, below) the scrim dims instead. */
   dialog.glass-sheet::backdrop,
   .glass-scrim {
-    background: light-dark(rgb(30 25 60 / 0.25), rgb(0 0 0 / 0.5));
+    background: transparent;
     -webkit-backdrop-filter: blur(4px);
     backdrop-filter: blur(4px);
   }
+  dialog.glass-sheet::backdrop { background: light-dark(rgb(30 25 60 / 0.12), rgb(0 0 0 / 0.3)); }
   dialog.glass-sheet[open] { animation: glass-rise var(--glass-speed) var(--glass-ease); }
   @keyframes glass-rise { from { opacity: 0; transform: translateY(8px) scale(0.98); } }
 
@@ -555,6 +562,11 @@
   .glass-smoked { --_tint: #11111b; }
   .glass-warm { --_tint: light-dark(#fff8e6, #2e220c); }
   .glass-shine::after, .under-top::before, .under-bottom::before { display: none; }
+  dialog.glass-sheet::backdrop, .glass-scrim {
+    background: light-dark(rgb(30 25 60 / 0.25), rgb(0 0 0 / 0.5));
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }
 
 /* More contrast: solid surfaces, a real border, full-strength ink and no
@@ -584,6 +596,11 @@
   .glass-smoked { --_tint: #11111b; }
   .glass-warm { --_tint: light-dark(#fff8e6, #2e220c); }
   .glass::before, .glass-shine::after, .under-top::before, .under-bottom::before { display: none; }
+  dialog.glass-sheet::backdrop, .glass-scrim {
+    background: light-dark(rgb(30 25 60 / 0.25), rgb(0 0 0 / 0.5));
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
   .glass-btn, .glass-chip, .glass-field, .glass-input, .glass-strip { box-shadow: inset 0 0 0 1px var(--glass-rim); }
   /* A surface's edge is its border alone, with no shadow round it to dim
      the text that scrolls out from under it. */

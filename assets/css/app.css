@@ -364,29 +364,119 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
   /* The frost. Each stack has one sheet of blur behind it, from its edge
      of the page to the far edge of its last bar, so what scrolls under is
      blurred everywhere above and below the open part of the list, the gaps
-     between the bars included. The sheet stops square at that edge, with
-     no fade: the open part between the stacks is never blurred, and what
-     scrolls there stays sharp right up to the bars. The stack's own 0.5rem
-     of padding on that side is left out. Since the sheet is part of the
-     stack, its edge follows the bars as they grow and shrink. It only
-     blurs: no tint and no saturation, so where nothing is behind it the
-     backdrop shows through unchanged. The bars carry the tint that keeps
-     their words readable. The sheet reaches out to the sides as far as the
-     list does (--under-bleed). The bars in a stack do not blur again: what
-     is behind them is blurred already, so one surface does the work of
-     several. */
+     between the bars included. The open part between the stacks is never
+     blurred, and what scrolls there stays sharp right up to the bars. The
+     stack's own 0.5rem of padding on that side is left out. Since the
+     sheet is part of the stack, its edge follows the bars as they grow and
+     shrink. It only blurs: no tint and no saturation, so where nothing is
+     behind it the backdrop shows through unchanged. The bars carry the
+     tint that keeps their words readable. The sheet reaches out to the
+     sides as far as the list does (--under-bleed). The bars in a stack do
+     not blur again: what is behind them is blurred already, so one surface
+     does the work of several.
+
+     Where the sheet meets the open part it takes the outline of the edge
+     bar (the last bar of an upper stack, the first of a lower one), so no
+     square corner of blur shows past the bar's rounded one. A mask cuts it
+     to: the whole width down to a corner's height into the edge bar, then
+     the bar's own width, with its two rounded corners. Beside the edge bar,
+     below that line, there is no blur. The Underlay hook measures the edge
+     bar's height and corner radius (--under-*-edge, --under-*-radius, set
+     below for each list); until it has, both are 0 and the sheet is a
+     plain rectangle. --_gl and --_gr are how far the bar is in from the
+     sheet's sides, --_e its height and --_r the radius, kept to half the
+     height. */
   .under-top::before, .under-bottom::before {
     content: "";
     position: absolute;
     z-index: -1;
-    left: calc(-1 * (var(--under-inset, 0px) + var(--under-bleed, 0px)));
-    right: calc(-1 * (var(--under-inset-right, var(--under-inset, 0px)) + var(--under-bleed, 0px)));
+    --_gl: calc(var(--under-inset, 0px) + var(--under-bleed, 0px));
+    --_gr: calc(var(--under-inset-right, var(--under-inset, 0px)) + var(--under-bleed, 0px));
+    --_w: calc(100% - var(--_gl) - var(--_gr));
+    left: calc(-1 * var(--_gl));
+    right: calc(-1 * var(--_gr));
     -webkit-backdrop-filter: blur(var(--glass-blur-bar));
     backdrop-filter: blur(var(--glass-blur-bar));
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
     pointer-events: none;
   }
-  .under-top::before { top: calc(-1 * var(--under-offset, 0px)); bottom: 0.5rem; }
-  .under-bottom::before { top: 0.5rem; bottom: 0; }
+  .under-top::before {
+    --_e: var(--under-top-edge, 0px);
+    --_r: min(var(--under-top-radius, 0px), var(--_e) / 2);
+    top: calc(-1 * var(--under-offset, 0px));
+    bottom: 0.5rem;
+    -webkit-mask-image:
+      linear-gradient(#000 0 0), linear-gradient(#000 0 0), linear-gradient(#000 0 0),
+      radial-gradient(circle at 100% 0, #000 calc(var(--_r) - 0.5px), transparent calc(var(--_r) + 0.5px)),
+      radial-gradient(circle at 0 0, #000 calc(var(--_r) - 0.5px), transparent calc(var(--_r) + 0.5px));
+    mask-image:
+      linear-gradient(#000 0 0), linear-gradient(#000 0 0), linear-gradient(#000 0 0),
+      radial-gradient(circle at 100% 0, #000 calc(var(--_r) - 0.5px), transparent calc(var(--_r) + 0.5px)),
+      radial-gradient(circle at 0 0, #000 calc(var(--_r) - 0.5px), transparent calc(var(--_r) + 0.5px));
+    -webkit-mask-size:
+      100% calc(100% - var(--_e) + var(--_r)),
+      var(--_w) calc(100% - var(--_r)),
+      calc(var(--_w) - 2 * var(--_r)) 100%,
+      var(--_r) var(--_r),
+      var(--_r) var(--_r);
+    mask-size:
+      100% calc(100% - var(--_e) + var(--_r)),
+      var(--_w) calc(100% - var(--_r)),
+      calc(var(--_w) - 2 * var(--_r)) 100%,
+      var(--_r) var(--_r),
+      var(--_r) var(--_r);
+    -webkit-mask-position:
+      0 0,
+      var(--_gl) 0,
+      calc(var(--_gl) + var(--_r)) 0,
+      left var(--_gl) bottom 0,
+      right var(--_gr) bottom 0;
+    mask-position:
+      0 0,
+      var(--_gl) 0,
+      calc(var(--_gl) + var(--_r)) 0,
+      left var(--_gl) bottom 0,
+      right var(--_gr) bottom 0;
+  }
+  .under-bottom::before {
+    --_e: var(--under-bottom-edge, 0px);
+    --_r: min(var(--under-bottom-radius, 0px), var(--_e) / 2);
+    top: 0.5rem;
+    bottom: 0;
+    -webkit-mask-image:
+      linear-gradient(#000 0 0), linear-gradient(#000 0 0), linear-gradient(#000 0 0),
+      radial-gradient(circle at 100% 100%, #000 calc(var(--_r) - 0.5px), transparent calc(var(--_r) + 0.5px)),
+      radial-gradient(circle at 0 100%, #000 calc(var(--_r) - 0.5px), transparent calc(var(--_r) + 0.5px));
+    mask-image:
+      linear-gradient(#000 0 0), linear-gradient(#000 0 0), linear-gradient(#000 0 0),
+      radial-gradient(circle at 100% 100%, #000 calc(var(--_r) - 0.5px), transparent calc(var(--_r) + 0.5px)),
+      radial-gradient(circle at 0 100%, #000 calc(var(--_r) - 0.5px), transparent calc(var(--_r) + 0.5px));
+    -webkit-mask-size:
+      100% calc(100% - var(--_e) + var(--_r)),
+      var(--_w) calc(100% - var(--_r)),
+      calc(var(--_w) - 2 * var(--_r)) 100%,
+      var(--_r) var(--_r),
+      var(--_r) var(--_r);
+    mask-size:
+      100% calc(100% - var(--_e) + var(--_r)),
+      var(--_w) calc(100% - var(--_r)),
+      calc(var(--_w) - 2 * var(--_r)) 100%,
+      var(--_r) var(--_r),
+      var(--_r) var(--_r);
+    -webkit-mask-position:
+      0 100%,
+      var(--_gl) 100%,
+      calc(var(--_gl) + var(--_r)) 0,
+      left var(--_gl) top 0,
+      right var(--_gr) top 0;
+    mask-position:
+      0 100%,
+      var(--_gl) 100%,
+      calc(var(--_gl) + var(--_r)) 0,
+      left var(--_gl) top 0,
+      right var(--_gr) top 0;
+  }
   .under-top > .glass, .under-bottom > .glass {
     --_tint: var(--glass-tint-bar);
     -webkit-backdrop-filter: none;
@@ -394,6 +484,22 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
     text-shadow: 0 0 0.5em var(--glass-halo);
   }
   :is(.under-top, .under-bottom) > .glass .text-ink-faint { color: var(--glass-ink-muted); }
+  /* Something that floats over the list beside a lower stack, such as the
+     line that says Joseph is at work. It sits just above the stack, out of
+     its flow, so the stack's frost ends at the message box whether it shows
+     or not. It has its own small blur, behind its own rounded shape, and
+     the bars' clearer tint. The Underlay hook pads the list for it. */
+  .under-bottom > .under-float {
+    position: absolute;
+    left: 0.25rem;
+    bottom: 100%;
+  }
+  .under-bottom > .glass.under-float {
+    --_tint: var(--glass-tint-bar);
+    --_blur: var(--glass-blur-thin);
+    -webkit-backdrop-filter: blur(var(--_blur)) saturate(var(--_sat));
+    backdrop-filter: blur(var(--_blur)) saturate(var(--_sat));
+  }
   /* On the dashboard the page's header lies over the frost of the upper
      stacks, which reaches the top of the screen in each column, so it does
      not blur again either. Blurring there twice put one backdrop-filter
@@ -411,12 +517,20 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
    tasks are in a sheet with no header over it. On a wide one the
    requests head the tasks' column. */
 #conversation {
+  --under-top-edge: var(--conversation-top-edge, 0px);
+  --under-top-radius: var(--conversation-top-edge-radius, 0px);
+  --under-bottom-edge: var(--conversation-bottom-edge, 0px);
+  --under-bottom-radius: var(--conversation-bottom-edge-radius, 0px);
   --under-bleed: 0.5rem;
   --under-offset: calc(var(--app-bar-space) + var(--permissions-space, 0px));
   --under-top: var(--conversation-top, 4.25rem);
   --under-bottom: var(--conversation-bottom, 5.5rem);
 }
 #tasks-panel {
+  --under-top-edge: var(--tasks-top-edge, 0px);
+  --under-top-radius: var(--tasks-top-edge-radius, 0px);
+  --under-bottom-edge: var(--tasks-bottom-edge, 0px);
+  --under-bottom-radius: var(--tasks-bottom-edge-radius, 0px);
   --under-offset: calc(env(safe-area-inset-top, 0px) + 0.5rem);
   --under-inset: 0.5rem;
   --under-inset-right: calc(0.5rem + env(safe-area-inset-right, 0px));
