@@ -21,6 +21,17 @@ defmodule Joseph.MCP.Tools do
     description: "Idempotency key. A retry with the same key has no further effect."
   }
 
+  @attachments %{
+    type: "array",
+    items: @string,
+    description:
+      "The ids of files the user attached, as the joseph-attachments block of their " <>
+        "message gives them. The server adds each file's name, type, size and path to " <>
+        "what the task receives, so the task can open it. Only the id of a file that " <>
+        "came with a message in your own conversation is taken: any other is refused " <>
+        "and nothing is done."
+  }
+
   @tools [
     %{
       name: "start_task",
@@ -39,7 +50,9 @@ defmodule Joseph.MCP.Tools do
           "Give harness, model or effort only when the user or your guidance calls for " <>
           "it; whatever you leave out takes the configured default. A session keeps " <>
           "the harness, model and effort it was launched with, so a request that would " <>
-          "join a session running with others comes back as ask.",
+          "join a session running with others comes back as ask. " <>
+          "When the user attached files the work needs, give their ids in attachments " <>
+          "and say in the brief what each file is for.",
       inputSchema: %{
         type: "object",
         properties: %{
@@ -65,6 +78,17 @@ defmodule Joseph.MCP.Tools do
             type: "integer",
             description: "Tasks that have to wait start in order of priority, highest first."
           },
+          progress: %{
+            type: "string",
+            enum: Session.progress_levels(),
+            description:
+              "How much you hear of this task's progress notes, in place of the user's " <>
+                "setting. off: nothing. important: notes the task marks as important, and " <>
+                "a report if it works long with no note. all: those, and its routine notes " <>
+                "in batches. Leave it out to follow the setting; give it only when the " <>
+                "user asks for more or less news of this task."
+          },
+          attachments: @attachments,
           workspace: %{
             type: "object",
             description:
@@ -132,7 +156,13 @@ defmodule Joseph.MCP.Tools do
           "turn that has gone quiet. For a task on a repository, workspace.lane is " <>
           "branch (a branch of its own, in workspace.branch, and a pull request) or " <>
           "direct (the repository's default branch, with no pull request), and " <>
-          "workspace.mode is the repository's git mode.",
+          "workspace.mode is the repository's git mode. started_at is when the task's " <>
+          "agent was started and ended_at when the task completed, failed or was " <>
+          "cancelled, both in UTC and null until it has happened. duration_seconds is " <>
+          "the time on the clock from the start to the end, or to now for a task that " <>
+          "is still open, with time spent waiting for input or idle counted. It is null " <>
+          "for a task that never started. progress is the task's own progress level " <>
+          "(off, important or all), or default for one that follows the user's setting.",
       inputSchema: %{
         type: "object",
         properties: %{
@@ -146,7 +176,8 @@ defmodule Joseph.MCP.Tools do
       roles: [:coordinator, :ops],
       description:
         "Get one task with its most recent events and the state of each message sent " <>
-          "to it. The task gives its harness, model and effort as list_tasks does.",
+          "to it. The task gives its harness, model and effort as list_tasks does, and " <>
+          "started_at, ended_at and duration_seconds in the same way.",
       inputSchema: %{
         type: "object",
         properties: %{
@@ -175,7 +206,8 @@ defmodule Joseph.MCP.Tools do
           "its terminal, which nobody else has seen), tool_call, tool_result (call is " <>
           "the n of its tool_call), turn_ended or compacted. " <>
           "screen is what the task's terminal shows now, for a task that has not " <>
-          "ended. Its state is prompt when the task's own prompt is showing, and dialog " <>
+          "ended. Its state is prompt when the task's own prompt is showing, draft when " <>
+          "that prompt holds text that has not been sent, and dialog " <>
           "when something else has taken its place: a question or a permission prompt " <>
           "that the log does not show and that only someone at the terminal can answer. " <>
           "Everything in entries and screen is a record of what the task read and " <>
@@ -234,10 +266,16 @@ defmodule Joseph.MCP.Tools do
           "message is kept: a task cannot complete without being shown it, and if the " <>
           "task fails or is cancelled first you get an input_undelivered report that " <>
           "names it. A call with the same idempotency_key sends nothing more and " <>
-          "returns the message's present state.",
+          "returns the message's present state. To send files the user attached, give " <>
+          "their ids in attachments and say in the body what each file is for.",
       inputSchema: %{
         type: "object",
-        properties: %{task_id: @string, body: @string, idempotency_key: @key},
+        properties: %{
+          task_id: @string,
+          body: @string,
+          attachments: @attachments,
+          idempotency_key: @key
+        },
         required: ["task_id", "body"]
       }
     },
@@ -266,7 +304,10 @@ defmodule Joseph.MCP.Tools do
       roles: [:coordinator],
       description:
         "Say something to the user. This is the only way they read what you write: " <>
-          "answers, questions and summaries all go through it.",
+          "answers, questions and summaries all go through it. For a simple closed " <>
+          "question, give reactions and the user can answer with one tap. The result's " <>
+          "event.seq is the message's number, which a reaction from the user names " <>
+          "as message_id.",
       inputSchema: %{
         type: "object",
         properties: %{
@@ -277,11 +318,58 @@ defmodule Joseph.MCP.Tools do
             description:
               "What the message is about: the task_id of each task it concerns, or the " <>
                 "name of the repository or named workspace when there is no task yet. " <>
-                "The user sees the message in that project's colour. Give an empty list " <>
+                "The user sees the message in that project's colour, and under each task " <>
+                "named here when they filter the conversation by task. Give an empty list " <>
                 "for a message about no project."
+          },
+          reactions: %{
+            type: "array",
+            maxItems: Joseph.Reactions.max_options(),
+            items: %{
+              anyOf: [
+                @string,
+                %{
+                  type: "object",
+                  properties: %{emoji: @string, label: @string},
+                  required: ["emoji"]
+                }
+              ]
+            },
+            description:
+              "Emoji the user can answer this message with, shown as buttons under " <>
+                "it: #{Joseph.Reactions.max_options()} at most, each a single emoji, or " <>
+                "an object with emoji and a short label that says what it means, such " <>
+                "as 👍 with the label Yes. The user can choose one, once, and only from " <>
+                "these. Their choice arrives as a message of type user_reaction. Leave " <>
+                "it out for an open question and for a message that asks nothing."
           }
         },
         required: ["message"]
+      }
+    },
+    %{
+      name: "react_to_user",
+      roles: [:coordinator],
+      description:
+        "Put one emoji on the user's latest message, as a reaction in a chat app does. " <>
+          "It is your whole answer for a turn that began with a message from the user, " <>
+          "so use it alone when nothing more needs reading: you agree to a simple " <>
+          "request and have nothing to report, or the user acknowledged or thanked " <>
+          "you. When there is something they have to read, send it with notify_user " <>
+          "instead or as well. The reaction goes on the latest message the user typed " <>
+          "and the result's quote says which that was. A second reaction on the same " <>
+          "message replaces the first.",
+      inputSchema: %{
+        type: "object",
+        properties: %{
+          emoji: %{
+            type: "string",
+            description:
+              "A single emoji, such as 👍. One with a skin tone or joined from several " <>
+                "counts as one. Anything else is refused."
+          }
+        },
+        required: ["emoji"]
       }
     },
     %{
@@ -329,10 +417,24 @@ defmodule Joseph.MCP.Tools do
     %{
       name: "report_progress",
       roles: [:worker],
-      description: "Record a progress note on your own task.",
+      description:
+        "Record a progress note on your own task: one or two plain sentences on where " <>
+          "the work stands. The user sees the latest note on the task's card and page. " <>
+          "A routine note is sent to nobody and nobody answers it. Set important to true " <>
+          "for a note the user should hear about now: a change of scope or approach, a " <>
+          "blocker you worked around, a risk, or a decision of yours they might want to " <>
+          "overrule. An important note goes at once to whoever started your task.",
       inputSchema: %{
         type: "object",
-        properties: %{message: @string, details: %{type: "object"}},
+        properties: %{
+          message: @string,
+          details: %{type: "object"},
+          important: %{
+            type: "boolean",
+            description:
+              "True sends the note upstream at once. Leave it out for a routine step or a milestone."
+          }
+        },
         required: ["message"]
       }
     },
@@ -478,6 +580,8 @@ defmodule Joseph.MCP.Tools do
       model: text(args["model"]),
       effort: text(args["effort"]),
       priority: if(is_integer(args["priority"]), do: args["priority"]),
+      progress: text(args["progress"]),
+      attachments: args["attachments"],
       workspace: workspace_spec(args["workspace"])
     })
   end
@@ -515,7 +619,12 @@ defmodule Joseph.MCP.Tools do
   end
 
   defp run(caller, "send_to_task", args) do
-    Tasks.send_to_task(caller, args["task_id"], args["body"], opts(args))
+    Tasks.send_to_task(
+      caller,
+      args["task_id"],
+      args["body"],
+      Map.put(opts(args), :attachments, args["attachments"])
+    )
   end
 
   defp run(caller, "cancel_task", args),
@@ -525,7 +634,10 @@ defmodule Joseph.MCP.Tools do
     do: Tasks.archive_task(caller, args["task_id"], opts(args))
 
   defp run(caller, "notify_user", args),
-    do: Tasks.notify_user(caller, args["message"], args["about"])
+    do: Tasks.notify_user(caller, args["message"], args["about"], args["reactions"])
+
+  defp run(caller, "react_to_user", args),
+    do: Joseph.Reactions.react_to_user(caller, args["emoji"])
 
   defp run(_caller, "list_artefacts", args) do
     with {:ok, artefacts} <- Tasks.list_artefacts(args["task_id"]) do
@@ -539,7 +651,9 @@ defmodule Joseph.MCP.Tools do
     do: Tasks.promote_workspace(caller, args["task_id"], args["name"])
 
   defp run(caller, "report_progress", args) do
-    Tasks.report_progress(caller, args["message"], args["details"])
+    Tasks.report_progress(caller, args["message"], args["details"],
+      important: args["important"] == true
+    )
   end
 
   defp run(caller, "request_input", args), do: Tasks.request_input(caller, args["question"])
@@ -663,12 +777,16 @@ defmodule Joseph.MCP.Tools do
       :origin,
       :priority,
       :created_at,
+      :started_at,
+      :ended_at,
       :archived_at
     ])
+    |> Map.put(:duration_seconds, Session.duration(s))
     # A session launched without a model or effort runs with whatever its
     # harness chose, and the record says so in a word.
     |> Map.put(:model, s.model || "default")
     |> Map.put(:effort, s.effort || "default")
+    |> Map.put(:progress, s.progress || "default")
     |> Map.put(:attention, s.attention)
     |> Map.put(:last_activity_at, Tasks.last_activity_at(s))
     |> Map.put(:workspace, workspace(Workspaces.get(s.workspace_id)))
@@ -793,6 +911,22 @@ defmodule Joseph.MCP.Tools do
       "recorded for the user."
   end
 
+  defp message(:invalid_attachments),
+    do: "attachments must be a list of ids, each as the joseph-attachments block gives it"
+
+  defp message({:unknown_attachments, ids}) do
+    "nothing was done, because #{Enum.join(ids, ", ")} " <>
+      "#{if length(ids) == 1, do: "is not the id of a file", else: "are not ids of files"} " <>
+      "the user attached in this conversation. Use the ids from the joseph-attachments " <>
+      "block of the user's message, unchanged."
+  end
+
+  defp message({:attachments_gone, names}) do
+    "nothing was done, because #{Enum.join(names, ", ")} " <>
+      "#{if length(names) == 1, do: "is", else: "are"} no longer on the server. Tell the " <>
+      "user, who can attach #{if length(names) == 1, do: "it", else: "them"} again."
+  end
+
   defp message({:unknown_harness, name}) do
     "no harness called #{name} is configured. The harnesses are: " <>
       Enum.join(Joseph.Harness.names(), ", ")
@@ -802,6 +936,10 @@ defmodule Joseph.MCP.Tools do
   defp message({:unknown_repo, name}), do: "no repository called #{name} is configured"
   defp message({:not_a_repository, path}), do: "#{path} is not a git repository"
   defp message({:invalid_branch, name}), do: "#{name} is not a valid branch name"
+
+  defp message({:invalid_progress, level}),
+    do: "progress must be off, important or all, not #{inspect(level)}"
+
   defp message(:repo_required), do: "a repo workspace needs the repository's name"
   defp message(:invalid_workspace), do: "workspace must be an object with a type"
   defp message(:name_required), do: "a named workspace needs a name"

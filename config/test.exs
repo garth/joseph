@@ -50,6 +50,7 @@ config :joseph, :paths,
   scratch: Path.join(System.tmp_dir!(), "joseph-test/scratch"),
   workspaces: Path.join(System.tmp_dir!(), "joseph-test/workspaces"),
   files: Path.join(System.tmp_dir!(), "joseph-test/files"),
+  uploads: Path.join(System.tmp_dir!(), "joseph-test/uploads"),
   config: Path.join(System.tmp_dir!(), "joseph-test/config"),
   vault: Path.join(System.tmp_dir!(), "joseph-test/vault")
 
@@ -94,3 +95,5 @@ config :phoenix_live_view,
 # checked for a stall, except in the tests of those two.
 config :joseph, :unreported_stop_grace, nil
 config :joseph, :stall_after, nil
+# Nor is a worker reminded to write a progress note, except in those tests.
+config :joseph, :progress_reminder_after, nil

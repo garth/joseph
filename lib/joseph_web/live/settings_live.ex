@@ -1,7 +1,8 @@
 defmodule JosephWeb.SettingsLive do
   @moduledoc """
   The user's preferences: the model and effort of Joseph and of
-  tasks (`Joseph.Preferences`), the optional password, and the browsers
+  tasks and how much the user hears of tasks' progress
+  (`Joseph.Preferences`), the optional password, and the browsers
   that are logged in.
 
   A browser that logged in with a link from `joseph login` may set, change
@@ -27,6 +28,7 @@ defmodule JosephWeb.SettingsLive do
       |> assign(:form, password_form())
       |> load()
       |> load_agents()
+      |> assign_progress()
 
     {:ok, socket}
   end
@@ -36,11 +38,11 @@ defmodule JosephWeb.SettingsLive do
     ~H"""
     <Layouts.app flash={@flash}>
       <div class="mx-auto max-w-2xl space-y-6">
-        <h1 class="text-lg font-semibold tracking-tight">Settings</h1>
+        <h1 class="glass-strip w-fit pr-4 text-sm normal-case tracking-tight text-ink">Settings</h1>
 
-        <section id="agents" class="rounded-xl bg-base-100 p-5 ring-1 ring-base-300">
-          <h2 class="text-sm font-semibold">Model and effort</h2>
-          <p class="mt-1 text-sm text-base-content/70">
+        <section id="agents" class="glass glass-card p-5">
+          <h2 class="text-sm font-bold">Model and effort</h2>
+          <p class="mt-1 text-sm text-ink-muted">
             Which model the agents run on and how hard they think. What you choose here comes
             before the defaults in AGENTS.md. It does not override a request or a rule: a task
             you ask Joseph to run on a particular model or effort still gets what you asked
@@ -49,19 +51,58 @@ defmodule JosephWeb.SettingsLive do
           <p :if={@agents_error} id="agents-error" class="mt-3 text-sm text-error">
             {@agents_error}
           </p>
-          <div class="mt-4 divide-y divide-base-300">
+          <div class="mt-4 divide-y divide-rim">
             <.agent_group :for={group <- @agents} group={group} />
           </div>
         </section>
 
-        <section id="password" class="rounded-xl bg-base-100 p-5 ring-1 ring-base-300">
-          <h2 class="text-sm font-semibold">Password</h2>
-          <p class="mt-1 text-sm text-base-content/70">
+        <section id="progress" class="glass glass-card p-5">
+          <h2 class="text-sm font-bold">Progress of tasks</h2>
+          <p class="mt-1 text-sm text-ink-muted">
+            How much Joseph tells you about tasks while they work. A task's latest progress note
+            is always on its card and page. Joseph can be asked to treat one task differently
+            when it starts it.
+          </p>
+          <.form
+            for={@progress_form}
+            id="progress-form"
+            phx-submit="progress_save"
+            class="mt-4 space-y-3"
+          >
+            <fieldset class="space-y-2">
+              <legend class="sr-only">How much you hear</legend>
+              <label
+                :for={{value, title, text} <- progress_choices()}
+                id={"progress-#{value}"}
+                class="flex cursor-pointer items-start gap-3 rounded-xl bg-well p-3 ring-1 ring-rim transition hover:bg-fill has-[:checked]:bg-fill-hover has-[:checked]:ring-2 has-[:checked]:ring-primary"
+              >
+                <input
+                  type="radio"
+                  name={@progress_form[:level].name}
+                  value={value}
+                  checked={@progress_form[:level].value == value}
+                  class="mt-0.5 accent-[var(--color-primary)]"
+                />
+                <span class="min-w-0">
+                  <span class="block text-sm font-semibold">{title}</span>
+                  <span class="block text-xs text-ink-muted">{text}</span>
+                </span>
+              </label>
+            </fieldset>
+            <div class="flex flex-wrap gap-2">
+              <.action id="progress-save" variant="primary" type="submit">Save</.action>
+            </div>
+          </.form>
+        </section>
+
+        <section id="password" class="glass glass-card p-5">
+          <h2 class="text-sm font-bold">Password</h2>
+          <p class="mt-1 text-sm text-ink-muted">
             <span :if={@password?} id="password-state">
               A password is set. You can log in with it from any browser.
             </span>
             <span :if={!@password?} id="password-state">
-              No password is set. The only way to log in is a link from <code class="rounded bg-base-200 px-1 py-0.5 text-xs">joseph login</code>,
+              No password is set. The only way to log in is a link from <code class="rounded-md bg-well px-1.5 py-0.5 text-xs text-ink">joseph login</code>,
               run on the machine Joseph runs on. Set a password to log in when you cannot reach that terminal.
             </span>
           </p>
@@ -88,7 +129,7 @@ defmodule JosephWeb.SettingsLive do
                 autocomplete="new-password"
                 class={field_class()}
               />
-              <p class="mt-1 text-xs text-base-content/60">At least 10 characters.</p>
+              <p class="mt-1 text-xs text-ink-muted">At least 10 characters.</p>
             </div>
             <div>
               <label for="password-confirmation" class="block text-sm font-medium">
@@ -127,10 +168,10 @@ defmodule JosephWeb.SettingsLive do
         <section
           id="notifications"
           phx-hook="Notifications"
-          class="rounded-xl bg-base-100 p-5 ring-1 ring-base-300"
+          class="glass glass-card p-5"
         >
-          <h2 class="text-sm font-semibold">Notifications on this device</h2>
-          <p id="push-state" class="mt-1 text-sm text-base-content/70">{push_text(@push_state)}</p>
+          <h2 class="text-sm font-bold">Notifications on this device</h2>
+          <p id="push-state" class="mt-1 text-sm text-ink-muted">{push_text(@push_state)}</p>
           <div class="mt-3 flex gap-2">
             <.action
               :if={@push_state in ["off", "failed"]}
@@ -154,26 +195,27 @@ defmodule JosephWeb.SettingsLive do
           </div>
         </section>
 
-        <section id="devices" class="rounded-xl bg-base-100 p-5 ring-1 ring-base-300">
-          <h2 class="text-sm font-semibold">Logged-in browsers</h2>
-          <ul class="mt-3 divide-y divide-base-300">
+        <section id="devices" class="glass glass-card p-5">
+          <h2 class="text-sm font-bold">Logged-in browsers</h2>
+          <ul class="mt-3 divide-y divide-rim">
             <li
               :for={device <- @devices}
               id={"device-#{device.id}"}
               class="flex items-center gap-3 py-2.5 text-sm"
             >
-              <.icon name="hero-computer-desktop" class="size-5 text-base-content/50" />
+              <.icon name="hero-computer-desktop" class="size-5 text-ink-faint" />
               <div class="min-w-0">
                 <p class="truncate font-medium">
                   {device.name}
                   <span
                     :if={device.id == @current_device.id}
-                    class="ml-1 rounded-full bg-primary/15 px-2 py-0.5 text-xs font-normal text-primary"
+                    data-tone="accent"
+                    class="glass-chip ml-1"
                   >
                     this browser
                   </span>
                 </p>
-                <p class="text-xs text-base-content/60">
+                <p class="text-xs text-ink-muted">
                   Logged in with {if device.method == "link", do: "a link", else: "the password"} ·
                   last used
                   <.clock
@@ -198,7 +240,7 @@ defmodule JosephWeb.SettingsLive do
                 href={~p"/logout"}
                 method="delete"
                 id="logout"
-                class="ml-auto inline-flex items-center justify-center gap-1.5 rounded-md bg-base-100 px-3 py-1.5 text-sm font-medium ring-1 ring-base-300 transition duration-150 hover:bg-base-200 active:scale-[0.98]"
+                class="glass-btn ml-auto"
               >
                 <.icon name="hero-arrow-right-start-on-rectangle-mini" class="size-4" /> Log out
               </.link>
@@ -226,12 +268,12 @@ defmodule JosephWeb.SettingsLive do
       <input type="hidden" name={@group.form[:scope].name} value={@group.id} />
       <div>
         <h3 class="text-sm font-medium">{@group.title}</h3>
-        <p id={"#{@group.id}-note"} class="mt-1 text-sm text-base-content/70">{@group.note}</p>
+        <p id={"#{@group.id}-note"} class="mt-1 text-sm text-ink-muted">{@group.note}</p>
       </div>
       <p
         :if={@group.models == [] and !@group.custom? and @group.efforts == []}
         id={"#{@group.id}-none"}
-        class="text-sm text-base-content/70"
+        class="text-sm text-ink-muted"
       >
         The {@group.harness} harness takes neither a model nor an effort level.
       </p>
@@ -261,7 +303,7 @@ defmodule JosephWeb.SettingsLive do
           <p
             :if={@group.form[:model].value == other() and @group.model_hint}
             id={"#{@group.id}-model-hint"}
-            class="mt-1 text-xs text-base-content/60"
+            class="mt-1 text-xs text-ink-muted"
           >
             {@group.models |> Enum.join(", ")}, {@group.model_hint}.
           </p>
@@ -289,7 +331,7 @@ defmodule JosephWeb.SettingsLive do
       <p :if={@group.error} id={"#{@group.id}-error"} class="text-sm text-error">
         {@group.error}
       </p>
-      <p id={"#{@group.id}-state"} class="text-xs text-base-content/60">{@group.state}</p>
+      <p id={"#{@group.id}-state"} class="text-xs text-ink-muted">{@group.state}</p>
       <div class="flex flex-wrap gap-2">
         <.action id={"#{@group.id}-save"} variant="primary" type="submit">Save</.action>
         <.action
@@ -344,6 +386,18 @@ defmodule JosephWeb.SettingsLive do
         {:noreply, socket}
     end
   end
+
+  def handle_event("progress_save", %{"progress" => %{"level" => level}}, socket) do
+    socket =
+      case Preferences.put_progress(level) do
+        {:ok, _level} -> put_flash(socket, :info, "Saved. It applies to tasks at once.")
+        {:error, :invalid} -> socket
+      end
+
+    {:noreply, assign_progress(socket)}
+  end
+
+  def handle_event("progress_save", _params, socket), do: {:noreply, socket}
 
   def handle_event("set_password", %{"password" => params} = all, socket) do
     remove? = all["remove"] == "true"
@@ -581,6 +635,23 @@ defmodule JosephWeb.SettingsLive do
   defp launched(nil, what), do: "the harness's own choice of #{what}"
   defp launched(value, what), do: "#{what} #{value}"
 
+  defp assign_progress(socket) do
+    assign(socket, :progress_form, to_form(%{"level" => Preferences.progress()}, as: :progress))
+  end
+
+  defp progress_choices do
+    [
+      {"off", "Off",
+       "Joseph hears nothing of progress. You still hear when a task ends or needs you."},
+      {"important", "Important only",
+       "Joseph passes on notes a task marks as important, such as a change of plan, and " <>
+         "tells you when a task has worked a long time with no note. This is the default."},
+      {"all", "Everything",
+       "As important only, and Joseph also gets every routine note, a few minutes' " <>
+         "worth at a time, and gives you a line when there is something new."}
+    ]
+  end
+
   defp saved_text(:coordinator), do: "Saved. It applies from the next conversation."
   defp saved_text(:tasks), do: "Saved. It applies from the next task."
 
@@ -607,6 +678,11 @@ defmodule JosephWeb.SettingsLive do
       "On an iPhone or iPad, add Joseph to the Home Screen first (Share, then Add to Home Screen) and turn notifications on from there."
 
   defp push_text("unsupported"), do: "This browser does not support notifications."
+
+  defp push_text("app"),
+    do:
+      "The Android app has no notifications yet. Until it does, turn them on in the web app installed from the browser."
+
   defp push_text("failed"), do: "Turning notifications on did not work. Try again."
   defp push_text(_other), do: "Off."
 
@@ -615,6 +691,6 @@ defmodule JosephWeb.SettingsLive do
   end
 
   defp field_class do
-    "mt-1 w-full rounded-lg bg-base-200 px-3 py-2 text-sm outline-none ring-1 ring-base-300 transition focus:bg-base-100 focus:ring-primary"
+    "glass-input mt-1"
   end
 end

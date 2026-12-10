@@ -24,10 +24,13 @@ defmodule JosephWeb.DashboardDraftsTest do
     {:ok, view, _html} = live(conn, ~p"/")
 
     # The box is the browser's, and the button is beside it inside the
-    # same outline, where the server can draw the count. The style sheet
-    # shows it only while the box is marked as holding text, so an empty
-    # box with nothing stashed has no button at all.
-    assert has_element?(view, "#message-box > #message-composer[phx-update=ignore] + #drafts")
+    # same outline, after the attach button, where the server can draw the
+    # count. The style sheet shows it only while the box is marked as
+    # holding text, so an empty box with nothing stashed has no button at all.
+    assert has_element?(
+             view,
+             "#message-box > #message-composer[phx-update=ignore] + #attach-files + #drafts"
+           )
 
     assert has_element?(
              view,
@@ -35,7 +38,10 @@ defmodule JosephWeb.DashboardDraftsTest do
                "[aria-label='Stash draft'][title='Stash draft (Ctrl+S)']"
            )
 
-    # Nothing is stashed, so there is no count and no list to open.
+    # Nothing is stashed, so there is no count and no list to open, and the
+    # place is marked empty: while the box is empty too, the style sheet
+    # takes the place away and the attach button sits at the end.
+    assert has_element?(view, "#drafts[data-empty]")
     refute has_element?(view, "#draft-stash-count")
     refute has_element?(view, "#drafts-open")
     refute has_element?(view, "#drafts-list")
@@ -59,6 +65,7 @@ defmodule JosephWeb.DashboardDraftsTest do
            )
 
     assert has_element?(view, "#drafts-count[aria-hidden=true]", "2")
+    refute has_element?(view, "#drafts[data-empty]")
 
     # They are the only two, and they look alike but for the icon.
     assert view
@@ -162,6 +169,7 @@ defmodule JosephWeb.DashboardDraftsTest do
     refute has_element?(view, "#drafts-open")
     assert has_element?(view, "#draft-stash[aria-label='Stash draft']")
     refute has_element?(view, "#draft-stash-count")
+    assert has_element?(view, "#drafts[data-empty]")
     assert has_element?(view, "#drafts-status", "Draft restored. No drafts stashed.")
   end
 

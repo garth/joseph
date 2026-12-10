@@ -63,6 +63,7 @@ Add the flake as an input of your host's flake and import the module:
 | `paths.scratch` | `/var/lib/joseph/scratch` | Where scratch areas are made. |
 | `paths.workspaces` | `/var/lib/joseph/workspaces` | Where git worktrees are made, and the clone each repository's direct lane works in. |
 | `paths.files` | `/var/lib/joseph/files` | Where each task's files area is made. The web app serves it at `/files`. |
+| `paths.uploads` | `/var/lib/joseph/uploads` | Where the files you attach to messages are kept. The web app serves them at `/uploads`. Keep it outside `paths.workspaces`, `paths.scratch` and every repository. See [Attaching files](#attaching-files). |
 | `paths.vault` | `/var/lib/joseph/vault` | The vault: what is worth keeping, each kind in a folder of its own. Point a sync or backup tool at it. |
 | `paths.config` | `/var/lib/joseph/config` | The folder that holds Joseph's `AGENTS.md`. |
 | `repos` | `{ }` | The repositories tasks may work on, by name. Each is the path of a checkout the user can write to, or a set with that `path` and a `mode`: `branch`, `direct` or `mixed`. See [Git modes](#git-modes). |
@@ -73,7 +74,9 @@ Add the flake as an input of your host's flake and import the module:
 
 The service's `PATH` also takes in the user's own profile, so agents find what the user has installed. Stopping the service leaves agents running in tmux, and the server finds them again when it starts; see [Restarting and updating the service](#restarting-and-updating-the-service).
 
-The module has no option for `JOSEPH_DEFAULT_TIME_ZONE`. Set it through `environment` if you want one (see [Time zones](#time-zones)).
+Some settings have no option of their own: `JOSEPH_DEFAULT_TIME_ZONE` (see [Time zones](#time-zones)), `JOSEPH_IDLE_WINDOW` (see [Notifications and installing the app](#notifications-and-installing-the-app)) and the limits on attachments (see [Attaching files](#attaching-files)). Set them through `environment`, for example `environment.JOSEPH_UPLOAD_MAX_MB = "50";`.
+
+The server runs its own database migrations when it starts, so an update needs no step of its own for them. The service makes the directories in `paths.*` when it starts, if they are missing.
 
 The module puts a `joseph` command on the system `PATH` for `joseph login`.
 
@@ -120,7 +123,11 @@ Once logged in, open **Settings** and set a password of at least 10 characters. 
 
 ## Notifications and installing the app
 
-Open **Settings** on the device and choose **Turn on notifications**, then **Send a test**. You are notified when Joseph says something to you and when a task is waiting for your decision. A device that already has the news on screen is not notified: the dashboard for a message from Joseph, and the dashboard or the task's own page for a decision. With the page hidden, on another page, or on your other devices, the notification still comes.
+Open **Settings** on the device and choose **Turn on notifications**, then **Send a test**. You are notified when Joseph says something to you and when a task is waiting for your decision, but only while you are away. As long as you are using Joseph on any device, no device is notified. A page counts as in use while it is open, on screen, and you touched it (a click, a key, a touch, the mouse or the scroll wheel) within the last two minutes; `JOSEPH_IDLE_WINDOW` changes that. A page that is hidden behind another tab or app, a locked phone, or a window left untouched for longer does not count, and neither does a page whose browser has closed or lost its connection.
+
+When the last page in use stops counting, you get one notification for what arrived in the meantime and you have not seen: the messages from Joseph that came while no page in use showed the conversation, and the decisions that are still waiting. A single item comes as it would have; several come as one notification that opens the dashboard.
+
+Even while you are away, a device that has the news on screen is not notified: the dashboard for a message from Joseph, and the dashboard or the task's own page for a decision.
 
 - Browsers only allow this on a page loaded over HTTPS or from `localhost`.
 - On an iPhone or iPad, first add Joseph to the Home Screen (Share, then Add to Home Screen, with "Open as Web App" switched on where the sheet offers it), log the installed app in with the short code from `joseph login`, and turn notifications on from there.
@@ -128,19 +135,89 @@ Open **Settings** on the device and choose **Turn on notifications**, then **Sen
 
 Any browser that supports it offers to install Joseph as an app.
 
+On a phone Joseph uses the whole screen: the conversation and the task list scroll right up under the status bar and down to the bottom edge, under the glass of the header and the message box. On an iPhone this needs the app to be added to the Home Screen after the change that brought it (December 2026). iOS reads how the app treats the status bar only when it is added, so an app added before then has to be removed from the Home Screen and added again. In the light theme the status bar's white text sits on a dark strip. The Android app (below) does the same under clear status and navigation bars, whose icons turn dark in the light theme. In the web app installed from Chrome on Android the page stops below the status bar, which is painted the page's own lavender or dark purple to look like the iPhone's; it takes the colour from the page each time it loads.
+
+## The Android app
+
+`android/` in the repository is an Android app that shows Joseph's web app and adds what a browser tab does not give it on a phone. It needs Android 14 or later. So far it does this:
+
+- It opens the server it was built for and nothing else. A link to any other site opens in the phone's browser.
+- For the server's host it trusts the certificate authority it was built with and no other, so a server behind a private CA works without adding that CA to the phone.
+- The attach button offers the camera beside the phone's files. The camera takes one photo for each press, and several files can be chosen at once.
+- Other apps can share files and text to Joseph. They land in the message box of the conversation, or of the session page if that is the page showing, and are sent when you send the message.
+- A file the server offers as a download is saved to the phone's Downloads.
+- When the server cannot be reached, the app says so and offers to try again.
+- The page fills the whole screen. The conversation and the task list scroll under the clear status bar and navigation bar, and the header and the message box stay clear of them. This needs Android System WebView 136 or later, which an up-to-date phone has; with an older one the app keeps the page below the status bar and above the navigation bar. An app built before 11 December 2026 keeps the page clear of the bars, so build and install it again to get this.
+
+It has no notifications yet ([#51](https://github.com/garth/joseph/issues/51)). Until it has, keep the web app installed from the browser for those. The rest of what is planned for the app is in [#46](https://github.com/garth/joseph/issues/46).
+
+### Building it
+
+The app is built with Gradle, inside the repository. It is not an output of the flake. On a machine with Nix, `android/shell.nix` brings a JDK, Gradle and the Android SDK, from the nixpkgs revision the flake is locked to:
+
+```sh
+cd android
+nix-shell
+gradle assembleDebug -Pjoseph.url=https://joseph.example -Pjoseph.ca=/path/to/ca.crt
+```
+
+Entering the shell accepts the Android SDK's licence. Without Nix, install JDK 21, Gradle 9 and the Android SDK (platform `android-37.0` and build tools 37.0.0) and set `ANDROID_HOME`.
+
+The app is built for one server. The settings below are given with `-P` on the command line or as lines in `android/local.properties`, which git ignores.
+
+| Setting | What it is |
+| --- | --- |
+| `joseph.url` | The address the phone reaches the server at, for example `https://joseph.example`. Required. |
+| `joseph.ca` | The certificate of a private CA, as a PEM file, when the server's certificate comes from one. Leave it out for a certificate from a public CA. Give the certificate only, never the CA's key. |
+| `joseph.keystore` | A keystore to sign a release build with. |
+| `joseph.keystore.password`, `joseph.key.alias`, `joseph.key.password` | The keystore's password, and the key's name and password. |
+
+`gradle assembleDebug` writes `android/app/build/outputs/apk/debug/app-debug.apk`. A debug build is a different app to the phone (`io.github.garth.joseph.debug`), so it can sit beside a release build. `gradle assembleRelease` writes a release build, signed when a keystore is given and unsigned when not. Keep the keystore outside the repository and outside the vault.
+
+`gradle test -Pjoseph.url=http://localhost:4000` runs the app's unit tests.
+
+### Installing it and logging in
+
+Install the file with adb, over USB or over the network:
+
+```sh
+adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+Open the app. It shows the login page. Run `joseph login` on the server and type the short code into the page, as for an installed web app: the app keeps its own cookies, so a link opened in the phone's browser does not log it in. The password works too, if one is set.
+
+The app is then listed under **Settings** as "Joseph app on Android", and logging it out there logs the app out.
+
+### Trying it against a development server
+
+An `http` address is allowed for the host in `joseph.url` and for no other, which is how the app reaches a server run from a checkout. With the phone attached over adb:
+
+```sh
+adb reverse tcp:4000 tcp:4000
+gradle assembleDebug -Pjoseph.url=http://localhost:4000
+```
+
 ## Tell Joseph what to do
 
-The dashboard is a conversation with Joseph. Joseph does no work itself: it hands each piece of work to a task and reports back. What it says is shown as formatted Markdown. The conversation stays at its end as messages arrive. While you are scrolled back it stays where you are, and a button at the bottom goes to the latest message and counts what has arrived since. A task's log does the same. The list beside the conversation shows the tasks, newest first and twenty to a page; a task's page has its terminal, its log, a box for sending it a message, and Cancel and Archive. Web addresses in the log are links. **Show archived tasks** above the list brings archived ones back into view.
+The dashboard is a conversation with Joseph. Joseph does no work itself: it hands each piece of work to a task and reports back. What it says is shown as formatted Markdown. The conversation stays at its end as messages arrive. While you are scrolled back it stays where you are, and a button at the bottom goes to the latest message and counts what has arrived since. A task's log does the same. The list beside the conversation shows the tasks, newest first and twenty to a page; a task's page has its terminal, its log, a box for sending it a message, and Cancel and Archive. Each task in the list shows how long it has run, or how long it took once it has ended, and when it started, in your time zone. The time is time on the clock from the start to the end, so time a task spent waiting for an answer counts. A task that is still in the queue says **waiting to start**. The task's page gives the start and the end to the second, and how long the task was queued if it had to wait. Web addresses in the log are links. **Show archived** in the list's header brings archived ones back into view.
+
+Joseph can answer with an emoji in place of a message. When you ask for something simple and it has nothing to report, or you thank it, it may put a thumbs up or another emoji on your message, and that is its whole answer. When Joseph asks a question with a few fixed answers, such as yes or no, it can offer them as emoji buttons under its message. Press one and Joseph gets your answer and acts on it. You can choose once for each message: your choice is marked, the others are greyed, and it cannot be changed, so answer in words if you want to say something else. You can also ignore the buttons and type. Joseph may give each emoji a few words of its own, which are shown on the button beside it, so you can read them on a phone too; the buttons wrap onto more lines when there is not room for them on one.
 
 **Previous** and **Next** under the list turn the page, and between them the list says which tasks it shows, such as `21 to 40 of 57`. The page is in the address (`/?page=2`), so a reload or the back button returns to it. A task that waits for someone and is on another page is also listed above the page you are reading, so none of those is out of sight. A task on the page changes where it stands. A new task joins the first page at once; on a later page the list stays as you have it, and a line above it offers the new tasks.
+
+The magnifying glass at the top of the list searches the tasks. Type part of a task's name, its repository, its branch or the name of its named workspace; each word you type has to be found in one of them, and case does not matter. The search covers every task, not only the page on show, and the tasks waiting for someone above the page are searched too. It keeps to **Show archived**: archived tasks are found only while they are shown. Status is not searched. The search is in the address (`/?search=report`), so a reload keeps it. The cross or Escape closes it and brings back the whole list.
 
 On a phone, and on any screen narrower than 1024 pixels, the task list is in a panel that slides in from the right. The button with the list icon at the top of the page opens it, and it shows a number when tasks are waiting for you. The cross, a tap outside the panel or Escape closes it. A request for your decision is shown above the conversation.
 
 If something comes in while you are half way through a message, you can put the message aside. There is one button for this, at the right-hand end of the message box, and it changes with what the box holds. While the box has text, the button stashes it and clears the box; Ctrl+S (Cmd+S on a Mac) while typing does the same. While the box is empty and something is stashed, the button opens the list of stashed drafts, newest first, and choosing a draft takes it out of the list and puts it back in the box. In both cases the button shows how many drafts are stashed. With an empty box and nothing stashed there is no button. A box that holds only spaces or line breaks counts as empty. A draft is only put back into an empty box, so to get at the list while you are typing, stash what you have first. The bin beside a draft deletes it after a second press. Drafts are kept on the server, so they are the same on every device you are logged in on, and they stay when the conversation is reset. The box also remembers what you were typing if the page is reloaded, on that device only.
 
-Tasks and Joseph's messages are coloured by project, so that you can see which belong together when several projects are under way. A project is the repository a task works in, or its named workspace. Each task in the list has its project's colour down its left edge, with the folder icon beside the project's name in the same colour, and so has the header of the task's own page. A message from Joseph has the colour of the project it is about down its left edge and the project's name above its text. A message about two or more projects has a band of each colour, and all the names. A task in a scratch directory, and a message about no project, has a grey edge. Messages from before the server kept a message's project are grey as well.
+Tasks and Joseph's messages are coloured by project, so that you can see which belong together when several projects are under way. A project is the repository a task works in, or its named workspace. Each task in the list has its project's colour down its left edge, with the folder icon beside the project's name in the same colour, and so has the header of the task's own page. A message from Joseph has the colour of the project it is about down its right edge, as wide as a task's, and the project's name above its text. A message about two or more projects has a band of each colour, and all the names. A task in a scratch directory, and a message about no project, has a grey edge. Messages from before the server kept a message's project are grey as well.
 
-There are eight colours. A project's colour comes from its name, so it is the same on every device and after a restart, and the repositories you have listed never share one while there are eight or fewer of them. Other names, such as named workspaces, can share a colour with each other. Joseph says which project each message is about. When it does not, the server takes the project of the task whose report Joseph is answering and of any tasks it has just started, which is sometimes wrong.
+Click or tap a task in the list to see only what Joseph has said about it. The conversation then shows Joseph's messages about that task alone, with a bar at the top giving the task's name on its project's colour, a link to the task's page and **Show all**. Your own messages are left out while the filter is on, since nothing records which task each one was about, and so is an emoji Joseph put on one of them. Click the task again, or **Show all**, to go back to the whole conversation at its latest message. New messages about other things are not shown while the filter is on, and **Show all** counts them. You can still send Joseph a message; the filter stays on, and your message is counted with the others. The filter is in the page's address (`/?task=<id>`), so it survives a reload, works with the back button and can be bookmarked; an address naming a task that does not exist or is archived shows the whole conversation. On a phone, tapping a task closes the tasks panel. Each task has a separate button with a terminal icon on its right edge, **Open session**, that opens the task's page; the bar over a filtered conversation has one too. A message matches a task only if the server recorded which tasks it was about. Messages written before the server kept that show only in the whole conversation.
+
+The page of the list, **Show archived**, the search and the filter by task are kept in the address together (`/?page=2&archived=1&search=report&task=<id>`), and changing one keeps the others, except that showing or hiding archived tasks, or changing the search, goes back to the first page.
+
+There are eight colours. A project's colour comes from its name, so it is the same on every device and after a restart, and the repositories you have listed never share one while there are eight or fewer of them. Other names, such as named workspaces, can share a colour with each other. Joseph says which project each message is about. When it does not, the server takes the project of the task whose report Joseph is answering and of any tasks it has just started, which is sometimes wrong. The tasks a message is about are found the same way, and they decide which messages a filter by task shows.
 
 **Reset conversation**, above the conversation, ends Joseph's session and starts another that remembers nothing of this one. Use it when the conversation has grown long or gone astray. Tasks carry on and report to the new one.
 
@@ -148,11 +225,15 @@ If an agent is stopped by a permission prompt, the request appears on the dashbo
 
 A task sometimes stops and waits without telling anyone, for example by writing a question in its terminal. The server reminds it once to use its tools. If it stops again, Joseph is told what the task wrote and puts the question to you or tells the task to carry on. Such a task is labelled **stopped, no report** in the task list, and its page shows what it wrote last. A task that has been running for ten minutes with nothing new in its log or its terminal is labelled **running, gone quiet**, and Joseph tells you about it: open its page and look at the terminal. A task whose turn ended in an error, such as a rate limit, is labelled **stopped on an error**: Joseph hears of it at once, sends the task on if the error looks passing, and otherwise tells you what it says. A task whose agent has put up a prompt in its own terminal that the dashboard cannot answer is labelled **waiting at a prompt**: Joseph tells you what the prompt asks, and you answer it in the terminal on the task's page. All of these count in the number on the tasks button.
 
+On a phone the tasks button also has a dot that shows where the tasks that are not archived stand. It is amber while a task is queued or starting (when a task needs you the number takes its place, in the same colour), blue and pulsing while any task is running, and green once every task has completed or is idle. A task that failed or was cancelled counts as finished. With no tasks there is no dot. The button's name says the same in words for a screen reader, such as "Tasks, 2 running".
+
 Workers cannot use Claude Code's own question dialog or its plan mode, since nobody is at their terminal to answer. They are launched without those tools and ask with a tool of their own, so a question from a task always reaches you through Joseph.
 
 ### Harness, model and effort
 
-Every session runs in a harness (Claude Code is the only one so far), with a model and an effort level. Each task in the list shows all three, and so do the top of a task's page and the header above the conversation, for Joseph itself. You can also ask Joseph what a task is running with.
+Every session runs in a harness (Claude Code is the only one so far), with a model and an effort level. The top of a task's page and the header above the conversation, for Joseph itself, show all three as the table below describes. You can also ask Joseph what a task is running with.
+
+A task in the list has less room, so its card shows a short label such as `claude-code · opus 5.5 · medium`: the harness, then the model and the effort the harness reports, or what the task was launched with until it has reported. A full model name is cut to its family and version, so `claude-opus-5-5` is `opus 5.5`. A choice left to the harness that it has not reported yet is left out. Hold the pointer over the label for the full one.
 
 | Shown | Meaning |
 | --- | --- |
@@ -194,11 +275,57 @@ The page sets defaults. Two things come before them for a task:
 
 A rule is plain language, so it holds as far as Joseph can tell which kind of work a request is. The order for a task is: what you ask for in a message, a rule in `AGENTS.md`, the choice on this page, `default_model` and `default_effort` in the front matter of `AGENTS.md`, then the harness's own choice. The first two reach the server as what Joseph passes to `start_task`. For Joseph's own session the order is the choice on this page, `coordinator.model` and `coordinator.effort` in `AGENTS.md`, then the harness's own choice. See [Delegation policy: AGENTS.md](#delegation-policy-agentsmd) for more on rules.
 
+### Progress of tasks
+
+A worker writes progress notes as it goes. The latest one of an open task is on its card on the front page and at the top of its page, and a note the worker marked as important has a flag there and in the task's log. A task that has been working for 15 minutes with no note shows "No progress note for 15 min" instead, counting up. At that point the server also reminds the worker, once, to write one. If another 15 minutes pass with nothing, Joseph is told, looks at what the task is doing and gives you a line. A task that has gone quiet altogether is reported as stalled instead, never as both.
+
+**Settings** has a **Progress of tasks** section with three choices:
+
+- **Off**: Joseph is told nothing of progress. You still hear when a task ends or needs you, and the card still shows the notes.
+- **Important only**, the default: Joseph passes on notes a task marks as important, such as a change of plan, and tells you when a task has worked a long time with no note.
+- **Everything**: as important only, and Joseph also gets the routine notes, at most a batch every five minutes for each task, and gives you a line when they say something new.
+
+A change applies at once, to tasks already running too. To treat one task differently, say so when you ask for it ("keep me posted on every step of this one", or "don't tell me about this one until it's done"); Joseph passes `progress` to `start_task` for that task alone. Schedules do not take this yet.
+
+The waits are set in the server's configuration, in milliseconds or `nil` to turn a step off: `config :joseph, :progress_reminder_after` (15 minutes, for the line and the reminder), `:no_progress_report_after` (15 minutes after the reminder), `:no_progress_report_every` (at most one report an hour for a task) and `:progress_batch_every` (5 minutes, for **Everything**).
+
 ### Files from a task
 
-A task can put files out for you to open: a screenshot, a report, a web page. Joseph shows them in the conversation: a picture appears in place and opens full screen over the conversation when you click or tap it (close it with the cross, Escape or a tap on the dark part; **Open original** there opens the file itself), a page or a document is a link that opens in a new tab, and any other file is a download button. They are also listed under **Files** on the task's page. Each has an address of the form `https://<your address>/files/<task id>/<file name>`, which the agent prints in its terminal too. Only logged-in browsers can open them.
+A task can put files out for you to open: a screenshot, a report, a web page. Joseph shows them in the conversation: a picture appears in place and opens full screen over the conversation when you click or tap it (close it with the cross, Escape or a tap on the dark part; **Open original** there opens the file itself), a link to a picture opens it the same way, a page or a document is a link that opens in a new tab, and any other file is a download button. When a message has several pictures or links to pictures, the arrows at the sides and the left and right arrow keys step through them. Ctrl, Cmd or Shift with a click, or the middle button, opens a picture in a new tab. They are also listed under **Files** on the task's page. Each has an address of the form `https://<your address>/files/<task id>/<file name>`, which the agent prints in its terminal too. Only logged-in browsers can open them.
 
 The agent has a folder for this, apart from the folder it works in, so nothing is put out by accident. A page among the files is shown sandboxed: its scripts run, but it cannot use your login or reach the rest of the app. Links inside the folder are not served. The files stay after the task is archived, so the conversation can go on showing them; the bin beside **Files** on the task's page deletes them. A video among them can be moved about in as it plays.
+
+### Attaching files
+
+You can attach files to a message, on the dashboard and in the message box of a task's page. Press the paperclip beside the box to choose them; on a phone that offers the photo library, the camera and your files. You can also drop files on the conversation (on a task's page, on the terminal or the message box), or paste them into the box: a screenshot on the clipboard is attached, and so are files copied in a file manager. Pasting text still pastes text.
+
+Each file starts to upload at once and appears above the box with its name, its size and its progress. The cross beside it takes it off again. A message can be files with no text. It is not sent while a file is still uploading, and a file that was refused has to be taken off first. In the conversation your message shows its pictures small, and a click or tap opens one full screen; any other file is a button that downloads it.
+
+Joseph cannot open a file itself. It gets the name, type, size and place of each one, and passes the files to the task that does the work, which opens them from the server's disk. On a task's page the files go straight to that task, and the task's log shows the message as the task received it, with the list of files the server added at its end. If Joseph answers a message of files with an emoji, its log quotes your text, or the files' names when there was no text.
+
+A message takes 10 files of up to 25 MB each, of any type. Three environment variables change that (set them through `environment` in the NixOS module):
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `JOSEPH_UPLOAD_MAX_MB` | `25` | The most megabytes in one file. |
+| `JOSEPH_UPLOAD_MAX_FILES` | `10` | The most files in one message. |
+| `JOSEPH_UPLOAD_TYPES` | any type | The extensions that are taken, separated by commas, such as `.png,.jpg,.pdf`. |
+
+The server checks all three, whatever the browser says.
+
+The files are kept in `paths.uploads` (`JOSEPH_UPLOADS_DIR`), each in a folder named after a random id, under a name the server makes from the one the file came with. They can be read by the account the server runs as and by nobody else, and are never executable. A file that is still uploading, or waiting for you to press send, is held the same way in `.staging` inside that directory, and never in `/tmp`. Only logged-in browsers can open `/uploads/...`. A PNG, JPEG, GIF, WebP or AVIF picture is shown as it is, and every other file, an HTML page or an SVG included, is only ever handed over as a download, so nothing you attach can run as a page of the app.
+
+Attachments are kept until you delete them, so the conversation can go on showing them. To clear them, delete the folders under `paths.uploads`, all of them or the older ones, and leave `.staging` alone:
+
+```sh
+find /var/lib/joseph/uploads -mindepth 1 -maxdepth 1 -type d ! -name .staging -mtime +90 -exec rm -r {} +
+```
+
+A message whose file has gone shows it as deleted, and Joseph is told so if it tries to pass the file on. The uploads are not in the vault, so whatever backs up the vault does not back them up; see [Restoring a server](#restoring-a-server).
+
+A proxy in front of the app needs no larger request size for this. Uploads travel over the app's WebSocket in pieces of 64 kB, which a limit on request bodies such as nginx's `client_max_body_size` does not count. The proxy does have to pass WebSockets, as it does for the rest of the app. If a browser has fallen back to long polling, each piece is sent as about 90 kB of a request, and the pieces of files that upload at the same moment can share one request: with the default of 10 files that stays under the 1 MB nginx allows by default. If you raise `JOSEPH_UPLOAD_MAX_FILES` above 12, raise `client_max_body_size` as well, by 90 kB for each file.
+
+Stashing a draft stashes its text only. Files waiting above the box stay there, and are lost if you close the page before sending.
 
 ### Artefacts
 
@@ -218,7 +345,11 @@ The task's page in the web app does not show this log. It shows the terminal and
 
 ### The terminal
 
-The terminal on a task's page is the agent's own. Any number of browsers can watch it. **Take control** makes yours the only one that can type and resize until you release it. Hold Shift to select text with the mouse when the program in the terminal is using the mouse itself.
+The terminal on a task's page is the agent's own. Any number of browsers can watch it. A window on its own just types into it and sets its size. When another window is attached to the same task, the bar above the terminal says so and offers **Take control**, which makes yours the only window that can type and resize until you release it or the other windows leave; the others then show "Watching: another window has control".
+
+Below the terminal is a message box. Typing in the terminal sends keystrokes straight to the program, whatever it is doing, and nothing is recorded. A message sent from the box goes into the task's input queue instead: it is recorded in the log with your device, delivered when the agent is ready for it (during a turn if the agent can take it then, otherwise when the turn ends), and never dropped. On a phone the box is also the easier place to write a long message. Hold Shift to select text with the mouse when the program in the terminal is using the mouse itself.
+
+The wheel or a trackpad scrolls the terminal one line for each line's height of movement, about as far as it would scroll the page. Where the program uses the mouse, as Claude Code does in its fullscreen mode, the scrolling is sent to the program and it scrolls its own history; hold Shift to keep it from the program. Otherwise it moves the scrollback the page holds, or is sent as arrow keys to a full-screen program that does not use the mouse. A hard flick is held to a page at once and five pages a second. The server starts Claude Code with `wheelScrollAccelerationEnabled` set to `false`, so that it scrolls one line for each step and does not speed up on top of that; an agent started before this was added keeps the faster scrolling until it is started again. Another program may scroll several lines for each step, as `less` and Vim do.
 
 Copy and paste work with the browser's clipboard:
 
@@ -397,6 +528,8 @@ tz: America/Toronto
 action: new-session        # new-session | send-to-session
 workspace: { type: repo, repo: albaticket }
 harness: claude-code
+model: opus                # or default; leave out for the configured default
+effort: high
 overlap: skip              # skip | queue | parallel
 missed: run-once           # skip | run-once | run-all
 report: digest             # digest | interrupt | silent-unless-attention
@@ -412,6 +545,7 @@ versions, run the tests, and open a PR if they pass.
 | `action` | `new-session` | `new-session` starts a task with the text as its brief. `send-to-session` sends the text to the session named by `session`. |
 | `session` | | The session to send to. Needed with `send-to-session`, and only allowed there. |
 | `workspace`, `harness` | what `AGENTS.md` says | Where and in what a new session runs, as for any task. Only with `new-session`. A `repo` workspace takes `repo` and an optional `branch`, and may name a `lane`; see [The lane of a scheduled task](#the-lane-of-a-scheduled-task). |
+| `model`, `effort` | the configured default | What each task the schedule starts runs with, as `start_task`'s `model` and `effort`: they come before the model and effort chosen under **Settings** and in `AGENTS.md`, and `default` leaves the choice to the harness. Only with `new-session`. A value the harness (the schedule's own, or the default harness) does not take is refused when the schedule is written, and a file that has one is listed with the problem and fails each run. When Joseph changes a schedule, it keeps the model and effort the schedule has unless you ask for others or ask for them to be cleared. |
 | `id` | the file's name | May be left out. If given, it has to match the file's name. |
 | `overlap` | `skip` | What to do when the last run is still going. |
 | `missed` | `run-once` | What to do about runs that fell while the server was down. |
@@ -422,7 +556,7 @@ Add, edit or delete a file at any time. The server reads the folder again every 
 
 A file that cannot be read as a schedule is left out, and the server's log says why, with every problem found in the file (`journalctl -u joseph` on NixOS). The Schedules page lists such files too. The other schedules are not affected, and the file is taken up again once it is mended. Any other key in the front matter counts as a problem, so a misspelt one is caught. Every `.md` file in the folder is taken for a schedule; files of other kinds, and names that begin with a dot, are ignored.
 
-You do not have to write the files yourself. Ask Joseph: "run the dependency check every weekday at 07:30", "remind me at nine tonight to call the vet", "in two hours, look at the build again". Joseph makes the schedule with its `create_schedule` tool and tells you when it will next run. It can also list, pause, resume and delete schedules. The Schedules page (the clock in the header) shows them all, with a button to pause each.
+You do not have to write the files yourself. Ask Joseph: "run the dependency check every weekday at 07:30", "remind me at nine tonight to call the vet", "in two hours, look at the build again". Joseph makes the schedule with its `create_schedule` tool and tells you when it will next run. It can also list, pause, resume and delete schedules. The Schedules page (the clock in the header) shows them all, with a button to pause each. It says when each one runs in words, such as "Every Monday at 07:30" or "Every 6 hours", with the expression from the file in small type below; one it cannot put in words is shown as the expression.
 
 ### Time zones
 
@@ -488,9 +622,10 @@ In each case the run is in the log and on the Schedules page, and the next run c
 | `/` | The dashboard: the conversation with Joseph, requests for your decision and the task list. |
 | `/sessions/<id>` | One session's page: its terminal, log and files. Joseph's own session has one too. |
 | `/schedules` | The schedules. |
-| `/settings` | Notifications, the password, model and effort, and logged-in browsers. |
+| `/settings` | Notifications, the password, model and effort, how much you hear of tasks' progress, and logged-in browsers. |
 | `/login` | The login page. |
 | `/files/<session id>/<file>` | A file a task put out. |
+| `/uploads/<id>/<file>` | A file you attached to a message. |
 | `/health` | The health check, the only address that needs no login besides the login page. |
 
 ## Health check
@@ -518,6 +653,8 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `DATABASE_PATH` | The SQLite database file. Required in a release. |
 | `JOSEPH_SCRATCH_DIR`, `JOSEPH_WORKSPACES_DIR` | Where scratch areas and worktrees are made. |
 | `JOSEPH_FILES_DIR` | Where each task's files area is made. Agents see their own folder under the same name. |
+| `JOSEPH_UPLOADS_DIR` | Where the files attached to messages are kept. It must be outside the workspaces, the scratch areas and every repository, or the server refuses to store an attachment. |
+| `JOSEPH_UPLOAD_MAX_MB`, `JOSEPH_UPLOAD_MAX_FILES`, `JOSEPH_UPLOAD_TYPES` | The limits on attachments: megabytes in a file (25), files in a message (10) and the extensions taken (any). See [Attaching files](#attaching-files). |
 | `JOSEPH_VAULT_DIR` | The vault. |
 | `JOSEPH_DEFAULT_TIME_ZONE` | The IANA name of the zone to make a schedule in when no browser has reported one, such as `America/Toronto`. Without it such a schedule is refused until a zone is known. |
 | `JOSEPH_CONFIG_DIR` | The folder that holds `AGENTS.md`. |
@@ -527,6 +664,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_REPOS` | Repositories tasks may work on: `name=path:name=path`. |
 | `JOSEPH_REPO_MODES` | The git mode of any of those repositories that names one: `name=mode:name=mode`, where a mode is `branch`, `direct` or `mixed`. The server does not start with a mode it does not know or a name `JOSEPH_REPOS` does not list. |
 | `JOSEPH_PUSH_CONTACT` | The contact address sent with notifications. |
+| `JOSEPH_IDLE_WINDOW` | How many seconds a page of the app counts as in use after you last touched it. No notification is pushed while one is. `120` by default. |
 | `JOSEPH_COORDINATOR` | `0` stops Joseph's agent from starting with the server. The variable keeps an earlier name for Joseph. |
 
 ## The `joseph` command
@@ -541,9 +679,10 @@ The NixOS module sets these from its options. Set them yourself when running a r
 
 ## Where things are kept
 
-- The database holds sessions, their logs, devices and push subscriptions, stashed drafts, the model and effort chosen under **Settings**, and each schedule's last and next run. Back it up with whatever you use.
+- The database holds sessions, their logs, devices and push subscriptions, stashed drafts, a record of each attached file (the file itself is in the uploads location), the model, effort and progress level chosen under **Settings**, and each schedule's last and next run. Back it up with whatever you use.
 - Agents run in a tmux server kept for them. `tmux -L joseph attach` shows them from a terminal (`tmux -L joseph-dev attach` for a server started from a checkout).
 - The vault (`paths.vault`) holds what is worth keeping, each kind in a folder of its own. So far that is `workspaces/`, the named workspaces, `artefacts/`, what tasks handed over when they completed, and `schedules/`, the schedule files. Sync it or back it up with whatever you use; see [Restoring a server](#restoring-a-server).
+- The uploads location (`paths.uploads`) holds the files you attached to messages, one folder for each. Nothing removes them; see [Attaching files](#attaching-files) for how to clear them. It is outside the vault, so back it up separately if you want the attachments kept.
 - Claude Code asks before working in a directory it has not seen. The server marks the scratch location, the vault's `workspaces/` folder and each listed repository as trusted in `~/.claude.json`, so workers do not wait at that question.
 
 ## Restarting and updating the service
@@ -557,6 +696,17 @@ The unit has `KillMode=process`, so a restart of `joseph.service` stops the serv
 - Each time a bridge connects again, the session's log gets a `bridge_reconnected` entry. After a restart, look for it on Joseph's page.
 - A session that was started by a version from before the bridge could reconnect loses its tools at the restart that installs this one, because its bridge is the old program. Start a new conversation with Joseph after that one update.
 
+### Updating to the version of 9 December 2026
+
+This version adds progress notes, emoji reactions, filtering the conversation by task, task search, attachments and the elapsed time of tasks. Before and after the update:
+
+- Three database migrations run by themselves when the server starts: `started_at` and `ended_at` on sessions (filled in for older sessions from their logs), `progress` on sessions, and the `attachments` table. Back up the database first if you want a way back.
+- Attachments are kept in a new directory, `paths.uploads` (`/var/lib/joseph/uploads` by default, `JOSEPH_UPLOADS_DIR` without NixOS). The service makes it at start. It is not in the vault, so add it to your backups if you want attachments kept, and keep it outside `paths.workspaces`, `paths.scratch` and every repository. Its limits are set through `environment` (see [Attaching files](#attaching-files)).
+- `JOSEPH_IDLE_WINDOW` is new and optional: notifications are now held while you use the app on any device.
+- Press **Reset conversation** once the server is back. Joseph's agent keeps the instructions it was started with, so only a new conversation learns about reactions, attachments, progress reports and the filter by task. Its tool list is read again when its bridge reconnects, so the new tools appear before that, without the instructions that say how to use them.
+- Workers already running keep their old instructions as well, so until they finish nothing tells them when to mark a note as important.
+- Agents started before the update keep Claude Code's faster wheel scrolling in the terminal until they are started again (see [The terminal](#the-terminal)).
+
 ## Restoring a server
 
 The server makes no backups of its own, so a rebuilt server has what you bring back to it:
@@ -566,6 +716,7 @@ The server makes no backups of its own, so a rebuilt server has what you bring b
 | The machine and the service's settings | Your host's flake | `nixos-rebuild`, or `nixos-anywhere` on a new machine. |
 | Schedules, named workspaces, artefacts | The vault (`paths.vault`) | From the tool you sync or back the vault up with. Restore the directory before starting the service, or while it runs: schedule files are picked up as they arrive. |
 | `AGENTS.md` | The config folder (`paths.config`) | From your own copy. Keeping the folder in a git repository with a remote is the simplest. Without the file, the starter policy applies. |
+| Files attached to messages | The uploads location (`paths.uploads`) | From a backup of the directory, if you make one. Without it, restored conversations name their attachments and show them as deleted. |
 | Sessions, logs, logged-in devices, stashed drafts, the choices under **Settings** | The database (`paths.database`) | From a backup of the file. Without one the server starts empty, and you log in again with `joseph login`. |
 
 Schedules need only the vault. Each file is the whole of its schedule, so they are back as soon as the files are, whether or not the database was restored. If nothing syncs or backs up the vault, the schedules are lost with the machine.

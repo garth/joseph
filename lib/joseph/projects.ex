@@ -20,6 +20,10 @@ defmodule Joseph.Projects do
   about in its `user_notified` event, under `projects`. `about/1` turns
   what Joseph gave `notify_user` into names, and `inferred/1`
   works them out from the turn when it gave nothing.
+
+  The same event holds the IDs of the tasks the message is about, under
+  `tasks`, which is what the dashboard filters the conversation by.
+  `tags/2` gives both, from `about` or from the turn in the same way.
   """
 
   import Ecto.Query
@@ -71,12 +75,46 @@ defmodule Joseph.Projects do
   def about(_about), do: []
 
   @doc """
+  What a message from Joseph is about, as stored in its `user_notified`
+  event: `%{projects: names, tasks: ids}`. With `about` it is what that
+  names; without it (`nil`), it is worked out from the turn of `caller`,
+  as `inferred/1` does for the projects.
+  """
+  def tags(%Session{} = caller, nil) do
+    sessions = turn_sessions(caller)
+    %{projects: projects_of(sessions), tasks: task_ids(sessions)}
+  end
+
+  def tags(_caller, about), do: %{projects: about(about), tasks: tasks(about)}
+
+  @doc """
+  The IDs of the tasks named by `about`: each entry that is a task's ID
+  or a task's name. A project's name names no task.
+  """
+  def tasks(about) when is_binary(about), do: tasks([about])
+
+  def tasks(about) when is_list(about) do
+    about
+    |> Enum.filter(&is_binary/1)
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.map(&(task_by_id(&1) || task_named(&1)))
+    |> task_ids()
+  end
+
+  def tasks(_about), do: []
+
+  @doc """
   The projects Joseph's current turn is about, for a message it
   sent without saying: the project of the task whose report the turn
   answers, and those of the tasks it has started since the turn began. A
   turn that answers the user and starts nothing is about none.
   """
-  def inferred(%Session{id: id}) do
+  def inferred(%Session{} = session), do: session |> turn_sessions() |> projects_of()
+
+  # The task whose report the current turn answers, and the tasks started
+  # since the turn began. A turn that answers the user starts with none.
+  defp turn_sessions(%Session{id: id}) do
     began =
       Repo.all(
         from e in Event,
@@ -99,11 +137,23 @@ defmodule Joseph.Projects do
               order_by: s.created_at
           )
 
-        [reporter(sender) | started]
-        |> Enum.map(&of/1)
-        |> Enum.reject(&is_nil/1)
-        |> Enum.uniq()
+        Enum.reject([reporter(sender) | started], &is_nil/1)
     end
+  end
+
+  defp projects_of(sessions) do
+    sessions
+    |> Enum.map(&of/1)
+    |> Enum.reject(&is_nil/1)
+    |> Enum.uniq()
+  end
+
+  # Joseph's own session is never a task a message is about.
+  defp task_ids(sessions) do
+    sessions
+    |> Enum.reject(&(is_nil(&1) or &1.kind == "coordinator"))
+    |> Enum.map(& &1.id)
+    |> Enum.uniq()
   end
 
   defp reporter("session/" <> id) do
@@ -118,17 +168,20 @@ defmodule Joseph.Projects do
   defp named(""), do: nil
 
   defp named(entry) do
-    task =
-      case Ecto.UUID.cast(entry) do
-        {:ok, id} -> Repo.get(Session, id)
-        :error -> nil
-      end
+    task = task_by_id(entry)
 
     cond do
       task -> of(task)
       Map.has_key?(repo_colours(), entry) -> entry
       named_workspace?(entry) -> entry
       true -> of(task_named(entry))
+    end
+  end
+
+  defp task_by_id(entry) do
+    case Ecto.UUID.cast(entry) do
+      {:ok, id} -> Repo.get(Session, id)
+      :error -> nil
     end
   end
 

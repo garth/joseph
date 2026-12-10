@@ -2,6 +2,9 @@
    https://tailwindcss.com/docs/configuration */
 
 @import "tailwindcss" source(none);
+/* The glass surfaces and their tokens. After Tailwind, so that its rules
+   join Tailwind's layers and a utility still wins over a component. */
+@import "./glass.css";
 @source "../css";
 @source "../js";
 @source "../../lib/joseph_web";
@@ -15,12 +18,17 @@
    Make sure to look at the daisyUI changelog: https://daisyui.com/docs/changelog/ */
 @plugin "../vendor/daisyui" {
   themes: false;
+  /* daisyUI has a `glass` class of its own, which would fight glass.css's. */
+  exclude: glass;
 }
 
 /* The two themes are Catppuccin (catppuccin.com): Mocha when the device is
-   in dark mode and Latte when it is in light mode. Cards are the palette's
-   base, the page behind them is mantle, and lines are surface0. The accent
-   is mauve. */
+   in dark mode and Latte when it is in light mode. The accent is mauve.
+   The text and the colours a status has are the ones glass.css uses, a
+   little stronger than the palette's own, because glass sits on busier
+   ground than a flat panel: each reaches a contrast of 4.5 to 1 on the
+   glass. The base colours are the palette's base, mantle and surface0;
+   only what must be solid uses them. */
 @plugin "../vendor/daisyui-theme" {
   name: "dark";
   default: false;
@@ -29,21 +37,21 @@
   --color-base-100: #1e1e2e;
   --color-base-200: #181825;
   --color-base-300: #313244;
-  --color-base-content: #cdd6f4;
+  --color-base-content: #f0f2fc;
   --color-primary: #cba6f7;
-  --color-primary-content: #11111b;
-  --color-secondary: #89b4fa;
+  --color-primary-content: #1d1130;
+  --color-secondary: #9cc2ff;
   --color-secondary-content: #11111b;
   --color-accent: #f5c2e7;
   --color-accent-content: #11111b;
   --color-neutral: #45475a;
-  --color-neutral-content: #cdd6f4;
-  --color-info: #89b4fa;
+  --color-neutral-content: #f0f2fc;
+  --color-info: #9cc2ff;
   --color-info-content: #11111b;
   --color-success: #a6e3a1;
   --color-success-content: #11111b;
   --color-warning: #f9e2af;
-  --color-warning-content: #11111b;
+  --color-warning-content: #2a1d00;
   --color-error: #f38ba8;
   --color-error-content: #11111b;
   --radius-selector: 0.25rem;
@@ -64,23 +72,23 @@
   --color-base-100: #eff1f5;
   --color-base-200: #e6e9ef;
   --color-base-300: #ccd0da;
-  --color-base-content: #4c4f69;
-  --color-primary: #8839ef;
-  --color-primary-content: #eff1f5;
-  --color-secondary: #1e66f5;
-  --color-secondary-content: #eff1f5;
+  --color-base-content: #24263a;
+  --color-primary: #7330d8;
+  --color-primary-content: #ffffff;
+  --color-secondary: #174fb8;
+  --color-secondary-content: #ffffff;
   --color-accent: #ea76cb;
-  --color-accent-content: #eff1f5;
+  --color-accent-content: #24263a;
   --color-neutral: #bcc0cc;
-  --color-neutral-content: #4c4f69;
-  --color-info: #1e66f5;
-  --color-info-content: #eff1f5;
-  --color-success: #40a02b;
-  --color-success-content: #eff1f5;
-  --color-warning: #df8e1d;
-  --color-warning-content: #eff1f5;
-  --color-error: #d20f39;
-  --color-error-content: #eff1f5;
+  --color-neutral-content: #24263a;
+  --color-info: #174fb8;
+  --color-info-content: #ffffff;
+  --color-success: #245f17;
+  --color-success-content: #ffffff;
+  --color-warning: #7a4a00;
+  --color-warning-content: #ffffff;
+  --color-error: #a00a2c;
+  --color-error-content: #ffffff;
   --radius-selector: 0.25rem;
   --radius-field: 0.25rem;
   --radius-box: 0.5rem;
@@ -99,10 +107,118 @@
 /* Dark mode follows the device. */
 @custom-variant dark (@media (prefers-color-scheme: dark));
 
+/* Utilities from the glass tokens: text-ink-muted, bg-well, border-rim,
+   hover:bg-fill and so on. Text on glass uses the three inks and never
+   the base colour at part strength, which falls short of 4.5 to 1. */
+@theme inline {
+  --color-ink: var(--glass-ink);
+  --color-ink-muted: var(--glass-ink-muted);
+  --color-ink-faint: var(--glass-ink-faint);
+  --color-rim: var(--glass-line);
+  --color-well: var(--glass-well);
+  --color-fill: var(--glass-fill);
+  --color-fill-hover: var(--glass-fill-hover);
+  --color-solid: var(--glass-solid);
+}
+
 /* Make LiveView wrapper divs transparent for layout */
 [data-phx-session], [data-phx-teleported-src] { display: contents }
 
 /* This file is for your main application CSS */
+
+/* The picture behind the glass (priv/static/images/backdrop.svg): soft
+   fields of the palette's colours with a few sharp shapes, so that blur
+   has edges to show. It is fixed in place as a layer of its own, because
+   an iPhone ignores background-attachment: fixed, and dimmed in dark
+   mode. The page's own background repeats it, so that a page pulled past
+   its end never shows bare colour. An iPhone's Home Screen app paints its
+   status bar with --root-bg, and Android is given the same two colours
+   for its status bar: theme-color in root.html.heex and the manifest, for
+   the web app installed from Chrome, and the Android app's colors.xml,
+   which shows only while a page loads. Change them together. */
+:root {
+  --page-dim: light-dark(rgb(255 255 255 / 0.05), rgb(14 10 32 / 0.66));
+  --root-bg: light-dark(#b9a6ee, #2b2547);
+}
+html {
+  background:
+    linear-gradient(var(--page-dim), var(--page-dim)),
+    var(--root-bg) url("/images/backdrop.svg") center top / 100% auto repeat-y;
+}
+body { color: var(--glass-ink); }
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background:
+    linear-gradient(var(--page-dim), var(--page-dim)),
+    url("/images/backdrop.svg") center / cover no-repeat;
+}
+@media (prefers-contrast: more) {
+  :root { --page-dim: light-dark(rgb(255 255 255 / 0.6), rgb(0 0 0 / 0.8)); }
+}
+
+/* Under the status bar. With viewport-fit=cover and the status bar style
+   black-translucent (root.html.heex), an iPhone's Home Screen app draws
+   the page under the status bar, and the lists scroll on up to the top
+   edge. The status bar's text is white whatever the page does, so in the
+   light theme a strip of dark glass the height of the status bar sits
+   behind it. It has no height where nothing is drawn under a status bar:
+   in a browser's tab, and in the web app installed from Chrome on
+   Android. The Android app does draw the page under its status bar, but
+   its WebView does not match display-mode: standalone, so it gets no
+   strip, and needs none: Android's status bar icons turn dark in the
+   light theme. */
+@media (display-mode: standalone) and (prefers-color-scheme: light) {
+  body::after {
+    content: "";
+    position: fixed;
+    inset: 0 0 auto;
+    z-index: 60;
+    height: env(safe-area-inset-top, 0px);
+    background: linear-gradient(rgb(24 20 44 / 0.62), rgb(24 20 44 / 0.5));
+    -webkit-backdrop-filter: blur(12px);
+    backdrop-filter: blur(12px);
+    pointer-events: none;
+  }
+}
+
+/* Scroll bars that sit on the picture: thin, with no track. */
+* { scrollbar-width: thin; scrollbar-color: light-dark(rgb(40 40 70 / 0.3), rgb(255 255 255 / 0.25)) transparent; }
+
+/* ---- the header ---------------------------------------------------------
+   A bar of glass that floats: clear of the top and the sides of the page,
+   rounded at every corner, with the page scrolling under it to the edge.
+   The wrapper sticks to the top and lets presses through beside the bar.
+   --app-bar-space is the room the bar takes, with the gaps above and
+   below it; what scrolls under the bar starts that far down. */
+:root {
+  --app-gutter: 0.5rem;
+  --app-gutter-left: max(var(--app-gutter), env(safe-area-inset-left, 0px));
+  --app-gutter-right: max(var(--app-gutter), env(safe-area-inset-right, 0px));
+  --app-bar-height: 3.5rem;
+  --app-bar-top: calc(env(safe-area-inset-top, 0px) + 0.5rem);
+  --app-bar-space: calc(var(--app-bar-top) + var(--app-bar-height) + 0.5rem);
+  --app-foot-space: calc(env(safe-area-inset-bottom, 0px) + 0.5rem);
+}
+@media (min-width: 40rem) {
+  :root { --app-gutter: 1rem; }
+}
+@layer components {
+  .app-bar {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    flex: none;
+    padding: var(--app-bar-top) var(--app-gutter-right) 0 var(--app-gutter-left);
+    pointer-events: none;
+  }
+  .app-bar > * { pointer-events: auto; }
+  .app-main {
+    padding: 1rem var(--app-gutter-right) calc(1rem + env(safe-area-inset-bottom, 0px)) var(--app-gutter-left);
+  }
+}
 
 /* Markdown written by an agent, as shown in the conversation. */
 .markdown > :first-child { margin-top: 0; }
@@ -115,23 +231,23 @@
 .markdown ol { list-style: decimal; padding-left: 1.25rem; }
 .markdown li { margin: 0.125rem 0; }
 .markdown li > p { margin: 0; }
-.markdown a { color: var(--color-primary); text-decoration: underline; text-underline-offset: 2px; }
-.markdown code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.85em; background: var(--color-base-300); border-radius: 0.25rem; padding: 0.1em 0.3em; overflow-wrap: anywhere; }
-.markdown pre { background: var(--color-base-300); border-radius: 0.5rem; padding: 0.625rem 0.75rem; overflow-x: auto; }
+.markdown a { color: var(--glass-accent); text-decoration: underline; text-underline-offset: 2px; }
+.markdown code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.85em; background: var(--glass-code); border-radius: 0.35rem; padding: 0.1em 0.35em; overflow-wrap: anywhere; }
+.markdown pre { background: var(--glass-code); border-radius: 0.6rem; padding: 0.625rem 0.75rem; overflow-x: auto; }
 .markdown pre code { background: transparent; padding: 0; overflow-wrap: normal; white-space: pre; }
-.markdown blockquote { border-left: 3px solid var(--color-base-300); padding-left: 0.75rem; opacity: 0.85; }
-.markdown hr { border-color: var(--color-base-300); margin: 0.75rem 0; }
+.markdown blockquote { border-left: 3px solid var(--glass-line); padding-left: 0.75rem; color: var(--glass-ink-muted); }
+.markdown hr { border-color: var(--glass-line); margin: 0.75rem 0; }
 .markdown table { border-collapse: collapse; display: block; overflow-x: auto; }
-.markdown th, .markdown td { border: 1px solid var(--color-base-300); padding: 0.25rem 0.5rem; text-align: left; }
+.markdown th, .markdown td { border: 1px solid var(--glass-line); padding: 0.25rem 0.5rem; text-align: left; }
 
 /* Files a task has put out, as Joseph shows them. */
-.markdown .file-image { display: block; width: fit-content; max-width: 100%; margin: 0.5rem 0; border-radius: 0.5rem; cursor: zoom-in; }
-.markdown .file-image:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }
-.markdown .file-image img { display: block; max-width: 100%; max-height: 24rem; border-radius: 0.5rem; border: 1px solid var(--color-base-300); background: var(--color-base-100); }
+.markdown .file-image { display: block; width: fit-content; max-width: 100%; margin: 0.5rem 0; border-radius: 0.6rem; cursor: zoom-in; }
+.markdown .file-image:focus-visible { outline: 2px solid var(--glass-accent); outline-offset: 2px; }
+.markdown .file-image img { display: block; max-width: 100%; max-height: 24rem; border-radius: 0.6rem; border: 1px solid var(--glass-line); background: var(--color-base-100); }
 .markdown a.file-open::after { content: " ↗"; text-decoration: none; }
-.markdown a.file-download { display: inline-flex; align-items: center; gap: 0.375rem; margin: 0.125rem 0; padding: 0.25rem 0.625rem; border-radius: 0.375rem; border: 1px solid var(--color-base-300); background: var(--color-base-100); color: inherit; font-weight: 500; text-decoration: none; transition: background-color 150ms; }
-.markdown a.file-download::before { content: "↓"; opacity: 0.7; }
-.markdown a.file-download:hover { background: var(--color-base-300); }
+.markdown a.file-download { display: inline-flex; align-items: center; gap: 0.375rem; margin: 0.125rem 0; padding: 0.25rem 0.7rem; border-radius: 999px; background: var(--glass-fill); box-shadow: inset 0 1px 0 var(--glass-edge-hi), inset 0 0 0 1px var(--glass-rim); color: inherit; font-weight: 500; text-decoration: none; transition: background-color 150ms; }
+.markdown a.file-download::before { content: "↓"; color: var(--glass-ink-muted); }
+.markdown a.file-download:hover { background: var(--glass-fill-hover); }
 
 /* The colours of projects (Joseph.Projects), numbered as that module
    numbers them. They mark the left edge of a task and of a message from
@@ -146,7 +262,7 @@
   --project-6: oklch(0.7 0.13 228);
   --project-7: oklch(0.5 0.08 55);
   --project-8: oklch(0.74 0.12 15);
-  --project-none: color-mix(in oklab, var(--color-base-content) 22%, transparent);
+  --project-none: light-dark(rgb(60 60 90 / 0.35), rgb(255 255 255 / 0.3));
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -161,17 +277,21 @@
   }
 }
 
-/* The left edge of a task or a message, in its project's colour. The
-   element's style sets --project-bar to a gradient: one colour, or a band
-   for each project when there are several. Without it the edge is grey. It
-   is drawn as a background, which follows the rounded corners and can hold
-   more than one colour. */
+/* The edge of a task or a message in its project's colour: the left edge,
+   or the right one with project-bar-end (Joseph's messages). The element's
+   style sets --project-bar to a gradient: one colour, or a band for each
+   project when there are several. Without it the edge is grey. It is drawn
+   as a background, which follows the rounded corners and can hold more
+   than one colour. Every bar is --project-bar-width wide, so a message's
+   and a task card's stay the same. */
+:root { --project-bar-width: 4px; }
 .project-bar {
   background-image: var(--project-bar, linear-gradient(var(--project-none), var(--project-none)));
   background-position: left;
-  background-size: 4px 100%;
+  background-size: var(--project-bar-width) 100%;
   background-repeat: no-repeat;
 }
+.project-bar-end { background-position: right; }
 
 /* Safari on an iPhone zooms the page when a field with text smaller than
    16px takes the focus, and does not zoom back. On a touch screen every
@@ -181,23 +301,384 @@
 }
 
 /* A page that fills the screen and scrolls inside itself (the dashboard).
-   The document does not scroll, so the header and the message box stay
-   where they are. The height is the dynamic viewport's, which leaves out
-   the browser's bars; --viewport-height is set by viewport.js while an
-   on-screen keyboard covers part of the page. An installed app on an
-   iPhone may draw under the home indicator, hence the padding. */
+   The document does not scroll. The height is the dynamic viewport's,
+   which leaves out the browser's bars. The header and the page's content
+   share the one cell of a grid, so the content is as tall as the screen
+   and what scrolls in it passes under the header to the top edge. An
+   installed app on an iPhone may draw under the home indicator: what
+   floats at the foot of the page keeps clear of it (--app-foot-space),
+   and what scrolls goes on to the edge. */
 html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
-.app-fill { height: 100vh; padding-bottom: env(safe-area-inset-bottom, 0px); }
+.app-fill {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  height: 100vh;
+  overflow: hidden;
+}
 @supports (height: 100dvh) {
   .app-fill { height: var(--viewport-height, 100dvh); }
 }
+.app-fill > .app-bar { grid-area: 1 / 1; align-self: start; position: relative; }
+.app-fill > .app-main { grid-area: 1 / 1; min-height: 0; padding-block: 0; }
+
+/* ---- scrolling under the glass -------------------------------------------
+   A list that scrolls under what floats over it (the conversation under
+   its header strip and the message box, the tasks under their header and
+   their pager). The box (.under) is as tall as the page. The list
+   (.under-scroll) fills it from edge to edge, and the two stacks
+   (.under-top, .under-bottom) lie over its ends. The Underlay hook
+   measures each stack and writes its height to a custom property on
+   <html>; the box hands them on as --under-top and --under-bottom, and
+   the list is padded by as much, so its first and last items can be
+   scrolled clear of the glass and its end lands above the lower stack.
+   --under-offset is how far down the upper stack starts. Until the hook
+   has measured, the heights are guesses on the generous side. */
+@layer components {
+  .under { position: relative; height: 100%; min-height: 0; min-width: 0; }
+  .under-top, .under-bottom {
+    position: absolute;
+    left: var(--under-inset, 0px);
+    right: var(--under-inset-right, var(--under-inset, 0px));
+    z-index: 10;
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    pointer-events: none;
+  }
+  .under-top { top: var(--under-offset, 0px); padding-bottom: 0.5rem; }
+  .under-bottom { bottom: 0; padding-top: 0.5rem; padding-bottom: var(--app-foot-space); }
+  .under-top > *, .under-bottom > * { pointer-events: auto; }
+  /* The button that goes to the end of a list is in a wrapper of no
+     height, which must not add a gap of its own. */
+  .under-bottom > .h-0 { margin-bottom: -0.5rem; }
+  .under-scroll {
+    height: 100%;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-top: calc(var(--under-offset, 0px) + var(--under-top, 4.25rem));
+    padding-bottom: var(--under-bottom, 5.5rem);
+    scroll-padding-top: calc(var(--under-offset, 0px) + var(--under-top, 4.25rem));
+    scroll-padding-bottom: var(--under-bottom, 5.5rem);
+  }
+
+  /* The frost. Each stack has one sheet of blur behind it, from its edge
+     of the page to the far edge of its last bar, so what scrolls under is
+     blurred everywhere above and below the open part of the list, the gaps
+     between the bars included. The open part between the stacks is never
+     blurred, and what scrolls there stays sharp right up to the bars. The
+     stack's own 0.5rem of padding on that side is left out. Since the
+     sheet is part of the stack, its edge follows the bars as they grow and
+     shrink. It only blurs: no tint and no saturation, so where nothing is
+     behind it the backdrop shows through unchanged. The bars carry the
+     tint that keeps their words readable. The sheet reaches out to the
+     sides as far as the list does (--under-bleed). The bars in a stack do
+     not blur again: what is behind them is blurred already, so one surface
+     does the work of several.
+
+     Where the sheet meets the open part it takes the outline of the edge
+     bar (the last bar of an upper stack, the first of a lower one), so no
+     square corner of blur shows past the bar's rounded one. A mask cuts it
+     to: the whole width down to a corner's height into the edge bar, then
+     the bar's own width, with its two rounded corners. Beside the edge bar,
+     below that line, there is no blur. The Underlay hook measures the edge
+     bar's height and corner radius (--under-*-edge, --under-*-radius, set
+     below for each list); until it has, both are 0 and the sheet is a
+     plain rectangle. --_gl and --_gr are how far the bar is in from the
+     sheet's sides, --_e its height and --_r the radius, kept to half the
+     height. */
+  .under-top::before, .under-bottom::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    --_gl: calc(var(--under-inset, 0px) + var(--under-bleed, 0px));
+    --_gr: calc(var(--under-inset-right, var(--under-inset, 0px)) + var(--under-bleed, 0px));
+    --_w: calc(100% - var(--_gl) - var(--_gr));
+    left: calc(-1 * var(--_gl));
+    right: calc(-1 * var(--_gr));
+    -webkit-backdrop-filter: blur(var(--glass-blur-bar));
+    backdrop-filter: blur(var(--glass-blur-bar));
+    -webkit-mask-repeat: no-repeat;
+    mask-repeat: no-repeat;
+    pointer-events: none;
+  }
+  .under-top::before {
+    --_e: var(--under-top-edge, 0px);
+    --_r: min(var(--under-top-radius, 0px), var(--_e) / 2);
+    top: calc(-1 * var(--under-offset, 0px));
+    bottom: 0.5rem;
+    -webkit-mask-image:
+      linear-gradient(#000 0 0), linear-gradient(#000 0 0), linear-gradient(#000 0 0),
+      radial-gradient(circle at 100% 0, #000 calc(var(--_r) - 0.5px), transparent calc(var(--_r) + 0.5px)),
+      radial-gradient(circle at 0 0, #000 calc(var(--_r) - 0.5px), transparent calc(var(--_r) + 0.5px));
+    mask-image:
+      linear-gradient(#000 0 0), linear-gradient(#000 0 0), linear-gradient(#000 0 0),
+      radial-gradient(circle at 100% 0, #000 calc(var(--_r) - 0.5px), transparent calc(var(--_r) + 0.5px)),
+      radial-gradient(circle at 0 0, #000 calc(var(--_r) - 0.5px), transparent calc(var(--_r) + 0.5px));
+    -webkit-mask-size:
+      100% calc(100% - var(--_e) + var(--_r)),
+      var(--_w) calc(100% - var(--_r)),
+      calc(var(--_w) - 2 * var(--_r)) 100%,
+      var(--_r) var(--_r),
+      var(--_r) var(--_r);
+    mask-size:
+      100% calc(100% - var(--_e) + var(--_r)),
+      var(--_w) calc(100% - var(--_r)),
+      calc(var(--_w) - 2 * var(--_r)) 100%,
+      var(--_r) var(--_r),
+      var(--_r) var(--_r);
+    -webkit-mask-position:
+      0 0,
+      var(--_gl) 0,
+      calc(var(--_gl) + var(--_r)) 0,
+      left var(--_gl) bottom 0,
+      right var(--_gr) bottom 0;
+    mask-position:
+      0 0,
+      var(--_gl) 0,
+      calc(var(--_gl) + var(--_r)) 0,
+      left var(--_gl) bottom 0,
+      right var(--_gr) bottom 0;
+  }
+  .under-bottom::before {
+    --_e: var(--under-bottom-edge, 0px);
+    --_r: min(var(--under-bottom-radius, 0px), var(--_e) / 2);
+    top: 0.5rem;
+    bottom: 0;
+    -webkit-mask-image:
+      linear-gradient(#000 0 0), linear-gradient(#000 0 0), linear-gradient(#000 0 0),
+      radial-gradient(circle at 100% 100%, #000 calc(var(--_r) - 0.5px), transparent calc(var(--_r) + 0.5px)),
+      radial-gradient(circle at 0 100%, #000 calc(var(--_r) - 0.5px), transparent calc(var(--_r) + 0.5px));
+    mask-image:
+      linear-gradient(#000 0 0), linear-gradient(#000 0 0), linear-gradient(#000 0 0),
+      radial-gradient(circle at 100% 100%, #000 calc(var(--_r) - 0.5px), transparent calc(var(--_r) + 0.5px)),
+      radial-gradient(circle at 0 100%, #000 calc(var(--_r) - 0.5px), transparent calc(var(--_r) + 0.5px));
+    -webkit-mask-size:
+      100% calc(100% - var(--_e) + var(--_r)),
+      var(--_w) calc(100% - var(--_r)),
+      calc(var(--_w) - 2 * var(--_r)) 100%,
+      var(--_r) var(--_r),
+      var(--_r) var(--_r);
+    mask-size:
+      100% calc(100% - var(--_e) + var(--_r)),
+      var(--_w) calc(100% - var(--_r)),
+      calc(var(--_w) - 2 * var(--_r)) 100%,
+      var(--_r) var(--_r),
+      var(--_r) var(--_r);
+    -webkit-mask-position:
+      0 100%,
+      var(--_gl) 100%,
+      calc(var(--_gl) + var(--_r)) 0,
+      left var(--_gl) top 0,
+      right var(--_gr) top 0;
+    mask-position:
+      0 100%,
+      var(--_gl) 100%,
+      calc(var(--_gl) + var(--_r)) 0,
+      left var(--_gl) top 0,
+      right var(--_gr) top 0;
+  }
+  .under-top > .glass, .under-bottom > .glass {
+    --_tint: var(--glass-tint-bar);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    text-shadow: 0 0 0.5em var(--glass-halo);
+  }
+  :is(.under-top, .under-bottom) > .glass .text-ink-faint { color: var(--glass-ink-muted); }
+  /* Something that floats over the list beside a lower stack, such as the
+     line that says Joseph is at work. It sits just above the stack, out of
+     its flow, so the stack's frost ends at the message box whether it shows
+     or not. It has its own small blur, behind its own rounded shape, and
+     the bars' clearer tint. The Underlay hook pads the list for it. */
+  .under-bottom > .under-float {
+    position: absolute;
+    left: 0.25rem;
+    bottom: 100%;
+  }
+  .under-bottom > .glass.under-float {
+    --_tint: var(--glass-tint-bar);
+    --_blur: var(--glass-blur-thin);
+    -webkit-backdrop-filter: blur(var(--_blur)) saturate(var(--_sat));
+    backdrop-filter: blur(var(--_blur)) saturate(var(--_sat));
+  }
+  /* On the dashboard the page's header lies over the frost of the upper
+     stacks, which reaches the top of the screen in each column, so it does
+     not blur again either. Blurring there twice put one backdrop-filter
+     across both columns on top of the two sheets, and in Firefox the frost
+     over the conversation then changed as the tasks scrolled. Chromium's
+     refraction (.glass-refract, in the utilities layer) still applies. */
+  .app-fill #app-bar {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+/* The dashboard. On a narrow screen a request for a decision floats
+   under the header and the conversation's own strip comes below it; the
+   tasks are in a sheet with no header over it. On a wide one the
+   requests head the tasks' column. */
+#conversation {
+  --under-top-edge: var(--conversation-top-edge, 0px);
+  --under-top-radius: var(--conversation-top-edge-radius, 0px);
+  --under-bottom-edge: var(--conversation-bottom-edge, 0px);
+  --under-bottom-radius: var(--conversation-bottom-edge-radius, 0px);
+  --under-bleed: 0.5rem;
+  --under-offset: calc(var(--app-bar-space) + var(--permissions-space, 0px));
+  --under-top: var(--conversation-top, 4.25rem);
+  --under-bottom: var(--conversation-bottom, 5.5rem);
+}
+#tasks-panel {
+  --under-top-edge: var(--tasks-top-edge, 0px);
+  --under-top-radius: var(--tasks-top-edge-radius, 0px);
+  --under-bottom-edge: var(--tasks-bottom-edge, 0px);
+  --under-bottom-radius: var(--tasks-bottom-edge-radius, 0px);
+  --under-offset: calc(env(safe-area-inset-top, 0px) + 0.5rem);
+  --under-inset: 0.5rem;
+  --under-inset-right: calc(0.5rem + env(safe-area-inset-right, 0px));
+  --under-top: var(--tasks-top, 4rem);
+  --under-bottom: var(--tasks-bottom, 4.5rem);
+}
+@media (min-width: 64rem) {
+  #conversation { --under-offset: var(--app-bar-space); }
+  #tasks-panel {
+    --under-offset: calc(var(--app-bar-space) + var(--permissions-space, 0px));
+    --under-inset: 0px;
+    --under-inset-right: 0px;
+    --under-bleed: 0.5rem;
+  }
+}
+
+/* The on-screen keyboard. An iPhone draws it over the page and no unit of
+   height follows it, so viewport.js measures what is left and, while a
+   keyboard is open, puts `keyboard-open` on <html> with --viewport-height,
+   --keyboard-inset and --viewport-offset-top (how far the browser has
+   moved the visible part down the page). The rules below need that class,
+   so nothing changes where the browser resizes the page itself.
+
+   A page that fills the screen takes the height above, and viewport.js
+   scrolls it back to the top. If the browser keeps the visible part lower
+   all the same, the page moves down to it. */
+html.keyboard-open .app-fill { position: relative; top: var(--viewport-offset-top, 0px); }
+
+/* Over the keyboard the home indicator is out of the way, so what floats
+   at the foot of the page needs no room for it. */
+html.keyboard-open { --app-foot-space: 0.5rem; }
+
+/* Any other page scrolls as a document. Its header sticks to the top of
+   the visible part, which may be lower than the top of the window, and the
+   page gets as much room at its end as the keyboard takes, so that its
+   last field can be scrolled above the keyboard. */
+html.keyboard-open #app:not(.app-fill) > header { top: var(--viewport-offset-top, 0px); }
+html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0px); }
 
 /* The message box shows one stash button at a time. The Composer hook puts
    `has-text` on the box while it holds more than white space. Then the
    button that stashes shows; without it, the button that opens the list of
-   drafts shows, if there are any. The list is only for an empty box. */
+   drafts shows, if there are any. The list is only for an empty box. With
+   an empty box and nothing stashed (data-empty) neither shows, and the
+   place goes too, so the attach button moves to the end of the box. */
 #message-composer.has-text ~ #drafts :is([data-restore], #drafts-list),
-#message-composer:not(.has-text) ~ #drafts [data-stash] { display: none; }
+#message-composer:not(.has-text) ~ #drafts [data-stash],
+#message-composer:not(.has-text) ~ #drafts[data-empty] { display: none; }
+
+/* While the task list is searched, the line for an empty list stays hidden:
+   another says that nothing matches. */
+#tasks[data-searching] > #tasks-empty { display: none; }
+
+/* The tasks. Below the lg width their panel is a sheet of thick glass
+   that slides in from the right. Beside the conversation it is no surface
+   at all, only the column the cards are in, so there the sheet's glass is
+   taken off again. */
+@media (min-width: 64rem) {
+  #tasks-panel.glass {
+    background: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    box-shadow: none;
+    border-radius: 0;
+    isolation: auto;
+  }
+  #tasks-panel.glass::before { display: none; }
+}
+
+/* The dot on the button that opens the tasks panel: where the tasks stand,
+   in the colours of their status chips (glass.css). Pending is the colour
+   of a task that waits for the user, running is the colour of a running
+   task and pulses as its chip's dot does, and done is the colour of a
+   completed task. A ring in the colour of the bar sets it off from the
+   icon under it. */
+.tasks-dot {
+  --_tone: var(--glass-success);
+  position: absolute;
+  top: 0.45rem;
+  right: 0.45rem;
+  width: 0.625rem;
+  height: 0.625rem;
+  border-radius: 50%;
+  background: var(--_tone);
+  box-shadow: 0 0 0 2px light-dark(#ffffff, #1e1e2e);
+  pointer-events: none;
+}
+.tasks-dot[data-state="pending"] { --_tone: var(--glass-warning); }
+.tasks-dot[data-state="running"] {
+  --_tone: var(--glass-info);
+  animation: glass-pulse 1.6s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tasks-dot[data-state="running"] { animation: none; }
+}
+/* More contrast: the ring takes the rim's colour, so the dot has a hard
+   edge on any bar. */
+@media (prefers-contrast: more) {
+  .tasks-dot { box-shadow: 0 0 0 1px light-dark(#ffffff, #11111b), 0 0 0 2.5px var(--glass-rim); }
+}
+/* Forced colours would take the fill away. The system's text colour on a
+   ring of its background keeps the dot there; the button's name says
+   which state it is. */
+@media (forced-colors: active) {
+  .tasks-dot {
+    forced-color-adjust: none;
+    background: CanvasText;
+    box-shadow: 0 0 0 2px Canvas;
+  }
+}
+
+/* A task's card. Beside the conversation it is glass that blurs the
+   picture. In the sheet of a narrow screen it sits on thick glass that
+   has blurred the page already, and a phone would pay for every card
+   again, so there it has the firmer tint and no blur. The same goes for
+   the strips in the sheet. */
+@media (max-width: 63.99rem) {
+  #tasks-panel :is(.glass-card, .glass-strip) {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  #tasks-panel .glass-card { --_tint: var(--glass-solid); }
+  #tasks-panel .glass-strip { background-color: var(--glass-solid); }
+}
+
+/* Somewhere files can be dropped to attach them to a message. LiveView puts
+   phx-drop-target-active on it while something is dragged over it, and it
+   then says what a drop does, in the words of its data-drop-label. */
+.attach-drop { position: relative; }
+.attach-drop.phx-drop-target-active::after {
+  content: attr(data-drop-label);
+  position: absolute;
+  inset: 0.5rem;
+  top: calc(var(--drop-top, 0px) + 0.5rem);
+  z-index: 30;
+  display: grid;
+  place-items: center;
+  border: 2px dashed var(--glass-accent);
+  border-radius: var(--glass-radius-l);
+  background: var(--glass-tint-thick);
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+  backdrop-filter: blur(var(--glass-blur));
+  color: var(--glass-accent);
+  font-size: 0.875rem;
+  font-weight: 600;
+  pointer-events: none;
+}
+#conversation.attach-drop { --drop-top: var(--app-bar-space); }
 
 /* A picture shown full screen (the image_viewer component). It fades in,
    unless the device asks for less motion. */
@@ -205,3 +686,64 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
 @media (prefers-reduced-motion: no-preference) {
   .image-viewer[open] { animation: image-viewer-in 120ms ease-out; }
 }
+
+/* Emoji in the conversation's reactions, in the device's own emoji font
+   and in colour even where a character has a plain form as well. */
+.emoji {
+  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", "Twemoji Mozilla", emoji, sans-serif;
+  font-variant-emoji: emoji;
+  font-style: normal;
+  line-height: 1;
+}
+
+/* Reactions in the conversation (JosephWeb.ReactionComponents): Joseph's
+   chip on a message from the user and the options it offers on its own.
+   A chip is a pill of glass fill with a little of the accent in it and a
+   lit top edge, lifted off what it sits on by a soft shadow. It is solid,
+   so it reads the same over a bubble and over the picture, and it is far
+   paler than the user's accent bubble in the light theme and far darker
+   in the dark one, so Joseph's reaction stands apart from that bubble. */
+.reaction-chip {
+  background-color: color-mix(in oklab, var(--glass-accent) 16%, light-dark(#fff, #26233a));
+  box-shadow:
+    inset 0 1px 0 var(--glass-edge-hi),
+    0 1px 2px rgb(0 0 0 / 0.14),
+    0 3px 8px -2px rgb(0 0 0 / 0.2);
+}
+
+/* An option that can be tapped grows a little and takes more of the
+   accent under the pointer, and shrinks when pressed. The chosen one is
+   filled with the accent. The others go flat and grey, with no shadow. A
+   keyboard's focus is the one outline a chip ever has. */
+.reaction-option[data-state="open"]:hover .reaction-chip {
+  background-color: color-mix(in oklab, var(--glass-accent) 28%, light-dark(#fff, #26233a));
+  transform: scale(1.06);
+}
+.reaction-option[data-state="open"]:active .reaction-chip { transform: scale(0.94); }
+.reaction-option[data-state="chosen"] .reaction-chip { background-color: var(--glass-accent); }
+.reaction-option[data-state="off"] .reaction-chip {
+  background-color: light-dark(#ececf2, #26263a);
+  box-shadow: none;
+}
+.reaction-option[data-state="off"] .emoji { filter: grayscale(1); opacity: 0.45; }
+/* An option's label, where Joseph gave one: the ink on an open option,
+   the accent's own ink on the chosen one, and the muted ink on the others,
+   which still reads at 4.5 to 1 on their grey. */
+.reaction-label { color: var(--glass-ink); }
+.reaction-option[data-state="chosen"] .reaction-label { color: var(--glass-accent-ink); }
+.reaction-option[data-state="off"] .reaction-label { color: var(--glass-ink-muted); }
+.reaction-option:focus-visible .reaction-chip {
+  outline: 2px solid var(--glass-accent);
+  outline-offset: 3px;
+}
+
+/* Joseph's reaction to a message pops into place on the bubble's corner,
+   unless the device asks for less motion. */
+@keyframes reaction-in { from { opacity: 0; transform: scale(0.5); } }
+@media (prefers-reduced-motion: no-preference) {
+  .reaction-in { animation: reaction-in 180ms cubic-bezier(0.34, 1.56, 0.64, 1); }
+}
+
+/* The header's lens: the GlassRefract hook names its filter in
+   --app-bar-lens on <html>, and the bar takes it from there. */
+#app-bar.glass-refract { --glass-lens: var(--app-bar-lens,); }

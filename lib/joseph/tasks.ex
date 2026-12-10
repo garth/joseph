@@ -14,6 +14,7 @@ defmodule Joseph.Tasks do
   """
 
   alias Joseph.Artefacts
+  alias Joseph.Attachments
   alias Joseph.Harness
   alias Joseph.Policy
   alias Joseph.Preferences
@@ -34,13 +35,19 @@ defmodule Joseph.Tasks do
   Asks for a task, and lets the delegation policy decide what that does.
 
   `attrs` takes `:brief`, and optionally `:name`, `:harness`, `:model`,
-  `:effort`, `:priority` and `:workspace`: `%{type: "scratch"}`,
+  `:effort`, `:priority`, `:attachments` and `:workspace`: `%{type: "scratch"}`,
   `%{type: "none"}`, `%{type: "named", name: name}` or
   `%{type: "repo", repo: name}` with an optional `:branch` and `:lane` (see
   `Joseph.Workspaces.create/2`). Harness and workspace default to what the
   policy says. So do model and effort, when the harness is the policy's
   default one; `"default"` for either leaves it to the harness. A model or
   effort the harness does not take is an error, and nothing is created.
+
+  `:attachments` is a list of the ids of files the user attached to a
+  message to the caller. The task is given the brief with a list of those
+  files and their paths after it (`Joseph.Attachments`). An id that did
+  not come with a message to the caller is an error, and nothing is
+  created.
 
   Returns `{:ok, %{task: session, decision: decision, rule: rule}}`, where
   `rule` is the setting that decided and `decision` is one of:
@@ -60,9 +67,11 @@ defmodule Joseph.Tasks do
   `policy_decision` event (for `"ask"`, the caller's log).
   """
   def delegate(%Session{} = caller, %{brief: brief} = attrs) when is_binary(brief) do
-    with {:ok, policy} <- Preferences.policy(),
+    with {:ok, attachments} <- Attachments.fetch_for(caller, attrs[:attachments]),
+         {:ok, policy} <- Preferences.policy(),
          settings = settings(attrs, policy),
          :ok <- Harness.check(settings.harness, settings.model, settings.effort),
+         :ok <- check_progress(attrs[:progress]),
          spec = attrs[:workspace] || %{type: policy.default_workspace},
          {:ok, workspace} <-
            Workspaces.create(spec,
@@ -75,7 +84,11 @@ defmodule Joseph.Tasks do
       case decide(policy, occupant, asked(attrs)) do
         {:join, rule} ->
           with {:ok, input} <-
-                 Sessions.send_input(occupant.id, %{body: brief, sender: sender(caller)}),
+                 Sessions.send_input(occupant.id, %{
+                   body: brief,
+                   sender: sender(caller),
+                   attachments: attachments
+                 }),
                {:ok, result} <- decided(caller, occupant, policy, "joined", rule) do
             {:ok, Map.put(result, :input, input)}
           end
@@ -94,17 +107,28 @@ defmodule Joseph.Tasks do
             parent_id: caller.id,
             origin: attrs[:origin] || sender(caller),
             priority: attrs[:priority] || 0,
-            config_version: policy.version
+            config_version: policy.version,
+            progress: attrs[:progress]
           }
 
           with {:ok, task} <- create_in(workspace, session_attrs),
                {:ok, _input} <-
-                 Sessions.send_input(task.id, %{body: brief, sender: sender(caller)}) do
+                 Sessions.send_input(task.id, %{
+                   body: brief,
+                   sender: sender(caller),
+                   attachments: attachments
+                 }) do
             :ok = Dispatcher.dispatch()
             started_or_queued(caller, Sessions.get_session(task.id), policy, rule)
           end
       end
     end
+  end
+
+  defp check_progress(nil), do: :ok
+
+  defp check_progress(level) do
+    if level in Session.progress_levels(), do: :ok, else: {:error, {:invalid_progress, level}}
   end
 
   # What a new session is launched with: what the request names, and for
@@ -213,6 +237,48 @@ defmodule Joseph.Tasks do
   def count_tasks(opts \\ []) do
     opts |> Keyword.put(:kinds, @task_kinds) |> Sessions.count_sessions()
   end
+
+  @doc """
+  Where the tasks that are not archived stand, all together, for the dot on
+  the button that opens the tasks panel. Returns a map of counts and the
+  state the counts come to:
+
+    * `:needs_you`, tasks waiting for input or with an `attention`
+    * `:queued`, tasks queued or starting
+    * `:running`, tasks in a turn
+    * `:total`, every task that is not archived
+    * `:state`, the first that applies of `:pending` (a task needs the
+      user, or is queued or starting), `:running`, `:done` (there are
+      tasks and none of the above) and `:none` (no tasks)
+
+  A task that failed or was cancelled counts as done: it has told Joseph
+  already, and its card says how it ended.
+  """
+  def summary do
+    counts = Sessions.count_by_status(kinds: @task_kinds)
+
+    count = fn keep? ->
+      for {status, attention?, n} <- counts,
+          keep?.(status, attention?),
+          reduce: 0,
+          do: (acc -> acc + n)
+    end
+
+    summary = %{
+      needs_you: count.(fn status, attention? -> attention? or status == "waiting_input" end),
+      queued:
+        count.(fn status, attention? -> not attention? and status in ~w(queued starting) end),
+      running: count.(fn status, attention? -> not attention? and status == "running" end),
+      total: count.(fn _status, _attention? -> true end)
+    }
+
+    Map.put(summary, :state, summary_state(summary))
+  end
+
+  defp summary_state(%{needs_you: n, queued: q}) when n + q > 0, do: :pending
+  defp summary_state(%{running: r}) when r > 0, do: :running
+  defp summary_state(%{total: t}) when t > 0, do: :done
+  defp summary_state(_summary), do: :none
 
   @doc "Fetches a task with its most recent events."
   def get_task(id, opts \\ []) do
@@ -355,13 +421,19 @@ defmodule Joseph.Tasks do
   first, the session upstream of it gets an `input_undelivered` report.
   A repeat with the same `:idempotency_key` sends nothing and returns the
   input as it is now.
+
+  `opts[:attachments]` is a list of the ids of files the user attached to
+  a message to the caller, which go to the task as they do with
+  `delegate/2`. An id that did not is an error, and nothing is sent.
   """
   def send_to_task(%Session{} = caller, id, body, opts \\ %{}) do
-    with {:ok, task} <- fetch_task(id) do
+    with {:ok, task} <- fetch_task(id),
+         {:ok, attachments} <- Attachments.fetch_for(caller, opts[:attachments]) do
       Sessions.send_input(task.id, %{
         body: body,
         sender: sender(caller),
-        idempotency_key: opts[:idempotency_key]
+        idempotency_key: opts[:idempotency_key],
+        attachments: attachments
       })
     end
   end
@@ -388,17 +460,28 @@ defmodule Joseph.Tasks do
   task names and project names (see `Joseph.Projects.about/1`). An empty
   list means none. Left out, the projects are worked out from the turn
   (`Joseph.Projects.inferred/1`). The event holds them as `projects`, and
-  the web app colours the message by them.
-  """
-  def notify_user(%Session{kind: "coordinator"} = caller, message, about \\ nil)
-      when is_binary(message) do
-    projects = if about == nil, do: Projects.inferred(caller), else: Projects.about(about)
+  the web app colours the message by them. It holds the IDs of the tasks
+  the message is about as `tasks`, given or worked out in the same way
+  (`Joseph.Projects.tags/2`), and the dashboard filters by them.
 
-    Sessions.append_event(caller.id, %{
-      type: "user_notified",
-      sender: sender(caller),
-      payload: %{message: message, projects: projects}
-    })
+  `reactions` is a list of emoji the user may answer with at a tap (see
+  `Joseph.Reactions.options/1`). The event holds them as `reactions`, and
+  a list that is not valid is refused with `{:error, message}` and
+  nothing is recorded.
+  """
+  def notify_user(%Session{kind: "coordinator"} = caller, message, about \\ nil, reactions \\ nil)
+      when is_binary(message) do
+    with {:ok, options} <- Joseph.Reactions.options(reactions) do
+      %{projects: projects, tasks: tasks} = Projects.tags(caller, about)
+      payload = %{message: message, projects: projects, tasks: tasks}
+      payload = if options == [], do: payload, else: Map.put(payload, :reactions, options)
+
+      Sessions.append_event(caller.id, %{
+        type: "user_notified",
+        sender: sender(caller),
+        payload: payload
+      })
+    end
   end
 
   @doc """
@@ -416,12 +499,36 @@ defmodule Joseph.Tasks do
 
   ## Used by workers, about themselves
 
-  def report_progress(%Session{} = caller, message, details \\ nil) do
-    Sessions.append_event(caller.id, %{
-      type: "progress",
-      sender: sender(caller),
-      payload: %{message: message, details: details}
-    })
+  @doc """
+  Records a progress note on the caller's own log, where the web app shows
+  the latest one on the task's card and page.
+
+  What else happens depends on the task's progress level
+  (`Joseph.Preferences.progress/1`). Under `important`, the default, and
+  under `all`, a note with `important: true` is also sent upstream at once
+  as a `task_progress` report, once for each note. Under `all` routine
+  notes are passed on too, but in batches that the session server sends
+  (`report_progress_batch/3`), so they never cost a turn each. Under `off`
+  nothing is sent.
+  """
+  def report_progress(%Session{} = caller, message, details \\ nil, opts \\ []) do
+    important? = opts[:important] == true
+    level = caller.id |> Sessions.get_session() |> Preferences.progress()
+
+    with {:ok, event} <-
+           Sessions.append_event(caller.id, %{
+             type: "progress",
+             sender: sender(caller),
+             payload: %{message: message, details: details, important: important?}
+           }) do
+      if important? and level != "off" do
+        payload = %{message: message, details: details}
+        key = "task_progress:#{caller.id}:#{event.seq}"
+        notify_upstream(caller, "task_progress", payload, key)
+      end
+
+      {:ok, event}
+    end
   end
 
   @doc """
@@ -727,6 +834,36 @@ defmodule Joseph.Tasks do
   """
   def report_stalled(%Session{} = session, payload, seq) do
     notify_upstream(session, "task_stalled", payload, "stalled:#{session.id}:#{seq}")
+    :ok
+  end
+
+  @doc """
+  Tells the session upstream of `session` that the task is busy in a long
+  turn and has written no progress note, even after the server reminded
+  it to. `payload` has `:quiet_since`, when the last note was written or
+  the turn began, `:minutes` since then, `:reminded_at` and `:last_note`.
+  `seq` is the number of the reminder event, so each reminder leads to
+  one report at most.
+  """
+  def report_no_progress(%Session{} = session, payload, seq) do
+    notify_upstream(session, "task_no_progress", payload, "task_no_progress:#{session.id}:#{seq}")
+    :ok
+  end
+
+  @doc """
+  Passes on the routine progress notes of a task whose progress level is
+  `all`, in one `task_progress_batch` report. `notes` is a list of maps
+  with `:message` and `:at`, oldest first, and `seq` the number of the
+  last note in it.
+  """
+  def report_progress_batch(%Session{} = session, notes, seq) do
+    notify_upstream(
+      session,
+      "task_progress_batch",
+      %{notes: notes},
+      "task_progress_batch:#{session.id}:#{seq}"
+    )
+
     :ok
   end
 

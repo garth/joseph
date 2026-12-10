@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The web app's icon (icon_art, copied from priv/static/icons at build
+     time) on the launcher icon's 108dp canvas. A launcher shows the middle
+     72dp of it through its mask. The inset leaves the art 60.5dp square,
+     so the coat is about 49dp tall and 47dp wide, some two thirds of what
+     shows, and well inside the 66dp circle that no mask cuts. The coat
+     sits a little below the middle of its square, so the top inset is the
+     smaller by 2% to centre it. ic_launcher_monochrome follows the same
+     sizes: change the two together. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/icon_art"
+    android:insetBottom="23%"
+    android:insetLeft="22%"
+    android:insetRight="22%"
+    android:insetTop="21%" />

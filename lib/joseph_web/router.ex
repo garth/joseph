@@ -34,6 +34,7 @@ defmodule JosephWeb.Router do
 
     delete "/logout", LoginController, :delete
     get "/files/:session_id/*path", FilesController, :show
+    get "/uploads/:id/:name", UploadsController, :show
 
     live_session :device, on_mount: {JosephWeb.Auth, :require_device} do
       live "/", DashboardLive

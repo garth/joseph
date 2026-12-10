@@ -107,6 +107,7 @@ let
         cfg.paths.scratch
         cfg.paths.workspaces
         cfg.paths.files
+        cfg.paths.uploads
         cfg.paths.vault
         (dirOf cfg.paths.database)
       ]
@@ -210,6 +211,18 @@ in
           for the user to open. The web app serves it at `/files`.
         '';
       };
+      uploads = mkOption {
+        type = types.path;
+        default = "/var/lib/joseph/uploads";
+        description = ''
+          Where the files the user attaches to messages are kept, each in
+          a folder of its own. The web app serves them at `/uploads` and
+          gives their paths to agents. It must be outside `workspaces`,
+          `scratch` and every repository, so that a task cannot commit an
+          attachment by accident. It is not part of the vault: back it up
+          yourself if you want the attachments kept.
+        '';
+      };
       vault = mkOption {
         type = types.path;
         default = "/var/lib/joseph/vault";
@@ -291,9 +304,14 @@ in
       example = lib.literalExpression ''{ JOSEPH_DEFAULT_TIME_ZONE = "America/Toronto"; }'';
       description = ''
         Further environment variables for the server and its agents.
-        `JOSEPH_DEFAULT_TIME_ZONE`, which has no option of its own, is
+        These have no option of their own: `JOSEPH_DEFAULT_TIME_ZONE`,
         the IANA zone a schedule is made in when no browser has reported
-        one.
+        one; `JOSEPH_IDLE_WINDOW`, the seconds a page of the app counts as
+        in use after it was last touched (120), while which no
+        notification is pushed; and `JOSEPH_UPLOAD_MAX_MB` (25),
+        `JOSEPH_UPLOAD_MAX_FILES` (10) and `JOSEPH_UPLOAD_TYPES` (any
+        type; extensions such as `.png,.pdf`), the limits on files
+        attached to a message.
       '';
     };
   };
@@ -342,6 +360,7 @@ in
         JOSEPH_SCRATCH_DIR = cfg.paths.scratch;
         JOSEPH_WORKSPACES_DIR = cfg.paths.workspaces;
         JOSEPH_FILES_DIR = cfg.paths.files;
+        JOSEPH_UPLOADS_DIR = cfg.paths.uploads;
         JOSEPH_VAULT_DIR = cfg.paths.vault;
         JOSEPH_CONFIG_DIR = cfg.paths.config;
         JOSEPH_RUNTIME_DIR = "/run/joseph/sessions";

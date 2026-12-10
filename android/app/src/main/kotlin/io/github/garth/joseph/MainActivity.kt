@@ -1,0 +1,447 @@
+package io.github.garth.joseph
+
+import android.annotation.SuppressLint
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.provider.MediaStore
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.ActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.webkit.JavaScriptReplyProxy
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import org.json.JSONException
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+
+/**
+ * The whole app: Joseph's web app in a WebView, and what a browser tab
+ * would not give it.
+ *
+ *   * Only the server's own pages open here. Other links go to the app
+ *     that takes them.
+ *   * The attach button offers the camera beside the phone's files.
+ *   * Other apps can share files and text to Joseph (see [Share]).
+ *   * Downloads are saved by the app itself (see [Downloads]).
+ *
+ * Whom the app trusts is in the network security configuration, which the
+ * build writes from the server's address and its CA (app/build.gradle.kts).
+ */
+class MainActivity : ComponentActivity() {
+    private val server = Server(BuildConfig.SERVER_URL)
+
+    private lateinit var web: WebView
+    private lateinit var unreachable: View
+    private lateinit var unreachableDetail: TextView
+
+    /** Set while a page is loading and has failed, so that it is not shown as loaded. */
+    private var failed = false
+
+    /** The address of the page last asked for, which is what "Try again" loads. */
+    private var wanted: String? = null
+
+    /** The page's request for files, until the chooser comes back. */
+    private var chooser: ValueCallback<Array<Uri>>? = null
+
+    /** The file the camera was given to write into. */
+    private var photo: File? = null
+
+    /** What another app shared, until a page takes it. Read from the WebView's own threads too. */
+    @Volatile
+    private var share: Share? = null
+
+    /** The way to speak to the page now showing, once it has said hello. */
+    private var page: JavaScriptReplyProxy? = null
+
+    private val choosing = registerForActivityResult(ActivityResultContracts.StartActivityForResult(), ::chosen)
+
+    private val back = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() = web.goBack()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        // The page is drawn under the status bar and the navigation bar,
+        // which are both clear. Their icons are dark in the light theme and
+        // light in the dark, as the page is, and stay readable on the
+        // picture behind the page.
+        enableEdgeToEdge()
+        // With three-button navigation Android would lay a pale or dark
+        // band behind the buttons. The page keeps its own controls clear of
+        // the buttons, so the band is not needed.
+        window.isNavigationBarContrastEnforced = false
+        super.onCreate(savedInstanceState)
+
+        web = WebView(this)
+        unreachable = unreachableView()
+        val root = FrameLayout(this).apply {
+            addView(web, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+            addView(unreachable, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        }
+        setContentView(root)
+
+        // The WebView fills the screen, and the page keeps its header and
+        // message box clear of the system's bars and the camera's cutout
+        // itself: the WebView passes the insets it is given on to the page
+        // as env(safe-area-inset-*), which the page reads with
+        // viewport-fit=cover (root.html.heex). The keyboard is the
+        // exception. The WebView is made shorter by the keyboard's height,
+        // so the page is laid out above it as in a browser and the
+        // keyboard handling in assets/js/viewport.js sees what it expects.
+        // The insets passed on are cut by as much, so that the navigation
+        // bar the keyboard covers is not kept clear as well.
+        //
+        // A WebView too old to pass the insets on would put the header
+        // under the status bar, so with one of those the page is kept
+        // clear of the bars, which then show the window's colour.
+        val underBars = SafeArea.reported(WebViewCompat.getCurrentWebViewPackage(this)?.versionName)
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val keyboard = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+            if (underBars) {
+                view.setPadding(0, 0, 0, keyboard)
+                insets.inset(0, 0, 0, keyboard)
+            } else {
+                val edges = insets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+                )
+                view.setPadding(edges.left, edges.top, edges.right, maxOf(edges.bottom, keyboard))
+                insets.inset(edges.left, edges.top, edges.right, maxOf(edges.bottom, keyboard))
+            }
+        }
+
+        configure(web)
+        onBackPressedDispatcher.addCallback(this, back)
+        clearOldPhotos()
+
+        // An activity that is started again is handed the intent it first
+        // had, and a share in it has been dealt with already.
+        if (savedInstanceState == null) receive(intent)
+        if (savedInstanceState == null || web.restoreState(savedInstanceState) == null) web.loadUrl(server.start)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        receive(intent)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        web.saveState(outState)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        // The login is a cookie, and it is written out before the app can be stopped.
+        CookieManager.getInstance().flush()
+    }
+
+    override fun onDestroy() {
+        chooser?.onReceiveValue(null)
+        chooser = null
+        web.destroy()
+        super.onDestroy()
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun configure(web: WebView) {
+        web.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            // Nothing on the page may read the phone's files by address.
+            allowFileAccess = false
+            allowContentAccess = false
+            setSupportMultipleWindows(false)
+            userAgentString = Server.userAgent(userAgentString, BuildConfig.VERSION_NAME)
+        }
+        CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, false)
+
+        web.webViewClient = Pages()
+        web.webChromeClient = Chrome()
+        web.setDownloadListener(Downloads(this, server, web.settings.userAgentString))
+
+        // The page and the app speak through window.JosephAndroid, which
+        // exists only on the server's own pages, never on a page from
+        // elsewhere or one the server sandboxes (a task's files).
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            WebViewCompat.addWebMessageListener(web, "JosephAndroid", setOf(server.origin)) { _, message, _, main, reply ->
+                if (main) heard(message.data, reply)
+            }
+        }
+    }
+
+    // What the page says: "hello" when it has loaded and again when a
+    // message box is ready, and "taken" when it has a share's contents.
+    private fun heard(data: String?, reply: JavaScriptReplyProxy) {
+        val message = try {
+            JSONObject(data ?: return)
+        } catch (_: JSONException) {
+            return
+        }
+        when (message.optString("type")) {
+            "hello" -> {
+                page = reply
+                offer()
+            }
+            "taken" -> if (message.optString("id") == share?.id) share = null
+        }
+    }
+
+    // A share from another app waits until a page takes it. The page may
+    // not have loaded yet, or may be the login page.
+    private fun receive(intent: Intent) {
+        if (intent.action != Intent.ACTION_SEND && intent.action != Intent.ACTION_SEND_MULTIPLE) return
+        val received = Share.from(intent, contentResolver, packageName)
+        if (received == null) {
+            toast(getString(R.string.share_nothing))
+            return
+        }
+        share = received
+        offer()
+    }
+
+    private fun offer() {
+        val waiting = share ?: return
+        page?.postMessage(waiting.message(server))
+    }
+
+    // The bytes of a shared file, for the page that was told its address.
+    private fun shared(request: WebResourceRequest): WebResourceResponse? {
+        if (request.url.host != server.host) return null
+        val (id, index) = server.shareRequest(request.url.path) ?: return null
+        val file = share?.takeIf { it.id == id }?.files?.getOrNull(index)
+            ?: return WebResourceResponse("text/plain", "utf-8", 404, "Not Found", emptyMap(), "".byteInputStream())
+        return try {
+            val bytes = contentResolver.openInputStream(file.uri) ?: throw IOException("no stream")
+            WebResourceResponse(file.type, null, 200, "OK", mapOf("Cache-Control" to "no-store"), bytes)
+        } catch (_: IOException) {
+            unreadable(file)
+        } catch (_: SecurityException) {
+            unreadable(file)
+        }
+    }
+
+    private fun unreadable(file: SharedFile): WebResourceResponse {
+        runOnUiThread { toast(getString(R.string.share_unreadable, file.name)) }
+        return WebResourceResponse("text/plain", "utf-8", 404, "Not Found", emptyMap(), "".byteInputStream())
+    }
+
+    private inner class Pages : WebViewClient() {
+        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+            if (!request.isForMainFrame) return false
+            return when (server.destination(request.url.toString())) {
+                Destination.APP -> false
+                Destination.OUTSIDE -> {
+                    outside(request.url)
+                    true
+                }
+                Destination.NOWHERE -> true
+            }
+        }
+
+        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+            shared(request)
+
+        override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
+            failed = false
+            if (url != null && server.destination(url) == Destination.APP) wanted = url
+            // The page that said hello is going away.
+            page = null
+        }
+
+        override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+            if (request.isForMainFrame) fail()
+        }
+
+        // The proxy in front of the server answers for it when it is down.
+        override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
+            if (request.isForMainFrame && response.statusCode >= 502 && response.statusCode <= 504) fail()
+        }
+
+        override fun onPageFinished(view: WebView, url: String?) {
+            if (!failed) unreachable.visibility = View.GONE
+        }
+
+        override fun doUpdateVisitedHistory(view: WebView, url: String?, reload: Boolean) {
+            back.isEnabled = view.canGoBack()
+        }
+
+        // The system may stop the WebView's own process to free memory.
+        // The activity starts again with the page it was on.
+        override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+            recreate()
+            return true
+        }
+    }
+
+    private fun fail() {
+        failed = true
+        unreachableDetail.text = getString(R.string.unreachable_detail, server.origin)
+        unreachable.visibility = View.VISIBLE
+    }
+
+    private fun outside(link: Uri) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, link))
+        } catch (_: ActivityNotFoundException) {
+            toast(getString(R.string.link_no_app))
+        }
+    }
+
+    private inner class Chrome : WebChromeClient() {
+        override fun onShowFileChooser(
+            view: WebView,
+            callback: ValueCallback<Array<Uri>>,
+            params: FileChooserParams,
+        ): Boolean {
+            chooser?.onReceiveValue(null)
+            chooser = callback
+
+            val types = params.acceptTypes.orEmpty().filter { it.isNotBlank() }
+            val mimes = types.filter { "/" in it }
+            val files = Intent(Intent.ACTION_GET_CONTENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = mimes.singleOrNull() ?: "*/*"
+                if (mimes.size > 1) putExtra(Intent.EXTRA_MIME_TYPES, mimes.toTypedArray())
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.mode == FileChooserParams.MODE_OPEN_MULTIPLE)
+            }
+            val pick = Intent.createChooser(files, getString(R.string.chooser_title))
+            if (takesPhotos(types)) camera()?.let { pick.putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(it)) }
+
+            return try {
+                choosing.launch(pick)
+                true
+            } catch (_: ActivityNotFoundException) {
+                chooser = null
+                false
+            }
+        }
+    }
+
+    // Whether a file input that lists these types would take a photo.
+    private fun takesPhotos(types: List<String>): Boolean =
+        types.isEmpty() || types.any { it in setOf("image/*", "image/jpeg", ".jpg", ".jpeg", "*/*") }
+
+    // The camera app, asked to write one photo into a file of the app's own.
+    private fun camera(): Intent? {
+        val capture = Intent(MediaStore.ACTION_IMAGE_CAPTURE)
+        if (capture.resolveActivity(packageManager) == null) return null
+
+        val folder = File(cacheDir, CAPTURES).apply { mkdirs() }
+        val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH.mm.ss"))
+        val file = File(folder, "Photo $stamp.jpg")
+        val address = FileProvider.getUriForFile(this, "$packageName.files", file)
+        photo = file
+
+        return capture.apply {
+            putExtra(MediaStore.EXTRA_OUTPUT, address)
+            clipData = ClipData.newRawUri(null, address)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        }
+    }
+
+    private fun chosen(result: ActivityResult) {
+        val callback = chooser ?: return
+        chooser = null
+        val taken = photo
+        photo = null
+
+        val picked = mutableListOf<Uri>()
+        if (result.resultCode == RESULT_OK) {
+            // A photo, when the camera wrote one. It names no file in its answer.
+            if (taken != null && taken.length() > 0) {
+                picked += FileProvider.getUriForFile(this, "$packageName.files", taken)
+            } else {
+                val clip = result.data?.clipData
+                if (clip != null) {
+                    for (index in 0 until clip.itemCount) clip.getItemAt(index).uri?.let { picked += it }
+                }
+                if (picked.isEmpty()) result.data?.data?.let { picked += it }
+            }
+        }
+        callback.onReceiveValue(if (picked.isEmpty()) null else picked.toTypedArray())
+    }
+
+    // Photos are only needed until they are uploaded.
+    private fun clearOldPhotos() {
+        val limit = System.currentTimeMillis() - 24 * 60 * 60 * 1000
+        File(cacheDir, CAPTURES).listFiles()?.filter { it.lastModified() < limit }?.forEach { it.delete() }
+    }
+
+    private fun unreachableView(): View {
+        val padding = (24 * resources.displayMetrics.density).toInt()
+        unreachableDetail = TextView(this).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, padding / 2, 0, padding)
+        }
+        val title = TextView(this).apply {
+            text = getString(R.string.unreachable_title)
+            textSize = 20f
+            gravity = Gravity.CENTER
+        }
+        val retry = Button(this).apply {
+            text = getString(R.string.unreachable_retry)
+            setOnClickListener { web.loadUrl(wanted ?: server.start) }
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(padding, padding, padding, padding)
+            // It fills the screen behind the system's bars, as the page
+            // does, and keeps its words and button clear of them.
+            ViewCompat.setOnApplyWindowInsetsListener(this) { view, insets ->
+                val edges = insets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+                )
+                view.setPadding(
+                    padding + edges.left,
+                    padding + edges.top,
+                    padding + edges.right,
+                    padding + edges.bottom,
+                )
+                insets
+            }
+            setBackgroundColor(getColor(R.color.surface))
+            // Presses do not fall through to the page behind.
+            isClickable = true
+            visibility = View.GONE
+            addView(title, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(unreachableDetail, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+            addView(retry, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        }
+    }
+
+    private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+
+    private companion object {
+        const val CAPTURES = "captures"
+    }
+}

@@ -1,0 +1,11 @@
+# What Gradle and the Android plugin write.
+.gradle/
+.kotlin/
+build/
+app/build/
+
+# This machine's own settings: the server's address, the CA and the
+# signing key's whereabouts. Keys never belong in the repository.
+local.properties
+*.jks
+*.keystore

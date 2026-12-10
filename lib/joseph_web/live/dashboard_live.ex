@@ -5,23 +5,41 @@ defmodule JosephWeb.DashboardLive do
 
   The tasks are listed newest first, twenty to a page, and the database
   cuts the page out. The page is in the address (`?page=2`, with
-  `archived=1` when archived tasks are shown), so a reload or the back
-  button comes back to it. A task that waits for someone and is not on
-  the page being read is listed above it, so paging hides none of those.
+  `archived=1` when archived tasks are shown, and `search=` with the text
+  of a search), so a reload or the back button comes back to it. A task
+  that waits for someone and is not on the page being read is listed above
+  it, so paging hides none of those.
 
   While the page is open, a task on it changes where it stands. A new task
   joins the first page at once. On a later page the list is left as the
   reader has it, and a line offers the new tasks instead.
+
+  A click on a task's card filters the conversation to Joseph's messages
+  about that task: those whose `user_notified` event lists the task's ID
+  under `tasks` (see `Joseph.Projects.tags/2`). The user's own messages
+  are left out while filtered, since nothing records which task they were
+  about. The filter is in the address too (`?task=<id>`), and an ID that
+  names no task, or an archived one, is dropped from it. New messages
+  about other things are counted while the filter is on, and the count
+  is shown on the control that clears it. The card has a link of its own
+  to the task's session page. Every link that changes the page, the
+  archived tasks, the search or the filter is made by `tasks_path/4` and
+  keeps the other three.
   """
 
   use JosephWeb, :live_view
 
+  import JosephWeb.AttachmentComponents
+  import JosephWeb.ReactionComponents
+
   alias Joseph.Coordinator
   alias Joseph.Drafts
+  alias Joseph.Reactions
   alias Joseph.Sessions
   alias Joseph.Sessions.Session
   alias Joseph.Tasks
   alias Joseph.Workspaces
+  alias JosephWeb.AttachmentUploads
 
   @impl true
   def mount(_params, _session, socket) do
@@ -33,32 +51,132 @@ defmodule JosephWeb.DashboardLive do
       |> assign(:page_title, "Dashboard")
       |> assign(:form, message_form())
       |> assign(:page, nil)
+      |> assign(:show_archived?, false)
+      |> assign(:search, "")
+      |> assign(:search_open?, false)
+      |> assign(:filter, nil)
+      |> assign(:hidden_count, 0)
+      |> assign(:filter_status, "")
       |> stream_configure(:tasks, dom_id: &("task-" <> &1.session.id))
       |> stream_configure(:waiting, dom_id: &("waiting-" <> &1.session.id))
       |> stream(:messages, [])
-      |> load_coordinator()
+      # The messages are read in handle_params, which knows the filter.
+      |> load_coordinator(false)
       |> load_permissions()
       |> load_drafts()
+      |> AttachmentUploads.init()
 
     {:ok, socket}
   end
 
-  # The page of tasks and whether archived ones are shown come from the
-  # address.
+  # The page of tasks, whether archived ones are shown, the search and the
+  # task the conversation is filtered by come from the address. A search in
+  # the address opens the search box; one taken out of it, by the back
+  # button, leaves the box as it is. A change of filter alone leaves the
+  # list as it is, apart from the two cards it concerns.
   @impl true
   def handle_params(params, _uri, socket) do
-    turned? = socket.assigns.page != nil
+    first? = socket.assigns.page == nil
+    page = page_number(params["page"])
+    archived? = params["archived"] == "1"
+    search = search_text(params["search"])
+
+    listing? =
+      first? or page != socket.assigns.page or archived? != socket.assigns.show_archived? or
+        search != socket.assigns.search
+
+    was = socket.assigns.filter
+    filter = filter_task(params["task"])
 
     socket =
       socket
-      |> assign(:page, page_number(params["page"]))
-      |> assign(:show_archived?, params["archived"] == "1")
-      |> load_tasks()
+      |> assign(:page, page)
+      |> assign(:show_archived?, archived?)
+      |> assign_search(search)
+      |> assign(:filter, filter)
+
+    socket =
+      cond do
+        listing? -> load_tasks(socket)
+        filter_id(was) != filter_id(filter) -> refresh_cards(socket, [was, filter])
+        true -> socket
+      end
 
     # A page that was turned to starts at its top.
-    socket = if turned?, do: push_event(socket, "tasks:page", %{}), else: socket
+    socket =
+      if listing? and not first?, do: push_event(socket, "tasks:page", %{}), else: socket
+
+    socket = if first? or filter_id(was) != filter_id(filter), do: filtered(socket), else: socket
+
+    # A task that cannot be filtered by is taken out of the address.
+    socket =
+      if params["task"] && !filter,
+        do:
+          push_patch(socket,
+            to: tasks_path(socket.assigns.page, archived?, search),
+            replace: true
+          ),
+        else: socket
 
     {:noreply, socket}
+  end
+
+  # The task named by the address, if it is one the conversation can be
+  # filtered by: a task that exists and is not archived.
+  defp filter_task(id) when is_binary(id) do
+    with {:ok, id} <- Ecto.UUID.cast(id),
+         %Session{kind: kind, status: status} = session
+         when kind != "coordinator" and status != "archived" <- Sessions.get_session(id) do
+      %{
+        id: session.id,
+        name: session_title(session),
+        project: Joseph.Projects.of(session)
+      }
+    else
+      _ -> nil
+    end
+  end
+
+  defp filter_task(_id), do: nil
+
+  defp filter_id(nil), do: nil
+  defp filter_id(%{id: id}), do: id
+
+  # The conversation is read again for the filter that is now on, and a
+  # screen reader is told what it shows.
+  defp filtered(socket) do
+    socket = socket |> assign(:hidden_count, 0) |> load_coordinator()
+
+    status =
+      case socket.assigns.filter do
+        nil ->
+          "Showing the whole conversation."
+
+        filter ->
+          "Showing #{messages_count(socket.assigns.shown_count_messages)} about #{filter.name}."
+      end
+
+    assign(socket, :filter_status, status)
+  end
+
+  defp messages_count(0), do: "no messages"
+  defp messages_count(1), do: "1 message"
+  defp messages_count(count), do: "#{count} messages"
+
+  # Draws again the cards of the tasks the filter was and is now on, in
+  # whichever of the two lists they are.
+  defp refresh_cards(socket, filters) do
+    for %{id: id} <- filters, session = Sessions.get_session(id), reduce: socket do
+      socket ->
+        socket =
+          if MapSet.member?(socket.assigns.page_ids, id),
+            do: stream_insert(socket, :tasks, card(session, socket)),
+            else: socket
+
+        if MapSet.member?(socket.assigns.waiting_ids, id),
+          do: stream_insert(socket, :waiting, card(session, socket)),
+          else: socket
+    end
   end
 
   defp page_number(text) when is_binary(text) do
@@ -70,6 +188,22 @@ defmodule JosephWeb.DashboardLive do
 
   defp page_number(_other), do: 1
 
+  @search_limit 100
+
+  defp assign_search(socket, text) do
+    search = search_text(text)
+
+    socket
+    |> assign(:search, search)
+    |> assign(:search_open?, search != "" or socket.assigns.search_open?)
+    |> assign(:search_form, to_form(%{"text" => search}, as: :search))
+  end
+
+  defp search_text(text) when is_binary(text),
+    do: text |> String.trim() |> String.slice(0, @search_limit)
+
+  defp search_text(_other), do: ""
+
   @impl true
   def render(assigns) do
     ~H"""
@@ -80,81 +214,155 @@ defmodule JosephWeb.DashboardLive do
           type="button"
           id="tasks-open"
           phx-click={open_tasks()}
-          aria-label={tasks_button_label(@attention_count)}
+          aria-label={tasks_button_label(@task_summary)}
           aria-controls="tasks-panel"
           aria-expanded="false"
           title="Tasks"
-          class="relative grid size-9 cursor-pointer place-items-center rounded-md text-base-content/70 transition hover:bg-base-200 hover:text-base-content focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary lg:hidden"
+          class="glass-btn glass-btn-quiet glass-btn-icon lg:hidden"
         >
           <.icon name="hero-queue-list" class="size-5" />
           <span
             :if={@attention_count > 0}
             id="tasks-attention"
-            class="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-warning px-1 text-[10px] font-semibold tabular-nums text-warning-content"
+            class="absolute right-0.5 top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-warning px-1 text-[10px] font-bold tabular-nums text-warning-content"
           >
             {@attention_count}
           </span>
+          <%!-- Where the tasks stand, all together: pending, running or
+          done. The count above stands in for it while a task waits for
+          the user, in the same colour. The button's label says it in
+          words. --%>
+          <span
+            :if={@attention_count == 0 and @task_summary.state != :none}
+            id="tasks-state"
+            data-state={@task_summary.state}
+            aria-hidden="true"
+            class="tasks-dot"
+          />
         </button>
       </:actions>
-      <%!-- The page is as tall as the screen and does not scroll: the messages
-      scroll inside the conversation, and the tasks inside their own box. --%>
-      <div class="flex min-h-0 flex-1 flex-col gap-4 lg:grid lg:grid-cols-[minmax(0,1fr)_24rem] lg:grid-rows-[minmax(0,1fr)]">
+      <%!-- The page is as tall as the screen and does not scroll. The
+      messages scroll inside the conversation and the tasks inside their
+      own box, each from the top edge of the page to the bottom one, under
+      the glass that floats over them: the header, a strip above each list
+      and a bar below it (the "scrolling under the glass" rules in
+      app.css). The Underlay hook measures what floats, and the lists are
+      padded by as much. --%>
+      <div
+        id="dashboard"
+        class="relative h-full min-h-0 lg:grid lg:grid-cols-[minmax(0,1fr)_24rem] lg:gap-4"
+      >
+        <%!-- Files dropped anywhere on the conversation are attached to the
+        message being written. There is no panel behind the messages: they
+        sit on the page, and the strip above them and the message box are
+        glass of their own. --%>
         <section
           id="conversation"
-          class="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-base-100 ring-1 ring-base-300"
+          phx-drop-target={@uploads.attachments.ref}
+          data-drop-label="Drop files to attach them"
+          class="under attach-drop"
         >
-          <%!-- On a narrow screen the two buttons are icons only, so that they
-          stay on one line. Their names are in aria-label and title. --%>
-          <header class="flex h-12 items-center gap-1 border-b border-base-300 pl-4 pr-2">
-            <h1 class="sr-only">Conversation with Joseph</h1>
-            <.status :if={@coordinator} status={@coordinator.status} />
-            <span
-              :if={@coordinator && @coordinator.harness}
-              id="coordinator-settings"
-              class="hidden truncate text-xs text-base-content/60 sm:inline"
-            >
-              {settings_label(@coordinator)}
-            </span>
-            <button
-              :if={@coordinator}
-              type="button"
-              id="new-conversation"
-              phx-click="new_conversation"
-              data-confirm="Reset the conversation? Joseph will not remember this one. Tasks carry on."
-              aria-label="Reset conversation"
-              title="Reset conversation"
-              class={["ml-auto", header_button_class()]}
-            >
-              <.icon name="hero-arrow-path-mini" class="size-5 sm:size-4" />
-              <span class="hidden sm:inline">Reset conversation</span>
-            </button>
-            <.link
-              :if={@coordinator}
-              id="coordinator-session-link"
-              navigate={~p"/sessions/#{@coordinator.id}"}
-              aria-label="Terminal and log"
-              title="Terminal and log"
-              class={header_button_class()}
-            >
-              <.icon name="hero-command-line-mini" class="size-5 sm:size-4" />
-              <span class="hidden sm:inline">Terminal and log</span>
-            </.link>
-          </header>
+          <div
+            id="conversation-top"
+            phx-hook="Underlay"
+            data-underlay="--conversation-top"
+            class="under-top"
+          >
+            <%!-- On a narrow screen the two buttons are icons only, so that they
+            stay on one line. Their names are in aria-label and title. --%>
+            <header class="glass flex min-h-13 items-center gap-1 rounded-2xl py-1.5 pl-4 pr-2">
+              <h1 class="sr-only">Conversation with Joseph</h1>
+              <.status :if={@coordinator} status={@coordinator.status} />
+              <span
+                :if={@coordinator && @coordinator.harness}
+                id="coordinator-settings"
+                class="ml-1 hidden truncate text-xs text-ink-faint sm:inline"
+              >
+                {settings_label(@coordinator)}
+              </span>
+              <button
+                :if={@coordinator}
+                type="button"
+                id="new-conversation"
+                phx-click="new_conversation"
+                data-confirm="Reset the conversation? Joseph will not remember this one. Tasks carry on."
+                aria-label="Reset conversation"
+                title="Reset conversation"
+                class={["ml-auto", header_button_class()]}
+              >
+                <.icon name="hero-arrow-path-mini" class="size-5 sm:size-4" />
+                <span class="hidden sm:inline">Reset conversation</span>
+              </button>
+              <.link
+                :if={@coordinator}
+                id="coordinator-session-link"
+                navigate={~p"/sessions/#{@coordinator.id}"}
+                aria-label="Terminal and log"
+                title="Terminal and log"
+                class={header_button_class()}
+              >
+                <.icon name="hero-command-line-mini" class="size-5 sm:size-4" />
+                <span class="hidden sm:inline">Terminal and log</span>
+              </.link>
+            </header>
 
+            <.conversation_filter
+              :if={@filter}
+              filter={@filter}
+              hidden_count={@hidden_count}
+              clear_path={tasks_path(@page, @show_archived?, @search)}
+            />
+          </div>
+          <%!-- Read out when the filter changes. --%>
+          <p id="conversation-filter-status" role="status" class="sr-only">{@filter_status}</p>
+
+          <%!-- The list is as tall as the page. It reaches a little past the
+          conversation's sides (and to the screen's edges on a phone), so
+          the shadows of the messages are not cut off. --%>
           <div
             id="messages"
             phx-update="stream"
             phx-hook="ScrollBottom"
             data-jump="messages-jump"
+            data-filter={filter_id(@filter)}
+            aria-label={@filter && "Messages about #{@filter.name}"}
             tabindex="-1"
-            class="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-4 outline-none"
+            class="under-scroll -mx-2 space-y-3.5 overflow-y-auto px-2 outline-none"
           >
             <div
               id="messages-empty"
-              class="hidden only:flex h-full flex-col items-center justify-center gap-2 text-center text-sm text-base-content/60"
+              class="hidden h-full flex-col items-center justify-center text-center text-sm only:flex"
             >
-              <.icon name="hero-chat-bubble-left-right" class="size-8 opacity-50" />
-              <p>Tell Joseph what you want done. It hands the work to a task and reports back.</p>
+              <%= if @filter do %>
+                <%!-- Unlike an empty conversation, this says what is left out
+                and offers the way back to it. --%>
+                <div
+                  id="messages-empty-filtered"
+                  class="glass flex max-w-sm flex-col items-center gap-2 px-6 py-6 text-ink-muted"
+                >
+                  <.icon name="hero-funnel" class="size-7 text-ink-faint" />
+                  <p class="font-medium text-ink">No messages about this task yet</p>
+                  <p class="text-xs">
+                    Joseph's messages about it will appear here. Older messages that
+                    name no task are only in the whole conversation.
+                  </p>
+                  <.link
+                    id="messages-empty-clear"
+                    patch={tasks_path(@page, @show_archived?, @search)}
+                    phx-click={JS.focus(to: "#messages")}
+                    class="glass-btn mt-1 min-h-11 text-xs text-primary"
+                  >
+                    Show the whole conversation
+                  </.link>
+                </div>
+              <% else %>
+                <div class="glass flex max-w-sm flex-col items-center gap-2 px-6 py-6 text-ink-muted">
+                  <.icon name="hero-chat-bubble-left-right" class="size-8 text-ink-faint" />
+                  <p>
+                    Tell Joseph what you want done. It hands the work to a task and reports back.
+                  </p>
+                </div>
+              <% end %>
             </div>
             <div
               :for={{id, message} <- @streams.messages}
@@ -162,119 +370,195 @@ defmodule JosephWeb.DashboardLive do
               data-own={message.who == :user}
               class={["flex", message.who == :user && "justify-end"]}
             >
-              <%!-- A message from Joseph has its left edge in the colour of
-              the project it is about, and the project's name above it. --%>
+              <%!-- A message from Joseph has its right edge in the colour of
+              the project it is about, as wide as a task card's, and the
+              project's name above it. Its four corners are alike. It is
+              glass with a firm tint and no blur, so that its text holds over
+              the brightest and the darkest parts of the picture and a long
+              conversation costs the browser no more than a short one. An
+              outline and a lit top edge mark where it ends. The user's own
+              message is in the accent. On a phone a message may take nine
+              tenths of the screen's width. --%>
               <div
                 data-projects={message.who == :joseph && Enum.join(message.projects, " ")}
                 style={project_bar_style(message.projects)}
                 class={[
-                  "max-w-[85%] rounded-2xl py-2 pr-3.5 text-sm leading-relaxed shadow-xs",
-                  message.who == :user && "rounded-br-sm bg-primary pl-3.5 text-primary-content",
-                  message.who == :joseph && "project-bar rounded-bl-sm bg-base-200 pl-4.5"
+                  bubble_room(message),
+                  "max-w-[90%] rounded-[1.25rem] py-2 text-sm leading-relaxed sm:max-w-[min(85%,42rem)]",
+                  message.who == :user &&
+                    "rounded-br-md bg-primary px-3.5 text-primary-content inset-shadow-[0_1px_0_rgb(255_255_255/0.3)] shadow-[0_6px_18px_-8px_var(--glass-accent)]",
+                  message.who == :joseph &&
+                    "project-bar project-bar-end rounded-bl-md bg-solid pl-3.5 pr-4.5 text-ink ring-1 ring-inset ring-rim inset-shadow-[0_1px_0_var(--glass-edge-hi)] shadow-[0_4px_14px_-6px_var(--glass-shadow-colour)]"
                 ]}
               >
                 <p
                   :if={message.projects != []}
                   id={"#{id}-projects"}
-                  class="mb-1 flex flex-wrap items-center gap-x-2.5 text-[11px] font-medium leading-4 text-base-content/70"
+                  class="mb-1 flex flex-wrap items-center gap-x-2.5 text-[11px] font-semibold leading-4 text-ink-muted"
                 >
                   <.project :for={name <- message.projects} name={name} />
                 </p>
+                <.message_attachments
+                  :if={message.attachments != []}
+                  id={"#{id}-attachments"}
+                  attachments={message.attachments}
+                />
                 <%!-- The text stays on one line with its tags: the paragraph keeps
-                white space, so a line break here would show as padding. --%>
+                white space, so a line break here would show as padding. A
+                message may be attachments alone. --%>
                 <p
-                  :if={message.who == :user}
+                  :if={message.who == :user and message.text != ""}
                   class="whitespace-pre-wrap break-words"
                   phx-no-format
                 >{message.text}</p>
                 <div :if={message.who == :joseph} class="markdown break-words">
                   {JosephWeb.Markdown.to_html(message.text)}
                 </div>
-                <.clock id={"#{id}-at"} at={message.at} class="mt-1 block text-[10px] opacity-60" />
+                <%!-- The answers Joseph offers to this message, on its bottom
+                right corner, and on the top left corner of the user's own
+                message the emoji Joseph answered it with. --%>
+                <.reaction_options
+                  :if={message.options != []}
+                  id={"#{id}-reactions"}
+                  message={message.id}
+                  options={message.options}
+                  chosen={message.reaction}
+                />
+                <.clock
+                  id={"#{id}-at"}
+                  at={message.at}
+                  class={[
+                    "mt-1 block text-[10px]",
+                    if(message.who == :user, do: "opacity-85", else: "text-ink-muted")
+                  ]}
+                />
+                <.reaction
+                  :if={message.who == :user && message.reaction}
+                  id={"#{id}-reaction"}
+                  emoji={message.reaction}
+                />
               </div>
             </div>
           </div>
-          <.jump_to_end id="messages-jump" label="Go to the latest message" />
 
+          <%!-- What floats over the end of the list: the button that goes to
+          the latest message, the line that says Joseph is at work, and the
+          message box. The line floats above the stack on its own glass
+          (`data-underlay-float`), so the frost behind the message box does
+          not grow when it shows. --%>
           <div
-            :if={@coordinator && @coordinator.status in ~w(starting running)}
-            id="coordinator-busy"
-            class="flex items-center gap-2 px-4 pb-2 text-xs text-base-content/60"
+            id="conversation-bottom"
+            phx-hook="Underlay"
+            data-underlay="--conversation-bottom"
+            class="under-bottom"
           >
-            <span class="size-1.5 rounded-full bg-info motion-safe:animate-pulse" />
-            {if @coordinator.status == "starting", do: "Starting", else: "Working"}
-          </div>
+            <.jump_to_end id="messages-jump" label="Go to the latest message" />
 
-          <div :if={!@coordinator} id="coordinator-missing" class="border-t border-base-300 p-4">
-            <p class="mb-2 text-sm text-base-content/70">Joseph is not running.</p>
-            <.action id="start-coordinator" variant="primary" phx-click="start_coordinator">
-              Start Joseph
-            </.action>
-          </div>
-
-          <.form
-            :if={@coordinator}
-            for={@form}
-            id="message-form"
-            phx-submit="send"
-            class="relative flex items-end gap-2 border-t border-base-300 p-3"
-          >
-            <%!-- The box is the browser's to keep: it holds a draft and its own
-            height, which a change from the server must not undo. The stash
-            button is inside the box's outline, in a place that is kept for
-            it whether it shows or not, so nothing moves when it changes.
-            The server draws it, because it has the count; the browser marks
-            the box with `has-text`, and app.css shows one button by that. --%>
             <div
-              id="message-box"
-              class="flex min-w-0 flex-1 items-end rounded-lg bg-base-200 ring-1 ring-transparent transition-colors focus-within:bg-base-100 focus-within:ring-primary"
+              :if={@coordinator && @coordinator.status in ~w(starting running)}
+              id="coordinator-busy"
+              data-underlay-float
+              class="under-float glass flex items-center gap-2 rounded-full px-3 py-1 text-xs text-ink-muted"
             >
-              <div id="message-composer" phx-update="ignore" class="flex min-w-0 flex-1">
-                <textarea
-                  id="message-body"
-                  name={@form[:body].name}
-                  rows="1"
-                  phx-hook="Composer"
-                  data-max-lines="6"
-                  data-keep="joseph:message"
-                  aria-label="Message to Joseph"
-                  placeholder="Message Joseph"
-                  class="min-h-10 min-w-0 flex-1 resize-none overscroll-contain bg-transparent py-2 pl-3 pr-1 text-sm outline-none"
-                ></textarea>
-              </div>
-              <.drafts drafts={@drafts} open?={@drafts_open?} to_delete={@draft_to_delete} />
+              <span class="size-1.5 rounded-full bg-info motion-safe:animate-pulse" />
+              {if @coordinator.status == "starting", do: "Starting", else: "Working"}
             </div>
-            <%!-- Read out when it changes, so a screen reader hears that a
-            draft was stashed and how many there are. --%>
-            <span id="drafts-status" role="status" class="sr-only">{@drafts_status}</span>
-            <.action id="message-send" variant="primary" type="submit" class="h-10">
-              <.icon name="hero-paper-airplane" class="size-4" />
-              <span class="sr-only sm:not-sr-only">Send</span>
-            </.action>
-          </.form>
+
+            <div :if={!@coordinator} id="coordinator-missing" class="glass p-4">
+              <p class="mb-2 text-sm text-ink-muted">Joseph is not running.</p>
+              <.action id="start-coordinator" variant="primary" phx-click="start_coordinator">
+                Start Joseph
+              </.action>
+            </div>
+
+            <.form
+              :if={@coordinator}
+              for={@form}
+              id="message-form"
+              phx-submit="send"
+              data-has-attachments={@uploads.attachments.entries != []}
+              class="glass relative flex flex-wrap items-end gap-2 p-2.5"
+            >
+              <.pending_attachments
+                id="attachments-pending"
+                upload={@uploads.attachments}
+                notice={@attachment_notice}
+              />
+              <%!-- The box is the browser's to keep: it holds a draft and its own
+              height, which a change from the server must not undo. The attach
+              and stash buttons are inside the box's outline, so the text gets
+              the form's width. The stash button's place is kept while one of
+              its buttons shows. When none does (an empty box and nothing
+              stashed, `data-empty`), the place goes and the attach button
+              sits at the right-hand end.
+              The server draws it, because it has the count; the browser marks
+              the box with `has-text`, and app.css shows one button by that. --%>
+              <div id="message-box" class="glass-field min-w-0 flex-1">
+                <div id="message-composer" phx-update="ignore" class="flex min-w-0 flex-1">
+                  <textarea
+                    id="message-body"
+                    name={@form[:body].name}
+                    rows="1"
+                    phx-hook="Composer"
+                    data-max-lines="6"
+                    data-keep="joseph:message"
+                    aria-label="Message to Joseph"
+                    placeholder="Message Joseph"
+                    class="min-h-10 min-w-0 flex-1 resize-none overscroll-contain bg-transparent py-2 pl-3.5 pr-1 text-sm outline-none pointer-coarse:min-h-11 pointer-coarse:py-2.5"
+                  ></textarea>
+                </div>
+                <.attach_button id="attach-files" for="attach-form" inline />
+                <.drafts drafts={@drafts} open?={@drafts_open?} to_delete={@draft_to_delete} />
+              </div>
+              <%!-- Read out when it changes, so a screen reader hears that a
+              draft was stashed and how many there are. --%>
+              <span id="drafts-status" role="status" class="sr-only">{@drafts_status}</span>
+              <.action
+                id="message-send"
+                variant="primary"
+                type="submit"
+                aria-label="Send"
+                title="Send"
+                class="glass-btn-icon glass-shine shrink-0"
+              >
+                <.icon name="hero-paper-airplane" class="size-4.5" />
+              </.action>
+            </.form>
+          </div>
+          <.attach_form
+            :if={@coordinator}
+            id="attach-form"
+            upload={@uploads.attachments}
+            box="message-body"
+          />
         </section>
 
         <%!-- Below the lg width the aside is not a box of its own: a request
-        for a decision goes above the conversation, and the tasks are in a
-        panel that slides in from the right. --%>
-        <aside class="contents lg:flex lg:min-h-0 lg:flex-col lg:gap-4 lg:overflow-y-auto">
-          <%!-- On a narrow screen the requests take no more than two fifths of
-          its height and scroll past that, so the conversation keeps its
-          room. The padding leaves space for the cards' outlines. --%>
+        for a decision floats under the header, above the conversation's own
+        strip, and the tasks are in a sheet that slides in from the right.
+        At the lg width it is the tasks' column, as tall as the page, with
+        the requests floating at its head. --%>
+        <aside class="contents lg:relative lg:block lg:h-full lg:min-h-0">
+          <%!-- The requests take no more than two fifths of the screen's
+          height and scroll past that, so the conversation and the tasks keep
+          their room. The Underlay hook tells the lists how much they take.
+          The padding leaves space for the cards' shadows and outlines. --%>
           <section
             :if={@permissions != []}
             id="permissions"
-            class="space-y-2 max-lg:order-first max-lg:-m-1 max-lg:max-h-[40dvh] max-lg:shrink-0 max-lg:overflow-y-auto max-lg:overscroll-contain max-lg:p-1"
+            phx-hook="Underlay"
+            data-underlay="--permissions-space"
+            class="pointer-events-none absolute inset-x-0 top-(--app-bar-space) z-10 pb-2"
           >
-            <h2 class="px-1 text-xs font-semibold uppercase tracking-wide text-base-content/60">
-              Needs your decision
-            </h2>
-            <.permission
-              :for={{event, name, project} <- @permissions}
-              event={event}
-              session_name={name}
-              project={project}
-            />
+            <div class="pointer-events-auto -m-1 max-h-[40dvh] space-y-2 overflow-y-auto overscroll-contain p-1">
+              <h2 class="glass-strip">Needs your decision</h2>
+              <.permission
+                :for={{event, name, project} <- @permissions}
+                event={event}
+                session_name={name}
+                project={project}
+              />
+            </div>
           </section>
 
           <div
@@ -282,7 +566,7 @@ defmodule JosephWeb.DashboardLive do
             aria-hidden="true"
             phx-click={close_tasks()}
             class={[
-              "invisible fixed inset-0 z-30 bg-black/50 opacity-0 lg:hidden",
+              "glass-scrim invisible fixed inset-0 z-30 opacity-0 lg:hidden",
               "transition-[opacity,visibility] duration-200 motion-reduce:transition-none",
               "data-[open]:visible data-[open]:opacity-100"
             ]}
@@ -291,108 +575,233 @@ defmodule JosephWeb.DashboardLive do
 
           <%!-- Only the slide is animated on the way in, so the panel can take
           the focus at once. On the way out it stays visible until the slide
-          has finished. --%>
+          has finished. Below the lg width the panel is a sheet of thick
+          glass. Its header and its pager float, and the list scrolls under
+          them from the top of the sheet to the bottom. --%>
           <section
             id="tasks-panel"
             aria-label="Tasks"
             phx-window-keydown={close_tasks()}
             phx-key="escape"
+            data-side="right"
             class={[
-              "space-y-2",
+              "under glass glass-sheet",
               "max-lg:invisible max-lg:fixed max-lg:inset-y-0 max-lg:right-0 max-lg:z-40",
-              "max-lg:w-[min(22rem,88vw)] max-lg:translate-x-full max-lg:overflow-y-auto",
-              "max-lg:overscroll-contain max-lg:border-l max-lg:border-base-300",
-              "max-lg:bg-base-200 max-lg:p-4 max-lg:shadow-2xl",
+              "max-lg:h-auto max-lg:w-[min(22rem,88vw)] max-lg:translate-x-full",
               "max-lg:transition-[translate,visibility] max-lg:duration-200",
               "motion-reduce:transition-none",
               "max-lg:data-[open]:visible max-lg:data-[open]:translate-x-0",
               "max-lg:data-[open]:transition-[translate]"
             ]}
           >
-            <div class="flex items-center gap-1">
-              <h2 class="flex flex-1 items-center justify-between px-1 text-xs font-semibold uppercase tracking-wide text-base-content/60">
-                Tasks <span id="task-count" class="tabular-nums">{@task_count}</span>
-              </h2>
-              <button
-                type="button"
-                id="tasks-close"
-                phx-click={close_tasks()}
-                aria-label="Close the tasks"
-                title="Close"
-                class="grid size-9 cursor-pointer place-items-center rounded-md text-base-content/70 transition hover:bg-base-300 hover:text-base-content focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary lg:hidden"
-              >
-                <.icon name="hero-x-mark" class="size-5" />
-              </button>
-            </div>
-            <.link
-              id="toggle-archived"
-              patch={tasks_path(1, not @show_archived?)}
-              class="inline-block cursor-pointer px-1 text-xs text-base-content/60 transition hover:text-base-content"
-            >
-              {if @show_archived?, do: "Hide archived tasks", else: "Show archived tasks"}
-            </.link>
-            <%!-- Tasks that wait for someone and are not on the page below. --%>
-            <div :if={@waiting_count > 0} id="tasks-waiting" class="space-y-2">
-              <h3 class="px-1 pt-1 text-xs font-medium text-warning">
-                Waiting for someone, on other pages
-              </h3>
-              <div id="tasks-waiting-list" phx-update="stream" class="space-y-2">
-                <.task_card :for={{id, task} <- @streams.waiting} id={id} task={task} />
-              </div>
-              <%!-- Marks where the page itself begins. --%>
-              <h3 class="border-t border-base-300 px-1 pt-3 text-xs font-medium text-base-content/60">
-                Page {@page} of {@page_count}
-              </h3>
-            </div>
-            <%!-- New tasks belong on the first page. On a later one the list
-            stays as the reader has it, and this says what has come. --%>
-            <.link
-              :if={@new_count > 0}
-              id="tasks-new"
-              patch={tasks_path(1, @show_archived?)}
-              class="flex min-h-10 items-center justify-center gap-1.5 rounded-xl bg-primary/10 px-3 text-xs font-medium text-primary ring-1 ring-primary/30 transition hover:bg-primary/15"
-            >
-              <.icon name="hero-arrow-up-mini" class="size-4" />
-              {new_tasks_label(@new_count)}
-            </.link>
-            <div id="tasks" phx-update="stream" class="space-y-2">
+            <div id="tasks-top" phx-hook="Underlay" data-underlay="--tasks-top" class="under-top">
+              <%!-- The magnifying glass opens the search in place of the
+              heading. The TaskSearch hook opens and closes it in the browser,
+              so the box can take the focus inside the tap (a phone only shows
+              its keyboard then), and tells the server, which draws it the
+              same way from then on. The box beside it shows or hides the
+              archived tasks. --%>
               <div
-                id="tasks-empty"
-                class="hidden only:block rounded-xl border border-dashed border-base-300 p-6 text-center text-sm text-base-content/60"
+                id="tasks-header"
+                phx-hook="TaskSearch"
+                data-open={@search_open? && "true"}
+                class="group/search glass flex min-h-13 items-center gap-0.5 rounded-2xl py-1 pl-4 pr-1.5 data-[open]:pl-1.5"
               >
-                No tasks yet.
+                <h2 class="flex flex-1 items-center gap-2 text-xs font-bold uppercase tracking-wider text-ink-muted group-data-[open]/search:hidden">
+                  Tasks <span id="task-count" class="tabular-nums">{@task_count}</span>
+                </h2>
+                <button
+                  type="button"
+                  id="tasks-search-open"
+                  aria-label="Search tasks"
+                  aria-controls="tasks-search"
+                  aria-expanded={to_string(@search_open?)}
+                  title="Search tasks"
+                  class="glass-btn glass-btn-quiet glass-btn-icon shrink-0 group-data-[open]/search:hidden"
+                >
+                  <.icon name="hero-magnifying-glass" class="size-5" />
+                </button>
+                <.form
+                  for={@search_form}
+                  id="tasks-search"
+                  role="search"
+                  phx-change="search"
+                  phx-submit="search"
+                  class="hidden min-w-0 flex-1 group-data-[open]/search:block"
+                >
+                  <label for="tasks-search-input" class="sr-only">Search tasks</label>
+                  <div class="relative">
+                    <.icon
+                      name="hero-magnifying-glass-mini"
+                      class="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-ink-faint"
+                    />
+                    <input
+                      type="search"
+                      id="tasks-search-input"
+                      name={@search_form[:text].name}
+                      value={@search_form[:text].value}
+                      phx-debounce="250"
+                      maxlength="100"
+                      autocomplete="off"
+                      autocapitalize="off"
+                      spellcheck="false"
+                      enterkeyhint="search"
+                      placeholder="Name, repository or branch"
+                      class="glass-input h-10 rounded-full pl-9 pr-10 pointer-coarse:h-11 [&::-webkit-search-cancel-button]:appearance-none"
+                    />
+                    <button
+                      type="button"
+                      id="tasks-search-close"
+                      aria-label="Close the search"
+                      title="Close the search"
+                      class={[
+                        "absolute inset-y-0 right-0 grid w-10 cursor-pointer place-items-center rounded-r-full text-ink-muted transition",
+                        "hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary"
+                      ]}
+                    >
+                      <.icon name="hero-x-mark-mini" class="size-4" />
+                    </button>
+                  </div>
+                </.form>
+                <%!-- The words say what a press does. While the search is
+                open there is only room for the box. --%>
+                <.link
+                  id="toggle-archived"
+                  patch={tasks_path(1, not @show_archived?, @search, filter_id(@filter))}
+                  aria-label={
+                    if @show_archived?, do: "Hide archived tasks", else: "Show archived tasks"
+                  }
+                  title={if @show_archived?, do: "Hide archived tasks", else: "Show archived tasks"}
+                  class={[
+                    "glass-btn glass-btn-quiet shrink-0 gap-1.5 px-2.5 text-xs",
+                    @show_archived? && "bg-fill text-primary"
+                  ]}
+                >
+                  <.icon
+                    name={if @show_archived?, do: "hero-archive-box-solid", else: "hero-archive-box"}
+                    class="size-5"
+                  />
+                  <span class="group-data-[open]/search:hidden">
+                    {if @show_archived?, do: "Hide archived", else: "Show archived"}
+                  </span>
+                </.link>
+                <button
+                  type="button"
+                  id="tasks-close"
+                  phx-click={close_tasks()}
+                  aria-label="Close the tasks"
+                  title="Close"
+                  class="glass-btn glass-btn-quiet glass-btn-icon shrink-0 lg:hidden"
+                >
+                  <.icon name="hero-x-mark" class="size-5" />
+                </button>
               </div>
-              <.task_card :for={{id, task} <- @streams.tasks} id={id} task={task} />
             </div>
-            <%!-- The two controls are as tall as a finger needs. The one that
-            leads nowhere is still shown, greyed, so the other does not move. --%>
-            <nav
-              :if={@listed_count > 0}
-              id="tasks-pager"
-              aria-label="Pages of tasks"
-              class="flex items-center justify-between gap-2 pt-1 text-xs text-base-content/70"
+
+            <%!-- The list. It reaches a little past the column's sides, so
+            that the cards' shadows and focus outlines are not cut off: a box
+            that scrolls clips what is drawn outside it. --%>
+            <div
+              id="tasks-scroll"
+              class="under-scroll space-y-2 pl-2 pr-[calc(0.5rem+env(safe-area-inset-right))] lg:-mx-2 lg:pr-2"
             >
-              <.page_link
-                id="tasks-previous"
-                to={@page > 1 && tasks_path(@page - 1, @show_archived?)}
-                label="Previous page, newer tasks"
-              >
-                <.icon name="hero-chevron-left-mini" class="size-4" /> Previous
-              </.page_link>
-              <p id="tasks-range" class="min-w-0 text-center tabular-nums" aria-live="polite">
-                {range_label(@page, @shown_count, @listed_count)}
-                <span class="block text-[10px] text-base-content/50">
+              <%!-- Tasks that wait for someone and are not on the page below. --%>
+              <div :if={@waiting_count > 0} id="tasks-waiting" class="space-y-2">
+                <h3 class="glass-strip text-warning normal-case tracking-normal">
+                  Waiting for someone, on other pages
+                </h3>
+                <div id="tasks-waiting-list" phx-update="stream" class="space-y-2">
+                  <.task_card :for={{id, task} <- @streams.waiting} id={id} task={task} />
+                </div>
+                <%!-- Marks where the page itself begins. --%>
+                <h3 class="glass-strip normal-case tracking-normal">
                   Page {@page} of {@page_count}
-                </span>
-              </p>
-              <.page_link
-                id="tasks-next"
-                to={@page < @page_count && tasks_path(@page + 1, @show_archived?)}
-                label="Next page, older tasks"
+                </h3>
+              </div>
+              <%!-- New tasks belong on the first page. On a later one the list
+              stays as the reader has it, and this says what has come. --%>
+              <.link
+                :if={@new_count > 0}
+                id="tasks-new"
+                patch={tasks_path(1, @show_archived?, @search, filter_id(@filter))}
+                class="glass-btn glass-btn-primary flex min-h-10 w-full text-xs"
               >
-                Next <.icon name="hero-chevron-right-mini" class="size-4" />
-              </.page_link>
-            </nav>
+                <.icon name="hero-arrow-up-mini" class="size-4" />
+                {new_tasks_label(@new_count)}
+              </.link>
+              <%!-- What a search found, read out as it changes. --%>
+              <p id="tasks-search-status" role="status" class="sr-only">
+                {search_status(@search, @listed_count)}
+              </p>
+              <p
+                :if={@search != "" and @listed_count == 0}
+                id="tasks-no-match"
+                class="glass glass-card glass-solid p-6 text-center text-sm break-words text-ink-muted"
+              >
+                No tasks match “{@search}”.
+              </p>
+              <%!-- While searching, app.css hides the line for an empty list:
+              the one above says what there is. --%>
+              <div
+                id="tasks"
+                phx-update="stream"
+                data-searching={@search != "" && "true"}
+                class="space-y-2"
+              >
+                <div
+                  id="tasks-empty"
+                  class="glass glass-card glass-solid hidden p-6 text-center text-sm text-ink-muted only:block"
+                >
+                  No tasks yet.
+                </div>
+                <.task_card :for={{id, task} <- @streams.tasks} id={id} task={task} />
+              </div>
+            </div>
+
+            <%!-- The pager floats over the end of the list, as the message
+            box does over the conversation. The two controls are as tall as
+            a finger needs. The one that leads nowhere is still shown,
+            greyed, so the other does not move. --%>
+            <div
+              id="tasks-bottom"
+              phx-hook="Underlay"
+              data-underlay="--tasks-bottom"
+              class="under-bottom"
+            >
+              <nav
+                :if={@listed_count > 0}
+                id="tasks-pager"
+                aria-label="Pages of tasks"
+                class="glass flex items-center justify-between gap-2 p-2 text-xs text-ink-muted"
+              >
+                <.page_link
+                  id="tasks-previous"
+                  to={
+                    @page > 1 &&
+                      tasks_path(@page - 1, @show_archived?, @search, filter_id(@filter))
+                  }
+                  label="Previous page, newer tasks"
+                >
+                  <.icon name="hero-chevron-left-mini" class="size-4" /> Previous
+                </.page_link>
+                <p id="tasks-range" class="min-w-0 text-center tabular-nums" aria-live="polite">
+                  {range_label(@page, @shown_count, @listed_count)}
+                  <span class="block text-[10px] text-ink-faint">
+                    Page {@page} of {@page_count}
+                  </span>
+                </p>
+                <.page_link
+                  id="tasks-next"
+                  to={
+                    @page < @page_count &&
+                      tasks_path(@page + 1, @show_archived?, @search, filter_id(@filter))
+                  }
+                  label="Next page, older tasks"
+                >
+                  Next <.icon name="hero-chevron-right-mini" class="size-4" />
+                </.page_link>
+              </nav>
+            </div>
           </section>
         </aside>
       </div>
@@ -421,7 +830,12 @@ defmodule JosephWeb.DashboardLive do
     assigns = assign(assigns, :count, length(assigns.drafts))
 
     ~H"""
-    <div id="drafts" class="m-1 size-8 shrink-0" phx-click-away={@open? && "close_drafts"}>
+    <div
+      id="drafts"
+      data-empty={@count == 0}
+      class="my-1 me-1 size-8 shrink-0"
+      phx-click-away={@open? && "close_drafts"}
+    >
       <button
         type="button"
         id="draft-stash"
@@ -461,79 +875,145 @@ defmodule JosephWeb.DashboardLive do
         phx-window-keydown="close_drafts"
         phx-key="escape"
         phx-mounted={JS.focus_first()}
-        class="absolute inset-x-3 bottom-full z-20 mb-2 max-h-[min(24rem,50dvh)] overflow-y-auto overscroll-contain rounded-xl bg-base-100 p-1.5 shadow-xl ring-1 ring-base-300 sm:left-auto sm:w-96"
+        class="glass glass-menu absolute inset-x-0 bottom-full z-20 mb-2 rounded-2xl sm:left-auto sm:w-96"
       >
-        <h2 class="px-2 pb-1 pt-1.5 text-xs font-semibold uppercase tracking-wide text-base-content/60">
-          Stashed drafts
-        </h2>
-        <ul class="space-y-0.5">
-          <li
-            :for={draft <- @drafts}
-            id={"draft-#{draft.id}"}
-            class="flex items-center gap-1 rounded-lg pr-1 transition-colors hover:bg-base-200 focus-within:bg-base-200"
-          >
-            <%!-- The text stays on one line with its tags: the preview keeps
-            its line breaks, so a line break here would show. --%>
-            <button
-              type="button"
-              id={"draft-#{draft.id}-take"}
-              phx-click={
-                JS.dispatch("joseph:take-draft", to: "#message-body", detail: %{id: draft.id})
-              }
-              title="Put this draft back in the message box"
-              class="min-w-0 flex-1 cursor-pointer rounded-lg px-2.5 py-2 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
+        <%!-- The list scrolls inside the glass, so the glass keeps its edge. --%>
+        <div class="max-h-[min(24rem,50dvh)] overflow-y-auto overscroll-contain p-1.5">
+          <h2 class="px-2 pb-1 pt-1.5 text-xs font-bold uppercase tracking-wider text-ink-muted">
+            Stashed drafts
+          </h2>
+          <ul class="space-y-0.5">
+            <li
+              :for={draft <- @drafts}
+              id={"draft-#{draft.id}"}
+              class="flex items-center gap-1 rounded-xl pr-1 transition-colors hover:bg-fill focus-within:bg-fill"
             >
-              <span
-                class="line-clamp-2 whitespace-pre-line break-words text-sm leading-snug"
-                phx-no-format
-              >{preview(draft.body)}</span>
-              <.clock
-                id={"draft-#{draft.id}-at"}
-                at={draft.inserted_at}
-                class="mt-0.5 block text-[10px] text-base-content/60"
-              />
-            </button>
-            <%= if @to_delete == draft.id do %>
+              <%!-- The text stays on one line with its tags: the preview keeps
+            its line breaks, so a line break here would show. --%>
               <button
                 type="button"
-                id={"draft-#{draft.id}-delete-confirm"}
-                phx-click="delete_draft"
-                phx-value-id={draft.id}
-                phx-mounted={JS.focus()}
-                class="h-8 shrink-0 cursor-pointer rounded-md bg-error/10 px-2 text-xs font-medium text-error transition hover:bg-error/20 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-error"
+                id={"draft-#{draft.id}-take"}
+                phx-click={
+                  JS.dispatch("joseph:take-draft", to: "#message-body", detail: %{id: draft.id})
+                }
+                title="Put this draft back in the message box"
+                class="min-w-0 flex-1 cursor-pointer rounded-xl px-2.5 py-2 text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
               >
-                Delete
+                <span
+                  class="line-clamp-2 whitespace-pre-line break-words text-sm leading-snug"
+                  phx-no-format
+                >{preview(draft.body)}</span>
+                <.clock
+                  id={"draft-#{draft.id}-at"}
+                  at={draft.inserted_at}
+                  class="mt-0.5 block text-[10px] text-ink-muted"
+                />
               </button>
-              <button
-                type="button"
-                id={"draft-#{draft.id}-delete-cancel"}
-                phx-click="keep_draft"
-                class="h-8 shrink-0 cursor-pointer rounded-md px-2 text-xs font-medium text-base-content/70 ring-1 ring-base-300 transition hover:bg-base-100 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
-              >
-                Keep
-              </button>
-            <% else %>
-              <button
-                type="button"
-                id={"draft-#{draft.id}-delete"}
-                phx-click="ask_delete_draft"
-                phx-value-id={draft.id}
-                aria-label="Delete this draft"
-                title="Delete this draft"
-                class="grid size-8 shrink-0 cursor-pointer place-items-center rounded-md text-base-content/40 transition hover:bg-error/10 hover:text-error focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
-              >
-                <.icon name="hero-trash-mini" class="size-4" />
-              </button>
-            <% end %>
-          </li>
-        </ul>
+              <%= if @to_delete == draft.id do %>
+                <button
+                  type="button"
+                  id={"draft-#{draft.id}-delete-confirm"}
+                  phx-click="delete_draft"
+                  phx-value-id={draft.id}
+                  phx-mounted={JS.focus()}
+                  class="glass-btn glass-btn-danger min-h-8 shrink-0 px-2.5 text-xs"
+                >
+                  Delete
+                </button>
+                <button
+                  type="button"
+                  id={"draft-#{draft.id}-delete-cancel"}
+                  phx-click="keep_draft"
+                  class="glass-btn min-h-8 shrink-0 px-2.5 text-xs"
+                >
+                  Keep
+                </button>
+              <% else %>
+                <button
+                  type="button"
+                  id={"draft-#{draft.id}-delete"}
+                  phx-click="ask_delete_draft"
+                  phx-value-id={draft.id}
+                  aria-label="Delete this draft"
+                  title="Delete this draft"
+                  class="grid size-8 shrink-0 cursor-pointer place-items-center rounded-full text-ink-faint transition hover:bg-error/10 hover:text-error focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+                >
+                  <.icon name="hero-trash-mini" class="size-4" />
+                </button>
+              <% end %>
+            </li>
+          </ul>
+        </div>
       </div>
     </div>
     """
   end
 
-  # One task in the list. The pull request is a link of its own, so it sits
-  # beside the link to the session and not inside it.
+  # The bar above a filtered conversation: the task's name on its project's
+  # colour, the way to its session, and the control that shows the whole
+  # conversation again, with the count of messages that came meanwhile
+  # about other things. Clearing puts the focus on the messages, since the
+  # control itself goes.
+  attr :filter, :map, required: true
+  attr :hidden_count, :integer, required: true
+  attr :clear_path, :string, required: true
+
+  defp conversation_filter(assigns) do
+    ~H"""
+    <div
+      id="conversation-filter"
+      data-task={@filter.id}
+      title={project_title(@filter.project)}
+      style={project_bar_style(@filter.project)}
+      class="project-bar glass flex min-h-12 items-center gap-1 rounded-2xl py-1 pl-4.5 pr-2"
+    >
+      <.icon name="hero-funnel-mini" class="size-4 shrink-0 text-primary" />
+      <p class="min-w-0 flex-1 truncate pl-1 text-xs">
+        <span class="text-ink-muted">Only messages about</span>
+        <span id="conversation-filter-name" class="font-semibold">{@filter.name}</span>
+      </p>
+      <.link
+        id="conversation-filter-session"
+        navigate={~p"/sessions/#{@filter.id}"}
+        aria-label="Open session"
+        title="Open session"
+        class={[header_button_class(), "max-sm:size-11"]}
+      >
+        <.icon name="hero-command-line-mini" class="size-5 sm:size-4" />
+        <span class="hidden sm:inline">Open session</span>
+      </.link>
+      <.link
+        id="conversation-filter-clear"
+        patch={@clear_path}
+        phx-click={JS.focus(to: "#messages")}
+        aria-label={clear_label(@hidden_count)}
+        title={clear_label(@hidden_count)}
+        class={[header_button_class(), "relative max-sm:size-11"]}
+      >
+        <.icon name="hero-x-mark-mini" class="size-5 sm:size-4" />
+        <span class="hidden sm:inline">Show all</span>
+        <span
+          :if={@hidden_count > 0}
+          id="conversation-filter-hidden"
+          aria-hidden="true"
+          class="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-primary px-1 text-[10px] font-semibold tabular-nums text-primary-content sm:static sm:ml-0.5"
+        >
+          {@hidden_count}
+        </span>
+      </.link>
+    </div>
+    """
+  end
+
+  defp clear_label(0), do: "Show the whole conversation"
+  defp clear_label(1), do: "Show the whole conversation, 1 new message about other things"
+
+  defp clear_label(count),
+    do: "Show the whole conversation, #{count} new messages about other things"
+
+  # One task in the list. A click on the card filters the conversation by
+  # the task, or clears the filter when it is the filter already. The
+  # session page and the pull request are links of their own beside it.
   attr :id, :string, required: true
   attr :task, :map, required: true
 
@@ -544,26 +1024,41 @@ defmodule JosephWeb.DashboardLive do
       data-project={@task.project}
       title={project_title(@task.project)}
       style={project_bar_style(@task.project)}
-      class="project-bar group rounded-xl bg-base-100 ring-1 ring-base-300 transition hover:-translate-y-px hover:shadow-md hover:ring-primary/40"
+      class="project-bar glass glass-card group grid grid-cols-[minmax(0,1fr)_auto]"
     >
       <.link
         id={"#{@id}-link"}
-        navigate={~p"/sessions/#{@task.session.id}"}
-        class="block rounded-xl py-3 pl-4 pr-3"
+        patch={@task.filter_path}
+        phx-click={JS.dispatch("joseph:task-filtered")}
+        aria-current={@task.active? && "true"}
+        class="block min-w-0 rounded-2xl py-3 pl-4.5 pr-3 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary"
       >
-        <%!-- The terminal icon marks the card as the way to the task's
-        terminal, as on the link to Joseph's own. --%>
-        <div class="flex items-center gap-2">
+        <span class="sr-only">
+          {if @task.active?,
+            do: "Showing Joseph's messages about",
+            else: "Show Joseph's messages about"}
+        </span>
+        <%!-- The speech bubbles mark the card as the way to Joseph's
+        messages about the task, and the funnel shows they are filtered. A
+        long name takes two lines, and the status goes below it when the
+        card is too narrow for both. --%>
+        <div class="flex flex-wrap items-start gap-x-2 gap-y-1">
           <.icon
-            name="hero-command-line-mini"
-            class="size-4 shrink-0 text-base-content/50 transition group-hover:text-primary"
+            :if={!@task.active?}
+            name="hero-chat-bubble-left-right-mini"
+            class="mt-0.5 size-4 shrink-0 text-ink-faint transition group-hover:text-primary"
           />
-          <p class="min-w-0 flex-1 truncate text-sm font-medium">
+          <.icon
+            :if={@task.active?}
+            name="hero-funnel-mini"
+            class="mt-0.5 size-4 shrink-0 text-primary"
+          />
+          <p class="line-clamp-2 min-w-0 flex-[1_1_9rem] text-sm font-semibold break-words">
             {@task.session.name || "Untitled task"}
           </p>
           <.status status={@task.session.status} attention={@task.session.attention} />
         </div>
-        <p class="mt-1 flex items-center gap-1.5 truncate text-xs text-base-content/60">
+        <p class="mt-1.5 flex items-center gap-1.5 truncate text-xs text-ink-muted">
           <%!-- The folder is in the project's colour, which the
           name beside it explains. --%>
           <span
@@ -573,19 +1068,71 @@ defmodule JosephWeb.DashboardLive do
             <.icon name="hero-folder-mini" class="size-3.5" />
           </span>
           <span class="truncate">{@task.workspace || "no workspace"}</span>
-          <.clock id={"#{@id}-at"} at={@task.session.created_at} class="ml-auto shrink-0" />
+          <%!-- How long the task has run or took, then when it started. A
+          task that has not started says so and shows when it was created.
+          The words for a screen reader say which time is which. --%>
+          <span id={"#{@id}-times"} class="ml-auto flex shrink-0 items-center gap-1.5">
+            <%= cond do %>
+              <% @task.session.started_at -> %>
+                <span class="sr-only">
+                  {if @task.session.ended_at, do: "Took", else: "Running for"}
+                </span>
+                <.elapsed
+                  id={"#{@id}-elapsed"}
+                  from={@task.session.started_at}
+                  to={@task.session.ended_at}
+                  class="font-semibold text-ink"
+                />
+                <span aria-hidden="true">·</span>
+                <span class="sr-only">started</span>
+              <% @task.session.ended_at -> %>
+                <span class="sr-only">Never started, created</span>
+              <% true -> %>
+                <span id={"#{@id}-waiting"}>waiting to start</span>
+                <span aria-hidden="true">·</span>
+                <span class="sr-only">created</span>
+            <% end %>
+            <.clock id={"#{@id}-at"} at={@task.session.started_at || @task.session.created_at} />
+          </span>
         </p>
+        <%!-- The short label, with the full one in its title. The line
+        wraps: cut short, it lost the effort, which comes last. --%>
         <p
           :if={@task.session.harness}
           id={"#{@id}-settings"}
-          class="mt-1 flex items-start gap-1.5 text-xs text-base-content/60"
+          title={settings_label(@task.session)}
+          class="mt-1 flex items-start gap-1.5 text-xs text-ink-muted"
         >
-          <%!-- The line wraps: cut short, it lost the effort, which comes last. --%>
           <.icon name="hero-cpu-chip-mini" class="mt-px size-3.5 shrink-0" />
-          <span class="min-w-0 break-words">{settings_label(@task.session)}</span>
+          <span class="min-w-0 break-words">{short_settings_label(@task.session)}</span>
         </p>
+        <%!-- What the worker last said of its progress, while the task is open. --%>
+        <.progress_note :if={@task.note} id={"#{@id}-note"} note={@task.note} clamp class="mt-1" />
+        <%!-- A task in a turn that has said nothing of its progress for a while. --%>
+        <.no_note_line
+          :if={@task.quiet_since && no_note_after()}
+          id={"#{@id}-no-note"}
+          since={@task.quiet_since}
+          show_after={no_note_after()}
+          class="mt-1"
+        />
       </.link>
-      <p :if={@task.session.pr_url} class="flex border-t border-base-300 py-2 pl-4 pr-3">
+      <%!-- A column of its own, past a rule, so a tap on the card does not
+      reach it by mistake. --%>
+      <.link
+        id={"#{@id}-session"}
+        navigate={~p"/sessions/#{@task.session.id}"}
+        aria-label="Open session"
+        title="Open session"
+        class={[
+          "grid w-11 shrink-0 place-items-center rounded-tr-2xl border-l border-rim text-ink-faint transition hover:bg-fill hover:text-primary",
+          "focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary",
+          !@task.session.pr_url && "rounded-br-2xl"
+        ]}
+      >
+        <.icon name="hero-command-line-mini" class="size-5" />
+      </.link>
+      <p :if={@task.session.pr_url} class="col-span-2 flex border-t border-rim py-2 pl-4.5 pr-3">
         <.pr_link id={"#{@id}-pr"} url={@task.session.pr_url} />
       </p>
     </div>
@@ -606,7 +1153,7 @@ defmodule JosephWeb.DashboardLive do
       id={@id}
       patch={@to}
       aria-label={@label}
-      class="inline-flex h-11 min-w-24 items-center justify-center gap-1 rounded-lg bg-base-100 px-3 font-medium ring-1 ring-base-300 transition hover:text-base-content hover:ring-primary/40 active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+      class="glass-btn min-h-11 min-w-24 gap-1 text-xs"
     >
       {render_slot(@inner_block)}
     </.link>
@@ -614,7 +1161,7 @@ defmodule JosephWeb.DashboardLive do
       :if={!@to}
       id={@id}
       aria-disabled="true"
-      class="inline-flex h-11 min-w-24 items-center justify-center gap-1 rounded-lg px-3 font-medium text-base-content/30 ring-1 ring-base-300/60"
+      class="glass-btn min-h-11 min-w-24 cursor-default gap-1 text-xs opacity-45 hover:bg-fill active:scale-100"
     >
       {render_slot(@inner_block)}
     </span>
@@ -709,21 +1256,99 @@ defmodule JosephWeb.DashboardLive do
   def handle_event("send", %{"message" => %{"body" => body}}, socket) do
     # A browser may send a line break as a carriage return and a line feed.
     # The line breaks inside the message are kept. White space around it is
-    # dropped, and white space alone is not a message.
-    case body |> String.replace("\r\n", "\n") |> String.trim() do
-      "" ->
-        {:noreply, socket}
+    # dropped, and white space alone is not a message, unless files are
+    # attached to it.
+    text = body |> String.replace("\r\n", "\n") |> String.trim()
 
-      text ->
-        socket =
-          case Coordinator.send_message(text, %{device: socket.assigns.current_device.id}) do
-            {:ok, _input} -> socket
-            {:error, reason} -> put_flash(socket, :error, "Not sent: #{inspect(reason)}")
-          end
+    if text == "" and not AttachmentUploads.pending?(socket) do
+      {:noreply, socket}
+    else
+      device = socket.assigns.current_device.id
 
-        {:noreply, socket |> assign(:form, message_form()) |> push_event("composer:clear", %{})}
+      send = fn attachments ->
+        Coordinator.send_message(text, %{device: device, attachments: attachments})
+      end
+
+      # The files are stored for the session the message goes to, which is
+      # started first if it has gone.
+      delivery =
+        case Coordinator.ensure_started() do
+          {:ok, session} -> AttachmentUploads.deliver(socket, session.id, device, send)
+          {:error, reason} -> {:failed, put_flash(socket, :error, "Not sent: #{inspect(reason)}")}
+        end
+
+      case delivery do
+        # Nothing was sent, and the box keeps what was typed.
+        {:held, socket} ->
+          {:noreply, socket}
+
+        {_sent_or_failed, socket} ->
+          {:noreply, socket |> assign(:form, message_form()) |> push_event("composer:clear", %{})}
+      end
     end
   end
+
+  # The search box sends its text a moment after the typing stops. A new
+  # search starts at the first page, and replaces the address rather than
+  # adding to the history, so the back button does not step through it.
+  def handle_event("search", %{"search" => %{"text" => text}}, socket) do
+    search = search_text(text)
+    socket = assign(socket, :search_open?, true)
+
+    if search == socket.assigns.search,
+      do: {:noreply, socket},
+      else:
+        {:noreply,
+         push_patch(socket,
+           to:
+             tasks_path(
+               1,
+               socket.assigns.show_archived?,
+               search,
+               filter_id(socket.assigns.filter)
+             ),
+           replace: true
+         )}
+  end
+
+  def handle_event("open_search", _params, socket),
+    do: {:noreply, assign(socket, :search_open?, true)}
+
+  # Closing the search shows the whole list again, from its first page.
+  def handle_event("close_search", _params, socket) do
+    socket = assign(socket, :search_open?, false)
+
+    if socket.assigns.search == "",
+      do: {:noreply, socket},
+      else:
+        {:noreply,
+         push_patch(socket,
+           to: tasks_path(1, socket.assigns.show_archived?, "", filter_id(socket.assigns.filter)),
+           replace: true
+         )}
+  end
+
+  # The user answers one of Joseph's messages with an emoji it offers. The
+  # choice is checked against the message itself, so a request made by
+  # hand cannot send an emoji that was not offered, or a second answer.
+  def handle_event("react", %{"message" => message, "emoji" => emoji}, socket)
+      when is_binary(message) and is_binary(emoji) do
+    answer =
+      with %Session{} = coordinator <- socket.assigns.coordinator,
+           {seq, ""} <- Integer.parse(message) do
+        Reactions.choose(coordinator, seq, emoji, %{device: socket.assigns.current_device.id})
+      else
+        _ -> {:error, :not_offered}
+      end
+
+    case answer do
+      {:ok, _input} -> {:noreply, socket}
+      {:error, reason} -> {:noreply, put_flash(socket, :error, Reactions.explain(reason))}
+    end
+  end
+
+  def handle_event("react", _params, socket),
+    do: {:noreply, put_flash(socket, :error, Reactions.explain(:not_offered))}
 
   def handle_event("new_conversation", _params, socket) do
     socket =
@@ -769,6 +1394,7 @@ defmodule JosephWeb.DashboardLive do
       socket
       |> coordinator_event(event)
       |> task_event(event)
+      |> filter_event(event)
 
     socket =
       if String.starts_with?(event.type, "permission_") or event.type == "status_changed",
@@ -781,19 +1407,29 @@ defmodule JosephWeb.DashboardLive do
   # A new session for Joseph replaces the conversation; events of the current one
   # add to it.
   defp coordinator_event(socket, %{type: "session_created", payload: %{"kind" => "coordinator"}}),
-    do: load_coordinator(socket)
+    do: socket |> assign(:hidden_count, 0) |> load_coordinator()
 
   defp coordinator_event(socket, %{type: "session_created", payload: %{kind: "coordinator"}}),
-    do: load_coordinator(socket)
+    do: socket |> assign(:hidden_count, 0) |> load_coordinator()
 
   defp coordinator_event(
          %{assigns: %{coordinator: %Session{id: id}}} = socket,
          %{session_id: id} = event
        ) do
+    # While filtered, a message about something else is counted and not
+    # shown.
     socket =
-      case message(event) do
-        nil -> socket
-        message -> stream_insert(socket, :messages, message)
+      case {message(event, %{}), Reactions.target(event)} do
+        {nil, nil} ->
+          socket
+
+        {nil, reaction} ->
+          show_reaction(socket, id, reaction)
+
+        {message, _} ->
+          if shown?(message, socket.assigns.filter),
+            do: stream_insert(socket, :messages, message),
+            else: update(socket, :hidden_count, &(&1 + 1))
       end
 
     if event.type in ["status_changed", "settings_in_use"],
@@ -803,27 +1439,46 @@ defmodule JosephWeb.DashboardLive do
 
   defp coordinator_event(socket, _event), do: socket
 
+  # A reaction changes a message that is already in the conversation, so
+  # that message is drawn again where it stands. One the filter hides
+  # stays hidden.
+  defp show_reaction(socket, session_id, {seq, reaction}) do
+    with %{} = event <- Sessions.get_event(session_id, seq),
+         %{} = message <- message(event, %{seq => reaction}),
+         true <- shown?(message, socket.assigns.filter) do
+      stream_insert(socket, :messages, message)
+    else
+      _ -> socket
+    end
+  end
+
   # The events that change what a task's card shows.
   @task_events ~w(session_created status_changed settings_in_use pr_recorded
-                  stopped_without_report stalled stall_over turn_failed blocked)
+                  stopped_without_report stalled stall_over turn_failed blocked progress)
 
   defp task_event(socket, %{type: type} = event) when type in @task_events do
     case Sessions.get_session(event.session_id) do
       %Session{kind: kind} = session when kind != "coordinator" ->
         on_page? = MapSet.member?(socket.assigns.page_ids, session.id)
         first_page? = socket.assigns.page == 1
-        gone? = session.status == "archived" and not socket.assigns.show_archived?
+        searching? = socket.assigns.search != ""
+        gone? = not listed?(socket, session)
 
         cond do
+          # A new task a search does not find changes only the numbers.
+          type == "session_created" and gone? -> count_tasks(socket)
           # The list has a task more or a task fewer. The first page, and
           # a page that has lost one of its own, is read again. Any other
           # page is left as the reader has it, with the numbers put right.
           type == "session_created" and first_page? -> load_tasks(socket)
           type == "session_created" -> socket |> update(:new_count, &(&1 + 1)) |> count_tasks()
-          gone? and (on_page? or first_page?) -> load_tasks(socket)
+          gone? and (on_page? or (first_page? and not searching?)) -> load_tasks(socket)
           gone? -> count_tasks(socket)
           # The task stays where it is on the page, with its news.
-          on_page? -> socket |> stream_insert(:tasks, task(session)) |> count_tasks()
+          on_page? -> socket |> stream_insert(:tasks, card(session, socket)) |> count_tasks()
+          # A task a search has come to find takes its place on the first
+          # page of what it found.
+          searching? and first_page? -> load_tasks(socket)
           true -> count_tasks(socket)
         end
 
@@ -834,12 +1489,39 @@ defmodule JosephWeb.DashboardLive do
 
   defp task_event(socket, _event), do: socket
 
+  # A task that is archived while the conversation is filtered by it stops
+  # being the filter.
+  defp filter_event(
+         %{assigns: %{filter: %{id: id}}} = socket,
+         %{session_id: id, type: "status_changed"}
+       ) do
+    case Sessions.get_session(id) do
+      %Session{status: "archived"} ->
+        %{page: page, show_archived?: archived?, search: search} = socket.assigns
+        push_patch(socket, to: tasks_path(page, archived?, search))
+
+      _ ->
+        socket
+    end
+  end
+
+  defp filter_event(socket, _event), do: socket
+
+  # Whether the list, as it is filtered, holds the task. Without a search
+  # that is a question of whether it is archived; with one the database
+  # answers it.
+  defp listed?(%{assigns: %{search: ""}} = socket, session),
+    do: session.status != "archived" or socket.assigns.show_archived?
+
+  defp listed?(socket, session),
+    do: Tasks.count_tasks([id: session.id] ++ list_filter(socket)) > 0
+
   @per_page 20
 
   # Reads the page of tasks the address asks for. A page past the end
   # shows the last one there is.
   defp load_tasks(socket) do
-    filter = [include_archived: socket.assigns.show_archived?]
+    filter = list_filter(socket)
     listed = Tasks.count_tasks(filter)
     page_count = max(ceil(listed / @per_page), 1)
     page = min(socket.assigns.page, page_count)
@@ -849,17 +1531,25 @@ defmodule JosephWeb.DashboardLive do
         filter ++ [order: :newest, limit: @per_page, offset: (page - 1) * @per_page]
       )
 
+    # The cards' addresses carry the page, so it is set before they are made.
+    socket = assign(socket, :page, page)
+
     socket
-    |> assign(:page, page)
     |> assign(:page_ids, MapSet.new(tasks, & &1.id))
     |> assign(:shown_count, length(tasks))
     |> assign(:new_count, 0)
-    |> stream(:tasks, Enum.map(tasks, &task/1), reset: true)
+    |> stream(:tasks, tasks(tasks, socket), reset: true)
     |> count_tasks(listed)
   end
 
   defp count_tasks(socket) do
-    count_tasks(socket, Tasks.count_tasks(include_archived: socket.assigns.show_archived?))
+    count_tasks(socket, Tasks.count_tasks(list_filter(socket)))
+  end
+
+  # What the list holds: archived tasks or not, and the tasks a search
+  # finds.
+  defp list_filter(socket) do
+    [include_archived: socket.assigns.show_archived?, search: socket.assigns.search]
   end
 
   # The numbers beside the list: how many tasks it has over all its pages,
@@ -867,28 +1557,44 @@ defmodule JosephWeb.DashboardLive do
   # wait for someone, for input or because they stopped without a report
   # or went quiet. The last is the marker on the button that opens the
   # tasks panel. The ones that wait and are not on this page are listed
-  # above it.
+  # above it, and while searching only those the search finds.
   defp count_tasks(socket, listed) do
+    summary = Tasks.summary()
+
     waiting =
-      [attention: true, order: :newest, limit: @per_page]
+      [attention: true, search: socket.assigns.search, order: :newest, limit: @per_page]
       |> Tasks.list_tasks()
       |> Enum.reject(&MapSet.member?(socket.assigns.page_ids, &1.id))
 
     socket
+    |> assign(:waiting_ids, MapSet.new(waiting, & &1.id))
     |> assign(:listed_count, listed)
     |> assign(:page_count, max(ceil(listed / @per_page), 1))
     |> assign(:task_count, Tasks.count_tasks())
-    |> assign(:attention_count, Tasks.count_tasks(attention: true))
+    |> assign(:task_summary, summary)
+    |> assign(:attention_count, summary.needs_you)
     |> assign(:waiting_count, length(waiting))
-    |> stream(:waiting, Enum.map(waiting, &task/1), reset: true)
+    |> stream(:waiting, tasks(waiting, socket), reset: true)
   end
 
-  defp tasks_path(page, archived?) do
+  # The address of the dashboard with the list and the conversation as
+  # given: the page of tasks, whether archived ones are shown, the search
+  # and the task the conversation is filtered by. Every link that changes
+  # one of them passes the others on, so none is lost.
+  defp tasks_path(page, archived?, search, task_id \\ nil) do
     query =
-      if(page > 1, do: [page: page], else: []) ++ if(archived?, do: [archived: 1], else: [])
+      if(page > 1, do: [page: page], else: []) ++
+        if(archived?, do: [archived: 1], else: []) ++
+        if(search != "", do: [search: search], else: []) ++
+        if(task_id, do: [task: task_id], else: [])
 
     ~p"/?#{query}"
   end
+
+  defp search_status("", _listed), do: ""
+  defp search_status(search, 0), do: "No tasks match “#{search}”."
+  defp search_status(search, 1), do: "1 task matches “#{search}”."
+  defp search_status(search, listed), do: "#{listed} tasks match “#{search}”."
 
   # Which tasks of how many the page shows, such as `21 to 40 of 57`.
   defp range_label(_page, 0, listed), do: "None of #{listed}"
@@ -901,8 +1607,20 @@ defmodule JosephWeb.DashboardLive do
   defp new_tasks_label(1), do: "1 new task"
   defp new_tasks_label(count), do: "#{count} new tasks"
 
-  defp tasks_button_label(0), do: "Tasks"
-  defp tasks_button_label(count), do: "Tasks, #{count} waiting for someone"
+  # The button's name says what its dot and count show: how many tasks
+  # need the user, are queued or starting, or are running, or that all are
+  # done.
+  defp tasks_button_label(%{state: :none}), do: "Tasks"
+  defp tasks_button_label(%{state: :done}), do: "Tasks, all done"
+
+  defp tasks_button_label(summary) do
+    parts =
+      for {key, words} <- [needs_you: "needs you", queued: "waiting to start", running: "running"],
+          (count = Map.fetch!(summary, key)) > 0,
+          do: "#{count} #{words}"
+
+    "Tasks, " <> Enum.join(parts, ", ")
+  end
 
   # The tasks panel opens and closes in the browser, so it answers at once
   # and stays as it is while the server sends changes to the list.
@@ -933,15 +1651,23 @@ defmodule JosephWeb.DashboardLive do
         socket
 
       coordinator == nil ->
-        stream(socket, :messages, [], reset: true)
+        socket
+        |> assign(:shown_count_messages, 0)
+        |> stream(:messages, [], reset: true)
 
       true ->
+        events = Sessions.list_events(coordinator.id)
+        reactions = Reactions.of(events)
+
         messages =
-          for event <- Sessions.list_events(coordinator.id),
-              message = message(event),
+          for event <- events,
+              message = message(event, reactions),
+              shown?(message, socket.assigns.filter),
               do: message
 
-        stream(socket, :messages, messages, reset: true)
+        socket
+        |> assign(:shown_count_messages, length(messages))
+        |> stream(:messages, messages, reset: true)
     end
   end
 
@@ -956,26 +1682,62 @@ defmodule JosephWeb.DashboardLive do
   end
 
   # The parts of Joseph's log that are the conversation: what the
-  # user sent and what Joseph said to the user.
-  defp message(%{type: "input_queued", sender: "user"} = event),
-    do: %{
-      id: event.seq,
-      who: :user,
-      text: payload(event, "body"),
-      at: event.inserted_at,
-      projects: []
-    }
+  # user sent and what Joseph said to the user. `reactions` has the emoji
+  # each message was answered with, by the number of its event: Joseph's
+  # reaction to a message from the user, and the user's choice among the
+  # options a message from Joseph offers. A reaction the user chose is an
+  # input too, and is shown on the message it answers and not as a message.
+  defp message(%{type: "input_queued", sender: "user"} = event, reactions) do
+    if Reactions.reaction?(event) do
+      nil
+    else
+      %{
+        id: event.seq,
+        who: :user,
+        # What the user wrote. The body is what Joseph was given, which has
+        # the list of attachments after it.
+        text: event.payload["text"] || event.payload[:text] || payload(event, "body"),
+        attachments: AttachmentUploads.views(event),
+        at: event.inserted_at,
+        projects: [],
+        tasks: [],
+        options: [],
+        reaction: reaction(reactions, event)
+      }
+    end
+  end
 
-  defp message(%{type: "user_notified"} = event),
+  defp message(%{type: "user_notified"} = event, reactions),
     do: %{
       id: event.seq,
       who: :joseph,
       text: payload(event, "message"),
+      attachments: [],
       at: event.inserted_at,
-      projects: projects(event)
+      projects: projects(event),
+      tasks: message_tasks(event),
+      options: Reactions.offered(event),
+      reaction: reaction(reactions, event)
     }
 
-  defp message(_event), do: nil
+  defp message(_event, _reactions), do: nil
+
+  defp reaction(reactions, event), do: get_in(reactions, [event.seq, :emoji])
+
+  # Whether a message is shown with `filter` on: every message when there
+  # is no filter, and otherwise Joseph's messages about the task.
+  defp shown?(_message, nil), do: true
+  defp shown?(%{who: :joseph, tasks: tasks}, %{id: id}), do: id in tasks
+  defp shown?(_message, _filter), do: false
+
+  # The tasks a message from Joseph is about. A message from before
+  # messages carried them has none, so it shows only unfiltered.
+  defp message_tasks(event) do
+    case event.payload["tasks"] || event.payload[:tasks] do
+      ids when is_list(ids) -> Enum.filter(ids, &is_binary/1)
+      _ -> []
+    end
+  end
 
   # The projects a message from Joseph is about. A message from before
   # messages carried them has none.
@@ -992,13 +1754,37 @@ defmodule JosephWeb.DashboardLive do
     event.payload[key] || event.payload[String.to_existing_atom(key)] || ""
   end
 
-  defp task(%Session{} = session) do
+  # What the cards of `sessions` show. The latest progress notes are read
+  # in one query for all of them.
+  defp tasks(sessions, socket) do
+    ids = Enum.map(sessions, & &1.id)
+    notes = Sessions.latest_progress(ids)
+    began = ids |> Enum.filter(&running?(sessions, &1)) |> Sessions.turns_began()
+    Enum.map(sessions, &task(&1, notes[&1.id], began[&1.id], socket))
+  end
+
+  defp running?(sessions, id), do: Enum.any?(sessions, &(&1.id == id and &1.status == "running"))
+
+  # The card of one task, as it is now.
+  defp card(%Session{} = session, socket), do: hd(tasks([session], socket))
+
+  # A task's card, with whether the conversation is filtered by it and the
+  # address its card leads to: the filter by the task, or none when it is
+  # the filter already. The address keeps the page, the archived tasks and
+  # the search as they are.
+  defp task(%Session{} = session, note, turn_began, socket) do
     workspace = Workspaces.get(session.workspace_id)
+    %{page: page, show_archived?: archived?, search: search, filter: filter} = socket.assigns
+    active? = filter_id(filter) == session.id
 
     %{
       session: session,
       workspace: workspace_label(workspace),
-      project: Joseph.Projects.of(workspace)
+      project: Joseph.Projects.of(workspace),
+      note: if(progress_note?(session, note), do: note),
+      quiet_since: quiet_since(session, note, turn_began),
+      active?: active?,
+      filter_path: tasks_path(page, archived?, search, if(active?, do: nil, else: session.id))
     }
   end
 
@@ -1038,10 +1824,10 @@ defmodule JosephWeb.DashboardLive do
   # taking over from the other moves nothing.
   defp draft_button_class do
     [
-      "relative grid size-8 cursor-pointer place-items-center rounded-md text-base-content/60 transition",
-      "hover:bg-base-300 hover:text-base-content active:scale-[0.95]",
+      "relative grid size-8 cursor-pointer place-items-center rounded-full text-ink-muted transition",
+      "hover:bg-fill hover:text-ink active:scale-[0.95]",
       "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary",
-      "aria-expanded:bg-base-300 aria-expanded:text-base-content"
+      "aria-expanded:bg-fill aria-expanded:text-ink"
     ]
   end
 
@@ -1056,10 +1842,8 @@ defmodule JosephWeb.DashboardLive do
   # screen, and the icon with its words from `sm` up.
   defp header_button_class do
     [
-      "inline-flex h-9 min-w-9 shrink-0 cursor-pointer items-center justify-center gap-1.5",
-      "rounded-md px-2 text-xs whitespace-nowrap text-base-content/60 transition",
-      "hover:bg-base-200 hover:text-base-content active:scale-[0.97]",
-      "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+      "glass-btn glass-btn-quiet shrink-0 gap-1.5 px-3 text-xs",
+      "max-sm:w-10 max-sm:px-0 pointer-coarse:max-sm:w-11"
     ]
   end
 end

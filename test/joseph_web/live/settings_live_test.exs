@@ -9,6 +9,20 @@ defmodule JosephWeb.SettingsLiveTest do
     view |> form("#password-form", password: params) |> render_submit()
   end
 
+  test "the progress setting is shown and saved", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/settings")
+    assert has_element?(view, "#progress-important input[checked]")
+    refute has_element?(view, "#progress-all input[checked]")
+
+    view |> form("#progress-form", progress: %{level: "all"}) |> render_submit()
+    assert Joseph.Preferences.progress() == "all"
+    assert has_element?(view, "#progress-all input[checked]")
+
+    view |> form("#progress-form", progress: %{level: "off"}) |> render_submit()
+    assert Joseph.Preferences.progress() == "off"
+    assert has_element?(view, "#progress-off input[checked]")
+  end
+
   test "a browser that logged in with a link sets a password without giving one",
        %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/settings")
@@ -209,6 +223,11 @@ defmodule JosephWeb.SettingsLiveTest do
 
     render_hook(view, "push_state", %{state: "insecure"})
     assert has_element?(view, "#push-state", "HTTPS")
+    refute has_element?(view, "#push-enable")
+
+    # The Android app's WebView has no Web Push.
+    render_hook(view, "push_state", %{state: "app"})
+    assert has_element?(view, "#push-state", "Android app")
     refute has_element?(view, "#push-enable")
 
     render_hook(view, "push_state", %{state: "off"})

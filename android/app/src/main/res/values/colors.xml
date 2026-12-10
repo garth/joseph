@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The window's colour, which shows while the first page loads, and
+         behind the system's bars with a WebView too old to draw the page
+         under them (SafeArea.kt): the colour of the web app's page under
+         its picture (root-bg in assets/css/app.css), the colour an iPhone
+         paints its status bar with. The same as theme-color in
+         root.html.heex. -->
+    <color name="surface">#b9a6ee</color>
+    <!-- Behind the launcher icon, the colour of the icon's own square. -->
+    <color name="icon_background">#1e1e2e</color>
+</resources>

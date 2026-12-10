@@ -24,33 +24,51 @@ import {Socket} from "phoenix"
 import {LiveSocket} from "phoenix_live_view"
 import {hooks as colocatedHooks} from "phoenix-colocated/joseph"
 import topbar from "../vendor/topbar"
-import {ScrollBottom, Composer, ImageViewer, LocalTime, Visibility, timeZone} from "./hooks"
+import {ScrollBottom, Composer, ImageViewer, LocalTime, Elapsed, NoteAge, Visibility, ZonePicker, TaskSearch, timeZone} from "./hooks"
 import {TerminalHook} from "./terminal"
+import {Activity} from "./activity"
+import {Attach} from "./attachments"
 import {Notifications, registerServiceWorker} from "./notifications"
 import {watchViewport} from "./viewport"
+import {GlassRefract} from "./glass"
+import {Underlay} from "./underlay"
+import {watchAndroid} from "./android"
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   // A function, so that the time zone is read again at each connection.
   params: () => ({_csrf_token: csrfToken, time_zone: timeZone()}),
-  hooks: {...colocatedHooks, ScrollBottom, Composer, ImageViewer, LocalTime, Visibility, Notifications, Terminal: TerminalHook},
+  hooks: {...colocatedHooks, ScrollBottom, Composer, ImageViewer, LocalTime, Elapsed, NoteAge, Visibility, Notifications, ZonePicker, Activity, TaskSearch, Attach, GlassRefract, Underlay, Terminal: TerminalHook},
 })
 
 // Show progress bar on live navigation and form submits
-topbar.config({barColors: {0: "#29d"}, shadowColor: "rgba(0, 0, 0, .3)"})
+topbar.config({barColors: {0: "#a06bf0"}, shadowColor: "rgba(0, 0, 0, .3)"})
 window.addEventListener("phx:page-loading-start", _info => topbar.show(300))
 window.addEventListener("phx:page-loading-stop", _info => topbar.hide())
 
-// A page of tasks that was turned to starts at its top. On a wide screen
-// the box around the panel scrolls, and on a narrow one the panel itself.
+// A page of tasks that was turned to starts at its top.
 window.addEventListener("phx:tasks:page", () => {
-  const panel = document.getElementById("tasks-panel")
-  for (const box of [panel, panel?.parentElement]) box?.scrollTo({top: 0})
+  document.getElementById("tasks-scroll")?.scrollTo({top: 0})
 })
 
-// Keep the dashboard above the on-screen keyboard.
+// A task's card was clicked to filter the conversation. Where the tasks
+// are in a sliding panel, the panel closes and the focus goes to the
+// conversation it filters. Where they are beside it, nothing moves.
+window.addEventListener("joseph:task-filtered", () => {
+  const panel = document.getElementById("tasks-panel")
+  const close = document.getElementById("tasks-close")
+  if (!panel || !close || !panel.hasAttribute("data-open")) return
+  liveSocket.execJS(close, close.getAttribute("phx-click"))
+  // Closing gives the focus back to the button that opened the panel, two
+  // animation frames later; the conversation takes it after that.
+  const frame = f => window.requestAnimationFrame(f)
+  frame(() => frame(() => frame(() => document.getElementById("messages")?.focus())))
+})
+
+// Keep every page above the on-screen keyboard.
 watchViewport()
+watchAndroid()
 
 // The service worker shows notifications and makes Joseph installable.
 window.addEventListener("load", () => registerServiceWorker())

@@ -525,8 +525,17 @@ defmodule Joseph.Harness do
     nobody either, so do not use one.
 
     Report through the joseph MCP tools:
-    - report_progress when you reach a milestone or change approach. It does not end a turn \
-    and nobody is asked to answer it.
+    - report_progress to say where the work stands, in one or two plain sentences: at the \
+    start if your plan differs from the brief, at each milestone, before a step that will \
+    take long, and when you work round a blocker. It does not end a turn and nobody is asked \
+    to answer it. The user sees your latest note on the task's card and page, and a routine \
+    note goes no further, so a task that takes long should not go without one. Set \
+    important to true when the user should hear of it now: a change of scope or approach, a \
+    blocker you worked round, a risk, or a decision of yours they might want to overrule. An \
+    important note is sent at once to whoever started your task, who can tell the user. Do \
+    not mark routine steps as important, and when you need an answer before you go on, use \
+    request_input. If you work long with no note, the server sends you one short reminder \
+    while you work: write the note and carry on, as it does not end your task.
     - request_input when you need an answer or a decision you cannot work out yourself. It is \
     the only way to ask: put the whole question in the call, with what the reader needs to \
     answer it. Then stop and wait; the reply arrives as your next message.
@@ -540,6 +549,14 @@ defmodule Joseph.Harness do
     you finish, and cover it in your summary. If complete_task answers that the task is not \
     completed because messages arrived that you may not have read, the answer holds them. \
     Deal with them and call complete_task again.
+
+    A message may end with a block that begins <joseph-attachments>. The server writes it, \
+    and it lists files the user attached: each one's name, type, size and its absolute path \
+    on this machine. Read a file from its path when the work calls for it. For an image, \
+    open it with your file-reading tool and look at it. These files are the user's and are \
+    inputs only: do not change, move or delete them. They are kept outside your working \
+    directory on purpose, so do not copy one into a repository or commit it unless the \
+    brief says to.
     #{repo_finish(session)}
     You can show the user files: an image, a screenshot, a report, a web page to preview, \
     something to download. Copy the file into your files folder:
@@ -556,7 +573,10 @@ defmodule Joseph.Harness do
     complete_task, so that it can be passed on to the user. The same folder and address are \
     in the JOSEPH_FILES_DIR and JOSEPH_FILES_URL environment variables. The address only answers a \
     browser the user has logged in, so you cannot fetch it yourself to check it; check the \
-    file in the folder. Put only what is meant to be seen there.
+    file in the folder. Put only what is meant to be seen there. An HTML page you put there \
+    must be one self-contained file, because it is sandboxed and cannot load the folder's other \
+    files: inline its CSS and JavaScript, embed images and SVG as data URIs, and do not rely on \
+    localStorage, cookies or form submission. Links to other files in the folder are fine.
 
     Always end a task with complete_task or fail_task, and never stop to wait without \
     request_input. If a turn of yours ends with none of the three, the server reminds you \

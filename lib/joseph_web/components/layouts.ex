@@ -43,48 +43,58 @@ defmodule JosephWeb.Layouts do
     <div
       id="app"
       phx-hook="Visibility"
-      class={["flex flex-col", if(@fill, do: "app-fill overflow-hidden", else: "min-h-dvh")]}
+      class={if(@fill, do: "app-fill overflow-hidden", else: "flex min-h-dvh flex-col")}
     >
-      <header class="sticky top-0 z-20 shrink-0 border-b border-base-300 bg-base-100/90 backdrop-blur">
-        <div class="mx-auto flex h-12 w-full max-w-7xl items-center gap-4 px-4">
+      <%!-- Tells the server whether the user is using this page (assets/js/activity.js). --%>
+      <div id="activity" phx-hook="Activity" hidden></div>
+      <%!-- The header is a bar of glass that floats clear of the page's
+      edges, and the page scrolls under it. In Chromium its rim bends what
+      is behind it (the GlassRefract hook, assets/js/glass.js). --%>
+      <header class="app-bar">
+        <div
+          id="app-bar"
+          phx-hook="GlassRefract"
+          data-glass-lens="--app-bar-lens"
+          data-glass-bezel="14"
+          data-glass-strength="22"
+          class="glass glass-bar glass-shine glass-refract mx-auto flex h-14 w-full max-w-[calc(80rem-2*var(--app-gutter))] items-center gap-1 pl-4 pr-2"
+        >
           <.link
             navigate={~p"/"}
             id="nav-home"
-            class="group flex items-center gap-2 font-semibold tracking-tight"
+            class="group mr-auto flex items-center gap-2 rounded-full font-semibold tracking-tight focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary"
           >
             <img
               src={~p"/icons/icon.svg"}
               alt=""
-              class="size-7 transition group-hover:rotate-6"
+              class="size-7.5 transition group-hover:rotate-6 motion-reduce:transition-none"
             /> Joseph
           </.link>
-          <div class="ml-auto flex items-center gap-1">
-            <.link
-              navigate={~p"/schedules"}
-              id="nav-schedules"
-              title="Schedules"
-              class="grid size-9 place-items-center rounded-md text-base-content/70 transition hover:bg-base-200 hover:text-base-content"
-            >
-              <.icon name="hero-clock" class="size-5" />
-              <span class="sr-only">Schedules</span>
-            </.link>
-            <.link
-              navigate={~p"/settings"}
-              id="nav-settings"
-              title="Settings"
-              class="grid size-9 place-items-center rounded-md text-base-content/70 transition hover:bg-base-200 hover:text-base-content"
-            >
-              <.icon name="hero-cog-6-tooth" class="size-5" />
-              <span class="sr-only">Settings</span>
-            </.link>
-            <%!-- After the settings link, so that the dashboard's tasks button
-            is at the edge its panel slides in from. --%>
-            {render_slot(@actions)}
-          </div>
+          <.link
+            navigate={~p"/schedules"}
+            id="nav-schedules"
+            title="Schedules"
+            class="glass-btn glass-btn-quiet glass-btn-icon"
+          >
+            <.icon name="hero-clock" class="size-5" />
+            <span class="sr-only">Schedules</span>
+          </.link>
+          <.link
+            navigate={~p"/settings"}
+            id="nav-settings"
+            title="Settings"
+            class="glass-btn glass-btn-quiet glass-btn-icon"
+          >
+            <.icon name="hero-cog-6-tooth" class="size-5" />
+            <span class="sr-only">Settings</span>
+          </.link>
+          <%!-- After the settings link, so that the dashboard's tasks button
+          is at the edge its panel slides in from. --%>
+          {render_slot(@actions)}
         </div>
       </header>
 
-      <main class={["mx-auto w-full max-w-7xl flex-1 px-4 py-4", @fill && "flex min-h-0 flex-col"]}>
+      <main class={["app-main mx-auto w-full max-w-7xl", !@fill && "flex-1"]}>
         {render_slot(@inner_block)}
       </main>
     </div>
@@ -99,14 +109,12 @@ defmodule JosephWeb.Layouts do
 
   def auth(assigns) do
     ~H"""
-    <main class="grid min-h-dvh place-items-center px-4 py-10">
-      <div class="w-full max-w-sm">
-        <div class="mb-4 flex items-center gap-2 font-semibold tracking-tight">
+    <main class="grid min-h-dvh place-items-center px-[max(1rem,env(safe-area-inset-left),env(safe-area-inset-right))] pt-[max(2.5rem,env(safe-area-inset-top))] pb-[max(2.5rem,env(safe-area-inset-bottom))]">
+      <div class="glass glass-thick w-full max-w-sm p-6">
+        <div class="mb-5 flex items-center gap-2 font-semibold tracking-tight">
           <img src={~p"/icons/icon.svg"} alt="" class="size-8" /> Joseph
         </div>
-        <div class="rounded-xl bg-base-100 p-6 shadow-sm ring-1 ring-base-300">
-          {render_slot(@inner_block)}
-        </div>
+        {render_slot(@inner_block)}
       </div>
     </main>
 

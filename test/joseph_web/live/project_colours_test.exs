@@ -89,6 +89,17 @@ defmodule JosephWeb.ProjectColoursTest do
     # The user's own message is as it was.
     refute has_element?(view, "#messages .bg-primary.project-bar")
 
+    # A message from Joseph has an outline, and the user's own has none.
+    assert has_element?(view, "#messages-#{one.seq} .project-bar.ring-1")
+
+    # On the right edge, with the small corner at the bottom left, as the
+    # user's own messages have it at the bottom right.
+    assert has_element?(view, "#messages-#{one.seq} .project-bar.project-bar-end")
+    assert has_element?(view, "#messages-#{one.seq} .project-bar.rounded-bl-md")
+    refute has_element?(view, "#task-#{task.id}.project-bar-end")
+    assert has_element?(view, "#messages-#{none.seq} .project-bar.ring-1")
+    refute has_element?(view, "#messages .bg-primary.ring-1")
+
     # The colours are in the log, so a reload shows the same.
     {:ok, again, _html} = live(conn, ~p"/")
     assert has_element?(again, ~s(#messages-#{one.seq} .project-bar[style="#{bar("app")}"]))

@@ -1,0 +1,630 @@
+/* ==========================================================================
+   glass.css: the "liquid glass" layer of Joseph's web app
+   --------------------------------------------------------------------------
+   Written for Joseph. It borrows ideas, not code, from these open source
+   projects:
+
+   [S] @sofyan/glass, github.com/sofyan-ahmad/glass (MIT)
+       Cascade layers; thin/regular/thick thickness steps; a lit edge drawn
+       as a gradient ring; dark mode; fallbacks for
+       prefers-reduced-transparency, prefers-contrast and
+       prefers-reduced-motion; refraction as an opt-in that only Chromium gets.
+   [T] liquidglass-tailwind, github.com/Tontoon7/liquidglass-tailwind
+       (no licence, so ideas only and none of its code): one class per
+       component (a card, a button, a bar) layered on a shared base, and an
+       optional "shine" highlight.
+   [C] creativoma/liquid-glass (MIT, React) and Liqvued (MIT, Vue)
+       Refraction through an SVG feDisplacementMap that `backdrop-filter:
+       url(#…)` points at, and a check on the browser engine, because
+       Safari answers yes to `@supports (backdrop-filter: url(#x))` and then
+       draws nothing. The displacement map, the filter and the engine check
+       (assets/js/glass.js) are new code.
+
+   app.css imports this file after Tailwind. The layer order below is
+   Tailwind's own, so the rules join Tailwind's `base` and `components`
+   layers, and utilities such as `p-4` or `rounded-none` still win over a
+   component's defaults. app.css makes utilities from the tokens
+   (`text-ink-muted`, `bg-well`, `border-rim` and so on).
+
+   Each surface with a backdrop-filter costs the browser a pass over what
+   is behind it, so the blur is for the few large surfaces (bars, panels,
+   sheets). Things there are many of, such as the messages of a
+   conversation, take a firmer tint and no blur (`glass-solid`).
+
+   Structure
+     theme       tokens (colours with light-dark(), blur, radii, shadows)
+     components  .glass surface and its thicknesses, then components:
+                 .glass-bar  .glass-card  .glass-solid  .glass-btn
+                 .glass-field  .glass-input  .glass-strip  .glass-smoked
+                 .glass-chip  .glass-sheet (+ .glass-scrim)  .glass-shine
+     utilities   .glass-refract (the Chromium-only lens), helpers
+     (end)       the accessibility and support fallbacks, outside any
+                 layer so that they beat everything above
+   ========================================================================== */
+
+@layer theme, base, components, utilities;
+
+/* -------------------------------------------------------------- tokens -- */
+@layer theme {
+  :root {
+    /* light-dark() picks by the computed color-scheme, which follows the
+       device (the two themes in app.css set it), so one declaration covers
+       both modes. */
+
+    /* Tint: what the glass adds over the blurred backdrop. Thin glass lets
+       the most through, thick the least. The amounts were checked for
+       contrast against the brightest and darkest parts of the backdrop. */
+    --glass-tint-thin:    light-dark(rgb(255 255 255 / 0.46), rgb(22 22 34 / 0.56));
+    --glass-tint:         light-dark(rgb(255 255 255 / 0.62), rgb(22 22 34 / 0.70));
+    --glass-tint-thick:   light-dark(rgb(250 250 253 / 0.80), rgb(18 18 28 / 0.82));
+    /* The bars that float over a scrolling list (the header, the strips
+       and the message box). They are clearer than the other glass, so
+       what scrolls under shows through as soft shapes, and they are
+       checked against the brightest thing that passes under them, a
+       message of the user's in the accent: ink and muted ink keep 4.5 to
+       1 in both modes. The frost behind them (app.css) has no tint of its
+       own, so the bar's tint is all there is. A bar draws faint ink as
+       muted (see .glass-bar below). */
+    --glass-tint-bar:     light-dark(rgb(255 255 255 / 0.62), rgb(22 22 34 / 0.62));
+    /* A halo behind the words on a bar, so that a blurred line of text
+       passing under one never runs into it. */
+    --glass-halo:         light-dark(rgb(255 255 255 / 0.75), rgb(22 22 34 / 0.75));
+    /* For fills inside glass, which do not blur again (see .glass-btn). */
+    --glass-fill:         light-dark(rgb(255 255 255 / 0.58), rgb(44 44 62 / 0.72));
+    --glass-fill-hover:   light-dark(rgb(255 255 255 / 0.82), rgb(62 62 84 / 0.85));
+    --glass-well:         light-dark(rgb(255 255 255 / 0.50), rgb(10 10 18 / 0.38));
+    /* Behind a word of code in running text. */
+    --glass-code:         light-dark(rgb(30 30 60 / 0.08), rgb(255 255 255 / 0.10));
+
+    /* Blur and saturation of the backdrop. Saturation above 1 keeps colour
+       behind the glass from turning grey once it is blurred. */
+    --glass-blur-thin: 10px;
+    --glass-blur: 18px;
+    --glass-blur-thick: 28px;
+    /* The bars and the frost behind them blur only a little: text that
+       scrolls under stays there as soft lines, which shows that it is
+       moving, and cannot be read. */
+    --glass-blur-bar: 6px;
+    --glass-saturate: 1.7;
+
+    /* The lit edge [S]: a bright line at the top, where light falls, fading
+       round the sides to a faint one at the bottom. */
+    --glass-edge-hi:  light-dark(rgb(255 255 255 / 0.95), rgb(255 255 255 / 0.34));
+    --glass-edge-lo:  light-dark(rgb(255 255 255 / 0.30), rgb(255 255 255 / 0.07));
+    --glass-rim:      light-dark(rgb(40 40 70 / 0.10), rgb(0 0 0 / 0.35));
+    /* A rule between two things on one surface. */
+    --glass-line:     light-dark(rgb(40 40 70 / 0.14), rgb(255 255 255 / 0.12));
+    /* The fill of a surface that does not blur what is behind it. */
+    --glass-solid:    light-dark(rgb(255 255 255 / 0.84), rgb(22 22 34 / 0.80));
+
+    /* Shadows: a tight contact shadow and a wide soft one. */
+    --glass-shadow-colour: light-dark(rgb(40 30 90 / 0.20), rgb(0 0 0 / 0.45));
+    --glass-shadow:
+      0 1px 1px light-dark(rgb(30 30 60 / 0.06), rgb(0 0 0 / 0.30)),
+      0 10px 30px -8px var(--glass-shadow-colour);
+    --glass-shadow-raised:
+      0 2px 3px light-dark(rgb(30 30 60 / 0.08), rgb(0 0 0 / 0.35)),
+      0 24px 60px -12px var(--glass-shadow-colour);
+
+    /* Ink. Catppuccin's Latte and Mocha text colours, made a little stronger
+       because glass sits on busier ground than the app's flat panels. */
+    --glass-ink:        light-dark(#24263a, #f0f2fc);
+    --glass-ink-muted:  light-dark(#454860, #c9cde3);
+    --glass-ink-faint:  light-dark(#575a72, #b8bdd8);
+    --glass-accent:     light-dark(#7330d8, #cba6f7);   /* mauve */
+    --glass-accent-ink: light-dark(#ffffff, #1d1130);
+    --glass-info:       light-dark(#174fb8, #9cc2ff);
+    --glass-success:    light-dark(#245f17, #a6e3a1);
+    --glass-warning:    light-dark(#7a4a00, #f9e2af);
+    --glass-danger:     light-dark(#a00a2c, #f38ba8);
+
+    /* Radii. Nested corners stay concentric when inner = outer - gap. */
+    --glass-radius-s: 10px;
+    --glass-radius-m: 16px;
+    --glass-radius-l: 22px;
+    --glass-radius-pill: 999px;
+
+    --glass-ease: cubic-bezier(0.3, 0.7, 0.2, 1);
+    --glass-speed: 180ms;
+  }
+}
+
+/* ---------------------------------------------------------- components -- */
+@layer components {
+
+  /* The surface. Every component below is a .glass with its own shape.
+     Thickness is three custom properties, so a variant is three lines. */
+  .glass {
+    --_tint: var(--glass-tint);
+    --_blur: var(--glass-blur);
+    --_sat: var(--glass-saturate);
+
+    position: relative;
+    isolation: isolate;
+    color: var(--glass-ink);
+    background-color: var(--_tint);
+    -webkit-backdrop-filter: blur(var(--_blur)) saturate(var(--_sat));
+    backdrop-filter: blur(var(--_blur)) saturate(var(--_sat));
+    border-radius: var(--glass-radius-l);
+    box-shadow:
+      inset 0 0 0 1px var(--glass-rim),
+      var(--glass-shadow);
+  }
+
+  /* The lit edge [S]: a 1px gradient ring, cut out of a filled box with a
+     mask so that only the border shows, and following the corners. */
+  .glass::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    padding: 1px;
+    border-radius: inherit;
+    background: linear-gradient(
+      170deg,
+      var(--glass-edge-hi) 0%,
+      var(--glass-edge-lo) 35%,
+      transparent 55%,
+      var(--glass-edge-lo) 100%
+    );
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+    pointer-events: none;
+  }
+
+  .glass-thin  { --_tint: var(--glass-tint-thin);  --_blur: var(--glass-blur-thin); }
+  .glass-thick { --_tint: var(--glass-tint-thick); --_blur: var(--glass-blur-thick); --_sat: 1.9; }
+
+  /* A bar that floats over the page (the header): rounded at every
+     corner, with the page showing round it. */
+  .glass-bar {
+    --_tint: var(--glass-tint-bar);
+    --_blur: var(--glass-blur-bar);
+    border-radius: var(--glass-radius-l);
+    text-shadow: 0 0 0.5em var(--glass-halo);
+  }
+  .glass-bar .text-ink-faint { color: var(--glass-ink-muted); }
+
+  /* A surface with no blur: a firmer tint and the lit edge. For things
+     there are many of on one screen, where a backdrop-filter each would
+     cost too much (in WebKit, blurred bubbles in the conversation brought
+     a page down to under a frame a second in software rendering). */
+  .glass-solid {
+    --_tint: var(--glass-solid);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+
+  /* A card: a task, a permission request, a panel. Under the pointer its
+     shadow deepens and nothing else changes: a card never moves, so the
+     gaps round it stay as they are. */
+  .glass-card {
+    --_tint: var(--glass-tint);
+    --_blur: var(--glass-blur-thin);
+    border-radius: var(--glass-radius-m);
+    transition:
+      box-shadow var(--glass-speed) var(--glass-ease),
+      background-color var(--glass-speed) var(--glass-ease);
+  }
+  .glass-card:is(a, button, [data-interactive]):hover,
+  .glass-card:has(> a:hover) {
+    box-shadow: inset 0 0 0 1px var(--glass-rim), var(--glass-shadow-raised);
+  }
+  .glass-card[aria-current="true"],
+  .glass-card:has([aria-current="true"]) {
+    box-shadow:
+      inset 0 0 0 2px var(--glass-accent),
+      var(--glass-shadow-raised);
+  }
+
+  /* Warm glass, for what waits for the user's decision. */
+  .glass-warm { --_tint: light-dark(rgb(255 248 230 / 0.74), rgb(46 34 12 / 0.80)); }
+
+  /* A button. Buttons sit on glass, and an element with backdrop-filter
+     inside another sees only its parent's paint, so a button does not blur
+     again: it is a pale fill with the same lit edge. That also keeps the
+     number of blurred layers, which cost the most, down. */
+  .glass-btn {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4rem;
+    min-height: 2.5rem;
+    padding: 0 0.9rem;
+    border: 0;
+    border-radius: var(--glass-radius-pill);
+    background-color: var(--glass-fill);
+    color: var(--glass-ink);
+    font: inherit;
+    font-size: 0.875rem;
+    font-weight: 550;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    text-decoration: none;
+    box-shadow:
+      inset 0 1px 0 var(--glass-edge-hi),
+      inset 0 0 0 1px var(--glass-rim),
+      0 1px 2px rgb(0 0 0 / 0.08);
+    transition:
+      background-color var(--glass-speed) var(--glass-ease),
+      transform var(--glass-speed) var(--glass-ease),
+      box-shadow var(--glass-speed) var(--glass-ease);
+  }
+  .glass-btn:hover { background-color: var(--glass-fill-hover); }
+  .glass-btn:active { transform: scale(0.96); }
+  .glass-btn:focus-visible {
+    outline: 2px solid var(--glass-accent);
+    outline-offset: 2px;
+  }
+  .glass-btn[disabled] { opacity: 0.5; cursor: default; transform: none; }
+
+  /* The primary action, in the accent, still with a lit top edge. */
+  .glass-btn-primary {
+    background-color: var(--glass-accent);
+    color: var(--glass-accent-ink);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.35),
+      inset 0 -1px 0 rgb(0 0 0 / 0.15),
+      0 4px 14px -4px color-mix(in oklab, var(--glass-accent) 70%, transparent);
+  }
+  .glass-btn-primary:hover {
+    background-color: color-mix(in oklab, var(--glass-accent) 88%, white);
+  }
+  .glass-btn-danger {
+    color: var(--glass-danger);
+  }
+  .glass-btn-danger:hover {
+    background-color: color-mix(in oklab, var(--glass-danger) 14%, var(--glass-fill-hover));
+  }
+
+  /* Quiet: no fill until hovered, for the icon buttons in bars. */
+  .glass-btn-quiet {
+    background-color: transparent;
+    box-shadow: none;
+    color: var(--glass-ink-muted);
+  }
+  .glass-btn-quiet:hover { color: var(--glass-ink); background-color: var(--glass-fill); }
+
+  /* Icon only: a 40px circle, 44px on a touch screen. */
+  .glass-btn-icon { width: 2.5rem; padding: 0; }
+  @media (pointer: coarse) {
+    .glass-btn { min-height: 2.75rem; }
+    .glass-btn-icon { width: 2.75rem; }
+  }
+
+  /* A field: the message box and other inputs. A well pressed into the
+     glass: an inner shadow at the top instead of a highlight. The accent
+     ring shows on focus anywhere inside, so buttons placed inside the box
+     (the stash button) belong to it. */
+  .glass-field {
+    display: flex;
+    align-items: flex-end;
+    min-width: 0;
+    border-radius: var(--glass-radius-m);
+    background-color: var(--glass-well);
+    color: var(--glass-ink);
+    box-shadow:
+      inset 0 1px 2px rgb(0 0 0 / 0.10),
+      inset 0 0 0 1px var(--glass-rim);
+    transition: box-shadow var(--glass-speed) var(--glass-ease);
+  }
+  /* Focus adds the ring and nothing else: the well keeps its fill, so the
+     glass looks the same with the keyboard in it. */
+  .glass-field:focus-within {
+    box-shadow:
+      inset 0 1px 2px rgb(0 0 0 / 0.08),
+      inset 0 0 0 2px var(--glass-accent);
+  }
+  .glass-field :is(input, textarea) {
+    flex: 1;
+    min-width: 0;
+    border: 0;
+    outline: none;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+  }
+  .glass-field ::placeholder { color: var(--glass-ink-faint); opacity: 1; }
+
+  /* A field that is one element: an input or a select with no buttons
+     inside it. The same well as .glass-field. */
+  .glass-input {
+    display: block;
+    width: 100%;
+    min-width: 0;
+    border: 0;
+    border-radius: var(--glass-radius-s);
+    background-color: var(--glass-well);
+    color: var(--glass-ink);
+    padding: 0.5rem 0.75rem;
+    font-size: 0.875rem;
+    line-height: 1.25rem;
+    outline: none;
+    box-shadow:
+      inset 0 1px 2px rgb(0 0 0 / 0.10),
+      inset 0 0 0 1px var(--glass-rim);
+    transition: box-shadow var(--glass-speed) var(--glass-ease);
+  }
+  .glass-input:focus {
+    box-shadow:
+      inset 0 1px 2px rgb(0 0 0 / 0.08),
+      inset 0 0 0 2px var(--glass-accent);
+  }
+  .glass-input::placeholder { color: var(--glass-ink-faint); opacity: 1; }
+  @media (pointer: coarse) {
+    .glass-input { min-height: 2.75rem; }
+  }
+
+  /* A strip: a heading that would otherwise sit straight on the picture
+     gets a pill of glass of its own, so nothing to be read is left on the
+     bare backdrop. */
+  .glass-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.25rem;
+    min-height: 2.25rem;
+    padding: 0 0.35rem 0 0.8rem;
+    border-radius: var(--glass-radius-pill);
+    background-color: var(--glass-tint);
+    -webkit-backdrop-filter: blur(var(--glass-blur-thin)) saturate(var(--glass-saturate));
+    backdrop-filter: blur(var(--glass-blur-thin)) saturate(var(--glass-saturate));
+    box-shadow: inset 0 1px 0 var(--glass-edge-lo), inset 0 0 0 1px var(--glass-rim);
+    /* Full-strength ink: the strip is thin, and what passes under it
+       includes the user's messages in the accent. */
+    color: var(--glass-ink);
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
+  /* Smoked glass, for something that is dark in both modes (the terminal,
+     which stays Catppuccin Mocha): nearly opaque, so the text never
+     fights the picture, with the tokens of the dark mode inside it. */
+  .glass-smoked {
+    --_tint: rgb(17 17 27 / 0.86);
+    --_blur: 24px;
+    --glass-ink: #cdd6f4;
+    --glass-ink-muted: #a6adc8;
+    --glass-ink-faint: #9399b2;
+    --glass-rim: rgb(255 255 255 / 0.08);
+    --glass-line: rgb(255 255 255 / 0.08);
+    --glass-edge-hi: rgb(255 255 255 / 0.25);
+    --glass-edge-lo: rgb(255 255 255 / 0.05);
+    --glass-fill: rgb(255 255 255 / 0.07);
+    --glass-fill-hover: rgb(255 255 255 / 0.14);
+    color-scheme: dark;
+  }
+
+  /* A chip: a status, a reaction, a count. The tone sets one colour, used
+     for the text and, faintly, for the fill. */
+  .glass-chip {
+    --_tone: var(--glass-ink-muted);
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.15rem 0.55rem;
+    border-radius: var(--glass-radius-pill);
+    /* Opaque, so the label's contrast does not depend on what is behind. */
+    background-color: color-mix(in oklab, var(--_tone) 14%, light-dark(#ffffff, #1b1b29));
+    color: var(--_tone);
+    font-size: 0.75rem;
+    font-weight: 600;
+    line-height: 1.25rem;
+    white-space: nowrap;
+    box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--_tone) 25%, transparent);
+  }
+  .glass-chip[data-tone="info"]    { --_tone: var(--glass-info); }
+  .glass-chip[data-tone="success"] { --_tone: var(--glass-success); }
+  .glass-chip[data-tone="warning"] { --_tone: var(--glass-warning); }
+  .glass-chip[data-tone="danger"]  { --_tone: var(--glass-danger); }
+  .glass-chip[data-tone="accent"]  { --_tone: var(--glass-accent); }
+  .glass-chip .dot {
+    width: 0.4rem; height: 0.4rem; border-radius: 50%; background: currentColor;
+  }
+  .glass-chip[data-live] .dot { animation: glass-pulse 1.6s ease-in-out infinite; }
+  @keyframes glass-pulse { 50% { opacity: 0.35; } }
+
+  /* A sheet: a panel that slides over the page (the phone's task list) or
+     a dialog. The thickest glass, so what is behind it stays out of the
+     way. A <dialog> with this class gets a scrim as its ::backdrop. */
+  .glass-sheet {
+    --_tint: var(--glass-tint-thick);
+    --_blur: var(--glass-blur-thick);
+    --_sat: 1.9;
+    border: 0;
+    border-radius: var(--glass-radius-l);
+    box-shadow:
+      inset 0 0 0 1px var(--glass-rim),
+      var(--glass-shadow-raised);
+  }
+  .glass-sheet[data-side="right"] {
+    border-radius: var(--glass-radius-l) 0 0 var(--glass-radius-l);
+  }
+  dialog.glass-sheet { color: var(--glass-ink); padding: 0; max-width: min(28rem, calc(100vw - 2rem)); }
+  /* The scrim behind a sheet blurs the page and does not darken it: the
+     blur, and the sheet's own rim and raised shadow, set the sheet apart.
+     It still takes the tap that closes the sheet. A modal dialog keeps a
+     light dimming as well, as the cue that nothing behind it can be used
+     until it is answered. Where there is no blur (less transparency, more
+     contrast, below) the scrim dims instead. */
+  dialog.glass-sheet::backdrop,
+  .glass-scrim {
+    background: transparent;
+    -webkit-backdrop-filter: blur(4px);
+    backdrop-filter: blur(4px);
+  }
+  dialog.glass-sheet::backdrop { background: light-dark(rgb(30 25 60 / 0.12), rgb(0 0 0 / 0.3)); }
+  dialog.glass-sheet[open] { animation: glass-rise var(--glass-speed) var(--glass-ease); }
+  @keyframes glass-rise { from { opacity: 0; transform: translateY(8px) scale(0.98); } }
+
+  /* A menu: a small panel that opens over other things, some of them
+     glass themselves (the list of stashed drafts over the conversation).
+     Inside another glass surface a backdrop-filter sees only that
+     surface, so a menu cannot count on its blur: it is nearly solid. */
+  .glass-menu {
+    --_tint: light-dark(rgb(250 250 253 / 0.96), rgb(24 24 37 / 0.96));
+    box-shadow:
+      inset 0 0 0 1px var(--glass-rim),
+      var(--glass-shadow-raised);
+  }
+
+  /* Shine [T]: a soft light across the top of the surface, and a slow
+     sweep over it on hover. Optional; used on the header and send button. */
+  .glass-shine { overflow: hidden; }
+  .glass-shine::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    pointer-events: none;
+    background:
+      radial-gradient(120% 60% at 20% -10%, light-dark(rgb(255 255 255 / 0.55), rgb(255 255 255 / 0.10)), transparent 60%),
+      linear-gradient(105deg, transparent 40%, rgb(255 255 255 / 0.22) 50%, transparent 60%) no-repeat;
+    background-size: 100% 100%, 250% 100%;
+    background-position: 0 0, 150% 0;
+    transition: background-position 900ms var(--glass-ease);
+  }
+  .glass-shine:hover::after { background-position: 0 0, -50% 0; }
+
+  /* On a bar the sweep would cross the whole width of the page, which is
+     too much for something the pointer passes over all the time. There
+     the sheen is faint, drifts only a short way and fades in and out as
+     it goes. --glass-sheen (registered below, so that it can be animated)
+     sets its strength. */
+  .glass-bar.glass-shine::after {
+    background:
+      radial-gradient(120% 60% at 20% -10%, light-dark(rgb(255 255 255 / 0.55), rgb(255 255 255 / 0.10)), transparent 60%),
+      linear-gradient(105deg, transparent 40%,
+        light-dark(rgb(255 255 255 / calc(var(--glass-sheen) * 0.16)), rgb(255 255 255 / calc(var(--glass-sheen) * 0.06))) 50%,
+        transparent 60%) no-repeat;
+    background-size: 100% 100%, 250% 100%;
+    background-position: 0 0, 56% 0;
+    transition:
+      background-position 420ms cubic-bezier(0.25, 0.1, 0.25, 1),
+      --glass-sheen 420ms cubic-bezier(0.25, 0.1, 0.25, 1);
+  }
+  .glass-bar.glass-shine:hover::after { --glass-sheen: 1; background-position: 0 0, 50% 0; }
+}
+
+@property --glass-sheen { syntax: "<number>"; inherits: false; initial-value: 0; }
+
+/* ----------------------------------------------------------- utilities -- */
+@layer utilities {
+  /* Refraction [S, C]. glass.js puts data-glass-refraction on <html> only
+     in Chromium, and gives each .glass-refract element an SVG filter of its
+     own in --glass-lens. Everywhere else this class does nothing and the
+     surface keeps its ordinary frosted blur. */
+  :root[data-glass-refraction] .glass-refract {
+    -webkit-backdrop-filter: blur(calc(var(--_blur) * 0.5)) var(--glass-lens,) saturate(var(--_sat));
+    backdrop-filter: blur(calc(var(--_blur) * 0.5)) var(--glass-lens,) saturate(var(--_sat));
+  }
+
+  .glass-ink { color: var(--glass-ink); }
+  .glass-ink-muted { color: var(--glass-ink-muted); }
+  .glass-ink-faint { color: var(--glass-ink-faint); }
+}
+
+/* ---------------------------------------------------------- fallbacks --
+   Outside the layers on purpose: unlayered rules beat layered ones, so
+   these win over the components and over Tailwind utilities alike. [S]  */
+
+/* No backdrop-filter at all (old browsers, some embedded views): the glass
+   would be a thin wash over a busy picture, so make it nearly solid. */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .glass, .glass-sheet, .glass-strip {
+    background-color: light-dark(rgb(250 250 253 / 0.94), rgb(24 24 37 / 0.94));
+  }  /* The frost behind the floating bars (app.css) would be a bare tint. */
+  .under-top::before, .under-bottom::before { display: none; }
+}
+
+/* The user has asked for less transparency (macOS, iOS and Windows have
+   the setting; Chromium 118+ reports it). Solid surfaces, no blur, no
+   refraction. */
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --glass-tint-thin: light-dark(#f6f6fa, #1e1e2e);
+    --glass-tint: light-dark(#f6f6fa, #1e1e2e);
+    --glass-tint-thick: light-dark(#ffffff, #181825);
+    --glass-tint-bar: light-dark(#f6f6fa, #1e1e2e);
+    --glass-solid: light-dark(#f6f6fa, #1e1e2e);
+    --glass-well: light-dark(#e9eaf1, #11111b);
+  }
+  .glass, .glass-sheet, .glass-strip, .glass-refract,
+  :root[data-glass-refraction] .glass-refract {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .glass-smoked { --_tint: #11111b; }
+  .glass-warm { --_tint: light-dark(#fff8e6, #2e220c); }
+  .glass-shine::after, .under-top::before, .under-bottom::before { display: none; }
+  dialog.glass-sheet::backdrop, .glass-scrim {
+    background: light-dark(rgb(30 25 60 / 0.25), rgb(0 0 0 / 0.5));
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+/* More contrast: solid surfaces, a real border, full-strength ink and no
+   decorative light. */
+@media (prefers-contrast: more) {
+  :root {
+    --glass-tint-thin: light-dark(#ffffff, #11111b);
+    --glass-tint: light-dark(#ffffff, #11111b);
+    --glass-tint-thick: light-dark(#ffffff, #11111b);
+    --glass-tint-bar: light-dark(#ffffff, #11111b);
+    --glass-solid: light-dark(#ffffff, #11111b);
+    --glass-line: light-dark(#24263a, #f0f2fc);
+    --glass-well: light-dark(#ffffff, #000000);
+    --glass-fill: light-dark(#ffffff, #1e1e2e);
+    --glass-fill-hover: light-dark(#eeeef4, #313244);
+    --glass-ink: light-dark(#000000, #ffffff);
+    --glass-ink-muted: light-dark(#1b1b28, #e6e8f4);
+    --glass-ink-faint: light-dark(#2e3044, #cfd3e8);
+    --glass-rim: light-dark(#24263a, #f0f2fc);
+    --glass-accent: light-dark(#5a1fb0, #e0c8ff);
+  }
+  .glass, .glass-sheet, .glass-strip, .glass-refract,
+  :root[data-glass-refraction] .glass-refract {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .glass-smoked { --_tint: #11111b; }
+  .glass-warm { --_tint: light-dark(#fff8e6, #2e220c); }
+  .glass::before, .glass-shine::after, .under-top::before, .under-bottom::before { display: none; }
+  dialog.glass-sheet::backdrop, .glass-scrim {
+    background: light-dark(rgb(30 25 60 / 0.25), rgb(0 0 0 / 0.5));
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .glass-btn, .glass-chip, .glass-field, .glass-input, .glass-strip { box-shadow: inset 0 0 0 1px var(--glass-rim); }
+  /* A surface's edge is its border alone, with no shadow round it to dim
+     the text that scrolls out from under it. */
+  .glass, .glass-sheet, .glass-card:is(a, button, [data-interactive]):hover, .glass-card:has(> a:hover) {
+    box-shadow: inset 0 0 0 1px var(--glass-rim);
+  }
+}
+
+/* Windows high contrast and other forced colours: let the system draw. */
+@media (forced-colors: active) {
+  .glass, .glass-sheet, .glass-btn, .glass-field, .glass-input, .glass-strip, .glass-chip {
+    border: 1px solid CanvasText;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .glass::before, .glass-shine::after, .under-top::before, .under-bottom::before { display: none; }
+}
+
+/* Less motion: no lift on hover, no sweep, no pulse, no rise. The bar's
+   sheen stays where it is and only fades. */
+@media (prefers-reduced-motion: reduce) {
+  .glass-card, .glass-btn, .glass-field, .glass-input, .glass-shine::after { transition: none; }
+  .glass-bar.glass-shine::after { transition: --glass-sheen 200ms linear; }
+  .glass-bar.glass-shine:hover::after { background-position: 0 0, 56% 0; }
+  .glass-btn:active { transform: none; }
+  .glass-chip[data-live] .dot, dialog.glass-sheet[open] { animation: none; }
+}

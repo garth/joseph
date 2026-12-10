@@ -14,14 +14,18 @@ Phase 1 (the core loop) is built:
 - MCP server over stdio (task and worker-reporting tools)
 - Claude Code adapter running workers in tmux on the host, in `scratch` areas or git worktrees, with permission prompts passed to the web app to allow or deny
 - Joseph's own session, with the AGENTS.md delegation policy enforced by the server
-- LiveView dashboard and session page. The dashboard has the conversation with Joseph, shown as Markdown, and a paged task list; tasks and messages are coloured by project, and a message you are half way through can be stashed as a draft. The app follows the device's light or dark setting
+- LiveView dashboard and session page. The dashboard has the conversation with Joseph, shown as Markdown, and a paged task list that can be searched; tasks and messages are coloured by project, a click on a task shows only Joseph's messages about it, and a message you are half way through can be stashed as a draft. The app follows the device's light or dark setting
+- Files attached to a message, by a button, a drop or a paste, which Joseph passes on to the task that does the work
+- Emoji reactions both ways: Joseph can answer with an emoji, and offer a few for you to answer a question with one tap
+- Progress notes from tasks on their cards, with the important ones passed on by Joseph, and how long each task has run
 - A terminal for each session, shared by every browser that has it open, with copy and paste through the browser's clipboard
 - The harness, model and effort of every session, shown in the app and in the task tools as launched and as the harness reports them. You can choose them for one task in conversation, set defaults in the app's settings or in the policy, and write standing rules for Joseph in AGENTS.md
 - A standing rule for tasks in a repository: commit on the task's branch, push it, open a pull request and leave the merging to you. The server does not complete a task whose work is not committed and pushed, and each task's pull request is a link in the app. `workspaces.repo_finish` in AGENTS.md changes the rule
 - A git mode for each repository. In `branch`, every task works on a branch of its own and ends with a pull request. In `direct`, every task works on the default branch, one task at a time, in a clone that Joseph keeps and brings up to date before each task, and ends with a push. In `mixed`, the default, Joseph chooses for each task and a task gets a branch unless Joseph says otherwise
 - A files area for each task, where a worker puts what you should open (a screenshot, a report, a page), served to logged-in browsers and shown in the conversation
 - Login by a link from the terminal (a QR code, an address, or a short code to type, which an installed app needs) or an optional password
-- Web Push notifications, held back from a device that already has the news on screen, and an installable web app
+- Web Push notifications, held back while you are using the app on any device and from a device that already has the news on screen, and an installable web app
+- An Android app (`android/`) that wraps the web app: it trusts the server's private CA, offers the camera when attaching, takes files and text shared from other apps and saves downloads. It has no notifications yet, and the rest of what is planned for it is in issue #46
 - NixOS module `services.joseph`, with a `url` option for running behind a proxy that handles HTTPS. A restart of the service leaves the agents running, and they reconnect to the server when it is back
 - `GET /health`, a health check that needs no login
 
