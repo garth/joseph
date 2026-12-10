@@ -57,6 +57,17 @@
     --glass-tint-thin:    light-dark(rgb(255 255 255 / 0.46), rgb(22 22 34 / 0.56));
     --glass-tint:         light-dark(rgb(255 255 255 / 0.62), rgb(22 22 34 / 0.70));
     --glass-tint-thick:   light-dark(rgb(250 250 253 / 0.80), rgb(18 18 28 / 0.82));
+    /* The bars that float over a scrolling list (the header, the strips
+       and the message box). They are clearer than the other glass, so
+       what scrolls under shows through as soft shapes, and they are
+       checked against the brightest thing that passes under them, a
+       message of the user's in the accent, with the frost behind them
+       (app.css): ink and muted ink keep 4.5 to 1 in both modes. A bar
+       draws faint ink as muted (see .glass-bar below). */
+    --glass-tint-bar:     light-dark(rgb(255 255 255 / 0.58), rgb(22 22 34 / 0.55));
+    /* A halo behind the words on a bar, so that a blurred line of text
+       passing under one never runs into it. */
+    --glass-halo:         light-dark(rgb(255 255 255 / 0.75), rgb(22 22 34 / 0.75));
     /* For fills inside glass, which do not blur again (see .glass-btn). */
     --glass-fill:         light-dark(rgb(255 255 255 / 0.58), rgb(44 44 62 / 0.72));
     --glass-fill-hover:   light-dark(rgb(255 255 255 / 0.82), rgb(62 62 84 / 0.85));
@@ -69,6 +80,10 @@
     --glass-blur-thin: 10px;
     --glass-blur: 18px;
     --glass-blur-thick: 28px;
+    /* The bars and the frost behind them blur only a little: text that
+       scrolls under stays there as soft lines, which shows that it is
+       moving, and cannot be read. */
+    --glass-blur-bar: 6px;
     --glass-saturate: 1.7;
 
     /* The lit edge [S]: a bright line at the top, where light falls, fading
@@ -163,9 +178,12 @@
   /* A bar that floats over the page (the header): rounded at every
      corner, with the page showing round it. */
   .glass-bar {
-    --_tint: var(--glass-tint);
+    --_tint: var(--glass-tint-bar);
+    --_blur: var(--glass-blur-bar);
     border-radius: var(--glass-radius-l);
+    text-shadow: 0 0 0.5em var(--glass-halo);
   }
+  .glass-bar .text-ink-faint { color: var(--glass-ink-muted); }
 
   /* A surface with no blur: a firmer tint and the lit edge. For things
      there are many of on one screen, where a backdrop-filter each would
@@ -516,7 +534,8 @@
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .glass, .glass-sheet, .glass-strip {
     background-color: light-dark(rgb(250 250 253 / 0.94), rgb(24 24 37 / 0.94));
-  }
+  }  /* The frost behind the floating bars (app.css) would be a bare tint. */
+  .under-top::before, .under-bottom::before { display: none; }
 }
 
 /* The user has asked for less transparency (macOS, iOS and Windows have
@@ -527,6 +546,7 @@
     --glass-tint-thin: light-dark(#f6f6fa, #1e1e2e);
     --glass-tint: light-dark(#f6f6fa, #1e1e2e);
     --glass-tint-thick: light-dark(#ffffff, #181825);
+    --glass-tint-bar: light-dark(#f6f6fa, #1e1e2e);
     --glass-solid: light-dark(#f6f6fa, #1e1e2e);
     --glass-well: light-dark(#e9eaf1, #11111b);
   }
@@ -537,7 +557,7 @@
   }
   .glass-smoked { --_tint: #11111b; }
   .glass-warm { --_tint: light-dark(#fff8e6, #2e220c); }
-  .glass-shine::after { display: none; }
+  .glass-shine::after, .under-top::before, .under-bottom::before { display: none; }
 }
 
 /* More contrast: solid surfaces, a real border, full-strength ink and no
@@ -547,6 +567,7 @@
     --glass-tint-thin: light-dark(#ffffff, #11111b);
     --glass-tint: light-dark(#ffffff, #11111b);
     --glass-tint-thick: light-dark(#ffffff, #11111b);
+    --glass-tint-bar: light-dark(#ffffff, #11111b);
     --glass-solid: light-dark(#ffffff, #11111b);
     --glass-line: light-dark(#24263a, #f0f2fc);
     --glass-well: light-dark(#ffffff, #000000);
@@ -565,7 +586,7 @@
   }
   .glass-smoked { --_tint: #11111b; }
   .glass-warm { --_tint: light-dark(#fff8e6, #2e220c); }
-  .glass::before, .glass-shine::after { display: none; }
+  .glass::before, .glass-shine::after, .under-top::before, .under-bottom::before { display: none; }
   .glass-btn, .glass-chip, .glass-field, .glass-input, .glass-strip { box-shadow: inset 0 0 0 1px var(--glass-rim); }
   /* A surface's edge is its border alone, with no shadow round it to dim
      the text that scrolls out from under it. */
@@ -581,7 +602,7 @@
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
-  .glass::before, .glass-shine::after { display: none; }
+  .glass::before, .glass-shine::after, .under-top::before, .under-bottom::before { display: none; }
 }
 
 /* Less motion: no lift on hover, no sweep, no pulse, no rise. The bar's

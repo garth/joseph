@@ -343,11 +343,60 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
     height: 100%;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding-top: calc(var(--under-offset, 0px) + var(--under-top, 4.25rem));
-    padding-bottom: var(--under-bottom, 5.5rem);
-    scroll-padding-top: calc(var(--under-offset, 0px) + var(--under-top, 4.25rem));
-    scroll-padding-bottom: var(--under-bottom, 5.5rem);
+    padding-top: calc(var(--under-offset, 0px) + var(--under-top, 4.25rem) + var(--under-fade));
+    padding-bottom: calc(var(--under-bottom, 5.5rem) + var(--under-fade));
+    scroll-padding-top: calc(var(--under-offset, 0px) + var(--under-top, 4.25rem) + var(--under-fade));
+    scroll-padding-bottom: calc(var(--under-bottom, 5.5rem) + var(--under-fade));
   }
+
+  /* The frost. Each stack has one sheet of blur behind it, from its edge
+     of the page to just past its last bar, so what scrolls under is
+     blurred everywhere above and below the readable part of the list, the
+     gaps between the bars included. The sheet fades out over the last
+     0.5rem of the stack and --under-fade beyond it; the list has that much
+     more room at each end, so at rest nothing readable is under the fade.
+     The sheet reaches out to the sides as far as the list does
+     (--under-bleed). The bars in a stack do not blur again: what is
+     behind them is blurred already, so one surface does the work of
+     several. */
+  .under-top::before, .under-bottom::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    left: calc(-1 * (var(--under-inset, 0px) + var(--under-bleed, 0px)));
+    right: calc(-1 * (var(--under-inset-right, var(--under-inset, 0px)) + var(--under-bleed, 0px)));
+    background-color: var(--under-tint);
+    -webkit-backdrop-filter: blur(var(--glass-blur-bar)) saturate(var(--glass-saturate));
+    backdrop-filter: blur(var(--glass-blur-bar)) saturate(var(--glass-saturate));
+    pointer-events: none;
+  }
+  .under-top::before {
+    top: calc(-1 * var(--under-offset, 0px));
+    bottom: calc(-1 * var(--under-fade));
+    --_mask: linear-gradient(to bottom, #000 calc(100% - var(--under-fade) - 0.5rem), transparent);
+    -webkit-mask-image: var(--_mask);
+    mask-image: var(--_mask);
+  }
+  .under-bottom::before {
+    top: calc(-1 * var(--under-fade));
+    bottom: 0;
+    --_mask: linear-gradient(to top, #000 calc(100% - var(--under-fade) - 0.5rem), transparent);
+    -webkit-mask-image: var(--_mask);
+    mask-image: var(--_mask);
+  }
+  .under-top > .glass, .under-bottom > .glass {
+    --_tint: var(--glass-tint-bar);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    text-shadow: 0 0 0.5em var(--glass-halo);
+  }
+  :is(.under-top, .under-bottom) > .glass .text-ink-faint { color: var(--glass-ink-muted); }
+}
+:root {
+  --under-fade: 0.75rem;
+  /* A little of the glass's colour in the frost, so the sheet reads as
+     glass and not as a smudge. */
+  --under-tint: light-dark(rgb(255 255 255 / 0.10), rgb(22 22 34 / 0.14));
 }
 
 /* The dashboard. On a narrow screen a request for a decision floats
@@ -355,6 +404,7 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
    tasks are in a sheet with no header over it. On a wide one the
    requests head the tasks' column. */
 #conversation {
+  --under-bleed: 0.5rem;
   --under-offset: calc(var(--app-bar-space) + var(--permissions-space, 0px));
   --under-top: var(--conversation-top, 4.25rem);
   --under-bottom: var(--conversation-bottom, 5.5rem);
@@ -372,6 +422,7 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
     --under-offset: calc(var(--app-bar-space) + var(--permissions-space, 0px));
     --under-inset: 0px;
     --under-inset-right: 0px;
+    --under-bleed: 0.5rem;
   }
 }
 
