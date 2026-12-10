@@ -30,6 +30,7 @@ defmodule JosephWeb.DashboardLive do
   use JosephWeb, :live_view
 
   import JosephWeb.AttachmentComponents
+  import JosephWeb.ComposerComponents
   import JosephWeb.ReactionComponents
 
   alias Joseph.Coordinator
@@ -471,59 +472,30 @@ defmodule JosephWeb.DashboardLive do
               </.action>
             </div>
 
-            <.form
+            <%!-- The stash button sits inside the box after the paperclip.
+            Its place is kept while one of its buttons shows. When none does
+            (an empty box and nothing stashed, `data-empty`), the place goes
+            and the paperclip sits at the right-hand end. The server draws
+            it, because it has the count; the browser marks the box with
+            `has-text`, and app.css shows one button by that. --%>
+            <.composer
               :if={@coordinator}
-              for={@form}
-              id="message-form"
-              phx-submit="send"
-              data-has-attachments={@uploads.attachments.entries != []}
-              class="glass relative flex flex-wrap items-end gap-2 p-2.5"
+              id="message"
+              form={@form}
+              upload={@uploads.attachments}
+              notice={@attachment_notice}
+              class="glass p-2.5"
+              data-keep="joseph:message"
+              aria-label="Message to Joseph"
+              placeholder="Message Joseph"
             >
-              <.pending_attachments
-                id="attachments-pending"
-                upload={@uploads.attachments}
-                notice={@attachment_notice}
-              />
-              <%!-- The box is the browser's to keep: it holds a draft and its own
-              height, which a change from the server must not undo. The attach
-              and stash buttons are inside the box's outline, so the text gets
-              the form's width. The stash button's place is kept while one of
-              its buttons shows. When none does (an empty box and nothing
-              stashed, `data-empty`), the place goes and the attach button
-              sits at the right-hand end.
-              The server draws it, because it has the count; the browser marks
-              the box with `has-text`, and app.css shows one button by that. --%>
-              <div id="message-box" class="glass-field min-w-0 flex-1">
-                <div id="message-composer" phx-update="ignore" class="flex min-w-0 flex-1">
-                  <textarea
-                    id="message-body"
-                    name={@form[:body].name}
-                    rows="1"
-                    phx-hook="Composer"
-                    data-max-lines="6"
-                    data-keep="joseph:message"
-                    aria-label="Message to Joseph"
-                    placeholder="Message Joseph"
-                    class="min-h-10 min-w-0 flex-1 resize-none overscroll-contain bg-transparent py-2 pl-3.5 pr-1 text-sm outline-none pointer-coarse:min-h-11 pointer-coarse:py-2.5"
-                  ></textarea>
-                </div>
-                <.attach_button id="attach-files" for="attach-form" inline />
-                <.drafts drafts={@drafts} open?={@drafts_open?} to_delete={@draft_to_delete} />
-              </div>
-              <%!-- Read out when it changes, so a screen reader hears that a
-              draft was stashed and how many there are. --%>
-              <span id="drafts-status" role="status" class="sr-only">{@drafts_status}</span>
-              <.action
-                id="message-send"
-                variant="primary"
-                type="submit"
-                aria-label="Send"
-                title="Send"
-                class="glass-btn-icon glass-shine shrink-0"
-              >
-                <.icon name="hero-paper-airplane" class="size-4.5" />
-              </.action>
-            </.form>
+              <.drafts drafts={@drafts} open?={@drafts_open?} to_delete={@draft_to_delete} />
+              <:after_box>
+                <%!-- Read out when it changes, so a screen reader hears that a
+                draft was stashed and how many there are. --%>
+                <span id="drafts-status" role="status" class="sr-only">{@drafts_status}</span>
+              </:after_box>
+            </.composer>
           </div>
           <.attach_form
             :if={@coordinator}

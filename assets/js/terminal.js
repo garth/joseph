@@ -70,6 +70,8 @@ export const TerminalHook = {
     this.button = this.el.querySelector("[data-terminal-control]")
     this.copyButton = this.el.querySelector("[data-terminal-copy]")
     this.pasteButton = this.el.querySelector("[data-terminal-paste]")
+    this.copyIcon = this.copyButton.querySelector("[class*=hero-]")
+    this.copyDot = this.copyButton.querySelector("[data-terminal-copy-ready]")
     this.state = ""
     this.pending = null
 
@@ -283,6 +285,7 @@ export const TerminalHook = {
   async offer(text) {
     if (document.hasFocus() && await this.write(text)) {
       this.setPending(null)
+      this.copied()
       this.say(copiedMessage(text))
     } else {
       this.setPending(text)
@@ -297,6 +300,7 @@ export const TerminalHook = {
     if (!text) return this.say("Nothing to copy")
     if (await this.write(text)) {
       this.setPending(null)
+      this.copied()
       this.say(copiedMessage(text))
     } else {
       this.say("The browser did not allow the copy")
@@ -351,11 +355,35 @@ export const TerminalHook = {
     return lines.join("\n")
   },
 
+  // The Copy button is an icon. While a copy waits for a press it has a dot
+  // and a brighter fill, and its name says so.
   setPending(text) {
     this.pending = text
-    this.copyButton.textContent = text === null ? "Copy" : "Copy ready"
-    this.copyButton.classList.toggle("bg-white/20", text !== null)
-    this.copyButton.classList.toggle("text-white", text !== null)
+    const ready = text !== null
+    this.copyButton.setAttribute("aria-label", ready ? "Copy ready" : "Copy")
+    this.copyButton.title = ready
+      ? "Copy what the program copied"
+      : "Copy what the program copied, or the selection, or the screen"
+    this.copyButton.classList.toggle("bg-white/20", ready)
+    this.copyButton.classList.toggle("text-white", ready)
+    if (this.copyDot) this.copyDot.hidden = !ready
+    this.showCopyIcon(ready ? "hero-document-duplicate" : null)
+  },
+
+  // A tick on the Copy button for a moment after a copy.
+  copied() {
+    clearTimeout(this.copiedTimer)
+    this.showCopyIcon("hero-check")
+    this.copyButton.setAttribute("aria-label", "Copied")
+    this.copiedTimer = setTimeout(() => this.setPending(this.pending), 1500)
+  },
+
+  showCopyIcon(name) {
+    if (!this.copyIcon) return
+    if (name !== "hero-check") clearTimeout(this.copiedTimer)
+    const icon = name || "hero-document-duplicate"
+    this.copyIcon.classList.remove("hero-document-duplicate", "hero-check")
+    this.copyIcon.classList.add(icon)
   },
 
   // The Paste button. The clipboard is only ever read here and in the
@@ -455,6 +483,7 @@ export const TerminalHook = {
     this.gone = true
     clearTimeout(this.resizeTimer)
     clearTimeout(this.saying)
+    clearTimeout(this.copiedTimer)
     if (this.observer) this.observer.disconnect()
     if (this.onMouseUp) window.removeEventListener("mouseup", this.onMouseUp, true)
     if (this.channel) this.channel.leave()
