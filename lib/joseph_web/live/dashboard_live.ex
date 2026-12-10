@@ -214,7 +214,7 @@ defmodule JosephWeb.DashboardLive do
           type="button"
           id="tasks-open"
           phx-click={open_tasks()}
-          aria-label={tasks_button_label(@attention_count)}
+          aria-label={tasks_button_label(@task_summary)}
           aria-controls="tasks-panel"
           aria-expanded="false"
           title="Tasks"
@@ -228,6 +228,17 @@ defmodule JosephWeb.DashboardLive do
           >
             {@attention_count}
           </span>
+          <%!-- Where the tasks stand, all together: pending, running or
+          done. The count above stands in for it while a task waits for
+          the user, in the same colour. The button's label says it in
+          words. --%>
+          <span
+            :if={@attention_count == 0 and @task_summary.state != :none}
+            id="tasks-state"
+            data-state={@task_summary.state}
+            aria-hidden="true"
+            class="tasks-dot"
+          />
         </button>
       </:actions>
       <%!-- The page is as tall as the screen and does not scroll. The
@@ -1548,6 +1559,8 @@ defmodule JosephWeb.DashboardLive do
   # tasks panel. The ones that wait and are not on this page are listed
   # above it, and while searching only those the search finds.
   defp count_tasks(socket, listed) do
+    summary = Tasks.summary()
+
     waiting =
       [attention: true, search: socket.assigns.search, order: :newest, limit: @per_page]
       |> Tasks.list_tasks()
@@ -1558,7 +1571,8 @@ defmodule JosephWeb.DashboardLive do
     |> assign(:listed_count, listed)
     |> assign(:page_count, max(ceil(listed / @per_page), 1))
     |> assign(:task_count, Tasks.count_tasks())
-    |> assign(:attention_count, Tasks.count_tasks(attention: true))
+    |> assign(:task_summary, summary)
+    |> assign(:attention_count, summary.needs_you)
     |> assign(:waiting_count, length(waiting))
     |> stream(:waiting, tasks(waiting, socket), reset: true)
   end
@@ -1593,8 +1607,20 @@ defmodule JosephWeb.DashboardLive do
   defp new_tasks_label(1), do: "1 new task"
   defp new_tasks_label(count), do: "#{count} new tasks"
 
-  defp tasks_button_label(0), do: "Tasks"
-  defp tasks_button_label(count), do: "Tasks, #{count} waiting for someone"
+  # The button's name says what its dot and count show: how many tasks
+  # need the user, are queued or starting, or are running, or that all are
+  # done.
+  defp tasks_button_label(%{state: :none}), do: "Tasks"
+  defp tasks_button_label(%{state: :done}), do: "Tasks, all done"
+
+  defp tasks_button_label(summary) do
+    parts =
+      for {key, words} <- [needs_you: "needs you", queued: "waiting to start", running: "running"],
+          (count = Map.fetch!(summary, key)) > 0,
+          do: "#{count} #{words}"
+
+    "Tasks, " <> Enum.join(parts, ", ")
+  end
 
   # The tasks panel opens and closes in the browser, so it answers at once
   # and stays as it is while the server sends changes to the list.

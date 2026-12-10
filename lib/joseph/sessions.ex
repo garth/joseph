@@ -101,6 +101,20 @@ defmodule Joseph.Sessions do
   """
   def count_sessions(opts \\ []), do: Repo.aggregate(filtered(opts), :count)
 
+  @doc """
+  How many sessions `list_sessions/1` would list with the same options, by
+  status and by whether they need looking at: a list of
+  `{status, attention?, count}`.
+  """
+  def count_by_status(opts \\ []) do
+    opts
+    |> filtered()
+    |> group_by([s], [s.status, fragment("? IS NOT NULL", s.attention)])
+    |> select([s], {s.status, fragment("? IS NOT NULL", s.attention), count(s.id)})
+    |> Repo.all()
+    |> Enum.map(fn {status, attention, count} -> {status, attention in [true, 1], count} end)
+  end
+
   defp filtered(opts) do
     query = from(s in Session)
 
