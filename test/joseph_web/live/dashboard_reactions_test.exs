@@ -109,20 +109,70 @@ defmodule JosephWeb.DashboardReactionsTest do
              |> LazyHTML.query("#{options} button")
              |> Enum.count() == 2
 
-      # A button has a name a screen reader can say, and a tooltip.
+      # One option has a label, so the buttons sit in the bubble under the
+      # text and the label is there to read, with no tooltip. A button has
+      # one name a screen reader can say: the emoji and the label.
+      assert has_element?(view, "#{options}[data-labelled=true]")
+
       assert has_element?(
                view,
-               "button#{options}-0[aria-label='👍 Yes'][title='Yes'][aria-pressed=false]:not([disabled]) .emoji",
+               "button#{options}-0[aria-label='👍 Yes'][aria-pressed=false]:not([disabled]):not([title]) .emoji",
                "👍"
              )
 
+      assert has_element?(view, "button#{options}-0 #{options}-0-label", "Yes")
+
+      # One without a label is the emoji alone.
       assert has_element?(
                view,
-               "button#{options}-1[aria-label='👎'][title='Answer with 👎'][aria-pressed=false] .emoji",
+               "button#{options}-1[aria-label='👎'][aria-pressed=false]:not([title]) .emoji",
                "👎"
              )
 
+      refute has_element?(view, "#{options}-1-label")
+
       refute has_element?(view, "#{options}-answer")
+    end
+
+    test "with no labels are emoji on the bubble's corner, with tooltips", %{
+      conn: conn,
+      session: session
+    } do
+      {:ok, view, _html} = live(conn, ~p"/")
+      question = ask(session, ["👍", "👎"])
+      options = "#messages-#{question}-reactions"
+
+      assert has_element?(view, "#{options}[data-labelled=false]")
+      assert has_element?(view, "button#{options}-0[aria-label='👍'][title='Answer with 👍']")
+      assert has_element?(view, "button#{options}-1[aria-label='👎'][title='Answer with 👎']")
+      refute has_element?(view, "#{options} .reaction-label")
+    end
+
+    test "show every label, in the order given", %{conn: conn, session: session} do
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      question =
+        ask(session, [
+          %{"emoji" => "🚀", "label" => "Merge and deploy #60 now"},
+          %{"emoji" => "⏳", "label" => "Wait for review"},
+          %{"emoji" => "🛑", "label" => "Close it"}
+        ])
+
+      options = "#messages-#{question}-reactions"
+
+      labels =
+        view
+        |> render()
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.query("#{options} .reaction-label")
+        |> Enum.map(&(&1 |> LazyHTML.text() |> String.trim()))
+
+      assert labels == ["Merge and deploy #60 now", "Wait for review", "Close it"]
+
+      assert has_element?(
+               view,
+               "button#{options}-0[aria-label='🚀 Merge and deploy #60 now']"
+             )
     end
 
     test "a message without options offers none", %{conn: conn, session: session} do
@@ -172,6 +222,9 @@ defmodule JosephWeb.DashboardReactionsTest do
              )
 
       assert has_element?(view, "#{options}-answer[role=status]", "You answered 👍 Yes.")
+
+      # The chosen option still shows its label.
+      assert has_element?(view, "button#{options}-0[data-state=chosen] #{options}-0-label", "Yes")
 
       # It is no message of the user's: the conversation still has one bubble.
       assert bubbles(view) == 1
