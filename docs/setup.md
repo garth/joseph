@@ -135,7 +135,7 @@ Even while you are away, a device that has the news on screen is not notified: t
 
 Any browser that supports it offers to install Joseph as an app.
 
-On a phone Joseph uses the whole screen: the conversation and the task list scroll right up under the status bar and down to the bottom edge, under the glass of the header and the message box. On an iPhone this needs the app to be added to the Home Screen after the change that brought it (December 2026). iOS reads how the app treats the status bar only when it is added, so an app added before then has to be removed from the Home Screen and added again. In the light theme the status bar's white text sits on a dark strip.
+On a phone Joseph uses the whole screen: the conversation and the task list scroll right up under the status bar and down to the bottom edge, under the glass of the header and the message box. On an iPhone this needs the app to be added to the Home Screen after the change that brought it (December 2026). iOS reads how the app treats the status bar only when it is added, so an app added before then has to be removed from the Home Screen and added again. In the light theme the status bar's white text sits on a dark strip. On Android the page stops below the status bar, which is painted the page's own lavender or dark purple to look like the iPhone's. The web app installed from Chrome takes the colour from the page each time it loads; the Android app has it built in, so one built before 10 December 2026 has to be built and installed again.
 
 ## The Android app
 

@@ -19,11 +19,13 @@
     <link rel="icon" type="image/svg+xml" href={~p"/icons/icon.svg"} />
     <link rel="icon" type="image/png" sizes="32x32" href={~p"/icons/favicon-32.png"} />
     <link rel="apple-touch-icon" href={~p"/icons/apple-touch-icon.png"} />
-    <%!-- The colour of the browser's own bar, for each of the two themes: the
-    colour of the top of the picture behind the glass, as the page draws it.
-    Android's installed web app paints its status bar with it. --%>
-    <meta name="theme-color" content="#a1ceeb" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#3e4c65" media="(prefers-color-scheme: dark)" />
+    <%!-- The colour of the browser's own bar, for each of the two themes:
+    --root-bg in app.css, the colour of the page under its picture. Android's
+    installed web app paints its status bar with it, which then looks like
+    the band an iPhone's Home Screen app paints from the page's background.
+    The manifest and the Android app's colors.xml have the same colours. --%>
+    <meta name="theme-color" content="#b9a6ee" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#2b2547" media="(prefers-color-scheme: dark)" />
     <meta name="mobile-web-app-capable" content="yes" />
     <%!-- Safari on an iPhone goes by these two when it adds a page to the
     Home Screen, whether or not it has read the manifest. With
