@@ -377,7 +377,7 @@ defmodule JosephWeb.DashboardLive do
                   message.who == :user &&
                     "rounded-br-md bg-primary px-3.5 text-primary-content inset-shadow-[0_1px_0_rgb(255_255_255/0.3)] shadow-[0_6px_18px_-8px_var(--glass-accent)]",
                   message.who == :joseph &&
-                    "project-bar project-bar-end bg-solid pl-3.5 pr-4.5 text-ink ring-1 ring-inset ring-rim inset-shadow-[0_1px_0_var(--glass-edge-hi)] shadow-[0_4px_14px_-6px_var(--glass-shadow-colour)]"
+                    "project-bar project-bar-end rounded-bl-md bg-solid pl-3.5 pr-4.5 text-ink ring-1 ring-inset ring-rim inset-shadow-[0_1px_0_var(--glass-edge-hi)] shadow-[0_4px_14px_-6px_var(--glass-shadow-colour)]"
                 ]}
               >
                 <p
@@ -473,8 +473,10 @@ defmodule JosephWeb.DashboardLive do
               <%!-- The box is the browser's to keep: it holds a draft and its own
               height, which a change from the server must not undo. The attach
               and stash buttons are inside the box's outline, so the text gets
-              the form's width. The stash button has a place that is kept for
-              it whether it shows or not, so nothing moves when it changes.
+              the form's width. The stash button's place is kept while one of
+              its buttons shows. When none does (an empty box and nothing
+              stashed, `data-empty`), the place goes and the attach button
+              sits at the right-hand end.
               The server draws it, because it has the count; the browser marks
               the box with `has-text`, and app.css shows one button by that. --%>
               <div id="message-box" class="glass-field min-w-0 flex-1">
@@ -814,7 +816,12 @@ defmodule JosephWeb.DashboardLive do
     assigns = assign(assigns, :count, length(assigns.drafts))
 
     ~H"""
-    <div id="drafts" class="m-1 size-8 shrink-0" phx-click-away={@open? && "close_drafts"}>
+    <div
+      id="drafts"
+      data-empty={@count == 0}
+      class="my-1 me-1 size-8 shrink-0"
+      phx-click-away={@open? && "close_drafts"}
+    >
       <button
         type="button"
         id="draft-stash"
