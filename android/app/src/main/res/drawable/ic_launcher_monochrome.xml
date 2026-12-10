@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The coat's outline alone, for themed icons, which the launcher tints.
+     The path and the collar are those of priv/static/icons/icon.svg, in its
+     512 units. The viewport is sized and the group moved so that those
+     units land where ic_launcher_foreground draws the icon: 512 units are
+     56% of the canvas, with 22% on each side and 21% above. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="914.29"
+    android:viewportHeight="914.29">
+    <group
+        android:translateX="201.14"
+        android:translateY="192">
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M220 66 L104 110 Q88 116 84 134 L60 238 Q57 252 71 255 L122 266 Q134 268 139 256 L182 180 L126 438 Q123 456 141 458 Q256 474 371 458 Q389 456 386 438 L330 180 L373 256 Q378 268 390 266 L441 255 Q455 252 452 238 L428 134 Q424 116 408 110 L292 66 L256 120 Z" />
+        <path
+            android:pathData="M220 66 L256 120 L292 66"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="12" />
+    </group>
+</vector>
