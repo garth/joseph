@@ -3,8 +3,9 @@
   <head>
     <meta charset="utf-8" />
     <%!-- viewport-fit=cover lets the page run to every edge of the screen,
-    under an iPhone's status bar and round its notch; the page keeps its
-    controls clear of them with env(safe-area-inset-*) (app.css). --%>
+    under an iPhone's status bar and round its notch, and under the Android
+    app's status and navigation bars; the page keeps its controls clear of
+    them with env(safe-area-inset-*) (app.css). --%>
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="csrf-token" content={get_csrf_token()} />
     <.live_title default="Joseph" suffix=" · Joseph">
