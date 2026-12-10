@@ -23,7 +23,8 @@
 }
 
 /* The two themes are Catppuccin (catppuccin.com): Mocha when the device is
-   in dark mode and Latte when it is in light mode. The accent is mauve.
+   in dark mode and Latte when it is in light mode. The accent is lavender,
+   deepened in light mode for white text (glass.css has its gradient).
    The text and the colours a status has are the ones glass.css uses, a
    little stronger than the palette's own, because glass sits on busier
    ground than a flat panel: each reaches a contrast of 4.5 to 1 on the
@@ -38,8 +39,8 @@
   --color-base-200: #181825;
   --color-base-300: #313244;
   --color-base-content: #f0f2fc;
-  --color-primary: #cba6f7;
-  --color-primary-content: #1d1130;
+  --color-primary: #b4a6fa;
+  --color-primary-content: #160f30;
   --color-secondary: #9cc2ff;
   --color-secondary-content: #11111b;
   --color-accent: #f5c2e7;
@@ -73,7 +74,7 @@
   --color-base-200: #e6e9ef;
   --color-base-300: #ccd0da;
   --color-base-content: #24263a;
-  --color-primary: #7330d8;
+  --color-primary: #5f43c8;
   --color-primary-content: #ffffff;
   --color-secondary: #174fb8;
   --color-secondary-content: #ffffff;
@@ -252,7 +253,9 @@ body::before {
 /* The colours of projects (Joseph.Projects), numbered as that module
    numbers them. They mark the left edge of a task and of a message from
    Joseph, so they keep clear of the colours a status has: blue, green,
-   yellow and red, and the accent's mauve. Each is lighter in dark mode. */
+   yellow and red. Project 5's indigo lies between the two hues of the
+   accent's lavender-to-blue gradient, but it marks only an edge and the
+   accent fills whole messages. Each is lighter in dark mode. */
 :root {
   --project-1: oklch(0.68 0.17 50);
   --project-2: oklch(0.62 0.11 185);
@@ -662,7 +665,7 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
    paler than the user's accent bubble in the light theme and far darker
    in the dark one, so Joseph's reaction stands apart from that bubble. */
 .reaction-chip {
-  background-color: color-mix(in oklab, var(--glass-accent) 16%, light-dark(#fff, #26233a));
+  background-color: color-mix(in oklab, var(--glass-accent) 16%, light-dark(#fff, #23243b));
   box-shadow:
     inset 0 1px 0 var(--glass-edge-hi),
     0 1px 2px rgb(0 0 0 / 0.14),
@@ -674,11 +677,25 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
    filled with the accent. The others go flat and grey, with no shadow. A
    keyboard's focus is the one outline a chip ever has. */
 .reaction-option[data-state="open"]:hover .reaction-chip {
-  background-color: color-mix(in oklab, var(--glass-accent) 28%, light-dark(#fff, #26233a));
+  background-color: color-mix(in oklab, var(--glass-accent) 28%, light-dark(#fff, #23243b));
   transform: scale(1.06);
 }
 .reaction-option[data-state="open"]:active .reaction-chip { transform: scale(0.94); }
-.reaction-option[data-state="chosen"] .reaction-chip { background-color: var(--glass-accent); }
+.reaction-option[data-state="chosen"] .reaction-chip {
+  background-color: var(--glass-accent);
+  background-image: var(--glass-accent-image);
+  box-shadow:
+    inset 0 1px 0 var(--glass-accent-spec),
+    inset 0 -2px 4px -2px var(--glass-accent-base),
+    0 1px 2px rgb(0 0 0 / 0.14),
+    0 3px 8px -2px rgb(0 0 0 / 0.2);
+}
+@media (prefers-reduced-transparency: reduce) {
+  .reaction-option[data-state="chosen"] .reaction-chip { box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.3); }
+}
+@media (prefers-contrast: more) {
+  .reaction-option[data-state="chosen"] .reaction-chip { box-shadow: inset 0 0 0 1px var(--glass-rim); }
+}
 .reaction-option[data-state="off"] .reaction-chip {
   background-color: light-dark(#ececf2, #26263a);
   box-shadow: none;
