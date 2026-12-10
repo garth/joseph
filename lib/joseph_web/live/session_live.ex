@@ -246,7 +246,7 @@ defmodule JosephWeb.SessionLive do
                       data-terminal-copy-ready
                       hidden
                       aria-hidden="true"
-                      class="absolute right-1 top-1 size-2 rounded-full bg-[#cba6f7] ring-2 ring-[#1e1e2e]"
+                      class="absolute right-1 top-1 size-2 rounded-full bg-[#b4a6fa] ring-2 ring-[#1e1e2e]"
                     />
                   </button>
                   <button
