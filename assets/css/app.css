@@ -133,8 +133,9 @@
    mode. The page's own background repeats it, so that a page pulled past
    its end never shows bare colour. An iPhone's Home Screen app paints its
    status bar with --root-bg, and Android is given the same two colours
-   for its status bar: theme-color in root.html.heex, the manifest and the
-   Android app's colors.xml. Change them together. */
+   for its status bar: theme-color in root.html.heex and the manifest, for
+   the web app installed from Chrome, and the Android app's colors.xml,
+   which shows only while a page loads. Change them together. */
 :root {
   --page-dim: light-dark(rgb(255 255 255 / 0.05), rgb(14 10 32 / 0.66));
   --root-bg: light-dark(#b9a6ee, #2b2547);
@@ -164,7 +165,11 @@ body::before {
    edge. The status bar's text is white whatever the page does, so in the
    light theme a strip of dark glass the height of the status bar sits
    behind it. It has no height where nothing is drawn under a status bar:
-   in a browser's tab, and on Android. */
+   in a browser's tab, and in the web app installed from Chrome on
+   Android. The Android app does draw the page under its status bar, but
+   its WebView does not match display-mode: standalone, so it gets no
+   strip, and needs none: Android's status bar icons turn dark in the
+   light theme. */
 @media (display-mode: standalone) and (prefers-color-scheme: light) {
   body::after {
     content: "";
