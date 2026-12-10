@@ -386,7 +386,7 @@ defmodule JosephWeb.DashboardLive do
                   bubble_room(message),
                   "max-w-[90%] rounded-[1.25rem] py-2 text-sm leading-relaxed sm:max-w-[min(85%,42rem)]",
                   message.who == :user &&
-                    "rounded-br-md bg-primary px-3.5 text-primary-content inset-shadow-[0_1px_0_rgb(255_255_255/0.3)] shadow-[0_6px_18px_-8px_var(--glass-accent)]",
+                    "glass-accent-fill rounded-br-md px-3.5",
                   message.who == :joseph &&
                     "project-bar project-bar-end rounded-bl-md bg-solid pl-3.5 pr-4.5 text-ink ring-1 ring-inset ring-rim inset-shadow-[0_1px_0_var(--glass-edge-hi)] shadow-[0_4px_14px_-6px_var(--glass-shadow-colour)]"
                 ]}

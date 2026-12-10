@@ -87,7 +87,7 @@ defmodule JosephWeb.ProjectColoursTest do
     assert has_element?(view, ~s(#messages-#{both.seq}-projects [data-project="app"]), "app")
 
     # The user's own message is as it was.
-    refute has_element?(view, "#messages .bg-primary.project-bar")
+    refute has_element?(view, "#messages .glass-accent-fill.project-bar")
 
     # A message from Joseph has an outline, and the user's own has none.
     assert has_element?(view, "#messages-#{one.seq} .project-bar.ring-1")
@@ -98,7 +98,7 @@ defmodule JosephWeb.ProjectColoursTest do
     assert has_element?(view, "#messages-#{one.seq} .project-bar.rounded-bl-md")
     refute has_element?(view, "#task-#{task.id}.project-bar-end")
     assert has_element?(view, "#messages-#{none.seq} .project-bar.ring-1")
-    refute has_element?(view, "#messages .bg-primary.ring-1")
+    refute has_element?(view, "#messages .glass-accent-fill.ring-1")
 
     # The colours are in the log, so a reload shows the same.
     {:ok, again, _html} = live(conn, ~p"/")
