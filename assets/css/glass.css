@@ -35,6 +35,7 @@
      theme       tokens (colours with light-dark(), blur, radii, shadows)
      components  .glass surface and its thicknesses, then components:
                  .glass-bar  .glass-card  .glass-solid  .glass-btn
+                 .glass-accent-fill (and .glass-btn-primary)
                  .glass-field  .glass-input  .glass-strip  .glass-smoked
                  .glass-chip  .glass-sheet (+ .glass-scrim)  .glass-shine
      utilities   .glass-refract (the Chromium-only lens), helpers
@@ -111,8 +112,31 @@
     --glass-ink:        light-dark(#24263a, #f0f2fc);
     --glass-ink-muted:  light-dark(#454860, #c9cde3);
     --glass-ink-faint:  light-dark(#575a72, #b8bdd8);
-    --glass-accent:     light-dark(#7330d8, #cba6f7);   /* mauve */
-    --glass-accent-ink: light-dark(#ffffff, #1d1130);
+    /* The accent is lavender. --glass-accent is the flat colour: focus
+       rings, links, the fallbacks. What is filled with the accent (the
+       user's messages, the primary button, a chosen reaction) is lit glass
+       in a diagonal gradient from lavender to blue (.glass-accent-fill).
+       Every stop keeps the ink, and the 85% time stamp, at 4.5 to 1. */
+    --glass-accent:      light-dark(#5f43c8, #b4a6fa);
+    --glass-accent-ink:  light-dark(#ffffff, #160f30);
+    --glass-accent-from: light-dark(#7048d6, #cdbcfd);
+    --glass-accent-to:   light-dark(#1f5ad0, #92b8fa);
+    --glass-accent-deep: light-dark(#4f34b4, #a898f6);
+    /* The light on an accent fill: a bright line along the top edge with a
+       short glow under it, a faint rim, a soft shadow inside the bottom
+       edge, and in dark mode a gentle sheen over the top third. */
+    --glass-accent-spec: light-dark(rgb(255 255 255 / 0.55), rgb(255 255 255 / 0.75));
+    --glass-accent-rim:  light-dark(rgb(255 255 255 / 0.14), rgb(255 255 255 / 0.22));
+    --glass-accent-base: light-dark(rgb(0 0 0 / 0.28), rgb(0 0 0 / 0.16));
+    /* A soft glow round a focused field's ring. */
+    --glass-focus-glow: 0 0 16px 0 color-mix(in oklab, var(--glass-accent) 30%, transparent);
+    --glass-accent-image:
+      linear-gradient(180deg,
+        light-dark(rgb(255 255 255 / 0.20), rgb(255 255 255 / 0.30)) 0,
+        light-dark(rgb(255 255 255 / 0.05), rgb(255 255 255 / 0.18)) 5px,
+        light-dark(rgb(255 255 255 / 0), rgb(255 255 255 / 0.12)) 7px,
+        transparent 40%),
+      linear-gradient(155deg in oklab, var(--glass-accent-from), var(--glass-accent-to));
     --glass-info:       light-dark(#174fb8, #9cc2ff);
     --glass-success:    light-dark(#245f17, #a6e3a1);
     --glass-warning:    light-dark(#7a4a00, #f9e2af);
@@ -261,17 +285,30 @@
   }
   .glass-btn[disabled] { opacity: 0.5; cursor: default; transform: none; }
 
-  /* The primary action, in the accent, still with a lit top edge. */
+  /* A fill in the accent: lit glass in the lavender-to-blue gradient, for
+     the user's messages and the primary action. The flat accent stays
+     underneath for anything that drops the picture (the fallbacks at the
+     end). --_accent-lift is the shadow it casts on what is below. */
+  .glass-accent-fill,
   .glass-btn-primary {
+    --_accent-lift: 0 6px 18px -8px var(--glass-accent-deep);
     background-color: var(--glass-accent);
+    background-image: var(--glass-accent-image);
     color: var(--glass-accent-ink);
     box-shadow:
-      inset 0 1px 0 rgb(255 255 255 / 0.35),
-      inset 0 -1px 0 rgb(0 0 0 / 0.15),
-      0 4px 14px -4px color-mix(in oklab, var(--glass-accent) 70%, transparent);
+      inset 0 1px 0 var(--glass-accent-spec),
+      inset 0 0 0 1px var(--glass-accent-rim),
+      inset 0 -3px 6px -2px var(--glass-accent-base),
+      var(--_accent-lift);
+  }
+  /* The primary action, a smaller piece, with a tighter shadow. */
+  .glass-btn-primary {
+    --_accent-lift: 0 4px 14px -4px color-mix(in oklab, var(--glass-accent-deep) 70%, transparent);
   }
   .glass-btn-primary:hover {
-    background-color: color-mix(in oklab, var(--glass-accent) 88%, white);
+    background-image:
+      linear-gradient(rgb(255 255 255 / 0.12), rgb(255 255 255 / 0.12)),
+      var(--glass-accent-image);
   }
   .glass-btn-danger {
     color: var(--glass-danger);
@@ -316,7 +353,8 @@
   .glass-field:focus-within {
     box-shadow:
       inset 0 1px 2px rgb(0 0 0 / 0.08),
-      inset 0 0 0 2px var(--glass-accent);
+      inset 0 0 0 2px var(--glass-accent),
+      var(--glass-focus-glow);
   }
   .glass-field :is(input, textarea) {
     flex: 1;
@@ -351,7 +389,8 @@
   .glass-input:focus {
     box-shadow:
       inset 0 1px 2px rgb(0 0 0 / 0.08),
-      inset 0 0 0 2px var(--glass-accent);
+      inset 0 0 0 2px var(--glass-accent),
+      var(--glass-focus-glow);
   }
   .glass-input::placeholder { color: var(--glass-ink-faint); opacity: 1; }
   @media (pointer: coarse) {
@@ -553,7 +592,11 @@
     --glass-tint-bar: light-dark(#f6f6fa, #1e1e2e);
     --glass-solid: light-dark(#f6f6fa, #1e1e2e);
     --glass-well: light-dark(#e9eaf1, #11111b);
+    /* The accent goes flat, with no glow round a focused field. */
+    --glass-accent-image: none;
+    --glass-focus-glow: 0 0 #0000;
   }
+  .glass-accent-fill, .glass-btn-primary { box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.3); }
   .glass, .glass-sheet, .glass-strip, .glass-refract,
   :root[data-glass-refraction] .glass-refract {
     -webkit-backdrop-filter: none;
@@ -586,7 +629,11 @@
     --glass-ink-muted: light-dark(#1b1b28, #e6e8f4);
     --glass-ink-faint: light-dark(#2e3044, #cfd3e8);
     --glass-rim: light-dark(#24263a, #f0f2fc);
-    --glass-accent: light-dark(#5a1fb0, #e0c8ff);
+    /* The accent is a solid fill at the gradient's deepest (light) or
+       lightest (dark) point, with no picture and no glow. */
+    --glass-accent: light-dark(#4f34b4, #cdc0fd);
+    --glass-accent-image: none;
+    --glass-focus-glow: 0 0 #0000;
   }
   .glass, .glass-sheet, .glass-strip, .glass-refract,
   :root[data-glass-refraction] .glass-refract {
@@ -601,7 +648,8 @@
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
-  .glass-btn, .glass-chip, .glass-field, .glass-input, .glass-strip { box-shadow: inset 0 0 0 1px var(--glass-rim); }
+  .glass-btn, .glass-accent-fill, .glass-chip, .glass-field, .glass-input, .glass-strip { box-shadow: inset 0 0 0 1px var(--glass-rim); }
+  .glass-field:focus-within, .glass-input:focus { box-shadow: inset 0 0 0 2px var(--glass-accent); }
   /* A surface's edge is its border alone, with no shadow round it to dim
      the text that scrolls out from under it. */
   .glass, .glass-sheet, .glass-card:is(a, button, [data-interactive]):hover, .glass-card:has(> a:hover) {
@@ -611,6 +659,7 @@
 
 /* Windows high contrast and other forced colours: let the system draw. */
 @media (forced-colors: active) {
+  :root { --glass-accent-image: none; --glass-focus-glow: 0 0 #0000; }
   .glass, .glass-sheet, .glass-btn, .glass-field, .glass-input, .glass-strip, .glass-chip {
     border: 1px solid CanvasText;
     -webkit-backdrop-filter: none;
