@@ -131,7 +131,10 @@
    has edges to show. It is fixed in place as a layer of its own, because
    an iPhone ignores background-attachment: fixed, and dimmed in dark
    mode. The page's own background repeats it, so that a page pulled past
-   its end never shows bare colour. */
+   its end never shows bare colour. An iPhone's Home Screen app paints its
+   status bar with --root-bg, and Android is given the same two colours
+   for its status bar: theme-color in root.html.heex, the manifest and the
+   Android app's colors.xml. Change them together. */
 :root {
   --page-dim: light-dark(rgb(255 255 255 / 0.05), rgb(14 10 32 / 0.66));
   --root-bg: light-dark(#b9a6ee, #2b2547);
