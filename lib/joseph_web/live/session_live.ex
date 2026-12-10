@@ -7,6 +7,7 @@ defmodule JosephWeb.SessionLive do
   use JosephWeb, :live_view
 
   import JosephWeb.AttachmentComponents
+  import JosephWeb.ComposerComponents
 
   alias Joseph.Sessions
   alias Joseph.Sessions.Session
@@ -229,21 +230,34 @@ defmodule JosephWeb.SessionLive do
                 <span data-terminal-state class="flex items-center gap-1.5">Connecting</span>
                 <span data-terminal-size class="tabular-nums text-[#9399b2]"></span>
                 <div class="ml-auto flex items-center gap-1.5">
+                  <%!-- Icons alone. The Terminal hook swaps the copy icon
+                  and its name: a dot while a copy waits for a press ("Copy
+                  ready"), and a tick for a moment once it is done. --%>
                   <button
                     type="button"
+                    id="terminal-copy"
                     data-terminal-copy
+                    aria-label="Copy"
                     title="Copy what the program copied, or the selection, or the screen"
-                    class="glass-btn min-h-8 px-3 text-xs"
+                    class={terminal_icon_button_class()}
                   >
-                    Copy
+                    <.icon name="hero-document-duplicate" class="size-4.5" />
+                    <span
+                      data-terminal-copy-ready
+                      hidden
+                      aria-hidden="true"
+                      class="absolute right-1 top-1 size-2 rounded-full bg-[#b4a6fa] ring-2 ring-[#1e1e2e]"
+                    />
                   </button>
                   <button
                     type="button"
+                    id="terminal-paste"
                     data-terminal-paste
+                    aria-label="Paste"
                     title="Paste the clipboard into the terminal"
-                    class="glass-btn min-h-8 px-3 text-xs"
+                    class={terminal_icon_button_class()}
                   >
-                    Paste
+                    <.icon name="hero-clipboard" class="size-4.5" />
                   </button>
                   <%!-- Shown by the Terminal hook only while another window is attached. --%>
                   <button
@@ -272,34 +286,14 @@ defmodule JosephWeb.SessionLive do
               :if={@session.status not in ~w(completed failed cancelled archived)}
               class="glass space-y-2 p-2.5"
             >
-              <.form
-                for={@form}
-                id="input-form"
-                phx-submit="send"
-                data-has-attachments={@uploads.attachments.entries != []}
-                class="flex flex-wrap items-end gap-2"
-              >
-                <.pending_attachments
-                  id="attachments-pending"
-                  upload={@uploads.attachments}
-                  notice={@attachment_notice}
-                />
-                <.attach_button id="attach-files" for="attach-form" />
-                <div class="glass-field min-w-0 flex-1">
-                  <textarea
-                    id="input-body"
-                    name={@form[:body].name}
-                    rows="1"
-                    phx-hook="Composer"
-                    aria-describedby="input-help"
-                    placeholder="Message the agent: logged, and delivered when it is ready"
-                    class="max-h-40 min-h-10 resize-none px-3.5 py-2 text-sm pointer-coarse:min-h-11 pointer-coarse:py-2.5"
-                  >{Phoenix.HTML.Form.normalize_value("textarea", @form[:body].value)}</textarea>
-                </div>
-                <.action id="input-send" variant="primary" type="submit" class="glass-shine">
-                  <.icon name="hero-paper-airplane" class="size-4" /> Send
-                </.action>
-              </.form>
+              <.composer
+                id="input"
+                form={@form}
+                upload={@uploads.attachments}
+                notice={@attachment_notice}
+                aria-describedby="input-help"
+                placeholder="Message the agent: logged, and delivered when it is ready"
+              />
               <p id="input-help" class="px-1.5 pb-0.5 text-xs text-ink-muted">
                 A message here is queued, recorded in the log and never dropped. Typing in the terminal goes straight to the program as keystrokes and is not recorded.
               </p>
@@ -412,6 +406,15 @@ defmodule JosephWeb.SessionLive do
       </div>
     </Layouts.app>
     """
+  end
+
+  # The terminal bar's icon buttons: 32 pixels with a mouse, 44 on a touch
+  # screen.
+  defp terminal_icon_button_class do
+    [
+      "glass-btn glass-btn-icon relative min-h-8 w-8",
+      "pointer-coarse:min-h-11 pointer-coarse:w-11"
+    ]
   end
 
   @impl true
