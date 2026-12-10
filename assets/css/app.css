@@ -355,21 +355,25 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
     height: 100%;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding-top: calc(var(--under-offset, 0px) + var(--under-top, 4.25rem) + var(--under-fade));
-    padding-bottom: calc(var(--under-bottom, 5.5rem) + var(--under-fade));
-    scroll-padding-top: calc(var(--under-offset, 0px) + var(--under-top, 4.25rem) + var(--under-fade));
-    scroll-padding-bottom: calc(var(--under-bottom, 5.5rem) + var(--under-fade));
+    padding-top: calc(var(--under-offset, 0px) + var(--under-top, 4.25rem));
+    padding-bottom: var(--under-bottom, 5.5rem);
+    scroll-padding-top: calc(var(--under-offset, 0px) + var(--under-top, 4.25rem));
+    scroll-padding-bottom: var(--under-bottom, 5.5rem);
   }
 
   /* The frost. Each stack has one sheet of blur behind it, from its edge
-     of the page to just past its last bar, so what scrolls under is
-     blurred everywhere above and below the readable part of the list, the
-     gaps between the bars included. The sheet fades out over the last
-     0.5rem of the stack and --under-fade beyond it; the list has that much
-     more room at each end, so at rest nothing readable is under the fade.
-     The sheet reaches out to the sides as far as the list does
-     (--under-bleed). The bars in a stack do not blur again: what is
-     behind them is blurred already, so one surface does the work of
+     of the page to the far edge of its last bar, so what scrolls under is
+     blurred everywhere above and below the open part of the list, the gaps
+     between the bars included. The sheet stops square at that edge, with
+     no fade: the open part between the stacks is never blurred, and what
+     scrolls there stays sharp right up to the bars. The stack's own 0.5rem
+     of padding on that side is left out. Since the sheet is part of the
+     stack, its edge follows the bars as they grow and shrink. It only
+     blurs: no tint and no saturation, so where nothing is behind it the
+     backdrop shows through unchanged. The bars carry the tint that keeps
+     their words readable. The sheet reaches out to the sides as far as the
+     list does (--under-bleed). The bars in a stack do not blur again: what
+     is behind them is blurred already, so one surface does the work of
      several. */
   .under-top::before, .under-bottom::before {
     content: "";
@@ -377,25 +381,12 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
     z-index: -1;
     left: calc(-1 * (var(--under-inset, 0px) + var(--under-bleed, 0px)));
     right: calc(-1 * (var(--under-inset-right, var(--under-inset, 0px)) + var(--under-bleed, 0px)));
-    background-color: var(--under-tint);
-    -webkit-backdrop-filter: blur(var(--glass-blur-bar)) saturate(var(--glass-saturate));
-    backdrop-filter: blur(var(--glass-blur-bar)) saturate(var(--glass-saturate));
+    -webkit-backdrop-filter: blur(var(--glass-blur-bar));
+    backdrop-filter: blur(var(--glass-blur-bar));
     pointer-events: none;
   }
-  .under-top::before {
-    top: calc(-1 * var(--under-offset, 0px));
-    bottom: calc(-1 * var(--under-fade));
-    --_mask: linear-gradient(to bottom, #000 calc(100% - var(--under-fade) - 0.5rem), transparent);
-    -webkit-mask-image: var(--_mask);
-    mask-image: var(--_mask);
-  }
-  .under-bottom::before {
-    top: calc(-1 * var(--under-fade));
-    bottom: 0;
-    --_mask: linear-gradient(to top, #000 calc(100% - var(--under-fade) - 0.5rem), transparent);
-    -webkit-mask-image: var(--_mask);
-    mask-image: var(--_mask);
-  }
+  .under-top::before { top: calc(-1 * var(--under-offset, 0px)); bottom: 0.5rem; }
+  .under-bottom::before { top: 0.5rem; bottom: 0; }
   .under-top > .glass, .under-bottom > .glass {
     --_tint: var(--glass-tint-bar);
     -webkit-backdrop-filter: none;
@@ -403,12 +394,16 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
     text-shadow: 0 0 0.5em var(--glass-halo);
   }
   :is(.under-top, .under-bottom) > .glass .text-ink-faint { color: var(--glass-ink-muted); }
-}
-:root {
-  --under-fade: 0.75rem;
-  /* A little of the glass's colour in the frost, so the sheet reads as
-     glass and not as a smudge. */
-  --under-tint: light-dark(rgb(255 255 255 / 0.10), rgb(22 22 34 / 0.14));
+  /* On the dashboard the page's header lies over the frost of the upper
+     stacks, which reaches the top of the screen in each column, so it does
+     not blur again either. Blurring there twice put one backdrop-filter
+     across both columns on top of the two sheets, and in Firefox the frost
+     over the conversation then changed as the tasks scrolled. Chromium's
+     refraction (.glass-refract, in the utilities layer) still applies. */
+  .app-fill #app-bar {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }
 
 /* The dashboard. On a narrow screen a request for a decision floats
@@ -464,9 +459,12 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
 /* The message box shows one stash button at a time. The Composer hook puts
    `has-text` on the box while it holds more than white space. Then the
    button that stashes shows; without it, the button that opens the list of
-   drafts shows, if there are any. The list is only for an empty box. */
+   drafts shows, if there are any. The list is only for an empty box. With
+   an empty box and nothing stashed (data-empty) neither shows, and the
+   place goes too, so the attach button moves to the end of the box. */
 #message-composer.has-text ~ #drafts :is([data-restore], #drafts-list),
-#message-composer:not(.has-text) ~ #drafts [data-stash] { display: none; }
+#message-composer:not(.has-text) ~ #drafts [data-stash],
+#message-composer:not(.has-text) ~ #drafts[data-empty] { display: none; }
 
 /* While the task list is searched, the line for an empty list stays hidden:
    another says that nothing matches. */

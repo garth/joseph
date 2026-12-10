@@ -79,7 +79,7 @@ defmodule JosephWeb.AttachmentComponents do
         "hover:bg-fill hover:text-ink active:scale-[0.95] focus-visible:outline-2",
         "focus-visible:outline-primary",
         if(@inline,
-          do: "my-1 size-8 focus-visible:outline-offset-1",
+          do: "my-1 me-1 size-8 focus-visible:outline-offset-1",
           else: "-my-0.5 size-11 focus-visible:outline-offset-2"
         ),
         @class
