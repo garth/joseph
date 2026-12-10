@@ -30,6 +30,23 @@ defmodule JosephWeb.SessionLiveTest do
     # The Terminal hook unhides the button when a second window attaches.
     assert has_element?(view, "#terminal-#{task.id} [data-terminal-control][hidden]")
 
+    # Copy and Paste are icons, named for a screen reader. The copy button
+    # has a hidden dot that the hook shows while a copy waits.
+    assert has_element?(
+             view,
+             "#terminal-copy[data-terminal-copy][aria-label=Copy][title] .hero-document-duplicate"
+           )
+
+    assert has_element?(view, "#terminal-copy [data-terminal-copy-ready][hidden]")
+    refute has_element?(view, "#terminal-copy", "Copy")
+
+    assert has_element?(
+             view,
+             "#terminal-paste[data-terminal-paste][aria-label=Paste][title] .hero-clipboard"
+           )
+
+    refute has_element?(view, "#terminal-paste", "Paste")
+
     assert has_element?(
              view,
              "#input-body[aria-describedby=input-help][placeholder*='delivered when it is ready']"
@@ -41,6 +58,30 @@ defmodule JosephWeb.SessionLiveTest do
     view |> element("#cancel-session") |> render_click()
     refute has_element?(view, "#input-form")
     refute has_element?(view, "#input-help")
+  end
+
+  test "the message box is the dashboard's: the paperclip inside the box and a send button that is an icon",
+       %{conn: conn, task: task} do
+    {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
+
+    # The paperclip is inside the box's outline, after the text, and the
+    # session page has no stash button beside it.
+    assert has_element?(
+             view,
+             "#input-form > #input-box.glass-field > #input-composer[phx-update=ignore] + button#attach-files:last-child"
+           )
+
+    assert has_element?(
+             view,
+             "#input-composer > textarea#input-body[phx-hook=Composer][rows='1'][name='message[body]']"
+           )
+
+    refute has_element?(view, "#input-form [data-stash]")
+
+    # The send button is an icon alone, with its name for a screen reader.
+    assert has_element?(view, "#input-form > button#input-send[type=submit][aria-label=Send]")
+    refute has_element?(view, "#input-send", "Send")
+    assert has_element?(view, "#input-send .hero-paper-airplane")
   end
 
   test "shows the harness, model and effort, and what the harness reports",

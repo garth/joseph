@@ -32,7 +32,7 @@ defmodule JosephWeb.SessionAttachmentsTest do
 
     assert has_element?(
              view,
-             "#input-form button#attach-files[type=button][aria-label='Attach files']" <>
+             "#input-box > button#attach-files[type=button][aria-label='Attach files']" <>
                "[data-attach=attach-form]"
            )
 
