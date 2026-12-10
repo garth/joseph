@@ -359,8 +359,9 @@ defmodule JosephWeb.DashboardLive do
               data-own={message.who == :user}
               class={["flex", message.who == :user && "justify-end"]}
             >
-              <%!-- A message from Joseph has its left edge in the colour of
-              the project it is about, and the project's name above it. It is
+              <%!-- A message from Joseph has its right edge in the colour of
+              the project it is about, as wide as a task card's, and the
+              project's name above it. Its four corners are alike. It is
               glass with a firm tint and no blur, so that its text holds over
               the brightest and the darkest parts of the picture and a long
               conversation costs the browser no more than a short one. An
@@ -372,11 +373,11 @@ defmodule JosephWeb.DashboardLive do
                 style={project_bar_style(message.projects)}
                 class={[
                   bubble_room(message),
-                  "max-w-[90%] rounded-[1.25rem] py-2 pr-3.5 text-sm leading-relaxed sm:max-w-[min(85%,42rem)]",
+                  "max-w-[90%] rounded-[1.25rem] py-2 text-sm leading-relaxed sm:max-w-[min(85%,42rem)]",
                   message.who == :user &&
-                    "rounded-br-md bg-primary pl-3.5 text-primary-content inset-shadow-[0_1px_0_rgb(255_255_255/0.3)] shadow-[0_6px_18px_-8px_var(--glass-accent)]",
+                    "rounded-br-md bg-primary px-3.5 text-primary-content inset-shadow-[0_1px_0_rgb(255_255_255/0.3)] shadow-[0_6px_18px_-8px_var(--glass-accent)]",
                   message.who == :joseph &&
-                    "project-bar rounded-bl-md bg-solid pl-4.5 text-ink ring-1 ring-inset ring-rim inset-shadow-[0_1px_0_var(--glass-edge-hi)] shadow-[0_4px_14px_-6px_var(--glass-shadow-colour)]"
+                    "project-bar project-bar-end bg-solid pl-3.5 pr-4.5 text-ink ring-1 ring-inset ring-rim inset-shadow-[0_1px_0_var(--glass-edge-hi)] shadow-[0_4px_14px_-6px_var(--glass-shadow-colour)]"
                 ]}
               >
                 <p
