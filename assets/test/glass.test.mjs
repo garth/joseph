@@ -1,0 +1,58 @@
+// Run with `node --test assets/test/`. `mix test` runs it too, when Node.js
+// is installed (test/joseph_web/assets_test.exs).
+
+import assert from "node:assert/strict"
+import {test} from "node:test"
+import {displacement, isChromium} from "../js/glass.js"
+import {measured} from "../js/underlay.js"
+
+const nav = (userAgent, brands) => ({userAgent, userAgentData: brands && {brands}})
+
+test("the lens is only for Chromium, which is the one engine seen to draw it", () => {
+  assert.equal(isChromium(nav("", [{brand: "Chromium"}, {brand: "Google Chrome"}])), true)
+  assert.equal(isChromium(nav("", [{brand: "Microsoft Edge"}])), true)
+  assert.equal(
+    isChromium(nav("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0 Safari/537.36")),
+    true,
+  )
+  // The Android app's WebView is Chromium too.
+  assert.equal(isChromium(nav("Mozilla/5.0 (Linux; Android 16; wv) Chrome/159.0 Mobile Safari/537.36 JosephAndroid/1")), true)
+
+  // Safari, and every browser on an iPhone, are WebKit whatever they say.
+  assert.equal(
+    isChromium(nav("Mozilla/5.0 (iPhone; CPU iPhone OS 27_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Mobile/15E148 Safari/604.1")),
+    false,
+  )
+  assert.equal(isChromium(nav("Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 CriOS/159.0 Mobile/15E148 Safari/604.1")), false)
+  assert.equal(isChromium(nav("Mozilla/5.0 (X11; Linux x86_64; rv:157.0) Gecko/20100101 Firefox/157.0")), false)
+})
+
+test("the lens bends the backdrop at the rim and leaves the middle alone", () => {
+  const [w, h, radius, bezel] = [400, 56, 22, 14]
+
+  // The middle of the bar does not move.
+  assert.deepEqual(displacement(200, 28, w, h, radius, bezel), [0, 0])
+
+  // At the left and right edges the push is across, outwards, at full strength.
+  const [left] = displacement(0, 28, w, h, radius, bezel)
+  const [right] = displacement(w - 1, 28, w, h, radius, bezel)
+  assert.ok(left < -0.95, `left ${left}`)
+  assert.ok(right > 0.95, `right ${right}`)
+
+  // At the top it is upwards, and weaker further in.
+  const [, top] = displacement(200, 0, w, h, radius, bezel)
+  const [, lower] = displacement(200, 7, w, h, radius, bezel)
+  assert.ok(top < -0.95, `top ${top}`)
+  assert.ok(lower < 0 && lower > top, `lower ${lower}`)
+
+  // In a corner it is along the diagonal.
+  const [cx, cy] = displacement(2, 2, w, h, radius, bezel)
+  assert.ok(cx < 0 && cy < 0 && Math.abs(cx - cy) < 0.05, `corner ${cx}, ${cy}`)
+})
+
+test("what floats over a list is measured in whole pixels, rounded up", () => {
+  assert.equal(measured(88), "88px")
+  assert.equal(measured(88.2), "89px")
+  assert.equal(measured(0), "0px")
+  assert.equal(measured(-3), "0px")
+})

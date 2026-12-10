@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Catppuccin Mocha. -->
-    <color name="surface">#1e1e2e</color>
+    <!-- The top of the picture in the dark theme, as theme-color. -->
+    <color name="surface">#3e4c65</color>
 </resources>
