@@ -272,17 +272,21 @@ body::before {
   }
 }
 
-/* The left edge of a task or a message, in its project's colour. The
-   element's style sets --project-bar to a gradient: one colour, or a band
-   for each project when there are several. Without it the edge is grey. It
-   is drawn as a background, which follows the rounded corners and can hold
-   more than one colour. */
+/* The edge of a task or a message in its project's colour: the left edge,
+   or the right one with project-bar-end (Joseph's messages). The element's
+   style sets --project-bar to a gradient: one colour, or a band for each
+   project when there are several. Without it the edge is grey. It is drawn
+   as a background, which follows the rounded corners and can hold more
+   than one colour. Every bar is --project-bar-width wide, so a message's
+   and a task card's stay the same. */
+:root { --project-bar-width: 4px; }
 .project-bar {
   background-image: var(--project-bar, linear-gradient(var(--project-none), var(--project-none)));
   background-position: left;
-  background-size: 4px 100%;
+  background-size: var(--project-bar-width) 100%;
   background-repeat: no-repeat;
 }
+.project-bar-end { background-position: right; }
 
 /* Safari on an iPhone zooms the page when a field with text smaller than
    16px takes the focus, and does not zoom back. On a touch screen every
@@ -512,6 +516,12 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
   box-shadow: none;
 }
 .reaction-option[data-state="off"] .emoji { filter: grayscale(1); opacity: 0.45; }
+/* An option's label, where Joseph gave one: the ink on an open option,
+   the accent's own ink on the chosen one, and the muted ink on the others,
+   which still reads at 4.5 to 1 on their grey. */
+.reaction-label { color: var(--glass-ink); }
+.reaction-option[data-state="chosen"] .reaction-label { color: var(--glass-accent-ink); }
+.reaction-option[data-state="off"] .reaction-label { color: var(--glass-ink-muted); }
 .reaction-option:focus-visible .reaction-chip {
   outline: 2px solid var(--glass-accent);
   outline-offset: 3px;
