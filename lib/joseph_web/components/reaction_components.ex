@@ -45,9 +45,9 @@ defmodule JosephWeb.ReactionComponents do
   not the text, and pops into place when it arrives. The bubble needs the
   room `bubble_room/1` gives it.
 
-  The chip (`reaction-chip` in `assets/css/app.css`) is a pill of the
-  panel's colour tinted with the primary, lifted off the bubble and the panel by a
-  soft shadow, with no border.
+  The chip (`reaction-chip` in `assets/css/app.css`) is a solid pill of
+  glass fill tinted with the accent, with a lit top edge, lifted off the
+  bubble and the page by a soft shadow.
   """
   attr :id, :string, required: true
   attr :emoji, :string, required: true
@@ -57,7 +57,7 @@ defmodule JosephWeb.ReactionComponents do
     <span
       id={@id}
       title={"Joseph reacted with #{@emoji}"}
-      class="reaction-chip reaction-in absolute -top-4 -left-4 inline-flex h-6.5 min-w-6.5 items-center justify-center rounded-full px-1.5 text-sm leading-none text-base-content"
+      class="reaction-chip reaction-in absolute -top-4 -left-4 inline-flex h-6.5 min-w-6.5 items-center justify-center rounded-full px-1.5 text-sm leading-none text-ink"
     >
       <span class="sr-only">Joseph reacted with</span>
       <span class="emoji">{@emoji}</span>

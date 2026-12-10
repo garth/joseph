@@ -2,7 +2,10 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <%!-- viewport-fit=cover lets the page run to every edge of the screen,
+    under an iPhone's status bar and round its notch; the page keeps its
+    controls clear of them with env(safe-area-inset-*) (app.css). --%>
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="csrf-token" content={get_csrf_token()} />
     <.live_title default="Joseph" suffix=" · Joseph">
       {assigns[:page_title]}
@@ -16,20 +19,26 @@
     <link rel="icon" type="image/svg+xml" href={~p"/icons/icon.svg"} />
     <link rel="icon" type="image/png" sizes="32x32" href={~p"/icons/favicon-32.png"} />
     <link rel="apple-touch-icon" href={~p"/icons/apple-touch-icon.png"} />
-    <%!-- The colour of the browser's own bar, for each of the two themes. --%>
-    <meta name="theme-color" content="#eff1f5" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#1e1e2e" media="(prefers-color-scheme: dark)" />
+    <%!-- The colour of the browser's own bar, for each of the two themes: the
+    colour of the top of the picture behind the glass, as the page draws it.
+    Android's installed web app paints its status bar with it. --%>
+    <meta name="theme-color" content="#a1ceeb" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#3e4c65" media="(prefers-color-scheme: dark)" />
     <meta name="mobile-web-app-capable" content="yes" />
     <%!-- Safari on an iPhone goes by these two when it adds a page to the
-    Home Screen, whether or not it has read the manifest. --%>
+    Home Screen, whether or not it has read the manifest. With
+    black-translucent the app draws under the status bar, whose text is
+    then always white (app.css darkens the strip behind it in the light
+    theme). iOS reads this when the app is added, so an app added before
+    has to be removed and added again to take it. --%>
     <meta name="apple-mobile-web-app-capable" content="yes" />
-    <meta name="apple-mobile-web-app-status-bar-style" content="black" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Joseph" />
     <link phx-track-static rel="stylesheet" href={~p"/assets/css/app.css"} />
     <script defer phx-track-static type="text/javascript" src={~p"/assets/js/app.js"}>
     </script>
   </head>
-  <body class="bg-base-200 text-base-content antialiased">
+  <body class="antialiased">
     {@inner_content}
   </body>
 </html>

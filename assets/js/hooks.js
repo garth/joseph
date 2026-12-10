@@ -41,6 +41,12 @@ export const ScrollBottom = {
       else this.scrolled()
     })
     this.resized.observe(this.el)
+    // What floats over the list's ends grew or shrank (underlay.js), and
+    // the list's padding with it.
+    this.underlay = () => {
+      if (this.atEnd) this.toEnd()
+    }
+    window.addEventListener("joseph:underlay", this.underlay)
     this.toEnd()
   },
   updated() {
@@ -67,6 +73,7 @@ export const ScrollBottom = {
   },
   destroyed() {
     this.resized.disconnect()
+    window.removeEventListener("joseph:underlay", this.underlay)
     clearTimeout(this.timer)
   },
   // Counts the items that were not here before. It goes by id, so an item
@@ -632,7 +639,7 @@ export const ZonePicker = {
     this.list.setAttribute("aria-label", "Time zones")
     this.list.className =
       "absolute inset-x-0 top-full z-20 mt-1 max-h-64 overflow-y-auto overscroll-contain " +
-      "rounded-lg bg-base-100 p-1 text-sm shadow-lg ring-1 ring-base-300"
+      "rounded-xl bg-base-100 p-1 text-sm text-ink shadow-xl ring-1 ring-rim"
     this.list.hidden = true
     this.status = document.createElement("p")
     this.status.className = "sr-only"
@@ -709,7 +716,7 @@ export const ZonePicker = {
   render() {
     if (this.matches.length === 0) {
       const none = document.createElement("li")
-      none.className = "px-3 py-2 text-base-content/60"
+      none.className = "px-3 py-2 text-ink-muted"
       none.setAttribute("aria-hidden", "true")
       none.textContent = "No time zone matches"
       this.list.replaceChildren(none)
@@ -723,7 +730,7 @@ export const ZonePicker = {
         option.setAttribute("role", "option")
         option.setAttribute("aria-selected", "false")
         option.className =
-          "flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-md px-3 py-2 " +
+          "flex min-h-11 cursor-pointer items-center justify-between gap-3 rounded-lg px-3 py-2 " +
           "hover:bg-base-200 aria-selected:bg-primary/15 sm:min-h-0"
         const name = document.createElement("span")
         name.className = "min-w-0 break-words"
@@ -733,7 +740,7 @@ export const ZonePicker = {
           name.append(part)
         })
         const offset = document.createElement("span")
-        offset.className = "shrink-0 text-xs tabular-nums text-base-content/60"
+        offset.className = "shrink-0 text-xs tabular-nums text-ink-muted"
         offset.textContent = zone.offset
         option.append(name, offset)
         return option
