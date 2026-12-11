@@ -669,7 +669,7 @@ In each case the run is in the log and on the Schedules page, and the next run c
 | `/sessions/<id>` | One session's page: its terminal, log and files. Joseph's own session has one too. |
 | `/schedules` | The schedules. |
 | `/memory` | What Joseph remembers, for itself and for each repository. |
-| `/settings` | Notifications, the password, harness, model and effort, how much you hear of tasks' progress, the memory switch, and logged-in browsers. |
+| `/settings` | Notifications, the password, harness, model and effort, how much you hear of tasks' progress, the memory switch, logged-in browsers, and a link to the server status page. |
 | `/login` | The login page. |
 | `/files/<session id>/<file>` | A file a task put out. |
 | `/uploads/<id>/<file>` | A file you attached to a message. |
@@ -689,6 +689,12 @@ It is answered ahead of the request log, so a monitor that calls it every few se
 ## Looking inside the server
 
 `/dashboard/live` is Phoenix LiveDashboard, behind the same device login as every other page. It shows the processes and their message queues, memory, the ports, ETS tables and applications, and, under Metrics, request and database query times, the number of sessions in each status, the inputs waiting in session queues, the session and terminal processes running, the longest message queue of a session process and the dispatcher's. The metrics are taken every ten seconds and kept only while the page is open.
+
+OS Data shows the host's CPU load and use, its memory and its disks, which Erlang's `os_mon` reads. The release includes `os_mon` and starts it with the server. It checks the disks every 30 minutes with `df`, which the NixOS module puts on the service's `PATH` with coreutils, and it looks at the system's memory once a minute. A disk that passes 80% full, or memory that passes 80% in use, logs one notice from `alarm_handler` when it does and another when it drops back.
+
+Ecto Stats shows Joseph's SQLite database through `ecto_sqlite3_extras`: the total size, the size of each table and index, the autoincrement counters, the PRAGMA values, SQLite's compile options and an integrity check. Each of these is a fixed `SELECT`, and nothing typed on the page goes into the SQL: its search box and sorting work on the rows after they come back.
+
+The settings page ends with a link to `/dashboard/live`, and the header shows the host's CPU and memory as two small meters, labelled CPU and Mem, from the `sm` width up. They are sampled once every five seconds for the whole server, however many pages are open, and clicking them opens the OS Data page. Each shows a dash when `os_mon` gives no figure.
 
 It can look but not act: the button that kills a process is turned off, the request logger page is left out, and no environment variables are shown. Anyone with a logged-in device can open it, so treat a device login as giving that much as well.
 

@@ -57,7 +57,7 @@ Phase 1 (the core loop) is built:
 - Web Push notifications, held back while you are using the app on any device and from a device that already has the news on screen, and an installable web app
 - An Android app (`android/`) that wraps the web app: it trusts the server's private CA, offers the camera when attaching, lets the server's pages use the microphone for dictation, takes files and text shared from other apps and saves downloads. It has no notifications yet, and the rest of what is planned for it is in issue #46
 - NixOS module `services.joseph`, with a `url` option for running behind a proxy that handles HTTPS. A restart of the service leaves the agents running, and they reconnect to the server when it is back
-- `GET /health`, a health check that needs no login, and LiveDashboard at `/dashboard/live` behind the login, with session and queue metrics
+- `GET /health`, a health check that needs no login, and LiveDashboard at `/dashboard/live` behind the login, with session and queue metrics, the host's CPU, memory and disks, and database stats
 
 It runs in development and as an installed NixOS service. The Phase 1 exit test (the loop works, survives a server restart and resumes in the right harness) passed once by hand in development on 2026-12-08, and has not been recorded as run on an installed service.
 

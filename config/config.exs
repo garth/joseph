@@ -67,6 +67,21 @@ config :logger, :default_formatter,
   format: "$time $metadata[$level] $message\n",
   metadata: [:request_id, :session_id]
 
+# Erlang's os_mon reads the host's CPU, memory and disks for the OS Data
+# page of LiveDashboard and the meters in the header (Joseph.ServerStatus).
+# memsup looks at the system's memory alone and not at the largest Erlang
+# process, which saves a walk over every process each minute. Disks are
+# checked every 30 minutes, with `df`; a disk or the memory passing 80%
+# logs one notice when it does and one when it drops back.
+config :os_mon,
+  start_cpu_sup: true,
+  start_memsup: true,
+  start_disksup: true,
+  start_os_sup: false,
+  memsup_system_only: true,
+  memory_check_interval: 1,
+  disk_space_check_interval: 30
+
 # Use Jason for JSON parsing in Phoenix
 config :phoenix, :json_library, Jason
 
