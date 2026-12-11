@@ -25,7 +25,8 @@ defmodule JosephWeb.DictationChannel do
       page -> server  "cancel"
       server -> page  "error"  %{reason: reason}
 
-  Reasons: `too_long` (frames but no audio), `too_fast`, `bad_frame`,
+  Reasons: `replaced` (a newer dictation of the device has started),
+  `too_long` (frames but no audio), `too_fast`, `bad_frame`,
   `frames_missing`, `unauthorised`, `engine_down`, `engine_failed`,
   `timeout`. After an error, a `final` or a `cancel` the channel closes. A
   `stop` after the server has stopped by itself is answered `:ok`.
@@ -60,7 +61,7 @@ defmodule JosephWeb.DictationChannel do
     with {:ok, device} <-
            Phoenix.Token.verify(JosephWeb.Endpoint, @salt, token, max_age: @max_age),
          true <- Auth.active_device?(device),
-         {:ok, _owner} <- Registry.register(Joseph.Dictation.Registry, device, id) do
+         {:ok, _owner} <- register(device, id) do
       Process.send_after(self(), :too_long, :timer.seconds(Dictation.max_seconds() + 30))
 
       socket =
@@ -83,6 +84,28 @@ defmodule JosephWeb.DictationChannel do
   end
 
   def join(_topic, _params, _socket), do: {:error, %{reason: "unauthorised"}}
+
+  # One dictation per device. A new one replaces the one before: after a
+  # silent network drop the old channel lives on until the transport times
+  # out, and the user would otherwise be told "busy" for up to a minute.
+  defp register(device, id) do
+    case Registry.register(Joseph.Dictation.Registry, device, id) do
+      {:error, {:already_registered, old}} ->
+        ref = Process.monitor(old)
+        send(old, :replaced)
+
+        receive do
+          {:DOWN, ^ref, :process, _pid, _reason} -> :ok
+        after
+          2000 -> Process.demonitor(ref, [:flush])
+        end
+
+        Registry.register(Joseph.Dictation.Registry, device, id)
+
+      result ->
+        result
+    end
+  end
 
   # The task the user is looking at helps Whisper with its name.
   defp context(%{"session" => session}) when is_binary(session) do
@@ -190,6 +213,9 @@ defmodule JosephWeb.DictationChannel do
   def handle_info(:too_long, %{assigns: %{state: :recording}} = socket), do: at_limit(socket)
 
   def handle_info(:linger, socket), do: {:stop, :normal, socket}
+
+  # A newer dictation of the same device has started.
+  def handle_info(:replaced, socket), do: fail(socket, "replaced")
   def handle_info(_message, socket), do: {:noreply, socket}
 
   @impl true
