@@ -58,7 +58,6 @@ defmodule Joseph.Workspaces do
   alias Joseph.Workspaces.{Git, Workspace}
 
   @default_scratch_ttl 7 * 24 * 60 * 60
-  @gh_timeout 10_000
 
   def get(nil), do: nil
   def get(id), do: Repo.get(Workspace, id)
@@ -267,10 +266,8 @@ defmodule Joseph.Workspaces do
          true <- File.dir?(path),
          # A branch that was never pushed has no pull request to find.
          true <- Git.pushed?(path, branch) do
-      task = Task.async(fn -> gh_pr_url(gh, path, branch) end)
-
-      case Task.yield(task, @gh_timeout) || Task.shutdown(task, :brutal_kill) do
-        {:ok, {output, 0}} -> web_address(String.trim(output))
+      case gh_pr_url(gh, path, branch) do
+        {output, 0} -> web_address(String.trim(output))
         _ -> nil
       end
     else
@@ -281,10 +278,11 @@ defmodule Joseph.Workspaces do
   def pull_request(_workspace), do: nil
 
   defp gh_pr_url(gh, path, branch) do
-    System.cmd(gh, ["pr", "view", branch, "--json", "url", "--jq", ".url"],
+    Joseph.Command.run(gh, ["pr", "view", branch, "--json", "url", "--jq", ".url"],
       cd: path,
       stderr_to_stdout: true,
-      env: [{"GH_PROMPT_DISABLED", "1"}, {"NO_COLOR", "1"}]
+      env: [{"GH_PROMPT_DISABLED", "1"}, {"NO_COLOR", "1"}],
+      timeout: Application.get_env(:joseph, :gh_timeout, 10_000)
     )
   rescue
     error in ErlangError -> {Exception.message(error), 1}
