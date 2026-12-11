@@ -51,8 +51,8 @@ beamPackages.mixRelease {
   '';
 
   # `joseph mcp`, `joseph signal` and `joseph permission` are what agents
-  # and their hooks run, and `joseph login` makes a login link. Anything else goes to the release's own script
-  # (start, remote, eval and so on).
+  # and their hooks run, and `joseph login` makes a login link. Anything
+  # else goes to the release's own script (start, remote, eval and so on).
   postInstall = ''
     mv $out/bin/joseph $out/bin/joseph-release
 

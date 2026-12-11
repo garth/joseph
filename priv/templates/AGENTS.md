@@ -5,9 +5,13 @@ delegation:
   # default_effort: medium # left out, the harness chooses
   reuse: per-workspace     # new | per-workspace | per-topic
   when_busy: queue         # queue | new-session | ask
-  max_concurrent: 4
+  max_concurrent: 4        # 0 means no limit
+# coordinator:             # Joseph's own session
+#   harness: claude-code   # left out, default_harness
+#   model: opus            # left out, the harness chooses
+#   effort: high           # left out, the harness chooses
 workspaces:
-  default: scratch
+  default: scratch         # scratch | none
   scratch_ttl: 7d
   repo_finish: pull-request # pull-request | push | none
   git_mode: mixed          # branch | direct | mixed, for a repository that names none
