@@ -414,20 +414,29 @@ defmodule Joseph.MCP.Tools do
         "How much of each plan's allowance is used: the Claude subscription behind the " <>
           "claude-code harness and the ChatGPT plan behind codex. Each harness has " <>
           "windows, such as five_hour and seven_day, and a window with a model is a " <>
-          "limit for that model alone. A window gives used_percent and left_percent, " <>
-          "when it resets, when the figure was taken (observed_at, age_minutes) and " <>
-          "its source; sources says what each source is and how far to trust it. Use " <>
-          "only rises until a window resets, so an old figure is the least that is " <>
-          "used. A window that is not listed has no figure: it is not known to be " <>
-          "free. recent_limit_hits are turns that failed on a limit in the last week. " <>
+          "limit for that model alone. A window gives its state, used_percent and " <>
+          "left_percent, when it resets, when the figure was taken (observed_at, " <>
+          "age_minutes) and its source; sources says what each source is and how far " <>
+          "to trust it. state current: the reset is known and still to come, and use " <>
+          "only rises until then, so the figure is the least that is used. state " <>
+          "uncertain: no reset is known, so the window may have reset since the figure " <>
+          "was taken and the figure says nothing certain about now; resets_by is when it " <>
+          "has reset at the latest. state reset: the window has reset since, and nothing " <>
+          "is known of the new one. A limit the harness said was reached shows as 100% " <>
+          "from the source limit_message. A window that is not listed has no figure: it " <>
+          "is not known to be free. ordinary_usage_allowed false means Codex says the " <>
+          "account may not use its plan's allowance now, whatever the percentages say: " <>
+          "treat that harness as unavailable. account_changed_at is when a source last " <>
+          "saw the account change; figures from the other account are left out. " <>
+          "source_errors are sources whose last reading failed, so their figures may be " <>
+          "old. recent_limit_hits are turns that failed on a limit in the last week. " <>
           "Look before you start a large task or choose a harness or model for it, and " <>
           "after a turn_failed report that names a limit, to see when the window " <>
           "resets. The plans are shared with whatever else the user runs on them, so " <>
           "the figures say nothing about what one task used. refresh reads every " <>
-          "source again first, which takes a few seconds; without it you get what the " <>
-          "server last read. A source can say nothing new for hours, so look at " <>
-          "age_minutes: an old figure is the least that is used, and a window that " <>
-          "has reset says nothing about how much of the new one is gone.",
+          "source again first, which takes a few seconds, and refresh_failed then lists " <>
+          "any source it could not read; without it you get what the server last read. " <>
+          "A source can say nothing new for hours, so look at age_minutes.",
       inputSchema: %{
         type: "object",
         properties: %{
@@ -724,8 +733,10 @@ defmodule Joseph.MCP.Tools do
   defp run(_caller, "list_repos", _args), do: {:ok, {:repos, Workspaces.repos()}}
 
   defp run(_caller, "get_usage", args) do
-    if args["refresh"] == true, do: Joseph.Usage.refresh()
-    {:ok, {:usage, Joseph.Usage.for_agent()}}
+    failed = if args["refresh"] == true, do: Joseph.Usage.refresh(), else: []
+    usage = Joseph.Usage.for_agent()
+
+    {:ok, {:usage, if(failed == [], do: usage, else: Map.put(usage, :refresh_failed, failed))}}
   end
 
   defp run(caller, "promote_workspace", args),

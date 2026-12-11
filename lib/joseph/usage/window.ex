@@ -1,8 +1,9 @@
 defmodule Joseph.Usage.Window do
   @moduledoc """
-  The latest figure for one allowance of a plan: how much of a window is
-  used, when the window resets, when the figure was taken and where it
-  came from. There is one row for each harness and `key`.
+  One window in a source's latest answer: how much of it was used, when
+  it resets and when the source took the figure. There is one row for
+  each harness, source and `key`, and a source's next answer replaces all
+  of its rows (`Joseph.Usage.record/3`).
   """
 
   use Ecto.Schema
@@ -11,6 +12,7 @@ defmodule Joseph.Usage.Window do
 
   schema "usage_windows" do
     field :harness, :string
+    field :source, :string
     field :key, :string
     field :label, :string
     field :model, :string
@@ -18,8 +20,6 @@ defmodule Joseph.Usage.Window do
     field :used_percent, :float
     field :resets_at, :utc_datetime
     field :observed_at, :utc_datetime_usec
-    field :source, :string
-    field :plan, :string
 
     timestamps(type: :utc_datetime_usec)
   end

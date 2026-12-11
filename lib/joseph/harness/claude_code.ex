@@ -429,14 +429,17 @@ defmodule Joseph.Harness.ClaudeCode do
   # nothing else. So every agent gets one that saves what it is passed in
   # the session's runtime folder, where `Joseph.Usage.ClaudeCode` reads
   # it, and prints nothing, so no status line is drawn. It takes the place
-  # of a status line in the user's own settings for these agents.
+  # of a status line in the user's own settings for these agents. The
+  # command needs jq; without it there is none, and the usage page says
+  # the source cannot be read.
   defp status_line(context, settings) do
-    if Joseph.Usage.enabled?() do
-      command = Joseph.Usage.ClaudeCode.status_line_command(context.runtime_dir)
-      Map.put(settings, :statusLine, %{type: "command", command: command})
-    else
-      settings
-    end
+    command =
+      if Joseph.Usage.enabled?(),
+        do: Joseph.Usage.ClaudeCode.status_line_command(context.runtime_dir)
+
+    if command,
+      do: Map.put(settings, :statusLine, %{type: "command", command: command}),
+      else: settings
   end
 
   defp dialog_hooks(:coordinator), do: %{}

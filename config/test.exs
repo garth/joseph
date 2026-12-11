@@ -68,8 +68,11 @@ config :joseph, :workspaces, sweep_interval: nil
 # schedules themselves.
 config :joseph, :schedules, poll_interval: nil, tick: nil
 
-# Tests read the usage sources when they choose to.
-config :joseph, :usage, interval: nil
+# Tests read the usage sources when they choose to. They name a jq rather
+# than look for one, so that an agent's settings do not depend on the
+# machine; the tests that run the status line command look for the real
+# one.
+config :joseph, :usage, interval: nil, jq: "/run/jq/bin/jq"
 
 # Tests never ask GitHub for a pull request. The test of the lookup puts a
 # script of its own here.

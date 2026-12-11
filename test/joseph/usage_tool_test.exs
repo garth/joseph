@@ -27,41 +27,48 @@ defmodule Joseph.UsageToolTest do
        %{coordinator: coordinator} do
     now = DateTime.utc_now()
 
-    Usage.record("claude-code", [
-      %{
-        key: "seven_day",
-        label: "Weekly",
-        window_minutes: 10_080,
-        used_percent: 65.0,
-        resets_at: DateTime.add(now, 2, :day),
-        observed_at: DateTime.add(now, -5, :minute),
-        source: "status_line",
-        plan: "Ultra"
-      },
-      %{
-        key: "seven_day:fable",
-        label: "Weekly · Fable",
-        model: "fable",
-        window_minutes: 10_080,
-        used_percent: 98.1,
-        resets_at: DateTime.add(now, 2, :day),
-        observed_at: DateTime.add(now, -3, :hour),
-        source: "usage_cache"
-      }
-    ])
+    Usage.record("claude-code", "status_line", %{
+      observed_at: DateTime.add(now, -5, :minute),
+      readings: [
+        %{
+          key: "seven_day",
+          label: "Weekly",
+          window_minutes: 10_080,
+          used_percent: 65.0,
+          resets_at: DateTime.add(now, 2, :day)
+        }
+      ]
+    })
 
-    Usage.record("codex", [
-      %{
-        key: "five_hour",
-        label: "5-hour",
-        window_minutes: 300,
-        used_percent: 12.0,
-        resets_at: DateTime.add(now, 1, :hour),
-        observed_at: now,
-        source: "app_server",
-        plan: "plus"
-      }
-    ])
+    Usage.record("claude-code", "usage_cache", %{
+      observed_at: DateTime.add(now, -3, :hour),
+      plan: "Ultra",
+      readings: [
+        %{
+          key: "seven_day:fable",
+          label: "Weekly · Fable",
+          model: "fable",
+          window_minutes: 10_080,
+          used_percent: 98.1,
+          resets_at: DateTime.add(now, 2, :day)
+        }
+      ]
+    })
+
+    Usage.record("codex", "app_server", %{
+      observed_at: now,
+      plan: "plus",
+      allowed: false,
+      readings: [
+        %{
+          key: "five_hour",
+          label: "5-hour",
+          window_minutes: 300,
+          used_percent: 12.0,
+          resets_at: DateTime.add(now, 1, :hour)
+        }
+      ]
+    })
 
     assert %{"result" => %{"isError" => false, "structuredContent" => usage}} =
              call_tool(coordinator, "get_usage", %{})
@@ -84,8 +91,12 @@ defmodule Joseph.UsageToolTest do
     assert %{"window" => "seven_day:fable", "model" => "fable", "used_percent" => 98.1} = fable
     assert fable["age_minutes"] == 180
 
-    assert %{"harness" => "codex", "plan" => "plus", "windows" => [%{"window" => "five_hour"}]} =
-             codex
+    assert %{
+             "harness" => "codex",
+             "plan" => "plus",
+             "ordinary_usage_allowed" => false,
+             "windows" => [%{"window" => "five_hour", "state" => "current"}]
+           } = codex
 
     assert Map.keys(sources) == ["app_server", "status_line", "usage_cache"]
   end
@@ -117,5 +128,50 @@ defmodule Joseph.UsageToolTest do
     tool = Enum.find(Joseph.MCP.Tools.list(coordinator), &(&1.name == "get_usage"))
     refute tool.description =~ "at most a few minutes"
     assert tool.description =~ "look at age_minutes"
+  end
+
+  # Review 2: the tool called any old figure the least that is used, even
+  # one with no reset, whose window may have reset since.
+  test "the tool calls a figure the least used only when its reset is known",
+       %{coordinator: coordinator} do
+    tool = Enum.find(Joseph.MCP.Tools.list(coordinator), &(&1.name == "get_usage"))
+    refute tool.description =~ "so an old figure is the least that is used"
+    assert tool.description =~ "state current: the reset is known"
+    assert tool.description =~ "state uncertain: no reset is known"
+    assert tool.description =~ "ordinary_usage_allowed false"
+  end
+
+  test "a refresh says which sources it could not read", %{coordinator: coordinator} do
+    harnesses = Application.get_env(:joseph, :harnesses)
+    codex = Application.get_env(:joseph, Joseph.Harness.Codex)
+    home = Path.join(System.tmp_dir!(), "joseph-usage-tool-#{System.unique_integer([:positive])}")
+
+    Application.put_env(:joseph, :harnesses, %{"codex" => Joseph.Harness.Codex})
+
+    Application.put_env(
+      :joseph,
+      Joseph.Harness.Codex,
+      Keyword.merge(codex || [], command: "/nowhere/codex", home: home)
+    )
+
+    on_exit(fn ->
+      Application.put_env(:joseph, :harnesses, harnesses)
+
+      if codex,
+        do: Application.put_env(:joseph, Joseph.Harness.Codex, codex),
+        else: Application.delete_env(:joseph, Joseph.Harness.Codex)
+    end)
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      assert %{"result" => %{"structuredContent" => usage}} =
+               call_tool(coordinator, "get_usage", %{refresh: true})
+
+      assert %{
+               "refresh_failed" => [
+                 %{"harness" => "codex", "source" => "app_server", "error" => "codex_not_found"}
+               ],
+               "harnesses" => [%{"source_errors" => [%{"source" => "app_server"}]}]
+             } = usage
+    end)
   end
 end

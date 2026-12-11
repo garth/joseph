@@ -123,5 +123,24 @@ defmodule Joseph.Usage.LimitMessageTest do
       assert LimitMessage.resets_at("resets 12pm (UTC)", @now) == ~U[2026-12-11 12:00:00Z]
       assert LimitMessage.resets_at("resets 17 (UTC)", @now) == ~U[2026-12-11 17:00:00Z]
     end
+
+    # Review 2: "Decaf 14" was read as 14 December.
+    test "a month is its name, its first three letters or those with a full stop" do
+      for month <- ["Decaf", "Dece", "Decembers", "Ja", "Septe"] do
+        assert LimitMessage.resets_at("resets #{month} 14, 5pm (UTC)", @now) == nil, month
+      end
+
+      for month <- ["Dec", "dec", "Dec.", "December", "DECEMBER"] do
+        assert LimitMessage.resets_at("resets #{month} 14, 5pm (UTC)", @now) ==
+                 ~U[2026-12-14 17:00:00Z],
+               month
+      end
+
+      assert LimitMessage.resets_at("resets Sept 14, 5pm (UTC)", @now) ==
+               ~U[2026-09-14 17:00:00Z]
+
+      assert LimitMessage.resets_at("resets Sep. 14, 5pm (UTC)", @now) ==
+               ~U[2026-09-14 17:00:00Z]
+    end
   end
 end

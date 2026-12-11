@@ -24,7 +24,9 @@ defmodule Joseph.Usage.LimitMessage do
 
   alias Joseph.Schedules.Zone
 
-  @months ~w(jan feb mar apr may jun jul aug sep oct nov dec)
+  # Each month by its full name, by its first three letters, or with a
+  # full stop after those, and September as Sept too.
+  @months ~w(january february march april may june july august september october november december)
 
   @doc """
   What `message` says about the limit that was hit, read at `now`: a map
@@ -81,7 +83,7 @@ defmodule Joseph.Usage.LimitMessage do
     end
   end
 
-  @time ~r/resets\s+(?:(?<month>[A-Za-z]{3})[a-z]*\.?\s+(?<day>\d{1,2})(?:st|nd|rd|th)?,?\s+(?:at\s+)?)?(?<hour>\d{1,2})(?::(?<minute>\d{2}))?\s*(?<ampm>am|pm)?\s*\((?<zone>[^()\s]+)\)/iu
+  @time ~r/resets\s+(?:(?<month>[A-Za-z]+\.?)\s+(?<day>\d{1,2})(?:st|nd|rd|th)?,?\s+(?:at\s+)?)?(?<hour>\d{1,2})(?::(?<minute>\d{2}))?\s*(?<ampm>am|pm)?\s*\((?<zone>[^()\s]+)\)/iu
 
   @doc """
   When a message's `resets <time> (<zone>)` falls, after `now`, or nil.
@@ -128,7 +130,10 @@ defmodule Joseph.Usage.LimitMessage do
   defp month(""), do: {:ok, nil}
 
   defp month(name) do
-    case Enum.find_index(@months, &(&1 == String.downcase(name))) do
+    name = name |> String.downcase() |> String.trim_trailing(".")
+
+    case Enum.find_index(@months, &(name in [&1, String.slice(&1, 0, 3)])) do
+      nil when name == "sept" -> {:ok, 9}
       nil -> :error
       index -> {:ok, index + 1}
     end

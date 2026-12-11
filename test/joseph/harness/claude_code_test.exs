@@ -145,6 +145,7 @@ defmodule Joseph.Harness.ClaudeCodeTest do
     # limits among it, in the session's runtime folder.
     assert %{"type" => "command", "command" => status_line} = settings["statusLine"]
     assert status_line =~ Path.join(context.runtime_dir, "status-line.json")
+    assert status_line =~ "'/run/jq/bin/jq' -c"
 
     assert Map.keys(settings["hooks"]) ==
              ~w(Notification PermissionRequest PreToolUse SessionStart Stop StopFailure
@@ -161,6 +162,23 @@ defmodule Joseph.Harness.ClaudeCodeTest do
 
     state = dir |> Path.join("claude.json") |> File.read!() |> Jason.decode!()
     assert state["projects"][dir]["hasTrustDialogAccepted"] == true
+  end
+
+  test "an agent gets no status line command without jq, or while usage tracking is off",
+       %{session: session, context: context} do
+    usage = Application.get_env(:joseph, :usage)
+    on_exit(fn -> Application.put_env(:joseph, :usage, usage) end)
+
+    for config <- [Keyword.put(usage, :jq, nil), Keyword.put(usage, :enabled, false)] do
+      Application.put_env(:joseph, :usage, config)
+      assert {:ok, _} = ClaudeCode.start(session, "Fix it.", context)
+
+      settings =
+        context.runtime_dir |> Path.join("settings.json") |> File.read!() |> Jason.decode!()
+
+      refute Map.has_key?(settings, "statusLine")
+      ClaudeCode.stop(session)
+    end
   end
 
   test "start takes instructions and a brief longer than tmux allows in a command",

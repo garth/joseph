@@ -5,10 +5,10 @@ defmodule JosephWeb.UsageLive do
   when the window resets, how old the figure is and which source gave it,
   and the turns that failed on a limit in the last week.
 
-  The page is drawn again when the figures change and once a minute, so
-  that the ages and the times left stay right. Refresh reads every source
-  again, in a process of its own because Codex's app server takes a few
-  seconds to answer.
+  The page is drawn again when the figures change and every half minute,
+  so that the ages and the times left stay right. Refresh reads every
+  source again, in a process of its own because Codex's app server takes
+  a few seconds to answer, and says which sources it could not read.
   """
 
   use JosephWeb, :live_view
@@ -64,8 +64,18 @@ defmodule JosephWeb.UsageLive do
   end
 
   @impl true
-  def handle_async(:refresh, {:ok, _snapshot}, socket) do
+  def handle_async(:refresh, {:ok, []}, socket) do
     {:noreply, socket |> assign(:refreshing, false) |> load()}
+  end
+
+  def handle_async(:refresh, {:ok, failed}, socket) do
+    names = failed |> Enum.map(&source_name(&1.source)) |> Enum.uniq() |> Enum.join(", ")
+
+    {:noreply,
+     socket
+     |> assign(:refreshing, false)
+     |> put_flash(:error, "Could not read #{names}. The figures from before are shown.")
+     |> load()}
   end
 
   def handle_async(:refresh, {:exit, _reason}, socket) do
@@ -100,7 +110,8 @@ defmodule JosephWeb.UsageLive do
           <p class="mt-1 text-sm text-ink-muted">
             How much of each plan's allowance is used. The plans are shared with everything
             else you run on them, so the figures are for the whole account. Use only rises
-            until a window resets, so an old figure is the least that is used.
+            until a window resets, so a figure whose reset is known is the least that is
+            used until then.
           </p>
           <p :if={!@enabled} id="usage-off" class="mt-3 text-sm text-warning">
             Usage tracking is off (JOSEPH_USAGE=0), so nothing new is read.
@@ -125,6 +136,36 @@ defmodule JosephWeb.UsageLive do
           </div>
 
           <p
+            :if={harness.allowed == false}
+            id={"usage-#{harness.harness}-not-allowed"}
+            class="mt-3 text-sm font-medium text-error"
+          >
+            Codex says this account may not use its plan's allowance now, whatever the
+            figures below show.
+          </p>
+          <p
+            :if={harness.account_changed_at}
+            id={"usage-#{harness.harness}-account-changed"}
+            class="mt-3 text-sm text-warning"
+          >
+            The account changed
+            <.clock
+              id={"usage-#{harness.harness}-account-changed-at"}
+              at={harness.account_changed_at}
+            />.
+            Figures from the other account are left out.
+          </p>
+          <p
+            :for={error <- harness.errors}
+            id={"usage-#{harness.harness}-error-#{error.source}"}
+            class="mt-3 text-sm text-warning"
+          >
+            {heading(source_name(error.source))} could not be read ({error.error}) since
+            <.clock id={"usage-#{harness.harness}-error-#{error.source}-since"} at={error.since} />,
+            so its figures may be old.
+          </p>
+
+          <p
             :if={harness.windows == []}
             id={"usage-#{harness.harness}-empty"}
             class="mt-3 text-sm text-ink-muted"
@@ -142,7 +183,7 @@ defmodule JosephWeb.UsageLive do
               <div class="flex items-baseline gap-2">
                 <span class="min-w-0 flex-1 truncate text-sm font-medium">{window.label}</span>
                 <span
-                  :if={window.state == :current}
+                  :if={window.state != :reset}
                   class={["text-sm font-semibold tabular-nums", level_text(level(window))]}
                 >
                   {percent(window.used_percent)} used
@@ -163,7 +204,7 @@ defmodule JosephWeb.UsageLive do
                 class="mt-1.5 h-2.5 overflow-hidden rounded-full bg-well ring-1 ring-rim"
               >
                 <div
-                  :if={window.state == :current}
+                  :if={window.state != :reset}
                   class={[
                     "h-full rounded-full transition-[width] duration-500 motion-reduce:transition-none",
                     level_fill(level(window))
@@ -178,8 +219,13 @@ defmodule JosephWeb.UsageLive do
                   <.clock id={window_id(harness, window) <> "-resets"} at={window.resets_at} />
                   (in {duration_label(window.resets_in)}).
                 </span>
-                <span :if={window.state == :current && !window.resets_at}>
-                  {left(window)} left.
+                <span :if={window.state == :uncertain}>
+                  No reset time is known, so the window may have reset since.
+                  <span :if={window.resets_by}>
+                    It resets by
+                    <.clock id={window_id(harness, window) <> "-resets-by"} at={window.resets_by} />
+                    at the latest.
+                  </span>
                 </span>
                 <span :if={window.state == :reset && window.resets_at}>
                   Reset <.clock id={window_id(harness, window) <> "-resets"} at={window.resets_at} />,
@@ -270,7 +316,10 @@ defmodule JosephWeb.UsageLive do
   defp width(used) when used <= 0, do: 0
   defp width(used), do: (used / 1) |> max(2.0) |> min(100.0) |> Float.round(1)
 
-  defp measured?(window), do: window.state == :current and is_number(window.used_percent)
+  defp measured?(window), do: window.state != :reset and is_number(window.used_percent)
+
+  defp meter_text(%{state: :uncertain} = window),
+    do: "#{percent(window.used_percent)} used when last seen, and it may have reset since"
 
   defp meter_text(window), do: "#{percent(window.used_percent)} used"
 

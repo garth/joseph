@@ -1,6 +1,8 @@
 defmodule Joseph.Usage.CodexTest do
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureLog
+
   alias Joseph.Usage.Codex
   alias Joseph.Usage.Codex.AppServer
 
@@ -8,6 +10,7 @@ defmodule Joseph.Usage.CodexTest do
   @seen ~U[2026-12-11 07:00:36Z]
 
   defp fixture(name), do: @fixtures |> Path.join(name) |> File.read!()
+  defp response, do: Jason.decode!(fixture("rate_limits.json"))
 
   defp tmp_dir do
     dir = Path.join(System.tmp_dir!(), "joseph-usage-cx-#{System.unique_integer([:positive])}")
@@ -16,13 +19,19 @@ defmodule Joseph.Usage.CodexTest do
     dir
   end
 
+  defp script(dir, name, text) do
+    path = Path.join(dir, name)
+    File.write!(path, text)
+    File.chmod!(path, 0o755)
+    path
+  end
+
   # A stand-in for `codex app-server`: it answers the request numbered 2
   # with `answer`, after the noise the real one writes first.
   defp fake_codex(dir, answer) do
-    path = Path.join(dir, "codex")
     File.write!(Path.join(dir, "answer.json"), answer)
 
-    File.write!(path, """
+    script(dir, "codex", """
     #!/bin/sh
     [ "$1" = "app-server" ] || exit 64
     echo "$CODEX_HOME" > "#{dir}/home"
@@ -38,16 +47,24 @@ defmodule Joseph.Usage.CodexTest do
       esac
     done
     """)
+  end
 
-    File.chmod!(path, 0o755)
-    path
+  defp alive?(pid) do
+    {_output, status} = System.cmd("sh", ["-c", ~s(kill -0 "$1" 2>/dev/null), "sh", pid])
+    status == 0
   end
 
   describe "the answer of the app server" do
-    test "gives the five-hour and the weekly window of ChatGPT Plus" do
-      response = Jason.decode!(fixture("rate_limits.json"))
+    test "gives the five-hour and the weekly window of ChatGPT Plus, with the account" do
+      assert {:ok, answer} = Codex.rate_limits(response(), @seen)
 
-      assert [five_hour, weekly] = Codex.rate_limits(response, @seen)
+      assert %{
+               observed_at: @seen,
+               account: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+               plan: "plus",
+               allowed: true,
+               readings: [five_hour, weekly]
+             } = answer
 
       assert five_hour == %{
                key: "five_hour",
@@ -55,19 +72,28 @@ defmodule Joseph.Usage.CodexTest do
                model: nil,
                window_minutes: 300,
                used_percent: 12.0,
-               resets_at: DateTime.from_unix!(1_796_987_935),
-               observed_at: @seen,
-               source: "app_server",
-               plan: "plus"
+               resets_at: DateTime.from_unix!(1_796_987_935)
              }
 
       assert %{key: "seven_day", label: "Weekly", used_percent: 4.0, window_minutes: 10_080} =
                weekly
     end
 
+    # Review 2: ordinaryUsageAllowed false was dropped.
+    test "keeps that the account may not use its allowance" do
+      assert {:ok, %{allowed: false}} =
+               Codex.rate_limits(Map.put(response(), "ordinaryUsageAllowed", false), @seen)
+
+      assert {:ok, %{allowed: nil}} =
+               Codex.rate_limits(Map.delete(response(), "ordinaryUsageAllowed"), @seen)
+    end
+
     test "a limit of its own for a model is kept apart from the plan's" do
       response = %{
-        "rateLimits" => %{"limitId" => "codex", "primary" => %{"usedPercent" => 1}},
+        "rateLimits" => %{
+          "limitId" => "codex",
+          "primary" => %{"usedPercent" => 1, "resetsAt" => 100}
+        },
         "rateLimitsByLimitId" => %{
           "codex" => %{
             "limitId" => "codex",
@@ -82,7 +108,7 @@ defmodule Joseph.Usage.CodexTest do
         }
       }
 
-      assert [astra, plan] = Codex.rate_limits(response, @seen)
+      assert {:ok, %{readings: [astra, plan]}} = Codex.rate_limits(response, @seen)
       assert %{key: "five_hour", label: "5-hour", used_percent: 10.0, model: nil} = plan
 
       assert %{
@@ -105,41 +131,107 @@ defmodule Joseph.Usage.CodexTest do
         "rateLimitsByLimitId" => nil
       }
 
-      assert [%{key: "thirty_day", label: "30-day", plan: "free", used_percent: 2.0}] =
+      assert {:ok, %{plan: "free", readings: [%{key: "thirty_day", label: "30-day"}]}} =
                Codex.rate_limits(response, @seen)
     end
 
     test "names a window of any other length by its length" do
       snapshot = %{
         "primary" => %{"usedPercent" => 1, "windowDurationMins" => 180},
-        "secondary" => %{"usedPercent" => 2}
+        "secondary" => %{"usedPercent" => 2, "resetsAt" => 100}
       }
 
-      assert [%{key: "180m", label: "3-hour"}, %{key: "secondary", label: "Secondary"}] =
-               Codex.snapshot(snapshot, @seen, "app_server")
+      assert {:ok, %{readings: [%{key: "180m", label: "3-hour"}, %{key: "secondary"}]}} =
+               Codex.limit(snapshot, nil)
+    end
 
-      assert Codex.snapshot("nonsense", @seen, "app_server") == []
+    # Review 2: a weekly figure the parser did not recognise left the
+    # five-hour one alone, and that deleted the stored weekly window.
+    test "an answer with any part of the wrong shape is refused whole" do
+      bad = fn path, value -> response() |> put_in(path, value) |> Codex.rate_limits(@seen) end
+      weekly = ["rateLimitsByLimitId", "codex", "secondary"]
+
+      for {path, value} <- [
+            {weekly ++ ["usedPercent"], "4%"},
+            {weekly ++ ["usedPercent"], -1},
+            {weekly ++ ["windowDurationMins"], 0},
+            {weekly ++ ["resetsAt"], "tomorrow"},
+            {weekly, %{"usedPercent" => 4}},
+            {weekly, "4"},
+            {["rateLimits", "primary", "usedPercent"], nil},
+            {["rateLimits"], nil},
+            {["rateLimitsByLimitId"], []},
+            {["rateLimitsByLimitId", "codex", "planType"], 3},
+            {["rateLimitsByLimitId", "codex", "limitName"], %{"x" => 1}},
+            {["accountId"], 7},
+            {["ordinaryUsageAllowed"], "yes"}
+          ] do
+        assert bad.(path, value) == {:error, :unexpected_shape}, inspect({path, value})
+      end
+
+      assert Codex.rate_limits("nonsense", @seen) == {:error, :unexpected_shape}
+    end
+
+    test "an answer with no window at all, or two of one name, is refused" do
+      empty = %{"rateLimits" => %{"limitId" => "codex", "primary" => nil, "secondary" => nil}}
+      assert Codex.rate_limits(empty, @seen) == {:error, :unexpected_shape}
+
+      twice = %{
+        "rateLimits" => %{
+          "primary" => %{"usedPercent" => 1, "windowDurationMins" => 300},
+          "secondary" => %{"usedPercent" => 2, "windowDurationMins" => 300}
+        }
+      }
+
+      assert Codex.rate_limits(twice, @seen) == {:error, :unexpected_shape}
     end
   end
 
   describe "a rollout file" do
     test "gives the limits of its last request, with when Codex wrote them" do
-      assert %{readings: [five_hour, weekly], observed_at: observed_at, replaces: []} =
+      assert {:ok, %{readings: [five_hour, weekly], observed_at: observed_at, plan: "plus"}} =
                Codex.rollout(fixture("rollout.jsonl"))
 
       assert observed_at == ~U[2026-12-11 07:00:26.979Z]
-      assert %{key: "five_hour", used_percent: 3.0, source: "rollout", plan: "plus"} = five_hour
+      assert %{key: "five_hour", used_percent: 3.0} = five_hour
       assert %{key: "seven_day", used_percent: 1.0} = weekly
       assert weekly.resets_at == DateTime.from_unix!(1_797_574_735)
     end
 
-    test "gives nothing when no request has been answered, or the lines are not JSON" do
-      assert Codex.rollout("") == nil
-      assert Codex.rollout(~s({"type":"session_meta","payload":{}}\n)) == nil
-      assert Codex.rollout(~s({"rate_limits": tru\n)) == nil
+    test "gives nothing when no request has been answered, and passes over lines that are not JSON" do
+      assert Codex.rollout("") == :none
+      assert Codex.rollout(~s({"type":"session_meta","payload":{}}\n)) == :none
+      assert Codex.rollout(~s({"payload":{"type":"token_count","rate_limits":null}}\n)) == :none
 
-      assert Codex.rollout(~s({"timestamp":"x","payload":{"rate_limits":{"primary":{}}}}\n)) ==
-               nil
+      # The last line half written.
+      assert {:ok, %{readings: [%{used_percent: 3.0}, _]}} =
+               Codex.rollout(fixture("rollout.jsonl") <> ~s({"rate_limits": tru))
+    end
+
+    test "a request's limits of the wrong shape are an error" do
+      line = fn limits, stamp ->
+        Jason.encode!(%{
+          "timestamp" => stamp,
+          "payload" => %{"type" => "token_count", "rate_limits" => limits}
+        })
+      end
+
+      good = %{"primary" => %{"used_percent" => 1.0, "window_minutes" => 300}}
+
+      assert Codex.rollout(
+               line.(%{"primary" => %{"used_percent" => "1"}}, "2026-12-11T07:00:00Z")
+             ) ==
+               {:error, :unexpected_shape}
+
+      assert Codex.rollout(line.(good, %{"marker" => "x"})) == {:error, :unexpected_shape}
+      assert {:ok, _answer} = Codex.rollout(line.(good, "2026-12-11T07:00:00Z"))
+    end
+
+    defp rollout_file(day, name, text, age) do
+      path = Path.join(day, "rollout-#{name}.jsonl")
+      File.write!(path, text)
+      File.touch!(path, System.os_time(:second) - age)
+      path
     end
 
     test "the newest file that has the limits is the one read" do
@@ -147,31 +239,38 @@ defmodule Joseph.Usage.CodexTest do
       day = Path.join(sessions, "2026/12/11")
       File.mkdir_p!(day)
 
-      old = Path.join(day, "rollout-2026-12-11T06-00-00-old.jsonl")
-
-      File.write!(
-        old,
+      nine =
         String.replace(fixture("rollout.jsonl"), ~s("used_percent":3.0), ~s("used_percent":9.0))
-      )
 
-      File.touch!(old, System.os_time(:second) - 600)
-
-      new = Path.join(day, "rollout-2026-12-11T07-00-00-new.jsonl")
-      File.write!(new, fixture("rollout.jsonl"))
-      File.touch!(new, System.os_time(:second) - 60)
-
+      rollout_file(day, "old", nine, 600)
+      rollout_file(day, "new", fixture("rollout.jsonl"), 60)
       # A session that has asked the model nothing yet.
-      File.write!(Path.join(day, "rollout-2026-12-11T07-10-00-empty.jsonl"), "{}\n")
+      rollout_file(day, "empty", "{}\n", 5)
 
-      assert %{readings: [%{used_percent: 3.0} | _]} = Codex.read_rollouts(sessions)
-      assert Codex.read_rollouts(Path.join(sessions, "nowhere")) == nil
+      assert {:ok, %{readings: [%{used_percent: 3.0} | _]}} = Codex.read_rollouts(sessions)
+      assert Codex.read_rollouts(Path.join(sessions, "nowhere")) == :none
+    end
+
+    # Review 2: empty files were passed over only among the five newest.
+    test "however many newer files have no limits, an older one with them is read" do
+      sessions = tmp_dir()
+      day = Path.join(sessions, "2026/12/11")
+      File.mkdir_p!(day)
+
+      rollout_file(day, "old", fixture("rollout.jsonl"), 600)
+      for n <- 1..8, do: rollout_file(day, "empty-#{n}", "{}\n", n)
+
+      assert {:ok, %{readings: [_, _]}} = Codex.read_rollouts(sessions)
+
+      # Files older than the answer already stored cannot be newer.
+      assert Codex.read_rollouts(sessions, DateTime.utc_now()) == :none
     end
   end
 
   describe "asking the app server" do
     test "sends the request and returns the answer" do
       dir = tmp_dir()
-      answer = Jason.encode!(%{id: 2, result: Jason.decode!(fixture("rate_limits.json"))})
+      answer = Jason.encode!(%{id: 2, result: response()})
       codex = fake_codex(dir, answer)
 
       assert {:ok, %{"rateLimits" => %{"planType" => "plus"}}} =
@@ -186,8 +285,7 @@ defmodule Joseph.Usage.CodexTest do
                "id" => 1,
                "method" => "initialize",
                "params" => %{"clientInfo" => %{"name" => "joseph"}}
-             } =
-               Jason.decode!(first)
+             } = Jason.decode!(first)
 
       assert %{"method" => "initialized"} = Jason.decode!(second)
 
@@ -198,71 +296,101 @@ defmodule Joseph.Usage.CodexTest do
              } = Jason.decode!(third)
     end
 
-    test "an error from Codex, such as not being signed in, is an error" do
+    test "an error from Codex, such as not being signed in, is an error with its code alone" do
       dir = tmp_dir()
       codex = fake_codex(dir, ~s({"id":2,"error":{"code":-32600,"message":"not signed in"}}))
-      assert AppServer.read(command: codex) == {:error, "not signed in"}
+      assert AppServer.read(command: codex) == {:error, {:rpc_error, -32_600}}
     end
 
     test "a Codex that leaves without answering is an error" do
-      dir = tmp_dir()
-      path = Path.join(dir, "codex")
-      File.write!(path, "#!/bin/sh\nexit 3\n")
-      File.chmod!(path, 0o755)
-
+      path = script(tmp_dir(), "codex", "#!/bin/sh\nexit 3\n")
       assert AppServer.read(command: path) == {:error, {:exited, 3}}
     end
 
     test "a Codex that never answers is given up on" do
-      dir = tmp_dir()
-      path = Path.join(dir, "codex")
-      File.write!(path, "#!/bin/sh\nwhile IFS= read -r line; do :; done\n")
-      File.chmod!(path, 0o755)
-
-      assert AppServer.read(command: path, timeout: 200) == {:error, :timeout}
+      path = script(tmp_dir(), "codex", "#!/bin/sh\nwhile IFS= read -r line; do :; done\n")
+      assert AppServer.read(command: path, timeout: 300) == {:error, :timeout}
     end
 
     test "a Codex that never answers and ignores the end of its input is stopped" do
       dir = tmp_dir()
-      path = Path.join(dir, "codex")
       pid_file = Path.join(dir, "pid")
 
       # It takes no notice of its input closing, nor of being asked to stop.
-      File.write!(path, """
-      #!/bin/sh
-      echo $$ > "#{pid_file}"
-      trap '' TERM
-      exec sleep 600 < /dev/null
-      """)
+      path =
+        script(dir, "codex", """
+        #!/bin/sh
+        echo $$ > "#{pid_file}"
+        trap '' TERM
+        exec sleep 600 < /dev/null
+        """)
 
-      File.chmod!(path, 0o755)
+      assert AppServer.read(command: path, timeout: 300) == {:error, :timeout}
+      refute alive?(pid_file |> File.read!() |> String.trim()), "the stand-in is still running"
+    end
+
+    # Review 2: the stand-in kept the wrapper's PID, so a launcher that
+    # waits for a child of its own was not covered, and the child lived on.
+    test "a wrapper that starts Codex as a child is stopped with its child" do
+      dir = tmp_dir()
+
+      path =
+        script(dir, "codex", """
+        #!/bin/sh
+        trap '' TERM
+        sh -c 'trap "" TERM; echo $$ > "#{dir}/child"; exec sleep 600' < /dev/null &
+        echo $$ > "#{dir}/wrapper"
+        wait
+        """)
 
       assert AppServer.read(command: path, timeout: 300) == {:error, :timeout}
 
-      pid = pid_file |> File.read!() |> String.trim()
-      assert {_output, status} = System.cmd("sh", ["-c", ~s(kill -0 "$1" 2>/dev/null), "sh", pid])
-      assert status != 0, "the stand-in for Codex is still running"
+      for name <- ["wrapper", "child"] do
+        pid = dir |> Path.join(name) |> File.read!() |> String.trim()
+        refute alive?(pid), "the #{name} is still running"
+      end
     end
 
-    test "no Codex is an error" do
+    test "no Codex, or a Codex home that cannot be a path, is an error" do
       assert AppServer.read(command: "/nowhere/codex") == {:error, :codex_not_found}
+
+      codex = fake_codex(tmp_dir(), "{}")
+      assert AppServer.read(command: codex, home: <<0xFF, 0xFE>>) == {:error, :bad_home}
+      assert AppServer.read(command: codex, home: "a\0b") == {:error, :bad_home}
     end
 
-    test "an answer of a shape not known replaces nothing" do
+    # Review 2: an exception in the linked task crashed the caller and was
+    # logged with its message.
+    test "anything that goes wrong in the process that holds the port stays there" do
+      codex = fake_codex(tmp_dir(), "{}")
+      sh = System.find_executable("sh")
+
+      log =
+        capture_log(fn ->
+          assert {:error, {:crashed, ArgumentError}} =
+                   AppServer.run(sh, codex, [{:not_a_name, "secret-value"}], 1_000)
+        end)
+
+      refute log =~ "secret-value"
+      assert Process.alive?(self())
+    end
+
+    test "an answer of a shape not known is an error, and the rollouts are still read" do
       dir = tmp_dir()
       codex = fake_codex(dir, ~s({"id":2,"result":{"limits":[{"kind":"weekly","used":40}]}}))
       sessions = Path.join(dir, "sessions/2026/12/11")
       File.mkdir_p!(sessions)
       File.write!(Path.join(sessions, "rollout-x.jsonl"), fixture("rollout.jsonl"))
 
-      assert [%{readings: [_, _], replaces: []}] =
-               Codex.collect(command: codex, sessions: Path.join(dir, "sessions"))
+      assert [
+               {"app_server", {:error, :unexpected_shape}},
+               {"rollout", {:ok, %{readings: [_, _]}}}
+             ] = Codex.collect(command: codex, sessions: Path.join(dir, "sessions"))
     end
 
     test "a broken session file leaves the app server's answer, and its contents are not logged" do
       dir = tmp_dir()
-      answer = Jason.encode!(%{id: 2, result: Jason.decode!(fixture("rate_limits.json"))})
-      codex = fake_codex(dir, answer)
+      codex = fake_codex(dir, Jason.encode!(%{id: 2, result: response()}))
       sessions = Path.join(dir, "sessions/2026/12/11")
       File.mkdir_p!(sessions)
 
@@ -282,37 +410,19 @@ defmodule Joseph.Usage.CodexTest do
       File.write!(Path.join(sessions, "rollout-x.jsonl"), broken)
 
       log =
-        ExUnit.CaptureLog.capture_log(fn ->
-          assert [%{replaces: ["app_server", "rollout"], readings: [_, _]}] =
-                   Codex.collect(command: codex, sessions: Path.join(dir, "sessions"))
+        capture_log(fn ->
+          assert [
+                   {"app_server", {:ok, %{readings: [_, _]}}},
+                   {"rollout", {:error, :unexpected_shape}}
+                 ] = Codex.collect(command: codex, sessions: Path.join(dir, "sessions"))
         end)
 
       refute log =~ "do-not-log-me"
     end
 
-    test "a limit whose names are not text is still read" do
-      snapshot = %{
-        "limitId" => 7,
-        "limitName" => %{"x" => 1},
-        "planType" => 3,
-        "primary" => %{"usedPercent" => 5, "windowDurationMins" => 300}
-      }
-
-      assert [%{key: "five_hour", label: "5-hour", plan: nil}] =
-               Codex.snapshot(snapshot, @seen, "app_server")
-
-      assert Codex.rate_limits("nonsense", @seen) == []
-    end
-
-    test "collect records what the app server and the rollouts give" do
-      dir = tmp_dir()
-      answer = Jason.encode!(%{id: 2, result: Jason.decode!(fixture("rate_limits.json"))})
-      codex = fake_codex(dir, answer)
-
-      assert [%{readings: [_, _], replaces: ["app_server", "rollout"]}] =
-               Codex.collect(command: codex, sessions: Path.join(dir, "sessions"))
-
-      assert Codex.collect(app_server: false, sessions: Path.join(dir, "sessions")) == []
+    test "without the app server, only the rollouts are read" do
+      assert [{"rollout", :none}] =
+               Codex.collect(app_server: false, sessions: Path.join(tmp_dir(), "sessions"))
     end
   end
 end

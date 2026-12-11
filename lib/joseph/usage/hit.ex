@@ -16,6 +16,13 @@ defmodule Joseph.Usage.Hit do
     # resets (`Joseph.Usage.LimitMessage`).
     field :limit, :string
     field :resets_at, :utc_datetime
+    # The window the message names, if it names one.
+    field :key, :string
+    field :label, :string
+    field :window_model, :string
+    field :window_minutes, :integer
+    # The account the harness was on, as its sources last said.
+    field :account, :string
 
     timestamps(type: :utc_datetime_usec, updated_at: false)
   end

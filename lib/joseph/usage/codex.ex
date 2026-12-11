@@ -2,15 +2,22 @@ defmodule Joseph.Usage.Codex do
   @moduledoc """
   What Codex says about the ChatGPT plan's Codex allowance.
 
-  There are two sources.
+  There are two sources. Each gives `{:ok, answer}` for
+  `Joseph.Usage.record/3`, `:none` when it has nothing to say, or
+  `{:error, kind}`. An answer with any part that does not match the shape
+  below is refused whole, so a change of shape gives an error and never a
+  figure put in the wrong place, nor windows taken away.
 
     * Codex's app server (`app_server`). `codex app-server` speaks JSON-RPC
       on its standard input and output, and `account/rateLimits/read`
       answers with the account's limits: for each limit a `primary` and a
       `secondary` window with `usedPercent`, `windowDurationMins` and
-      `resetsAt` in Unix seconds, and the plan. The request uses no
-      allowance. Codex prints the protocol's schema itself
-      (`codex app-server generate-json-schema`) and marks the app server
+      `resetsAt` in Unix seconds, and the plan; and for the account its
+      `accountId` and `ordinaryUsageAllowed`, which is false when the
+      account may not use the plan's allowance now, whatever the figures
+      say. The request uses no allowance. Codex prints the protocol's
+      schema itself (`codex app-server generate-json-schema`, where the
+      answer is `GetAccountRateLimitsResponse`) and marks the app server
       experimental. See `Joseph.Usage.Codex.AppServer`.
 
     * The sessions' rollout files (`rollout`). Codex writes the same
@@ -29,141 +36,242 @@ defmodule Joseph.Usage.Codex do
 
   @harness "codex"
 
-  # How many of the newest rollout files are looked at, and how much of
-  # the end of each.
-  @newest 5
+  # How much of the end of a rollout file is read, and how old a file can
+  # be and still have a figure about a window that has not reset: the
+  # longest window Codex has is thirty days.
   @tail 256 * 1024
+  @oldest 31 * 86_400
 
   @doc """
-  The readings each source has now, as a list of maps with `:readings`,
-  `:observed_at` and `:replaces` for `Joseph.Usage.record/3`.
+  What each source has now, as `{source, result}` pairs.
 
   Options: `:app_server` (false leaves the app server out), `:sessions`
-  (the folder of rollout files) and whatever `AppServer.read/1` takes.
+  (the folder of rollout files), `:stored` (the time of each source's
+  stored answer, by source: rollout files older than the rollouts' are
+  not read) and whatever `AppServer.read/1` takes.
   """
   def collect(opts \\ []) do
     sessions = Keyword.get_lazy(opts, :sessions, &Transcript.sessions_dir/0)
+    since = opts |> Keyword.get(:stored, %{}) |> Map.get("rollout")
 
     asked =
-      if Keyword.get(opts, :app_server, true) do
-        Usage.safely("asking Codex's app server", nil, fn -> ask(opts) end)
-      end
+      if Keyword.get(opts, :app_server, true),
+        do: [{"app_server", Usage.safely("asking Codex's app server", fn -> ask(opts) end)}],
+        else: []
 
-    rollouts =
-      Usage.safely("reading Codex's session files", nil, fn -> read_rollouts(sessions) end)
-
-    Enum.reject([asked, rollouts], &is_nil/1)
+    asked ++
+      [
+        {"rollout",
+         Usage.safely("reading Codex's session files", fn -> read_rollouts(sessions, since) end)}
+      ]
   end
 
-  # The app server's answer is everything Codex knows, so it takes the
-  # place of what it and the rollouts gave before. An answer with no
-  # window in it is more likely one whose shape has changed than a plan
-  # with no limits, so it is passed over and replaces nothing.
   defp ask(opts) do
-    with {:ok, response} <- AppServer.read(opts),
-         observed_at = DateTime.utc_now(),
-         [_ | _] = readings <- rate_limits(response, observed_at) do
-      %{readings: readings, observed_at: observed_at, replaces: ["app_server", "rollout"]}
-    else
-      _ -> nil
+    case AppServer.read(opts) do
+      {:ok, response} -> rate_limits(response, DateTime.utc_now())
+      {:error, reason} -> {:error, reason}
     end
   end
 
   @doc """
-  The limits in the answer to `account/rateLimits/read`, taken at
-  `observed_at`.
+  The answer in what `account/rateLimits/read` returned, taken at
+  `observed_at`. The limits are `rateLimitsByLimitId` when it has any, and
+  otherwise `rateLimits`; both must be readable. An answer with no window
+  at all is refused too, since that is more likely a change of shape than
+  a plan with no limits.
   """
-  def rate_limits(response, observed_at)
-
   def rate_limits(%{} = response, %DateTime{} = observed_at) do
-    snapshots =
-      case response["rateLimitsByLimitId"] do
-        %{} = by_id when map_size(by_id) > 0 -> Map.values(by_id)
-        _ -> List.wrap(response["rateLimits"])
-      end
+    allowed = response["ordinaryUsageAllowed"]
+    account = response["accountId"]
+    by_id = response["rateLimitsByLimitId"]
 
-    snapshots
-    |> Enum.flat_map(&snapshot(&1, observed_at, "app_server"))
-    |> Enum.uniq_by(& &1.key)
-    |> Enum.sort_by(& &1.key)
+    with true <- (is_nil(allowed) or is_boolean(allowed)) and text_or_nil?(account),
+         {:ok, single} <- limit(response["rateLimits"], nil),
+         {:ok, listed} <- by_id(by_id),
+         snapshots = if(listed == [], do: [single], else: listed),
+         readings = Enum.flat_map(snapshots, & &1.readings),
+         [_ | _] <- readings,
+         true <- unique_keys?(readings) do
+      {:ok,
+       %{
+         observed_at: observed_at,
+         readings: Enum.sort_by(readings, & &1.key),
+         account: account,
+         plan: plan(snapshots),
+         allowed: allowed
+       }}
+    else
+      _ -> {:error, :unexpected_shape}
+    end
   end
 
-  def rate_limits(_response, _observed_at), do: []
+  def rate_limits(_response, _observed_at), do: {:error, :unexpected_shape}
+
+  defp by_id(nil), do: {:ok, []}
+
+  defp by_id(%{} = by_id) do
+    by_id
+    |> Enum.sort()
+    |> Enum.reduce_while({:ok, []}, fn {id, snapshot}, {:ok, acc} ->
+      case limit(snapshot, id) do
+        {:ok, limit} -> {:cont, {:ok, acc ++ [limit]}}
+        :error -> {:halt, :error}
+      end
+    end)
+  end
+
+  defp by_id(_by_id), do: :error
+
+  # The plan of the limit for the whole plan, or failing that of any.
+  defp plan(snapshots) do
+    whole = Enum.find(snapshots, &(&1.id in [nil, "codex"]))
+    (whole && whole.plan) || Enum.find_value(snapshots, & &1.plan)
+  end
+
+  defp unique_keys?(readings) do
+    keys = Enum.map(readings, & &1.key)
+    Enum.uniq(keys) == keys
+  end
 
   @doc """
-  The windows of one limit, from the app server (`usedPercent`) or from a
-  rollout file (`used_percent`).
+  One limit, from the app server (`usedPercent`) or from a rollout file
+  (`used_percent`): `{:ok, %{id:, plan:, readings:}}`, or `:error` when
+  any part of it does not have the shape it should. `id` is the key the
+  limit had in `rateLimitsByLimitId`, if any.
   """
-  def snapshot(%{} = snapshot, %DateTime{} = observed_at, source) do
-    id = text(field(snapshot, "limitId", "limit_id"))
-    name = text(field(snapshot, "limitName", "limit_name"))
-    plan = text(field(snapshot, "planType", "plan_type"))
-    model = text(snapshot["normalModelSlug"])
+  def limit(%{} = snapshot, id_key) do
+    id = field(snapshot, "limitId", "limit_id")
+    name = field(snapshot, "limitName", "limit_name")
+    plan = field(snapshot, "planType", "plan_type")
+    model = snapshot["normalModelSlug"]
 
-    {prefix, label_prefix} =
-      if id in [nil, "codex"], do: {"", ""}, else: {id <> ":", (name || id) <> " · "}
+    with true <- Enum.all?([id, name, plan, model, id_key], &text_or_nil?/1),
+         id = id || id_key,
+         {prefix, label_prefix} = prefix(id, name),
+         {:ok, readings} <- windows(snapshot, prefix, label_prefix, model) do
+      {:ok, %{id: id, plan: plan, readings: readings}}
+    else
+      _ -> :error
+    end
+  end
 
-    for slot <- ["primary", "secondary"],
-        %{} = window <- [snapshot[slot]],
-        used = field(window, "usedPercent", "used_percent"),
-        is_number(used) do
-      minutes = field(window, "windowDurationMins", "window_minutes")
+  def limit(_snapshot, _id_key), do: :error
+
+  defp prefix(id, _name) when id in [nil, "codex"], do: {"", ""}
+  defp prefix(id, name), do: {id <> ":", (name || id) <> " · "}
+
+  defp windows(snapshot, prefix, label_prefix, model) do
+    Enum.reduce_while(["primary", "secondary"], {:ok, []}, fn slot, {:ok, acc} ->
+      case window(snapshot[slot], slot) do
+        :none ->
+          {:cont, {:ok, acc}}
+
+        {:ok, reading} ->
+          reading = %{
+            reading
+            | key: prefix <> reading.key,
+              label: label_prefix <> reading.label,
+              model: model
+          }
+
+          {:cont, {:ok, acc ++ [reading]}}
+
+        :error ->
+          {:halt, :error}
+      end
+    end)
+  end
+
+  # A window is null when the limit has no such window. One that is there
+  # needs a figure, and a reset or a length to say when it is over.
+  defp window(nil, _slot), do: :none
+
+  defp window(%{} = window, slot) do
+    used = field(window, "usedPercent", "used_percent")
+    minutes = field(window, "windowDurationMins", "window_minutes")
+    resets = field(window, "resetsAt", "resets_at")
+
+    with true <- is_number(used) and used >= 0,
+         true <- is_nil(minutes) or (is_integer(minutes) and minutes > 0),
+         {:ok, resets_at} <- instant(resets),
+         true <- minutes != nil or resets_at != nil do
       {key, label} = window_name(minutes, slot)
 
-      %{
-        key: prefix <> key,
-        label: label_prefix <> label,
-        model: model,
-        window_minutes: if(is_integer(minutes), do: minutes),
-        used_percent: used / 1,
-        resets_at: instant(field(window, "resetsAt", "resets_at")),
-        observed_at: observed_at,
-        source: source,
-        plan: plan
-      }
+      {:ok,
+       %{
+         key: key,
+         label: label,
+         model: nil,
+         window_minutes: minutes,
+         used_percent: used / 1,
+         resets_at: resets_at
+       }}
+    else
+      _ -> :error
     end
   end
 
-  def snapshot(_snapshot, _observed_at, _source), do: []
+  defp window(_window, _slot), do: :error
 
   @doc """
-  The limits in the last `token_count` event of the newest rollout file
-  under `sessions` that has any, or nil.
+  The answer in the last `token_count` event with limits in the newest
+  rollout file under `sessions` that has one. Files older than `since`
+  (the time of the answer already stored), or than the longest window,
+  cannot give a newer figure and are not read.
   """
-  def read_rollouts(sessions) do
+  def read_rollouts(sessions, since \\ nil) do
+    oldest = System.os_time(:second) - @oldest
+    since = if since, do: max(DateTime.to_unix(since), oldest), else: oldest
+
     sessions
     |> Path.join("*/*/*/rollout-*.jsonl")
     |> Path.wildcard()
     |> Enum.flat_map(fn path ->
       case File.stat(path, time: :posix) do
-        {:ok, %File.Stat{mtime: mtime}} -> [{mtime, path}]
+        {:ok, %File.Stat{mtime: mtime}} when mtime >= since -> [{mtime, path}]
         _ -> []
       end
     end)
     |> Enum.sort(:desc)
-    |> Enum.take(@newest)
-    |> Enum.find_value(fn {_mtime, path} -> path |> tail() |> rollout() end)
+    |> Enum.reduce_while(:none, fn {_mtime, path}, :none ->
+      case path |> tail() |> rollout() do
+        :none -> {:cont, :none}
+        found -> {:halt, found}
+      end
+    end)
   end
 
   @doc """
-  The limits in the last line of `text`, the end of a rollout file, that
-  has any: a map with `:readings`, `:observed_at` and `:replaces`, or nil.
+  The answer in the last line of `text`, the end of a rollout file, that
+  is a `token_count` event with limits; `:none` when there is none. A
+  line that is not JSON is passed over, since the first line of the end
+  of a file is cut and the last may be half written; a `token_count`
+  event whose limits cannot be read is an error.
   """
   def rollout(text) when is_binary(text) do
     text
     |> String.split("\n", trim: true)
     |> Enum.reverse()
-    |> Enum.find_value(fn line ->
+    |> Enum.reduce_while(:none, fn line, :none ->
       with true <- String.contains?(line, ~s("rate_limits")),
-           {:ok, %{"timestamp" => stamp, "payload" => %{"rate_limits" => %{} = limits}}}
-           when is_binary(stamp) <- Jason.decode(line),
-           {:ok, observed_at, _offset} <- DateTime.from_iso8601(stamp),
-           [_ | _] = readings <- snapshot(limits, observed_at, "rollout") do
-        %{readings: readings, observed_at: observed_at, replaces: []}
+           {:ok, %{"payload" => %{"type" => "token_count", "rate_limits" => limits}} = event} <-
+             Jason.decode(line),
+           true <- limits != nil do
+        {:halt, token_count(event, limits)}
       else
-        _ -> nil
+        _ -> {:cont, :none}
       end
     end)
+  end
+
+  defp token_count(event, limits) do
+    with stamp when is_binary(stamp) <- event["timestamp"],
+         {:ok, observed_at, _offset} <- DateTime.from_iso8601(stamp),
+         {:ok, %{readings: [_ | _] = readings, plan: plan}} <- limit(limits, nil) do
+      {:ok, %{observed_at: observed_at, readings: readings, plan: plan}}
+    else
+      _ -> {:error, :unexpected_shape}
+    end
   end
 
   defp tail(path) do
@@ -182,8 +290,7 @@ defmodule Joseph.Usage.Codex do
     end
   end
 
-  defp text(value) when is_binary(value) and value != "", do: value
-  defp text(_value), do: nil
+  defp text_or_nil?(value), do: is_nil(value) or is_binary(value)
 
   defp field(map, camel, snake) do
     case map do
@@ -199,7 +306,7 @@ defmodule Joseph.Usage.Codex do
   defp window_name(10_080, _slot), do: {"seven_day", "Weekly"}
   defp window_name(43_200, _slot), do: {"thirty_day", "30-day"}
 
-  defp window_name(minutes, _slot) when is_integer(minutes) and minutes > 0 do
+  defp window_name(minutes, _slot) when is_integer(minutes) do
     label =
       cond do
         rem(minutes, 1_440) == 0 -> "#{div(minutes, 1_440)}-day"
@@ -210,16 +317,18 @@ defmodule Joseph.Usage.Codex do
     {"#{minutes}m", label}
   end
 
-  defp window_name(_minutes, slot), do: {slot, String.capitalize(slot)}
+  defp window_name(nil, slot), do: {slot, String.capitalize(slot)}
+
+  defp instant(nil), do: {:ok, nil}
 
   defp instant(seconds) when is_integer(seconds) do
     case DateTime.from_unix(seconds) do
-      {:ok, at} -> at
-      _ -> nil
+      {:ok, at} -> {:ok, at}
+      _ -> :error
     end
   end
 
-  defp instant(_other), do: nil
+  defp instant(_other), do: :error
 
   @doc "The harness these figures are for."
   def harness, do: @harness

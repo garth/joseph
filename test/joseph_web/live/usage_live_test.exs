@@ -8,19 +8,25 @@ defmodule JosephWeb.UsageLiveTest do
   alias Joseph.Usage.Hit
 
   defp reading(attrs) do
-    now = DateTime.utc_now()
-
     Map.merge(
       %{
         key: "seven_day",
         label: "Weekly",
         window_minutes: 10_080,
         used_percent: 65.0,
-        resets_at: DateTime.add(now, 2, :day),
-        observed_at: DateTime.add(now, -5, :minute),
-        source: "status_line"
+        resets_at: DateTime.add(DateTime.utc_now(), 2, :day)
       },
       Map.new(attrs)
+    )
+  end
+
+  defp record(harness, source, readings, attrs \\ []) do
+    {at, attrs} = Keyword.pop(attrs, :observed_at, DateTime.add(DateTime.utc_now(), -5, :minute))
+
+    Usage.record(
+      harness,
+      source,
+      Map.merge(%{observed_at: at, readings: readings}, Map.new(attrs))
     )
   end
 
@@ -39,17 +45,27 @@ defmodule JosephWeb.UsageLiveTest do
   end
 
   test "shows each window with a meter, its reset, its age and its source", %{conn: conn} do
-    Usage.record("claude-code", [
-      reading(plan: "Ultra"),
-      reading(
-        key: "seven_day:fable",
-        label: "Weekly · Fable",
-        model: "fable",
-        used_percent: 98.1,
-        source: "usage_cache"
-      ),
+    record("claude-code", "status_line", [
+      reading([]),
       reading(key: "five_hour", label: "5-hour", window_minutes: 300, used_percent: 80.0)
     ])
+
+    record(
+      "claude-code",
+      "usage_cache",
+      [
+        reading([]),
+        reading(key: "five_hour", label: "5-hour", window_minutes: 300, used_percent: 80.0),
+        reading(
+          key: "seven_day:fable",
+          label: "Weekly · Fable",
+          model: "fable",
+          used_percent: 98.1
+        )
+      ],
+      plan: "Ultra",
+      observed_at: DateTime.add(DateTime.utc_now(), -10, :minute)
+    )
 
     {:ok, view, _html} = live(conn, ~p"/usage")
 
@@ -76,12 +92,12 @@ defmodule JosephWeb.UsageLiveTest do
   end
 
   test "a window that has reset since it was seen shows no figure", %{conn: conn} do
-    Usage.record("claude-code", [
-      reading(
-        resets_at: DateTime.add(DateTime.utc_now(), -1, :hour),
-        observed_at: DateTime.add(DateTime.utc_now(), -2, :hour)
-      )
-    ])
+    record(
+      "claude-code",
+      "status_line",
+      [reading(resets_at: DateTime.add(DateTime.utc_now(), -1, :hour))],
+      observed_at: DateTime.add(DateTime.utc_now(), -2, :hour)
+    )
 
     {:ok, view, _html} = live(conn, ~p"/usage")
 
@@ -98,22 +114,92 @@ defmodule JosephWeb.UsageLiveTest do
   test "a window with no known reset counts as reset once it is older than it is long", %{
     conn: conn
   } do
-    Usage.record("claude-code", [
-      reading(
-        key: "five_hour",
-        label: "5-hour",
-        window_minutes: 300,
-        resets_at: nil,
-        used_percent: 100.0,
-        observed_at: DateTime.add(DateTime.utc_now(), -6, :hour)
-      )
+    record(
+      "codex",
+      "app_server",
+      [reading(key: "five_hour", label: "5-hour", window_minutes: 300, resets_at: nil)],
+      observed_at: DateTime.add(DateTime.utc_now(), -6, :hour)
+    )
+
+    {:ok, view, _html} = live(conn, ~p"/usage")
+
+    window = "#usage-codex-five_hour"
+    assert has_element?(view, window <> "[data-state=reset]", "Has reset since the last reading")
+    refute has_element?(view, window <> " [role=meter]")
+  end
+
+  test "a figure with no known reset says it may have reset since", %{conn: conn} do
+    record("codex", "app_server", [
+      reading(key: "five_hour", label: "5-hour", window_minutes: 300, resets_at: nil)
     ])
 
     {:ok, view, _html} = live(conn, ~p"/usage")
 
-    window = "#usage-claude-code-five_hour"
-    assert has_element?(view, window <> "[data-state=reset]", "Has reset since the last reading")
-    refute has_element?(view, window <> " [role=meter]")
+    window = "#usage-codex-five_hour"
+    assert has_element?(view, window <> "[data-state=uncertain]", "65% used")
+    assert has_element?(view, window, "may have reset since")
+    assert has_element?(view, window <> "-resets-by[phx-hook=LocalTime]")
+    assert has_element?(view, window <> " [role=meter][aria-valuetext*='may have reset since']")
+  end
+
+  test "says when Codex says the account may not use its allowance, and when the account changed",
+       %{conn: conn} do
+    record("codex", "app_server", [reading([])], account: "a")
+
+    record("codex", "app_server", [reading(used_percent: 4.0)],
+      account: "b",
+      allowed: false,
+      observed_at: DateTime.utc_now()
+    )
+
+    {:ok, view, _html} = live(conn, ~p"/usage")
+
+    assert has_element?(view, "#usage-codex-not-allowed")
+    assert has_element?(view, "#usage-codex-account-changed")
+    assert has_element?(view, "#usage-codex-seven_day", "4% used")
+  end
+
+  test "says which source could not be read, and since when", %{conn: conn} do
+    Usage.record_failure("codex", "app_server", :timeout)
+
+    {:ok, view, _html} = live(conn, ~p"/usage")
+
+    assert has_element?(view, "#usage-codex-error-app_server", "Codex's app server could not")
+    assert has_element?(view, "#usage-codex-error-app_server", "timeout")
+  end
+
+  # Review 2: a refresh that lost every source looked successful, and the
+  # test of the failure called the callback by hand.
+  test "a refresh that cannot read a source says so", %{conn: conn} do
+    harnesses = Application.get_env(:joseph, :harnesses)
+    codex = Application.get_env(:joseph, Joseph.Harness.Codex)
+    home = Path.join(System.tmp_dir!(), "joseph-usage-live-#{System.unique_integer([:positive])}")
+    Application.put_env(:joseph, :harnesses, %{"codex" => Joseph.Harness.Codex})
+
+    Application.put_env(
+      :joseph,
+      Joseph.Harness.Codex,
+      Keyword.merge(codex || [], command: "/nowhere/codex", home: home)
+    )
+
+    on_exit(fn ->
+      Application.put_env(:joseph, :harnesses, harnesses)
+
+      if codex,
+        do: Application.put_env(:joseph, Joseph.Harness.Codex, codex),
+        else: Application.delete_env(:joseph, Joseph.Harness.Codex)
+    end)
+
+    {:ok, view, _html} = live(conn, ~p"/usage")
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      view |> element("#usage-refresh") |> render_click()
+      render_async(view)
+    end)
+
+    assert render(view) =~ "Could not read Codex&#39;s app server"
+    assert has_element?(view, "#usage-codex-error-app_server")
+    refute has_element?(view, "#usage-refresh[disabled]")
   end
 
   test "a refresh that fails says so and leaves the figures as they were" do
@@ -131,15 +217,12 @@ defmodule JosephWeb.UsageLiveTest do
     {:ok, view, _html} = live(conn, ~p"/usage")
     refute has_element?(view, "#usage-codex")
 
-    Usage.record("codex", [
-      reading(
-        key: "five_hour",
-        label: "5-hour",
-        used_percent: 12.0,
-        source: "app_server",
-        plan: "plus"
-      )
-    ])
+    record(
+      "codex",
+      "app_server",
+      [reading(key: "five_hour", label: "5-hour", used_percent: 12.0)],
+      plan: "plus"
+    )
 
     assert has_element?(view, "#usage-codex-five_hour", "12% used")
     assert has_element?(view, "#usage-codex-plan", "Plus plan")
@@ -179,8 +262,9 @@ defmodule JosephWeb.UsageLiveTest do
   end
 
   test "says so when tracking is turned off", %{conn: conn} do
-    Application.put_env(:joseph, :usage, interval: nil, enabled: false)
-    on_exit(fn -> Application.put_env(:joseph, :usage, interval: nil) end)
+    usage = Application.get_env(:joseph, :usage)
+    Application.put_env(:joseph, :usage, Keyword.put(usage, :enabled, false))
+    on_exit(fn -> Application.put_env(:joseph, :usage, usage) end)
 
     {:ok, view, _html} = live(conn, ~p"/usage")
 
