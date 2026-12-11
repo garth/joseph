@@ -54,11 +54,26 @@ defmodule Joseph.Dictation.VocabularyTest do
     assert length(String.split(prompt, "Joseph")) == 2
   end
 
+  test "identifiers stay out of the prompt, and a long term does not crowd out shorter ones", %{
+    path: path
+  } do
+    File.write!(
+      path,
+      "- fix_login_flow\n- Dictation-file-issue-build\n- #{String.duplicate("x", 390)}\n- vdirsyncer\n"
+    )
+
+    prompt = Vocabulary.prompt()
+    assert prompt =~ "vdirsyncer"
+    refute prompt =~ "fix_login_flow"
+    refute prompt =~ "Dictation-file-issue-build"
+    refute prompt =~ "xxxx"
+  end
+
   test "the prompt is cut to stay inside what Whisper reads", %{path: path} do
     File.write!(path, Enum.map_join(1..200, "\n", &"- term number #{&1}"))
 
     prompt = Vocabulary.prompt()
-    assert String.length(prompt) < 650
+    assert String.length(prompt) < 420
     assert prompt =~ "term number 1,"
     assert String.ends_with?(prompt, ".")
   end

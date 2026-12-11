@@ -13,7 +13,7 @@ defmodule Joseph.Dictation.GPU do
       is running or waiting.
 
   Jobs of one kind run in the order they came. A job whose caller has
-  gone before its turn is dropped.
+  gone is dropped before its turn and stopped during it.
   """
 
   use GenServer
@@ -70,7 +70,15 @@ defmodule Joseph.Dictation.GPU do
     finish(job, {:error, :engine_failed}, state)
   end
 
-  # A caller has gone: its job is dropped if it has not started.
+  # A caller has gone: its job is dropped, and stopped if it is running.
+  def handle_info(
+        {:DOWN, monitor, :process, _pid, _reason},
+        %{running: %{monitor: monitor, task: task}} = state
+      ) do
+    Task.shutdown(task, :brutal_kill)
+    {:noreply, next(%{state | running: nil})}
+  end
+
   def handle_info({:DOWN, monitor, :process, _pid, _reason}, state) do
     {:noreply, %{state | queue: Enum.reject(state.queue, &(&1.monitor == monitor))}}
   end

@@ -8,6 +8,7 @@
   config,
   lib,
   pkgs,
+  utils,
   ...
 }:
 
@@ -589,7 +590,7 @@ in
           wantedBy = [ "multi-user.target" ];
           after = [ "network.target" ];
           serviceConfig = engine "joseph-whisper" // {
-            ExecStart = lib.escapeShellArgs (
+            ExecStart = utils.escapeSystemdExecArgs (
               [
                 "${dictation.whisper.package}/bin/whisper-server"
                 "--model"
@@ -604,7 +605,7 @@ in
               ++ dictation.whisper.extraArgs
             );
             # Compiles the shaders before the first dictation needs them.
-            ExecStartPost = lib.escapeShellArgs [
+            ExecStartPost = utils.escapeSystemdExecArgs [
               "${pkgs.curl}/bin/curl"
               "-sf"
               "-o"
@@ -630,7 +631,7 @@ in
           wantedBy = [ "multi-user.target" ];
           after = [ "network.target" ];
           serviceConfig = engine "joseph-llm" // {
-            ExecStart = lib.escapeShellArgs (
+            ExecStart = utils.escapeSystemdExecArgs (
               [
                 "${dictation.correction.local.package}/bin/llama-server"
                 "--model"
@@ -650,6 +651,18 @@ in
                 "--reasoning"
                 "off"
                 "--no-webui"
+            # /slots would show a dictation's prompt to any local process.
+            "--no-slots"
+            # Qwen3.5-4B on Vulkan (Radeon 680M) turned to NaN output after 15
+            # to 45 requests and stayed so until a restart; with the prompt
+            # cache and its checkpoints off, 130 requests in a row were
+            # sound. Each request then reads its whole prompt again, about
+            # 0.15 s more.
+            "--cache-ram"
+            "0"
+            "--ctx-checkpoints"
+            "0"
+            "--no-cache-prompt"
                 "--sleep-idle-seconds"
                 (toString dictation.correction.local.idleUnloadSeconds)
               ]
@@ -657,7 +670,7 @@ in
             );
             # Compiles the shaders and fills the prompt cache before the first
             # dictation needs them.
-            ExecStartPost = lib.escapeShellArgs [
+            ExecStartPost = utils.escapeSystemdExecArgs [
               "${pkgs.curl}/bin/curl"
               "-sf"
               "-o"

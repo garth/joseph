@@ -24,17 +24,35 @@ test("44.1 kHz comes down to 16 kHz without drifting", () => {
   assert.ok(Math.abs(total - 32000) <= 1, `${total} samples`)
 })
 
-test("speech-band tones keep their level and a tone above 8 kHz is mostly filtered", () => {
-  const peak = samples => Math.max(...samples.map(Math.abs))
-  const low = Array.from(new Downsampler(48000).push(sine(48000, 300, 0.1)))
-  const high = Array.from(new Downsampler(48000).push(sine(48000, 15000, 0.1)))
-  assert.ok(peak(low) > 0.45 * 32767, `300 Hz peak ${peak(low)}`)
-  assert.ok(peak(high) < 0.25 * 32767, `15 kHz peak ${peak(high)}`)
+// The level of a tone after the downsampler, in dB against its input, from
+// the middle of the output so the filter's start is left out.
+function gain(rate, hz) {
+  const out = Array.from(new Downsampler(rate).push(sine(rate, hz, 0.2)))
+  const middle = out.slice(500, 2500)
+  const peak = Math.max(...middle.map(Math.abs)) / 32767
+  return 20 * Math.log10(peak / 0.5)
+}
+
+test("the speech band keeps its level", () => {
+  for (const hz of [300, 1000, 3000, 6000]) {
+    assert.ok(Math.abs(gain(48000, hz)) < 1, `${hz} Hz: ${gain(48000, hz).toFixed(1)} dB`)
+  }
+})
+
+test("what 16 kHz cannot hold is filtered out rather than folded back", () => {
+  for (const rate of [48000, 44100]) {
+    for (const hz of [9000, 10000, 12000, 15000]) {
+      assert.ok(gain(rate, hz) < -40, `${hz} Hz from ${rate}: ${gain(rate, hz).toFixed(1)} dB`)
+    }
+  }
 })
 
 test("samples are clipped to 16 bits", () => {
-  const out = new Downsampler(16000).push(Float32Array.from([2, -2, 1, -1, 0]))
-  assert.deepEqual(Array.from(out), [32767, -32768, 32767, -32768, 0])
+  // Held long enough for the filter to settle on each value.
+  const held = v => new Float32Array(200).fill(v)
+  const down = new Downsampler(48000)
+  const out = [2, -2, 0].map(v => Array.from(down.push(held(v))).at(-1))
+  assert.deepEqual(out, [32767, -32768, 0])
 })
 
 test("a frame is its number, big-endian, then little-endian samples", () => {

@@ -18,13 +18,17 @@ defmodule JosephWeb.DictationChannel do
                                ignored
       server -> page  "ack"    %{upto: n}, every ten frames
       page -> server  "stop"   %{"last" => n}, the last frame's number
+      server -> page  "limit"  the dictation has reached its longest: the
+                               server transcribes what it has and takes no
+                               more audio
       server -> page  "final"  %{text: text}
       page -> server  "cancel"
       server -> page  "error"  %{reason: reason}
 
-  Reasons: `too_long`, `too_fast`, `bad_frame`, `frames_missing`,
-  `unauthorised`, `engine_down`, `engine_failed`, `timeout`. After an
-  error, a `final` or a `cancel` the channel closes.
+  Reasons: `too_long` (frames but no audio), `too_fast`, `bad_frame`,
+  `frames_missing`, `unauthorised`, `engine_down`, `engine_failed`,
+  `timeout`. After an error, a `final` or a `cancel` the channel closes. A
+  `stop` after the server has stopped by itself is answered `:ok`.
 
   The audio is kept in this process's memory and dropped when it ends.
   Nothing here writes it to disk or logs the words.
@@ -41,6 +45,9 @@ defmodule JosephWeb.DictationChannel do
   # the page, or a resend), but not by more than this many seconds.
   @slack_seconds 10
   @ack_every 10
+  # Frames of 50 ms on average at the least: more frames than this for the
+  # longest dictation end it, so tiny frames cannot fill the process.
+  @frames_per_second 20
   # How long the channel waits for the page to leave after the final text.
   @linger 30_000
 
@@ -104,6 +111,9 @@ defmodule JosephWeb.DictationChannel do
         fail(socket, "frames_missing")
 
       bytes + byte_size(pcm) > Dictation.max_seconds() * Dictation.bytes_per_second() ->
+        at_limit(socket)
+
+      n >= Dictation.max_seconds() * @frames_per_second ->
         fail(socket, "too_long")
 
       bytes + byte_size(pcm) > allowed(socket) ->
@@ -133,21 +143,18 @@ defmodule JosephWeb.DictationChannel do
       last != socket.assigns.next - 1 ->
         {:reply, {:error, %{reason: "frames_missing", upto: socket.assigns.next - 1}}, socket}
 
-      not Auth.active_device?(socket.assigns.device) ->
-        fail(socket, "unauthorised")
-
       true ->
-        pcm = socket.assigns.frames |> Enum.reverse() |> IO.iodata_to_binary()
-        context = socket.assigns.context
-
-        task =
-          Task.Supervisor.async_nolink(Joseph.Dictation.TaskSupervisor, fn ->
-            Dictation.transcribe(pcm, context)
-          end)
-
-        {:reply, :ok, assign(socket, frames: [], state: :transcribing, task: task)}
+        case transcribe(socket) do
+          {:noreply, socket} -> {:reply, :ok, socket}
+          stop -> stop
+        end
     end
   end
+
+  # The server stopped by itself, at the limit: the page's stop is late.
+  def handle_in("stop", _params, %{assigns: %{state: state}} = socket)
+      when state in [:transcribing, :done],
+      do: {:reply, :ok, socket}
 
   def handle_in("stop", _params, socket),
     do: {:reply, {:error, %{reason: "bad_request"}}, socket}
@@ -180,11 +187,43 @@ defmodule JosephWeb.DictationChannel do
       ),
       do: fail(socket, "engine_failed")
 
-  def handle_info(:too_long, %{assigns: %{state: :recording}} = socket),
-    do: fail(socket, "too_long")
+  def handle_info(:too_long, %{assigns: %{state: :recording}} = socket), do: at_limit(socket)
 
   def handle_info(:linger, socket), do: {:stop, :normal, socket}
   def handle_info(_message, socket), do: {:noreply, socket}
+
+  @impl true
+  def terminate(_reason, socket) do
+    # A dictation cancelled or cut off while Whisper works: the work stops
+    # too. The GPU queue drops the job if it has not started.
+    if task = socket.assigns[:task], do: Task.shutdown(task, :brutal_kill)
+    :ok
+  end
+
+  # At the longest a dictation may be: what has come is transcribed, and
+  # nothing more is taken.
+  defp at_limit(%{assigns: %{frames: []}} = socket), do: fail(socket, "too_long")
+
+  defp at_limit(socket) do
+    push(socket, "limit", %{})
+    transcribe(socket)
+  end
+
+  defp transcribe(socket) do
+    if Auth.active_device?(socket.assigns.device) do
+      pcm = socket.assigns.frames |> Enum.reverse() |> IO.iodata_to_binary()
+      context = socket.assigns.context
+
+      task =
+        Task.Supervisor.async_nolink(Joseph.Dictation.TaskSupervisor, fn ->
+          Dictation.transcribe(pcm, context)
+        end)
+
+      {:noreply, assign(socket, frames: [], state: :transcribing, task: task)}
+    else
+      fail(socket, "unauthorised")
+    end
+  end
 
   defp allowed(socket) do
     elapsed = System.monotonic_time(:millisecond) - socket.assigns.started

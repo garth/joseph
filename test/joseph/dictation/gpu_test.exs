@@ -53,6 +53,20 @@ defmodule Joseph.Dictation.GPUTest do
     assert GPU.run(:interim, fn -> :now end) == :now
   end
 
+  test "a running job stops when its caller goes, and the next one starts" do
+    orphan = held(:orphan)
+    caller = spawn(fn -> GPU.run(:final, orphan) end)
+    job = started(:orphan)
+    ref = Process.monitor(job)
+    next = submit(:final, held(:next))
+    wait_for(%{final: 1})
+
+    Process.exit(caller, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^job, _reason}
+    send(started(:next), :go)
+    assert Task.await(next) == :next
+  end
+
   @tag :capture_log
   test "a job that crashes fails alone" do
     assert GPU.run(:final, fn -> raise "driver fault" end) == {:error, :engine_failed}

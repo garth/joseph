@@ -152,13 +152,62 @@ defmodule JosephWeb.DictationChannelTest do
       assert_closed()
     end
 
-    test "ends at its longest", %{socket: socket, device: device} do
+    test "at its longest, transcribes what it has and takes no more", %{
+      socket: socket,
+      device: device
+    } do
+      whisper_says("all of it")
+      {:ok, _reply, channel} = start(socket, device)
+
+      send_frames(channel, frames(tone(3.1)))
+      assert_push "limit", %{}
+      assert_push "final", %{text: "all of it"}, 2000
+      assert_received {:whisper, _path, %{"file" => wav}}
+      assert byte_size(wav) == 44 + 3 * 32_000
+
+      # The page's own stop comes late, and is answered all the same.
+      ref = push(channel, "stop", %{"last" => 30})
+      assert_reply ref, :ok
+    end
+
+    test "ends when tiny frames would fill it", %{socket: socket, device: device} do
       {:ok, _reply, channel} = start(socket, device)
       Process.unlink(channel.channel_pid)
 
-      send_frames(channel, frames(tone(3.1)))
+      tiny = for n <- 0..60, do: <<n::32, 1000::little-16>>
+      send_frames(channel, tiny)
       assert_push "error", %{reason: "too_long"}
       assert_closed()
+    end
+
+    test "says so when Whisper fails or takes too long", %{socket: socket, device: device} do
+      Req.Test.stub(Joseph.Dictation.Engines, &Plug.Conn.send_resp(&1, 500, "failed"))
+      {:ok, _reply, channel} = start(socket, device)
+      frames = frames(tone(0.5))
+      send_frames(channel, frames)
+      push(channel, "stop", %{"last" => length(frames) - 1})
+      assert_push "error", %{reason: "engine_failed"}, 2000
+
+      Req.Test.stub(Joseph.Dictation.Engines, &Req.Test.transport_error(&1, :timeout))
+      {:ok, _reply, channel} = start(socket, device)
+      send_frames(channel, frames)
+      push(channel, "stop", %{"last" => length(frames) - 1})
+      assert_push "error", %{reason: "timeout"}, 2000
+    end
+
+    test "a click in silence is still silence", %{socket: socket, device: device} do
+      whisper_says("Thank you.")
+      {:ok, _reply, channel} = start(socket, device)
+
+      click =
+        silence(0.5) <> <<30_000::little-signed-16, -30_000::little-signed-16>> <> silence(0.5)
+
+      frames = frames(click)
+      send_frames(channel, frames)
+      push(channel, "stop", %{"last" => length(frames) - 1})
+
+      assert_push "final", %{text: ""}, 2000
+      refute_received {:whisper, _, _}
     end
 
     test "refuses audio that comes much faster than speech", %{socket: socket, device: device} do

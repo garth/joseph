@@ -10,8 +10,9 @@ defmodule Joseph.Dictation.Whisper do
   @doc """
   Sends 16 kHz mono 16-bit PCM to `/inference` with `prompt` as Whisper's
   initial prompt. Returns `{:ok, text}`, or `{:error, :engine_down}` when
-  the server cannot be reached and `{:error, :engine_failed}` when it
-  answers with an error.
+  the server cannot be reached, `{:error, :timeout}` when it takes longer
+  than `timeout/1` allows and `{:error, :engine_failed}` when it answers
+  with an error.
   """
   def transcribe(pcm, prompt) when is_binary(pcm) do
     config = Dictation.config()
@@ -29,7 +30,7 @@ defmodule Joseph.Dictation.Whisper do
         url: String.trim_trailing(config[:whisper_url], "/") <> "/inference",
         form_multipart: form,
         retry: false,
-        receive_timeout: 60_000
+        receive_timeout: timeout(pcm)
       ]
       |> Keyword.merge(config[:req_options])
 
@@ -40,10 +41,20 @@ defmodule Joseph.Dictation.Whisper do
       {:ok, %Req.Response{}} ->
         {:error, :engine_failed}
 
+      {:error, %Req.TransportError{reason: :timeout}} ->
+        {:error, :timeout}
+
       {:error, _exception} ->
         {:error, :engine_down}
     end
   end
+
+  @doc """
+  How long Whisper may take over `pcm`: 30 s, and one more for each second
+  of audio, which leaves room for the CPU, where a two-minute dictation
+  takes most of a minute.
+  """
+  def timeout(pcm), do: 30_000 + div(byte_size(pcm) * 1000, Dictation.bytes_per_second())
 
   @doc """
   Whisper's text as one line: its line breaks and leading spaces go, and
