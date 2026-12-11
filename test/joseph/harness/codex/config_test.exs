@@ -13,11 +13,17 @@ defmodule Joseph.Harness.Codex.ConfigTest do
     assert Config.value([%{hooks: [%{command: "x"}]}]) == ~s([{hooks = [{command = "x"}]}])
   end
 
-  test "a key part that is not a bare key is quoted" do
-    assert Config.key([:projects, "/srv/a b.c", :trust_level]) ==
-             ~s(projects."/srv/a b.c".trust_level)
-
+  test "a key is made of bare keys, since Codex splits it at every dot and keeps quotes" do
     assert Config.key([:hooks, "SessionStart"]) == "hooks.SessionStart"
+    assert Config.key([:features, :shell_tool]) == "features.shell_tool"
+
+    assert_raise ArgumentError, fn -> Config.key([:projects, "/srv/repo", :trust_level]) end
+    assert_raise ArgumentError, fn -> Config.args([{[:projects, "a.b"], "x"}]) end
+  end
+
+  test "a folder's path goes in the value, as a quoted key of an inline table" do
+    assert Config.args([{[:projects], %{"/srv/a b.c" => %{trust_level: "trusted"}}}]) ==
+             ["-c", ~s(projects={"/srv/a b.c" = {trust_level = "trusted"}})]
   end
 
   test "args/1 gives a -c for each setting" do
