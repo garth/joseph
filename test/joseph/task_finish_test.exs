@@ -390,6 +390,34 @@ defmodule Joseph.TaskFinishTest do
     end
   end
 
+  describe "a gh that hangs" do
+    test "is given up on at gh_timeout and changes nothing",
+         %{coordinator: coordinator, base: base} = context do
+      add_remote(context)
+      gh = Path.join(base, "gh")
+      File.write!(gh, "#!/bin/sh\nexec sleep 30\n")
+      File.chmod!(gh, 0o755)
+      Application.put_env(:joseph, :gh, gh)
+      Application.put_env(:joseph, :gh_timeout, 500)
+
+      on_exit(fn ->
+        Application.put_env(:joseph, :gh, false)
+        Application.delete_env(:joseph, :gh_timeout)
+      end)
+
+      {task, workspace} = repo_task(coordinator)
+      commit(workspace)
+      push(workspace)
+
+      started = System.monotonic_time(:millisecond)
+
+      assert {:ok, %Session{status: "completed", pr_url: nil}} =
+               Tasks.complete_task(task, %{outcome: "done"})
+
+      assert System.monotonic_time(:millisecond) - started < 15_000
+    end
+  end
+
   describe "the standing rule" do
     test "a worker in a repository is told how to finish", %{coordinator: coordinator} do
       {task, _workspace} = repo_task(coordinator)
