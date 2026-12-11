@@ -64,6 +64,21 @@ class Server(address: String) {
         return if (index >= 0) parts[0] to index else null
     }
 
+    /**
+     * What a page may capture, of the [resources] it asks for: the
+     * microphone, for dictation, and only for the server's own pages.
+     * Nothing else (the camera, protected media, MIDI) is granted.
+     */
+    fun capture(pageOrigin: String?, resources: Array<String>): Array<String> {
+        val from = try {
+            pageOrigin?.let { originOf(URI(it)) }
+        } catch (_: URISyntaxException) {
+            null
+        }
+        if (from != origin) return emptyArray()
+        return resources.filter { it == AUDIO_CAPTURE }.toTypedArray()
+    }
+
     private fun originOf(uri: URI): String? {
         val scheme = uri.scheme?.lowercase() ?: return null
         val host = uri.host?.lowercase() ?: return null
@@ -79,6 +94,9 @@ class Server(address: String) {
     companion object {
         /** No page of the server's begins like this. */
         const val SHARE_PATH = "/.joseph-app/share/"
+
+        /** `PermissionRequest.RESOURCE_AUDIO_CAPTURE`, spelled out so this file needs no Android. */
+        const val AUDIO_CAPTURE = "android.webkit.resource.AUDIO_CAPTURE"
 
         /** Added to the browser's name for itself, so the server can tell the app from a browser. */
         fun userAgent(browser: String, version: String): String = "$browser JosephAndroid/$version"

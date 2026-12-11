@@ -1,9 +1,11 @@
 package io.github.garth.joseph
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.MediaStore
@@ -12,6 +14,7 @@ import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.webkit.CookieManager
+import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -52,6 +55,8 @@ import java.time.format.DateTimeFormatter
  *   * The attach button offers the camera beside the phone's files.
  *   * Other apps can share files and text to Joseph (see [Share]).
  *   * Downloads are saved by the app itself (see [Downloads]).
+ *   * The server's pages may use the microphone, for dictation. Android
+ *     asks the user the first time.
  *
  * Whom the app trusts is in the network security configuration, which the
  * build writes from the server's address and its CA (app/build.gradle.kts).
@@ -83,6 +88,15 @@ class MainActivity : ComponentActivity() {
     private var page: JavaScriptReplyProxy? = null
 
     private val choosing = registerForActivityResult(ActivityResultContracts.StartActivityForResult(), ::chosen)
+
+    /** A page's request for the microphone, while Android asks the user. */
+    private var listening: PermissionRequest? = null
+
+    private val askingForMicrophone = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val request = listening ?: return@registerForActivityResult
+        listening = null
+        if (granted) request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) else request.deny()
+    }
 
     private val back = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() = web.goBack()
@@ -164,6 +178,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        // A page waiting on Android's microphone dialog is answered, or its
+        // getUserMedia would never settle after a rotation.
+        listening?.deny()
+        listening = null
         chooser?.onReceiveValue(null)
         chooser = null
         web.destroy()
@@ -317,6 +335,28 @@ class MainActivity : ComponentActivity() {
     }
 
     private inner class Chrome : WebChromeClient() {
+        // getUserMedia in the page. Only the microphone, and only for the
+        // server's own pages; Android's own permission is asked for first
+        // if the app does not have it yet.
+        override fun onPermissionRequest(request: PermissionRequest) {
+            val allowed = server.capture(request.origin?.toString(), request.resources)
+            if (allowed.isEmpty()) {
+                request.deny()
+                return
+            }
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                request.grant(allowed)
+                return
+            }
+            listening?.deny()
+            listening = request
+            askingForMicrophone.launch(Manifest.permission.RECORD_AUDIO)
+        }
+
+        override fun onPermissionRequestCanceled(request: PermissionRequest) {
+            if (listening == request) listening = null
+        }
+
         override fun onShowFileChooser(
             view: WebView,
             callback: ValueCallback<Array<Uri>>,

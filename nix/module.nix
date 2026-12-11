@@ -8,6 +8,7 @@
   config,
   lib,
   pkgs,
+  utils,
   ...
 }:
 
@@ -75,6 +76,60 @@ let
         '';
       };
     };
+  };
+
+  dictation = cfg.dictation;
+  localModel = dictation.enable && dictation.correction.backend == "local";
+
+  # One second of silence, 16 kHz mono 16-bit, for whisper-server's warm-up.
+  silence = pkgs.runCommand "joseph-silence.wav" { } ''
+    {
+      printf 'RIFF\x24\x7d\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00'
+      printf '\x80\x3e\x00\x00\x00\x7d\x00\x00\x02\x00\x10\x00data\x00\x7d\x00\x00'
+      head -c 32000 /dev/zero
+    } > $out
+  '';
+
+  # What both engines share: their own user, loopback only, the GPU's
+  # render node and nothing else of /dev, and Mesa's compiled shaders kept
+  # in the cache directory, so a restart does not compile them again
+  # (8.5 s for whisper large-v3-turbo on a Radeon 680M).
+  engine = name: {
+    DynamicUser = true;
+    SupplementaryGroups = lib.optional dictation.gpu "render";
+    PrivateDevices = !dictation.gpu;
+    DevicePolicy = "closed";
+    DeviceAllow = lib.optional dictation.gpu "char-drm rw";
+    CacheDirectory = name;
+    Environment = [
+      "XDG_CACHE_HOME=%C/${name}"
+      "MESA_SHADER_CACHE_DIR=%C/${name}/mesa"
+    ];
+    ProtectSystem = "strict";
+    ProtectHome = true;
+    PrivateTmp = true;
+    PrivateUsers = false;
+    NoNewPrivileges = true;
+    ProtectKernelTunables = true;
+    ProtectKernelModules = true;
+    ProtectKernelLogs = true;
+    ProtectControlGroups = true;
+    ProtectClock = true;
+    ProtectHostname = true;
+    RestrictNamespaces = true;
+    RestrictRealtime = true;
+    RestrictSUIDSGID = true;
+    LockPersonality = true;
+    RestrictAddressFamilies = [
+      "AF_INET"
+      "AF_INET6"
+      "AF_UNIX"
+    ];
+    IPAddressAllow = [ "localhost" ];
+    IPAddressDeny = "any";
+    Restart = "on-failure";
+    RestartSec = 5;
+    Nice = 5;
   };
 
   start = pkgs.writeShellScript "joseph-start" ''
@@ -298,6 +353,133 @@ in
       description = "Packages added to the PATH of the server and its agents.";
     };
 
+    dictation = {
+      enable = mkEnableOption ''
+        dictation in the message box: speech to text with whisper.cpp,
+        and a local model that checks doubtful corrections. See
+        docs/dictation.md for the hardware it needs. It adds the units
+        `joseph-whisper` and, with the local correction backend,
+        `joseph-llm`
+      '';
+
+      gpu = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Run the engines on the GPU through Vulkan. This needs a GPU with
+          a Vulkan 1.2 driver and sets `hardware.graphics.enable`. With
+          `false` both run on the CPU, about three times slower.
+        '';
+      };
+
+      threads = mkOption {
+        type = types.ints.positive;
+        default = 4;
+        description = "CPU threads for each engine.";
+      };
+
+      maxSeconds = mkOption {
+        type = types.ints.positive;
+        default = 120;
+        description = "The longest dictation, in seconds.";
+      };
+
+      whisper = {
+        package = mkOption {
+          type = types.package;
+          default = if dictation.gpu then pkgs.whisper-cpp-vulkan else pkgs.whisper-cpp;
+          defaultText = lib.literalExpression "if gpu then pkgs.whisper-cpp-vulkan else pkgs.whisper-cpp";
+          description = "The whisper.cpp package with `whisper-server`.";
+        };
+        model = mkOption {
+          type = types.path;
+          default = pkgs.fetchurl {
+            name = "ggml-large-v3-turbo-q5_0.bin";
+            url = "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo-q5_0.bin";
+            hash = "sha256-OUIhcJzVrR9AxG5gMcphvOiJMebgiMGIKUxtWlX/p+I=";
+          };
+          defaultText = lib.literalMD "whisper large-v3-turbo, q5_0 (574 MB), pinned to a Hugging Face revision";
+          description = "The Whisper model in ggml format.";
+        };
+        port = mkOption {
+          type = types.port;
+          default = 8781;
+          description = "The port `whisper-server` listens on, on 127.0.0.1.";
+        };
+        extraArgs = mkOption {
+          type = types.listOf types.str;
+          default = [ ];
+          description = "Further arguments for `whisper-server`.";
+        };
+      };
+
+      correction = {
+        backend = mkOption {
+          type = types.enum [
+            "off"
+            "matcher"
+            "local"
+          ];
+          default = "local";
+          description = ''
+            How the transcript is corrected. `matcher` is the glossary
+            matcher inside the server alone; `local` adds a small model
+            under `llama-server` that answers yes or no on the matcher's
+            doubtful candidates. Nothing leaves the machine either way.
+          '';
+        };
+
+        claude = mkOption {
+          type = types.bool;
+          default = false;
+          description = ''
+            An extra pass through Claude, which sends the transcript and
+            its context to Anthropic. Not built yet; it is off and stays
+            off until it is.
+          '';
+        };
+
+        local = {
+          package = mkOption {
+            type = types.package;
+            default = if dictation.gpu then pkgs.llama-cpp-vulkan else pkgs.llama-cpp;
+            defaultText = lib.literalExpression "if gpu then pkgs.llama-cpp-vulkan else pkgs.llama-cpp";
+            description = "The llama.cpp package with `llama-server`.";
+          };
+          model = mkOption {
+            type = types.path;
+            default = pkgs.fetchurl {
+              name = "Qwen3.5-4B-Q4_K_M.gguf";
+              url = "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf";
+              hash = "sha256-AP55hv9fa0Y+YkVYIRRgSdtvkxNgOTinCADR+2nvEaQ=";
+            };
+            defaultText = lib.literalMD "Qwen3.5-4B, Q4_K_M (2.7 GB), pinned to a Hugging Face revision";
+            description = "The instruction model in GGUF format.";
+          };
+          port = mkOption {
+            type = types.port;
+            default = 8782;
+            description = "The port `llama-server` listens on, on 127.0.0.1.";
+          };
+          idleUnloadSeconds = mkOption {
+            type = types.int;
+            default = 900;
+            description = ''
+              Seconds without a request after which `llama-server` frees
+              the model's memory (3.4 GB for the default model). Opening the
+              microphone loads it again, which takes about 2 s. `-1` keeps
+              it loaded.
+            '';
+          };
+          extraArgs = mkOption {
+            type = types.listOf types.str;
+            default = [ ];
+            description = "Further arguments for `llama-server`.";
+          };
+        };
+      };
+    };
+
     environment = mkOption {
       type = types.attrsOf types.str;
       default = { };
@@ -316,83 +498,210 @@ in
     };
   };
 
-  config = mkIf cfg.enable {
-    users.users = mkIf (cfg.user == "joseph") {
-      joseph = {
-        isSystemUser = true;
-        group = cfg.group;
-        home = "/var/lib/joseph";
-        shell = pkgs.bashInteractive;
-      };
-    };
+  config = mkIf cfg.enable (
+    lib.mkMerge [
+      {
+        users.users = mkIf (cfg.user == "joseph") {
+          joseph = {
+            isSystemUser = true;
+            group = cfg.group;
+            home = "/var/lib/joseph";
+            shell = pkgs.bashInteractive;
+          };
+        };
 
-    users.groups = mkIf (cfg.group == "joseph") { joseph = { }; };
+        users.groups = mkIf (cfg.group == "joseph") { joseph = { }; };
 
-    # `joseph login` for a person at a terminal. It talks to the server's
-    # socket, which only the user the server runs as can open, so run it
-    # as that user: `sudo -u joseph joseph login` with the default account.
-    environment.systemPackages = [
-      (pkgs.writeShellScriptBin "joseph" ''
-        export JOSEPH_MCP_SOCKET="''${JOSEPH_MCP_SOCKET:-/run/joseph/mcp.sock}"
-        exec ${cfg.package}/bin/joseph "$@"
-      '')
-    ];
+        # `joseph login` for a person at a terminal. It talks to the server's
+        # socket, which only the user the server runs as can open, so run it
+        # as that user: `sudo -u joseph joseph login` with the default account.
+        environment.systemPackages = [
+          (pkgs.writeShellScriptBin "joseph" ''
+            export JOSEPH_MCP_SOCKET="''${JOSEPH_MCP_SOCKET:-/run/joseph/mcp.sock}"
+            exec ${cfg.package}/bin/joseph "$@"
+          '')
+        ];
 
-    systemd.services.joseph = {
-      description = "Joseph";
-      wantedBy = [ "multi-user.target" ];
-      after = [ "network.target" ];
+        systemd.services.joseph = {
+          description = "Joseph";
+          wantedBy = [ "multi-user.target" ];
+          after = [ "network.target" ];
 
-      path = [
-        pkgs.tmux
-        pkgs.git
-        pkgs.coreutils
-      ]
-      ++ cfg.extraPackages;
+          path = [
+            pkgs.tmux
+            pkgs.git
+            pkgs.coreutils
+          ]
+          ++ cfg.extraPackages;
 
-      environment = {
-        PHX_SERVER = "true";
-        PHX_HOST = cfg.host;
-        PORT = toString cfg.port;
-        JOSEPH_LISTEN_ADDRESS = cfg.listenAddress;
-        JOSEPH_ORIGINS = lib.concatStringsSep "," cfg.origins;
-        DATABASE_PATH = cfg.paths.database;
-        JOSEPH_SCRATCH_DIR = cfg.paths.scratch;
-        JOSEPH_WORKSPACES_DIR = cfg.paths.workspaces;
-        JOSEPH_FILES_DIR = cfg.paths.files;
-        JOSEPH_UPLOADS_DIR = cfg.paths.uploads;
-        JOSEPH_VAULT_DIR = cfg.paths.vault;
-        JOSEPH_CONFIG_DIR = cfg.paths.config;
-        JOSEPH_RUNTIME_DIR = "/run/joseph/sessions";
-        JOSEPH_MCP_SOCKET = "/run/joseph/mcp.sock";
-        JOSEPH_CLI = "${cfg.package}/bin/joseph";
-        JOSEPH_REPOS = repos;
-        JOSEPH_REPO_MODES = repoModes;
-        RELEASE_TMP = "/run/joseph/release";
-        RELEASE_DISTRIBUTION = "none";
-        LANG = "C.UTF-8";
+          environment = {
+            PHX_SERVER = "true";
+            PHX_HOST = cfg.host;
+            PORT = toString cfg.port;
+            JOSEPH_LISTEN_ADDRESS = cfg.listenAddress;
+            JOSEPH_ORIGINS = lib.concatStringsSep "," cfg.origins;
+            DATABASE_PATH = cfg.paths.database;
+            JOSEPH_SCRATCH_DIR = cfg.paths.scratch;
+            JOSEPH_WORKSPACES_DIR = cfg.paths.workspaces;
+            JOSEPH_FILES_DIR = cfg.paths.files;
+            JOSEPH_UPLOADS_DIR = cfg.paths.uploads;
+            JOSEPH_VAULT_DIR = cfg.paths.vault;
+            JOSEPH_CONFIG_DIR = cfg.paths.config;
+            JOSEPH_RUNTIME_DIR = "/run/joseph/sessions";
+            JOSEPH_MCP_SOCKET = "/run/joseph/mcp.sock";
+            JOSEPH_CLI = "${cfg.package}/bin/joseph";
+            JOSEPH_REPOS = repos;
+            JOSEPH_REPO_MODES = repoModes;
+            RELEASE_TMP = "/run/joseph/release";
+            RELEASE_DISTRIBUTION = "none";
+            LANG = "C.UTF-8";
+          }
+          // lib.optionalAttrs (cfg.pushContact != null) { JOSEPH_PUSH_CONTACT = cfg.pushContact; }
+          // lib.optionalAttrs (cfg.url != null) { JOSEPH_URL = cfg.url; }
+          // cfg.environment;
+
+          serviceConfig = {
+            ExecStart = start;
+            User = cfg.user;
+            Group = cfg.group;
+            StateDirectory = "joseph";
+            StateDirectoryMode = "0750";
+            RuntimeDirectory = "joseph";
+            RuntimeDirectoryMode = "0700";
+            # Agents that outlive a restart still read their files here.
+            RuntimeDirectoryPreserve = "yes";
+            WorkingDirectory = "%S/joseph";
+            Restart = "on-failure";
+            RestartSec = 5;
+            # Stopping the server leaves the agents running in tmux; the server
+            # finds them again when it starts.
+            KillMode = "process";
+          };
+        };
       }
-      // lib.optionalAttrs (cfg.pushContact != null) { JOSEPH_PUSH_CONTACT = cfg.pushContact; }
-      // lib.optionalAttrs (cfg.url != null) { JOSEPH_URL = cfg.url; }
-      // cfg.environment;
 
-      serviceConfig = {
-        ExecStart = start;
-        User = cfg.user;
-        Group = cfg.group;
-        StateDirectory = "joseph";
-        StateDirectoryMode = "0750";
-        RuntimeDirectory = "joseph";
-        RuntimeDirectoryMode = "0700";
-        # Agents that outlive a restart still read their files here.
-        RuntimeDirectoryPreserve = "yes";
-        WorkingDirectory = "%S/joseph";
-        Restart = "on-failure";
-        RestartSec = 5;
-        # Stopping the server leaves the agents running in tmux; the server
-        # finds them again when it starts.
-        KillMode = "process";
-      };
-    };
-  };
+      (mkIf dictation.enable {
+        # Mesa's Vulkan drivers in /run/opengl-driver, where the Vulkan loader
+        # looks for them.
+        hardware.graphics.enable = mkIf dictation.gpu (lib.mkDefault true);
+
+        systemd.services.joseph-whisper = {
+          description = "Joseph dictation: whisper.cpp server";
+          wantedBy = [ "multi-user.target" ];
+          after = [ "network.target" ];
+          serviceConfig = engine "joseph-whisper" // {
+            ExecStart = utils.escapeSystemdExecArgs (
+              [
+                "${dictation.whisper.package}/bin/whisper-server"
+                "--model"
+                dictation.whisper.model
+                "--host"
+                "127.0.0.1"
+                "--port"
+                (toString dictation.whisper.port)
+                "--threads"
+                (toString dictation.threads)
+              ]
+              ++ dictation.whisper.extraArgs
+            );
+            # Compiles the shaders before the first dictation needs them.
+            ExecStartPost = utils.escapeSystemdExecArgs [
+              "${pkgs.curl}/bin/curl"
+              "-sf"
+              "-o"
+              "/dev/null"
+              "--retry"
+              "60"
+              "--retry-connrefused"
+              "--retry-delay"
+              "1"
+              "-F"
+              "file=@${silence}"
+              "-F"
+              "response_format=json"
+              "http://127.0.0.1:${toString dictation.whisper.port}/inference"
+            ];
+            TimeoutStartSec = 300;
+            MemoryMax = "3G";
+          };
+        };
+
+        systemd.services.joseph-llm = mkIf localModel {
+          description = "Joseph dictation: local correction model (llama.cpp)";
+          wantedBy = [ "multi-user.target" ];
+          after = [ "network.target" ];
+          serviceConfig = engine "joseph-llm" // {
+            ExecStart = utils.escapeSystemdExecArgs (
+              [
+                "${dictation.correction.local.package}/bin/llama-server"
+                "--model"
+                dictation.correction.local.model
+                "--host"
+                "127.0.0.1"
+                "--port"
+                (toString dictation.correction.local.port)
+                "--n-gpu-layers"
+                (if dictation.gpu then "99" else "0")
+                "--ctx-size"
+                "4096"
+                "--parallel"
+                "1"
+                "--threads"
+                (toString dictation.threads)
+                "--reasoning"
+                "off"
+                "--no-webui"
+            # /slots would show a dictation's prompt to any local process.
+            "--no-slots"
+            # Qwen3.5-4B on Vulkan (Radeon 680M) turned to NaN output after 15
+            # to 45 requests and stayed so until a restart. With the prompt
+            # cache and its checkpoints off it lasted about 140 requests
+            # before it did. Each request then reads its whole prompt again,
+            # about 0.15 s more.
+            "--cache-ram"
+            "0"
+            "--ctx-checkpoints"
+            "0"
+            "--no-cache-prompt"
+                "--sleep-idle-seconds"
+                (toString dictation.correction.local.idleUnloadSeconds)
+              ]
+              ++ dictation.correction.local.extraArgs
+            );
+            # Compiles the shaders and fills the prompt cache before the first
+            # dictation needs them.
+            ExecStartPost = utils.escapeSystemdExecArgs [
+              "${pkgs.curl}/bin/curl"
+              "-sf"
+              "-o"
+              "/dev/null"
+              "--retry"
+              "60"
+              "--retry-connrefused"
+              "--retry-delay"
+              "1"
+              "-H"
+              "Content-Type: application/json"
+              "-d"
+              ''{"messages":[{"role":"user","content":"ok"}],"max_tokens":1}''
+              "http://127.0.0.1:${toString dictation.correction.local.port}/v1/chat/completions"
+            ];
+            TimeoutStartSec = 300;
+            MemoryMax = "6G";
+          };
+        };
+
+        # The server finds the engines here.
+        systemd.services.joseph.environment = {
+          JOSEPH_WHISPER_URL = "http://127.0.0.1:${toString dictation.whisper.port}";
+          JOSEPH_DICTATION_CORRECTION = dictation.correction.backend;
+          JOSEPH_DICTATION_CLAUDE = lib.boolToString dictation.correction.claude;
+          JOSEPH_DICTATION_MAX_SECONDS = toString dictation.maxSeconds;
+        }
+        // lib.optionalAttrs localModel {
+          JOSEPH_LLM_URL = "http://127.0.0.1:${toString dictation.correction.local.port}";
+        };
+      })
+    ]
+  );
 }

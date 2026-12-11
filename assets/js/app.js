@@ -32,6 +32,7 @@ import {Notifications, registerServiceWorker} from "./notifications"
 import {watchViewport} from "./viewport"
 import {GlassRefract} from "./glass"
 import {Underlay} from "./underlay"
+import {Dictation} from "./dictation"
 import {watchAndroid} from "./android"
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
@@ -39,7 +40,7 @@ const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   // A function, so that the time zone is read again at each connection.
   params: () => ({_csrf_token: csrfToken, time_zone: timeZone()}),
-  hooks: {...colocatedHooks, ScrollBottom, Composer, ImageViewer, LocalTime, Elapsed, NoteAge, Visibility, Notifications, ZonePicker, Activity, TaskSearch, Attach, GlassRefract, Underlay, Terminal: TerminalHook},
+  hooks: {...colocatedHooks, ScrollBottom, Composer, ImageViewer, LocalTime, Elapsed, NoteAge, Visibility, Notifications, ZonePicker, Activity, TaskSearch, Attach, GlassRefract, Underlay, Dictation, Terminal: TerminalHook},
 })
 
 // Show progress bar on live navigation and form submits
