@@ -55,12 +55,13 @@ let
           How tasks work on the repository.
 
           `branch`: every task gets a branch of its own in a worktree of
-          the checkout, pushes the branch and opens a pull request. Tasks
+          the checkout, pushes the branch and, unless
+          `workspaces.repo_finish` says otherwise, opens a pull request. Tasks
           cannot work on the default branch. Use it for a repository
           whose changes should all be reviewed.
 
           `direct`: every task works on the default branch, one task at a
-          time, in a clone that Joseph keeps under `paths.workspaces`.
+          time, in a clone that the server keeps under `paths.workspaces`.
           The clone is brought up to date with the remote before each
           task starts, and the task commits and pushes to the default
           branch, with no pull request. Use it for a repository where
@@ -128,7 +129,8 @@ let
   '';
 
   # What both engines share: their own user, loopback only, the GPU's
-  # render node and nothing else of /dev, and Mesa's compiled shaders kept
+  # render node and nothing else of /dev (joseph-llm under ROCm adds
+  # /dev/kfd), and Mesa's compiled shaders kept
   # in the cache directory, so a restart does not compile them again
   # (8.5 s for whisper large-v3-turbo on a Radeon 680M).
   engine = name: {
@@ -262,7 +264,8 @@ in
       description = ''
         The address browsers use for the web app, when that is not
         `http://<host>:<port>`: for example behind a reverse proxy that
-        handles HTTPS. Login links are made from it.
+        handles HTTPS. Login links and the addresses of tasks' files
+        areas are made from it.
       '';
     };
 
@@ -319,8 +322,9 @@ in
         type = types.path;
         default = "/var/lib/joseph/vault";
         description = ''
-          The vault: what is worth keeping (named workspaces, artefacts
-          and schedules), each kind in a folder of its own. Point a sync
+          The vault: what is worth keeping (named workspaces, artefacts,
+          schedules, and dictation's glossary and the words it has
+          learned), each kind in a folder of its own. Point a sync
           or backup tool at it.
         '';
       };
@@ -501,9 +505,11 @@ in
         type = types.bool;
         default = true;
         description = ''
-          Run the engines on the GPU through Vulkan. This needs a GPU with
-          a Vulkan 1.2 driver and sets `hardware.graphics.enable`. With
-          `false` both run on the CPU, about three times slower.
+          Run the engines on the GPU through Vulkan (or the local model
+          through ROCm, with `correction.local.rocm`). This needs a GPU
+          with a Vulkan 1.2 driver and sets `hardware.graphics.enable`.
+          With `false` every engine runs on the CPU, Whisper about three
+          times slower.
         '';
       };
 
@@ -569,9 +575,9 @@ in
           defaultText = lib.literalMD "whisper base.en (148 MB), pinned to a Hugging Face revision";
           description = ''
             The Whisper model for live text. It runs about once a second
-            while the user speaks, so it must be fast: base.en takes 0.1 to
-            0.2 s a pass on a Radeon 680M. small.en is more accurate and two
-            to three times slower, and holds up the final text a little more
+            while the user speaks, so it must be fast: base.en takes about
+            0.2 s a pass on a Radeon 680M. small.en is more accurate and
+            took 0.3 to 0.5 s, and holds up the final text a little more
             when a pass overlaps it.
           '';
         };
@@ -601,7 +607,8 @@ in
           ];
           default = "local";
           description = ''
-            How the transcript is corrected. `matcher` is the glossary
+            How the transcript is corrected. `off` leaves Whisper's text
+            as it is. `matcher` is the glossary
             matcher inside the server alone; `local` adds a small model
             under `llama-server` that answers yes or no on the matcher's
             doubtful candidates. Nothing leaves the machine either way.
@@ -628,7 +635,7 @@ in
                 pkgs.llama-cpp-rocm
               else
                 pkgs.llama-cpp-vulkan;
-            defaultText = lib.literalExpression "llama-cpp-rocm with rocm, llama-cpp-vulkan with gpu, else llama-cpp";
+            defaultText = lib.literalExpression "llama-cpp-rocm with gpu and rocm, llama-cpp-vulkan with gpu, else llama-cpp";
             description = "The llama.cpp package with `llama-server`.";
           };
           model = mkOption {
@@ -650,12 +657,13 @@ in
             type = types.bool;
             default = false;
             description = ''
-              Run the local model with llama.cpp's ROCm build rather than
-              Vulkan, for an AMD GPU, where it is recommended. On the Radeon
-              680M, Vulkan turned Qwen3.5-4B to NaN output after 15 to 140
-              requests, until a restart, and ROCm did not in 260. It adds about 2 GB to the store and
-              gives the unit /dev/kfd. The 680M (gfx1035) is not on AMD's
-              list for ROCm, but worked.
+              With `gpu`, run the local model with llama.cpp's ROCm build
+              rather than Vulkan, for an AMD GPU, where it is recommended.
+              On the Radeon 680M, Vulkan turned Qwen3.5-4B to NaN output
+              after 15 to 140 requests, until a restart, and ROCm did not
+              in 260. It adds about 2 GB to the store and gives the unit
+              /dev/kfd. The 680M (gfx1035) is not on AMD's list for ROCm,
+              but worked.
             '';
           };
           idleUnloadSeconds = mkOption {
