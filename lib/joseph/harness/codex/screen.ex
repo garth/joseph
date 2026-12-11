@@ -54,6 +54,21 @@ defmodule Joseph.Harness.Codex.Screen do
     end
   end
 
+  @doc """
+  The text in the prompt when it holds a draft of one line, with the
+  marker taken off and the ends trimmed, and `nil` otherwise.
+  """
+  def draft(screen) when is_binary(screen) do
+    lines = screen |> String.split("\n") |> Enum.map(&String.trim_trailing/1)
+
+    with :draft <- state(screen),
+         [line] <- prompt_box(lines) do
+      line |> String.replace(@faint, "") |> plain() |> drop_marker() |> String.trim()
+    else
+      _ -> nil
+    end
+  end
+
   # The answer a dialog has marked: `› 1. Trust and continue`, or
   # `> 1. Sign in with ChatGPT` on the sign-in screen.
   @chosen ~r/^\s*[›>]\s*\d+\.\s+\S/u

@@ -142,8 +142,11 @@ defmodule Joseph.Harness.ClaudeCodeTest do
     assert settings["wheelScrollAccelerationEnabled"] == false
 
     assert Map.keys(settings["hooks"]) ==
-             ~w(Notification PermissionRequest PostCompact PreToolUse SessionStart Stop
+             ~w(Notification PermissionRequest PostCompact PreCompact PreToolUse SessionStart Stop
                 StopFailure UserPromptSubmit)
+
+    assert [%{"hooks" => [%{"command" => "'/opt/joseph/bin/joseph' signal compacting"}]}] =
+             settings["hooks"]["PreCompact"]
 
     assert [%{"hooks" => [%{"command" => "'/opt/joseph/bin/joseph' signal compacted"}]}] =
              settings["hooks"]["PostCompact"]

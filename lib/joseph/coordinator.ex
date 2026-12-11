@@ -78,9 +78,19 @@ defmodule Joseph.Coordinator do
   costs less. While Joseph is in a turn, the compaction waits for it to
   end. See `Joseph.Sessions.compact/2` for what comes back; `{:error,
   :no_session}` when Joseph has no session in use.
+
+  `meta` may name the conversation the user saw, as `:session_id`; when
+  that is no longer the one in use (it was reset from another device,
+  say), nothing is compacted and the answer is `{:error,
+  :conversation_changed}`.
   """
   def compact(meta \\ %{}) do
+    {expected, meta} = Map.pop(meta, :session_id)
+
     case Sessions.coordinator() do
+      %Session{id: id} when expected != nil and id != expected ->
+        {:error, :conversation_changed}
+
       %Session{id: id} ->
         Sessions.compact(
           id,
@@ -91,6 +101,16 @@ defmodule Joseph.Coordinator do
         {:error, :no_session}
     end
   end
+
+  @old_hooks "This conversation began before the server could compact one. Reset the " <>
+               "conversation to use Compact."
+
+  @doc """
+  Why the conversation cannot be compacted, in words for the user, when
+  Joseph's agent was launched before the server could follow a
+  compaction.
+  """
+  def old_hooks_reason, do: @old_hooks
 
   @doc """
   `nil` when Joseph's conversation can be compacted, and otherwise why
@@ -103,6 +123,9 @@ defmodule Joseph.Coordinator do
 
       not Joseph.Harness.compact?(harness) ->
         "The #{harness} harness cannot compact a conversation."
+
+      Sessions.hooks_version(session.id) < Joseph.Harness.hooks_version() ->
+        @old_hooks
 
       true ->
         nil

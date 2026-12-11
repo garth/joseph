@@ -13,7 +13,8 @@ defmodule Joseph.Harness.Codex do
       command line
     * hooks that run `joseph signal` at turn boundaries: `SessionStart`
       (`ready`), `UserPromptSubmit` (`turn_started`), `Stop`
-      (`turn_ended`) and `PostCompact` (`compacted`), and `PermissionRequest`, which runs
+      (`turn_ended`), `PreCompact` (`compacting`) and `PostCompact`
+      (`compacted`), and `PermissionRequest`, which runs
       `joseph permission` as Claude Code's hook of that name does.
       Codex runs hooks it has not been told to trust only with
       `--dangerously-bypass-hook-trust`, so the adapter passes that flag
@@ -101,6 +102,7 @@ defmodule Joseph.Harness.Codex do
     "SessionStart" => "ready",
     "UserPromptSubmit" => "turn_started",
     "Stop" => "turn_ended",
+    "PreCompact" => "compacting",
     "PostCompact" => "compacted"
   }
 
@@ -209,15 +211,21 @@ defmodule Joseph.Harness.Codex do
 
   # Codex's `/compact` takes no instructions: text after it is sent to the
   # model as an ordinary message. So the command goes alone, at the empty
-  # prompt only. It runs no `UserPromptSubmit` or `Stop`, and the
-  # `PostCompact` hook says it is done.
+  # prompt only. It runs no `UserPromptSubmit` or `Stop`; the `PreCompact`
+  # hook says it has begun and the `PostCompact` hook that it is done.
+  # Codex shows its prompt while a turn runs too, and turns `/compact`
+  # down then ("'/compact' is disabled while a task is in progress."),
+  # which is why the server waits for `compacting` and asks again when it
+  # does not come. A command Codex turned down stays in its prompt, so
+  # asking again then is pressing Enter on it.
   @impl true
   def compact(session, _instructions) do
     case Tmux.capture(session, escapes: true) do
       {:ok, screen} ->
-        case Screen.state(screen) do
-          :prompt -> send(session, "/compact")
-          other -> {:error, {:not_at_prompt, other}}
+        case {Screen.state(screen), Screen.draft(screen)} do
+          {:prompt, _draft} -> send(session, "/compact")
+          {:draft, "/compact"} -> Tmux.send_key(session, "Enter")
+          {other, _draft} -> {:error, {:not_at_prompt, other}}
         end
 
       {:error, reason} ->

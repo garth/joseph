@@ -219,8 +219,8 @@ defmodule Joseph.Harness do
   What a signal from the harness means to the server. A harness's hooks
   can send signals of its own, and this turns one into a signal the
   server knows (`ready`, `turn_started`, `turn_ended`, `turn_failed`,
-  `notification` or `compacted`) with its data, or drops it with `:ignore`. Without this
-  callback every signal is taken as it comes.
+  `notification`, `compacting` or `compacted`) with its data, or drops it
+  with `:ignore`. Without this callback every signal is taken as it comes.
   """
   @callback signal(Session.t(), event :: String.t(), data :: map() | nil) ::
               {:ok, String.t(), map() | nil} | :ignore
@@ -245,9 +245,10 @@ defmodule Joseph.Harness do
   Asks the agent, which is waiting for its next message, to compact its
   conversation: to swap its history for a summary in the same session.
   `instructions` say what the summary should keep, for a harness that
-  takes them; one that does not ignores them. The harness signals
-  `compacted` when it has finished. A harness without this callback
-  cannot be asked to compact.
+  takes them; one that does not ignores them. The harness's hooks signal
+  `compacting` when it begins and `compacted` when it has finished, and
+  the server counts the command as taken only once `compacting` comes. A
+  harness without this callback cannot be asked to compact.
   """
   @callback compact(Session.t(), instructions :: String.t() | nil) :: :ok | {:error, term()}
 
@@ -423,6 +424,20 @@ defmodule Joseph.Harness do
       _ -> {:ok, event, data}
     end
   end
+
+  # The version of the hooks the adapters install, which the server
+  # writes down each time it launches or resumes an agent. Raise it when
+  # the server comes to depend on a hook an agent launched before would
+  # not have: an agent keeps the hooks it was launched with.
+  #
+  # 1: `PreCompact` and `PostCompact` signal `compacting` and `compacted`.
+  @hooks_version 1
+
+  @doc """
+  The version of the hooks an agent launched now gets. See
+  `Joseph.Sessions.hooks_version/1` for the one a session's agent has.
+  """
+  def hooks_version, do: @hooks_version
 
   @doc "Whether the harness named `name` can compact a conversation on request."
   def compact?(name) do

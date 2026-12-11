@@ -310,42 +310,95 @@ defmodule Joseph.Sessions do
   `:device`, `:idempotency_key` and `:instructions`, what the summary
   should keep.
 
-  Returns `{:ok, :running}` once the compaction has begun, `{:ok, :queued}`
-  while it waits for the turn to end (also when one was asked for
-  already), `{:error, :not_supported}` for a harness that cannot compact
-  and `{:error, {:closed, status}}` for a session that has ended. The log
-  gets `compact_requested`, then `compact_started`, then `compacted` or
-  `compact_failed`.
+  Returns `{:ok, :running}` once the command has been typed in, `{:ok,
+  :queued}` while it waits for the turn to end (also when one was asked
+  for already). Errors: `{:error, :not_supported}` for a harness that
+  cannot compact, `{:error, :old_hooks}` for an agent launched before
+  the server could follow a compaction (see `hooks_version/1`), `{:error,
+  {:closed, status}}` for a session that has ended, and `{:error,
+  {:harness, reason}}` when the command could not be typed, in which case
+  the request has already failed.
+
+  The log gets `compact_requested`, then `compact_sent` for each time the
+  command is typed, `compact_started` when the harness says it has begun,
+  and `compacted` or `compact_failed`. Every one of them after the first
+  names the request (its `seq`) in `request`.
   """
   def compact(session_id, meta \\ %{}), do: call(session_id, {:compact, meta})
 
+  @compact_events ~w(compact_requested compact_sent compact_started compacted compact_failed)
+
   @doc """
-  Where the session's last compaction asked for stands, from its log:
-  `{:queued, requested}` while it waits for the agent,
-  `{:running, requested, started}` while the agent compacts, and `nil`
-  when none is under way. The events are the `compact_requested` and
-  `compact_started` ones.
+  Where the session's latest compaction request stands, from its log, or
+  `nil` when none is under way. A map with `request` (the
+  `compact_requested` event), `phase` (`:queued` while it waits for the
+  agent, `:sent` once the command has been typed, `:running` once the
+  harness has said it began), `sent` (the first `compact_sent` event, or
+  `nil`), `attempts` (how many times the command was typed) and
+  `status_seq` (the `status_changed` that the compaction made, or `nil`).
+
+  Only events that name the request count, so a compaction the harness
+  made of its own accord does not end one that was asked for.
   """
   def compact_state(session_id) do
-    events =
-      Repo.all(
+    requested =
+      Repo.one(
         from e in Event,
-          where:
-            e.session_id == ^session_id and
-              e.type in ["compact_requested", "compact_started", "compacted", "compact_failed"],
+          where: e.session_id == ^session_id and e.type == "compact_requested",
           order_by: [desc: e.seq],
-          limit: 2
+          limit: 1
       )
 
-    case events do
-      [%Event{type: "compact_requested"} = requested | _] ->
-        {:queued, requested}
+    with %Event{seq: seq} <- requested do
+      events =
+        Repo.all(
+          from e in Event,
+            where: e.session_id == ^session_id and e.type in @compact_events and e.seq > ^seq,
+            order_by: e.seq
+        )
+        |> Enum.filter(&(&1.payload["request"] == seq))
 
-      [%Event{type: "compact_started"} = started, %Event{type: "compact_requested"} = requested] ->
-        {:running, requested, started}
+      sent = Enum.filter(events, &(&1.type == "compact_sent"))
 
-      _ ->
-        nil
+      cond do
+        Enum.any?(events, &(&1.type in ["compacted", "compact_failed"])) ->
+          nil
+
+        true ->
+          phase =
+            cond do
+              Enum.any?(events, &(&1.type == "compact_started")) -> :running
+              sent != [] -> :sent
+              true -> :queued
+            end
+
+          %{
+            request: requested,
+            phase: phase,
+            sent: List.first(sent),
+            attempts: length(sent),
+            status_seq: Enum.find_value(sent, & &1.payload["status_seq"])
+          }
+      end
+    end
+  end
+
+  @doc """
+  The version of the hooks the session's agent was last launched or
+  resumed with (`Joseph.Harness.hooks_version/0`), from its log. `0` for
+  an agent launched before the server wrote it down.
+  """
+  def hooks_version(session_id) do
+    Repo.one(
+      from e in Event,
+        where: e.session_id == ^session_id and e.type in ["harness_started", "harness_resumed"],
+        order_by: [desc: e.seq],
+        limit: 1,
+        select: e.payload
+    )
+    |> case do
+      %{"hooks" => version} when is_integer(version) -> version
+      _ -> 0
     end
   end
 

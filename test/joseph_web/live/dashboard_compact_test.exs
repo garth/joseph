@@ -7,7 +7,9 @@ defmodule JosephWeb.DashboardCompactTest do
 
   use JosephWeb.ConnCase
 
+  import Ecto.Query
   import Phoenix.LiveViewTest
+  import Joseph.SessionHelpers, only: [create_session: 1]
 
   alias Joseph.Coordinator
   alias Joseph.Harness.Fake
@@ -42,12 +44,68 @@ defmodule JosephWeb.DashboardCompactTest do
 
     assert has_element?(view, "#coordinator-busy", "Compacting")
     assert has_element?(view, "#compact-conversation[aria-disabled='true']")
+    assert has_element?(view, "#compact-status[role='status']", "Compacting the conversation.")
 
+    :ok = Sessions.signal(session.id, "compacting", %{"trigger" => "manual"})
     :ok = Sessions.signal(session.id, "compacted", %{"trigger" => "manual"})
 
     refute has_element?(view, "#coordinator-busy")
     assert has_element?(view, "#messages [data-marker='compacted']", "Conversation compacted")
     assert has_element?(view, "#compact-conversation:not([aria-disabled])")
+    # Read out to someone who stayed on the button.
+    assert has_element?(view, "#compact-status", "Conversation compacted.")
+  end
+
+  test "names the conversation it was drawn for, and compacts no other", %{
+    conn: conn,
+    session: session
+  } do
+    {:ok, view, _html} = live(conn, ~p"/")
+    assert has_element?(view, "#compact-conversation[phx-value-session='#{session.id}']")
+
+    # Another device reset the conversation after this page drew the
+    # button.
+    view |> element("#compact-conversation") |> render_click(%{"session" => Ecto.UUID.generate()})
+    assert render(view) =~ "reset on another device"
+    refute_receive {:harness, :compact, _, _}, 50
+  end
+
+  test "a compaction started from a filtered view is seen to end", %{conn: conn, session: session} do
+    task = create_session(%{name: "fix-login"})
+    {:ok, view, _html} = live(conn, ~p"/?task=#{task.id}")
+
+    view |> element("#compact-conversation") |> render_click()
+    assert_receive {:harness, :compact, _, _}
+    :ok = Sessions.signal(session.id, "compacting", %{"trigger" => "manual"})
+    :ok = Sessions.signal(session.id, "compacted", %{"trigger" => "manual"})
+
+    assert has_element?(view, "#messages [data-marker='compacted']", "Conversation compacted")
+  end
+
+  test "a conversation that began before the server could compact says to reset", %{
+    conn: conn
+  } do
+    {:ok, _} = Coordinator.restart()
+    old = Sessions.coordinator()
+    assert_receive {:harness, :start, _, _}
+
+    # As the server before this one would have written it.
+    Joseph.Repo.update_all(
+      from(e in Joseph.Sessions.Event,
+        where: e.session_id == ^old.id and e.type == "harness_started"
+      ),
+      set: [payload: %{}]
+    )
+
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    assert has_element?(
+             view,
+             "#compact-conversation[aria-disabled='true'][title*='Reset the conversation']"
+           )
+
+    view |> element("#compact-conversation") |> render_click()
+    refute_receive {:harness, :compact, _, _}, 50
   end
 
   test "while Joseph works, waits for the turn to end", %{conn: conn, session: session} do
@@ -66,6 +124,7 @@ defmodule JosephWeb.DashboardCompactTest do
     :ok = Sessions.signal(session.id, "turn_ended")
     assert_receive {:harness, :compact, _, _}
     assert has_element?(view, "#coordinator-busy", "Compacting")
+    refute has_element?(view, "#coordinator-busy", "then compacting")
   end
 
   test "a compaction that did not happen is shown with the reason", %{
@@ -87,6 +146,12 @@ defmodule JosephWeb.DashboardCompactTest do
            )
 
     refute has_element?(view, "#coordinator-busy")
+
+    assert has_element?(
+             view,
+             "#compact-status",
+             "The conversation was not compacted: Not enough messages to compact."
+           )
   end
 
   test "a harness that cannot compact says so when the button is pressed", %{

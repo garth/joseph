@@ -58,6 +58,7 @@ defmodule JosephWeb.DashboardLive do
       |> assign(:filter, nil)
       |> assign(:hidden_count, 0)
       |> assign(:filter_status, "")
+      |> assign(:compact_announcement, "")
       |> stream_configure(:tasks, dom_id: &("task-" <> &1.session.id))
       |> stream_configure(:waiting, dom_id: &("waiting-" <> &1.session.id))
       |> stream(:messages, [])
@@ -290,6 +291,7 @@ defmodule JosephWeb.DashboardLive do
                 type="button"
                 id="compact-conversation"
                 phx-click="compact_conversation"
+                phx-value-session={@coordinator.id}
                 data-confirm={
                   !@compact_blocked &&
                     "Compact the conversation? Joseph keeps a summary of it and forgets the details, so each reply is faster and cheaper. Tasks are not affected. If Joseph is working, this waits until it finishes."
@@ -340,6 +342,9 @@ defmodule JosephWeb.DashboardLive do
           </div>
           <%!-- Read out when the filter changes. --%>
           <p id="conversation-filter-status" role="status" class="sr-only">{@filter_status}</p>
+          <%!-- Read out as a compaction of the conversation starts and ends,
+          for someone who stays on the button. --%>
+          <p id="compact-status" role="status" class="sr-only">{@compact_announcement}</p>
 
           <%!-- The list is as tall as the page. It reaches a little past the
           conversation's sides (and to the screen's edges on a phone), so
@@ -1389,11 +1394,15 @@ defmodule JosephWeb.DashboardLive do
     {:noreply, load_coordinator(socket)}
   end
 
-  def handle_event("compact_conversation", _params, socket) do
+  # The button names the conversation it was drawn for, so a press that
+  # comes after another device reset the conversation compacts nothing.
+  def handle_event("compact_conversation", params, socket) do
     socket =
       case socket.assigns.compact_blocked do
         nil ->
-          case Coordinator.compact(%{device: socket.assigns.current_device.id}) do
+          meta = %{device: socket.assigns.current_device.id, session_id: params["session"]}
+
+          case Coordinator.compact(meta) do
             {:ok, :queued} ->
               put_flash(socket, :info, "Joseph will compact the conversation when it finishes.")
 
@@ -1455,7 +1464,7 @@ defmodule JosephWeb.DashboardLive do
     {:noreply, socket}
   end
 
-  @compact_events ~w(compact_requested compact_started compacted compact_failed)
+  @compact_events ~w(compact_requested compact_sent compact_started compacted compact_failed)
 
   # A new session for Joseph replaces the conversation; events of the current one
   # add to it.
@@ -1490,7 +1499,9 @@ defmodule JosephWeb.DashboardLive do
         do: load_coordinator(socket, false),
         else: socket
 
-    if event.type in @compact_events, do: load_compact(socket), else: socket
+    if event.type in @compact_events,
+      do: socket |> load_compact() |> announce_compact(event),
+      else: socket
   end
 
   defp coordinator_event(socket, _event), do: socket
@@ -1704,9 +1715,9 @@ defmodule JosephWeb.DashboardLive do
 
     compact_state =
       case coordinator && Sessions.compact_state(coordinator.id) do
-        {:queued, _requested} -> :queued
-        {:running, _requested, _started} -> :running
-        _ -> nil
+        %{phase: :queued} -> :queued
+        %{phase: _sent_or_running} -> :running
+        nil -> nil
       end
 
     blocked =
@@ -1721,9 +1732,39 @@ defmodule JosephWeb.DashboardLive do
     |> assign(:compact_blocked, blocked)
   end
 
+  # What the status line under the header reads out about a compaction.
+  # The first typing of the command says it has begun; the markers say how
+  # it ended.
+  defp announce_compact(socket, event) do
+    text =
+      case {event.type, socket.assigns.compact_state} do
+        {"compact_requested", :queued} ->
+          "Joseph will compact the conversation when it finishes."
+
+        {"compact_sent", _state} ->
+          if payload(event, "attempt") in [1, ""], do: "Compacting the conversation.", else: nil
+
+        {type, _state} when type in ["compacted", "compact_failed"] ->
+          message(event, %{}).text <> "."
+
+        _ ->
+          nil
+      end
+
+    if text, do: assign(socket, :compact_announcement, text), else: socket
+  end
+
   defp compact_refusal(:not_supported), do: "Joseph's harness cannot compact a conversation."
   defp compact_refusal(:no_session), do: "Joseph is not running."
   defp compact_refusal({:closed, _status}), do: "Joseph is not running."
+  defp compact_refusal(:old_hooks), do: Coordinator.old_hooks_reason()
+
+  defp compact_refusal(:conversation_changed),
+    do: "the conversation was reset on another device. Look again before compacting."
+
+  defp compact_refusal({:harness, reason}),
+    do: "the command could not be typed in Joseph's terminal (#{inspect(reason)})."
+
   defp compact_refusal(reason), do: inspect(reason)
 
   # What the line under the conversation says while Joseph is busy.
@@ -1825,6 +1866,7 @@ defmodule JosephWeb.DashboardLive do
       case {payload(event, "reason"), payload(event, "message")} do
         {"timeout", _} -> "Compacting took too long and was given up"
         {"interrupted", _} -> "Compacting was interrupted"
+        {"not_started", _} -> "Joseph's harness did not start compacting"
         {_reason, ""} -> "The conversation was not compacted"
         {_reason, message} -> "The conversation was not compacted: #{message}"
       end
@@ -1853,8 +1895,11 @@ defmodule JosephWeb.DashboardLive do
   defp reaction(reactions, event), do: get_in(reactions, [event.seq, :emoji])
 
   # Whether a message is shown with `filter` on: every message when there
-  # is no filter, and otherwise Joseph's messages about the task.
+  # is no filter, and otherwise Joseph's messages about the task. A marker
+  # is about the whole conversation and is always shown, so a compaction
+  # started from a filtered view is seen to end.
   defp shown?(_message, nil), do: true
+  defp shown?(%{who: :marker}, _filter), do: true
   defp shown?(%{who: :joseph, tasks: tasks}, %{id: id}), do: id in tasks
   defp shown?(_message, _filter), do: false
 

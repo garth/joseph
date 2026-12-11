@@ -129,6 +129,7 @@ defmodule Joseph.Harness.CodexTest do
 
     assert config["hooks.SessionStart"] =~ "signal ready"
     assert config["hooks.UserPromptSubmit"] =~ "signal turn_started"
+    assert config["hooks.PreCompact"] =~ "signal compacting"
     assert config["hooks.PostCompact"] =~ "signal compacted"
     assert config["hooks.PermissionRequest"] =~ "'/opt/joseph/bin/joseph' permission"
     assert config["hooks.PostModelRequest"] =~ "async = true"
@@ -196,6 +197,36 @@ defmodule Joseph.Harness.CodexTest do
     read(dir, "args")
     assert :ok = Codex.send(session, "Next step.")
     assert wait_for(fn -> File.read(Path.join(dir, "input")) == {:ok, "Next step.\n"} end)
+  end
+
+  test "compact types /compact alone at the empty prompt",
+       %{dir: dir, session: session, context: context} do
+    File.cp!("test/support/fixtures/codex/idle.screen", Path.join(dir, "screen"))
+    assert {:ok, _} = Codex.start(session, nil, context)
+    read(dir, "args")
+    wait_for(fn -> Codex.screen_tail(session) =~ "Ask Codex" end)
+
+    assert :ok = Codex.compact(session, "Keep the open questions.")
+    assert wait_for(fn -> File.read(Path.join(dir, "input")) == {:ok, "/compact\n"} end)
+  end
+
+  # Codex turns `/compact` down while a turn is ending and leaves it in
+  # its prompt; another `/compact` typed after it would make
+  # "/compact/compact".
+  test "compact presses Enter on a /compact Codex left in its prompt",
+       %{dir: dir, session: session, context: context} do
+    screen =
+      "test/support/fixtures/codex/idle.screen"
+      |> File.read!()
+      |> String.replace("\e[2mAsk Codex to do anything\e[0m", "/compact")
+
+    File.write!(Path.join(dir, "screen"), screen)
+    assert {:ok, _} = Codex.start(session, nil, context)
+    read(dir, "args")
+    wait_for(fn -> Codex.screen_tail(session) =~ "/compact" end)
+
+    assert :ok = Codex.compact(session, nil)
+    assert wait_for(fn -> File.read(Path.join(dir, "input")) == {:ok, "\n"} end)
   end
 
   test "a dialog on the screen is what the agent waits at",

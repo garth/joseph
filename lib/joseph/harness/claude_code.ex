@@ -46,11 +46,11 @@ defmodule Joseph.Harness.ClaudeCode do
 
   Joseph's conversation can be compacted on request (`compact/2`), by
   typing `/compact` with instructions at the empty prompt. Claude Code
-  runs it with no `UserPromptSubmit` or `Stop`, and its `PostCompact`
-  hook sends `compacted`, also when it compacts on its own. A compaction
-  it turns down runs no hook after `PreCompact`, and `compact_failure/2`
-  finds what it said in the transcript. Checked against Claude Code
-  2.1.331.
+  runs it with no `UserPromptSubmit` or `Stop`. Its `PreCompact` hook
+  sends `compacting` and its `PostCompact` hook `compacted`, also when it
+  compacts on its own. A compaction it turns down runs no hook after
+  `PreCompact`, and `compact_failure/2` finds what it said in the
+  transcript. Checked against Claude Code 2.1.331.
 
   A `Notification` whose type says Claude Code is waiting for a person (a
   permission prompt the `PermissionRequest` hook did not settle, or a
@@ -111,6 +111,7 @@ defmodule Joseph.Harness.ClaudeCode do
     "Stop" => "turn_ended",
     "StopFailure" => "turn_failed",
     "Notification" => "notification",
+    "PreCompact" => "compacting",
     "PostCompact" => "compacted"
   }
 
@@ -169,8 +170,8 @@ defmodule Joseph.Harness.ClaudeCode do
 
   # `/compact` is typed like a message, at the empty prompt only, and
   # takes the instructions on the same line. Claude Code runs it there and
-  # then, with no `UserPromptSubmit` or `Stop`; the `PostCompact` hook says
-  # it is done.
+  # then, with no `UserPromptSubmit` or `Stop`; the `PreCompact` hook says
+  # it has begun and the `PostCompact` hook that it is done.
   @impl true
   def compact(session, instructions) do
     command =
