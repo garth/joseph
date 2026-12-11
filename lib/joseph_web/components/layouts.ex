@@ -37,7 +37,7 @@ defmodule JosephWeb.Layouts do
 
   attr :page, :atom,
     default: nil,
-    values: [nil, :home, :schedules, :memory, :settings],
+    values: [nil, :home, :history, :schedules, :memory, :settings],
     doc: "which page of the menu this is, marked as the current one there"
 
   slot :actions, doc: "a page's own buttons, shown in the header after the settings link"
@@ -98,6 +98,16 @@ defmodule JosephWeb.Layouts do
           </.link>
           <%!-- The host's CPU and memory. --%>
           <.live_component module={JosephWeb.ServerStatusComponent} id="server-status" />
+          <.link
+            navigate={~p"/history"}
+            id="nav-history"
+            title="History"
+            aria-current={@page == :history && "page"}
+            class="glass-btn glass-btn-quiet glass-btn-icon hidden sm:inline-flex"
+          >
+            <.icon name="hero-chat-bubble-left-right" class="size-5" />
+            <span class="sr-only">History</span>
+          </.link>
           <%!-- The schedules link, with the next firing beside the clock. --%>
           <.live_component module={JosephWeb.NextScheduleComponent} id="next-schedule" />
           <.link
@@ -197,6 +207,16 @@ defmodule JosephWeb.Layouts do
           <li>
             <.menu_link id="menu-home" navigate={~p"/"} icon="hero-home" current={@page == :home}>
               Home
+            </.menu_link>
+          </li>
+          <li>
+            <.menu_link
+              id="menu-history"
+              navigate={~p"/history"}
+              icon="hero-chat-bubble-left-right"
+              current={@page == :history}
+            >
+              History
             </.menu_link>
           </li>
           <li>

@@ -231,7 +231,9 @@ The page of the list, **Show archived**, the search and the filter by task are k
 
 There are eight colours. A project's colour comes from its name, so it is the same on every device and after a restart, and the repositories you have listed never share one while there are eight or fewer of them. Other names, such as named workspaces, can share a colour with each other. Joseph says which project each message is about. When it does not, the server takes the project of the task whose report Joseph is answering and of any tasks it has just started, which is sometimes wrong. The tasks a message is about are found the same way, and they decide which messages a filter by task shows.
 
-**Reset conversation**, above the conversation, ends Joseph's session and starts another that remembers nothing of this one. Use it when the conversation has grown long or gone astray. Tasks carry on and report to the new one.
+**Reset conversation**, above the conversation, ends Joseph's session and starts another, which starts without this one in its context. Use it when the conversation has grown long or gone astray. Tasks carry on and report to the new one.
+
+Nothing is lost by a reset. The **History** page (`/history`, the speech bubbles in the header, or History in the menu on a phone) lists every conversation, newest first, with when it began and ended, how many messages it holds and its first line, and searches the messages of all of them. Open one to read it as it was, pictures and reactions included. The new Joseph is told the number of the conversation before its own and given its last few messages, and it can read or search any earlier conversation itself, so you can say "go on with what we were doing" or ask about something from last week. Old conversations are never removed.
 
 If an agent is stopped by a permission prompt, the request appears on the dashboard and on the task's page with **Allow** and **Deny**.
 
@@ -702,6 +704,7 @@ In each case the run is in the log and on the Schedules page, and the next run c
 | --- | --- |
 | `/` | The dashboard: the conversation with Joseph, requests for your decision and the task list. |
 | `/sessions/<id>` | One session's page: its terminal, log and files. Joseph's own session has one too. |
+| `/history` | Every conversation with Joseph, with a search; `/history/<number>` shows one. |
 | `/schedules` | The schedules. |
 | `/usage` | Opens the usage panel over the dashboard (see [Plan usage](#plan-usage)). |
 | `/memory` | What Joseph remembers, for itself and for each repository. |

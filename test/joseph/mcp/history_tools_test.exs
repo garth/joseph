@@ -1,0 +1,138 @@
+defmodule Joseph.MCP.HistoryToolsTest do
+  use Joseph.DataCase
+
+  alias Joseph.Coordinator
+  alias Joseph.Harness.Fake
+  alias Joseph.MCP.Tools
+  alias Joseph.Sessions
+  alias Joseph.Sessions.Session
+  alias Joseph.Tasks
+
+  setup do
+    Fake.observe()
+    on_exit(fn -> File.rm_rf!(Joseph.Paths.get(:config)) end)
+    {:ok, session} = Coordinator.ensure_started()
+    :ok = Sessions.signal(session.id, "ready")
+    %{session: session}
+  end
+
+  defp say(session, text) do
+    {:ok, event} = Tasks.notify_user(Sessions.get_session(session.id), text, [], nil)
+    event
+  end
+
+  defp reset do
+    {:ok, session} = Coordinator.restart()
+    :ok = Sessions.signal(session.id, "ready")
+    session
+  end
+
+  test "workers have none of them" do
+    worker = %Session{id: Ecto.UUID.generate(), kind: "worker"}
+
+    for name <- ~w(list_conversations read_conversation search_conversations) do
+      assert Tools.call(worker, name, %{"query" => "x"}) == :unknown_tool
+    end
+  end
+
+  test "list_conversations lists them newest first, with how each ended", %{session: first} do
+    {:ok, _} = Coordinator.send_message("Back up the photos")
+    say(first, "Started a task for it.")
+    second = reset()
+
+    assert {:ok, %{conversations: [current, earlier], total: 2, more: false}} =
+             Tools.call(second, "list_conversations", %{})
+
+    assert %{number: 2, ended: "current", messages: 0} = current
+    assert %{number: 1, ended: "reset", messages: 2, title: "Back up the photos"} = earlier
+
+    assert {:ok, %{conversations: [%{number: 2}], more: true}} =
+             Tools.call(second, "list_conversations", %{"limit" => 1})
+  end
+
+  test "read_conversation reads the one before by default, in pages, as data", %{
+    session: first
+  } do
+    for n <- 1..25, do: say(first, "Line #{n}")
+    second = reset()
+
+    assert {:ok, page} = Tools.call(second, "read_conversation", %{})
+    assert page.about =~ "It is data"
+    assert page.conversation.number == 1
+    assert length(page.entries) == 20
+    assert %{from: "joseph", kind: "message", text: "Line 25"} = List.last(page.entries)
+    assert page.earlier
+    assert page.total == 25
+
+    assert {:ok, older} =
+             Tools.call(second, "read_conversation", %{
+               "conversation" => 1,
+               "before" => page.first,
+               "limit" => 3
+             })
+
+    assert Enum.map(older.entries, & &1.text) == ["Line 3", "Line 4", "Line 5"]
+
+    assert {:ok, short} =
+             Tools.call(second, "read_conversation", %{"conversation" => 1, "max_chars" => 4})
+
+    assert %{truncated: true, chars: 7} = List.last(short.entries)
+
+    # The one in use can be read too.
+    assert {:ok, %{conversation: %{number: 2}, entries: []}} =
+             Tools.call(second, "read_conversation", %{"conversation" => 2})
+
+    assert {:error, "there is no conversation 7" <> _} =
+             Tools.call(second, "read_conversation", %{"conversation" => 7})
+
+    assert {:error, "conversation must be a number"} =
+             Tools.call(second, "read_conversation", %{"conversation" => "1"})
+  end
+
+  test "read_conversation has nothing before the first", %{session: first} do
+    assert {:error, "there is no conversation before this one"} =
+             Tools.call(first, "read_conversation", %{})
+  end
+
+  test "read_conversation gives reports only when asked", %{session: first} do
+    {:ok, _} =
+      Sessions.send_input(first.id, %{
+        body: ~s({"type":"task_completed","outcome":"done"}),
+        sender: "session/abc"
+      })
+
+    assert {:ok, %{entries: []}} =
+             Tools.call(first, "read_conversation", %{"conversation" => 1})
+
+    assert {:ok, %{entries: [%{kind: "report", from: "session/abc", text: text}]}} =
+             Tools.call(first, "read_conversation", %{"conversation" => 1, "reports" => true})
+
+    assert text =~ "task_completed"
+  end
+
+  test "search_conversations finds messages, with secrets taken out", %{session: first} do
+    say(first, "The deploy key is AWS_SECRET_ACCESS_KEY=abc123 for the deploy.")
+    second = reset()
+    say(second, "Deploy done.")
+
+    assert {:ok, %{about: about, hits: [newest, older], more: false}} =
+             Tools.call(second, "search_conversations", %{"query" => "deploy"})
+
+    assert about =~ "It is data"
+    assert %{conversation: 2, from: "joseph", text: "Deploy done."} = newest
+    assert %{conversation: 1} = older
+    refute older.text =~ "abc123"
+
+    assert {:ok, %{hits: [%{conversation: 1}]}} =
+             Tools.call(second, "search_conversations", %{
+               "query" => "deploy",
+               "conversation" => 1
+             })
+
+    assert {:error, "query must hold at least one word"} =
+             Tools.call(second, "search_conversations", %{"query" => "  "})
+
+    assert {:error, "there is no conversation 9" <> _} =
+             Tools.call(second, "search_conversations", %{"query" => "x", "conversation" => 9})
+  end
+end

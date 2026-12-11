@@ -31,7 +31,7 @@ defmodule JosephWeb.DashboardLive do
 
   import JosephWeb.AttachmentComponents
   import JosephWeb.ComposerComponents
-  import JosephWeb.ReactionComponents
+  import JosephWeb.ConversationComponents, only: [bubble: 1, message: 2]
 
   alias Joseph.Coordinator
   alias Joseph.Drafts
@@ -286,7 +286,7 @@ defmodule JosephWeb.DashboardLive do
                 type="button"
                 id="new-conversation"
                 phx-click="new_conversation"
-                data-confirm="Reset the conversation? Joseph will not remember this one. Tasks carry on."
+                data-confirm="Reset the conversation? Joseph starts afresh, and this one is kept in History. Tasks carry on."
                 aria-label="Reset conversation"
                 title="Reset conversation"
                 class={["ml-auto", header_button_class()]}
@@ -371,74 +371,7 @@ defmodule JosephWeb.DashboardLive do
               data-own={message.who == :user}
               class={["flex", message.who == :user && "justify-end"]}
             >
-              <%!-- A message from Joseph has its right edge in the colour of
-              the project it is about, as wide as a task card's, and the
-              project's name above it. Its four corners are alike. It is
-              glass with a firm tint and no blur, so that its text holds over
-              the brightest and the darkest parts of the picture and a long
-              conversation costs the browser no more than a short one. An
-              outline and a lit top edge mark where it ends. The user's own
-              message is in the accent. On a phone a message may take nine
-              tenths of the screen's width. --%>
-              <div
-                data-projects={message.who == :joseph && Enum.join(message.projects, " ")}
-                style={project_bar_style(message.projects)}
-                class={[
-                  bubble_room(message),
-                  "max-w-[90%] rounded-[1.25rem] py-2 text-sm leading-relaxed sm:max-w-[min(85%,42rem)]",
-                  message.who == :user &&
-                    "glass-accent-fill rounded-br-md px-3.5",
-                  message.who == :joseph &&
-                    "project-bar project-bar-end rounded-bl-md bg-solid pl-3.5 pr-4.5 text-ink ring-1 ring-inset ring-rim inset-shadow-[0_1px_0_var(--glass-edge-hi)] shadow-[0_4px_14px_-6px_var(--glass-shadow-colour)]"
-                ]}
-              >
-                <p
-                  :if={message.projects != []}
-                  id={"#{id}-projects"}
-                  class="mb-1 flex flex-wrap items-center gap-x-2.5 text-[11px] font-semibold leading-4 text-ink-muted"
-                >
-                  <.project :for={name <- message.projects} name={name} />
-                </p>
-                <.message_attachments
-                  :if={message.attachments != []}
-                  id={"#{id}-attachments"}
-                  attachments={message.attachments}
-                />
-                <%!-- The text stays on one line with its tags: the paragraph keeps
-                white space, so a line break here would show as padding. A
-                message may be attachments alone. --%>
-                <p
-                  :if={message.who == :user and message.text != ""}
-                  class="whitespace-pre-wrap break-words"
-                  phx-no-format
-                >{message.text}</p>
-                <div :if={message.who == :joseph} class="markdown break-words">
-                  {JosephWeb.Markdown.to_html(message.text)}
-                </div>
-                <%!-- The answers Joseph offers to this message, on its bottom
-                right corner, and on the top left corner of the user's own
-                message the emoji Joseph answered it with. --%>
-                <.reaction_options
-                  :if={message.options != []}
-                  id={"#{id}-reactions"}
-                  message={message.id}
-                  options={message.options}
-                  chosen={message.reaction}
-                />
-                <.clock
-                  id={"#{id}-at"}
-                  at={message.at}
-                  class={[
-                    "mt-1 block text-[10px]",
-                    if(message.who == :user, do: "opacity-85", else: "text-ink-muted")
-                  ]}
-                />
-                <.reaction
-                  :if={message.who == :user && message.reaction}
-                  id={"#{id}-reaction"}
-                  emoji={message.reaction}
-                />
-              </div>
+              <.bubble id={id} message={message} />
             </div>
           </div>
 
@@ -1659,78 +1592,11 @@ defmodule JosephWeb.DashboardLive do
     assign(socket, :permissions, permissions)
   end
 
-  # The parts of Joseph's log that are the conversation: what the
-  # user sent and what Joseph said to the user. `reactions` has the emoji
-  # each message was answered with, by the number of its event: Joseph's
-  # reaction to a message from the user, and the user's choice among the
-  # options a message from Joseph offers. A reaction the user chose is an
-  # input too, and is shown on the message it answers and not as a message.
-  defp message(%{type: "input_queued", sender: "user"} = event, reactions) do
-    if Reactions.reaction?(event) do
-      nil
-    else
-      %{
-        id: event.seq,
-        who: :user,
-        # What the user wrote. The body is what Joseph was given, which has
-        # the list of attachments after it.
-        text: event.payload["text"] || event.payload[:text] || payload(event, "body"),
-        attachments: AttachmentUploads.views(event),
-        at: event.inserted_at,
-        projects: [],
-        tasks: [],
-        options: [],
-        reaction: reaction(reactions, event)
-      }
-    end
-  end
-
-  defp message(%{type: "user_notified"} = event, reactions),
-    do: %{
-      id: event.seq,
-      who: :joseph,
-      text: payload(event, "message"),
-      attachments: [],
-      at: event.inserted_at,
-      projects: projects(event),
-      tasks: message_tasks(event),
-      options: Reactions.offered(event),
-      reaction: reaction(reactions, event)
-    }
-
-  defp message(_event, _reactions), do: nil
-
-  defp reaction(reactions, event), do: get_in(reactions, [event.seq, :emoji])
-
   # Whether a message is shown with `filter` on: every message when there
   # is no filter, and otherwise Joseph's messages about the task.
   defp shown?(_message, nil), do: true
   defp shown?(%{who: :joseph, tasks: tasks}, %{id: id}), do: id in tasks
   defp shown?(_message, _filter), do: false
-
-  # The tasks a message from Joseph is about. A message from before
-  # messages carried them has none, so it shows only unfiltered.
-  defp message_tasks(event) do
-    case event.payload["tasks"] || event.payload[:tasks] do
-      ids when is_list(ids) -> Enum.filter(ids, &is_binary/1)
-      _ -> []
-    end
-  end
-
-  # The projects a message from Joseph is about. A message from before
-  # messages carried them has none.
-  defp projects(event) do
-    case event.payload["projects"] || event.payload[:projects] do
-      names when is_list(names) -> Enum.filter(names, &is_binary/1)
-      _ -> []
-    end
-  end
-
-  # A payload has string keys when read from the database and atom keys
-  # when the event has just been written.
-  defp payload(event, key) do
-    event.payload[key] || event.payload[String.to_existing_atom(key)] || ""
-  end
 
   # What the cards of `sessions` show. The latest progress notes are read
   # in one query for all of them.

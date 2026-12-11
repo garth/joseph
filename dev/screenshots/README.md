@@ -9,7 +9,7 @@ them again.
 From the repository root:
 
 ```sh
-dev/screenshots/run.sh              # all eleven
+dev/screenshots/run.sh              # all nineteen
 dev/screenshots/run.sh session      # one, by name
 ```
 
@@ -64,6 +64,17 @@ with the server's log and the raw PNGs, for a look afterwards.
 | `usage-dark` | `/` with the usage panel open | 1440 × 1000, dark |
 | `phone-usage` | `/` with the usage sheet open | as `phone` |
 | `phone-usage-light` | `/` with the usage sheet open | as `phone`, light |
+| `history` | `/history` | 1440 × 1000, light |
+| `history-dark` | `/history` | 1440 × 1000, dark |
+| `history-conversation` | `/history/1`, an earlier conversation | 1440 × 1000, light |
+| `history-conversation-dark` | `/history/1` | 1440 × 1000, dark |
+| `phone-history` | `/history` | as `phone` |
+| `phone-history-light` | `/history` | as `phone`, light |
+| `phone-history-conversation` | `/history/1` | as `phone` |
+| `phone-history-conversation-light` | `/history/1` | as `phone`, light |
+
+The README shows `history-conversation` and `phone-history`; the other
+history pictures are there to check both themes at both sizes.
 
 Desktop pictures are saved at quality 88 and phone pictures at 85.
 
