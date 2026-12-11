@@ -146,6 +146,7 @@ Every page needs a logged-in device, except the login page.
 | `/login` | Login by link, code or password |
 | `/files/<session id>/<path>` | A file from a task's files area |
 | `/uploads/<attachment id>/<name>` | A file the user attached to a message |
+| `/dashboard/live` | Phoenix LiveDashboard with the metrics in `JosephWeb.Telemetry`, read-only: no killing processes, no request logger, no environment variables |
 | `/health` | The health check, which is outside the router and needs no login |
 
 The header on every page links to `/schedules`. From the `sm` width up, the link also shows the next run of a schedule that is not paused: the schedule's name, and below it how long until it runs. Below that width it is the icon alone, with the next run in its accessible name.
