@@ -547,9 +547,10 @@ defmodule JosephWeb.DashboardLive do
 
           <%!-- Only the slide is animated on the way in, so the panel can take
           the focus at once. On the way out it stays visible until the slide
-          has finished. Below the lg width the panel is a sheet of thick
-          glass. Its header and its pager float, and the list scrolls under
-          them from the top of the sheet to the bottom. --%>
+          has finished. Below the lg width the panel is a sheet with no
+          panel of its own (app.css): the cards lie on the scrim's blur. Its
+          header and its pager float, and the list scrolls under them from
+          the top of the sheet to the bottom. --%>
           <section
             id="tasks-panel"
             aria-label="Tasks"
