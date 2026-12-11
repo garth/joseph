@@ -299,7 +299,7 @@ The agent has a folder for this, apart from the folder it works in, so nothing i
 
 ### Dictation
 
-With dictation turned on, the message box on the dashboard and on a task's page has a microphone beside the paperclip. Tap it, speak and tap again, or hold it while you speak and let go. The words go into the box where the caret was, for you to read and send; nothing is sent by itself. Escape throws a dictation away. The audio is turned into text on the server and is never kept. Misheard names are then put right, and a strip of chips above the box shows each change: press one to put the words back. Dictation learns from that, and from words you retype.
+With dictation turned on, the message box on the dashboard and on a task's page has a microphone beside the paperclip. Tap it, speak and tap again, or hold it while you speak and let go. On a phone a panel above the box shows while it records, says which of the two will stop it, and stops it when tapped. The words go into the box where the caret was, for you to read and send; nothing is sent by itself. Escape throws a dictation away. The audio is turned into text on the server and is never kept. Misheard names are then put right, and a strip of chips above the box shows each change: press one to put the words back. Dictation learns from that, and from words you retype.
 
 It is off until `services.joseph.dictation.enable = true;` is set, and it needs a GPU to be quick. [Dictation](dictation.md) has how it works, the options, the hardware it needs and what to do without a GPU. Words it should know go in `dictation/glossary.md` in the vault, one list item each; what it learns is in `learned.md` and `rejected.md` beside it.
 
