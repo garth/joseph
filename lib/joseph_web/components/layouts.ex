@@ -81,15 +81,8 @@ defmodule JosephWeb.Layouts do
             <.icon name="hero-light-bulb" class="size-5" />
             <span class="sr-only">Memory</span>
           </.link>
-          <.link
-            navigate={~p"/usage"}
-            id="nav-usage"
-            title="Usage"
-            class="glass-btn glass-btn-quiet glass-btn-icon"
-          >
-            <.icon name="hero-chart-bar" class="size-5" />
-            <span class="sr-only">Usage</span>
-          </.link>
+          <%!-- The usage button, which opens its panel over the page. --%>
+          <.live_component module={JosephWeb.UsageComponent} id="usage-menu" />
           <.link
             navigate={~p"/settings"}
             id="nav-settings"

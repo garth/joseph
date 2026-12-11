@@ -22,6 +22,9 @@ defmodule Joseph.Usage.Codex.AppServer do
 
   @timeout :timer.seconds(20)
   @grace 500
+  # The longest line taken from Codex. An answer about rate limits is a
+  # few hundred bytes; anything this long without an end is not one.
+  @max_line 1_048_576
 
   # Starts Codex in a group of its own on the port's input, says which
   # process it is, and waits for it. With job control the shell puts the
@@ -39,7 +42,8 @@ defmodule Joseph.Usage.Codex.AppServer do
 
   @doc """
   Options: `:name`, `:command` (the Codex command; by default the
-  harness's), `:env` (extra environment) and `:timeout` for an answer.
+  harness's), `:env` (extra environment), `:timeout` for an answer and
+  `:max_line`, the longest line taken, in bytes.
   """
   def start_link(opts) do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -71,9 +75,11 @@ defmodule Joseph.Usage.Codex.AppServer do
        command: Keyword.get(opts, :command) || Keyword.get(config, :command, "codex"),
        env: Enum.map(env ++ Keyword.get(opts, :env, []), fn {k, v} -> {~c"#{k}", ~c"#{v}"} end),
        timeout: Keyword.get(opts, :timeout, @timeout),
+       max_line: Keyword.get(opts, :max_line, @max_line),
        port: nil,
        os_pid: nil,
        group?: false,
+       first_line?: true,
        buffer: "",
        next_id: 1,
        pending: %{}
@@ -105,7 +111,14 @@ defmodule Joseph.Usage.Codex.AppServer do
   @impl true
   def handle_info({port, {:data, data}}, %{port: port} = state) do
     {lines, [rest]} = (state.buffer <> data) |> String.split("\n") |> Enum.split(-1)
-    {:noreply, Enum.reduce(lines, %{state | buffer: rest}, &line/2)}
+    state = Enum.reduce(lines, %{state | buffer: rest}, &line/2)
+
+    if byte_size(rest) > state.max_line do
+      Logger.warning("Codex's app server sent a line too long to read; it is started again")
+      stop(state, :line_too_long)
+    else
+      {:noreply, state}
+    end
   end
 
   def handle_info({port, {:exit_status, status}}, %{port: port} = state) do
@@ -155,7 +168,7 @@ defmodule Joseph.Usage.Codex.AppServer do
           :exit_status,
           :hide,
           args: ["-c", @script, codex],
-          cd: System.tmp_dir!(),
+          cd: home(),
           env: state.env
         ])
 
@@ -166,24 +179,41 @@ defmodule Joseph.Usage.Codex.AppServer do
       })
 
       send_line(port, %{method: "initialized"})
-      {:ok, %{state | port: port, buffer: ""}}
+      {:ok, %{state | port: port, buffer: "", first_line?: true}}
     end
   end
 
-  # The first line is the wrapper's; the rest are Codex's. Only answers to
-  # a pending request are taken, and an error keeps only its code.
-  defp line("joseph-pid " <> pid, state) do
-    case Integer.parse(pid) do
-      {os_pid, ""} when os_pid > 1 ->
-        %{state | os_pid: os_pid, group?: group_leader?(os_pid)}
+  # Codex starts in a folder of the server's own (0700) under the runtime
+  # location, not in the shared temporary directory, where another user
+  # could have put files for it to find.
+  defp home do
+    dir = Path.join(Joseph.Paths.get(:runtime), "usage-codex")
+    File.mkdir_p!(dir)
+    File.chmod!(dir, 0o700)
+    dir
+  end
 
-      _ ->
-        state
+  # The first line is the wrapper's, and only the first: a `joseph-pid`
+  # line from Codex later on is not believed. The rest are Codex's, and
+  # only an answer to a pending request is taken: a message with `id` and
+  # `result` or `error` and no `method`. A request from Codex (`id` and
+  # `method`) and a notification (no `id`) are passed over. An error
+  # keeps only its code.
+  defp line(text, %{first_line?: true} = state) do
+    state = %{state | first_line?: false}
+
+    with "joseph-pid " <> pid <- text,
+         {os_pid, ""} when os_pid > 1 <- Integer.parse(pid) do
+      %{state | os_pid: os_pid, group?: group_leader?(os_pid)}
+    else
+      _ -> line(text, state)
     end
   end
 
   defp line(text, state) do
-    with {:ok, %{"id" => id} = message} <- Jason.decode(text),
+    with {:ok, %{"id" => id} = message} when not is_map_key(message, "method") <-
+           Jason.decode(text),
+         true <- is_map_key(message, "result") or is_map_key(message, "error"),
          {{from, timer}, pending} <- Map.pop(state.pending, id) do
       Process.cancel_timer(timer)
 
@@ -191,7 +221,7 @@ defmodule Joseph.Usage.Codex.AppServer do
         from,
         case message do
           %{"result" => %{} = result} -> {:ok, result}
-          %{"error" => %{"code" => code}} -> {:error, {:rpc_error, code}}
+          %{"error" => %{"code" => code}} when is_integer(code) -> {:error, {:rpc_error, code}}
           _ -> {:error, :no_result}
         end
       )

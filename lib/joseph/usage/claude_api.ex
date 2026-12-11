@@ -16,8 +16,18 @@ defmodule Joseph.Usage.ClaudeApi do
   it.
 
   The answer's `limits` entries that are scoped to a model become rows
-  `model:<name>`. Its `five_hour` and `seven_day` are left alone: those
-  windows come from the status line (`Joseph.Usage.ClaudeCode`) only.
+  `model:<name>:<minutes>`, so that one model's five-hour and weekly
+  limits are two rows. An entry of a group whose length is not known
+  (such as a monthly one) is passed over. Its `five_hour` and `seven_day`
+  are left alone: those windows come from the status line
+  (`Joseph.Usage.ClaudeCode`) only. A model's name is Anthropic's text,
+  cut to `@max_label` characters.
+
+  The credentials file must be a regular file, so that a FIFO or a device
+  put in its place cannot hold the read up. A symbolic link to one is
+  followed: some setups link Claude Code's folder or its files into a
+  dotfiles store, the file is only read, and it is read as the server's
+  own user, so a link reaches nothing that user could not read anyway.
 
   `Joseph.Usage.Collector` asks at most every 15 minutes, one request at
   a time, and later still when Anthropic says to wait.
@@ -26,6 +36,7 @@ defmodule Joseph.Usage.ClaudeApi do
   @endpoint "https://api.anthropic.com/api/oauth/usage"
   @harness "claude-code"
   @max_file_bytes 1_048_576
+  @max_label 40
 
   @doc "Claude Code's credentials file."
   def credentials_file do
@@ -38,11 +49,14 @@ defmodule Joseph.Usage.ClaudeApi do
 
   @doc """
   Asks the endpoint. `{:ok, reading}`, or `{:error, kind}` where `kind` is
-  `:signed_out` (no sign-in), `:token_expired` (the access token has
+  `:not_signed_in` (no credentials file, or no Claude sign-in in it),
+  `:unreadable` (not a regular file, too big or unreadable),
+  `:token_expired` (the access token has
   lapsed and Claude Code renews it when it runs), `:sign_in_expired` (the
   refresh token has lapsed too), `:sign_in_refused` (401 or 403),
   `{:rate_limited, seconds}` (429, with Retry-After or 0), `:timeout`,
-  `:unreachable`, `{:status, code}`, `:not_json` or `:unexpected_shape`.
+  `:unreachable`, `{:status, code}`, `:not_json` or `:unexpected_shape`
+  (also for a sign-in whose fields are not of the expected types).
 
   Options: `:credentials` (the file) and `:now` (Unix milliseconds).
   """
@@ -56,13 +70,15 @@ defmodule Joseph.Usage.ClaudeApi do
     end
   end
 
-  # What is taken from the credentials file. The token is a closure.
+  # What is taken from the credentials file. The token is a closure. The
+  # file's time says from when its account can have been in use.
   defp login(path) do
-    with {:ok, %File.Stat{size: size}} when size <= @max_file_bytes <- File.stat(path),
+    with {:ok, %File.Stat{type: :regular, size: size, mtime: mtime}} when size <= @max_file_bytes <-
+           File.stat(path, time: :posix),
          {:ok, text} <- File.read(path),
          {:ok, %{} = file} <- decode(text),
-         %{} = oauth <- file["claudeAiOauth"] do
-      token = oauth["accessToken"]
+         %{} = oauth <- file["claudeAiOauth"],
+         token when is_binary(token) and token != "" <- oauth["accessToken"] do
       tier = oauth["rateLimitTier"]
       subscription = oauth["subscriptionType"]
 
@@ -74,8 +90,7 @@ defmodule Joseph.Usage.ClaudeApi do
         subscription
       ]
 
-      if is_binary(token) and token != "" and
-           Enum.all?(Enum.take(fields, 2), &(is_nil(&1) or is_integer(&1))) and
+      if Enum.all?(Enum.take(fields, 2), &(is_nil(&1) or is_integer(&1))) and
            Enum.all?(Enum.drop(fields, 2), &(is_nil(&1) or is_binary(&1))) do
         {:ok,
          %{
@@ -83,17 +98,18 @@ defmodule Joseph.Usage.ClaudeApi do
            expires_at: oauth["expiresAt"],
            refresh_expires_at: oauth["refreshTokenExpiresAt"],
            account: oauth["accountUuid"],
-           plan: plan(subscription, tier)
+           plan: plan(subscription, tier),
+           since: DateTime.from_unix!(mtime)
          }}
       else
-        {:error, :signed_out}
+        {:error, :unexpected_shape}
       end
     else
-      {:error, :enoent} -> {:error, :signed_out}
+      {:error, :enoent} -> {:error, :not_signed_in}
       {:ok, %File.Stat{}} -> {:error, :unreadable}
       {:error, :not_json} -> {:error, :not_json}
       {:error, _reason} -> {:error, :unreadable}
-      _ -> {:error, :signed_out}
+      _ -> {:error, :not_signed_in}
     end
   end
 
@@ -178,8 +194,9 @@ defmodule Joseph.Usage.ClaudeApi do
 
   @doc """
   The reading in an answer: the account and plan of `login`, and a row for
-  each entry of `limits` that is scoped to a model. Any such entry that
-  cannot be read whole, or two for one model, refuse the answer.
+  each entry of `limits` that is scoped to a model and of a known length.
+  Any such entry that cannot be read whole, or two for one model and
+  length, refuse the answer.
   """
   def parse(%{} = answer, observed_at, login) do
     case model_limits(answer["limits"]) do
@@ -191,6 +208,7 @@ defmodule Joseph.Usage.ClaudeApi do
            observed_at: observed_at,
            account: login.account,
            plan: login.plan,
+           account_since: login[:since],
            windows: windows
          }}
 
@@ -212,20 +230,31 @@ defmodule Joseph.Usage.ClaudeApi do
 
   defp model_limits(_limits), do: :error
 
-  # An entry scoped to a model must be read whole; any other is passed over.
+  # An entry scoped to a model must be read whole; any other, and one of a
+  # length not known, is passed over.
   defp model_limit(%{"scope" => %{"model" => %{"display_name" => name}}} = limit)
        when is_binary(name) and name != "" do
-    used = number(limit["percent_precise"]) || number(limit["percent"])
-    minutes = minutes(limit["group"], limit["kind"])
+    case minutes(limit["group"], limit["kind"]) do
+      nil -> []
+      minutes -> model_limit(limit, String.slice(name, 0, @max_label), minutes)
+    end
+  end
 
-    with true <- used != nil and minutes != nil,
+  defp model_limit(%{"scope" => %{"model" => model}}) when model != nil, do: [:error]
+  defp model_limit(%{}), do: []
+  defp model_limit(_other), do: [:error]
+
+  defp model_limit(limit, name, minutes) do
+    used = number(limit["percent_precise"]) || number(limit["percent"])
+
+    with true <- used != nil,
          {:ok, resets_at} <- iso(limit["resets_at"]) do
       slug =
         name |> String.downcase() |> String.replace(~r/[^a-z0-9.]+/, "-") |> String.trim("-")
 
       [
         %{
-          window: "model:" <> slug,
+          window: "model:#{slug}:#{minutes}",
           label: name <> if(minutes == 300, do: " 5-hour", else: " weekly"),
           model: slug,
           minutes: minutes,
@@ -238,13 +267,9 @@ defmodule Joseph.Usage.ClaudeApi do
     end
   end
 
-  defp model_limit(%{"scope" => %{"model" => model}}) when model != nil, do: [:error]
-  defp model_limit(%{}), do: []
-  defp model_limit(_other), do: [:error]
-
   defp minutes("weekly", _kind), do: 10_080
   defp minutes("session", _kind), do: 300
-  defp minutes(_group, "weekly" <> _), do: 10_080
+  defp minutes(nil, "weekly" <> _), do: 10_080
   defp minutes(_group, _kind), do: nil
 
   defp number(value) when is_number(value) and value >= 0, do: value / 1

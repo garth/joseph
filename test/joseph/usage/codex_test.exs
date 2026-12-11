@@ -67,14 +67,21 @@ defmodule Joseph.Usage.CodexTest do
     [ "$1" = app-server ] || exit 64
     sleep 300 </dev/null >/dev/null 2>&1 &
     echo "$$ $!" >> "$FAKE_DIR/pids"
+    pwd > "$FAKE_DIR/cwd"
     while IFS= read -r line; do
       case "$line" in
         *account/rateLimits/read*)
+          id=$(printf '%s' "$line" | sed 's/^{"id":\\([0-9]*\\),.*/\\1/')
           case "$(cat "$FAKE_DIR/mode" 2>/dev/null)" in
             exit) exit 3 ;;
             hang) ;;
-            *) id=$(printf '%s' "$line" | sed 's/^{"id":\\([0-9]*\\),.*/\\1/')
-               printf '{"id":%s,"result":%s}\\n' "$id" "$(cat "$FAKE_DIR/answer.json")" ;;
+            flood) head -c 5000 /dev/zero | tr '\\0' a ;;
+            tricky)
+              echo "joseph-pid 4242"
+              printf '{"id":%s,"method":"item/tool/requestUserInput","params":{}}\\n' "$id"
+              printf '{"method":"account/updated","params":{}}\\n'
+              printf '{"id":%s,"result":%s}\\n' "$id" "$(cat "$FAKE_DIR/answer.json")" ;;
+            *) printf '{"id":%s,"result":%s}\\n' "$id" "$(cat "$FAKE_DIR/answer.json")" ;;
           esac ;;
       esac
     done
@@ -88,7 +95,14 @@ defmodule Joseph.Usage.CodexTest do
       File.write!(Path.join(dir, "answer.json"), answer)
       name = :"app_server_#{System.unique_integer([:positive])}"
 
-      opts = [name: name, command: codex, env: [{"FAKE_DIR", dir}], timeout: 1_000]
+      opts = [
+        name: name,
+        command: codex,
+        env: [{"FAKE_DIR", dir}],
+        timeout: 1_000,
+        max_line: 2_000
+      ]
+
       %{dir: dir, name: name, opts: opts}
     end
 
@@ -171,6 +185,31 @@ defmodule Joseph.Usage.CodexTest do
 
       for [codex, child] <- pids(dir),
           do: eventually(fn -> not running?(codex) and not running?(child) end)
+    end
+
+    test "takes only answers to its own requests, and the first process ID alone",
+         %{dir: dir, name: name, opts: opts} do
+      start(opts)
+      File.write!(Path.join(dir, "mode"), "tricky")
+      assert {:ok, %{"accountId" => "codex-acct-1"}} = AppServer.read(name)
+      [[codex, _child]] = pids(dir)
+      assert AppServer.os_pid(name) == codex
+    end
+
+    test "starts in a folder of its own, closed to others", %{dir: dir, name: name, opts: opts} do
+      start(opts)
+      assert {:ok, _} = AppServer.read(name)
+      cwd = dir |> Path.join("cwd") |> File.read!() |> String.trim()
+      assert cwd == Path.join(Joseph.Paths.get(:runtime), "usage-codex")
+      assert {:ok, %File.Stat{mode: mode}} = File.stat(cwd)
+      assert Bitwise.band(mode, 0o777) == 0o700
+    end
+
+    test "gives up on a line too long to be an answer", %{dir: dir, name: name, opts: opts} do
+      first = start(opts)
+      File.write!(Path.join(dir, "mode"), "flood")
+      assert AppServer.read(name) == {:error, :line_too_long}
+      restarted(name, first)
     end
 
     test "says when there is no Codex", %{name: name, opts: opts} do

@@ -117,10 +117,16 @@ defmodule Joseph.Usage.ClaudeCodeTest do
       assert Jason.decode!(File.read!(file)) == Jason.decode!(@rate_limits)
       assert File.stat!(file).mode |> Bitwise.band(0o777) == 0o600
 
-      # An unchanged file left open by an older command is closed.
+      # An unchanged file left open by an older command is closed, and
+      # touched, so its time says the figures are still current.
       File.chmod!(file, 0o644)
+      File.touch!(file, System.os_time(:second) - 3600)
       run(command, input)
       assert File.stat!(file).mode |> Bitwise.band(0o777) == 0o600
+      assert_in_delta File.stat!(file, time: :posix).mtime, System.os_time(:second), 5
+
+      assert {:ok, %{observed_at: seen}} = ClaudeCode.read_status_lines(root)
+      assert_in_delta DateTime.to_unix(seen), System.os_time(:second), 5
 
       # Input with no figures leaves the file as it was.
       run(command, ~s({"session_id":"x"}))

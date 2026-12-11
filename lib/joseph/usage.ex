@@ -7,7 +7,7 @@ defmodule Joseph.Usage do
 
     * `claude-code` `five_hour` and `seven_day`: Claude Code's status line
       input (`Joseph.Usage.ClaudeCode`).
-    * `claude-code` `model:<name>`, a model's own weekly limit:
+    * `claude-code` `model:<name>:<minutes>`, a model's own limit:
       Anthropic's OAuth usage endpoint (`Joseph.Usage.ClaudeApi`), asked
       every 15 minutes at most.
     * `codex` `five_hour` and `seven_day`: Codex's app server
@@ -15,9 +15,12 @@ defmodule Joseph.Usage do
 
   A source hands `record/1` a reading. A reading taken no later than the
   window's current one is ignored; a newer one replaces it and is kept in
-  `usage_samples` as well, which is pruned after `@keep_days` days. A
-  harness has one account: when a source reports another account or plan,
-  the harness's windows are cleared and it starts afresh.
+  `usage_samples` as well when its figures changed or the last sample is
+  five minutes old. Samples are pruned after `@keep_days` days. A harness
+  has one account: when a source reports another account or plan, the
+  harness's windows are cleared, its generation goes up and it starts
+  afresh. Each sample carries the account and generation it was taken
+  under, so a series never runs across two accounts.
   """
 
   import Ecto.Query
@@ -27,6 +30,9 @@ defmodule Joseph.Usage do
 
   @topic "usage"
   @keep_days 30
+  # A reading whose figures have not changed is kept as a sample when the
+  # last one is this many seconds old.
+  @sample_every 300
 
   @harness_names %{"claude-code" => "Claude Code", "codex" => "Codex"}
 
@@ -39,12 +45,17 @@ defmodule Joseph.Usage do
   Records a reading: a map with `:harness`, `:source`, `:observed_at` and
   `:windows` (each with `:window`, `:label`, `:model`, `:minutes`,
   `:percent` and `:resets_at`), and optionally `:account` and `:plan`
-  (which identify the account; nil means the source does not say) and
-  `:allowed`. Clears the source's error.
+  (which identify the account; nil means the source does not say),
+  `:account_since` (the earliest time that account can have been in use,
+  such as when the credentials file was written) and `:allowed`. Clears
+  the source's error.
+
+  A reading with the same figures as the window's current one only moves
+  its time on; it is kept as a sample when the last sample of the window
+  is `@sample_every` old.
   """
   def record(%{harness: harness, source: source, observed_at: observed_at} = reading) do
-    {us, _precision} = observed_at.microsecond
-    observed_at = %{observed_at | microsecond: {us, 6}}
+    observed_at = usec(observed_at)
 
     {:ok, changed?} =
       Repo.transaction(fn ->
@@ -59,7 +70,7 @@ defmodule Joseph.Usage do
 
         written =
           if fresh?,
-            do: Enum.count(reading.windows, &write_window(harness, source, observed_at, &1)),
+            do: Enum.count(reading.windows, &write_window(row, source, observed_at, &1)),
             else: 0
 
         errors = Map.delete(row.errors || %{}, source)
@@ -92,10 +103,17 @@ defmodule Joseph.Usage do
     :ok
   end
 
+  defp usec(%DateTime{microsecond: {us, _precision}} = at), do: %{at | microsecond: {us, 6}}
+
   defp harness_row(harness), do: Repo.get(Harness, harness) || %Harness{harness: harness}
 
   # The account and plan, where the reading names them. A change from a
   # known one clears the harness's windows and its errors.
+  #
+  # The change is dated from when the new account can first have been in
+  # use (`:account_since`), not from when it was noticed, so that a status
+  # line the new account wrote in between, which names no account, is
+  # still taken. Each change starts a new generation of samples.
   defp check_account(row, %{account: account} = reading) when is_binary(account) do
     plan = reading[:plan]
     changed? = row.account != nil and (row.account != account or row.plan != plan)
@@ -103,11 +121,19 @@ defmodule Joseph.Usage do
     changes =
       if changed? do
         Repo.delete_all(from w in Window, where: w.harness == ^row.harness)
+        now = DateTime.utc_now()
+
+        since =
+          case reading[:account_since] do
+            %DateTime{} = at -> Enum.min([usec(at), now], DateTime)
+            _ -> now
+          end
 
         %{
           account: account,
           plan: plan,
-          changed_at: DateTime.utc_now(),
+          changed_at: since,
+          generation: (row.generation || 0) + 1,
           allowed: nil,
           errors: %{}
         }
@@ -121,8 +147,10 @@ defmodule Joseph.Usage do
   defp check_account(row, _reading), do: {row, false}
 
   # Writes a window's reading when it is newer than the current one, and
-  # keeps it as a sample. True when it was written.
-  defp write_window(harness, source, observed_at, reading) do
+  # keeps it as a sample when its figures changed or the last sample is
+  # old enough. True when it was written.
+  defp write_window(row, source, observed_at, reading) do
+    harness = row.harness
     current = Repo.get_by(Window, harness: harness, window: reading.window)
 
     if current && current.observed_at &&
@@ -139,22 +167,71 @@ defmodule Joseph.Usage do
         source: source
       }
 
+      same? =
+        current != nil and current.percent == fields.percent and
+          current.resets_at == fields.resets_at
+
       (current || %Window{harness: harness, window: reading.window})
       |> Ecto.Changeset.change(fields)
       |> Repo.insert_or_update!()
 
-      Repo.insert!(%Sample{
-        harness: harness,
-        window: reading.window,
-        model: reading[:model],
-        percent: fields.percent,
-        resets_at: reading.resets_at,
-        observed_at: observed_at,
-        source: source
-      })
+      generation = row.generation || 0
+
+      if not same? or sample_due?(harness, reading.window, generation, observed_at) do
+        Repo.insert!(%Sample{
+          harness: harness,
+          window: reading.window,
+          model: reading[:model],
+          percent: fields.percent,
+          resets_at: reading.resets_at,
+          observed_at: observed_at,
+          source: source,
+          account: row.account,
+          generation: generation
+        })
+      end
 
       true
     end
+  end
+
+  defp sample_due?(harness, window, generation, observed_at) do
+    last =
+      Repo.one(
+        from s in Sample,
+          where: s.harness == ^harness and s.window == ^window and s.generation == ^generation,
+          select: max(s.observed_at)
+      )
+
+    last == nil or DateTime.diff(observed_at, last) >= @sample_every
+  end
+
+  @doc """
+  When `source` of `harness` may next be asked, or nil when it may be
+  asked now. The collector keeps this in the database so that a restart
+  keeps to it.
+  """
+  def not_before(harness, source) do
+    with %Harness{not_before: %{} = times} <- Repo.get(Harness, harness),
+         text when is_binary(text) <- times[source],
+         {:ok, at, _offset} <- DateTime.from_iso8601(text) do
+      at
+    else
+      _ -> nil
+    end
+  end
+
+  @doc "Records that `source` of `harness` is not to be asked before `at`."
+  def put_not_before(harness, source, %DateTime{} = at) do
+    row = harness_row(harness)
+
+    row
+    |> Ecto.Changeset.change(
+      not_before: Map.put(row.not_before || %{}, source, DateTime.to_iso8601(at))
+    )
+    |> Repo.insert_or_update!()
+
+    :ok
   end
 
   @doc "Deletes samples older than the days kept. Returns how many."
@@ -174,16 +251,17 @@ defmodule Joseph.Usage do
 
   A window whose reset has passed has the state `reset` and no percent,
   since nothing is known of the new one. An annotation is a map with
-  `:kind` (`not_allowed`, `paused`, `signed_out` or `error`) and
-  `:message`.
+  `:kind` (`not_allowed`, `no_jq`, `paused`, `signed_out`, `not_signed_in`
+  or `error`) and `:message`.
   """
   def current(now \\ DateTime.utc_now()) do
     windows =
       Repo.all(from w in Window, order_by: [w.harness, w.window]) |> Enum.group_by(& &1.harness)
 
     harnesses = Repo.all(Harness) |> Map.new(&{&1.harness, &1})
+    no_jq? = no_jq?()
 
-    (Map.keys(harnesses) ++ Map.keys(windows))
+    (Map.keys(harnesses) ++ Map.keys(windows) ++ if(no_jq?, do: ["claude-code"], else: []))
     |> Enum.uniq()
     |> Enum.sort_by(&{Map.has_key?(@harness_names, &1) |> Kernel.not(), &1})
     |> Enum.map(fn name ->
@@ -193,7 +271,7 @@ defmodule Joseph.Usage do
         harness: name,
         name: Map.get(@harness_names, name, name),
         plan: row.plan,
-        annotations: annotations(row),
+        annotations: annotations(row, no_jq?),
         windows:
           windows
           |> Map.get(name, [])
@@ -228,17 +306,33 @@ defmodule Joseph.Usage do
     }
   end
 
-  defp annotations(row) do
+  # Claude Code's agents get no status line command without jq, so the
+  # five-hour and weekly figures never come.
+  defp no_jq?, do: enabled?() and Joseph.Usage.ClaudeCode.jq() == nil
+
+  defp annotations(row, no_jq?) do
     not_allowed =
       if row.allowed == false,
         do: [%{kind: :not_allowed, message: "Codex says this account may not use its plan now"}],
+        else: []
+
+    jq =
+      if no_jq? and row.harness == "claude-code",
+        do: [
+          %{
+            kind: :no_jq,
+            message:
+              "jq is not on the server's PATH, so Claude Code's five-hour and weekly figures " <>
+                "cannot be saved. Install jq and start the agents again."
+          }
+        ],
         else: []
 
     errors =
       for {source, %{"kind" => kind}} <- Enum.sort(row.errors || %{}),
           do: error(source, kind)
 
-    not_allowed ++ errors
+    not_allowed ++ jq ++ errors
   end
 
   defp error("usage_api", "token_expired"),
@@ -248,7 +342,13 @@ defmodule Joseph.Usage do
         "Limits paused: Claude Code's access token has lapsed. Claude Code renews it when it next runs."
     }
 
-  defp error("usage_api", kind) when kind in ["sign_in_expired", "sign_in_refused", "signed_out"],
+  defp error("usage_api", "not_signed_in"),
+    do: %{
+      kind: :not_signed_in,
+      message: "Not signed in with Claude, so the model limits are not checked."
+    }
+
+  defp error("usage_api", kind) when kind in ["sign_in_expired", "sign_in_refused"],
     do: %{
       kind: :signed_out,
       message: "Sign-in expired: run claude auth login as the server's user to sign in again."

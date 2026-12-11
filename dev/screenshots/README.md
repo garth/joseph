@@ -59,10 +59,10 @@ with the server's log and the raw PNGs, for a look afterwards.
 | `memory` | `/memory` | 1440 × 1000, light |
 | `phone` | `/` | 390 × 844 at 2x, dark, touch, saved 585 wide |
 | `phone-tasks` | `/` with the tasks sheet open | as `phone` |
-| `usage` | `/usage` | 1440 × 1000, light |
-| `usage-dark` | `/usage` | 1440 × 1000, dark |
-| `phone-usage` | `/usage` | as `phone` |
-| `phone-usage-light` | `/usage` | as `phone`, light |
+| `usage` | `/` with the usage panel open | 1440 × 1000, light |
+| `usage-dark` | `/` with the usage panel open | 1440 × 1000, dark |
+| `phone-usage` | `/` with the usage sheet open | as `phone` |
+| `phone-usage-light` | `/` with the usage sheet open | as `phone`, light |
 
 Desktop pictures are saved at quality 88 and phone pictures at 85.
 
