@@ -318,7 +318,7 @@ defmodule JosephWeb.SettingsLive do
             id={"#{@group.id}-model-hint"}
             class="mt-1 text-xs text-ink-muted"
           >
-            {@group.models |> Enum.join(", ")}, {@group.model_hint}.
+            {Joseph.Harness.model_choices(%{models: @group.models, model_hint: @group.model_hint})}.
           </p>
         </div>
         <div :if={@group.efforts != []}>

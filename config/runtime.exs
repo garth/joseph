@@ -197,8 +197,15 @@ if config_env() != :test do
 
   # How long a page of the app counts as in use after it was last touched,
   # in seconds. No notification is pushed while one is in use.
-  if window = System.get_env("JOSEPH_IDLE_WINDOW"),
-    do: config(:joseph, :idle_window, :timer.seconds(String.to_integer(window)))
+  if window = System.get_env("JOSEPH_IDLE_WINDOW") do
+    case Integer.parse(window) do
+      {seconds, ""} when seconds > 0 ->
+        config :joseph, :idle_window, :timer.seconds(seconds)
+
+      _ ->
+        raise "JOSEPH_IDLE_WINDOW: #{inspect(window)} is not a whole number of seconds above 0"
+    end
+  end
 
   # Dictation (docs/dictation.md). JOSEPH_WHISPER_URL is whisper-server's
   # address on loopback; without it there is no microphone button.

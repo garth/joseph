@@ -699,7 +699,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_REPOS` | Repositories tasks may work on: `name=path:name=path`. |
 | `JOSEPH_REPO_MODES` | The git mode of any of those repositories that names one: `name=mode:name=mode`, where a mode is `branch`, `direct` or `mixed`. The server does not start with a mode it does not know or a name `JOSEPH_REPOS` does not list. |
 | `JOSEPH_PUSH_CONTACT` | The contact address sent with notifications. |
-| `JOSEPH_IDLE_WINDOW` | How many seconds a page of the app counts as in use after you last touched it. No notification is pushed while one is. `120` by default. |
+| `JOSEPH_IDLE_WINDOW` | How many seconds a page of the app counts as in use after you last touched it. No notification is pushed while one is. A whole number above 0; anything else stops the server at boot with an error that names the variable. `120` by default. |
 | `JOSEPH_WHISPER_URL` | The address of `whisper-server`, such as `http://127.0.0.1:8781`. Without it there is no dictation. See [Dictation](dictation.md). |
 | `JOSEPH_WHISPER_INTERIM_URL` | The address of the second `whisper-server`, with a small model, for live text while the user speaks. Without it there is no live text. |
 | `JOSEPH_DICTATION_INTERIM` | `0` or `false` turns live text off even with `JOSEPH_WHISPER_INTERIM_URL` set. |

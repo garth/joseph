@@ -127,7 +127,7 @@ All three run as a user of their own (`DynamicUser`), see no device but the GPU'
 | `services.joseph.dictation.correction.claude` | `false` | The opt-in pass through Claude. Not built: it changes nothing yet. |
 | `services.joseph.dictation.correction.local.package` | `llama-cpp-vulkan`, `llama-cpp-rocm` with `gpu` and `rocm`, or `llama-cpp` with `gpu = false` | The llama.cpp build with `llama-server`. |
 | `services.joseph.dictation.correction.local.model` | Qwen3.5-4B Q4_K_M | Any GGUF instruction model. |
-| `services.joseph.dictation.correction.local.rocm` | `false` | Run the local model with llama.cpp's ROCm build rather than Vulkan, on an AMD GPU; it adds about 2 GB to the store and gives `joseph-llm` `/dev/kfd`. Recommended on AMD, because of the NaN fault under [Known issues](#known-issues). It is not the default because it is for AMD alone, and the module cannot tell which GPU a host has. |
+| `services.joseph.dictation.correction.local.rocm` | `false` | Run the local model with llama.cpp's ROCm build rather than Vulkan, on an AMD GPU; it adds about 2 GB to the store and gives `joseph-llm` `/dev/kfd`. It needs `dictation.gpu`; with `gpu = false` it is ignored and the module warns. Recommended on AMD, because of the NaN fault under [Known issues](#known-issues). It is not the default because it is for AMD alone, and the module cannot tell which GPU a host has. |
 | `services.joseph.dictation.correction.local.idleUnloadSeconds` | `900` | Seconds without a request after which `llama-server` frees the model's memory. Opening the microphone loads it again, which takes about 2 s and overlaps your speech. `-1` keeps it loaded. |
 | `services.joseph.dictation.correction.local.port`, `extraArgs` | `8782`, `[ ]` | |
 
