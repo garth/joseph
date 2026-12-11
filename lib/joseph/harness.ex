@@ -202,7 +202,27 @@ defmodule Joseph.Harness do
   """
   @callback screen_tail(Session.t()) :: String.t() | nil
 
+  @doc """
+  What a signal from the harness means to the server. A harness's hooks
+  can send signals of its own, and this turns one into a signal the
+  server knows (`ready`, `turn_started`, `turn_ended`, `turn_failed` or
+  `notification`) with its data, or drops it with `:ignore`. Without this
+  callback every signal is taken as it comes.
+  """
+  @callback signal(Session.t(), event :: String.t(), data :: map() | nil) ::
+              {:ok, String.t(), map() | nil} | :ignore
+
+  @doc """
+  The harness's own ID for the session, as far as `data` from a signal
+  shows, or `nil`. A harness that cannot be told an ID at launch gives
+  `start/3` a provisional one, and the server keeps the one this returns
+  in its place, which is what `resume/3` gets later.
+  """
+  @callback native_session_id(Session.t(), data :: map()) :: String.t() | nil
+
   @optional_callbacks options: 0,
+                      signal: 3,
+                      native_session_id: 2,
                       in_use: 2,
                       last_message: 2,
                       last_output: 1,
@@ -338,6 +358,35 @@ defmodule Joseph.Harness do
 
   defp allowed(:effort, %{efforts: []}), do: "It does not take an effort level."
   defp allowed(:effort, %{efforts: efforts}), do: "Effort levels: #{Enum.join(efforts, ", ")}."
+
+  @doc """
+  A signal as the server takes it: `{:ok, event, data}`, or `:ignore` for
+  one that means nothing. See the `signal/3` callback.
+  """
+  def signal(%Session{harness: harness} = session, event, data) do
+    with {:ok, adapter} <- fetch(harness),
+         true <- exports?(adapter, :signal, 3) do
+      adapter.signal(session, event, data)
+    else
+      _ -> {:ok, event, data}
+    end
+  end
+
+  @doc """
+  The harness's own ID for the session, from the `data` of one of its
+  signals, or `nil` when it gives none.
+  """
+  def native_session_id(%Session{harness: harness} = session, %{} = data) do
+    with {:ok, adapter} <- fetch(harness),
+         true <- exports?(adapter, :native_session_id, 2),
+         id when is_binary(id) and id != "" <- adapter.native_session_id(session, data) do
+      id
+    else
+      _ -> nil
+    end
+  end
+
+  def native_session_id(_session, _data), do: nil
 
   @doc """
   The model and effort the session's agent is running with, as far as

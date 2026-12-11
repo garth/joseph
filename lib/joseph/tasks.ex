@@ -39,8 +39,10 @@ defmodule Joseph.Tasks do
   `%{type: "none"}`, `%{type: "named", name: name}` or
   `%{type: "repo", repo: name}` with an optional `:branch` and `:lane` (see
   `Joseph.Workspaces.create/2`). Harness and workspace default to what the
-  policy says. So do model and effort, when the harness is the policy's
-  default one; `"default"` for either leaves it to the harness. A model or
+  policy says. So do model and effort: for the policy's default harness
+  the policy's defaults, and for another harness what the user chose for
+  it in the web app (`Joseph.Preferences`); `"default"` for either leaves
+  it to the harness. A model or
   effort the harness does not take is an error, and nothing is created.
 
   `:attachments` is a list of the ids of files the user attached to a
@@ -134,16 +136,22 @@ defmodule Joseph.Tasks do
   # What a new session is launched with: what the request names, and for
   # the rest the policy's defaults, where what the user chose in the web
   # app comes before AGENTS.md. The policy's default model and effort
-  # belong to its default harness, so they are not carried over to another.
-  # A request that says `default` gets the harness's own choice.
+  # belong to its default harness, so they are not carried over to another;
+  # a task in another harness gets what the user chose for that harness in
+  # the web app, if anything. A request that says `default` gets the
+  # harness's own choice.
   defp settings(attrs, policy) do
     harness = attrs[:harness] || policy.default_harness
-    defaults? = harness == policy.default_harness
+
+    defaults =
+      if harness == policy.default_harness,
+        do: %{model: policy.default_model, effort: policy.default_effort},
+        else: Map.get(policy.harness_defaults, harness, %{})
 
     %{
       harness: harness,
-      model: choose(attrs, :model, defaults? && policy.default_model),
-      effort: choose(attrs, :effort, defaults? && policy.default_effort)
+      model: choose(attrs, :model, defaults[:model]),
+      effort: choose(attrs, :effort, defaults[:effort])
     }
   end
 

@@ -96,7 +96,7 @@ defmodule Joseph.PreferencesTest do
               }} = Preferences.policy()
     end
 
-    test "passes over a choice the harness no longer takes" do
+    test "keeps a choice with its harness, so another harness does not get it" do
       {:ok, _} = Preferences.put(:tasks, %{model: "opus", effort: "high"})
       {:ok, _} = Preferences.put(:coordinator, %{model: "opus", effort: "high"})
 
@@ -109,7 +109,25 @@ defmodule Joseph.PreferencesTest do
       assert {:ok, %Policy{default_model: nil, default_effort: nil, coordinator_model: nil}} =
                Preferences.policy()
 
-      assert {:ok, %{harness: "bare", ignored: [:model, :effort]}} = Preferences.describe(:tasks)
+      assert {:ok, %{harness: "bare", chosen: %{model: nil, effort: nil}, ignored: []}} =
+               Preferences.describe(:tasks)
+
+      # Back on Claude Code, the choice is there again.
+      write_policy("delegation:\n  default_harness: claude-code")
+
+      assert {:ok, %Policy{default_model: "opus", coordinator_model: "opus"}} =
+               Preferences.policy()
+    end
+
+    test "passes over a choice the harness no longer takes" do
+      {:ok, _} = Preferences.put(:tasks, %{model: "opus", effort: "high"})
+
+      config = Application.get_env(:joseph, Joseph.Harness.Fake, [])
+      Application.put_env(:joseph, Joseph.Harness.Fake, Keyword.put(config, :models, ~w(haiku)))
+      on_exit(fn -> Application.put_env(:joseph, Joseph.Harness.Fake, config) end)
+
+      assert {:ok, %Policy{default_model: nil, default_effort: "high"}} = Preferences.policy()
+      assert {:ok, %{ignored: [:model]}} = Preferences.describe(:tasks)
     end
   end
 
@@ -202,6 +220,72 @@ defmodule Joseph.PreferencesTest do
 
       assert {:error, {:unsupported, :model, "claude-code", "gpt-9", _}} =
                Tasks.start_task(coordinator, %{brief: "a", model: "gpt-9"})
+    end
+  end
+
+  describe "a second harness" do
+    setup do
+      harnesses = Application.get_env(:joseph, :harnesses)
+      Application.put_env(:joseph, :harnesses, Map.put(harnesses, "second", Joseph.Harness.Fake))
+      on_exit(fn -> Application.put_env(:joseph, :harnesses, harnesses) end)
+      %{coordinator: running_session(%{kind: "coordinator", name: "coordinator"})}
+    end
+
+    test "keeps its own model and effort, which its tasks get", %{coordinator: coordinator} do
+      write_policy(@configured)
+      {:ok, _} = Preferences.put(:tasks, %{harness: "second", model: "opus", effort: "high"})
+
+      # Chosen as the default harness, it does not get AGENTS.md's model,
+      # which belongs to claude-code.
+      assert {:ok, %Policy{default_harness: "second", default_model: "opus"}} =
+               Preferences.policy()
+
+      assert {:ok, %{harness: "second", configured_harness: "claude-code"}} =
+               Preferences.describe(:tasks)
+
+      # Back to the harness AGENTS.md names, with a model of its own.
+      {:ok, _} = Preferences.put(:tasks, %{harness: nil, model: "haiku", effort: nil})
+      assert Preferences.get(:tasks) == %{model: "haiku", effort: nil}
+      assert Preferences.get(:tasks, "second") == %{model: "opus", effort: "high"}
+
+      assert {:ok, %Session{harness: "claude-code", model: "haiku", effort: "low"}} =
+               Tasks.start_task(coordinator, %{brief: "a"})
+
+      assert {:ok, %Session{harness: "second", model: "opus", effort: "high"}} =
+               Tasks.start_task(coordinator, %{brief: "b", harness: "second"})
+
+      # What the request names still comes first.
+      assert {:ok, %Session{harness: "second", model: "fable", effort: "high"}} =
+               Tasks.start_task(coordinator, %{brief: "c", harness: "second", model: "fable"})
+    end
+
+    test "can be Joseph's, apart from the tasks' harness" do
+      {:ok, _} = Preferences.put(:coordinator, %{harness: "second", model: "sonnet"})
+
+      assert {:ok, %Policy{coordinator_harness: "second", default_harness: "claude-code"}} =
+               Preferences.policy()
+
+      # A new conversation, since the one in progress keeps its harness.
+      assert {:ok, %Session{harness: "second", model: "sonnet"}} = Coordinator.restart()
+    end
+
+    test "a harness that is not configured is refused, and one that goes is passed over" do
+      assert {:error, {:unknown_harness, "nope"}} =
+               Preferences.put(:tasks, %{harness: "nope", model: nil})
+
+      {:ok, _} = Preferences.put(:tasks, %{harness: "second", model: "opus"})
+      Application.put_env(:joseph, :harnesses, %{"claude-code" => Joseph.Harness.Fake})
+
+      assert {:ok, %Policy{default_harness: "claude-code", default_model: nil}} =
+               Preferences.policy()
+    end
+
+    test "clear/2 forgets the harness and that harness's choices" do
+      {:ok, _} = Preferences.put(:tasks, %{harness: "second", model: "opus"})
+      {:ok, _} = Preferences.clear(:tasks, "second")
+
+      assert {:ok, %{harness: "claude-code", chosen_harness: nil}} = Preferences.describe(:tasks)
+      assert Preferences.get(:tasks, "second") == %{model: nil, effort: nil}
     end
   end
 

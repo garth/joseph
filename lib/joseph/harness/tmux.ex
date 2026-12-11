@@ -63,9 +63,13 @@ defmodule Joseph.Harness.Tmux do
     :ok
   end
 
-  @doc "The visible screen as text."
-  def capture(%Session{} = session) do
-    tmux(["capture-pane", "-p", "-t", pane(session)])
+  @doc """
+  The visible screen as text. With `escapes: true` the text keeps its
+  colours and attributes as control sequences.
+  """
+  def capture(%Session{} = session, opts \\ []) do
+    escapes = if Keyword.get(opts, :escapes, false), do: ["-e"], else: []
+    tmux(["capture-pane", "-p"] ++ escapes ++ ["-t", pane(session)])
   end
 
   @doc "Whether the program in the session's pane has asked for pastes to be bracketed."

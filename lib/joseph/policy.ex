@@ -60,6 +60,9 @@ defmodule Joseph.Policy do
             coordinator_harness: nil,
             coordinator_model: nil,
             coordinator_effort: nil,
+            # The model and effort chosen in the web app for tasks in each
+            # harness, by its name (`Joseph.Preferences.apply_to/1`).
+            harness_defaults: %{},
             reuse: "per-workspace",
             when_busy: "queue",
             max_concurrent: 4,

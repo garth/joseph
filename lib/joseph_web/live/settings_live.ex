@@ -1,7 +1,7 @@
 defmodule JosephWeb.SettingsLive do
   @moduledoc """
-  The user's preferences: the model and effort of Joseph and of
-  tasks and how much the user hears of tasks' progress
+  The user's preferences: the harness, model and effort of Joseph and
+  of tasks and how much the user hears of tasks' progress
   (`Joseph.Preferences`), the optional password, and the browsers
   that are logged in.
 
@@ -41,12 +41,12 @@ defmodule JosephWeb.SettingsLive do
         <h1 class="glass-strip w-fit pr-4 text-sm normal-case tracking-tight text-ink">Settings</h1>
 
         <section id="agents" class="glass glass-card p-5">
-          <h2 class="text-sm font-bold">Model and effort</h2>
+          <h2 class="text-sm font-bold">{agents_title(@agents)}</h2>
           <p class="mt-1 text-sm text-ink-muted">
-            Which model the agents run on and how hard they think. What you choose here comes
-            before the defaults in AGENTS.md. It does not override a request or a rule: a task
-            you ask Joseph to run on a particular model or effort still gets what you asked
-            for, and so does one that a rule written in AGENTS.md names a model or effort for.
+            {agents_intro(@agents)} What you choose here comes before the defaults in AGENTS.md.
+            It does not override a request or a rule: a task you ask Joseph to run on a
+            particular model or effort still gets what you asked for, and so does one that a
+            rule written in AGENTS.md names a model or effort for.
           </p>
           <p :if={@agents_error} id="agents-error" class="mt-3 text-sm text-error">
             {@agents_error}
@@ -270,6 +270,19 @@ defmodule JosephWeb.SettingsLive do
         <h3 class="text-sm font-medium">{@group.title}</h3>
         <p id={"#{@group.id}-note"} class="mt-1 text-sm text-ink-muted">{@group.note}</p>
       </div>
+      <div :if={length(@group.harnesses) > 1}>
+        <label for={"#{@group.id}-harness"} class="block text-sm font-medium">Harness</label>
+        <select
+          id={"#{@group.id}-harness"}
+          name={@group.form[:harness].name}
+          class={field_class()}
+        >
+          {Phoenix.HTML.Form.options_for_select(
+            harness_choices(@group),
+            @group.form[:harness].value
+          )}
+        </select>
+      </div>
       <p
         :if={@group.models == [] and !@group.custom? and @group.efforts == []}
         id={"#{@group.id}-none"}
@@ -335,7 +348,7 @@ defmodule JosephWeb.SettingsLive do
       <div class="flex flex-wrap gap-2">
         <.action id={"#{@group.id}-save"} variant="primary" type="submit">Save</.action>
         <.action
-          :if={@group.chosen.model || @group.chosen.effort}
+          :if={@group.chosen.model || @group.chosen.effort || @group.chosen_harness}
           id={"#{@group.id}-clear"}
           type="submit"
           name="clear"
@@ -350,7 +363,7 @@ defmodule JosephWeb.SettingsLive do
 
   @impl true
   def handle_event("agent_change", %{"agent" => params}, socket) do
-    {:noreply, update_group(socket, params["scope"], &put_params(&1, params, nil))}
+    {:noreply, update_group(socket, params["scope"], &change(&1, params))}
   end
 
   def handle_event("agent_save", %{"agent" => params} = all, socket) do
@@ -361,13 +374,21 @@ defmodule JosephWeb.SettingsLive do
         {:noreply, socket}
 
       group ->
-        attrs =
-          if clear?,
-            do: %{model: nil, effort: nil},
-            else: %{model: model_param(params), effort: params["effort"]}
+        attrs = %{
+          harness: harness_param(group, params),
+          model: model_param(params),
+          effort: params["effort"]
+        }
+
+        result =
+          cond do
+            clear? -> Preferences.clear(group.scope, group.harness)
+            attrs.model == :missing -> true
+            true -> Preferences.put(group.scope, attrs)
+          end
 
         socket =
-          case attrs.model == :missing || Preferences.put(group.scope, attrs) do
+          case result do
             {:ok, _chosen} ->
               socket |> put_flash(:info, saved_text(group.scope)) |> load_agents()
 
@@ -521,36 +542,20 @@ defmodule JosephWeb.SettingsLive do
 
     agents =
       for {scope, id, title, {:ok, about}} <- described do
-        models = about.options.models
-        custom? = about.options[:model_pattern] != nil
-        model = about.chosen.model
-
-        params =
-          cond do
-            model == nil or :model in about.ignored -> %{"model" => "", "model_name" => ""}
-            model in models -> %{"model" => model, "model_name" => ""}
-            true -> %{"model" => @other, "model_name" => model}
-          end
-
-        effort = if :effort in about.ignored, do: "", else: about.chosen.effort || ""
-
-        %{
-          scope: scope,
-          id: id,
-          title: title,
-          note: note(scope),
-          state: state(scope),
-          harness: about.harness,
-          models: models,
-          custom?: custom?,
-          model_hint: about.options[:model_hint],
-          efforts: about.options.efforts,
-          chosen: about.chosen,
-          configured: about.configured,
-          ignored: about.ignored,
-          error: nil,
-          form: agent_form(id, Map.put(params, "effort", effort))
-        }
+        group(
+          %{
+            scope: scope,
+            id: id,
+            title: title,
+            note: note(scope),
+            state: state(scope),
+            about: about,
+            harnesses: about.harnesses,
+            configured_harness: about.configured_harness,
+            chosen_harness: about.chosen_harness
+          },
+          about.harness
+        )
       end
 
     error =
@@ -569,6 +574,75 @@ defmodule JosephWeb.SettingsLive do
     socket |> assign(:agents, agents) |> assign(:agents_error, error)
   end
 
+  # The group as it shows `harness`: its options and what was chosen for it.
+  defp group(group, harness) do
+    about = group.about.by_harness[harness] || group.about.by_harness[group.about.harness]
+    models = about.options.models
+    model = about.chosen.model
+
+    params =
+      cond do
+        model == nil or :model in about.ignored -> %{"model" => "", "model_name" => ""}
+        model in models -> %{"model" => model, "model_name" => ""}
+        true -> %{"model" => @other, "model_name" => model}
+      end
+
+    effort = if :effort in about.ignored, do: "", else: about.chosen.effort || ""
+
+    Map.merge(group, %{
+      harness: harness,
+      models: models,
+      custom?: about.options[:model_pattern] != nil,
+      model_hint: about.options[:model_hint],
+      efforts: about.options.efforts,
+      chosen: about.chosen,
+      configured: about.configured,
+      ignored: about.ignored,
+      error: nil,
+      form:
+        agent_form(group.id, params |> Map.put("effort", effort) |> Map.put("harness", harness))
+    })
+  end
+
+  # A change to the form. Another harness shows what was chosen for it.
+  defp change(group, %{"harness" => harness})
+       when is_binary(harness) and harness != group.harness do
+    if harness in group.harnesses, do: group(group, harness), else: group
+  end
+
+  defp change(group, params), do: put_params(group, params, nil)
+
+  # The harness the form saves: none when it is the one AGENTS.md names,
+  # so that a change to AGENTS.md is followed.
+  defp harness_param(group, params) do
+    case params["harness"] do
+      harness when harness in [nil, ""] -> group.chosen_harness
+      harness -> if harness == group.configured_harness, do: nil, else: harness
+    end
+  end
+
+  defp harness_choices(group) do
+    for name <- group.harnesses do
+      if name == group.configured_harness,
+        do: {"#{name} (from AGENTS.md)", name},
+        else: {name, name}
+    end
+  end
+
+  defp agents_title(agents) do
+    if Enum.any?(agents, &(length(&1.harnesses) > 1)),
+      do: "Harness, model and effort",
+      else: "Model and effort"
+  end
+
+  defp agents_intro(agents) do
+    if Enum.any?(agents, &(length(&1.harnesses) > 1)),
+      do:
+        "Which harness the agents run in, which model they run on and how hard they think. " <>
+          "Each harness keeps its own model and effort.",
+      else: "Which model the agents run on and how hard they think."
+  end
+
   defp agent_form(id, params) do
     to_form(Map.put(params, "scope", id), as: :agent, id: id)
   end
@@ -579,7 +653,7 @@ defmodule JosephWeb.SettingsLive do
   end
 
   defp put_params(group, params, error) do
-    params = Map.take(params, ~w(model model_name effort))
+    params = params |> Map.take(~w(model model_name effort)) |> Map.put("harness", group.harness)
     %{group | form: agent_form(group.id, params), error: error}
   end
 
@@ -609,28 +683,31 @@ defmodule JosephWeb.SettingsLive do
   defp note(:coordinator),
     do:
       "The agent you talk to, as opposed to the agents it starts for tasks. A conversation " <>
-        "keeps the model and effort it was started with, so a change here applies from the " <>
-        "next conversation. Use Reset conversation on the front page to start one."
+        "keeps the harness, model and effort it was started with, so a change here applies " <>
+        "from the next conversation. Use Reset conversation on the front page to start one."
 
   defp note(:tasks),
     do:
-      "The agents that tasks run in. The next task started without a model or effort of " <>
-        "its own uses these. Tasks that are already running are not changed."
+      "The agents that tasks run in. The next task started without a harness, model or " <>
+        "effort of its own uses these. Tasks that are already running are not changed."
 
   # What the conversation in progress was started with, which a change
   # here does not touch.
   defp state(:coordinator) do
     case Sessions.coordinator() do
-      %{model: model, effort: effort} ->
-        "The conversation in progress was started with #{launched(model, "model")} and " <>
-          "#{launched(effort, "effort")}."
+      %{harness: harness, model: model, effort: effort} ->
+        "The conversation in progress was started in the #{harness} harness, with " <>
+          "#{launched(model, "model")} and #{launched(effort, "effort")}."
 
       nil ->
         "No conversation is in progress."
     end
   end
 
-  defp state(:tasks), do: "A task in a harness other than the default one does not use these."
+  defp state(:tasks),
+    do:
+      "A task Joseph starts in another harness uses the model and effort saved here for " <>
+        "that harness."
 
   defp launched(nil, what), do: "the harness's own choice of #{what}"
   defp launched(value, what), do: "#{what} #{value}"

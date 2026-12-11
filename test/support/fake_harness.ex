@@ -98,10 +98,24 @@ defmodule Joseph.Harness.Fake do
     end
   end
 
+  # A harness's own signal: `model_failed` means a failed turn when its
+  # data says the request was the last try, and nothing otherwise, as
+  # Codex's does.
+  @impl true
+  def signal(_session, "model_failed", %{"final" => true} = data),
+    do: {:ok, "turn_failed", data}
+
+  def signal(_session, "model_failed", _data), do: :ignore
+  def signal(_session, event, data), do: {:ok, event, data}
+
+  # A harness that names its own ID for a session in a signal, as Codex does.
+  @impl true
+  def native_session_id(_session, data), do: data["native_session_id"]
+
   @impl true
   def options do
     %{
-      models: ~w(fable opus sonnet haiku),
+      models: config()[:models] || ~w(fable opus sonnet haiku),
       model_pattern: ~r/\Aclaude-/,
       model_hint: "or a full model name beginning claude-",
       efforts: ~w(low medium high xhigh max)
