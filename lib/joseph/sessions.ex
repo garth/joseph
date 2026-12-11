@@ -14,7 +14,7 @@ defmodule Joseph.Sessions do
   import Ecto.Query
 
   alias Joseph.Repo
-  alias Joseph.Sessions.{Event, Input, Server, Session}
+  alias Joseph.Sessions.{CrashBudget, Event, Input, Server, Session}
 
   @pubsub Joseph.PubSub
   @supervisor Joseph.Sessions.Supervisor
@@ -501,15 +501,21 @@ defmodule Joseph.Sessions do
 
   ## Processes
 
-  @doc "Starts the session's process unless it is already running."
+  @doc """
+  Starts the session's process unless it is already running. The process
+  is started through the session's crash budget
+  (`Joseph.Sessions.CrashBudget`), which refuses a session whose process
+  has just crashed too often: that is `{:error, :crash_loop}`.
+  """
   def ensure_started(session_id) do
     case Registry.lookup(@registry, session_id) do
       [{pid, _}] ->
         {:ok, pid}
 
       [] ->
-        case DynamicSupervisor.start_child(@supervisor, {Server, session_id}) do
+        case DynamicSupervisor.start_child(@supervisor, CrashBudget.session_spec(session_id)) do
           {:ok, pid} -> {:ok, pid}
+          :ignore -> {:error, :crash_loop}
           {:error, {:already_started, pid}} -> {:ok, pid}
           {:error, {:shutdown, :not_found}} -> {:error, :not_found}
           {:error, reason} -> {:error, reason}
@@ -519,13 +525,22 @@ defmodule Joseph.Sessions do
 
   @doc """
   Starts a process for every session that is not completed, failed,
-  cancelled or archived. Runs once when the application boots.
+  cancelled or archived. `Joseph.Sessions.Resumer` runs it when the
+  application boots and whenever the session supervisor has been started
+  again. Returns how many were started, or were running already, and the
+  sessions that could not be started, with the reason.
   """
   def resume_active do
     closed = Session.closed_statuses()
 
     Repo.all(from s in Session, where: s.status not in ^closed, select: s.id)
-    |> Enum.each(&ensure_started/1)
+    |> Enum.reduce({0, []}, fn session_id, {started, failed} ->
+      case ensure_started(session_id) do
+        {:ok, _pid} -> {started + 1, failed}
+        {:error, reason} -> {started, [{session_id, reason} | failed]}
+      end
+    end)
+    |> then(fn {started, failed} -> {started, Enum.reverse(failed)} end)
   end
 
   # A process that has just died can still be in the registry for a moment.
