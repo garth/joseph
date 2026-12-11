@@ -50,6 +50,7 @@ const touch = () => window.matchMedia && window.matchMedia("(pointer: coarse)").
 
 const MESSAGES = {
   busy: "Another dictation is open on this device.",
+  replaced: "A newer dictation on this device took over from this one.",
   unauthorised: "This device is no longer logged in. Reload the page.",
   not_enabled: "Dictation is not set up on this server.",
   engine_down: "The speech engine is not running. Try again in a moment.",
