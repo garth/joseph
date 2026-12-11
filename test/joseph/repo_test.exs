@@ -29,13 +29,15 @@ defmodule Joseph.RepoTest do
     assert %{rows: [[2]]} = unboxed(fn -> Repo.query!("SELECT count(*) FROM #{@table}") end)
   end
 
-  # A opens a transaction and reads. B then writes outside any transaction
-  # and A waits a moment for it, then writes and commits. In deferred
-  # mode B's write goes through while A only reads, and A's write cannot
-  # upgrade. In immediate mode A holds the write lock from BEGIN, B waits
-  # for it, and both writes land.
+  # A opens a transaction and reads. B then writes outside any transaction.
+  # In deferred mode B's write goes through while A only reads, A waits for
+  # that (B signals when it is written, so there is no guessing at a time),
+  # and A's write cannot upgrade. In immediate mode A holds the write lock
+  # from BEGIN, so B can only write once A has committed: A has nothing to
+  # wait for, B comes after it whatever the timing, and both writes land.
   defp read_then_write(opts) do
     test = self()
+    wait? = opts[:mode] == :deferred
 
     writer =
       Task.async(fn ->
@@ -52,10 +54,8 @@ defmodule Joseph.RepoTest do
               Repo.query!("SELECT count(*) FROM #{@table}")
               send(writer.pid, :go)
 
-              receive do
-                :b_written -> :ok
-              after
-                300 -> :ok
+              if wait? do
+                receive do: (:b_written -> :ok), after: (10_000 -> flunk("B never wrote"))
               end
 
               Repo.query!("INSERT INTO #{@table} (n) VALUES (1)")

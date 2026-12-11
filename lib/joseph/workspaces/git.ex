@@ -12,10 +12,12 @@ defmodule Joseph.Workspaces.Git do
 
   @doc "Runs git in `dir`. Returns `{:ok, output}` or `{:error, {:git, output}}`."
   def output(dir, args) do
+    limit = timeout(args)
+
     case Command.run("git", ["-C", dir | args],
            stderr_to_stdout: true,
            env: env(),
-           timeout: timeout()
+           timeout: limit
          ) do
       {output, 0} ->
         {:ok, output}
@@ -24,8 +26,7 @@ defmodule Joseph.Workspaces.Git do
         {:error, {:git, String.trim(output)}}
 
       :timeout ->
-        {:error,
-         {:git, "git #{List.first(args)} gave no answer in #{div(timeout(), 1000)} seconds"}}
+        {:error, {:git, "git #{subcommand(args)} gave no answer in #{words(limit)}"}}
     end
   rescue
     error in ErlangError -> {:error, {:git, Exception.message(error)}}
@@ -33,8 +34,31 @@ defmodule Joseph.Workspaces.Git do
 
   # Every git command has an end, so that one that hangs (on the network,
   # or on a lock) cannot hold up whoever asked. Command.run/3 stops the
-  # program itself when the time is up, and anything it started.
-  defp timeout, do: Application.get_env(:joseph, :git_timeout, 60_000)
+  # program itself when the time is up, and what it started.
+  #
+  # Commands that talk to a remote give up after `config :joseph,
+  # :git_timeout` (a minute by default): a remote that has not answered in
+  # that time is not going to. Every other command works on local files,
+  # where how long it takes depends on the size of the tree (`status`,
+  # `worktree add`), so it gets the longer `:git_local_timeout` (ten
+  # minutes), which is there only to end a hang.
+  @network ~w(fetch clone ls-remote push pull)
+
+  defp timeout(args) do
+    if subcommand(args) in @network,
+      do: Application.get_env(:joseph, :git_timeout, 60_000),
+      else: Application.get_env(:joseph, :git_local_timeout, 600_000)
+  end
+
+  # The command's name, past any `-c name=value` and other options that
+  # come before it.
+  defp subcommand(["-c", _setting | rest]), do: subcommand(rest)
+  defp subcommand(["-" <> _option | rest]), do: subcommand(rest)
+  defp subcommand([name | _]), do: name
+  defp subcommand([]), do: ""
+
+  defp words(ms) when ms < 1000, do: "#{ms} ms"
+  defp words(ms), do: "#{div(ms, 1000)} seconds"
 
   @doc """
   What the worktree at `dir` holds that exists nowhere else. `branch` is
@@ -101,7 +125,7 @@ defmodule Joseph.Workspaces.Git do
       {_, 0},
       Command.run("git", ["check-ref-format", "--branch", name],
         stderr_to_stdout: true,
-        timeout: timeout()
+        timeout: timeout(["check-ref-format"])
       )
     )
   end
