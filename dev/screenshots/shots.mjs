@@ -90,4 +90,9 @@ await shot('phone-tasks', '/', phone, async page => {
   await page.waitForTimeout(1200);
 });
 
+await shot('usage', '/usage');
+await shot('usage-dark', '/usage', { scheme: 'dark' });
+await shot('phone-usage', '/usage', phone);
+await shot('phone-usage-light', '/usage', { ...phone, scheme: 'light' });
+
 await browser.close();

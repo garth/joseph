@@ -1,0 +1,243 @@
+defmodule Joseph.Usage.ClaudeApiTest do
+  use Joseph.DataCase
+
+  import ExUnit.CaptureLog
+  import Joseph.SessionHelpers
+
+  alias Joseph.MCP.Tools
+  alias Joseph.Repo
+  alias Joseph.Usage
+  alias Joseph.Usage.{ClaudeApi, Collector}
+
+  @token "sk-ant-oat01-NEVER-SHOW-THIS-TOKEN-4242"
+  @fixture "test/support/fixtures/usage/oauth_usage.json"
+  @hour 3_600_000
+
+  setup %{tmp_dir: dir} do
+    path = Path.join(dir, ".credentials.json")
+    now = System.system_time(:millisecond)
+    write_login(path, %{"expiresAt" => now + @hour})
+    %{credentials: path, now: now}
+  end
+
+  @moduletag :tmp_dir
+
+  defp write_login(path, changes) do
+    oauth =
+      Map.merge(
+        %{
+          "accessToken" => @token,
+          "refreshToken" => "sk-ant-ort01-ALSO-SECRET",
+          "expiresAt" => nil,
+          "refreshTokenExpiresAt" => nil,
+          "subscriptionType" => "max",
+          "rateLimitTier" => "default_claude_max_20x",
+          "accountUuid" => "acct-1"
+        },
+        changes
+      )
+
+    File.write!(path, Jason.encode!(%{"claudeAiOauth" => oauth, "mcpOAuth" => %{"x" => %{}}}))
+  end
+
+  defp answer(status \\ 200, body \\ File.read!(@fixture), headers \\ []) do
+    test = self()
+
+    Req.Test.stub(ClaudeApi, fn conn ->
+      send(test, {:asked, conn})
+      conn = Enum.reduce(headers, conn, fn {k, v}, c -> Plug.Conn.put_resp_header(c, k, v) end)
+      Plug.Conn.send_resp(conn, status, body)
+    end)
+  end
+
+  test "reads each model's limit with the account and plan", %{credentials: path} do
+    answer()
+    assert {:ok, reading} = ClaudeApi.fetch(credentials: path)
+
+    assert_received {:asked, conn}
+    assert conn.host == "api.anthropic.com"
+    assert conn.request_path == "/api/oauth/usage"
+    assert Plug.Conn.get_req_header(conn, "authorization") == ["Bearer " <> @token]
+    assert Plug.Conn.get_req_header(conn, "anthropic-beta") == ["oauth-2025-04-20"]
+
+    assert %{source: "usage_api", account: "acct-1", plan: "Max 20x"} = reading
+
+    # The plan's own windows are the status line's, and a surface is no
+    # model: only Fable and Opus are taken.
+    assert [
+             %{
+               window: "model:fable",
+               label: "Fable weekly",
+               percent: 100.0,
+               minutes: 10_080,
+               resets_at: fable
+             },
+             %{window: "model:opus", label: "Opus weekly", percent: 41.0}
+           ] = reading.windows
+
+    assert fable == ~U[2026-12-14 02:00:00Z]
+  end
+
+  test "fails closed on a malformed answer", %{credentials: path} do
+    good = @fixture |> File.read!() |> Jason.decode!()
+
+    bad = [
+      "{not json",
+      "[]",
+      Jason.encode!(Map.put(good, "limits", %{})),
+      Jason.encode!(
+        update_in(good, ["limits"], fn [a, b | rest] ->
+          [a, b |> Map.put("percent_precise", "a lot") |> Map.delete("percent") | rest]
+        end)
+      ),
+      Jason.encode!(
+        update_in(good, ["limits"], fn [a, b | rest] ->
+          [a, b |> Map.put("group", "fortnightly") |> Map.put("kind", "fortnight_scoped") | rest]
+        end)
+      ),
+      Jason.encode!(
+        update_in(good, ["limits"], fn [a, b | rest] ->
+          [a, put_in(b, ["scope", "model"], "Fable") | rest]
+        end)
+      ),
+      Jason.encode!(
+        update_in(good, ["limits"], fn [a, b | rest] ->
+          [a, Map.put(b, "resets_at", "soon") | rest]
+        end)
+      ),
+      Jason.encode!(update_in(good, ["limits"], &(&1 ++ [Enum.at(&1, 1)])))
+    ]
+
+    for body <- bad do
+      answer(200, body)
+      assert {:error, kind} = ClaudeApi.fetch(credentials: path)
+      assert kind in [:not_json, :unexpected_shape], body
+    end
+  end
+
+  test "answers 401, 429, other statuses and timeouts with a kind alone", %{credentials: path} do
+    answer(401, "{}")
+    assert ClaudeApi.fetch(credentials: path) == {:error, :sign_in_refused}
+
+    answer(429, "{}", [{"retry-after", "1800"}])
+    assert ClaudeApi.fetch(credentials: path) == {:error, {:rate_limited, 1800}}
+
+    answer(429, "{}")
+    assert ClaudeApi.fetch(credentials: path) == {:error, {:rate_limited, 0}}
+
+    answer(503, "{}")
+    assert ClaudeApi.fetch(credentials: path) == {:error, {:status, 503}}
+
+    Req.Test.stub(ClaudeApi, &Req.Test.transport_error(&1, :timeout))
+    assert ClaudeApi.fetch(credentials: path) == {:error, :timeout}
+
+    Req.Test.stub(ClaudeApi, &Req.Test.transport_error(&1, :econnrefused))
+    assert ClaudeApi.fetch(credentials: path) == {:error, :unreachable}
+  end
+
+  test "never asks with a lapsed token, and never refreshes it", %{credentials: path, now: now} do
+    Req.Test.stub(ClaudeApi, fn _conn -> flunk("asked with a lapsed token") end)
+
+    write_login(path, %{"expiresAt" => now - 1, "refreshTokenExpiresAt" => now + @hour})
+    before = File.read!(path)
+    assert ClaudeApi.fetch(credentials: path) == {:error, :token_expired}
+    assert File.read!(path) == before
+
+    write_login(path, %{"expiresAt" => now - 1, "refreshTokenExpiresAt" => now - 1})
+    assert ClaudeApi.fetch(credentials: path) == {:error, :sign_in_expired}
+
+    write_login(path, %{"accessToken" => nil})
+    assert ClaudeApi.fetch(credentials: path) == {:error, :signed_out}
+
+    File.write!(path, "{\"claudeAiOauth\": ")
+    assert ClaudeApi.fetch(credentials: path) == {:error, :not_json}
+
+    File.rm!(path)
+    assert ClaudeApi.fetch(credentials: path) == {:error, :signed_out}
+  end
+
+  test "a failure keeps the last figures, marked stale, and says why", %{credentials: path} do
+    answer()
+    Collector.collect_claude_api(credentials: path)
+
+    answer(429, "{}")
+    assert {:error, {:rate_limited, 0}} = Collector.collect_claude_api(credentials: path)
+
+    [claude] = Usage.current()
+    assert [%{window: "model:fable", percent: 100.0, stale: true}, _opus] = claude.windows
+
+    assert [%{kind: :error, message: "Anthropic is turning usage checks away" <> _}] =
+             claude.annotations
+
+    answer(401, "{}")
+    Collector.collect_claude_api(credentials: path)
+    assert [%{annotations: [%{kind: :signed_out}], windows: [_, _]}] = Usage.current()
+
+    answer()
+    Collector.collect_claude_api(credentials: path)
+    assert [%{annotations: [], windows: [%{stale: false}, _]}] = Usage.current()
+  end
+
+  test "another account behind the token clears the Claude figures", %{
+    credentials: path,
+    now: now
+  } do
+    answer()
+    Collector.collect_claude_api(credentials: path)
+
+    Usage.record(%{
+      harness: "claude-code",
+      source: "status_line",
+      observed_at: DateTime.utc_now(),
+      windows: [
+        %{window: "seven_day", label: "Weekly", minutes: 10_080, percent: 50, resets_at: nil}
+      ]
+    })
+
+    write_login(path, %{"expiresAt" => now + @hour, "accountUuid" => "acct-2"})
+    answer(200, Jason.encode!(%{"limits" => []}))
+    Collector.collect_claude_api(credentials: path)
+
+    assert [%{plan: "Max 20x", windows: []}] = Usage.current()
+  end
+
+  test "the token never reaches the log, the database or the tool", %{credentials: path, now: now} do
+    coordinator = running_session(%{kind: "coordinator", name: "coordinator"})
+
+    log =
+      capture_log(fn ->
+        answer()
+        Collector.collect_claude_api(credentials: path)
+
+        for {status, body} <- [{200, "{bad"}, {401, "{}"}, {429, "{}"}, {500, @token}] do
+          answer(status, body)
+          Collector.collect_claude_api(credentials: path)
+        end
+
+        Req.Test.stub(ClaudeApi, &Req.Test.transport_error(&1, :timeout))
+        Collector.collect_claude_api(credentials: path)
+
+        Req.Test.stub(ClaudeApi, fn _conn -> raise "boom #{@token}" end)
+        Collector.collect_claude_api(credentials: path)
+
+        write_login(path, %{"expiresAt" => now - 1})
+        Collector.collect_claude_api(credentials: path)
+      end)
+
+    stored =
+      inspect([
+        Repo.all(Joseph.Usage.Harness),
+        Repo.all(Joseph.Usage.Window),
+        Repo.all(Joseph.Usage.Sample)
+      ])
+
+    {:ok, tool} = Tools.call(coordinator, "get_usage", %{})
+
+    for text <- [log, stored, Jason.encode!(tool), inspect(Usage.current())] do
+      refute text =~ "NEVER-SHOW-THIS-TOKEN"
+      refute text =~ "ALSO-SECRET"
+    end
+
+    assert stored =~ "acct-1"
+  end
+end

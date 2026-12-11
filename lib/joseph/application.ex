@@ -31,7 +31,8 @@ defmodule Joseph.Application do
       {Joseph.MCP.Server, socket: Joseph.MCP.socket_path()}
     ]
 
-    children = children ++ sweeper() ++ notifier() ++ scheduler() ++ [JosephWeb.Endpoint]
+    children =
+      children ++ sweeper() ++ notifier() ++ scheduler() ++ usage() ++ [JosephWeb.Endpoint]
 
     # The children are independent of one another, so one that stops is
     # started again alone. Supervisor's default intensity, 3 restarts in
@@ -76,6 +77,15 @@ defmodule Joseph.Application do
         |> Application.get_env(:schedules, [])
         |> Keyword.get(:poll_interval, :timer.seconds(5))
     ]
+  end
+
+  # Plan usage (Joseph.Usage) is read on a timer. Tests read it themselves.
+  defp usage do
+    config = Application.get_env(:joseph, :usage, [])
+
+    if Joseph.Usage.enabled?() and Keyword.get(config, :interval, :timer.minutes(1)),
+      do: [{Joseph.Usage.Supervisor, config}],
+      else: []
   end
 
   defp sweeper do

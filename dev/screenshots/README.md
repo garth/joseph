@@ -9,7 +9,7 @@ them again.
 From the repository root:
 
 ```sh
-dev/screenshots/run.sh              # all six
+dev/screenshots/run.sh              # all ten
 dev/screenshots/run.sh session      # one, by name
 ```
 
@@ -59,6 +59,10 @@ with the server's log and the raw PNGs, for a look afterwards.
 | `memory` | `/memory` | 1440 × 1000, light |
 | `phone` | `/` | 390 × 844 at 2x, dark, touch, saved 585 wide |
 | `phone-tasks` | `/` with the tasks sheet open | as `phone` |
+| `usage` | `/usage` | 1440 × 1000, light |
+| `usage-dark` | `/usage` | 1440 × 1000, dark |
+| `phone-usage` | `/usage` | as `phone` |
+| `phone-usage-light` | `/usage` | as `phone`, light |
 
 Desktop pictures are saved at quality 88 and phone pictures at 85.
 

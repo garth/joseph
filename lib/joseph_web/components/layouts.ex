@@ -82,6 +82,15 @@ defmodule JosephWeb.Layouts do
             <span class="sr-only">Memory</span>
           </.link>
           <.link
+            navigate={~p"/usage"}
+            id="nav-usage"
+            title="Usage"
+            class="glass-btn glass-btn-quiet glass-btn-icon"
+          >
+            <.icon name="hero-chart-bar" class="size-5" />
+            <span class="sr-only">Usage</span>
+          </.link>
+          <.link
             navigate={~p"/settings"}
             id="nav-settings"
             title="Settings"

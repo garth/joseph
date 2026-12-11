@@ -1,0 +1,181 @@
+defmodule Joseph.Usage.CodexTest do
+  use ExUnit.Case, async: true
+
+  alias Joseph.Usage.Codex
+  alias Joseph.Usage.Codex.AppServer
+
+  @fixture "test/support/fixtures/usage/rate_limits.json"
+  @now ~U[2026-12-11 12:00:00Z]
+
+  describe "rate_limits/2" do
+    test "reads the plan's windows, account, plan and whether it may be used" do
+      answer = @fixture |> File.read!() |> Jason.decode!()
+
+      assert {:ok, reading} = Codex.rate_limits(answer, @now)
+
+      assert %{harness: "codex", source: "app_server", account: "codex-acct-1", plan: "Plus"} =
+               reading
+
+      assert reading.allowed == true
+      assert reading.observed_at == @now
+
+      assert [
+               %{
+                 window: "five_hour",
+                 label: "5-hour",
+                 percent: 42.0,
+                 minutes: 300,
+                 resets_at: five
+               },
+               %{window: "seven_day", label: "Weekly", percent: 17.0, minutes: 10_080}
+             ] = reading.windows
+
+      assert five == DateTime.from_unix!(1_797_024_751)
+    end
+
+    test "fails closed on anything malformed" do
+      good = @fixture |> File.read!() |> Jason.decode!()
+
+      bad = [
+        %{},
+        Map.put(good, "rateLimits", []),
+        Map.put(good, "ordinaryUsageAllowed", "no"),
+        Map.put(good, "accountId", 7),
+        put_in(good, ["rateLimits", "planType"], %{}),
+        put_in(good, ["rateLimits", "primary"], nil) |> put_in(["rateLimits", "secondary"], nil),
+        put_in(good, ["rateLimits", "primary", "usedPercent"], "42"),
+        put_in(good, ["rateLimits", "primary", "windowDurationMins"], nil),
+        put_in(good, ["rateLimits", "primary", "resetsAt"], "later"),
+        # Two windows of one length cannot both be shown.
+        put_in(good, ["rateLimits", "secondary", "windowDurationMins"], 300)
+      ]
+
+      for answer <- bad do
+        assert Codex.rate_limits(answer, @now) == {:error, :unexpected_shape}, inspect(answer)
+      end
+    end
+  end
+
+  describe "AppServer" do
+    @describetag :tmp_dir
+
+    # A stand-in for `codex app-server`: it starts a grandchild that
+    # outlives it unless its group is stopped, notes both process IDs and
+    # answers account/rateLimits/read with the fixture, or as `mode` says.
+    @fake """
+    #!/bin/sh
+    [ "$1" = app-server ] || exit 64
+    sleep 300 </dev/null >/dev/null 2>&1 &
+    echo "$$ $!" >> "$FAKE_DIR/pids"
+    while IFS= read -r line; do
+      case "$line" in
+        *account/rateLimits/read*)
+          case "$(cat "$FAKE_DIR/mode" 2>/dev/null)" in
+            exit) exit 3 ;;
+            hang) ;;
+            *) id=$(printf '%s' "$line" | sed 's/^{"id":\\([0-9]*\\),.*/\\1/')
+               printf '{"id":%s,"result":%s}\\n' "$id" "$(cat "$FAKE_DIR/answer.json")" ;;
+          esac ;;
+      esac
+    done
+    """
+
+    setup %{tmp_dir: dir} do
+      codex = Path.join(dir, "codex")
+      File.write!(codex, @fake)
+      File.chmod!(codex, 0o755)
+      answer = @fixture |> File.read!() |> Jason.decode!() |> Jason.encode!()
+      File.write!(Path.join(dir, "answer.json"), answer)
+      name = :"app_server_#{System.unique_integer([:positive])}"
+
+      opts = [name: name, command: codex, env: [{"FAKE_DIR", dir}], timeout: 1_000]
+      %{dir: dir, name: name, opts: opts}
+    end
+
+    defp start(opts) do
+      start_supervised!(%{id: :app_server, start: {AppServer, :start_link, [opts]}})
+    end
+
+    # Each app server's process ID and its grandchild's.
+    defp pids(dir) do
+      case File.read(Path.join(dir, "pids")) do
+        {:ok, text} ->
+          for line <- String.split(text, "\n", trim: true),
+              do: line |> String.split() |> Enum.map(&String.to_integer/1)
+
+        _ ->
+          []
+      end
+    end
+
+    defp running?(os_pid) do
+      case File.read("/proc/#{os_pid}/stat") do
+        {:ok, stat} -> not (stat |> String.split(") ") |> List.last() |> String.starts_with?("Z"))
+        _ -> false
+      end
+    end
+
+    defp eventually(fun, tries \\ 100) do
+      cond do
+        fun.() -> true
+        tries == 0 -> flunk("condition never held")
+        true -> Process.sleep(30) && eventually(fun, tries - 1)
+      end
+    end
+
+    defp restarted(name, old) do
+      eventually(fn -> Process.whereis(name) not in [nil, old] end)
+      Process.whereis(name)
+    end
+
+    test "keeps one app server for every read", %{dir: dir, name: name, opts: opts} do
+      start(opts)
+      assert {:ok, %{"accountId" => "codex-acct-1"}} = AppServer.read(name)
+      assert {:ok, _} = AppServer.read(name)
+      assert [[codex, child]] = pids(dir)
+      assert AppServer.os_pid(name) == codex
+      assert running?(codex) and running?(child)
+
+      stop_supervised!(:app_server)
+      eventually(fn -> not running?(codex) and not running?(child) end)
+    end
+
+    test "is started again when the app server dies, with nothing left over",
+         %{dir: dir, name: name, opts: opts} do
+      first = start(opts)
+      assert {:ok, _} = AppServer.read(name)
+      [[codex, child]] = pids(dir)
+
+      System.cmd("kill", ["-KILL", "#{codex}"])
+      second = restarted(name, first)
+
+      eventually(fn -> not running?(codex) and not running?(child) end)
+      assert AppServer.os_pid(name) == nil
+
+      assert {:ok, _} = AppServer.read(name)
+      assert [_, [codex2, _child2]] = pids(dir)
+      assert codex2 != codex
+      assert Process.whereis(name) == second
+    end
+
+    test "answers an error and starts again when the app server exits or hangs",
+         %{dir: dir, name: name, opts: opts} do
+      first = start(opts)
+      File.write!(Path.join(dir, "mode"), "exit")
+      assert AppServer.read(name) == {:error, {:exited, 3}}
+      second = restarted(name, first)
+
+      File.write!(Path.join(dir, "mode"), "hang")
+      assert AppServer.read(name) == {:error, :timeout}
+      restarted(name, second)
+
+      for [codex, child] <- pids(dir),
+          do: eventually(fn -> not running?(codex) and not running?(child) end)
+    end
+
+    test "says when there is no Codex", %{name: name, opts: opts} do
+      start(Keyword.put(opts, :command, "/nonexistent/codex"))
+      assert AppServer.read(name) == {:error, :codex_not_found}
+    end
+  end
+end

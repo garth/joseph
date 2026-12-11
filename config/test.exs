@@ -68,6 +68,14 @@ config :joseph, :workspaces, sweep_interval: nil
 # schedules themselves.
 config :joseph, :schedules, poll_interval: nil, tick: nil
 
+# Tests read the usage sources themselves, and name a jq rather than look
+# for one, so that an agent's settings do not depend on the machine.
+# Anthropic's usage endpoint is a Req.Test stub.
+config :joseph, :usage,
+  interval: nil,
+  jq: "/run/jq/bin/jq",
+  req_options: [plug: {Req.Test, Joseph.Usage.ClaudeApi}]
+
 # Tests never ask GitHub for a pull request. The test of the lookup puts a
 # script of its own here.
 config :joseph, :gh, false
