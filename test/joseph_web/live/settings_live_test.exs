@@ -79,6 +79,21 @@ defmodule JosephWeb.SettingsLiveTest do
     assert Auth.password_valid?("correct horse battery")
   end
 
+  test "a throttle that does not answer gets a message, not a crash", %{conn: conn} do
+    {conn, _device} = log_in(conn, "password")
+    {:ok, view, _html} = live(conn, ~p"/settings")
+    Joseph.ThrottleHelpers.stop_throttle_answering()
+
+    submit(view, %{
+      current: "correct horse battery",
+      password: "another password",
+      confirmation: "another password"
+    })
+
+    assert has_element?(view, "#password-error", "Try again shortly")
+    assert Auth.password_valid?("correct horse battery")
+  end
+
   test "the password can be removed", %{conn: conn} do
     :ok = Auth.set_password("correct horse battery")
     {:ok, view, _html} = live(conn, ~p"/settings")

@@ -5,14 +5,17 @@ defmodule Joseph.Auth.ThrottleTest do
 
   alias Joseph.Auth.Throttle
 
-  @now ~U[2026-12-09 10:00:00Z]
-
+  # Each throttle reads a clock of the test's own, in milliseconds, which
+  # `at/2` sets.
   setup do
     name = :"throttle_test_#{System.unique_integer([:positive])}"
-    start_supervised!({Throttle, name: name})
+    clock = start_supervised!({Agent, fn -> 0 end})
+    start_supervised!({Throttle, name: name, clock: fn -> Agent.get(clock, & &1) end})
     on_exit(fn -> :persistent_term.erase({Throttle, name}) end)
-    %{opts: [server: name, now: @now], name: name}
+    %{opts: [server: name], name: name, clock: clock}
   end
+
+  defp at(clock, seconds), do: Agent.update(clock, fn _ -> seconds * 1000 end)
 
   defp reserve!(opts) do
     assert {:ok, ticket} = Throttle.reserve(opts)
@@ -51,26 +54,37 @@ defmodule Joseph.Auth.ThrottleTest do
 
   describe "the wait" do
     test "starts at the fifth wrong guess and doubles with each further one, up to an hour",
-         %{opts: opts} do
+         %{opts: opts, clock: clock} do
       for _ <- 1..4, do: wrong(opts)
       assert {:ok, _} = Throttle.reserve(opts)
       assert Throttle.reserve(opts) == {:wait, 30}
 
-      later = Keyword.put(opts, :now, DateTime.add(@now, 29))
-      assert Throttle.reserve(later) == {:wait, 1}
+      at(clock, 29)
+      assert Throttle.reserve(opts) == {:wait, 1}
 
-      after_wait = Keyword.put(opts, :now, DateTime.add(@now, 30))
-      assert {:ok, _} = Throttle.reserve(after_wait)
-      assert Throttle.reserve(after_wait) == {:wait, 60}
+      at(clock, 30)
+      assert {:ok, _} = Throttle.reserve(opts)
+      assert Throttle.reserve(opts) == {:wait, 60}
 
-      hours = for n <- 1..40, do: Keyword.put(opts, :now, DateTime.add(@now, n * 3600))
-      for at <- hours, do: assert({:ok, _} = Throttle.reserve(at))
+      for n <- 1..40 do
+        at(clock, n * 3600)
+        assert {:ok, _} = Throttle.reserve(opts)
+      end
 
-      last = List.last(hours)
-      assert Throttle.reserve(last) == {:wait, 3600}
+      assert Throttle.reserve(opts) == {:wait, 3600}
+      at(clock, 40 * 3600 + 3599)
+      assert Throttle.reserve(opts) == {:wait, 1}
+    end
 
-      assert Throttle.reserve(Keyword.put(last, :now, DateTime.add(last[:now], 3599))) ==
-               {:wait, 1}
+    test "is timed on the throttle's own clock, not the caller's", %{opts: opts, clock: clock} do
+      for _ <- 1..5, do: wrong(opts)
+      # The wall clock moves on an hour; the throttle's clock does not.
+      at(clock, 0)
+
+      assert Throttle.reserve(Keyword.put(opts, :now, DateTime.add(DateTime.utc_now(), 3600))) ==
+               {:wait, 30}
+
+      assert %{until: 30_000} = Throttle.state(opts)
     end
 
     test "a wrong guess gives nothing back", %{opts: opts} do
@@ -102,10 +116,24 @@ defmodule Joseph.Auth.ThrottleTest do
       assert %{failures: 3, pending: 0} = Throttle.state(opts)
     end
 
-    test "with a ticket the throttle no longer knows still clears the count", %{opts: opts} do
+    # Review of pull request #96, finding 3: an unknown ticket used to
+    # clear the count, which forgave every guess the throttle could not see.
+    test "with a ticket the throttle does not hold changes nothing", %{opts: opts} do
       for _ <- 1..3, do: wrong(opts)
+      theirs = reserve!(opts)
+
       Throttle.succeeded(make_ref(), opts)
-      assert %{failures: 0} = Throttle.state(opts)
+      assert %{failures: 4, pending: 1} = Throttle.state(opts)
+
+      # A ticket that has already ended is unknown as well.
+      mine = reserve!(opts)
+      Throttle.finished(mine, opts)
+      Throttle.succeeded(mine, opts)
+      assert %{failures: 5, pending: 1} = Throttle.state(opts)
+      assert Throttle.reserve(opts) == {:wait, 30}
+
+      Throttle.finished(theirs, opts)
+      assert %{failures: 5, pending: 0} = Throttle.state(opts)
     end
   end
 
@@ -130,24 +158,83 @@ defmodule Joseph.Auth.ThrottleTest do
       assert %{failures: 1, pending: 0} = Throttle.state(opts)
     end
 
-    test "a crash of the throttle keeps the count and the wait", %{opts: opts, name: name} do
+    test "a crash of the throttle keeps the count and the wait",
+         %{opts: opts, name: name, clock: clock} do
       for _ <- 1..5, do: wrong(opts)
-      ticket = reserve!(Keyword.put(opts, :now, DateTime.add(@now, 30)))
-      old = Process.whereis(name)
+      at(clock, 30)
+      ticket = reserve!(opts)
 
-      ref = Process.monitor(old)
-      Process.exit(old, :kill)
-      assert_receive {:DOWN, ^ref, :process, ^old, :killed}
+      crash(name)
 
-      new = wait_for_restart(name, old)
-      assert new != old
+      # The try that was in flight at the crash is still known.
+      assert %{failures: 6, pending: 1} = Throttle.state(opts)
+      at(clock, 31)
+      assert Throttle.reserve(opts) == {:wait, 59}
 
-      assert %{failures: 6, pending: 0} = Throttle.state(opts)
-      assert Throttle.reserve(Keyword.put(opts, :now, DateTime.add(@now, 31))) == {:wait, 59}
-
-      # The try that was in flight at the crash ends against the new process.
       assert Throttle.finished(ticket, opts) == :ok
-      assert %{failures: 6} = Throttle.state(opts)
+      assert %{failures: 6, pending: 0} = Throttle.state(opts)
+    end
+
+    test "after a crash, a right guess does not forgive the guesses in flight at the crash",
+         %{opts: opts, name: name} do
+      theirs = for _ <- 1..3, do: reserve!(opts)
+      crash(name)
+
+      mine = reserve!(opts)
+      Throttle.succeeded(mine, opts)
+      assert %{failures: 3, pending: 3} = Throttle.state(opts)
+
+      for ticket <- theirs, do: Throttle.finished(ticket, opts)
+      assert %{failures: 3, pending: 0} = Throttle.state(opts)
+    end
+
+    test "after a crash, a try in flight at the crash can still succeed",
+         %{opts: opts, name: name} do
+      for _ <- 1..2, do: wrong(opts)
+      mine = reserve!(opts)
+      crash(name)
+
+      Throttle.succeeded(mine, opts)
+      assert %{failures: 0, until: nil, pending: 0} = Throttle.state(opts)
+    end
+
+    test "after a crash, a caller that died meanwhile is no longer in flight",
+         %{opts: opts, name: name} do
+      parent = self()
+
+      pid =
+        spawn(fn ->
+          {:ok, _ticket} = Throttle.reserve(opts)
+          send(parent, :reserved)
+          receive do: (:stop -> :ok)
+        end)
+
+      assert_receive :reserved
+      :sys.suspend(name)
+      ref = Process.monitor(pid)
+      send(pid, :stop)
+      assert_receive {:DOWN, ^ref, :process, ^pid, _}
+      crash(name)
+
+      assert %{failures: 1, pending: 0} = Throttle.state(opts)
+    end
+
+    # Review of pull request #96, finding 4.
+    test "a throttle that does not answer in time refuses the try and keeps no ticket",
+         %{opts: opts, name: name} do
+      :sys.suspend(name)
+      assert Throttle.reserve(Keyword.put(opts, :timeout, 50)) == {:error, :unavailable}
+      :sys.resume(name)
+
+      # The throttle handed the ticket out after the caller stopped waiting.
+      # It is counted, which fails closed, and given back, so that it does
+      # not stay in flight for as long as the caller lives.
+      assert %{failures: 1, pending: 0} = Throttle.state(opts)
+    end
+
+    test "a throttle that is not running refuses the try" do
+      opts = [server: :"no_such_throttle_#{System.unique_integer([:positive])}"]
+      assert Throttle.reserve(opts) == {:error, :unavailable}
     end
 
     test "ending a try while the throttle is down does not crash the caller" do
@@ -162,6 +249,14 @@ defmodule Joseph.Auth.ThrottleTest do
     Throttle.reset(opts)
     assert %{failures: 0, until: nil} = Throttle.state(opts)
     assert {:ok, _} = Throttle.reserve(opts)
+  end
+
+  defp crash(name) do
+    old = Process.whereis(name)
+    ref = Process.monitor(old)
+    Process.exit(old, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^old, :killed}
+    assert wait_for_restart(name, old) != old
   end
 
   defp wait_for_restart(name, old, tries \\ 100) do

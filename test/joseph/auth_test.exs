@@ -125,6 +125,54 @@ defmodule Joseph.AuthTest do
       assert {:ok, _, _} = Auth.log_in_with_code("  " <> link.url <> "\n", "App")
     end
 
+    test "a pasted link may be the address or the path alone" do
+      link = Auth.create_login_link("https://joseph.example:8443")
+      assert {:ok, _, _} = Auth.log_in_with_code("/login/link/" <> token(link), "App")
+
+      link = Auth.create_login_link("https://joseph.example:8443")
+      assert {:ok, _, _} = Auth.log_in_with_code(link.url, "App")
+    end
+
+    test "a link's token is 43 characters, the length a pasted link must have" do
+      assert String.length(token(Auth.create_login_link())) == 43
+    end
+
+    # Review of pull request #96, finding 2: anything that merely held the
+    # path skipped the throttle.
+    test "only an input that is a whole link skips the throttle" do
+      link = Auth.create_login_link()
+      t = token(link)
+
+      not_links = [
+        "junk " <> link.url,
+        link.url <> " junk",
+        link.url <> "?x=1",
+        link.url <> "/",
+        "/login/link/" <> t <> "A",
+        "/login/link/" <> String.slice(t, 0, 42),
+        "/login/link/ABCD-EFGH",
+        "ftp://joseph.example/login/link/" <> t,
+        "https://joseph.example/joseph/login/link/" <> t,
+        "login/link/" <> t
+      ]
+
+      # Each is taken as a code and counted, so the fifth starts a wait and
+      # the rest are held off without being looked at.
+      results = for input <- not_links, do: Auth.log_in_with_code(input, "x")
+      assert Enum.take(results, 5) == List.duplicate({:error, :invalid}, 5)
+      assert Enum.all?(Enum.drop(results, 5), &match?({:error, {:wait, _}}, &1))
+      assert %{failures: 5} = Throttle.state()
+
+      # None of them spent the link.
+      assert Auth.login_link_valid?(t)
+    end
+
+    test "a link with a token of the right shape that was never made is refused" do
+      made_up = String.duplicate("A", 43)
+      assert {:error, :invalid} = Auth.log_in_with_code("/login/link/" <> made_up, "App")
+      assert %{failures: 0} = Throttle.state()
+    end
+
     test "wrong codes are slowed down like wrong passwords" do
       link = Auth.create_login_link()
 
@@ -243,6 +291,20 @@ defmodule Joseph.AuthTest do
       for _ <- 1..4, do: Auth.log_in_with_code("ABCD-EFGH", "x")
       assert {:ok, _device, _token} = Auth.log_in_with_code(Auth.create_login_link().code, "x")
       assert %{failures: 0, until: nil} = Throttle.state()
+    end
+
+    test "a throttle that does not answer refuses every try without checking it" do
+      :ok = Auth.set_password("correct horse battery")
+      link = Auth.create_login_link()
+      Joseph.ThrottleHelpers.stop_throttle_answering()
+
+      assert {:error, :unavailable} = Auth.log_in_with_password("correct horse battery", "x")
+      assert {:error, :unavailable} = Auth.check_password("correct horse battery")
+      assert {:error, :unavailable} = Auth.log_in_with_code(link.code, "x")
+
+      # The code was not looked at, so it still works with the link.
+      assert Auth.login_link_valid?(token(link))
+      assert Auth.list_devices() == []
     end
 
     test "checking the password on the settings page counts with logging in" do

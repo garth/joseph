@@ -94,6 +94,22 @@ defmodule JosephWeb.LoginControllerTest do
   end
 
   @tag :logged_out
+  test "a throttle that does not answer gets a message to try again shortly", %{conn: conn} do
+    :ok = Auth.set_password("correct horse battery")
+    link = Auth.create_login_link()
+    Joseph.ThrottleHelpers.stop_throttle_answering()
+
+    html =
+      conn |> post(~p"/login", login: %{password: "correct horse battery"}) |> html_response(503)
+
+    assert html =~ "Try again shortly"
+
+    html = conn |> post(~p"/login/code", login: %{code: link.code}) |> html_response(503)
+    assert html =~ "Try again shortly"
+    assert Auth.list_devices() == []
+  end
+
+  @tag :logged_out
   test "the manifest is linked by an address the server serves", %{conn: conn} do
     html = conn |> get(~p"/login") |> html_response(200)
     assert html =~ ~s(<link rel="manifest" href="/manifest.webmanifest")
