@@ -514,13 +514,18 @@ defmodule JosephWeb.DashboardLive do
           <%!-- The requests take no more than two fifths of the screen's
           height and scroll past that, so the conversation and the tasks keep
           their room. The Underlay hook tells the lists how much they take.
-          The padding leaves space for the cards' shadows and outlines. --%>
+          The padding leaves space for the cards' shadows and outlines.
+          They are on z-20, one above the stacks that float over the lists
+          (z-10 in app.css). At the lg width the tasks' upper stack comes
+          later in the page and its frost runs up to the top of the screen,
+          so on the same level it was drawn over the requests and blurred
+          them. Below the scrim of the phone's task sheet (z-30). --%>
           <section
             :if={@permissions != []}
             id="permissions"
             phx-hook="Underlay"
             data-underlay="--permissions-space"
-            class="pointer-events-none absolute inset-x-0 top-(--app-bar-space) z-10 pb-2"
+            class="pointer-events-none absolute inset-x-0 top-(--app-bar-space) z-20 pb-2"
           >
             <div class="pointer-events-auto -m-1 max-h-[40dvh] space-y-2 overflow-y-auto overscroll-contain p-1">
               <h2 class="glass-strip">Needs your decision</h2>

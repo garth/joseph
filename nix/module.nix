@@ -663,7 +663,7 @@ in
               after 15 to 140 requests, until a restart, and ROCm did not
               in 260. It adds about 2 GB to the store and gives the unit
               /dev/kfd. The 680M (gfx1035) is not on AMD's list for ROCm,
-              but worked.
+              but worked. Without `gpu` it is ignored, with a warning.
             '';
           };
           idleUnloadSeconds = mkOption {
@@ -808,6 +808,12 @@ in
       }
 
       (mkIf dictation.enable {
+        warnings = lib.optional (dictation.correction.local.rocm && !dictation.gpu) ''
+          services.joseph.dictation.correction.local.rocm is set but
+          services.joseph.dictation.gpu is false, so the local model runs on
+          the CPU and rocm has no effect. Set gpu = true to use ROCm.
+        '';
+
         # Mesa's Vulkan drivers in /run/opengl-driver, where the Vulkan loader
         # looks for them.
         hardware.graphics.enable = mkIf dictation.gpu (lib.mkDefault true);

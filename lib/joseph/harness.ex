@@ -137,7 +137,8 @@ defmodule Joseph.Harness do
     * `:models` are the model names it takes
     * `:model_pattern`, if set, matches other model names it takes, such
       as a full model name where `:models` holds the short ones
-    * `:model_hint` says in a few words what `:model_pattern` allows
+    * `:model_hint` says in a few words what `:model_pattern` allows,
+      beginning with "or", as it follows the list of `:models`
     * `:efforts` are the effort levels it takes, lowest first
   """
   @type options :: %{
@@ -200,6 +201,14 @@ defmodule Joseph.Harness do
               %{kind: String.t(), message: String.t() | nil} | nil
 
   @doc """
+  What the agent waits at for a person, read from its screen: a map with
+  `:kind` and `:message`, as from `c:waiting_at/2`, or `nil`. It is for a
+  harness that sends no notification when it puts up a prompt, so the
+  server asks it on its regular check of a session in a turn.
+  """
+  @callback screen_waiting(Session.t()) :: %{kind: String.t(), message: String.t() | nil} | nil
+
+  @doc """
   The last lines on the agent's screen as text, or `nil`. They go with a
   report that the agent is waiting or has stalled, so that whoever reads
   it can see the question.
@@ -241,6 +250,7 @@ defmodule Joseph.Harness do
                       last_output: 1,
                       turn_failure: 2,
                       waiting_at: 2,
+                      screen_waiting: 1,
                       screen_tail: 1
 
   @doc "The adapter registered for a harness name."
@@ -359,18 +369,28 @@ defmodule Joseph.Harness do
   end
 
   defp allowed(:model, options) do
-    hint = options[:model_hint]
-
-    case {Enum.join(options.models, ", "), hint} do
-      {"", nil} -> "It does not take a model."
-      {"", hint} -> "Models: #{hint}."
-      {models, nil} -> "Models: #{models}."
-      {models, hint} -> "Models: #{models}, #{hint}."
+    case model_choices(options) do
+      nil -> "It does not take a model."
+      choices -> "Models: #{choices}."
     end
   end
 
   defp allowed(:effort, %{efforts: []}), do: "It does not take an effort level."
   defp allowed(:effort, %{efforts: efforts}), do: "Effort levels: #{Enum.join(efforts, ", ")}."
+
+  @doc """
+  The models a harness takes, in words, such as "opus, sonnet, or a full
+  model name beginning claude-", or `nil` when it takes none. With no
+  list of models, the hint stands alone ("any full model name ...").
+  """
+  def model_choices(options) do
+    case {Enum.join(options.models, ", "), options[:model_hint]} do
+      {"", nil} -> nil
+      {"", hint} -> String.replace_prefix(hint, "or a ", "any ")
+      {models, nil} -> models
+      {models, hint} -> "#{models}, #{hint}"
+    end
+  end
 
   @doc """
   A signal as the server takes it: `{:ok, event, data}`, or `:ignore` for
@@ -483,6 +503,20 @@ defmodule Joseph.Harness do
   end
 
   def waiting_at(_session, _data), do: nil
+
+  @doc """
+  What the session's agent is waiting at, as its screen shows it: a map
+  with `:kind` and `:message`, or `nil`, also when its harness cannot say.
+  """
+  def screen_waiting(%Session{harness: harness} = session) do
+    with {:ok, adapter} <- fetch(harness),
+         true <- exports?(adapter, :screen_waiting, 1),
+         %{kind: kind} = waiting when is_binary(kind) <- adapter.screen_waiting(session) do
+      %{kind: kind, message: text(waiting[:message])}
+    else
+      _ -> nil
+    end
+  end
 
   @doc "The last lines on the agent's screen, or `nil` when its harness cannot show them."
   def screen_tail(%Session{harness: harness} = session) do
