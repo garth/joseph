@@ -50,15 +50,16 @@ defmodule JosephWeb.DictationChannelTest do
       assert {:error, %{reason: "unauthorised"}} = start(socket, device, %{"token" => old})
     end
 
-    test "a device has one dictation at a time", %{socket: socket, device: device} do
+    test "a device has one dictation at a time: a new one replaces the one before",
+         %{socket: socket, device: device} do
       assert {:ok, %{sample_rate: 16_000, max_seconds: 3}, first} = start(socket, device)
-      assert {:error, %{reason: "busy"}} = start(socket, device)
-
       Process.unlink(first.channel_pid)
-      ref = leave(first)
-      assert_reply ref, :ok
-      wait_until(fn -> Registry.lookup(Joseph.Dictation.Registry, device.id) == [] end)
+      ref = Process.monitor(first.channel_pid)
+
       assert {:ok, _reply, _second} = start(socket, device)
+      assert_push "error", %{reason: "replaced"}
+      assert_receive {:DOWN, ^ref, :process, _pid, _reason}
+      assert [{_pid, _id}] = Registry.lookup(Joseph.Dictation.Registry, device.id)
     end
   end
 
@@ -301,13 +302,5 @@ defmodule JosephWeb.DictationChannelTest do
 
   defp assert_closed do
     assert_receive {:socket_close, _pid, :normal}, 1000
-  end
-
-  defp wait_until(fun, tries \\ 50) do
-    cond do
-      fun.() -> :ok
-      tries == 0 -> flunk("condition never held")
-      true -> Process.sleep(10) && wait_until(fun, tries - 1)
-    end
   end
 end
