@@ -822,3 +822,70 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
 @media (prefers-reduced-motion: reduce) {
   .dictation-button:is([data-state="listening"], [data-state="starting"]) { box-shadow: none; }
 }
+
+/* A press on the button is a tap or a hold, never a selection, a copy
+   menu or a scroll: a gesture that took the press over would end a hold. */
+.dictation-button,
+.dictation-panel {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.dictation-button { touch-action: none; }
+.dictation-panel button { touch-action: manipulation; }
+/* On a touch screen the panel shows the time, so the box keeps its width. */
+@media (pointer: coarse) {
+  .dictation-time { display: none; }
+}
+
+/* The panel over the box while a dictation records on a touch screen
+   (dictation_panel/1). The red disc is the stop button's face: it pulses
+   gently while listening, with a ring and five bars that follow the level.
+   While transcribing it turns to a spinner on glass, and the bars go. */
+.dictation-panel-icon {
+  background-color: var(--color-error);
+  color: var(--color-error-content);
+  box-shadow: 0 0 0 calc(var(--level, 0) * 8px) color-mix(in oklab, var(--color-error) 30%, transparent);
+}
+.dictation-panel .dictation-panel-busy { display: none; }
+.dictation-panel[data-state="transcribing"] .dictation-panel-icon {
+  background-color: var(--color-fill);
+  color: var(--color-ink);
+  box-shadow: none;
+}
+.dictation-panel[data-state="transcribing"] .dictation-panel-stop { display: none; }
+.dictation-panel[data-state="transcribing"] .dictation-panel-busy { display: block; }
+.dictation-panel[data-state="starting"] .dictation-panel-icon { opacity: 0.7; }
+.dictation-panel button:disabled { cursor: default; }
+.dictation-panel button[data-stop="true"]:active { transform: scale(0.98); }
+
+.dictation-meter {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: 1.5rem;
+}
+.dictation-meter i {
+  width: 3px;
+  border-radius: 9999px;
+  background-color: var(--color-error);
+  height: calc(4px + var(--level, 0) * var(--bar) * 20px);
+}
+.dictation-meter i:nth-child(1), .dictation-meter i:nth-child(5) { --bar: 0.45; }
+.dictation-meter i:nth-child(2), .dictation-meter i:nth-child(4) { --bar: 0.8; }
+.dictation-meter i:nth-child(3) { --bar: 1; }
+.dictation-panel:not([data-state="listening"]) .dictation-meter { display: none; }
+
+@keyframes dictation-pulse {
+  50% { transform: scale(0.92); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .dictation-panel[data-state="listening"] .dictation-panel-icon { animation: dictation-pulse 1.6s ease-in-out infinite; }
+  .dictation-panel-icon { transition: box-shadow 90ms linear, background-color 150ms; }
+  .dictation-meter i { transition: height 90ms linear; }
+  .dictation-panel button { transition: transform 120ms; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dictation-panel-icon { box-shadow: none; }
+}
