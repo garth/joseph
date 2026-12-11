@@ -18,7 +18,8 @@ defmodule Joseph.Harness.Codex do
       Codex runs hooks it has not been told to trust only with
       `--dangerously-bypass-hook-trust`, so the adapter passes that flag
     * the instructions, as `developer_instructions`
-    * the working directory, marked as trusted, so Codex does not ask
+    * the working directory, and nothing else, marked as trusted for this
+      launch, so Codex does not stop at "Trust this folder?"
     * `--no-daemon`, so that the agent, its hooks and its MCP server all
       run in the tmux session with the session's environment, and end
       with it
@@ -56,6 +57,12 @@ defmodule Joseph.Harness.Codex do
   (`interject/2`), and Codex gives it to the agent at its next step. It is
   held back while the screen shows anything but the empty prompt (see
   `Joseph.Harness.Codex.Screen`).
+
+  Codex has no hook for a prompt it puts up in its terminal, such as an
+  approval it asks a person for, the question about trusting a folder or
+  its sign-in screen. `screen_waiting/1` reads the screen for one, and the
+  server asks it on its regular check of a session in a turn, so a worker
+  stopped at one is reported as blocked within seconds.
 
   What is in use is read from the last `turn_context` in the rollout,
   where Codex writes the model and the effort of each turn. With no
@@ -230,6 +237,16 @@ defmodule Joseph.Harness.Codex do
 
       {:error, _reason} ->
         {:error, :gone}
+    end
+  end
+
+  # Codex sends no notification when it stops at a dialog, so the server
+  # reads the screen for one (see `Joseph.Harness.Codex.Screen.waiting/1`).
+  @impl true
+  def screen_waiting(session) do
+    case Tmux.capture(session, escapes: true) do
+      {:ok, screen} -> Screen.waiting(screen)
+      {:error, _reason} -> nil
     end
   end
 
@@ -547,12 +564,16 @@ defmodule Joseph.Harness.Codex do
     path
   end
 
-  # Codex asks before it works in a folder it has not been told to trust.
+  # Codex asks whether to trust a folder before it works in it, and the
+  # answer is not saved here, so the working directory is marked trusted
+  # for this launch alone. That is enough in a git worktree too, where
+  # Codex's own question would trust the main repository: it looks for the
+  # working directory before the repository's root, and with symbolic
+  # links in the path it finds either the path as given or the real one.
+  # The path goes in the value, as a key of an inline table, because Codex
+  # does not read quotes in a `-c` key (see `Joseph.Harness.Codex.Config`).
   defp trust(context) do
-    [context.cwd, context.trust_dir]
-    |> Enum.filter(&is_binary/1)
-    |> Enum.uniq()
-    |> Enum.map(&{[:projects, &1, :trust_level], "trusted"})
+    [{[:projects], %{context.cwd => %{trust_level: "trusted"}}}]
   end
 
   # The command goes in a file, as Claude Code's does, because tmux
