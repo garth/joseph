@@ -133,7 +133,8 @@ defmodule Joseph.Harness do
     * `:models` are the model names it takes
     * `:model_pattern`, if set, matches other model names it takes, such
       as a full model name where `:models` holds the short ones
-    * `:model_hint` says in a few words what `:model_pattern` allows
+    * `:model_hint` says in a few words what `:model_pattern` allows,
+      beginning with "or", as it follows the list of `:models`
     * `:efforts` are the effort levels it takes, lowest first
   """
   @type options :: %{
@@ -364,18 +365,28 @@ defmodule Joseph.Harness do
   end
 
   defp allowed(:model, options) do
-    hint = options[:model_hint]
-
-    case {Enum.join(options.models, ", "), hint} do
-      {"", nil} -> "It does not take a model."
-      {"", hint} -> "Models: #{hint}."
-      {models, nil} -> "Models: #{models}."
-      {models, hint} -> "Models: #{models}, #{hint}."
+    case model_choices(options) do
+      nil -> "It does not take a model."
+      choices -> "Models: #{choices}."
     end
   end
 
   defp allowed(:effort, %{efforts: []}), do: "It does not take an effort level."
   defp allowed(:effort, %{efforts: efforts}), do: "Effort levels: #{Enum.join(efforts, ", ")}."
+
+  @doc """
+  The models a harness takes, in words, such as "opus, sonnet, or a full
+  model name beginning claude-", or `nil` when it takes none. With no
+  list of models, the hint stands alone ("any full model name ...").
+  """
+  def model_choices(options) do
+    case {Enum.join(options.models, ", "), options[:model_hint]} do
+      {"", nil} -> nil
+      {"", hint} -> String.replace_prefix(hint, "or a ", "any ")
+      {models, nil} -> models
+      {models, hint} -> "#{models}, #{hint}"
+    end
+  end
 
   @doc """
   A signal as the server takes it: `{:ok, event, data}`, or `:ignore` for

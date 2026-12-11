@@ -154,6 +154,24 @@ defmodule Joseph.MCPTest do
                start_task["inputSchema"]["properties"]
     end
 
+    test "start_task says what workspace a task gets when it names none",
+         %{coordinator: coordinator} do
+      workspace = fn ->
+        %{"result" => %{"tools" => tools}} = rpc(coordinator, "tools/list")
+        start_task = Enum.find(tools, &(&1["name"] == "start_task"))
+        start_task["inputSchema"]["properties"]["workspace"]["description"]
+      end
+
+      assert workspace.() =~ "Leave out for an empty scratch directory"
+
+      File.mkdir_p!(Joseph.Paths.get(:config))
+      on_exit(fn -> File.rm_rf!(Joseph.Paths.get(:config)) end)
+      File.write!(Joseph.Policy.path(), "---\nworkspaces:\n  default: none\n---\n")
+
+      assert workspace.() =~ "Leave out for no workspace at all"
+      refute workspace.() =~ "scratch directory"
+    end
+
     test "tasks give their harness, model and effort", %{coordinator: coordinator, worker: worker} do
       assert %{"result" => %{"isError" => false, "structuredContent" => %{"task" => task}}} =
                call_tool(coordinator, "start_task", %{brief: "a", model: "opus", effort: "high"})
