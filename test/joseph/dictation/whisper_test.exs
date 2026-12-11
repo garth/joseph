@@ -9,6 +9,41 @@ defmodule Joseph.Dictation.WhisperTest do
     assert Whisper.clean("(music) Hello (Silence) there") == "Hello there"
   end
 
+  describe "garbled/2" do
+    test "passes speech, numbers and short exclamations" do
+      pcm = :binary.copy(<<0, 0>>, 16_000 * 5)
+
+      for text <- [
+            "",
+            "Ask Joseph to deploy the fable model.",
+            "Ten billion is 10000000000.",
+            "No, no, no. Not that one!",
+            "Hmm...",
+            "Glühwein, jalapeños and khal."
+          ] do
+        assert Whisper.garbled(text, pcm) == :ok, text
+      end
+    end
+
+    test "refuses what a GPU gives when its numbers have gone wrong" do
+      pcm = :binary.copy(<<0, 0>>, 16_000 * 5)
+      assert Whisper.garbled("GGGGGGGGGGGGGGGG", pcm) == :broken
+      assert Whisper.garbled("Ask Joseph GGGGGGGGGGGG", pcm) == :broken
+      assert Whisper.garbled("!!!!!!!!", pcm) == :broken
+      assert Whisper.garbled("! ? ! ? ! ? ! ?", pcm) == :broken
+    end
+
+    test "refuses text that loops or is longer than the audio could hold" do
+      five = :binary.copy(<<0, 0>>, 16_000 * 5)
+      one = :binary.copy(<<0, 0>>, 16_000)
+
+      assert Whisper.garbled(String.duplicate("thank you ", 6), five) == :looping
+      assert Whisper.garbled("so " <> String.duplicate("the end of the ", 6), five) == :looping
+      assert Whisper.garbled(Enum.map_join(1..15, " ", &"word#{&1}"), one) == :looping
+      assert Whisper.garbled(String.duplicate("thank you ", 5), five) == :ok
+    end
+  end
+
   test "the WAV header describes 16 kHz mono 16-bit audio" do
     pcm = :binary.copy(<<1, 0>>, 16_000)
 

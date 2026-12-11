@@ -8,10 +8,30 @@ A microphone button in the message box, on the dashboard and on a session's page
 2. The page records with `getUserMedia` and an AudioWorklet, brings the sound down to 16 kHz mono 16-bit PCM and sends it in frames of 100 ms over the `dictation:<id>` channel on the app's socket (`JosephWeb.DictationChannel`), while you speak.
 3. When you stop, the server sends the audio to `whisper-server` on loopback, with a vocabulary prompt: one sentence naming the task you are looking at, the glossary, the listed repositories, the open tasks and Joseph's own names (`Joseph.Dictation.Vocabulary`). Whisper spells what it hears the way the prompt does, so "nixos-rebuild" and "LiveView" come out right more often.
 4. The text goes into the box where the caret was, with spaces around it where needed. Nothing is sent until you send it.
+5. The correction pass then puts misheard names right (`Joseph.Dictation.Correction`), and the corrected words take the place of the raw ones. A strip above the box shows each change as a chip ("dominoes → Domino's"). A chip puts the words back; "Undo all" puts back every one, and the cross keeps them and closes the strip. The strip goes when you send or change the dictated words.
+
+The correction pass never leaves the machine and has three steps:
+
+- Misheard forms the glossary lists, or that dictation has learned, are put right first.
+- A glossary matcher (`Joseph.Dictation.Matcher`) compares every span of one to three words with each term by spelling and by sound (Jaro–Winkler, edit distance, Metaphone), and applies the matches it is sure of: "live view" is LiveView, "Gluhwei" is Glühwein.
+- The matches it is not sure of ("fable" for Fable, "hit" for HIIT, "vulcan" for Vulkan) go to the local model, Qwen3.5-4B under `llama-server`, with the sentence and a few recent messages. A JSON schema holds its answer to one true or false for each, so it cannot change any other word. If it gives no usable answer, or is asleep and slow to wake, the matcher's fixes stand alone.
+
+Opening the microphone sends the model a request of one token, so a model that went to sleep loads again while you speak. A change you undo is not made again, and words you retype in dictated text are learned when they make a term of the vocabulary (see [The glossary](#the-glossary)).
 
 Every job for the GPU goes through one queue (`Joseph.Dictation.GPU`), one at a time, because Whisper and the language model slowed each other down two to three times when they ran together. A dictation's final pass goes first, then the language model's checks, then passes for live text, which are dropped while the GPU is busy.
 
-Not built yet: the correction pass that puts misheard names right (a glossary matcher, then a small local model that only answers yes or no on doubtful matches), the chips that undo a correction, live text while you speak, and picking up again after a dropped connection. They are the later phases of #70. The opt-in pass through Claude is off and not built; it waits on the choice between an API key and `claude -p`.
+Not built yet: live text while you speak, and picking up again after a dropped connection (phase C of #70). The opt-in pass through Claude is off and not built; it waits on the choice between an API key and `claude -p`.
+
+### How well it corrects
+
+On the benchmark of 10 December 2026 (34 transcripts with 35 misheard terms, 14 of them sentences that must come back unchanged), the correction pass as built here fixed:
+
+| | Fixed | Wrong changes | Traps left alone | The model's answer, median |
+| --- | --- | --- | --- | --- |
+| The matcher alone (`backend = "matcher"`) | 19 of 35 | 0 | 14 of 14 | |
+| The matcher and Qwen3.5-4B on the 680M, ten runs in a row on one server | 26 of 35 in every run | 0 | 14 of 14 | 1.1 to 1.2 s |
+
+The model was asked about 13 of the 34. What neither fixes are mishearings that do not look or sound like the term ("Blue Queen" for Glühwein, "cowl" for khal, "Usama CPP" for "Use llama.cpp"): retyping them once teaches dictation the pair. `mix dictation.bench` runs the pass over a set of transcripts in the benchmark's format, for scoring it against your own recordings.
 
 ### Privacy
 
@@ -23,7 +43,7 @@ Not built yet: the correction pass that puts misheard names right (a glossary ma
 
 ### The glossary
 
-`dictation/glossary.md` in the vault holds the words you want dictation to know: names, jargon, food, anything Whisper gets wrong. Each list item is a term, and words after a colon are what it tends to be misheard as. The correction pass uses those; Whisper's prompt uses the terms.
+`dictation/glossary.md` in the vault holds the words you want dictation to know: names, jargon, food, anything Whisper gets wrong. Each list item is a term, and words after a colon are what it tends to be misheard as. Whisper's prompt names the terms, the matcher looks for them, and the misheard forms are put right as they are.
 
 ```markdown
 # Dictation glossary
@@ -34,7 +54,12 @@ Not built yet: the correction pass that puts misheard names right (a glossary ma
 - vdirsyncer
 ```
 
-Lines that are not list items are ignored. The file is read at each dictation, so a change takes effect at once.
+Lines that are not list items are ignored. The file is read at each dictation, so a change takes effect at once. The repositories and Joseph's own names (LiveView, NixOS, Fable and so on) are terms too.
+
+Dictation keeps two more files beside it, in the same format, which you can change or delete:
+
+- `learned.md`: when you retype dictated words as a term ("Blue Queen" as Glühwein), the pair is added here, as `- Glühwein: Blue Queen`, and is put right the next time. Only a term of the vocabulary is learned, and only from one to four words.
+- `rejected.md`: when you undo a correction, it is added here (`- dominoes: Domino's`) and is not made again.
 
 ## Turning it on
 
@@ -54,7 +79,7 @@ That adds two units and points the server at them:
 | `joseph-whisper.service` | `whisper-server` from `whisper-cpp-vulkan`, with whisper large-v3-turbo (q5_0) | `127.0.0.1:8781` |
 | `joseph-llm.service` | `llama-server` from `llama-cpp-vulkan`, with Qwen3.5-4B (Q4_K_M), for the correction pass | `127.0.0.1:8782` |
 
-Both run as a user of their own (`DynamicUser`), see no device but the GPU's render node (`DeviceAllow = [ "char-drm rw" ]` and the `render` group), keep Mesa's compiled shaders in their cache directory so that a restart does not compile them again, and send themselves a small request when they start, so the first dictation does not pay for the shader compile. The models are fetched once into the Nix store with `pkgs.fetchurl`, pinned to a revision on Hugging Face and checked against a hash.
+Both run as a user of their own (`DynamicUser`), see no device but the GPU's render node (`DeviceAllow = [ "char-drm rw" ]` and the `render` group), keep Mesa's compiled shaders in their cache directory so that a restart does not compile them again, and send themselves a small request when they start, so the first dictation does not pay for the shader compile. `joseph-whisper-restart.path` and `joseph-llm-restart.path` restart them when the server asks (see [Known issues](#known-issues)). The models are fetched once into the Nix store with `pkgs.fetchurl`, pinned to a revision on Hugging Face and checked against a hash.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -64,10 +89,11 @@ Both run as a user of their own (`DynamicUser`), see no device but the GPU's ren
 | `services.joseph.dictation.maxSeconds` | `120` | The longest dictation. |
 | `services.joseph.dictation.whisper.model` | large-v3-turbo q5_0 | Any ggml Whisper model, such as `small.en` on a slow machine. |
 | `services.joseph.dictation.whisper.port`, `extraArgs` | `8781`, `[ ]` | |
-| `services.joseph.dictation.correction.backend` | `"local"` | `"off"`, `"matcher"` (the glossary matcher alone, no model) or `"local"` (the matcher and the local model; adds `joseph-llm`). Until phase B of #70 is merged nothing calls the model, so `"off"` saves the 2.7 GB download and the memory. Without the module, `local` with no `JOSEPH_LLM_URL` counts as `off`. |
+| `services.joseph.dictation.correction.backend` | `"local"` | `"off"`, `"matcher"` (the glossary matcher alone, no model) or `"local"` (the matcher and the local model; adds `joseph-llm` and `joseph-llm-restart.path`). Without the module, `local` with no `JOSEPH_LLM_URL` counts as `off`. |
 | `services.joseph.dictation.correction.claude` | `false` | The opt-in pass through Claude. Not built: it changes nothing yet. |
 | `services.joseph.dictation.correction.local.model` | Qwen3.5-4B Q4_K_M | Any GGUF instruction model. |
-| `services.joseph.dictation.correction.local.idleUnloadSeconds` | `900` | Seconds without a request after which `llama-server` frees the model's memory. Reloading takes about 2 s; once the correction pass is built (phase B of #70), opening the microphone will start the reload so that it overlaps your speech. `-1` keeps it loaded. |
+| `services.joseph.dictation.correction.local.rocm` | `false` | Run the local model with llama.cpp's ROCm build rather than Vulkan, on an AMD GPU; it adds about 2 GB to the store and gives `joseph-llm` `/dev/kfd`. Recommended on AMD, because of the NaN fault under [Known issues](#known-issues). It is not the default because it is for AMD alone, and the module cannot tell which GPU a host has. |
+| `services.joseph.dictation.correction.local.idleUnloadSeconds` | `900` | Seconds without a request after which `llama-server` frees the model's memory. Opening the microphone loads it again, which takes about 2 s and overlaps your speech. `-1` keeps it loaded. |
 | `services.joseph.dictation.correction.local.port`, `extraArgs` | `8782`, `[ ]` | |
 
 Without the module, run `whisper-server` yourself and set the variables in [Environment variables](setup.md#environment-variables): `JOSEPH_WHISPER_URL` turns dictation on.
@@ -103,14 +129,14 @@ Measured there on 10 December 2026, with the models above:
 | Qwen3.5-4B, first request after waking from idle | about 2.2 s more than a warm one | |
 | Whisper and the model at the same moment | Whisper 3.5 s instead of 1.15 s, the model twice as slow | |
 
-On this machine the GPU is at most about three times faster than the CPU, because the integrated GPU shares the same DDR5 memory bandwidth. With the GPU the text arrives 1 to 1.5 s after you stop speaking. The correction pass of phase B is expected to add about 1 s when the model is asked, so the corrected text should come 1.5 to 2.5 s after you stop, and 3 to 7 s without a GPU, with the raw text first. The CPU figures were measured with 8 threads; the module's default is 4, which is slower.
+On this machine the GPU is at most about three times faster than the CPU, because the integrated GPU shares the same DDR5 memory bandwidth. With the GPU the raw text arrives 1 to 1.5 s after you stop speaking, and the correction pass adds a few milliseconds, or about 1.1 s when the model is asked, so the corrected text comes 1.5 to 2.5 s after you stop; expect 3 to 7 s without a GPU. The CPU figures were measured with 8 threads; the module's default is 4, which is slower.
 
 ### What the host needs
 
 - `hardware.graphics.enable = true;` This installs Mesa's Vulkan drivers in `/run/opengl-driver`, where the Vulkan loader looks. Without it Vulkan finds no device. The module sets it with `mkDefault` when `dictation.gpu` is on.
 - The GPU's render node, `/dev/dri/renderD128`. The units join the `render` group and are allowed `char-drm` devices and nothing else, so no user needs to join a group. The card node (`card1`, group `video`) is not needed, and neither is `/dev/kfd`, which only ROCm uses.
 - A Vulkan driver for the GPU:
-  - AMD: Mesa's RADV, which `hardware.graphics.enable` brings. This is the tested path. ROCm is not needed: it was tried on the 680M (`llama-cpp-rocm`), worked without being on AMD's support list, added 2 GB and was no faster for the short calls dictation makes.
+  - AMD: Mesa's RADV, which `hardware.graphics.enable` brings. This is the tested path for Whisper. For the local model, set `correction.local.rocm = true`: through Vulkan it turns to NaN output after a while (see [Known issues](#known-issues)), and through ROCm (`llama-cpp-rocm`) it did not. ROCm worked on the 680M without being on AMD's support list, added 2 GB and was as fast as Vulkan for the short calls dictation makes. It needs nothing more from the host: the unit is given `/dev/kfd` itself.
   - Intel: Mesa's ANV, also brought by `hardware.graphics.enable`, for Gen 9 graphics and later. Not tested.
   - NVIDIA: the proprietary driver (`hardware.nvidia`, `services.xserver.videoDrivers = [ "nvidia" ]`) provides Vulkan. Not tested, and the units need more than they are given today: the NVIDIA driver uses `/dev/nvidia*`, which `DeviceAllow` does not include yet. A CUDA build (`whisper-cpp` and `llama-cpp` with `cudaSupport`) is likely faster on NVIDIA and can be set as the `package` options, with the same device change.
 
@@ -142,9 +168,10 @@ Set `services.joseph.dictation.gpu = false;`. The units then use the CPU builds 
 
 ## Known issues
 
-- On the Radeon 680M some models sometimes produce NaN logits through Vulkan, which come out as "GGGG…". Qwen2.5-3B did it on 64 of 68 requests, Qwen2.5-7B on every yes-or-no request, and Qwen3-4B once on a whole run. Qwen3.5-4B, the default, did it too once a server had answered 15 to 45 requests, and from then on every request failed, a plain one included, until `llama-server` was restarted; the study had started a fresh server for every 13 or so calls and never saw it. Flash attention off and `GGML_VK_DISABLE_F16=1` did not help. With the prompt cache and its checkpoints off (`--cache-ram 0 --ctx-checkpoints 0 --no-cache-prompt`, which `joseph-llm` is started with) it took about 140 requests to come, at about 0.15 s more for each and with the same results; each of the three flags alone helped little. So it is put off, not cured. Day to day it matters less than in a benchmark: a dictation asks the model at most once, and the model unloads after `idleUnloadSeconds`, which probably clears it too (not tested). `llama-server` reports NaN as a grammar error, because the JSON schema rejects the output, so the correction pass treats it as no answer and keeps the matcher's fixes. If it comes back, restart `joseph-llm`; the same models were fine on the CPU.
+- On the Radeon 680M some models sometimes produce NaN logits through Vulkan, which come out as "GGGG…". Qwen2.5-3B did it on 64 of 68 requests, Qwen2.5-7B on every yes-or-no request, and Qwen3-4B once on a whole run. Qwen3.5-4B, the default, did it too once a server had answered 15 to 45 requests, and from then on every request failed, a plain one included, until `llama-server` was restarted; the study had started a fresh server for every 13 or so calls and never saw it. Flash attention off and `GGML_VK_DISABLE_F16=1` did not help. With the prompt cache and its checkpoints off (`--cache-ram 0 --ctx-checkpoints 0 --no-cache-prompt`, which `joseph-llm` is started with) it took about 140 requests to come, at about 0.15 s more for each and with the same results; each of the three flags alone helped little. So it is put off, not cured. The ROCm build of the same llama.cpp (`correction.local.rocm = true`) did not do it at all in 260 requests in a row on one server, with the same 26 of 35 in every run and a median of 1.0 to 1.5 s, much as Vulkan. Day to day it matters less than in a benchmark: a dictation asks the model at most once, and the model unloads after `idleUnloadSeconds`, which probably clears it too (not tested). `llama-server` reports NaN as a grammar error, because the JSON schema rejects the output, so the correction pass treats it as no answer and keeps the matcher's fixes. When it comes, the server writes `/run/joseph/llm-restart` (at most once in two minutes), and the path unit `joseph-llm-restart.path` restarts `joseph-llm`; until it is back, the matcher's fixes stand alone. The same models were fine on the CPU.
+- Whisper itself has not given NaN output here, but it runs on the same Vulkan code, so the server checks what it gives before it reaches the box (`Joseph.Dictation.Whisper.garbled/2`). Text that looks like a broken GPU's output (one character other than a digit ten times or more in a row, or at least eight characters of which under a quarter are letters or digits) is refused, the page says the text came out garbled, and the server writes `/run/joseph/whisper-restart` (at most once in two minutes), which `joseph-whisper-restart.path` watches. Text that loops (one to four words six times or more in a row) or has more than seven words a second over at least fifteen words is refused too, without a restart, because Whisper does that by itself on noise. The audio of a refused dictation is not kept, so it has to be said again.
 - Anything else on the GPU slows Whisper: with a `llama-server` busy beside it, the same ten recordings took 2.8 s instead of 1.1 s. Whisper and the model running at once made Whisper three times slower and the model twice as slow. Anything else that uses the GPU on the host (another llama.cpp, a game, video encoding) slows dictation the same way, and the queue cannot see it.
 - Whisper makes up words when there is nothing to hear: given a second of silence it answered "Thank you." The server returns no text without asking Whisper when a dictation is under a third of a second or has no sample louder than about -36 dBFS, and drops Whisper's markers such as `[BLANK_AUDIO]`. Quiet background noise can still get through.
 - The first dictation after a unit starts is slow while Mesa compiles shaders (8.5 s for Whisper turbo). The units' warm-up request takes that hit when they start, and the cache directory keeps the result across restarts. After a Mesa update the shaders are compiled once more.
-- The local model sleeps after `idleUnloadSeconds`, and loading it again takes about 2 s. In phase B opening the microphone starts that reload, so only a dictation shorter than that waits for it or gets the matcher's fixes alone.
+- The local model sleeps after `idleUnloadSeconds`, and loading it again takes about 2 s. Opening the microphone starts that reload, so only a dictation shorter than that waits for it or gets the matcher's fixes alone.
 - The iPhone's Home Screen app asks for the microphone each session and stops recording in the background (see [Clients](#clients)).

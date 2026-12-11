@@ -94,6 +94,32 @@ defmodule Joseph.Dictation.Vocabulary do
   end
 
   @doc """
+  The terms the correction pass may put into a transcript: the glossary,
+  the repositories and Joseph's own names. Task names are left out: they
+  are phrases, not words that get misheard.
+  """
+  def match_terms do
+    [Enum.map(glossary(), & &1.term), Enum.map(Workspaces.repos(), & &1.name), @builtin]
+    |> List.flatten()
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.uniq_by(&String.downcase/1)
+  end
+
+  @doc """
+  Misheard forms, from the glossary and from what dictation has learned
+  (`Joseph.Dictation.Learned`): a list of `{heard, term}`, longest first.
+  """
+  def aliases do
+    for %{term: term, aliases: heard} <- glossary() ++ Joseph.Dictation.Learned.aliases(),
+        alias <- heard do
+      {alias, term}
+    end
+    |> Enum.uniq_by(fn {heard, _term} -> String.downcase(heard) end)
+    |> Enum.sort_by(fn {heard, _term} -> -String.length(heard) end)
+  end
+
+  @doc """
   Whisper's initial prompt for `context`: one sentence that names the
   terms, most likely first, with as many as fit. Terms that look like
   identifiers (`a_b`, paths, hashes, names with several hyphens such as
