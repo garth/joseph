@@ -146,7 +146,7 @@ Any browser that supports it offers to install Joseph as an app.
 
 On a phone Joseph uses the whole screen: the conversation and the task list scroll right up under the status bar and down to the bottom edge, under the glass of the header and the message box. On an iPhone this needs the app to be added to the Home Screen after the change that brought it (December 2026). iOS reads how the app treats the status bar only when it is added, so an app added before then has to be removed from the Home Screen and added again. In the light theme the status bar's white text sits on a dark strip. The Android app (below) does the same under clear status and navigation bars, whose icons turn dark in the light theme. In the web app installed from Chrome on Android the page stops below the status bar, which is painted the page's own lavender or dark purple to look like the iPhone's; it takes the colour from the page each time it loads.
 
-On a phone the header holds only the menu button on the left, the server's CPU and memory, the usage button and, on the main page, the tasks button. The menu button opens a menu that slides in from the left with a link to every page: Home, Schedules (with the schedule that runs next), Memory, Settings and Server status. A tap outside it, Esc, its close button or a link closes it.
+On a phone the header holds only the menu button and the Joseph icon on the left (the icon goes to the conversation from every page), the server's CPU and memory, the usage button and, on the main page, the tasks button. The menu button opens a menu that slides in from the left with a link to every page: Home, Schedules (with the schedule that runs next), Memory, Settings and Server status. A tap outside it, Esc, its close button or a link closes it.
 
 ## The Android app
 
@@ -667,7 +667,7 @@ The zone rules come from the IANA time zone database, built into the server thro
 
 The scheduler looks once a second for schedules that are due. A schedule that is new, or whose file has changed, counts from the moment the server reads it, so a paused schedule that is resumed does not make up for what it missed.
 
-The clock in the header of every page links to the Schedules page. The link also shows the schedule that runs next: its name, and below it how long until it runs ("in 35 min", "in 2 h 10 min", "in 3 days", "now"). Paused schedules are left out. When nothing is due to run, the link is the clock alone. A screen reader hears the next run, and the tooltip gives its full name and its time in your zone. On a phone the clock is not in the header: Schedules in the menu shows the same schedule and countdown under its name.
+From the `sm` width up, the clock in the header of every page links to the Schedules page. The link also shows the schedule that runs next: its name, and below it how long until it runs ("in 35 min", "in 2 h 10 min", "in 3 days", "now"). Paused schedules are left out. When nothing is due to run, the link is the clock alone. A screen reader hears the next run, and the tooltip gives its full name and its time in your zone. On a phone the clock is not in the header: Schedules in the menu shows the same schedule and countdown under its name.
 
 - `action: new-session` starts a task through the delegation policy, as if Joseph had started it. The task's origin is `schedule/<id>`, and its report goes to Joseph.
 - `action: send-to-session` sends the text to the session named by `session`, by name or ID. `session: coordinator` sends it to Joseph as a report, which is how a reminder reaches you.

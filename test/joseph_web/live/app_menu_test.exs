@@ -46,15 +46,92 @@ defmodule JosephWeb.AppMenuTest do
       {:ok, view, _html} = live(conn, ~p"/")
 
       # Moved to the menu: shown from the sm width up only.
-      for id <- ~w(nav-home nav-schedules nav-memory nav-settings) do
+      for id <- ~w(nav-schedules nav-memory nav-settings) do
         classes = classes(view, "##{id}")
         assert "hidden" in classes, "##{id} should be hidden on a phone"
         assert Enum.any?(classes, &String.starts_with?(&1, "sm:")), "##{id} should show from sm"
       end
 
+      # The Joseph icon stays on a phone, as the way back to the conversation.
+      refute "hidden" in classes(view, "#nav-home")
+      assert has_element?(view, "#nav-home[href='/'][aria-label='Joseph, back to conversation']")
+      assert "hidden" in classes(view, "#nav-home span")
+
       # Kept at every width.
       for id <- ~w(nav-server-status nav-usage tasks-open) do
         refute "hidden" in classes(view, "##{id}"), "##{id} should show on a phone"
+      end
+    end
+  end
+
+  # The JS commands an element runs on a click, as the names of its operations.
+  defp commands(view, selector) do
+    [js] =
+      view
+      |> element(selector)
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.attribute("phx-click")
+
+    Phoenix.json_library().decode!(js)
+  end
+
+  defp closes?(commands) do
+    Enum.any?(
+      commands,
+      &match?(["remove_attr", %{"attr" => "data-open", "to" => "#app-menu"}], &1)
+    ) and
+      Enum.any?(
+        commands,
+        &match?(["set_attr", %{"attr" => ["aria-expanded", "false"], "to" => "#nav-menu"}], &1)
+      ) and Enum.any?(commands, &match?(["pop_focus", _], &1))
+  end
+
+  describe "opening and closing" do
+    test "the menu button sets data-open and aria-expanded, and takes the focus in", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/memory")
+      commands = commands(view, "#nav-menu")
+
+      assert Enum.any?(
+               commands,
+               &match?(["set_attr", %{"attr" => ["data-open", "true"], "to" => "#app-menu"}], &1)
+             )
+
+      assert Enum.any?(
+               commands,
+               &match?(
+                 ["set_attr", %{"attr" => ["aria-expanded", "true"], "to" => "#nav-menu"}],
+                 &1
+               )
+             )
+
+      assert Enum.any?(commands, &match?(["push_focus", %{"to" => "#nav-menu"}], &1))
+      assert Enum.any?(commands, &match?(["focus", %{"to" => "#app-menu-close"}], &1))
+    end
+
+    test "the scrim, the close button and every link close it and flip aria-expanded back",
+         %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/memory")
+
+      for selector <-
+            ["#app-menu-backdrop", "#app-menu-close"] ++
+              ~w(#menu-home #menu-schedules #menu-memory #menu-settings #menu-server-status) do
+        assert closes?(commands(view, selector)), "#{selector} does not close the menu"
+      end
+    end
+
+    test "the menu has the hook that closes it when the window grows to sm", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/")
+      assert has_element?(view, "#app-menu-backdrop[phx-hook='AppMenu']")
+    end
+  end
+
+  describe "the Joseph icon in the header" do
+    test "links home from every page and marks the conversation", %{conn: conn} do
+      for path <- [~p"/", ~p"/schedules", ~p"/memory", ~p"/settings"] do
+        {:ok, view, _html} = live(conn, path)
+        assert has_element?(view, "#nav-home[href='/']")
+        assert has_element?(view, "#nav-home[aria-current='page']") == (path == ~p"/")
       end
     end
   end
@@ -65,7 +142,7 @@ defmodule JosephWeb.AppMenuTest do
 
       assert has_element?(
                view,
-               "#app-menu[role='dialog'][aria-modal='true'][aria-label='Menu']"
+               "#app-menu[role='dialog'][aria-modal='true'][aria-labelledby='app-menu-title']"
              )
 
       assert has_element?(view, "#app-menu-title", "Joseph")
@@ -124,6 +201,10 @@ defmodule JosephWeb.AppMenuTest do
     end
   end
 
+  defp send_tick(view, id) do
+    Phoenix.LiveView.send_update(view.pid, JosephWeb.NextScheduleComponent, id: id, tick: true)
+  end
+
   describe "the menu's schedules link" do
     setup do
       Schedules.reload()
@@ -148,6 +229,31 @@ defmodule JosephWeb.AppMenuTest do
       assert has_element?(view, "#menu-schedules-next .sr-only", "in 35 minutes")
       # The same schedule as the header's.
       assert has_element?(view, "#nav-schedules-name", "resume-pr91-review")
+    end
+
+    test "the header's timer refreshes the menu's row, which has no timer of its own",
+         %{conn: conn} do
+      write("first", "every: 6h")
+      {:ok, view, _html} = live(conn, ~p"/")
+      assert has_element?(view, "#menu-schedules-name", "first")
+
+      # Change what is read without telling the page, then run the header's
+      # timer message alone: both rows move to what it reads.
+      write("second", "every: 35m")
+      send_tick(view, "next-schedule")
+      render(view)
+
+      assert has_element?(view, "#nav-schedules-name", "second")
+      assert has_element?(view, "#menu-schedules-name", "second")
+    end
+
+    test "a tick for the menu's own id does nothing but update it, and does not crash",
+         %{conn: conn} do
+      write("first", "every: 6h")
+      {:ok, view, _html} = live(conn, ~p"/")
+      send_tick(view, "menu-next-schedule")
+      assert render(view) =~ "menu-schedules"
+      assert Process.alive?(view.pid)
     end
 
     test "is the name alone when nothing is to come", %{conn: conn} do

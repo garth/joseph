@@ -63,7 +63,8 @@ defmodule JosephWeb.ServerStatusTest do
       |> LazyHTML.query("#nav-server-status")
       |> LazyHTML.attribute("class")
 
-    refute class =~ ~r/(^|\s)hidden(\s|$)/
+    # No hidden at any width, whatever its variant (hidden, max-sm:hidden).
+    refute class =~ ~r/(^|\s)([\w\[\]\-.]+:)*hidden(\s|$)/
   end
 
   test "labels/1 names the figures and gives the memory in gigabytes" do

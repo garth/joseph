@@ -64,9 +64,11 @@ defmodule JosephWeb.Layouts do
           data-glass-strength="22"
           class="glass glass-bar glass-shine glass-refract mx-auto flex h-14 w-full max-w-[calc(80rem-2*var(--app-gutter))] items-center gap-1 pl-2 pr-2 sm:pl-4"
         >
-          <%!-- Below the sm width the header keeps only the server's meters,
-          the usage button and the page's own buttons, and this button opens
-          the menu with the rest (app_menu/1). --%>
+          <%!-- Below the sm width the header keeps only the Joseph icon (home,
+          the conversation), the server's meters, the usage button and the
+          page's own buttons, and this button opens the menu with the rest
+          (app_menu/1). The icon stays so that one tap goes back to the
+          conversation from any page. --%>
           <button
             type="button"
             id="nav-menu"
@@ -76,20 +78,23 @@ defmodule JosephWeb.Layouts do
             aria-expanded="false"
             title="Menu"
             phx-click={open_menu()}
-            class="glass-btn glass-btn-quiet glass-btn-icon mr-auto sm:hidden"
+            class="glass-btn glass-btn-quiet glass-btn-icon sm:hidden"
           >
             <.icon name="hero-bars-3" class="size-5" />
           </button>
           <.link
             navigate={~p"/"}
             id="nav-home"
-            class="group mr-auto hidden items-center sm:flex gap-2 rounded-full font-semibold tracking-tight focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary"
+            aria-label="Joseph, back to conversation"
+            aria-current={@page == :home && "page"}
+            class="group mr-auto flex items-center gap-2 rounded-full font-semibold tracking-tight focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary"
           >
             <img
               src={~p"/icons/icon.svg"}
               alt=""
               class="size-7.5 transition group-hover:rotate-6 motion-reduce:transition-none"
-            /> Joseph
+            />
+            <span class="hidden sm:inline">Joseph</span>
           </.link>
           <%!-- The host's CPU and memory. --%>
           <.live_component module={JosephWeb.ServerStatusComponent} id="server-status" />
@@ -146,6 +151,7 @@ defmodule JosephWeb.Layouts do
     ~H"""
     <div
       id="app-menu-backdrop"
+      phx-hook="AppMenu"
       aria-hidden="true"
       phx-click={close_menu()}
       class={[
@@ -159,7 +165,7 @@ defmodule JosephWeb.Layouts do
       id="app-menu"
       role="dialog"
       aria-modal="true"
-      aria-label="Menu"
+      aria-labelledby="app-menu-title"
       tabindex="-1"
       data-side="left"
       data-close={close_menu()}

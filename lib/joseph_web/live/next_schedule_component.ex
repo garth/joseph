@@ -18,7 +18,11 @@ defmodule JosephWeb.NextScheduleComponent do
   The menu that a phone opens from the header (`JosephWeb.Layouts`) has a
   second one, with `variant: :menu` and the id `"menu-next-schedule"`: a
   row of the menu with the same schedule and countdown under its name.
-  `on_mount/4` feeds both.
+  It is on the page at every width, so it does no work of its own: it
+  reads the schedules once when it mounts, and after that takes what the
+  header's component read each time it looks again. Only the header's has
+  a timer. `on_mount/4` passes the time zone to both and each change to
+  the header's.
   """
 
   use JosephWeb, :live_component
@@ -66,6 +70,11 @@ defmodule JosephWeb.NextScheduleComponent do
 
   defp changed(_message, socket), do: {:cont, socket}
 
+  # A refresh goes to the header's component alone: it reads the schedules
+  # and hands what it read to the menu's (see load/1), so one change makes
+  # one read, and only the header keeps a timer.
+  defp update_all(refresh: true), do: send_update(__MODULE__, id: @id, refresh: true)
+
   defp update_all(assigns) do
     for id <- [@id, @menu_id], do: send_update(__MODULE__, [id: id] ++ assigns)
   end
@@ -94,6 +103,12 @@ defmodule JosephWeb.NextScheduleComponent do
       |> assign(Map.drop(assigns, [:refresh, :tick]))
       |> then(&if(reload?, do: load(&1), else: &1))
 
+    # The menu's row reads for itself when it mounts, so only later reads
+    # are handed on to it.
+    if reload? and not first? and connected?(socket) and socket.assigns.variant == :header do
+      send_menu(socket)
+    end
+
     {:ok, socket}
   end
 
@@ -101,7 +116,7 @@ defmodule JosephWeb.NextScheduleComponent do
     now = DateTime.utc_now()
     socket = assign(socket, next: Schedules.next(now), now: now)
 
-    if connected?(socket) do
+    if connected?(socket) and socket.assigns.variant == :header do
       if socket.assigns.timer, do: Process.cancel_timer(socket.assigns.timer)
       delay = recheck_in(socket.assigns.next, now)
       tick = %{id: socket.assigns.id, tick: true}
@@ -109,6 +124,12 @@ defmodule JosephWeb.NextScheduleComponent do
     else
       socket
     end
+  end
+
+  # The menu's row shows what the header read, and does no read or timing
+  # of its own after it first mounts.
+  defp send_menu(%{assigns: %{next: next, now: now}}) do
+    send_update(__MODULE__, id: @menu_id, next: next, now: now)
   end
 
   # Milliseconds until the countdown's words change: the minutes are
