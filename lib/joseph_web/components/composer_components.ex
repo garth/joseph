@@ -142,8 +142,7 @@ defmodule JosephWeb.ComposerComponents do
       data-session={@session}
       class="dictation flex shrink-0 items-end"
     >
-      <span data-dictation-time class="dictation-time self-center text-xs tabular-nums text-ink-muted">
-      </span>
+      <span data-dictation-time class="dictation-time self-center text-xs tabular-nums text-ink-muted"></span>
       <button
         type="button"
         id={"#{@id}-mic"}
