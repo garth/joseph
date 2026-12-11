@@ -310,19 +310,27 @@ defmodule Joseph.Sessions do
   `:device`, `:idempotency_key` and `:instructions`, what the summary
   should keep.
 
-  Returns `{:ok, :running}` once the command has been typed in, `{:ok,
-  :queued}` while it waits for the turn to end (also when one was asked
-  for already). Errors: `{:error, :not_supported}` for a harness that
-  cannot compact, `{:error, :old_hooks}` for an agent launched before
-  the server could follow a compaction (see `hooks_version/1`), `{:error,
-  {:closed, status}}` for a session that has ended, and `{:error,
-  {:harness, reason}}` when the command could not be typed, in which case
-  the request has already failed.
+  Returns `{:ok, phase}`: `:sent` once the command has been typed in,
+  `:queued` while it waits for the turn to end, and for a request made
+  while one is under way, that one's phase (`:queued`, `:sent` or
+  `:started`). A request repeated with its idempotency key is answered
+  the same way from the first, or with `{:ok, :ended}` once that is over,
+  and asks for nothing new. Errors: `{:error, :not_supported}` for a
+  harness that cannot compact, `{:error, :old_hooks}` for an agent
+  launched before the server could follow a compaction (see
+  `hooks_version/1`), `{:error, {:closed, status}}` for a session that
+  has ended, and `{:error, {:harness, reason}}` when the command could
+  not be typed, in which case the request has already failed.
 
-  The log gets `compact_requested`, then `compact_sent` for each time the
-  command is typed, `compact_started` when the harness says it has begun,
-  and `compacted` or `compact_failed`. Every one of them after the first
-  names the request (its `seq`) in `request`.
+  The log gets `compact_requested`, then `compact_sent` when the command
+  is typed (once at most), `compact_started` when the harness says it
+  has begun, and `compacted` or `compact_failed`. Every one of them after
+  the first names the request (its `seq`) in `request`. A compaction
+  leaves the session's status alone. While one is under way no input is
+  delivered, and each phase has a deadline: `config :joseph,
+  :compact_timeout` (ten minutes) for the turn to end and for the
+  compaction to finish, and `:compact_confirm_after` (20 seconds) for the
+  harness to say it began.
   """
   def compact(session_id, meta \\ %{}), do: call(session_id, {:compact, meta})
 
@@ -332,13 +340,14 @@ defmodule Joseph.Sessions do
   Where the session's latest compaction request stands, from its log, or
   `nil` when none is under way. A map with `request` (the
   `compact_requested` event), `phase` (`:queued` while it waits for the
-  agent, `:sent` once the command has been typed, `:running` once the
-  harness has said it began), `sent` (the first `compact_sent` event, or
-  `nil`), `attempts` (how many times the command was typed) and
-  `status_seq` (the `status_changed` that the compaction made, or `nil`).
+  agent, `:sent` once the command has been typed, `:started` once the
+  harness has said it began), `sent_at` and `started_at` (when those
+  happened, or `nil`) and `turn` (the harness's name for the turn it
+  compacts in, or `nil`).
 
   Only events that name the request count, so a compaction the harness
-  made of its own accord does not end one that was asked for.
+  made of its own accord does not end one that was asked for, and events
+  this server did not write are passed over.
   """
   def compact_state(session_id) do
     requested =
@@ -356,32 +365,35 @@ defmodule Joseph.Sessions do
             where: e.session_id == ^session_id and e.type in @compact_events and e.seq > ^seq,
             order_by: e.seq
         )
-        |> Enum.filter(&(&1.payload["request"] == seq))
+        |> Enum.filter(&match?(%{"request" => ^seq}, &1.payload))
 
-      sent = Enum.filter(events, &(&1.type == "compact_sent"))
+      first = fn type -> Enum.find(events, &(&1.type == type)) end
+      sent = first.("compact_sent")
+      started = first.("compact_started")
 
       cond do
         Enum.any?(events, &(&1.type in ["compacted", "compact_failed"])) ->
           nil
 
         true ->
-          phase =
-            cond do
-              Enum.any?(events, &(&1.type == "compact_started")) -> :running
-              sent != [] -> :sent
-              true -> :queued
-            end
-
           %{
             request: requested,
-            phase: phase,
-            sent: List.first(sent),
-            attempts: length(sent),
-            status_seq: Enum.find_value(sent, & &1.payload["status_seq"])
+            phase:
+              cond do
+                started -> :started
+                sent -> :sent
+                true -> :queued
+              end,
+            sent_at: sent && sent.inserted_at,
+            started_at: started && started.inserted_at,
+            turn: started && compact_turn(started.payload)
           }
       end
     end
   end
+
+  defp compact_turn(%{"turn" => turn}) when is_binary(turn), do: turn
+  defp compact_turn(_payload), do: nil
 
   @doc """
   The version of the hooks the session's agent was last launched or

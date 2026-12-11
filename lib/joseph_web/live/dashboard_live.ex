@@ -511,8 +511,10 @@ defmodule JosephWeb.DashboardLive do
           >
             <.jump_to_end id="messages-jump" label="Go to the latest message" />
 
+            <%!-- A compaction leaves Joseph's status alone, so the line
+            shows while one is under way too. --%>
             <div
-              :if={@coordinator && @coordinator.status in ~w(starting running)}
+              :if={@coordinator && (@coordinator.status in ~w(starting running) or @compact_state)}
               id="coordinator-busy"
               data-underlay-float
               class="under-float glass flex items-center gap-2 rounded-full px-3 py-1 text-xs text-ink-muted"
@@ -1406,7 +1408,7 @@ defmodule JosephWeb.DashboardLive do
             {:ok, :queued} ->
               put_flash(socket, :info, "Joseph will compact the conversation when it finishes.")
 
-            {:ok, :running} ->
+            {:ok, _sent} ->
               socket
 
             {:error, reason} ->
@@ -1708,22 +1710,23 @@ defmodule JosephWeb.DashboardLive do
     |> JS.pop_focus()
   end
 
-  # Where a compaction of Joseph's conversation stands (`nil`, `:queued` or
-  # `:running`), and why the compact button cannot be used now, or `nil`.
+  # Where a compaction of Joseph's conversation stands (`nil`, `:queued`,
+  # `:sent` or `:started`), and why the compact button cannot be used
+  # now, or `nil`.
   defp load_compact(socket) do
     coordinator = socket.assigns[:coordinator]
 
     compact_state =
       case coordinator && Sessions.compact_state(coordinator.id) do
-        %{phase: :queued} -> :queued
-        %{phase: _sent_or_running} -> :running
+        %{phase: phase} -> phase
         nil -> nil
       end
 
     blocked =
       case compact_state do
         :queued -> "Joseph will compact the conversation when it finishes what it is doing."
-        :running -> "Joseph is compacting the conversation."
+        :sent -> "Joseph is about to compact the conversation."
+        :started -> "Joseph is compacting the conversation."
         nil -> Coordinator.compact_unavailable(coordinator)
       end
 
@@ -1733,16 +1736,16 @@ defmodule JosephWeb.DashboardLive do
   end
 
   # What the status line under the header reads out about a compaction.
-  # The first typing of the command says it has begun; the markers say how
-  # it ended.
+  # It has begun once the harness says so, not when the command is typed,
+  # which the harness may turn down; the markers say how it ended.
   defp announce_compact(socket, event) do
     text =
       case {event.type, socket.assigns.compact_state} do
         {"compact_requested", :queued} ->
           "Joseph will compact the conversation when it finishes."
 
-        {"compact_sent", _state} ->
-          if payload(event, "attempt") in [1, ""], do: "Compacting the conversation.", else: nil
+        {"compact_started", _state} ->
+          "Compacting the conversation."
 
         {type, _state} when type in ["compacted", "compact_failed"] ->
           message(event, %{}).text <> "."
@@ -1767,10 +1770,15 @@ defmodule JosephWeb.DashboardLive do
 
   defp compact_refusal(reason), do: inspect(reason)
 
-  # What the line under the conversation says while Joseph is busy.
+  # What the line under the conversation says while Joseph is busy. A
+  # compaction is only under way once the harness says it began.
   defp busy_label("starting", _compact), do: "Starting"
-  defp busy_label(_status, :running), do: "Compacting"
-  defp busy_label(_status, :queued), do: "Working, then compacting"
+  defp busy_label(_status, :started), do: "Compacting"
+
+  defp busy_label("running", compact) when compact in [:queued, :sent],
+    do: "Working, then compacting"
+
+  defp busy_label(_status, compact) when compact in [:queued, :sent], do: "Waiting to compact"
   defp busy_label(_status, _compact), do: "Working"
 
   defp load_coordinator(socket, reset_messages? \\ true) do
@@ -1867,6 +1875,7 @@ defmodule JosephWeb.DashboardLive do
         {"timeout", _} -> "Compacting took too long and was given up"
         {"interrupted", _} -> "Compacting was interrupted"
         {"not_started", _} -> "Joseph's harness did not start compacting"
+        {"busy", _} -> "Joseph stayed busy too long, so the conversation was not compacted"
         {_reason, ""} -> "The conversation was not compacted"
         {_reason, message} -> "The conversation was not compacted: #{message}"
       end

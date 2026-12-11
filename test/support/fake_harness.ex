@@ -61,6 +61,9 @@ defmodule Joseph.Harness.Fake do
   @impl true
   def compact(session, instructions), do: record(:compact, session, instructions)
 
+  @impl true
+  def withdraw_compact(session), do: record(:withdraw_compact, session, nil)
+
   @doc "Sets what `compact_failure/2` finds: why a compaction was turned down, or `nil`."
   def refuses_compact(message), do: put(:compact_failure, message)
 
@@ -183,9 +186,19 @@ defmodule Joseph.Harness.Fake do
   @impl true
   def screen_tail(_session), do: config()[:screen_tail]
 
+  @doc """
+  Runs `fun` with the session in the middle of each call of `operation`,
+  and sends the observer what it returns as `{:harness, :during,
+  operation, result}`: what the server had done by the time it called.
+  """
+  def during(operation, fun), do: put(:during, {operation, fun})
+
   defp record(operation, session, argument) do
     if observer = config()[:observer] do
       Kernel.send(observer, {:harness, operation, session.id, argument})
+
+      with {^operation, fun} <- config()[:during],
+           do: Kernel.send(observer, {:harness, :during, operation, fun.(session)})
     end
 
     if operation in (config()[:fail] || []), do: {:error, :fake_failure}, else: :ok

@@ -245,12 +245,22 @@ defmodule Joseph.Harness do
   Asks the agent, which is waiting for its next message, to compact its
   conversation: to swap its history for a summary in the same session.
   `instructions` say what the summary should keep, for a harness that
-  takes them; one that does not ignores them. The harness's hooks signal
-  `compacting` when it begins and `compacted` when it has finished, and
-  the server counts the command as taken only once `compacting` comes. A
-  harness without this callback cannot be asked to compact.
+  takes them; one that does not ignores them. The command goes in only
+  at an empty prompt, never after text already there. The harness's
+  hooks signal `compacting` when it begins and `compacted` when it has
+  finished, each with its `trigger` and, for a harness that names its
+  turns, `turn_id`. The server counts the command as taken only once
+  `compacting` comes, and asks once for each request. A harness without
+  this callback cannot be asked to compact.
   """
   @callback compact(Session.t(), instructions :: String.t() | nil) :: :ok | {:error, term()}
+
+  @doc """
+  Takes back a compaction command the harness never began, from a prompt
+  that still holds it, so that the next message is not typed in after
+  it. Anything else in the prompt is left alone.
+  """
+  @callback withdraw_compact(Session.t()) :: :ok | {:error, term()}
 
   @doc """
   Why a compaction asked for at `since` did not happen, when the harness
@@ -262,6 +272,7 @@ defmodule Joseph.Harness do
   @optional_callbacks options: 0,
                       compact: 2,
                       compact_failure: 2,
+                      withdraw_compact: 1,
                       worker_instructions: 2,
                       signal: 3,
                       native_session_id: 2,
@@ -458,6 +469,20 @@ defmodule Joseph.Harness do
       adapter.compact(session, instructions)
     else
       _ -> {:error, :not_supported}
+    end
+  end
+
+  @doc """
+  Takes back a compaction command the harness never began. See the
+  `withdraw_compact/1` callback; a harness without it has nothing to take
+  back.
+  """
+  def withdraw_compact(%Session{harness: harness} = session) do
+    with {:ok, adapter} <- fetch(harness),
+         true <- exports?(adapter, :withdraw_compact, 1) do
+      adapter.withdraw_compact(session)
+    else
+      _ -> :ok
     end
   end
 

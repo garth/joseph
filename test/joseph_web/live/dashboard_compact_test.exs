@@ -36,17 +36,26 @@ defmodule JosephWeb.DashboardCompactTest do
     assert has_element?(view, "#compact-conversation + #new-conversation")
   end
 
-  test "compacts Joseph's conversation and marks where", %{conn: conn, session: session} do
+  # Second review: the command typed in was shown and read out as a
+  # compaction under way, though the harness might turn it down.
+  test "compacts Joseph's conversation once the harness says so, and marks where", %{
+    conn: conn,
+    session: session
+  } do
     {:ok, view, _html} = live(conn, ~p"/")
 
     view |> element("#compact-conversation") |> render_click()
     assert_receive {:harness, :compact, _, _}
 
-    assert has_element?(view, "#coordinator-busy", "Compacting")
+    assert has_element?(view, "#coordinator-busy", "Waiting to compact")
     assert has_element?(view, "#compact-conversation[aria-disabled='true']")
-    assert has_element?(view, "#compact-status[role='status']", "Compacting the conversation.")
+    refute has_element?(view, "#compact-status", "Compacting")
 
     :ok = Sessions.signal(session.id, "compacting", %{"trigger" => "manual"})
+
+    assert has_element?(view, "#coordinator-busy", "Compacting")
+    assert has_element?(view, "#compact-status[role='status']", "Compacting the conversation.")
+
     :ok = Sessions.signal(session.id, "compacted", %{"trigger" => "manual"})
 
     refute has_element?(view, "#coordinator-busy")
@@ -123,8 +132,46 @@ defmodule JosephWeb.DashboardCompactTest do
 
     :ok = Sessions.signal(session.id, "turn_ended")
     assert_receive {:harness, :compact, _, _}
+    assert has_element?(view, "#coordinator-busy", "Waiting to compact")
+  end
+
+  # Second review: the busy line followed Joseph's status alone, so it
+  # went when a `Stop` came while the harness compacted.
+  test "shows the compaction under way whatever Joseph's status", %{conn: conn, session: session} do
+    {:ok, _} = Coordinator.send_message("Busy yourself")
+    assert_receive {:harness, :send, _, "Busy yourself"}
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    view |> element("#compact-conversation") |> render_click()
+    :ok = Sessions.signal(session.id, "turn_ended")
+    assert_receive {:harness, :compact, _, _}
+    :ok = Sessions.signal(session.id, "compacting", %{"trigger" => "manual"})
+
+    assert Sessions.get_session(session.id).status == "idle"
     assert has_element?(view, "#coordinator-busy", "Compacting")
-    refute has_element?(view, "#coordinator-busy", "then compacting")
+    assert has_element?(view, "#compact-conversation[aria-disabled='true']")
+
+    # A turn someone starts in the terminal meanwhile.
+    :ok = Sessions.signal(session.id, "turn_started")
+    assert has_element?(view, "#coordinator-busy", "Compacting")
+  end
+
+  # Second review: when the agent went, the change of status took the
+  # conversation off the page before the compaction's failure arrived.
+  test "a compaction ended by the agent going away is shown", %{conn: conn, session: session} do
+    {:ok, _} = Coordinator.send_message("Busy yourself")
+    assert_receive {:harness, :send, _, "Busy yourself"}
+    {:ok, view, _html} = live(conn, ~p"/")
+    view |> element("#compact-conversation") |> render_click()
+
+    Fake.exited(true)
+    [{pid, _}] = Registry.lookup(Joseph.Sessions.Registry, session.id)
+    Kernel.send(pid, :check_agent)
+    Sessions.pending_permissions(session.id)
+    assert Sessions.get_session(session.id).status == "failed"
+
+    assert has_element?(view, "#messages [data-marker='compact_failed']", "interrupted")
+    assert has_element?(view, "#compact-status", "Compacting was interrupted.")
   end
 
   test "a compaction that did not happen is shown with the reason", %{
