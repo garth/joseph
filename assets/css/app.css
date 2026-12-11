@@ -902,3 +902,38 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
   }
   .glass-btn.next-run:hover { background-color: var(--glass-fill-hover); }
 }
+
+/* The host's CPU and memory in the header (JosephWeb.ServerStatusComponent):
+   two rows of label, meter and percentage in a quiet pill like the
+   schedules link's. The meter's fill is the accent, the warning colour
+   from 80% and the danger colour from 95%. */
+@media (width >= 40rem) {
+  .glass-btn.server-status {
+    background-color: color-mix(in oklab, var(--glass-fill) 55%, transparent);
+    box-shadow: inset 0 0 0 1px var(--glass-rim);
+  }
+  .glass-btn.server-status:hover { background-color: var(--glass-fill-hover); }
+}
+.server-meter {
+  display: block;
+  width: 2rem;
+  height: 0.25rem;
+  overflow: hidden;
+  border-radius: 999px;
+  background-color: color-mix(in oklab, var(--glass-ink) 16%, transparent);
+}
+.server-meter > i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background-color: var(--glass-accent);
+}
+.server-meter[data-level="high"] > i { background-color: var(--glass-warning); }
+.server-meter[data-level="full"] > i { background-color: var(--glass-danger); }
+@media (prefers-reduced-motion: no-preference) {
+  .server-meter > i { transition: width 600ms ease, background-color 300ms; }
+}
+@media (forced-colors: active) {
+  .server-meter { border: 1px solid CanvasText; }
+  .server-meter > i { background-color: Highlight; }
+}
