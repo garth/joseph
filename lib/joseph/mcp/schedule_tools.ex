@@ -213,7 +213,8 @@ defmodule Joseph.MCP.ScheduleTools do
           "are what its tasks are started with, and null means the configured " <>
           "default. A schedule whose problem is not null cannot start its tasks as " <>
           "things stand, because the git mode of its repository does not allow its " <>
-          "lane or its harness does not take its model or effort: each firing fails " <>
+          "lane or its harness is not configured or does not take its model or effort: " <>
+          "each firing fails " <>
           "until the schedule, the mode or the harness is changed. " <>
           "problems lists schedule files that are not in use and why.",
       inputSchema: %{type: "object", properties: %{}}

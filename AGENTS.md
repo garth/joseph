@@ -3,7 +3,7 @@ This is a web application written using the Phoenix web framework.
 ## Project guidelines
 
 - Use `mix precommit` alias when you are done with all changes and fix any pending issues
-- For HTTP requests use the `:req` (`Req`) library, **avoid** `:httpoison`, `:tesla`, and `:httpc`. Req is not in `mix.exs` yet (the app was generated with `--no-mailer`); add `{:req, "~> 0.5"}` when it is first needed
+- For HTTP requests use the `:req` (`Req`) library, **avoid** `:httpoison`, `:tesla`, and `:httpc`. Req is already in `mix.exs` (`{:req, "~> 0.5"}`)
 
 ### Phoenix v1.8 guidelines
 

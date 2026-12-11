@@ -25,7 +25,7 @@ You sign once; the signature covers your later pull requests. A pull request can
 ```sh
 mix setup        # fetch deps, create and migrate the database, build assets
 mix test         # run the tests
-mix precommit    # compile with warnings as errors, format, test
+mix precommit    # compile with warnings as errors, unlock unused deps, format, test
 ```
 
 Run `mix precommit` before you open a pull request and keep each pull request to one topic.
