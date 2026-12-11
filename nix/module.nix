@@ -732,10 +732,13 @@ in
           wantedBy = [ "multi-user.target" ];
           after = [ "network.target" ];
 
+          # jq is for the status line command that saves Claude Code's
+          # plan usage (Joseph.Usage.ClaudeCode).
           path = [
             pkgs.tmux
             pkgs.git
             pkgs.coreutils
+            pkgs.jq
           ]
           ++ lib.optional (cfg.codex.enable && cfg.codex.package != null) cfg.codex.package
           ++ cfg.extraPackages;

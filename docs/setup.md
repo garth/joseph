@@ -11,7 +11,7 @@ The words this guide uses:
 
 ## What it needs
 
-- tmux and git on the `PATH` of the server.
+- tmux and git on the `PATH` of the server, and jq for the usage page's Claude figures.
 - Claude Code, installed and logged in for the user the server runs as. Workers run as that user, with that user's tools, files and logins.
 - Optionally, OpenAI's Codex CLI, installed and logged in (`codex login`) for the same user. The server offers it as a second harness when it finds `codex` on its `PATH`. See [Codex](#codex).
 - A browser. Notifications also need the app to be reached over HTTPS, or from `localhost`.
@@ -387,6 +387,18 @@ Joseph gets a page of the log at a time, the latest entries first, with long ent
 
 The task's page in the web app does not show this log. It shows the terminal and the events the server recorded.
 
+### Plan usage
+
+The **Usage** page (the chart icon in the header) shows how much of each plan's allowance is used: the Claude subscription behind Claude Code and the ChatGPT plan behind Codex. Each window or model limit has a row with a meter, the share used, when it resets and how old the figure is. The tick on a meter marks where an even pace through the window would be now. Joseph reads the same figures with its `get_usage` tool.
+
+Each row comes from one source, and nothing is blended:
+
+- Claude's five-hour and weekly windows come from Claude Code's status line input, which is documented. Every agent the server starts gets a status line command that saves only those figures, readable by the server's user alone, in the session's runtime folder, and prints nothing, so these agents show no status line of their own. The command needs jq. Figures arrive once an agent has had a reply.
+- Each Claude model's own weekly limit (Fable, Opus) comes from Anthropic's OAuth usage endpoint, which is not documented; Omarchy reads it the same way. The server reads Claude Code's access token from `.credentials.json` in Claude Code's folder (`CLAUDE_CONFIG_DIR`, or `~/.claude`) and asks at most every 15 minutes. It never writes the file or refreshes the token, and the token is never stored or logged. When the token has lapsed the page says **Paused** until Claude Code runs again and renews it, and when the sign-in has expired it says **Sign-in expired**: run `claude auth login` as the server's user. When Anthropic turns checks away (429), or the endpoint changes shape, the last figures stay, marked stale.
+- Codex's five-hour and weekly windows come from one long-lived `codex app-server`, asked every five minutes with `account/rateLimits/read` (experimental in Codex 0.177). If it dies it is started again at the next poll. The page warns when Codex says the account may not use its plan now.
+
+When a source names another account or plan, that harness's figures are cleared and start afresh. Every reading is also kept for 30 days in `usage_samples`, for the burn rate planned next. `JOSEPH_USAGE=0` turns all of it off.
+
 ### The terminal
 
 The terminal on a task's page is the agent's own. Any number of browsers can watch it. A window on its own just types into it and sets its size. When another window is attached to the same task, the bar above the terminal says so and offers **Take control**, which makes yours the only window that can type and resize until you release it or the other windows leave; the others then show "Watching: another window has control".
@@ -669,6 +681,7 @@ In each case the run is in the log and on the Schedules page, and the next run c
 | `/sessions/<id>` | One session's page: its terminal, log and files. Joseph's own session has one too. |
 | `/schedules` | The schedules. |
 | `/memory` | What Joseph remembers, for itself and for each repository. |
+| `/usage` | How much of each plan's allowance is used (see [Plan usage](#plan-usage)). |
 | `/settings` | Notifications, the password, harness, model and effort, how much you hear of tasks' progress, the memory switch, and logged-in browsers. |
 | `/login` | The login page. |
 | `/files/<session id>/<file>` | A file a task put out. |
@@ -723,6 +736,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_REPOS` | Repositories tasks may work on: `name=path:name=path`. |
 | `JOSEPH_REPO_MODES` | The git mode of any of those repositories that names one: `name=mode:name=mode`, where a mode is `branch`, `direct` or `mixed`. The server does not start with a mode it does not know or a name `JOSEPH_REPOS` does not list. |
 | `JOSEPH_PUSH_CONTACT` | The contact address sent with notifications. |
+| `JOSEPH_USAGE` | `0` turns off plan usage: nothing is read and Claude Code agents get no status line command. On by default. |
 | `JOSEPH_IDLE_WINDOW` | How many seconds a page of the app counts as in use after you last touched it. No notification is pushed while one is. A whole number above 0; anything else stops the server at boot with an error that names the variable. `120` by default. |
 | `JOSEPH_WHISPER_URL` | The address of `whisper-server`, such as `http://127.0.0.1:8781`. Without it there is no dictation. See [Dictation](dictation.md). |
 | `JOSEPH_WHISPER_INTERIM_URL` | The address of the second `whisper-server`, with a small model, for live text while the user speaks. Without it there is no live text. |

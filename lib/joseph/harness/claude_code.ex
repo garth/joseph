@@ -423,6 +423,22 @@ defmodule Joseph.Harness.ClaudeCode do
       hooks: Map.merge(hooks, dialog_hooks(context[:role])),
       wheelScrollAccelerationEnabled: false
     }
+    |> status_line(context)
+  end
+
+  # Claude Code gives the plan's five-hour and weekly usage only to a
+  # status line command, so every agent gets one that saves it in the
+  # session's runtime folder for `Joseph.Usage.ClaudeCode` and prints
+  # nothing. It takes the place of the user's own status line for these
+  # agents. Without jq there is none, and the usage page says so.
+  defp status_line(settings, context) do
+    command =
+      if Joseph.Usage.enabled?(),
+        do: Joseph.Usage.ClaudeCode.status_line_command(context.runtime_dir)
+
+    if command,
+      do: Map.put(settings, :statusLine, %{type: "command", command: command}),
+      else: settings
   end
 
   defp dialog_hooks(:coordinator), do: %{}

@@ -12,7 +12,9 @@ done
 R=$SCREENSHOTS_RUN_DIR
 
 export PORT=${SCREENSHOTS_PORT:-4555}
-export JOSEPH_COORDINATOR=0 JOSEPH_CODEX=0
+# JOSEPH_USAGE=0: the usage page shows the seeded figures, and nothing is
+# read from this machine's Claude Code or Codex.
+export JOSEPH_COORDINATOR=0 JOSEPH_CODEX=0 JOSEPH_USAGE=0
 export JOSEPH_DEV_DATABASE=$R/joseph.db
 export JOSEPH_MCP_SOCKET=$R/mcp.sock
 export JOSEPH_RUNTIME_DIR=$R/run/sessions

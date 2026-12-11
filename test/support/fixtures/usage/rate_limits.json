@@ -1,0 +1,13 @@
+{
+  "ordinaryUsageAllowed": true,
+  "accountId": "codex-acct-1",
+  "rateLimits": {
+    "limitId": "codex",
+    "limitName": null,
+    "primary": {"usedPercent": 42, "windowDurationMins": 300, "resetsAt": 1797024751},
+    "secondary": {"usedPercent": 17, "windowDurationMins": 10080, "resetsAt": 1797574735},
+    "credits": {"hasCredits": false, "unlimited": false, "balance": "0"},
+    "planType": "plus"
+  },
+  "rateLimitsByLimitId": {}
+}

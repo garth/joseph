@@ -195,6 +195,12 @@ if config_env() != :test do
   if zone = System.get_env("JOSEPH_DEFAULT_TIME_ZONE"),
     do: config(:joseph, :default_time_zone, zone)
 
+  # The server reads how much of the Claude and ChatGPT plans' allowances
+  # is used (Joseph.Usage). JOSEPH_USAGE=0 turns that off: nothing is
+  # collected and Claude Code agents get no status line command.
+  if System.get_env("JOSEPH_USAGE") in ~w(0 false),
+    do: config(:joseph, :usage, enabled: false)
+
   # How long a page of the app counts as in use after it was last touched,
   # in seconds. No notification is pushed while one is in use.
   if window = System.get_env("JOSEPH_IDLE_WINDOW") do

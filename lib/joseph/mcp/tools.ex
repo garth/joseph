@@ -408,6 +408,25 @@ defmodule Joseph.MCP.Tools do
       inputSchema: %{type: "object", properties: %{}}
     },
     %{
+      name: "get_usage",
+      roles: [:coordinator, :ops],
+      description:
+        "How much of each plan's allowance is used, as the usage page shows it: the " <>
+          "Claude subscription behind claude-code and the ChatGPT plan behind codex. Each " <>
+          "row is one window (five_hour, seven_day) or one model's own weekly limit " <>
+          "(model:<name>), with percent used, resets_at and observed_at, which is when the " <>
+          "figure was read; a model's limit is checked every 15 minutes at most. " <>
+          "state reset means the window has reset since the figure, so nothing is known " <>
+          "of the new one, and stale that its source has failed since, so it is the last " <>
+          "known. A window that is not listed has no figure. harnesses gives each " <>
+          "harness's annotations: not_allowed means Codex says the account may not use its " <>
+          "plan now, whatever the figures say, so treat codex as unavailable; paused and " <>
+          "signed_out mean Claude's model limits cannot be checked until Claude Code runs " <>
+          "or the user signs in again; error names a source that could not be read. The plans are " <>
+          "shared with whatever else the user runs on them.",
+      inputSchema: %{type: "object", properties: %{}}
+    },
+    %{
       name: "list_artefacts",
       roles: [:coordinator],
       description:
@@ -691,6 +710,7 @@ defmodule Joseph.MCP.Tools do
   end
 
   defp run(_caller, "list_repos", _args), do: {:ok, {:repos, Workspaces.repos()}}
+  defp run(_caller, "get_usage", _args), do: {:ok, {:usage, Joseph.Usage.for_agent()}}
 
   defp run(caller, "promote_workspace", args),
     do: Tasks.promote_workspace(caller, args["task_id"], args["name"])
@@ -780,6 +800,7 @@ defmodule Joseph.MCP.Tools do
   defp result({:ok, {:schedules, result}}), do: {:ok, result}
   defp result({:ok, {:memory, text}}), do: {:ok, %{result: text}}
   defp result({:ok, {:repos, repos}}), do: {:ok, %{repos: Enum.map(repos, &repo/1)}}
+  defp result({:ok, {:usage, usage}}), do: {:ok, usage}
 
   defp result({:ok, {:artefacts, artefacts}}),
     do: {:ok, %{artefacts: Enum.map(artefacts, &artefact/1)}}
