@@ -605,6 +605,7 @@ defmodule Joseph.Tasks do
              {:ok, at_risk} <- check_saved(caller, workspace, summary[:unpushed_reason]),
              pr_url = pr_url(caller, workspace, given),
              {:ok, _session} <- record_pr_url(caller, pr_url) do
+          suggestions = List.wrap(summary[:memory_suggestions])
           summary = Map.take(summary, [:outcome, :changes, :artefacts, :needs_attention])
           artefacts = List.wrap(summary[:artefacts])
 
@@ -617,6 +618,7 @@ defmodule Joseph.Tasks do
             summary
             |> Map.put(:pr_url, pr_url)
             |> flag(at_risk)
+            |> suggest(workspace, suggestions)
 
           with {:ok, session} <- finish(caller, "completed", "task_completed", payload, artefacts) do
             catch_up(session, workspace, at_risk)
@@ -625,6 +627,14 @@ defmodule Joseph.Tasks do
         end
     end
   end
+
+  # What a task on a repository suggests for the repository's memory goes
+  # to Joseph with the repository's name. A task elsewhere has no
+  # repository memory, so its suggestions are dropped.
+  defp suggest(payload, %Workspace{type: "repo", repo: repo}, [_ | _] = suggestions),
+    do: Map.merge(payload, %{memory_suggestions: suggestions, repo: repo})
+
+  defp suggest(payload, _workspace, _suggestions), do: payload
 
   # A task on the direct lane pushes to the default branch and has no pull
   # request, whatever it says.

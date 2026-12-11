@@ -357,9 +357,18 @@ defmodule Joseph.Harness.ClaudeCode do
         if(prompt, do: ["--", prompt], else: [])
 
     with :ok <- trust(config, context) do
-      Tmux.start(session, launcher(context, argv), context.cwd, context.env)
+      Tmux.start(session, launcher(context, argv), context.cwd, launch_env(context))
     end
   end
+
+  # While Joseph's own memory is on, Claude Code's auto memory is off for
+  # Joseph's agent, so that it has one memory and that one is the
+  # server's. The variable wins over any settings file. Workers keep
+  # Claude Code's memory as it is.
+  defp launch_env(%{role: :coordinator, memory: true} = context),
+    do: Map.put(context.env, "CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
+
+  defp launch_env(context), do: context.env
 
   # tmux refuses a command longer than about 16 kB ("command too long"),
   # and the instructions with a long AGENTS.md or a long brief are more

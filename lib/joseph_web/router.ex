@@ -42,6 +42,7 @@ defmodule JosephWeb.Router do
       live "/sessions/:id", SessionLive
       live "/settings", SettingsLive
       live "/schedules", SchedulesLive
+      live "/memory", MemoryLive
     end
   end
 
