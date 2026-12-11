@@ -3,6 +3,7 @@ defmodule Joseph.MCP.HistoryToolsTest do
 
   alias Joseph.Coordinator
   alias Joseph.Harness.Fake
+  alias Joseph.MCP.HistoryTools
   alias Joseph.MCP.Tools
   alias Joseph.Sessions
   alias Joseph.Sessions.Session
@@ -60,6 +61,43 @@ defmodule Joseph.MCP.HistoryToolsTest do
 
     assert {:ok, %{entries: [%{text: "After the reset" <> _}]}} =
              Tools.call(second, "read_conversation", %{"conversation" => 2})
+  end
+
+  test "a call let in just before a reset reads nothing the reset began", %{session: first} do
+    say(first, "Before the reset")
+
+    # Joseph.MCP.Tools checks that the caller is the session in use, then
+    # runs the tool. A reset between the two is this: the check passes
+    # for the first session, the reset happens, and the query runs.
+    assert Sessions.coordinator().id == first.id
+    second = reset()
+    say(second, "After the reset, which the first must not read")
+    caller = Sessions.get_session(first.id)
+
+    assert {:ok, %{conversations: [%{number: 1}], total: 1, more: false}} =
+             HistoryTools.run(caller, "list_conversations", %{})
+
+    assert {:error, "there is no conversation 2" <> _} =
+             HistoryTools.run(caller, "read_conversation", %{"conversation" => 2})
+
+    assert {:ok, %{hits: []}} =
+             HistoryTools.run(caller, "search_conversations", %{"query" => "after reset"})
+
+    assert {:error, "there is no conversation 2" <> _} =
+             HistoryTools.run(caller, "search_conversations", %{
+               "query" => "after",
+               "conversation" => 2
+             })
+
+    # Its own conversation it still reads, as it could at the check.
+    assert {:ok, %{entries: [%{text: "Before the reset"}]}} =
+             HistoryTools.run(caller, "read_conversation", %{"conversation" => 1})
+
+    assert {:ok, %{hits: [%{conversation: 1}]}} =
+             HistoryTools.run(caller, "search_conversations", %{"query" => "before reset"})
+
+    # The session in use reads both.
+    assert {:ok, %{total: 2}} = HistoryTools.run(second, "list_conversations", %{})
   end
 
   test "list_conversations lists them newest first, with how each ended", %{session: first} do
@@ -156,6 +194,14 @@ defmodule Joseph.MCP.HistoryToolsTest do
              Tools.call(second, "read_conversation", %{"seq" => 999})
   end
 
+  test "read_conversation with a limit of 0 says what there is", %{session: first} do
+    for n <- 1..3, do: say(first, "Line #{n}")
+    second = reset()
+
+    assert {:ok, %{entries: [], earlier: true, later: false, total: 3}} =
+             Tools.call(second, "read_conversation", %{"conversation" => 1, "limit" => 0})
+  end
+
   test "read_conversation has nothing before the first", %{session: first} do
     assert {:error, "there is no conversation before this one"} =
              Tools.call(first, "read_conversation", %{})
@@ -208,5 +254,8 @@ defmodule Joseph.MCP.HistoryToolsTest do
 
     assert {:error, "there is no conversation 9" <> _} =
              Tools.call(second, "search_conversations", %{"query" => "x", "conversation" => 9})
+
+    assert {:ok, %{unsearched: []}} =
+             Tools.call(second, "search_conversations", %{"query" => "nothing like it"})
   end
 end
