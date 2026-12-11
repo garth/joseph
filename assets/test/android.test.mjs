@@ -5,7 +5,16 @@
 // (test/joseph_web/assets_test.exs).
 import {test, beforeEach, afterEach} from "node:test"
 import assert from "node:assert/strict"
-import {inApp, shareStep, withText, watchAndroid, attachMounted, attachDestroyed} from "../js/android.js"
+import {
+  inApp,
+  shareStep,
+  withText,
+  watchAndroid,
+  attachMounted,
+  attachDestroyed,
+  watchRelease,
+  unwatchRelease,
+} from "../js/android.js"
 
 const webview =
   "Mozilla/5.0 (Linux; Android 17; Pixel 8 Pro; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/140.0.0.0 Mobile Safari/537.36"
@@ -156,4 +165,37 @@ test("a message that is not JSON is ignored", () => {
   watchAndroid()
   app.onmessage({data: "not json"})
   assert.deepEqual(said, [{type: "hello"}])
+})
+
+test("a lost touch: the app is asked to say when the finger lifts, and the page hears it once", () => {
+  watchAndroid()
+  let lifted = 0
+  const callback = () => lifted++
+  assert.equal(watchRelease(callback), true)
+  assert.deepEqual(said.at(-1), {type: "watch-release"})
+
+  deliver({type: "released"})
+  assert.equal(lifted, 1)
+  // A second answer for the same watch is not heard.
+  deliver({type: "released"})
+  assert.equal(lifted, 1)
+})
+
+test("a watch the page has given up is not answered", () => {
+  watchAndroid()
+  let lifted = 0
+  const callback = () => lifted++
+  watchRelease(callback)
+  unwatchRelease(callback)
+  deliver({type: "released"})
+  assert.equal(lifted, 0)
+})
+
+test("in a browser no watch can be made, and the page is told so", () => {
+  delete globalThis.window.JosephAndroid
+  assert.equal(
+    watchRelease(() => {}),
+    false
+  )
+  assert.deepEqual(said, [])
 })
