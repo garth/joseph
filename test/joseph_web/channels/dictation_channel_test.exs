@@ -372,6 +372,137 @@ defmodule JosephWeb.DictationChannelTest do
     end
   end
 
+  describe "live text" do
+    setup do
+      enable_dictation(
+        max_seconds: 10,
+        correction: "off",
+        interim_url: "http://whisper-live.test",
+        interim_every: 500
+      )
+    end
+
+    test "is off without a live engine, or when turned off", %{socket: socket, device: device} do
+      enable_dictation(max_seconds: 10, correction: "off", interim_url: nil)
+      whisper_stub("done", fn _n -> "never" end)
+      assert {:ok, %{interim: false}, channel} = start(socket, device)
+      send_frames(channel, frames(tone(2)))
+      refute_receive {:live_pass, _, _, _}, 200
+
+      enable_dictation(interim_url: "http://whisper-live.test", interim: false)
+      assert {:ok, %{interim: false}, _channel} = start(socket, device)
+    end
+
+    test "comes while the user speaks, settles what two passes agree on, and ends before the final text",
+         %{socket: socket, device: device} do
+      whisper_stub("Ask Joseph to run nixos-rebuild switch.", fn
+        1 -> "Ask Joseph to write."
+        2 -> "Ask Joseph to run NixOS"
+        _ -> "Ask Joseph to run NixOS rebuild"
+      end)
+
+      assert {:ok, %{interim: true}, channel} = start(socket, device)
+      pcm = tone(1.6)
+
+      [first, second, third] =
+        for range <- [0..4, 5..9, 10..15], do: Enum.slice(frames(pcm), range)
+
+      send_frames(channel, first)
+      assert_receive {:live_pass, 1, fields, _pid}, 1000
+      assert fields["response_format"] == "verbose_json"
+      assert fields["temperature_inc"] == "0"
+      assert fields["prompt"] =~ ~r/^A message to Joseph about/
+      assert byte_size(fields["file"]) == 44 + 0.5 * 32_000
+      assert_push "interim", %{seq: 1, stable: "", tentative: "Ask Joseph to write."}, 1000
+
+      send_frames(channel, second)
+      assert_receive {:live_pass, 2, _fields, _pid}, 1000
+      assert_push "interim", %{seq: 2, stable: "Ask Joseph to", tentative: "run NixOS"}, 1000
+
+      send_frames(channel, third)
+      assert_receive {:live_pass, 3, _fields, _pid}, 1000
+      assert_push "interim", %{seq: 3, stable: "Ask Joseph to run NixOS", tentative: "rebuild"}
+
+      ref = push(channel, "stop", %{"last" => 15})
+      assert_reply ref, :ok
+      assert_push "final", %{text: "Ask Joseph to run nixos-rebuild switch."}, 2000
+      refute_push "interim", _, 200
+    end
+
+    test "a pass still running at the stop is stopped, and its text never comes",
+         %{socket: socket, device: device} do
+      whisper_stub("the final text", fn _n -> {:hold, "too late"} end)
+      {:ok, _reply, channel} = start(socket, device)
+
+      frames = frames(tone(1))
+      send_frames(channel, frames)
+      assert_receive {:live_pass, 1, _fields, pass}, 1000
+      ref = Process.monitor(pass)
+
+      push(channel, "stop", %{"last" => length(frames) - 1})
+      assert_push "final", %{text: "the final text"}, 2000
+      # The live pass's caller was stopped, and with it the request.
+      assert_receive {:DOWN, ^ref, :process, _pid, _reason}, 1000
+      refute_push "interim", _, 200
+      refute_receive {:live_pass, 2, _, _}
+    end
+
+    test "is skipped while the GPU is busy, and the final text still comes",
+         %{socket: socket, device: device} do
+      whisper_stub("the final text", fn _n -> "live" end)
+      test = self()
+
+      busy =
+        Task.async(fn ->
+          Joseph.Dictation.GPU.run(:check, fn ->
+            send(test, {:busy, self()})
+
+            receive do
+              :go -> :ok
+            end
+          end)
+        end)
+
+      assert_receive {:busy, gpu_job}
+      {:ok, _reply, channel} = start(socket, device)
+      frames = frames(tone(1.5))
+      send_frames(channel, frames)
+      refute_push "interim", _, 300
+      refute_received {:live_pass, _, _, _}
+
+      send(gpu_job, :go)
+      Task.await(busy)
+
+      push(channel, "stop", %{"last" => length(frames) - 1})
+      assert_push "final", %{text: "the final text"}, 2000
+    end
+
+    test "stops when the page says the user has stopped", %{socket: socket, device: device} do
+      whisper_stub("done", fn _n -> "live" end)
+      {:ok, _reply, channel} = start(socket, device)
+      frames = frames(tone(2))
+
+      send_frames(channel, Enum.take(frames, 5))
+      assert_receive {:live_pass, 1, _fields, _pid}, 1000
+      assert_push "interim", %{seq: 1}
+
+      push(channel, "stopping", %{})
+      send_frames(channel, Enum.drop(frames, 5))
+      refute_receive {:live_pass, 2, _, _}, 300
+
+      push(channel, "stop", %{"last" => length(frames) - 1})
+      assert_push "final", %{text: "done"}, 2000
+    end
+
+    test "silence asks the live engine nothing", %{socket: socket, device: device} do
+      whisper_stub("", fn _n -> "never" end)
+      {:ok, _reply, channel} = start(socket, device)
+      send_frames(channel, frames(silence(1.5)))
+      refute_receive {:live_pass, _, _, _}, 300
+      refute_push "interim", _
+    end
+  end
+
   defp assert_closed do
     assert_receive {:socket_close, _pid, :normal}, 1000
   end

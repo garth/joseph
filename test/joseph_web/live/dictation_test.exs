@@ -38,6 +38,15 @@ defmodule JosephWeb.DictationLiveTest do
     assert has_element?(view, "#message-mic[type=button][data-state=idle][aria-label=Dictate]")
     assert has_element?(view, "#message-dictation [data-dictation-status][role=status]")
     assert has_element?(view, "#message-dictation-message[role=alert][hidden][phx-update=ignore]")
+
+    # The row for live text, which the hook fills and the box never holds.
+    assert has_element?(view, "#message-dictation[data-live=message-dictation-live]")
+
+    assert has_element?(
+             view,
+             "#message-dictation-live[hidden][aria-hidden=true][phx-update=ignore] [data-live-stable]"
+           )
+
     refute has_element?(view, "#message-dictation[data-session]")
 
     # The panel a phone shows while it records, which the hook fills.
