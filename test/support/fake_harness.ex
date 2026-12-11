@@ -153,6 +153,13 @@ defmodule Joseph.Harness.Fake do
 
   def waiting_at(_session, _data), do: nil
 
+  @doc "Sets what `screen_waiting/1` finds on the screen: `kind` and `message`, or `nil`."
+  def waits_at(nil), do: put(:screen_waiting, nil)
+  def waits_at(kind, message \\ nil), do: put(:screen_waiting, %{kind: kind, message: message})
+
+  @impl true
+  def screen_waiting(_session), do: config()[:screen_waiting]
+
   @doc "Sets the last lines on the agent's screen, for `screen_tail/1`."
   def tail(text), do: put(:screen_tail, text)
 

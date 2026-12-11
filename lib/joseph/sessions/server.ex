@@ -46,7 +46,10 @@ defmodule Joseph.Sessions.Server do
   An agent that the harness says is waiting at a prompt in its terminal,
   with no permission request open here for anyone to answer, is marked
   `blocked` and reported upstream with what the harness said and the end
-  of the screen, once in a turn for each kind of prompt.
+  of the screen, once in a turn for each kind of prompt. A harness that
+  sends no notification for a prompt can show one on its screen
+  (`screen_waiting/1`): the regular check of a session in a turn asks it,
+  and a prompt seen on two checks in a row is taken the same way.
 
   A session in a turn whose log and terminal have both been quiet for
   `config :joseph, :stall_after` (ten minutes by default, `nil` for never)
@@ -105,7 +108,9 @@ defmodule Joseph.Sessions.Server do
           status_seq: last_status_seq(session_id),
           # When the last event was written, for the check on a stall.
           # After a restart the count starts again.
-          last_event_at: DateTime.utc_now()
+          last_event_at: DateTime.utc_now(),
+          # What the last check found the agent waiting at on its screen.
+          screen_waiting: nil
         }
 
         schedule_agent_check()
@@ -390,7 +395,14 @@ defmodule Joseph.Sessions.Server do
         _ -> state
       end
 
-    state = state |> check_stall() |> check_progress() |> relay_progress() |> check_in_use()
+    state =
+      state
+      |> check_screen()
+      |> check_stall()
+      |> check_progress()
+      |> relay_progress()
+      |> check_in_use()
+
     unless Session.closed?(state.session), do: schedule_agent_check()
     # Input the agent could not take a moment ago is tried again.
     {:noreply, maybe_deliver(state)}
@@ -1029,6 +1041,27 @@ defmodule Joseph.Sessions.Server do
       _ -> state
     end
   end
+
+  # A harness that has no notification for a prompt may show it on the
+  # screen. What it shows is taken as a prompt once two checks in a row
+  # have found the same one, so a dialog that is answered or goes away of
+  # itself at once is passed over.
+  defp check_screen(%{session: %Session{status: status}} = state)
+       when status in ["starting", "running"] do
+    waiting = if state.permissions == %{}, do: Harness.screen_waiting(state.session)
+    seen = state.screen_waiting
+    state = %{state | screen_waiting: waiting}
+
+    with %{kind: kind} <- waiting,
+         ^waiting <- seen,
+         false <- blocked_this_turn?(state, kind) do
+      blocked(state, waiting)
+    else
+      _ -> state
+    end
+  end
+
+  defp check_screen(state), do: %{state | screen_waiting: nil}
 
   defp blocked_this_turn?(state, kind) do
     Repo.all(
