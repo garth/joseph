@@ -632,6 +632,8 @@ The zone rules come from the IANA time zone database, built into the server thro
 
 The scheduler looks once a second for schedules that are due. A schedule that is new, or whose file has changed, counts from the moment the server reads it, so a paused schedule that is resumed does not make up for what it missed.
 
+The clock in the header of every page links to the Schedules page. On a screen wider than a phone's, the link also shows the schedule that runs next: its name, and below it how long until it runs ("in 35 min", "in 2 h 10 min", "in 3 days", "now"). Paused schedules are left out. When nothing is due to run, and on a phone, the link is the clock alone. A screen reader hears the next run at every width, and the tooltip gives its full name and its time in your zone.
+
 - `action: new-session` starts a task through the delegation policy, as if Joseph had started it. The task's origin is `schedule/<id>`, and its report goes to Joseph.
 - `action: send-to-session` sends the text to the session named by `session`, by name or ID. `session: coordinator` sends it to Joseph as a report, which is how a reminder reaches you.
 - `missed` applies to a run whose time passed more than a minute ago, which means the server was not running. `skip` drops it, `run-once` runs once however many were missed, and `run-all` runs once for each.

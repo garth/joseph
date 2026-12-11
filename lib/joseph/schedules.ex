@@ -43,6 +43,17 @@ defmodule Joseph.Schedules do
   def subscribe, do: Phoenix.PubSub.subscribe(Joseph.PubSub, "schedules")
 
   @doc """
+  Subscribes the caller to `:schedule_runs_changed`, sent whenever the
+  scheduler writes a schedule's next firing: when it plans a schedule
+  that is new or changed, and after each firing.
+  """
+  def subscribe_runs, do: Phoenix.PubSub.subscribe(Joseph.PubSub, "schedules:runs")
+
+  @doc false
+  def broadcast_runs_changed,
+    do: Phoenix.PubSub.broadcast(Joseph.PubSub, "schedules:runs", :schedule_runs_changed)
+
+  @doc """
   Writes the schedule `id` as `text`, the whole of its file, replacing any
   there was. The text is checked first, and nothing is written unless it
   is a schedule. Returns `{:ok, schedule}`, `{:error, {:invalid_schedule,
@@ -238,6 +249,24 @@ defmodule Joseph.Schedules do
         last_outcome: state && state.last_outcome,
         problem: problem(schedule)
       }
+    end
+  end
+
+  @doc """
+  The firing that comes first after `now`: `%{schedule: schedule,
+  next_run_at: instant}`, or `nil` when no schedule will fire. Paused
+  schedules are left out. Two at the same instant go by ID.
+  """
+  def next(now \\ DateTime.utc_now()) do
+    now
+    |> overview()
+    |> Enum.filter(&(&1.next_run_at != nil and not &1.schedule.paused))
+    |> Enum.min_by(&{DateTime.to_unix(&1.next_run_at, :microsecond), &1.schedule.id}, fn ->
+      nil
+    end)
+    |> case do
+      nil -> nil
+      entry -> Map.take(entry, [:schedule, :next_run_at])
     end
   end
 
