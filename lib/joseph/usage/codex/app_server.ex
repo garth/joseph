@@ -3,8 +3,12 @@ defmodule Joseph.Usage.Codex.AppServer do
   One long-lived `codex app-server`, owned by this process as a port and
   asked `account/rateLimits/read` over JSON-RPC, one message to a line.
 
-  The app server is started at the first request and kept for the next.
-  When it exits, or does not answer in time, this process stops with a
+  The app server is started at the first request and kept for the next,
+  until `:idle` (`app_server_idle` in `config :joseph, :usage`, ten
+  minutes) passes with no request: then it is stopped, as below, and the
+  next request starts a fresh one. Starting Codex is not free (it fetches
+  the git state of its folder, among other things), so it is only started
+  when the collector has a poll to make. When it exits, or does not answer in time, this process stops with a
   `{:shutdown, _}` reason, so its supervisor (`Joseph.Usage.Supervisor`)
   starts a fresh one, which opens a new app server at the next request.
   Restarts therefore come at most once a poll, well inside the
@@ -42,8 +46,9 @@ defmodule Joseph.Usage.Codex.AppServer do
 
   @doc """
   Options: `:name`, `:command` (the Codex command; by default the
-  harness's), `:env` (extra environment), `:timeout` for an answer and
-  `:max_line`, the longest line taken, in bytes.
+  harness's), `:env` (extra environment), `:timeout` for an answer,
+  `:max_line`, the longest line taken, in bytes, and `:idle`, how long the
+  app server is kept with no request.
   """
   def start_link(opts) do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -76,6 +81,8 @@ defmodule Joseph.Usage.Codex.AppServer do
        env: Enum.map(env ++ Keyword.get(opts, :env, []), fn {k, v} -> {~c"#{k}", ~c"#{v}"} end),
        timeout: Keyword.get(opts, :timeout, @timeout),
        max_line: Keyword.get(opts, :max_line, @max_line),
+       idle: Keyword.get_lazy(opts, :idle, fn -> Joseph.Usage.setting(:app_server_idle) end),
+       idle_timer: nil,
        port: nil,
        os_pid: nil,
        group?: false,
@@ -101,7 +108,8 @@ defmodule Joseph.Usage.Codex.AppServer do
         })
 
         timer = Process.send_after(self(), {:no_answer, id}, state.timeout)
-        {:noreply, %{state | next_id: id + 1, pending: Map.put(state.pending, id, {from, timer})}}
+        state = %{state | next_id: id + 1, pending: Map.put(state.pending, id, {from, timer})}
+        {:noreply, arm_idle(state)}
 
       {:error, reason} ->
         {:reply, {:error, reason}, state}
@@ -135,6 +143,25 @@ defmodule Joseph.Usage.Codex.AppServer do
     end
   end
 
+  # No request for `:idle`: the app server is stopped, and this process
+  # stays to start a fresh one at the next request. One with a request
+  # still out is given another spell.
+  def handle_info({:idle, ref}, %{idle_timer: ref} = state) do
+    cond do
+      state.pending != %{} ->
+        {:noreply, arm_idle(state)}
+
+      state.port != nil ->
+        close(state.port)
+        if state.os_pid, do: kill_group(state)
+
+        {:noreply, %{state | port: nil, os_pid: nil, group?: false, buffer: "", idle_timer: nil}}
+
+      true ->
+        {:noreply, %{state | idle_timer: nil}}
+    end
+  end
+
   def handle_info({:EXIT, port, _reason}, %{port: port} = state),
     do: stop(%{state | port: nil}, :port_closed)
 
@@ -145,6 +172,14 @@ defmodule Joseph.Usage.Codex.AppServer do
     if state.port, do: close(state.port)
     if state.os_pid, do: kill_group(state)
     :ok
+  end
+
+  defp arm_idle(state) do
+    # A spell's message names its own reference, so an earlier one that
+    # arrives late is passed over.
+    ref = make_ref()
+    Process.send_after(self(), {:idle, ref}, state.idle)
+    %{state | idle_timer: ref}
   end
 
   defp stop(state, reason) do

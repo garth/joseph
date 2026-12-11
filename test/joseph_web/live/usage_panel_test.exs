@@ -198,7 +198,16 @@ defmodule JosephWeb.UsagePanelTest do
     })
 
     eventually(fn -> found?(view, ~s(#usage-codex-five_hour-meter[aria-valuenow="5"])) end)
+    # No Codex session has been active, so the figure is not being read
+    # again, and the panel says so.
+    assert text(view, "#usage-codex-state") == "Idle"
+    assert text(view, "#usage-codex-five_hour-age") =~ "no recent activity"
+
+    Joseph.SessionHelpers.running_session(%{harness: "codex"})
+    view |> element("#nav-usage") |> render_click()
+    open(view)
     assert text(view, "#usage-codex-state") == "Active"
+    refute text(view, "#usage-codex-five_hour-age") =~ "no recent activity"
 
     view |> element("#nav-usage") |> render_click()
 

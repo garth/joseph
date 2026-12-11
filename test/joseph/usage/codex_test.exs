@@ -154,6 +154,27 @@ defmodule Joseph.Usage.CodexTest do
       eventually(fn -> not running?(codex) and not running?(child) end)
     end
 
+    test "starts Codex only when asked, and stops it when no request comes",
+         %{dir: dir, name: name, opts: opts} do
+      server = start(Keyword.put(opts, :idle, 300))
+      Process.sleep(100)
+      assert pids(dir) == []
+      assert AppServer.os_pid(name) == nil
+
+      assert {:ok, _} = AppServer.read(name)
+      [[codex, child]] = pids(dir)
+      assert running?(codex) and running?(child)
+
+      eventually(fn -> not running?(codex) and not running?(child) end)
+      assert AppServer.os_pid(name) == nil
+      # Codex stopped; the process that owns it did not.
+      assert Process.whereis(name) == server
+
+      assert {:ok, _} = AppServer.read(name)
+      assert [_, [codex2, _child2]] = pids(dir)
+      assert codex2 != codex and running?(codex2)
+    end
+
     test "is started again when the app server dies, with nothing left over",
          %{dir: dir, name: name, opts: opts} do
       first = start(opts)
