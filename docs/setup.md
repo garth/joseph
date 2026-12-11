@@ -324,7 +324,7 @@ The agent has a folder for this, apart from the folder it works in, so nothing i
 
 ### Dictation
 
-With dictation turned on, the message box on the dashboard and on a task's page has a microphone beside the paperclip. Tap it, speak and tap again, or hold it while you speak and let go. On a phone a panel above the box shows while it records, says which of the two will stop it, and stops it when tapped. The words go into the box where the caret was, for you to read and send; nothing is sent by itself. Escape throws a dictation away. The audio is turned into text on the server and is never kept. Misheard names are then put right, and a strip of chips above the box shows each change: press one to put the words back. Dictation learns from that, and from words you retype.
+With dictation turned on, the message box on the dashboard and on a task's page has a microphone beside the paperclip. Tap it, speak and tap again, or hold it while you speak and let go. On a phone a panel above the box shows while it records, says which of the two will stop it, and stops it when tapped. The words go into the box where the caret was, for you to read and send; nothing is sent by itself. While you speak, a row above the box shows what a small, quick model hears, in faint ink, until the final text takes its place. Escape throws a dictation away. The audio is turned into text on the server and is never kept. Misheard names are then put right, and a strip of chips above the box shows each change: press one to put the words back. Dictation learns from that, and from words you retype.
 
 It is off until `services.joseph.dictation.enable = true;` is set, and it needs a GPU to be quick. [Dictation](dictation.md) has how it works, the options, the hardware it needs and what to do without a GPU. Words it should know go in `dictation/glossary.md` in the vault, one list item each; what it learns is in `learned.md` and `rejected.md` beside it.
 
@@ -699,6 +699,9 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_PUSH_CONTACT` | The contact address sent with notifications. |
 | `JOSEPH_IDLE_WINDOW` | How many seconds a page of the app counts as in use after you last touched it. No notification is pushed while one is. `120` by default. |
 | `JOSEPH_WHISPER_URL` | The address of `whisper-server`, such as `http://127.0.0.1:8781`. Without it there is no dictation. See [Dictation](dictation.md). |
+| `JOSEPH_WHISPER_INTERIM_URL` | The address of the second `whisper-server`, with a small model, for live text while the user speaks. Without it there is no live text. |
+| `JOSEPH_DICTATION_INTERIM` | `false` turns live text off even with `JOSEPH_WHISPER_INTERIM_URL` set. |
+| `JOSEPH_DICTATION_INTERIM_EVERY` | Milliseconds of new audio between live passes, at least 200. `1000` by default. |
 | `JOSEPH_LLM_URL` | The address of the local model's `llama-server`, for dictation's correction pass. |
 | `JOSEPH_LLM_RESTART_FILE` | A file the server writes when the local model needs a restart; the module watches it with a systemd path unit. |
 | `JOSEPH_WHISPER_RESTART_FILE` | The same for `whisper-server`, written when its text looks like a broken GPU's output. |

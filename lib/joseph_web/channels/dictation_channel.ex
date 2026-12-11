@@ -17,6 +17,13 @@ defmodule JosephWeb.DictationChannel do
                                100 ms; a frame number already seen is
                                ignored
       server -> page  "ack"    %{upto: n}, every ten frames
+      server -> page  "interim" %{seq: n, stable: text, tentative: text},
+                               live text while the user speaks (see
+                               below), never after "final" or "error"
+      page -> server  "stopping"  the user has stopped: no more live
+                               passes, so none holds up the final one;
+                               %{"why" => what stopped it, "trace" =>
+                               ["event@ms", ...]}, which is logged
       page -> server  "stop"   %{"last" => n}, the last frame's number
       server -> page  "limit"  the dictation has reached its longest: the
                                server transcribes what it has and takes no
@@ -31,6 +38,18 @@ defmodule JosephWeb.DictationChannel do
   `timeout`. After an error, a `final` or a `cancel` the channel closes. A
   `stop` after the server has stopped by itself is answered `:ok`.
 
+  Live text: when `Joseph.Dictation.interim?/0`, the join's reply has
+  `interim: true`, and while the audio comes the channel runs a live pass
+  each time `:interim_every` milliseconds of new audio have come, one at
+  a time, over the part of the audio not yet settled
+  (`Joseph.Dictation.Interim`). A pass the GPU queue refuses because it is
+  busy, or that fails, is skipped: the next comes after the same wait.
+  `stable` is the text two passes agreed on, which a later `interim` only
+  adds to, and `tentative` the rest of the last pass. `seq` counts up from
+  1. Live text is never the dictation's text: `final` replaces it. A
+  `stopping`, a `stop` or the limit ends live passes, and a pass still
+  running at `stop` is stopped.
+
   The audio is kept in this process's memory and dropped when it ends.
   Nothing here writes it to disk or logs the words.
   """
@@ -38,7 +57,7 @@ defmodule JosephWeb.DictationChannel do
   use JosephWeb, :channel
 
   alias Joseph.{Auth, Dictation}
-  alias Joseph.Dictation.{Checker, Correction}
+  alias Joseph.Dictation.{Checker, Correction, Interim, Vocabulary}
 
   @salt "dictation"
   @max_age 300
@@ -52,6 +71,13 @@ defmodule JosephWeb.DictationChannel do
   @frames_per_second 20
   # How long the channel waits for the page to leave after the final text.
   @linger 30_000
+  # The page's account of a stop (log_stop/2): at most this many events,
+  # each a short name and a time.
+  @trace_max 32
+  @trace_word ~r/\A[a-z0-9_-]{1,32}\z/
+  @trace_entry ~r/\A[a-z0-9_-]{1,32}@-?\d{1,7}\z/
+
+  require Logger
 
   @doc "The token a page of `device_id` needs to start a dictation."
   def token(device_id), do: Phoenix.Token.sign(JosephWeb.Endpoint, @salt, device_id)
@@ -75,10 +101,25 @@ defmodule JosephWeb.DictationChannel do
           bytes: 0,
           started: System.monotonic_time(:millisecond),
           state: :recording,
-          task: nil
+          task: nil,
+          interim?: Dictation.interim?(),
+          interim_every:
+            div(Dictation.config()[:interim_every] * Dictation.bytes_per_second(), 1000),
+          interim: Interim.new(),
+          interim_task: nil,
+          interim_from: 0,
+          interim_seq: 0,
+          interim_text: %{stable: "", tentative: ""},
+          prompt: nil,
+          stopping: false
         )
 
-      {:ok, %{sample_rate: Dictation.sample_rate(), max_seconds: Dictation.max_seconds()}, socket}
+      {:ok,
+       %{
+         sample_rate: Dictation.sample_rate(),
+         max_seconds: Dictation.max_seconds(),
+         interim: socket.assigns.interim?
+       }, socket}
     else
       {:error, {:already_registered, _pid}} -> {:error, %{reason: "busy"}}
       _ -> {:error, %{reason: "unauthorised"}}
@@ -163,7 +204,7 @@ defmodule JosephWeb.DictationChannel do
           )
 
         if rem(n + 1, @ack_every) == 0, do: push(socket, "ack", %{upto: n})
-        {:noreply, socket}
+        {:noreply, interim(socket)}
     end
   end
 
@@ -194,13 +235,41 @@ defmodule JosephWeb.DictationChannel do
   def handle_in("stop", _params, socket),
     do: {:reply, {:error, %{reason: "bad_request"}}, socket}
 
+  def handle_in("stopping", params, socket) do
+    log_stop(params, socket)
+    {:noreply, assign(socket, stopping: true)}
+  end
+
   def handle_in("cancel", _params, socket) do
-    {:stop, :normal, :ok, assign(socket, frames: [], state: :done)}
+    {:stop, :normal, :ok, assign(stop_interim(socket), frames: [], state: :done)}
   end
 
   def handle_in(_event, _params, socket), do: {:reply, {:error, %{reason: "bad_request"}}, socket}
 
   @impl true
+  def handle_info(
+        {ref, result},
+        %{assigns: %{interim_task: {%Task{ref: ref}, seconds}}} = socket
+      ) do
+    Process.demonitor(ref, [:flush])
+    socket = assign(socket, interim_task: nil)
+
+    case result do
+      {:ok, words} when socket.assigns.state == :recording ->
+        {:noreply, show_interim(socket, Interim.update(socket.assigns.interim, words, seconds))}
+
+      # Busy, failed or too late: this one is skipped.
+      _ ->
+        {:noreply, socket}
+    end
+  end
+
+  def handle_info(
+        {:DOWN, ref, :process, _pid, _reason},
+        %{assigns: %{interim_task: {%Task{ref: ref}, _seconds}}} = socket
+      ),
+      do: {:noreply, assign(socket, interim_task: nil)}
+
   def handle_info(
         {ref, result},
         %{assigns: %{task: %Task{ref: ref}, state: :transcribing}} = socket
@@ -280,7 +349,73 @@ defmodule JosephWeb.DictationChannel do
     # A dictation cancelled or cut off while Whisper works: the work stops
     # too. The GPU queue drops the job if it has not started.
     if task = socket.assigns[:task], do: Task.shutdown(task, :brutal_kill)
+    stop_interim(socket)
     :ok
+  end
+
+  # A live pass, when one is due: live text is on, the user has not
+  # stopped, none is running, and enough new audio has come since the last.
+  defp interim(%{assigns: assigns} = socket) do
+    if assigns.interim? and not assigns.stopping and assigns.interim_task == nil and
+         assigns.bytes - assigns.interim_from >= assigns.interim_every do
+      prompt = assigns.prompt || Vocabulary.prompt(assigns.context)
+
+      from =
+        min(round(Interim.offset(assigns.interim) * Dictation.sample_rate()) * 2, assigns.bytes)
+
+      pcm = window(assigns.frames, assigns.bytes - from)
+      seconds = assigns.bytes / Dictation.bytes_per_second()
+
+      prompt_now =
+        case Interim.context(assigns.interim) do
+          "" -> prompt
+          context -> prompt <> " " <> context
+        end
+
+      task =
+        Task.Supervisor.async_nolink(Joseph.Dictation.TaskSupervisor, fn ->
+          Dictation.interim(pcm, prompt_now)
+        end)
+
+      assign(socket, interim_task: {task, seconds}, interim_from: assigns.bytes, prompt: prompt)
+    else
+      socket
+    end
+  end
+
+  # The last `size` bytes of the audio, from the frames, newest first.
+  defp window(frames, size) do
+    {taken, _count} =
+      Enum.reduce_while(frames, {[], 0}, fn frame, {taken, count} ->
+        if count >= size,
+          do: {:halt, {taken, count}},
+          else: {:cont, {[frame | taken], count + byte_size(frame)}}
+      end)
+
+    pcm = IO.iodata_to_binary(taken)
+    binary_part(pcm, byte_size(pcm) - size, size)
+  end
+
+  defp show_interim(socket, interim) do
+    text = Interim.text(interim)
+    socket = assign(socket, interim: interim)
+
+    if text == socket.assigns.interim_text do
+      socket
+    else
+      seq = socket.assigns.interim_seq + 1
+      push(socket, "interim", Map.put(text, :seq, seq))
+      assign(socket, interim_seq: seq, interim_text: text)
+    end
+  end
+
+  defp stop_interim(socket) do
+    case socket.assigns[:interim_task] do
+      {task, _seconds} -> Task.shutdown(task, :brutal_kill)
+      nil -> :ok
+    end
+
+    assign(socket, interim_task: nil, stopping: true)
   end
 
   # At the longest a dictation may be: what has come is transcribed, and
@@ -293,6 +428,8 @@ defmodule JosephWeb.DictationChannel do
   end
 
   defp transcribe(socket) do
+    socket = stop_interim(socket)
+
     if Auth.active_device?(socket.assigns.device) do
       pcm = socket.assigns.frames |> Enum.reverse() |> IO.iodata_to_binary()
       context = socket.assigns.context
@@ -307,6 +444,33 @@ defmodule JosephWeb.DictationChannel do
       fail(socket, "unauthorised")
     end
   end
+
+  # What ended the recording, as the page saw it: a cause such as
+  # "release" or "track_ended" and the latest events on the button and the
+  # page, each a name and the milliseconds since the dictation began. Only
+  # names and numbers of a known shape are logged, never words, so that a
+  # recording that stops by itself can be traced on the device it happens.
+  defp log_stop(params, socket) do
+    why = if trace_word?(params["why"]), do: params["why"], else: "?"
+
+    trace =
+      case params["trace"] do
+        list when is_list(list) ->
+          list
+          |> Enum.take(-@trace_max)
+          |> Enum.filter(&trace_entry?/1)
+          |> Enum.join(" ")
+
+        _ ->
+          ""
+      end
+
+    seconds = Float.round(socket.assigns.bytes / Dictation.bytes_per_second(), 2)
+    Logger.info("Dictation stopped by the page: why=#{why} audio=#{seconds}s trace=#{trace}")
+  end
+
+  defp trace_word?(word), do: is_binary(word) and Regex.match?(@trace_word, word)
+  defp trace_entry?(entry), do: is_binary(entry) and Regex.match?(@trace_entry, entry)
 
   defp allowed(socket) do
     elapsed = System.monotonic_time(:millisecond) - socket.assigns.started

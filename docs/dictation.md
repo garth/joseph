@@ -4,10 +4,10 @@ A microphone button in the message box, on the dashboard and on a session's page
 
 ## How it works
 
-1. A tap on the microphone starts dictation and a second tap stops it. Holding the button for longer than a third of a second is push-to-talk: letting go stops it. Escape throws a dictation away. On a phone the button is 44 pixels across, and while it records a panel above the box says "Tap to stop" or "Release to stop", with a level meter and the time. The whole panel is a stop button after a tap. Until you have held the button once, the panel also says that holding works. The phone buzzes when the microphone opens and when it stops, where the browser allows it (not on an iPhone).
-2. The page records with `getUserMedia` and an AudioWorklet, brings the sound down to 16 kHz mono 16-bit PCM and sends it in frames of 100 ms over the `dictation:<id>` channel on the app's socket (`JosephWeb.DictationChannel`), while you speak.
-3. When you stop, the server sends the audio to `whisper-server` on loopback, with a vocabulary prompt: one sentence naming the task you are looking at, the glossary, the listed repositories, the open tasks and Joseph's own names (`Joseph.Dictation.Vocabulary`). Whisper spells what it hears the way the prompt does, so "nixos-rebuild" and "LiveView" come out right more often.
-4. The text goes into the box where the caret was, with spaces around it where needed. Nothing is sent until you send it.
+1. A tap on the microphone starts dictation and a second tap stops it. Holding the button for longer than a third of a second is push-to-talk: letting go stops it. Escape throws a dictation away. On a phone the button is 44 pixels across, and while it records a panel above the box says "Tap to stop" or "Release to stop", with a level meter and the time. The whole panel is a stop button after a tap. Until you have held the button once, the panel also says that holding works. The phone buzzes when the microphone opens and when it stops, where the browser allows it (not on an iPhone). On Android, Chrome seemed to cancel a press a few seconds into a hold while the finger was still down (December 2026). A cancelled press is not taken as letting go (`assets/js/press.js`). Recording goes on, the finger leaving the screen stops it when the browser still reports that, and otherwise the panel changes to "Tap to stop".
+2. The page records with `getUserMedia` and an AudioWorklet, brings the sound down to 16 kHz mono 16-bit PCM and sends it in frames of 100 ms over the `dictation:<id>` channel on the app's socket (`JosephWeb.DictationChannel`), while you speak. A row above the box shows live text as you go, in faint ink (see [Live text](#live-text)).
+3. When you stop, the server sends the whole of the audio to `whisper-server` on loopback, with a vocabulary prompt: one sentence naming the task you are looking at, the glossary, the listed repositories, the open tasks and Joseph's own names (`Joseph.Dictation.Vocabulary`). Whisper spells what it hears the way the prompt does, so "nixos-rebuild" and "LiveView" come out right more often.
+4. The text goes into the box where the caret was, with spaces around it where needed, and the live text goes. Nothing is sent until you send it.
 5. The correction pass then puts misheard names right (`Joseph.Dictation.Correction`), and the corrected words take the place of the raw ones. A strip above the box shows each change as a chip ("dominoes → Domino's"). A chip puts the words back; "Undo all" puts back every one, and the cross keeps them and closes the strip. The strip goes when you send or change the dictated words.
 
 The correction pass never leaves the machine and has three steps:
@@ -20,7 +20,7 @@ Opening the microphone sends the model a request of one token, so a model that w
 
 Every job for the GPU goes through one queue (`Joseph.Dictation.GPU`), one at a time, because Whisper and the language model slowed each other down two to three times when they ran together. A dictation's final pass goes first, then the language model's checks, then passes for live text, which are dropped while the GPU is busy.
 
-Not built yet: live text while you speak, and picking up again after a dropped connection (phase C of #70). The opt-in pass through Claude is off and not built; it waits on the choice between an API key and `claude -p`.
+Not built yet: picking up again after a dropped connection, and stopping by itself after a silence (the rest of phase C of #70). The opt-in pass through Claude is off and not built; it waits on the choice between an API key and `claude -p`.
 
 ### How well it corrects
 
@@ -41,7 +41,35 @@ The model was asked about 13 of the 34. What neither fixes are mishearings that 
 - Joining the channel takes a token that names the device and lasts five minutes, which the page asks its LiveView for when the microphone opens. A revoked device cannot start a dictation, and one revoked while it speaks gets no text.
 - A device has one dictation at a time. A dictation is at most two minutes long (`maxSeconds`), and audio that arrives more than ten seconds ahead of real time ends it.
 
-### The glossary
+#### Live text
+
+While you speak, a second, small Whisper model (base.en, in `joseph-whisper-interim`) listens too, and a row above the box shows what it hears. Words two passes in a row agree on are settled and shown in muted ink; they stay as they are. The words after them are tentative, in fainter italic, and may change with the next pass. The row is a preview only: it is never in the box, so it cannot be sent or kept as a draft, and screen readers are not given it. When you stop, the final pass with large-v3-turbo transcribes the whole recording again, and its text goes into the box and the row goes.
+
+How it works:
+
+- Each time a second of new audio has come (`interim.every`), the channel sends the part of the dictation not yet settled to the small model (`Joseph.Dictation.interim/2`), through the GPU queue as a live pass. One pass runs at a time for each dictation.
+- A live pass is dropped, not queued, while anything else is on the GPU: a final pass, a check by the local model, or another device's live pass. The next is tried after another second of audio. If live passes keep failing, dictation works as it did without them.
+- Words are settled by local agreement (LocalAgreement-2, from whisper_streaming), in `Joseph.Dictation.Interim`. The window of audio a pass hears starts after the settled text once the window is longer than 12 s, at the end of a sentence or a pause, so a pass costs about the same however long you speak. The settled words before the window go into the next pass's prompt.
+- When you stop, the page tells the server at once (`stopping`), before the last quarter of a second of audio comes, so no new live pass starts just before the final one. A live pass still running when the final pass is due is stopped.
+- The live model has a `whisper-server` of its own because `whisper-server` finishes a pass it has started even when the caller has gone. A live pass on the final pass's server would hold up the final text by up to a second, so without `joseph-whisper-interim` there is no live text.
+
+Measured on joseph on 11 December 2026, streaming the ten benchmark recordings (2.8 to 9.0 s) through the channel in real time, once with live text and once without, and all ten as one dictation of 54 s:
+
+| | |
+| --- | --- |
+| First words on screen | 1.06 to 1.10 s after speech began: the first pass runs after one second of audio |
+| A live pass on base.en | 0.18 to 0.23 s median for short dictations, 0.29 s with a longer window (most 0.55 s) |
+| GPU busy with live passes while you speak | 14 to 20% for short dictations, 29% for the 54 s one |
+| Final text after stopping, without live text | 1.02 to 1.17 s, median 1.06 s (54 s dictation: 2.84 s) |
+| Final text after stopping, with live text | 1.02 to 1.13 s, median 1.06 s (54 s dictation: 2.82 s) |
+| Settled words that later changed | none |
+| GPU memory for base.en | about 0.33 GB (148 MB of model, the rest buffers) |
+
+A final pass that overlaps a live pass on base.en took 0.05 to 0.13 s longer in a separate test; small.en took 0.3 to 0.5 s a pass and made an overlapping final 0.25 to 0.35 s slower, which is why base.en is the default. Large-v3-turbo itself costs about 1.05 s a pass whatever the length, because Whisper's encoder always works on 30 s; making it look at less (`audio_ctx`) turned its output into nonsense.
+
+Base.en gets names wrong more often than turbo ("Vulcan", "the tape" for the tailnet) and its first second is sometimes wrong ("The story is" for "Restart the"). The final text does not depend on it.
+
+## The glossary
 
 `dictation/glossary.md` in the vault holds the words you want dictation to know: names, jargon, food, anything Whisper gets wrong. Each list item is a term, and words after a colon are what it tends to be misheard as. Whisper's prompt names the terms, the matcher looks for them, and the misheard forms are put right as they are.
 
@@ -72,11 +100,12 @@ On NixOS, with the module:
 }
 ```
 
-That adds two units and points the server at them:
+That adds three units and points the server at them:
 
 | Unit | What it runs | Listens on |
 | --- | --- | --- |
 | `joseph-whisper.service` | `whisper-server` from `whisper-cpp-vulkan`, with whisper large-v3-turbo (q5_0) | `127.0.0.1:8781` |
+| `joseph-whisper-interim.service` | `whisper-server` from the same package, with whisper base.en, for live text | `127.0.0.1:8783` |
 | `joseph-llm.service` | `llama-server` from `llama-cpp-vulkan`, with Qwen3.5-4B (Q4_K_M), for the correction pass | `127.0.0.1:8782` |
 
 Both run as a user of their own (`DynamicUser`), see no device but the GPU's render node (`DeviceAllow = [ "char-drm rw" ]` and the `render` group), keep Mesa's compiled shaders in their cache directory so that a restart does not compile them again, and send themselves a small request when they start, so the first dictation does not pay for the shader compile. `joseph-whisper-restart.path` and `joseph-llm-restart.path` restart them when the server asks (see [Known issues](#known-issues)). The models are fetched once into the Nix store with `pkgs.fetchurl`, pinned to a revision on Hugging Face and checked against a hash.
@@ -89,6 +118,10 @@ Both run as a user of their own (`DynamicUser`), see no device but the GPU's ren
 | `services.joseph.dictation.maxSeconds` | `120` | The longest dictation. |
 | `services.joseph.dictation.whisper.model` | large-v3-turbo q5_0 | Any ggml Whisper model, such as `small.en` on a slow machine. |
 | `services.joseph.dictation.whisper.port`, `extraArgs` | `8781`, `[ ]` | |
+| `services.joseph.dictation.interim.enable` | `true` | Live text while you speak, from `joseph-whisper-interim`. `false` drops the unit, and the text comes only when you stop. |
+| `services.joseph.dictation.interim.model` | base.en | The small Whisper model for live text. It runs about once a second, so it must be quick. |
+| `services.joseph.dictation.interim.every` | `1000` | Milliseconds of new audio between live passes. |
+| `services.joseph.dictation.interim.port`, `extraArgs` | `8783`, `[ ]` | |
 | `services.joseph.dictation.correction.backend` | `"local"` | `"off"`, `"matcher"` (the glossary matcher alone, no model) or `"local"` (the matcher and the local model; adds `joseph-llm` and `joseph-llm-restart.path`). Without the module, `local` with no `JOSEPH_LLM_URL` counts as `off`. |
 | `services.joseph.dictation.correction.claude` | `false` | The opt-in pass through Claude. Not built: it changes nothing yet. |
 | `services.joseph.dictation.correction.local.model` | Qwen3.5-4B Q4_K_M | Any GGUF instruction model. |
@@ -105,12 +138,12 @@ Without the module, run `whisper-server` yourself and set the variables in [Envi
 | | Minimum | Recommended |
 | --- | --- | --- |
 | GPU | None: both engines run on the CPU, about three times slower for Whisper | Any GPU with a Vulkan 1.2 driver: an AMD or Intel integrated GPU from the last few years is enough |
-| GPU memory | | About 4.3 GB free: Whisper large-v3-turbo about 0.85 GB, Qwen3.5-4B with its 4,096-token context about 3.4 GB. About 5 GB once live text adds the small.en model (0.73 GB). On an integrated GPU this is system RAM, through the firmware's carve-out and the GTT |
+| GPU memory | | About 4.6 GB free: Whisper large-v3-turbo about 0.85 GB, base.en for live text about 0.33 GB, Qwen3.5-4B with its 4,096-token context about 3.4 GB. On an integrated GPU this is system RAM, through the firmware's carve-out and the GTT |
 | RAM | 4 GB free for the CPU path (the models are mapped into memory) | 8 GB free. The processes themselves use under 1 GB beside the GPU memory (about 0.18 GB for `whisper-server`, 0.3 to 0.5 GB for `llama-server`) |
 | CPU | 4 cores with AVX2 | 8 cores |
-| Disk | About 3.3 GB for the two models (574 MB and 2.7 GB), plus the packages: `whisper-cpp-vulkan` about 1.1 GB with what it depends on, `llama-cpp-vulkan` 150 MB and Mesa about 1.1 GB, much of which the system has already. The shader caches are a few megabytes | The same, on an SSD: a cold start reads 2 to 3 GB a second from NVMe |
+| Disk | About 3.4 GB for the three models (574 MB, 148 MB and 2.7 GB), plus the packages: `whisper-cpp-vulkan` about 1.1 GB with what it depends on, `llama-cpp-vulkan` 150 MB and Mesa about 1.1 GB, much of which the system has already. The shader caches are a few megabytes | The same, on an SSD: a cold start reads 2 to 3 GB a second from NVMe |
 
-With `correction.backend = "matcher"` or `"off"` there is no `joseph-llm` and the GPU needs only about 0.85 GB.
+With `correction.backend = "matcher"` or `"off"` there is no `joseph-llm` and the GPU needs only about 1.2 GB, or 0.85 GB without live text.
 
 ### The tested machine
 
@@ -164,14 +197,17 @@ Set `services.joseph.dictation.gpu = false;`. The units then use the CPU builds 
 
 - Whisper turbo takes about three times as long: about 4.6 s for 11 s of speech here. On a slower CPU, set `whisper.model` to `ggml-small.en.bin` (488 MB), which took 1.6 s for the same clip on the CPU here and makes more mistakes with names.
 - The local model's yes or no takes about 2.2 s instead of 1 s. `correction.backend = "matcher"` drops the model and keeps the glossary matcher, which takes a few milliseconds and fixed 19 of 35 misheard terms in the benchmark, against 26 to 28 with the model.
+- Live text on the CPU was not measured with the module. Base.en took 0.37 to 0.49 s a pass on 4 CPU threads here, a little over twice the GPU's time; if that is too much, set `interim.enable = false`.
 - Raise `threads` to the number of physical cores (8 on joseph, as in the measurements) if the machine does little else.
 
 ## Known issues
 
 - On the Radeon 680M some models sometimes produce NaN logits through Vulkan, which come out as "GGGG…". Qwen2.5-3B did it on 64 of 68 requests, Qwen2.5-7B on every yes-or-no request, and Qwen3-4B once on a whole run. Qwen3.5-4B, the default, did it too once a server had answered 15 to 45 requests, and from then on every request failed, a plain one included, until `llama-server` was restarted; the study had started a fresh server for every 13 or so calls and never saw it. Flash attention off and `GGML_VK_DISABLE_F16=1` did not help. With the prompt cache and its checkpoints off (`--cache-ram 0 --ctx-checkpoints 0 --no-cache-prompt`, which `joseph-llm` is started with) it took about 140 requests to come, at about 0.15 s more for each and with the same results; each of the three flags alone helped little. So it is put off, not cured. The ROCm build of the same llama.cpp (`correction.local.rocm = true`) did not do it at all in 260 requests in a row on one server, with the same 26 of 35 in every run and a median of 1.0 to 1.5 s, much as Vulkan. Day to day it matters less than in a benchmark: a dictation asks the model at most once, and the model unloads after `idleUnloadSeconds`, which probably clears it too (not tested). `llama-server` reports NaN as a grammar error, because the JSON schema rejects the output, so the correction pass treats it as no answer and keeps the matcher's fixes. When it comes, the server writes `/run/joseph/llm-restart` (at most once in two minutes), and the path unit `joseph-llm-restart.path` restarts `joseph-llm`; until it is back, the matcher's fixes stand alone. The same models were fine on the CPU.
 - Whisper itself has not given NaN output here, but it runs on the same Vulkan code, so the server checks what it gives before it reaches the box (`Joseph.Dictation.Whisper.garbled/2`). Text that looks like a broken GPU's output (one character other than a digit ten times or more in a row, or at least eight characters of which under a quarter are letters or digits) is refused, the page says the text came out garbled, and the server writes `/run/joseph/whisper-restart` (at most once in two minutes), which `joseph-whisper-restart.path` watches. Text that loops (one to four words six times or more in a row) or has more than seven words a second over at least fifteen words is refused too, without a restart, because Whisper does that by itself on noise. The audio of a refused dictation is not kept, so it has to be said again.
+- Once, in about 70 final passes run while live passes were going on the same GPU, `joseph-whisper` gave text the guard refused as a broken GPU's, and the page said the text came out garbled. A run of 30 final passes, each started during a live pass, gave none. Whether the second engine on the GPU played a part is not known; watch for "garbled" after this change, and set `interim.enable = false` if it comes often.
 - Anything else on the GPU slows Whisper: with a `llama-server` busy beside it, the same ten recordings took 2.8 s instead of 1.1 s. Whisper and the model running at once made Whisper three times slower and the model twice as slow. Anything else that uses the GPU on the host (another llama.cpp, a game, video encoding) slows dictation the same way, and the queue cannot see it.
 - Whisper makes up words when there is nothing to hear: given a second of silence it answered "Thank you." The server returns no text without asking Whisper when a dictation is under a third of a second or has no sample louder than about -36 dBFS, and drops Whisper's markers such as `[BLANK_AUDIO]`. Quiet background noise can still get through.
 - The first dictation after a unit starts is slow while Mesa compiles shaders (8.5 s for Whisper turbo). The units' warm-up request takes that hit when they start, and the cache directory keeps the result across restarts. After a Mesa update the shaders are compiled once more.
 - The local model sleeps after `idleUnloadSeconds`, and loading it again takes about 2 s. Opening the microphone starts that reload, so only a dictation shorter than that waits for it or gets the matcher's fixes alone.
 - The iPhone's Home Screen app asks for the microphone each session and stops recording in the background (see [Clients](#clients)).
+- When a recording stops, the page tells the server why (`release`, `lift`, `button`, `panel`, `hidden`, `track_ended`, `max_length`, `early_release`) and what the button and the page saw before it, as event names and milliseconds. The server logs one line for each dictation, `Dictation stopped by the page: why=… audio=…s trace=…`, with no words in it. To see why recordings stop early on a device: `journalctl -u joseph | grep 'stopped by the page'`.

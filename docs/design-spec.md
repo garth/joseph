@@ -574,7 +574,7 @@ The server runs anywhere, but a dedicated NixOS host is the reference platform b
 
 **Restarts and the health check.** The service stops the server alone (`KillMode=process`), so the agents in tmux outlive a restart or an update and their bridges connect again (see [MCP interface](#mcp-interface)). `GET /health` answers 200 with `{"status":"ok"}` when the database answers a query and 503 with `{"status":"unavailable"}` when it does not. It needs no login, tells nothing about the user or the sessions, and is answered ahead of the request log, so a monitor or a deploy script can call it often.
 
-**Dictation.** `services.joseph.dictation` adds two units on loopback, `joseph-whisper` and `joseph-llm`, which use the GPU through Vulkan (`hardware.graphics.enable`) and fetch their models into the Nix store with fixed hashes. The host's GPU, an integrated Radeon 680M, gives them its share of system RAM; [dictation.md](dictation.md) has the hardware requirements and the measurements.
+**Dictation.** `services.joseph.dictation` adds three units on loopback, `joseph-whisper`, `joseph-whisper-interim` (a small model for live text while the user speaks) and `joseph-llm`, which use the GPU through Vulkan (`hardware.graphics.enable`) and fetch their models into the Nix store with fixed hashes. The host's GPU, an integrated Radeon 680M, gives them its share of system RAM; [dictation.md](dictation.md) has the hardware requirements and the measurements.
 
 **Portability.** The same flake can build Docker images and a compose file for other Linux hosts, or use nix-darwin on a Mac. The NixOS module ships as a flake in the Joseph repository; upstreaming to nixpkgs can come later.
 
@@ -593,7 +593,7 @@ The server is Elixir/OTP with Phoenix, because supervised processes, PubSub and 
 | MCP server | stdio only, via a joseph mcp bridge over a local Unix socket; hand-written JSON-RPC modelled on existing in-house Elixir MCP code |
 | Web UI | Phoenix LiveView for the dashboard, sessions, schedules and settings; config diffs and an approvals page are planned |
 | Terminal and voice in the browser | LiveView hooks: ghostty-web over a Phoenix Channel; dictation captures with an AudioWorklet and streams 16 kHz PCM over a Phoenix Channel |
-| Speech to text | whisper.cpp's `whisper-server` (Vulkan) as `joseph-whisper.service`, and for the correction pass `llama-server` (llama.cpp, Vulkan) as `joseph-llm.service`, both on loopback; see [dictation.md](dictation.md) |
+| Speech to text | whisper.cpp's `whisper-server` (Vulkan) as `joseph-whisper.service`, a second one with a small model for live text as `joseph-whisper-interim.service`, and for the correction pass `llama-server` (llama.cpp, Vulkan) as `joseph-llm.service`, both on loopback; see [dictation.md](dictation.md) |
 | Rich components | LiveSvelte where Svelte components are a better fit (planned; none so far) |
 | Time zones | The `tz` package, with the IANA data compiled in |
 | Notifications | Web Push to the browser or the installed PWA; the encryption and signing are written on Erlang's `:crypto`, sent with Req |

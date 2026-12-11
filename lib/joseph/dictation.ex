@@ -27,6 +27,13 @@ defmodule Joseph.Dictation do
     * `:claude`: the opt-in pass through Claude, `false` by default
       (`JOSEPH_DICTATION_CLAUDE`). Not built yet: turning it on changes
       nothing.
+    * `:interim_url`: a second `whisper-server` with a small model, for
+      live text while the user speaks (`JOSEPH_WHISPER_INTERIM_URL`).
+      Without it there is no live text: see `interim?/0`.
+    * `:interim`: whether to show live text, `true` by default
+      (`JOSEPH_DICTATION_INTERIM`).
+    * `:interim_every`: milliseconds of new audio between live passes,
+      1000 by default (`JOSEPH_DICTATION_INTERIM_EVERY`).
     * `:max_seconds`: the longest dictation, 120 by default.
     * `:language`: the language Whisper is told, `"en"` by default.
     * `:req_options`: options merged into every request to the engines,
@@ -53,6 +60,9 @@ defmodule Joseph.Dictation do
       whisper_restart_file: nil,
       correction: "local",
       claude: false,
+      interim_url: nil,
+      interim: true,
+      interim_every: 1000,
       max_seconds: 120,
       language: "en",
       req_options: []
@@ -106,6 +116,39 @@ defmodule Joseph.Dictation do
 
   @doc "Whether dictation is set up on this server."
   def enabled?, do: is_binary(config()[:whisper_url]) and config()[:whisper_url] != ""
+
+  @doc """
+  Whether the page is shown live text while the user speaks: dictation is
+  on, `:interim` is not `false` and there is a live engine
+  (`:interim_url`). Live passes never go to the final pass's
+  `whisper-server`: it finishes a pass it has started even when the
+  caller has gone, so one in flight when the user stopped would hold up
+  the final text by up to a second.
+  """
+  def interim? do
+    config = config()
+
+    enabled?() and config[:interim] != false and is_binary(config[:interim_url]) and
+      config[:interim_url] != ""
+  end
+
+  @doc """
+  One live pass over `pcm`, the part of the dictation not yet settled,
+  with `prompt` as Whisper's prompt: `{:ok, words}` with each word's
+  times in seconds from the start of `pcm` (see
+  `Joseph.Dictation.Whisper.words/3`). It goes through the GPU queue as
+  `:interim`, so it is refused with `{:error, :busy}` while anything else
+  runs there or waits, and silence is `{:ok, []}` without a pass.
+  """
+  @interim_timeout 15_000
+  def interim(pcm, prompt) when is_binary(pcm) do
+    if silent?(pcm) do
+      {:ok, []}
+    else
+      url = config()[:interim_url]
+      GPU.run(:interim, fn -> Whisper.words(pcm, prompt, url) end, @interim_timeout)
+    end
+  end
 
   @doc "The longest dictation, in seconds."
   def max_seconds, do: config()[:max_seconds]
