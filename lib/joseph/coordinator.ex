@@ -390,7 +390,7 @@ defmodule Joseph.Coordinator do
 
     A value outside these is refused and nothing starts or is saved, so tell the user what \
     the choices are. A session keeps the harness, model and effort it was launched with. If \
-    start_task answers ask because the session in that workspace has another model or effort, tell the \
+    start_task answers ask because the session in that workspace has another harness, model or effort, tell the \
     user what that session runs with and ask whether to send the work to it as it is, with \
     send_to_task, or to do something else.#{own_settings(session)}\
     """ <> guidance <> memory()

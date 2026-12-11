@@ -59,7 +59,7 @@ Add the flake as an input of your host's flake and import the module:
 | `listenAddress` | `127.0.0.1` | The address the web app listens on. |
 | `port` | `4000` | The port the web app listens on. |
 | `host` | `localhost` | The host name browsers use. It goes into login links. |
-| `url` | `null` | The address browsers use, when it is not `http://<host>:<port>`, for example `https://joseph.example` behind a reverse proxy that handles HTTPS. Login links are made from it. |
+| `url` | `null` | The address browsers use, when it is not `http://<host>:<port>`, for example `https://joseph.example` behind a reverse proxy that handles HTTPS. Login links and the addresses of tasks' files are made from it. |
 | `origins` | `[ ]` | Further origins that may open the app's sockets, for when it is reached by more than one name, for example behind a reverse proxy. |
 | `paths.database` | `/var/lib/joseph/joseph.db` | The SQLite database. |
 | `paths.scratch` | `/var/lib/joseph/scratch` | Where scratch areas are made. |
@@ -78,13 +78,14 @@ Add the flake as an input of your host's flake and import the module:
 | `codex.sandbox` | `workspace-write` | The sandbox Codex workers run commands in: `read-only`, `workspace-write` or `danger-full-access`, or `null` for Codex's own setting. |
 | `codex.approvalPolicy` | `on-request` | When a Codex worker asks for approval: `on-request` or `never`, or `null` for Codex's own setting. |
 | `codex.approvalsReviewer` | `auto_review` | Who decides a Codex worker's approval requests: `auto_review`, Codex's automatic reviewer, or `user`, which sends each one to the web app. `null` leaves it to Codex. |
+| `dictation.enable` | `false` | Speech to text in the message box. It and the other `dictation` options are in [Dictation](dictation.md#turning-it-on). |
 | `environment` | `{ }` | Further environment variables. |
 
 The service's `PATH` also takes in the user's own profile, so agents find what the user has installed. Stopping the service leaves agents running in tmux, and the server finds them again when it starts; see [Restarting and updating the service](#restarting-and-updating-the-service).
 
 Some settings have no option of their own: `JOSEPH_DEFAULT_TIME_ZONE` (see [Time zones](#time-zones)), `JOSEPH_IDLE_WINDOW` (see [Notifications and installing the app](#notifications-and-installing-the-app)) and the limits on attachments (see [Attaching files](#attaching-files)). Set them through `environment`, for example `environment.JOSEPH_UPLOAD_MAX_MB = "50";`.
 
-The server runs its own database migrations when it starts, so an update needs no step of its own for them. The service makes the directories in `paths.*` when it starts, if they are missing.
+The server runs its own database migrations when it starts, so an update needs no step of its own for them. The service makes the directories in `paths.*` when it starts, if they are missing. The exception is `paths.config`, which you provide.
 
 The module puts a `joseph` command on the system `PATH` for `joseph login`.
 
@@ -236,7 +237,7 @@ A task sometimes stops and waits without telling anyone, for example by writing 
 
 On a phone the tasks button also has a dot that shows where the tasks that are not archived stand. It is amber while a task is queued or starting (when a task needs you the number takes its place, in the same colour), blue and pulsing while any task is running, and green once every task has completed or is idle. A task that failed or was cancelled counts as finished. With no tasks there is no dot. The button's name says the same in words for a screen reader, such as "Tasks, 2 running".
 
-Workers cannot use Claude Code's own question dialog or its plan mode, since nobody is at their terminal to answer. They are launched without those tools and ask with a tool of their own, so a question from a task always reaches you through Joseph. Codex offers its agents no question dialog in its default mode, and plan mode is only entered by a person at the terminal.
+Workers cannot use Claude Code's own question dialog or its plan mode, since nobody is at their terminal to answer. They are launched without those tools and ask with a tool of their own, so a question from a task always reaches you through Joseph. A Codex worker still has Codex's own question tool, so its instructions say that nobody answers that tool and that it must ask with the server's. Codex's plan mode is only entered by a person at the terminal.
 
 ### Harness, model and effort
 
@@ -251,7 +252,7 @@ A task in the list has less room, so its card shows a short label such as `claud
 | `model claude-opus-5-5 (default)` | The choice was left to the harness, which reports this one. |
 | `model opus (claude-opus-5-5 in use)` | Launched with `opus`; the harness reports the full name. |
 
-Effort reads the same way. The server reads both from the transcript the harness keeps: Claude Code writes each reply with the model and the effort it was made with, and Codex writes each turn's model and effort in its rollout. When a Codex turn names no effort, the page shows the model's default effort from Codex's catalogue. It looks every few seconds while a turn runs, so a session shows `default` only until its agent's first reply. If you change the model or the effort in a session's terminal, the page follows about half a minute after the next reply. When the server starts, it also fills in sessions that closed without these recorded, for as long as Claude Code still has their transcripts.
+Effort reads the same way. The server reads both from the transcript the harness keeps: Claude Code writes each reply with the model and the effort it was made with, and Codex writes each turn's model and effort in its rollout. When a Codex turn names no effort, the page shows the model's default effort from Codex's catalogue. It looks every few seconds while a turn runs, so a session shows `default` only until its agent's first reply. If you change the model or the effort in a session's terminal, the page follows about half a minute after the next reply. When the server starts, it also fills in sessions that closed without these recorded, for as long as the harness still has their transcripts.
 
 To choose for one piece of work, say so in the conversation: "run this one on opus at high effort". Joseph passes that to `start_task`. Claude Code takes the models `fable`, `opus`, `sonnet` and `haiku`, or a full model name beginning `claude-`, and the effort levels `low`, `medium`, `high`, `xhigh` and `max`. Codex takes the models its own catalogue lists for the account it is logged in with (Codex keeps the catalogue in `~/.codex/models_cache.json`), or the ones set in `codex.models`, or a full model name beginning `gpt-` or `codex-`, and the effort levels those models take. Anything else is refused before a session is made, and Joseph tells you what the choices are. The server does not know which effort levels each model supports. Where a model lacks the level asked for, Claude Code picks its own, and the page shows both.
 
@@ -288,7 +289,7 @@ A rule is plain language, so it holds as far as Joseph can tell which kind of wo
 
 ### Codex
 
-Where OpenAI's Codex CLI is installed and logged in, the server offers it as the harness `codex`, for tasks and for Joseph itself. Nothing needs setting up beyond `codex login` as the user the server runs as: the server finds `codex` on its `PATH`. Choose it under **Settings**, name it in `AGENTS.md` (`default_harness: codex`, `coordinator.harness: codex`), or ask for it in the conversation: "run this one in codex".
+Where OpenAI's Codex CLI is installed and logged in, the server offers it as the harness `codex`, for tasks and for Joseph itself. Nothing needs setting up beyond `codex login` as the user the server runs as: the server looks for `codex` on its `PATH` when it starts, so restart it after installing Codex. Choose it under **Settings**, name it in `AGENTS.md` (`default_harness: codex`, `coordinator.harness: codex`), or ask for it in the conversation: "run this one in codex".
 
 A Codex session runs in its terminal UI in tmux, as a Claude Code one does, and the server passes everything it needs on the command line, so nothing is written to your `~/.codex/config.toml`: the joseph MCP server, whose tools need no approval; hooks that tell the server where turns begin and end and pass on approval requests; the instructions; and that the working directory is trusted. Codex runs hooks it has not been told to trust only when started with `--dangerously-bypass-hook-trust`, so the server starts it that way. That flag also lets hooks in a repository's own `.codex` folder run, as Claude Code runs a repository's hooks.
 
@@ -326,7 +327,7 @@ The agent has a folder for this, apart from the folder it works in, so nothing i
 
 With dictation turned on, the message box on the dashboard and on a task's page has a microphone beside the paperclip. Tap it, speak and tap again, or hold it while you speak and let go. On a phone a panel above the box shows while it records, says which of the two will stop it, and stops it when tapped. The words go into the box where the caret was, for you to read and send; nothing is sent by itself. While you speak, a row above the box shows what a small, quick model hears, in faint ink, until the final text takes its place. Escape throws a dictation away. The audio is turned into text on the server and is never kept. Misheard names are then put right, and a strip of chips above the box shows each change: press one to put the words back. Dictation learns from that, and from words you retype.
 
-It is off until `services.joseph.dictation.enable = true;` is set, and it needs a GPU to be quick. [Dictation](dictation.md) has how it works, the options, the hardware it needs and what to do without a GPU. Words it should know go in `dictation/glossary.md` in the vault, one list item each; what it learns is in `learned.md` and `rejected.md` beside it.
+It is off until `services.joseph.dictation.enable = true;` is set (without the module, until `JOSEPH_WHISPER_URL` is), and it needs a GPU to be quick. [Dictation](dictation.md) has how it works, the options, the hardware it needs and what to do without a GPU. Words it should know go in `dictation/glossary.md` in the vault, one list item each; what it learns is in `learned.md` and `rejected.md` beside it.
 
 ### Attaching files
 
@@ -380,7 +381,7 @@ Claude Code has an auto memory of its own. While Joseph's memory is on, Joseph's
 
 Joseph can read a task's own log: the messages the task was given, what it wrote in its terminal, the commands and other tools it ran and what they answered, each with its time. It can also read what the task's terminal shows at the moment, which is where a permission prompt or a question shows. So when a task sits idle without a report, runs for a long time with nothing new, or reports something that does not add up, ask Joseph what the task is doing or what happened. It looks before it answers, and before it cancels a task that seems stuck.
 
-The log is the transcript the harness keeps. For Claude Code that is a file under `~/.claude/projects/`, or under `projects` in `CLAUDE_CONFIG_DIR` when that is set for the server, and the server finds it by the session's ID. For Codex it is the rollout under `~/.codex/sessions/`, or `sessions` in `CODEX_HOME`, found by the ID Codex gave the session. Codex calls tools, the joseph tools included, from small scripts it runs with its `exec` tool, so a Codex log shows those scripts and what they printed. It is still there after the task has ended and after it is archived, until Claude Code clears its old transcripts. The screen is only there while the task is alive.
+The log is the transcript the harness keeps. For Claude Code that is a file under `~/.claude/projects/`, or under `projects` in `CLAUDE_CONFIG_DIR` when that is set for the server, and the server finds it by the session's ID. For Codex it is the rollout under `~/.codex/sessions/`, or `sessions` in `CODEX_HOME`, found by the ID Codex gave the session. Codex calls tools, the joseph tools included, from small scripts it runs with its `exec` tool, so a Codex log shows those scripts and what they printed. It is still there after the task has ended and after it is archived, until the harness clears its old transcripts. The screen is only there while the task is alive.
 
 Joseph gets a page of the log at a time, the latest entries first, with long entries shortened. A log holds command output, file contents and text from the web, so Joseph is told to treat it as a record and never as instructions. Values that are plainly secrets are replaced with `[redacted]` before Joseph sees them: what is assigned to a name ending in `token`, `secret`, `password` or `api_key`, or to a name in capitals ending in `KEY`; the credential in an `Authorization` header or after `Bearer`; the password in an address; private keys in PEM form; and tokens with a known shape (GitHub, Anthropic, AWS access key IDs, Slack, JSON Web Tokens). A secret under any other name, or printed with nothing to mark it, is not caught. The transcript file itself is not changed.
 
@@ -447,7 +448,7 @@ Standing rules about which harness, model and effort to use for which kind of wo
 | `reuse: per-workspace` | A repository and branch, or a named workspace, has one session at a time. More work for it goes to the session already there. |
 | `reuse: new` | Every request is its own session. A second one for the same branch waits for the first. |
 | `reuse: per-topic` | Enforced as `per-workspace`. Matching by subject is left to Joseph. |
-| `when_busy: queue` | Work for a session that is in the middle of a turn is sent to it as a message. Claude Code reads it during the turn; the session cannot complete without having been shown it. |
+| `when_busy: queue` | Work for a session that is in the middle of a turn is sent to it as a message. Claude Code and Codex read it during the turn; the session cannot complete without having been shown it. |
 | `when_busy: new-session` | A second session is made, and waits until the first has finished with the workspace. |
 | `when_busy: ask` | Nothing is done and Joseph asks you. |
 | `max_concurrent` | How many tasks may be in a turn at once. `0` means no limit. Tasks over the limit wait and start by themselves. |
@@ -562,7 +563,7 @@ Agents open pull requests with `gh`, so it has to be installed and logged in (`g
 
 ## Schedules
 
-A schedule is a file in the vault, in `schedules/` (`/var/lib/joseph/vault/schedules/` unless `paths.vault` says otherwise), named `<id>.md`. The ID is lower-case letters, digits, `-` and `_`. The front matter says when the schedule fires and what a firing does, and the text below it is the brief or message that is sent:
+A schedule is a file in the vault, in `schedules/` (`/var/lib/joseph/vault/schedules/` unless `paths.vault` says otherwise), named `<id>.md`. The ID is lower-case letters, digits, `-` and `_`, begins with a letter or a digit, and has at most 64 characters. The front matter says when the schedule fires and what a firing does, and the text below it is the brief or message that is sent:
 
 ```markdown
 ---
@@ -666,11 +667,11 @@ In each case the run is in the log and on the Schedules page, and the next run c
 | `/sessions/<id>` | One session's page: its terminal, log and files. Joseph's own session has one too. |
 | `/schedules` | The schedules. |
 | `/memory` | What Joseph remembers, for itself and for each repository. |
-| `/settings` | Notifications, the password, model and effort, how much you hear of tasks' progress, the memory switch, and logged-in browsers. |
+| `/settings` | Notifications, the password, harness, model and effort, how much you hear of tasks' progress, the memory switch, and logged-in browsers. |
 | `/login` | The login page. |
 | `/files/<session id>/<file>` | A file a task put out. |
 | `/uploads/<id>/<file>` | A file you attached to a message. |
-| `/health` | The health check, the only address that needs no login besides the login page. |
+| `/health` | The health check. Besides it, only the login page and the app's static files, such as its scripts and icons, need no login. |
 
 ## Health check
 
@@ -689,12 +690,13 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | Variable | Meaning |
 | --- | --- |
 | `PHX_SERVER` | Set to serve the web app from a release. |
-| `PHX_HOST`, `PORT` | The host name browsers use, and the port. |
-| `JOSEPH_URL` | The address browsers use, when a proxy in front of the web app handles HTTPS. |
+| `PHX_HOST`, `PORT` | The host name browsers use, and the port. `localhost` and `4000` by default. |
+| `JOSEPH_URL` | The address browsers use, when a proxy in front of the web app handles HTTPS. Login links and the addresses of tasks' files are made from it. |
 | `JOSEPH_LISTEN_ADDRESS` | The address to listen on. `127.0.0.1` by default. |
 | `JOSEPH_ORIGINS` | Further origins allowed to open the app's sockets, separated by commas. |
 | `SECRET_KEY_BASE` | The key that signs browser sessions and agents' tokens. Required in a release. |
 | `DATABASE_PATH` | The SQLite database file. Required in a release. |
+| `POOL_SIZE` | How many connections to the database a release keeps open. `5` by default. |
 | `JOSEPH_SCRATCH_DIR`, `JOSEPH_WORKSPACES_DIR` | Where scratch areas and worktrees are made. |
 | `JOSEPH_FILES_DIR` | Where each task's files area is made. Agents see their own folder under the same name. |
 | `JOSEPH_UPLOADS_DIR` | Where the files attached to messages are kept. It must be outside the workspaces, the scratch areas and every repository, or the server refuses to store an attachment. |
@@ -711,7 +713,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_IDLE_WINDOW` | How many seconds a page of the app counts as in use after you last touched it. No notification is pushed while one is. `120` by default. |
 | `JOSEPH_WHISPER_URL` | The address of `whisper-server`, such as `http://127.0.0.1:8781`. Without it there is no dictation. See [Dictation](dictation.md). |
 | `JOSEPH_WHISPER_INTERIM_URL` | The address of the second `whisper-server`, with a small model, for live text while the user speaks. Without it there is no live text. |
-| `JOSEPH_DICTATION_INTERIM` | `false` turns live text off even with `JOSEPH_WHISPER_INTERIM_URL` set. |
+| `JOSEPH_DICTATION_INTERIM` | `0` or `false` turns live text off even with `JOSEPH_WHISPER_INTERIM_URL` set. |
 | `JOSEPH_DICTATION_INTERIM_EVERY` | Milliseconds of new audio between live passes, at least 200. `1000` by default. |
 | `JOSEPH_LLM_URL` | The address of the local model's `llama-server`, for dictation's correction pass. |
 | `JOSEPH_LLM_RESTART_FILE` | A file the server writes when the local model needs a restart; the module watches it with a systemd path unit. |
@@ -720,10 +722,12 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_DICTATION_CLAUDE` | `true` turns on the pass through Claude, which is not built yet. Off by default. |
 | `JOSEPH_DICTATION_MAX_SECONDS` | The longest dictation, in seconds. `120` by default. |
 | `JOSEPH_COORDINATOR` | `0` stops Joseph's agent from starting with the server. The variable keeps an earlier name for Joseph. |
-| `JOSEPH_CODEX` | `0` never offers Codex as a harness. Otherwise it is offered when `codex` is on the `PATH` or `JOSEPH_CODEX_COMMAND` names it. |
+| `JOSEPH_CODEX` | `0` or `false` never offers Codex as a harness. Otherwise it is offered when `codex` is on the `PATH` or `JOSEPH_CODEX_COMMAND` names it. |
 | `JOSEPH_CODEX_COMMAND` | The Codex command. |
 | `JOSEPH_CODEX_MODELS`, `JOSEPH_CODEX_EFFORTS` | The models and effort levels a Codex session may ask for, separated by commas. Without them, those Codex's catalogue lists. |
 | `JOSEPH_CODEX_SANDBOX`, `JOSEPH_CODEX_APPROVAL_POLICY`, `JOSEPH_CODEX_APPROVALS_REVIEWER` | How Codex workers run: `workspace-write`, `on-request` and `auto_review` by default. `default` leaves one to Codex's own configuration. |
+
+Without the module, a location left unset is in a folder named `joseph` (`joseph-dev` when the server runs from a checkout). The scratch areas, worktrees, files, uploads and vault are `scratch`, `workspaces`, `files`, `uploads` and `vault` in that folder under `$XDG_DATA_HOME` (`~/.local/share` when unset). The config folder is that folder under `$XDG_CONFIG_HOME` (`~/.config`). The runtime files (`sessions`) and the socket (`mcp.sock`) are in that folder under `$XDG_RUNTIME_DIR`, or under the system's temporary directory when that is unset.
 
 ## The `joseph` command
 
@@ -737,11 +741,11 @@ The NixOS module sets these from its options. Set them yourself when running a r
 
 ## Where things are kept
 
-- The database holds sessions, their logs, devices and push subscriptions, stashed drafts, a record of each attached file (the file itself is in the uploads location), the model, effort and progress level chosen under **Settings**, and each schedule's last and next run. Back it up with whatever you use.
+- The database holds sessions, their logs, devices and push subscriptions, stashed drafts, a record of each attached file (the file itself is in the uploads location), the harness, model, effort and progress level chosen under **Settings**, and each schedule's last and next run. Back it up with whatever you use.
 - Agents run in a tmux server kept for them. `tmux -L joseph attach` shows them from a terminal (`tmux -L joseph-dev attach` for a server started from a checkout).
-- The vault (`paths.vault`) holds what is worth keeping, each kind in a folder of its own. So far that is `workspaces/`, the named workspaces, `artefacts/`, what tasks handed over when they completed, `schedules/`, the schedule files, `coordinator/` and `repos/`, Joseph's memory (see [Memory](#memory)), and `dictation/`, the dictation glossary. Sync it or back it up with whatever you use; see [Restoring a server](#restoring-a-server).
+- The vault (`paths.vault`) holds what is worth keeping, each kind in a folder of its own. So far that is `workspaces/`, the named workspaces, `artefacts/`, what tasks handed over when they completed, `schedules/`, the schedule files, `coordinator/` and `repos/`, Joseph's memory (see [Memory](#memory)), and `dictation/`, the dictation glossary and what dictation has learned. Sync it or back it up with whatever you use; see [Restoring a server](#restoring-a-server).
 - The uploads location (`paths.uploads`) holds the files you attached to messages, one folder for each. Nothing removes them; see [Attaching files](#attaching-files) for how to clear them. It is outside the vault, so back it up separately if you want the attachments kept.
-- Claude Code asks before working in a directory it has not seen. The server marks the scratch location, the vault's `workspaces/` folder and each listed repository as trusted in `~/.claude.json`, so workers do not wait at that question.
+- Claude Code asks before working in a directory it has not seen. The server marks the scratch location, the vault's `workspaces/` folder, each listed repository and each direct lane's clone as trusted in `~/.claude.json`, so workers do not wait at that question.
 - Codex is told on its command line that the session's directory and its repository are trusted, so nothing is written to `~/.codex/config.toml`. Codex keeps its rollouts in `~/.codex/sessions/`.
 
 ## Restarting and updating the service
@@ -769,7 +773,7 @@ This version gives Joseph a memory (see [Memory](#memory)).
 This version adds OpenAI's Codex CLI as a second harness, and a choice of harness under **Settings**.
 
 - A database migration runs by itself when the server starts. It moves the model and effort saved under **Settings** to Claude Code's own keys, since each harness now keeps its own.
-- Codex is offered as soon as the server finds `codex` on its `PATH`, which on NixOS includes the system profile. Log it in once as the user the server runs as with `codex login`, or set `services.joseph.codex.enable = false;` to leave it out. See [Codex](#codex).
+- Codex is offered when the server finds `codex` on its `PATH` as it starts, which on NixOS includes the system profile. Log it in once as the user the server runs as with `codex login`, or set `services.joseph.codex.enable = false;` to leave it out. See [Codex](#codex).
 - Press **Reset conversation** once the server is back, so that Joseph's instructions list the new harness and its models.
 
 ### Updating to the version of 9 December 2026
@@ -790,7 +794,7 @@ The server makes no backups of its own, so a rebuilt server has what you bring b
 | What | Where it is | How it comes back |
 | --- | --- | --- |
 | The machine and the service's settings | Your host's flake | `nixos-rebuild`, or `nixos-anywhere` on a new machine. |
-| Schedules, named workspaces, artefacts, memory | The vault (`paths.vault`) | From the tool you sync or back the vault up with. Restore the directory before starting the service, or while it runs: schedule files are picked up as they arrive. |
+| Schedules, named workspaces, artefacts, dictation's word lists, memory | The vault (`paths.vault`) | From the tool you sync or back the vault up with. Restore the directory before starting the service, or while it runs: schedule files are picked up as they arrive. |
 | `AGENTS.md` | The config folder (`paths.config`) | From your own copy. Keeping the folder in a git repository with a remote is the simplest. Without the file, the starter policy applies. |
 | Files attached to messages | The uploads location (`paths.uploads`) | From a backup of the directory, if you make one. Without it, restored conversations name their attachments and show them as deleted. |
 | Sessions, logs, logged-in devices, stashed drafts, the choices under **Settings** | The database (`paths.database`) | From a backup of the file. Without one the server starts empty, and you log in again with `joseph login`. |
