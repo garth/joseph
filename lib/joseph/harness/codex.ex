@@ -99,7 +99,8 @@ defmodule Joseph.Harness.Codex do
   # Codex's own tools that Joseph's agent is not given.
   @coordinator_features ~w(shell_tool unified_exec apps browser_use browser_use_external
                            computer_use image_generation in_app_browser multi_agent plugins
-                           view_image goals tool_suggest skill_mcp_dependency_install)
+                           view_image goals tool_suggest skill_mcp_dependency_install
+                           memories)
 
   # How many lines from the end of the screen go into a report.
   @screen_lines 40

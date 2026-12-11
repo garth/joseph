@@ -80,6 +80,15 @@ defmodule JosephWeb.Layouts do
             <span class="sr-only">Schedules</span>
           </.link>
           <.link
+            navigate={~p"/memory"}
+            id="nav-memory"
+            title="Memory"
+            class="glass-btn glass-btn-quiet glass-btn-icon"
+          >
+            <.icon name="hero-light-bulb" class="size-5" />
+            <span class="sr-only">Memory</span>
+          </.link>
+          <.link
             navigate={~p"/settings"}
             id="nav-settings"
             title="Settings"

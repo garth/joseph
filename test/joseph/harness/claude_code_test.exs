@@ -12,7 +12,7 @@ defmodule Joseph.Harness.ClaudeCodeTest do
   @stand_in """
   #!/bin/sh
   printf '%s\\n' "$@" > "$OUT/args.part" && mv "$OUT/args.part" "$OUT/args"
-  env | grep '^JOSEPH_' > "$OUT/env.part" && mv "$OUT/env.part" "$OUT/env"
+  env | grep '^JOSEPH_\\|^CLAUDE_CODE_' > "$OUT/env.part" && mv "$OUT/env.part" "$OUT/env"
   [ -f "$OUT/screen" ] && cat "$OUT/screen"
   exec cat > "$OUT/input"
   """
@@ -282,6 +282,25 @@ defmodule Joseph.Harness.ClaudeCodeTest do
       context.runtime_dir |> Path.join("settings.json") |> File.read!() |> Jason.decode!()
 
     refute Map.has_key?(settings["hooks"], "PreToolUse")
+  end
+
+  test "while memory is on, Joseph's agent has Claude Code's auto memory off and a worker keeps it",
+       %{dir: dir, session: session, context: context} do
+    coordinator = context |> Map.put(:role, :coordinator) |> Map.put(:memory, true)
+    assert {:ok, _} = ClaudeCode.start(session, nil, coordinator)
+    assert read(dir, "env") =~ "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1"
+    Tmux.kill(session)
+    File.rm(Path.join(dir, "env"))
+
+    worker = context |> Map.put(:role, :worker) |> Map.put(:memory, true)
+    assert {:ok, _} = ClaudeCode.start(session, "Fix it.", worker)
+    refute read(dir, "env") =~ "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
+    Tmux.kill(session)
+    File.rm(Path.join(dir, "env"))
+
+    off = context |> Map.put(:role, :coordinator) |> Map.put(:memory, false)
+    assert {:ok, _} = ClaudeCode.start(session, nil, off)
+    refute read(dir, "env") =~ "CLAUDE_CODE_DISABLE_AUTO_MEMORY"
   end
 
   test "a worker is launched without the tools that put up a dialog, and a call to one is refused",
