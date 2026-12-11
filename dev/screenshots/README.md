@@ -1,0 +1,84 @@
+# README screenshots
+
+The pictures in `docs/screenshots/` are taken from a development server
+filled with made-up demo data. This folder holds everything needed to take
+them again.
+
+## Retaking them
+
+From the repository root:
+
+```sh
+dev/screenshots/run.sh              # all six
+dev/screenshots/run.sh session      # one, by name
+```
+
+The script:
+
+1. makes a temporary folder and points the database, every `JOSEPH_*`
+   location, the MCP socket and the tmux server at it (`env.sh`), with
+   Joseph and Codex turned off;
+2. creates the database and fills it with `seed.exs`;
+3. starts `mock-agent.sh` in a tmux session named after the running task, so
+   the session page has a terminal to show;
+4. starts `mix phx.server`, logs in with `bin/joseph login`, and photographs
+   each page with `shots.mjs`;
+5. turns the PNGs into WebP with `cwebp` and writes them to
+   `docs/screenshots/`;
+6. stops the server (by the PID listening on its port) and its tmux server,
+   and removes the temporary folder.
+
+It does not touch an installed service or your own `joseph_dev.db`. A run
+takes about half a minute once the project is compiled.
+
+Look at every picture before you commit it. Clock times change from one run
+to the next; anything else that changes should be a change you meant.
+
+### What it needs
+
+| Need | Where it comes from | To change it |
+| --- | --- | --- |
+| Elixir, the project's deps, tmux, curl, `ss` | the development environment | |
+| Node and npm | the development environment | |
+| `playwright-core` | `npm install` into `dev/screenshots/node_modules` on the first run | |
+| Chromium | the newest `~/.cache/ms-playwright/chromium-*/chrome-linux64/chrome` (`npx playwright install chromium` puts it there) | `CHROMIUM_PATH=/path/to/chrome` |
+| `cwebp` | `cwebp` on the `PATH`, or else `nix shell nixpkgs#libwebp` | `CWEBP="cwebp"` (or any command that takes cwebp's arguments) |
+| A free port | 4555 | `SCREENSHOTS_PORT=4600` |
+
+Other settings: `SCREENSHOTS_OUT` writes the WebP files somewhere other than
+`docs/screenshots/`, and `SCREENSHOTS_KEEP=1` keeps the temporary folder,
+with the server's log and the raw PNGs, for a look afterwards.
+
+## The pictures
+
+| Name | Page | Size |
+| --- | --- | --- |
+| `dashboard` | `/` | 1440 × 1000, light |
+| `session` | the running pricing-page task | 1440 × 1000, light |
+| `schedules` | `/schedules` | 1440 × 1000, light |
+| `memory` | `/memory` | 1440 × 1000, light |
+| `phone` | `/` | 390 × 844 at 2x, dark, touch, saved 585 wide |
+| `phone-tasks` | `/` with the tasks sheet open | as `phone` |
+
+Desktop pictures are saved at quality 88 and phone pictures at 85.
+
+## Adding one
+
+1. If the page needs data the demo lacks, add it to `seed.exs`, or a file
+   under `fixtures/`. Anything relative to now is written with `ago.(minutes)`,
+   so times stay plausible whenever the run happens.
+2. Add a `shot(name, path, options, action)` line to `shots.mjs`. The
+   options are `viewport`, `dpr`, `mobile` and `scheme`; the action is an
+   async function that gets the Playwright page before the picture is taken.
+   Names that begin with `phone` are scaled to 585 pixels wide.
+3. Run `dev/screenshots/run.sh <name>`, look at the result, and use
+   `docs/screenshots/<name>.webp` in the README with alt text.
+
+## Only made-up data
+
+Everything in these pictures is public once it is pushed. Use invented data
+only: no real names, customers, email addresses, hostnames, tokens, paths
+from a real machine or text copied from real tasks. Paths look like
+`/srv/joseph/...`, links point at `git.example.com`, and people, studios and
+projects are fictional. Never take the screenshots from an installed server
+or from a development database with real work in it.
