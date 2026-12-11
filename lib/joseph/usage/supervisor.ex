@@ -2,7 +2,8 @@ defmodule Joseph.Usage.Supervisor do
   @moduledoc """
   Codex's app server (when Codex is configured) and the collector that
   asks it. The two are independent, so one that stops is started again
-  alone.
+  alone. The app server process starts no Codex until it is first asked,
+  and stops Codex again when it has not been asked for a while.
   """
 
   use Supervisor

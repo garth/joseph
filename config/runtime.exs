@@ -201,6 +201,29 @@ if config_env() != :test do
   if System.get_env("JOSEPH_USAGE") in ~w(0 false),
     do: config(:joseph, :usage, enabled: false)
 
+  # How often the usage sources are asked, in whole minutes. The remote
+  # sources are asked only while a harness has been active within
+  # JOSEPH_USAGE_ACTIVE_WITHIN, every JOSEPH_USAGE_CLAUDE_EVERY or
+  # JOSEPH_USAGE_CODEX_EVERY then, and never more often than their floors,
+  # which cannot be set below 15 minutes for Claude or 5 for Codex.
+  usage_timing =
+    for {var, key} <- [
+          {"JOSEPH_USAGE_CLAUDE_EVERY", :claude_api_every},
+          {"JOSEPH_USAGE_CLAUDE_FLOOR", :claude_api_floor},
+          {"JOSEPH_USAGE_CODEX_EVERY", :codex_every},
+          {"JOSEPH_USAGE_CODEX_FLOOR", :codex_floor},
+          {"JOSEPH_USAGE_ACTIVE_WITHIN", :active_within},
+          {"JOSEPH_USAGE_CODEX_IDLE", :app_server_idle}
+        ],
+        value = System.get_env(var) do
+      case Integer.parse(value) do
+        {minutes, ""} when minutes > 0 -> {key, :timer.minutes(minutes)}
+        _ -> raise "#{var}: #{inspect(value)} is not a whole number of minutes above 0"
+      end
+    end
+
+  if usage_timing != [], do: config(:joseph, :usage, usage_timing)
+
   # How long a page of the app counts as in use after it was last touched,
   # in seconds. No notification is pushed while one is in use.
   if window = System.get_env("JOSEPH_IDLE_WINDOW") do

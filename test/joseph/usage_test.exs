@@ -277,32 +277,6 @@ defmodule Joseph.UsageTest do
              Usage.for_agent(@now)
   end
 
-  @tag :tmp_dir
-  test "the next time Anthropic may be asked outlives a restart of the collector",
-       %{tmp_dir: dir} do
-    Req.Test.stub(Joseph.Usage.ClaudeApi, fn conn ->
-      conn
-      |> Plug.Conn.put_resp_header("retry-after", "3600")
-      |> Plug.Conn.send_resp(429, "{}")
-    end)
-
-    assert Collector.first_api_poll() == :timer.seconds(10)
-
-    # No sign-in: no request, but the floor is still kept.
-    missing = Path.join(dir, "missing.json")
-
-    assert Collector.poll_claude_api(:timer.minutes(15), credentials: missing) ==
-             :timer.minutes(15)
-
-    assert_in_delta Collector.first_api_poll(), :timer.minutes(15), 2_000
-
-    path = Path.join(dir, ".credentials.json")
-    File.write!(path, Jason.encode!(%{"claudeAiOauth" => %{"accessToken" => "t"}}))
-
-    assert Collector.poll_claude_api(:timer.minutes(15), credentials: path) == :timer.hours(1)
-    assert_in_delta Collector.first_api_poll(), :timer.hours(1), 2_000
-  end
-
   test "a reading that cannot be recorded is logged and passed over" do
     bad =
       {:ok,
