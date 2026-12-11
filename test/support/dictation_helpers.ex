@@ -37,6 +37,60 @@ defmodule Joseph.DictationHelpers do
     end)
   end
 
+  @doc """
+  A stub for both engines: the final pass (`whisper.test`) says `final`,
+  and the live engine (`whisper-live.test`, which `enable_dictation/1`
+  does not set) answers each pass with what `live` returns for its
+  number, from 1: a text, which comes back as words a quarter of a second
+  apart, or `{:hold, text}` to wait for `:go` from the test first. The
+  test is sent `{:live_pass, n, fields, pid}` as each pass begins and
+  `{:whisper, path, fields}` for each final pass.
+  """
+  def whisper_stub(final, live) do
+    test = self()
+    passes = :counters.new(1, [])
+
+    Req.Test.stub(Joseph.Dictation.Engines, fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn, length: 20_000_000)
+      fields = fields(conn, body)
+
+      if conn.host == "whisper-live.test" do
+        :counters.add(passes, 1, 1)
+        n = :counters.get(passes, 1)
+        send(test, {:live_pass, n, fields, self()})
+
+        text =
+          case live.(n) do
+            {:hold, text} ->
+              receive do
+                :go -> text
+              end
+
+            text ->
+              text
+          end
+
+        Req.Test.json(conn, verbose(text))
+      else
+        send(test, {:whisper, conn.request_path, fields})
+        Req.Test.json(conn, %{"text" => final})
+      end
+    end)
+  end
+
+  # whisper-server's verbose_json, with its words as tokens.
+  defp verbose(text) do
+    words =
+      text
+      |> String.split()
+      |> Enum.with_index()
+      |> Enum.map(fn {word, i} ->
+        %{"word" => " " <> word, "start" => i * 0.25, "end" => i * 0.25 + 0.2}
+      end)
+
+    %{"text" => text, "segments" => [%{"text" => text, "words" => words}]}
+  end
+
   # The form fields of a multipart body, by name. The file comes as its bytes.
   defp fields(conn, body) do
     [_, boundary] =

@@ -14,7 +14,9 @@ defmodule JosephWeb.ComposerComponents do
 
   When dictation is set up (`Joseph.Dictation.enabled?/0`), a microphone
   button `<id>-mic` sits beside the paperclip, inside `<id>-dictation`,
-  which the `Dictation` hook owns. Its words go into the box. On a session
+  which the `Dictation` hook owns. Its words go into the box, and while the
+  user speaks a row above the box (`<id>-dictation-live`) shows live text
+  when the server has a live engine. On a session
   page `session` is the session's ID, so that the vocabulary puts its
   task's name first. On a touch screen the button is 44 pixels, and while
   it records a panel above the box (`<id>-dictation-panel`) says how to
@@ -75,6 +77,23 @@ defmodule JosephWeb.ComposerComponents do
         role="group"
         class="flex basis-full flex-wrap items-center gap-1.5 px-1"
       >
+      </div>
+      <%!-- What the live passes hear while the user speaks: a preview in
+      faint ink, settled words then tentative ones, which the final text
+      replaces. It is never in the box, so it cannot be sent. Screen
+      readers are told the final text instead. --%>
+      <div
+        :if={@dictation}
+        id={"#{@id}-dictation-live"}
+        phx-update="ignore"
+        hidden
+        aria-hidden="true"
+        class="dictation-live basis-full rounded-2xl border border-dashed border-rim px-3 py-1.5 text-sm leading-snug"
+      >
+        <span data-live-cut hidden class="text-ink-faint">… </span><span
+          data-live-stable
+          class="text-ink-muted"
+        ></span><span data-live-tentative class="text-ink-faint italic"></span>
       </div>
       <%!-- The box is the browser's to keep: it holds a draft and its own
       height, which a change from the server must not undo. The paperclip
@@ -143,6 +162,7 @@ defmodule JosephWeb.ComposerComponents do
       data-message={"#{@id}-dictation-message"}
       data-corrections={"#{@id}-corrections"}
       data-panel={"#{@id}-dictation-panel"}
+      data-live={"#{@id}-dictation-live"}
       data-session={@session}
       class="dictation flex shrink-0 items-end"
     >
