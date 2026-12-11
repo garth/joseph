@@ -90,4 +90,16 @@ await shot('phone-tasks', '/', phone, async page => {
   await page.waitForTimeout(1200);
 });
 
+// The usage panel, opened from the header over the dashboard.
+const openUsage = async page => {
+  await page.locator('#nav-usage').click();
+  await page.locator('#usage-panel').waitFor();
+  await page.waitForTimeout(600);
+};
+
+await shot('usage', '/', {}, openUsage);
+await shot('usage-dark', '/', { scheme: 'dark' }, openUsage);
+await shot('phone-usage', '/', phone, openUsage);
+await shot('phone-usage-light', '/', { ...phone, scheme: 'light' }, openUsage);
+
 await browser.close();

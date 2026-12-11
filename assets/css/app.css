@@ -890,6 +890,60 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
   .dictation-panel-icon { box-shadow: none; }
 }
 
+/* The usage panel (JosephWeb.UsageComponent): a dialog that the usage
+   button in the header opens over whatever page is showing. It is a
+   sheet of the thickest glass, rendered at the end of <body> so the
+   header's own glass neither clips it nor blurs it twice. On a wide
+   screen it hangs under the button, where the UsagePanel hook
+   (assets/js/usage_panel.js) puts it with --usage-top and --usage-right;
+   on a phone it is a sheet from the bottom over a scrim, with a grip,
+   that keeps clear of the home indicator. While open, the button keeps
+   its hover fill. */
+.usage-panel {
+  position: fixed;
+  z-index: 45;
+  top: var(--usage-top, var(--app-bar-space));
+  right: var(--usage-right, var(--app-gutter-right));
+  width: min(26rem, calc(100vw - var(--app-gutter-left) - var(--app-gutter-right)));
+  max-height: calc(100dvh - var(--usage-top, var(--app-bar-space)) - 1rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 1.25rem;
+}
+.usage-scrim, .usage-grip { display: none; }
+.glass-btn.usage-open { background-color: var(--glass-fill-hover); }
+@media (width < 40rem) {
+  .usage-scrim { display: block; position: fixed; inset: 0; z-index: 44; }
+  .usage-panel {
+    top: auto;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    width: auto;
+    max-height: calc(100dvh - var(--app-bar-top) - 1rem);
+    border-radius: var(--glass-radius-l) var(--glass-radius-l) 0 0;
+    padding: 0.625rem max(1.25rem, env(safe-area-inset-right)) calc(1.25rem + env(safe-area-inset-bottom)) max(1.25rem, env(safe-area-inset-left));
+  }
+  .usage-grip {
+    display: block;
+    width: 2.5rem;
+    height: 0.3125rem;
+    margin: 0 auto 0.75rem;
+    border-radius: 999px;
+    background-color: color-mix(in oklab, var(--glass-ink) 22%, transparent);
+  }
+}
+@keyframes usage-sheet-rise { from { transform: translateY(100%); } }
+@media (prefers-reduced-motion: no-preference) {
+  .usage-panel { animation: glass-rise var(--glass-speed) var(--glass-ease); }
+}
+@media (prefers-reduced-motion: no-preference) and (width < 40rem) {
+  .usage-panel { animation: usage-sheet-rise 240ms var(--glass-ease); }
+}
+@media (forced-colors: active) {
+  .usage-panel { border: 1px solid CanvasText; }
+}
+
 /* The schedules link in the header with the next firing beside the clock
    (JosephWeb.NextScheduleComponent). From the sm width up it is a quiet
    pill with a faint fill and rim, so the clock and the two lines read as

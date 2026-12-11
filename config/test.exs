@@ -75,6 +75,14 @@ config :joseph, :server_status, interval: nil
 # script of its own here.
 config :joseph, :gh, false
 
+# Tests read the usage sources themselves, and name a jq rather than look
+# for one, so that an agent's settings do not depend on the machine.
+# Anthropic's usage endpoint is a Req.Test stub.
+config :joseph, :usage,
+  interval: nil,
+  jq: "/run/jq/bin/jq",
+  req_options: [plug: {Req.Test, Joseph.Usage.ClaudeApi}]
+
 config :joseph, Joseph.Harness.Tmux, socket: test_run
 
 # We don't run a server during test. If one is required,

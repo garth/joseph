@@ -83,6 +83,8 @@ defmodule JosephWeb.Layouts do
             <.icon name="hero-light-bulb" class="size-5" />
             <span class="sr-only">Memory</span>
           </.link>
+          <%!-- The usage button, which opens its panel over the page. --%>
+          <.live_component module={JosephWeb.UsageComponent} id="usage-menu" />
           <.link
             navigate={~p"/settings"}
             id="nav-settings"

@@ -1,0 +1,11 @@
+{
+  "five_hour": {"utilization": 12.0, "resets_at": "2026-12-11T16:00:00+00:00"},
+  "seven_day": {"utilization": 68.0, "resets_at": "2026-12-14T02:00:00.286692+00:00"},
+  "seven_day_opus": null,
+  "limits": [
+    {"kind": "weekly_all", "group": "weekly", "percent": 68, "resets_at": "2026-12-14T02:00:00.286692+00:00", "scope": null, "percent_precise": 67.8},
+    {"kind": "weekly_scoped", "group": "weekly", "percent": 100, "resets_at": "2026-12-14T01:59:59.886861+00:00", "scope": {"model": {"id": null, "display_name": "Fable"}, "surface": null}, "percent_precise": 100},
+    {"kind": "weekly_scoped", "group": "weekly", "percent": 41, "resets_at": "2026-12-14T02:00:00+00:00", "scope": {"model": {"id": null, "display_name": "Opus"}, "surface": null}},
+    {"kind": "monthly_surface", "group": "monthly", "percent": 3, "resets_at": null, "scope": {"model": null, "surface": {"display_name": "Cowork"}}}
+  ]
+}

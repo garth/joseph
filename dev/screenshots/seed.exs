@@ -329,3 +329,45 @@ File.mkdir_p!(schedules)
 for file <- Path.wildcard(Path.join(fixtures, "schedules/*.md")) do
   File.cp!(file, Path.join(schedules, Path.basename(file)))
 end
+
+# Plan usage, as the collector would have recorded it.
+later = fn min -> now |> DateTime.add(round(min * 60), :second) |> DateTime.truncate(:second) end
+
+usage = fn harness, source, observed, windows, extra ->
+  Joseph.Usage.record(
+    Map.merge(
+      %{
+        harness: harness,
+        source: source,
+        observed_at: ago.(observed),
+        windows:
+          Enum.map(windows, fn {window, label, minutes, percent, resets} ->
+            %{
+              window: window,
+              label: label,
+              model: nil,
+              minutes: minutes,
+              percent: percent,
+              resets_at: later.(resets)
+            }
+          end)
+      },
+      extra
+    )
+  )
+end
+
+usage.("claude-code", "usage_api", 6, [
+  {"model:fable:10080", "Fable weekly", 10_080, 82.0, 76 * 60},
+  {"model:opus:10080", "Opus weekly", 10_080, 23.0, 76 * 60}
+], %{account: "demo-claude", plan: "Max 20x"})
+
+usage.("claude-code", "status_line", 1, [
+  {"five_hour", "5-hour", 300, 34.0, 130},
+  {"seven_day", "Weekly", 10_080, 58.0, 76 * 60}
+], %{})
+
+usage.("codex", "app_server", 3, [
+  {"five_hour", "5-hour", 300, 12.0, 241},
+  {"seven_day", "Weekly", 10_080, 47.0, 97 * 60}
+], %{account: "demo-codex", plan: "Plus", allowed: true})
