@@ -16,7 +16,9 @@ defmodule JosephWeb.ComposerComponents do
   button `<id>-mic` sits beside the paperclip, inside `<id>-dictation`,
   which the `Dictation` hook owns. Its words go into the box. On a session
   page `session` is the session's ID, so that the vocabulary puts its
-  task's name first.
+  task's name first. On a touch screen the button is 44 pixels, and while
+  it records a panel above the box (`<id>-dictation-panel`) says how to
+  stop, with the time and the level, and is a stop button itself.
   """
 
   use Phoenix.Component
@@ -100,9 +102,10 @@ defmodule JosephWeb.ComposerComponents do
         phx-update="ignore"
         role="alert"
         hidden
-        class="glass-solid absolute right-2 bottom-full z-10 mb-2 max-w-80 rounded-2xl px-3 py-2 text-xs text-ink"
+        class="glass glass-solid absolute right-2 bottom-full z-10 mb-2 max-w-80 rounded-2xl px-3 py-2 text-xs text-ink"
       >
       </p>
+      <.dictation_panel :if={@dictation} id={@id} />
       {render_slot(@after_box)}
       <.action
         id={"#{@id}-send"}
@@ -139,6 +142,7 @@ defmodule JosephWeb.ComposerComponents do
       data-box={"#{@id}-body"}
       data-message={"#{@id}-dictation-message"}
       data-corrections={"#{@id}-corrections"}
+      data-panel={"#{@id}-dictation-panel"}
       data-session={@session}
       class="dictation flex shrink-0 items-end"
     >
@@ -153,16 +157,69 @@ defmodule JosephWeb.ComposerComponents do
         title="Dictate: tap, or hold to talk"
         class={[
           "dictation-button relative my-1 me-1 grid size-8 shrink-0 cursor-pointer place-items-center",
+          "pointer-coarse:my-0 pointer-coarse:size-11",
           "rounded-full text-ink-muted transition hover:bg-fill hover:text-ink active:scale-[0.95]",
           "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
         ]}
       >
-        <.icon name="hero-microphone" class="dictation-idle size-5" />
+        <.icon name="hero-microphone" class="dictation-idle size-5 pointer-coarse:size-6" />
         <.icon name="hero-stop-solid" class="dictation-listening size-4" />
         <.icon name="hero-arrow-path" class="dictation-busy size-4.5 motion-safe:animate-spin" />
       </button>
       <span data-dictation-status role="status" class="sr-only"></span>
     </span>
+    """
+  end
+
+  @doc """
+  The panel over the box while a dictation records on a touch screen,
+  which the `Dictation` hook shows and fills: what to do to stop ("Tap to
+  stop", or "Release to stop" while the button is held), a tip about
+  holding until the user has held it once, a level meter and the time. The
+  whole panel is a stop button while that is what a tap would do. It is
+  hidden on a screen with a mouse, where the button beside the box does
+  the same.
+  """
+  attr :id, :string, required: true
+
+  def dictation_panel(assigns) do
+    ~H"""
+    <div
+      id={"#{@id}-dictation-panel"}
+      phx-update="ignore"
+      hidden
+      class="dictation-panel absolute inset-x-0 bottom-full z-10 mb-2"
+    >
+      <button
+        type="button"
+        data-dictation-panel-stop
+        aria-label="Stop dictating"
+        class={[
+          "glass flex min-h-16 w-full items-center gap-3 rounded-3xl py-2.5 pr-4 pl-2.5 text-left",
+          "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+        ]}
+      >
+        <span class="dictation-panel-icon grid size-11 shrink-0 place-items-center rounded-full">
+          <.icon name="hero-stop-solid" class="dictation-panel-stop size-5" />
+          <.icon
+            name="hero-arrow-path"
+            class="dictation-panel-busy size-5 motion-safe:animate-spin"
+          />
+        </span>
+        <span class="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span data-dictation-hint class="text-sm font-semibold text-ink"></span>
+          <span data-dictation-tip class="text-xs text-ink-muted empty:hidden"></span>
+        </span>
+        <span class="dictation-meter" aria-hidden="true">
+          <i></i><i></i><i></i><i></i><i></i>
+        </span>
+        <span
+          data-dictation-panel-time
+          class="min-w-9 text-right text-sm tabular-nums text-ink-muted empty:hidden"
+        >
+        </span>
+      </button>
+    </div>
     """
   end
 end

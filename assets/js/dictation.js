@@ -8,6 +8,13 @@
 // for longer than HOLD_MS is push-to-talk: letting go stops it.
 // Escape, or a tap while it transcribes, throws the dictation away.
 //
+// On a touch screen a panel over the box says which of the two it is
+// ("Tap to stop", "Release to stop"), with the time and the level, and is
+// a stop button itself while a tap would stop (assets/js/dictation_panel.js).
+// Until the user has held the button once, it also says that holding
+// works. The phone buzzes briefly when the microphone opens and when it
+// stops, and a long press on the button selects nothing and opens no menu.
+//
 // The text Whisper heard goes in first. When the server's correction pass
 // changes words, the corrected text takes its place and a strip of chips
 // above the box shows each change ("dominoes → Domino's"); a chip puts the
@@ -26,6 +33,7 @@ import {frame, insertText, clock, RATE} from "./pcm.js"
 import {WORKLET} from "./capture_worklet.js"
 import {inApp} from "./android.js"
 import {follow, intact, replace, undo, retyped} from "./segment.js"
+import {panelText} from "./dictation_panel.js"
 
 const HOLD_MS = 300
 const TOKEN_MS = 5000
@@ -47,6 +55,30 @@ const newId = () =>
     : `${Date.now()}-${Math.random().toString(16).slice(2)}`
 
 const touch = () => window.matchMedia && window.matchMedia("(pointer: coarse)").matches
+
+// Whether this browser has seen the user dictate by holding the button.
+const HELD_KEY = "joseph:dictation-held"
+const heldBefore = () => {
+  try {
+    return window.localStorage.getItem(HELD_KEY) === "1"
+  } catch (_error) {
+    return false
+  }
+}
+const rememberHeld = () => {
+  try {
+    window.localStorage.setItem(HELD_KEY, "1")
+  } catch (_error) {}
+}
+
+// A short buzz on a phone; browsers without it (iOS) do nothing.
+const buzz = pattern => {
+  if (touch() && navigator.vibrate) {
+    try {
+      navigator.vibrate(pattern)
+    } catch (_error) {}
+  }
+}
 
 const MESSAGES = {
   busy: "Another dictation is open on this device.",
@@ -84,6 +116,8 @@ export const Dictation = {
     this.status = this.el.querySelector("[data-dictation-status]")
     this.time = this.el.querySelector("[data-dictation-time]")
     this.message = document.getElementById(this.el.dataset.message)
+    this.panel = document.getElementById(this.el.dataset.panel)
+    this.mode = "tap"
     this.state = "idle"
     this.attempt = null
     this.timers = {}
@@ -109,22 +143,66 @@ export const Dictation = {
     this.button.addEventListener("mousedown", event => {
       if (document.activeElement === this.box()) event.preventDefault()
     })
+    // A long press is push-to-talk, not a request to select or copy.
+    this.button.addEventListener("contextmenu", event => event.preventDefault())
     this.button.addEventListener("pointerdown", event => {
       if (event.button !== 0) return
       this.pressedAt = performance.now()
       this.startedByPress = false
+      this.stopWhenListening = false
       if (this.state === "idle" || this.state === "error") {
         this.startedByPress = true
+        this.mode = "pressed"
         this.start()
+        // Still pressed after HOLD_MS: it is a hold, and letting go stops.
+        this.later("hold", HOLD_MS, () => {
+          if (this.pressedAt && this.mode === "pressed" && this.state !== "idle" && this.state !== "error") {
+            this.mode = "hold"
+            this.updatePanel()
+          }
+        })
       }
     })
-    this.button.addEventListener("pointerup", () => {
+    const released = () => {
       // On a touch screen only the end of a press lets audio start.
       this.resumeAudio()
       const held = this.pressedAt && performance.now() - this.pressedAt > HOLD_MS
       this.pressedAt = null
-      if (held && this.startedByPress && this.state === "listening") this.stop()
-    })
+      if (!this.startedByPress) return
+      if (held) {
+        if (this.state === "listening") {
+          rememberHeld()
+          this.stop()
+        } else if (this.state === "starting") {
+          // Let go before the microphone opened: it stops once it has.
+          this.stopWhenListening = true
+        }
+      } else if (this.mode === "pressed") {
+        this.mode = "tap"
+        this.updatePanel()
+      }
+    }
+    this.button.addEventListener("pointerup", released)
+    // The browser took the press over (a gesture): a hold ends there too.
+    this.button.addEventListener("pointercancel", released)
+
+    if (this.panel) {
+      this.panelStop = this.panel.querySelector("[data-dictation-panel-stop]")
+      this.panelHint = this.panel.querySelector("[data-dictation-hint]")
+      this.panelTip = this.panel.querySelector("[data-dictation-tip]")
+      this.panelTime = this.panel.querySelector("[data-dictation-panel-time]")
+      this.panel.addEventListener("contextmenu", event => event.preventDefault())
+      // As with the button, the box keeps the focus.
+      this.panelStop.addEventListener("mousedown", event => {
+        if (document.activeElement === this.box()) event.preventDefault()
+      })
+      this.panelStop.addEventListener("click", () => {
+        this.resumeAudio()
+        if (this.panelStop.dataset.stop !== "true") return
+        if (this.state === "listening") this.stop()
+        else if (this.state === "starting") this.cancel("Dictation cancelled")
+      })
+    }
     this.button.addEventListener("click", () => {
       this.resumeAudio()
       if (this.startedByPress) {
@@ -133,7 +211,11 @@ export const Dictation = {
       }
       if (this.state === "listening") this.stop()
       else if (this.state === "starting" || this.state === "transcribing") this.cancel("Dictation cancelled")
-      else if (this.state === "idle" || this.state === "error") this.start()
+      else if (this.state === "idle" || this.state === "error") {
+        // From the keyboard, or a click with no press before it.
+        this.mode = "tap"
+        this.start()
+      }
     })
 
     // In the capture phase, so that while dictating an Escape goes no
@@ -185,6 +267,26 @@ export const Dictation = {
         : state === "transcribing"
           ? "Transcribing (tap or Escape to cancel)"
           : "Dictate: tap, or hold to talk"
+    this.updatePanel()
+  },
+
+  // The panel over the box, on a touch screen only.
+  updatePanel() {
+    if (!this.panel) return
+    const text = touch() && panelText({state: this.state, mode: this.mode, heldBefore: heldBefore()})
+    if (!text) {
+      this.panel.hidden = true
+      if (this.panelTime) this.panelTime.textContent = ""
+      return
+    }
+    this.panel.dataset.state = this.state
+    this.panel.dataset.mode = this.mode
+    this.panelHint.textContent = text.hint
+    this.panelTip.textContent = text.tip
+    this.panelStop.dataset.stop = String(text.stop)
+    this.panelStop.disabled = !text.stop
+    this.panelStop.setAttribute("aria-label", text.stop ? "Stop dictating" : text.hint)
+    this.panel.hidden = false
   },
 
   say(text) {
@@ -247,6 +349,7 @@ export const Dictation = {
     // hand; a cancel or a failure clears it.
     const attempt = {}
     this.attempt = attempt
+    this.stopWhenListening = false
     const current = () => this.attempt === attempt
     this.setState("starting")
     this.frames = []
@@ -343,9 +446,18 @@ export const Dictation = {
     this.startedAt = performance.now()
     this.setState("listening")
     this.say("Listening")
-    this.tick = window.setInterval(() => {
-      if (this.time) this.time.textContent = clock((performance.now() - this.startedAt) / 1000)
-    }, 250)
+    buzz(15)
+    const showTime = () => {
+      const text = clock((performance.now() - this.startedAt) / 1000)
+      if (this.time) this.time.textContent = text
+      if (this.panelTime && !this.panel.hidden) this.panelTime.textContent = text
+    }
+    showTime()
+    this.tick = window.setInterval(showTime, 250)
+    if (this.stopWhenListening) {
+      this.stopWhenListening = false
+      this.stop()
+    }
     this.later("audio", AUDIO_START_MS, () => {
       if (current() && this.state === "listening" && this.context && this.context.state !== "running")
         this.failed("audio_suspended")
@@ -354,6 +466,7 @@ export const Dictation = {
 
   captured({samples, level: value, last}) {
     this.button.style.setProperty("--level", value.toFixed(3))
+    if (this.panel) this.panel.style.setProperty("--level", value.toFixed(3))
     if (samples.length > 0 && !this.stopSent) {
       const f = frame(this.frames.length, samples)
       this.frames.push(f)
@@ -374,7 +487,9 @@ export const Dictation = {
   stop() {
     if (this.state !== "listening") return
     window.clearInterval(this.tick)
+    buzz(10)
     if (this.time) this.time.textContent = ""
+    if (this.panelTime) this.panelTime.textContent = ""
     this.setState("transcribing")
     this.say("Transcribing")
     this.later("tail", TAIL_MS, () => {

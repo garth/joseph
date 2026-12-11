@@ -40,6 +40,22 @@ defmodule JosephWeb.DictationLiveTest do
     assert has_element?(view, "#message-dictation-message[role=alert][hidden][phx-update=ignore]")
     refute has_element?(view, "#message-dictation[data-session]")
 
+    # The panel a phone shows while it records, which the hook fills.
+    assert has_element?(view, "#message-dictation[data-panel=message-dictation-panel]")
+
+    assert has_element?(
+             view,
+             "#message-form > #message-dictation-panel[hidden][phx-update=ignore]"
+           )
+
+    assert has_element?(
+             view,
+             "#message-dictation-panel button[type=button][data-dictation-panel-stop]"
+           )
+
+    assert has_element?(view, "#message-dictation-panel [data-dictation-hint]")
+    assert has_element?(view, "#message-dictation-panel [data-dictation-panel-time]")
+
     render_hook(view, "dictation_token", %{})
     assert_reply view, %{token: token}
 
@@ -102,5 +118,6 @@ defmodule JosephWeb.DictationLiveTest do
            )
 
     assert has_element?(view, "#input-mic[aria-label=Dictate]")
+    assert has_element?(view, "#input-form > #input-dictation-panel[hidden]")
   end
 end
