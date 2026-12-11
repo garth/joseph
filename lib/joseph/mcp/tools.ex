@@ -425,7 +425,9 @@ defmodule Joseph.MCP.Tools do
           "resets. The plans are shared with whatever else the user runs on them, so " <>
           "the figures say nothing about what one task used. refresh reads every " <>
           "source again first, which takes a few seconds; without it you get what the " <>
-          "server last read, which is at most a few minutes old.",
+          "server last read. A source can say nothing new for hours, so look at " <>
+          "age_minutes: an old figure is the least that is used, and a window that " <>
+          "has reset says nothing about how much of the new one is gone.",
       inputSchema: %{
         type: "object",
         properties: %{

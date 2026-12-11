@@ -87,15 +87,18 @@ defmodule Joseph.Usage.LimitMessage do
   When a message's `resets <time> (<zone>)` falls, after `now`, or nil.
   The message has no year, so the date is taken in the year that puts it
   nearest to `now`, and a time with no date is the next time the clock in
-  that zone shows it.
+  that zone shows it. A time that comes twice, when the clocks go back,
+  is the first of the two that is still to come. A month, an hour or a
+  minute that cannot be is no time at all.
   """
   def resets_at(message, now \\ DateTime.utc_now()) when is_binary(message) do
     with %{"zone" => zone} = parts <- Regex.named_captures(@time, message),
          true <- Zone.valid?(zone),
-         {:ok, time} <- clock(parts) do
+         {:ok, time} <- clock(parts),
+         {:ok, month} <- month(parts["month"]) do
       local_now = Zone.local(now, zone)
 
-      case month(parts["month"]) do
+      case month do
         nil -> next_time(local_now, time, zone)
         month -> on_date(local_now, month, String.to_integer(parts["day"]), time, zone)
       end
@@ -110,20 +113,24 @@ defmodule Joseph.Usage.LimitMessage do
 
     hour =
       case String.downcase(ampm) do
+        _ when hour > 23 -> nil
+        "" -> hour
+        _ when hour not in 1..12 -> nil
         "am" when hour == 12 -> 0
-        "pm" when hour < 12 -> hour + 12
-        _ -> hour
+        "am" -> hour
+        "pm" when hour == 12 -> 12
+        "pm" -> hour + 12
       end
 
-    Time.new(hour, minute, 0)
+    if hour, do: Time.new(hour, minute, 0), else: :error
   end
 
-  defp month(""), do: nil
+  defp month(""), do: {:ok, nil}
 
   defp month(name) do
     case Enum.find_index(@months, &(&1 == String.downcase(name))) do
-      nil -> nil
-      index -> index + 1
+      nil -> :error
+      index -> {:ok, index + 1}
     end
   end
 
@@ -135,20 +142,28 @@ defmodule Joseph.Usage.LimitMessage do
     |> Enum.find(&(DateTime.compare(&1, local_now) != :lt))
   end
 
+  # The year whose date is nearest, and on that date the first instant
+  # still to come, or the last if both have gone.
   defp on_date(local_now, month, day, time, zone) do
     year = local_now.year
 
     (year - 1)..(year + 1)
     |> Enum.flat_map(fn year ->
       case Date.new(year, month, day) do
-        {:ok, date} -> instants(date, time, zone)
+        {:ok, date} -> [instants(date, time, zone)]
         _ -> []
       end
     end)
-    |> Enum.min_by(&abs(DateTime.diff(&1, local_now)), fn -> nil end)
+    |> Enum.reject(&(&1 == []))
+    |> Enum.min_by(&abs(DateTime.diff(hd(&1), local_now)), fn -> [] end)
+    |> then(fn instants ->
+      Enum.find(instants, &(DateTime.compare(&1, local_now) != :lt)) || List.last(instants)
+    end)
   end
 
+  # Both instants of a time that comes twice, in order; none of one the
+  # clocks skip.
   defp instants(date, time, zone) do
-    date |> NaiveDateTime.new!(time) |> Zone.instants(zone) |> Enum.take(1)
+    date |> NaiveDateTime.new!(time) |> Zone.instants(zone)
   end
 end

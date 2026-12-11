@@ -24,6 +24,7 @@ defmodule Joseph.Usage.Codex do
   """
 
   alias Joseph.Harness.Codex.Transcript
+  alias Joseph.Usage
   alias Joseph.Usage.Codex.AppServer
 
   @harness "codex"
@@ -45,28 +46,35 @@ defmodule Joseph.Usage.Codex do
 
     asked =
       if Keyword.get(opts, :app_server, true) do
-        case AppServer.read(opts) do
-          {:ok, response} ->
-            observed_at = DateTime.utc_now()
-
-            %{
-              readings: rate_limits(response, observed_at),
-              observed_at: observed_at,
-              replaces: ["app_server", "rollout"]
-            }
-
-          {:error, _reason} ->
-            nil
-        end
+        Usage.safely("asking Codex's app server", nil, fn -> ask(opts) end)
       end
 
-    Enum.reject([asked, read_rollouts(sessions)], &is_nil/1)
+    rollouts =
+      Usage.safely("reading Codex's session files", nil, fn -> read_rollouts(sessions) end)
+
+    Enum.reject([asked, rollouts], &is_nil/1)
+  end
+
+  # The app server's answer is everything Codex knows, so it takes the
+  # place of what it and the rollouts gave before. An answer with no
+  # window in it is more likely one whose shape has changed than a plan
+  # with no limits, so it is passed over and replaces nothing.
+  defp ask(opts) do
+    with {:ok, response} <- AppServer.read(opts),
+         observed_at = DateTime.utc_now(),
+         [_ | _] = readings <- rate_limits(response, observed_at) do
+      %{readings: readings, observed_at: observed_at, replaces: ["app_server", "rollout"]}
+    else
+      _ -> nil
+    end
   end
 
   @doc """
   The limits in the answer to `account/rateLimits/read`, taken at
   `observed_at`.
   """
+  def rate_limits(response, observed_at)
+
   def rate_limits(%{} = response, %DateTime{} = observed_at) do
     snapshots =
       case response["rateLimitsByLimitId"] do
@@ -80,15 +88,17 @@ defmodule Joseph.Usage.Codex do
     |> Enum.sort_by(& &1.key)
   end
 
+  def rate_limits(_response, _observed_at), do: []
+
   @doc """
   The windows of one limit, from the app server (`usedPercent`) or from a
   rollout file (`used_percent`).
   """
   def snapshot(%{} = snapshot, %DateTime{} = observed_at, source) do
-    id = field(snapshot, "limitId", "limit_id")
-    name = field(snapshot, "limitName", "limit_name")
-    plan = field(snapshot, "planType", "plan_type")
-    model = snapshot["normalModelSlug"]
+    id = text(field(snapshot, "limitId", "limit_id"))
+    name = text(field(snapshot, "limitName", "limit_name"))
+    plan = text(field(snapshot, "planType", "plan_type"))
+    model = text(snapshot["normalModelSlug"])
 
     {prefix, label_prefix} =
       if id in [nil, "codex"], do: {"", ""}, else: {id <> ":", (name || id) <> " · "}
@@ -103,13 +113,13 @@ defmodule Joseph.Usage.Codex do
       %{
         key: prefix <> key,
         label: label_prefix <> label,
-        model: if(is_binary(model), do: model),
+        model: model,
         window_minutes: if(is_integer(minutes), do: minutes),
         used_percent: used / 1,
         resets_at: instant(field(window, "resetsAt", "resets_at")),
         observed_at: observed_at,
         source: source,
-        plan: if(is_binary(plan), do: plan)
+        plan: plan
       }
     end
   end
@@ -145,9 +155,9 @@ defmodule Joseph.Usage.Codex do
     |> Enum.reverse()
     |> Enum.find_value(fn line ->
       with true <- String.contains?(line, ~s("rate_limits")),
-           {:ok, %{"timestamp" => stamp, "payload" => %{"rate_limits" => %{} = limits}}} <-
-             Jason.decode(line),
-           {:ok, observed_at, _offset} <- DateTime.from_iso8601(to_string(stamp)),
+           {:ok, %{"timestamp" => stamp, "payload" => %{"rate_limits" => %{} = limits}}}
+           when is_binary(stamp) <- Jason.decode(line),
+           {:ok, observed_at, _offset} <- DateTime.from_iso8601(stamp),
            [_ | _] = readings <- snapshot(limits, observed_at, "rollout") do
         %{readings: readings, observed_at: observed_at, replaces: []}
       else
@@ -171,6 +181,9 @@ defmodule Joseph.Usage.Codex do
       _ -> ""
     end
   end
+
+  defp text(value) when is_binary(value) and value != "", do: value
+  defp text(_value), do: nil
 
   defp field(map, camel, snake) do
     case map do

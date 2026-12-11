@@ -64,8 +64,16 @@ defmodule JosephWeb.UsageLive do
   end
 
   @impl true
-  def handle_async(:refresh, _result, socket) do
+  def handle_async(:refresh, {:ok, _snapshot}, socket) do
     {:noreply, socket |> assign(:refreshing, false) |> load()}
+  end
+
+  def handle_async(:refresh, {:exit, _reason}, socket) do
+    {:noreply,
+     socket
+     |> assign(:refreshing, false)
+     |> put_flash(:error, "The sources could not be read just now. Try again in a moment.")
+     |> load()}
   end
 
   @impl true
@@ -141,13 +149,17 @@ defmodule JosephWeb.UsageLive do
                 </span>
                 <span :if={window.state == :reset} class="text-sm text-ink-muted">Has reset</span>
               </div>
+              <%!-- A meter needs a value, so a window with no figure has a
+                   plain empty bar, and its words say it has reset. --%>
               <div
-                role="meter"
-                aria-label={"#{harness.name}, #{window.label}"}
-                aria-valuemin="0"
-                aria-valuemax="100"
-                aria-valuenow={window.used_percent && round(window.used_percent)}
-                aria-valuetext={meter_text(window)}
+                id={window_id(harness, window) <> "-meter"}
+                role={if(measured?(window), do: "meter")}
+                aria-hidden={if(!measured?(window), do: "true")}
+                aria-label={if(measured?(window), do: "#{harness.name}, #{window.label}")}
+                aria-valuemin={if(measured?(window), do: "0")}
+                aria-valuemax={if(measured?(window), do: "100")}
+                aria-valuenow={if(measured?(window), do: round(window.used_percent))}
+                aria-valuetext={if(measured?(window), do: meter_text(window))}
                 class="mt-1.5 h-2.5 overflow-hidden rounded-full bg-well ring-1 ring-rim"
               >
                 <div
@@ -169,10 +181,14 @@ defmodule JosephWeb.UsageLive do
                 <span :if={window.state == :current && !window.resets_at}>
                   {left(window)} left.
                 </span>
-                <span :if={window.state == :reset}>
+                <span :if={window.state == :reset && window.resets_at}>
                   Reset <.clock id={window_id(harness, window) <> "-resets"} at={window.resets_at} />,
                   after the last reading ({percent(window.last_used_percent)} used then). Nothing
                   is known about the new window yet.
+                </span>
+                <span :if={window.state == :reset && !window.resets_at}>
+                  Has reset since the last reading ({percent(window.last_used_percent)} used
+                  then). Nothing is known about the new window yet.
                 </span>
                 <span>
                   Seen {age(window.age)}, from {source_name(window.source)}.
@@ -254,7 +270,8 @@ defmodule JosephWeb.UsageLive do
   defp width(used) when used <= 0, do: 0
   defp width(used), do: (used / 1) |> max(2.0) |> min(100.0) |> Float.round(1)
 
-  defp meter_text(%{state: :reset}), do: "Has reset, no figure yet"
+  defp measured?(window), do: window.state == :current and is_number(window.used_percent)
+
   defp meter_text(window), do: "#{percent(window.used_percent)} used"
 
   defp age(seconds) when seconds < 60, do: "just now"

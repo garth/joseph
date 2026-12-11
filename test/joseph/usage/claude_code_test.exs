@@ -90,22 +90,93 @@ defmodule Joseph.Usage.ClaudeCodeTest do
       assert ClaudeCode.read_status_lines(runtime) == nil
     end
 
-    test "the command saves what it is given and prints nothing" do
+    test "an older file is read when the newest has no figures" do
+      runtime = tmp_dir()
+
+      for {session, age, limits} <- [
+            {"old", 300, fixture("status_line.json")["rate_limits"]},
+            {"new", 5, %{}}
+          ] do
+        dir = Path.join(runtime, session)
+        File.mkdir_p!(dir)
+        path = Path.join(dir, ClaudeCode.status_file())
+        File.write!(path, Jason.encode!(%{"rate_limits" => limits}))
+        File.touch!(path, System.os_time(:second) - age)
+      end
+
+      assert %{readings: [_, _]} = ClaudeCode.read_status_lines(runtime)
+    end
+
+    # Runs the status line command as Claude Code would, with `input` on
+    # its standard input, under a umask that lets anyone read a new file.
+    defp run_command(dir, input) do
+      file = Path.join(dir, "input")
+      File.write!(file, input)
+      command = "umask 022; { " <> ClaudeCode.status_line_command(dir) <> "; } < \"$0\""
+      System.cmd("sh", ["-c", command, file])
+    end
+
+    test "the command saves the limits alone, for the server's user alone, and prints nothing" do
       dir = Path.join(tmp_dir(), "it's here")
       File.mkdir_p!(dir)
-      input = Path.join(dir, "input")
-      File.write!(input, ~s({"rate_limits":{}}))
+      saved = Path.join(dir, ClaudeCode.status_file())
 
-      {output, 0} =
-        System.cmd("sh", [
-          "-c",
-          "{ " <> ClaudeCode.status_line_command(dir) <> "; } < \"$0\"",
-          input
-        ])
+      for input <- [
+            Jason.encode!(fixture("status_line.json")),
+            File.read!(Path.join(@fixtures, "status_line.json"))
+          ] do
+        File.rm(saved)
+        assert {"", 0} = run_command(dir, input)
 
-      assert output == ""
-      assert File.read!(Path.join(dir, ClaudeCode.status_file())) == ~s({"rate_limits":{}})
+        assert %{"rate_limits" => limits} = text = saved |> File.read!() |> Jason.decode!()
+        assert Map.keys(text) == ["rate_limits"]
+        assert limits == fixture("status_line.json")["rate_limits"]
+
+        refute File.read!(saved) =~ "transcript"
+        assert File.stat!(saved).mode |> Bitwise.band(0o777) == 0o600
+      end
+
+      assert {:ok, [_, _]} = ClaudeCode.status_line(Jason.decode!(File.read!(saved)), @seen)
       assert File.ls!(dir) |> Enum.sort() == ["input", ClaudeCode.status_file()]
+    end
+
+    test "the command leaves the file alone when the figures have not changed" do
+      dir = tmp_dir()
+      saved = Path.join(dir, ClaudeCode.status_file())
+      input = Jason.encode!(fixture("status_line.json"))
+
+      run_command(dir, input)
+      File.touch!(saved, 1_000_000_000)
+
+      # Claude Code runs it again when the screen changes, such as when the
+      # permission mode is switched, with the same figures.
+      redrawn = Jason.encode!(put_in(fixture("status_line.json")["cost"]["total_lines_added"], 9))
+      assert {"", 0} = run_command(dir, redrawn)
+      assert File.stat!(saved, time: :posix).mtime == 1_000_000_000
+
+      # Nothing to take leaves the file as it was.
+      assert {"", 0} = run_command(dir, ~s({"model":{}}))
+      assert File.stat!(saved, time: :posix).mtime == 1_000_000_000
+
+      changed =
+        put_in(fixture("status_line.json")["rate_limits"]["five_hour"]["used_percentage"], 30)
+
+      assert {"", 0} = run_command(dir, Jason.encode!(changed))
+      assert File.stat!(saved, time: :posix).mtime > 1_000_000_000
+      assert File.read!(saved) =~ ~s("used_percentage":30)
+    end
+
+    test "a session's runtime folder is for the server's user alone" do
+      id = "usage-#{System.unique_integer([:positive])}"
+      dir = Path.join(Joseph.Paths.get(:runtime), id)
+      on_exit(fn -> File.rm_rf!(dir) end)
+
+      # As it would be under a umask that lets others in.
+      File.mkdir_p!(dir)
+      File.chmod!(dir, 0o755)
+
+      assert Joseph.Paths.session_dir(:runtime, id) == dir
+      assert File.stat!(dir).mode |> Bitwise.band(0o777) == 0o700
     end
   end
 
@@ -168,6 +239,23 @@ defmodule Joseph.Usage.ClaudeCodeTest do
       assert Enum.find(readings, &(&1.key == "monthly_spend")).label == "Monthly spend"
     end
 
+    test "a limit for a scope that is not known is left out" do
+      state =
+        update_in(
+          fixture("claude.json")["cachedUsageUtilization"]["utilization"]["limits"],
+          fn [plan, fable] -> [plan, put_in(fable["scope"]["model"], %{"id" => nil})] end
+        )
+
+      assert {:ok, [%{key: "seven_day", used_percent: 61.5}], _at} = ClaudeCode.cache(state)
+
+      odd =
+        put_in(state["cachedUsageUtilization"]["utilization"]["limits"], [
+          %{"kind" => "weekly_scoped", "group" => "weekly", "percent" => 99, "scope" => "Fable"}
+        ])
+
+      assert {:ok, [%{key: "seven_day", used_percent: 61.5}], _at} = ClaudeCode.cache(odd)
+    end
+
     test "a cache for another account is not used" do
       state = put_in(fixture("claude.json")["oauthAccount"]["accountUuid"], "someone-else")
       assert ClaudeCode.cache(state) == :none
@@ -191,6 +279,59 @@ defmodule Joseph.Usage.ClaudeCodeTest do
 
       assert %{readings: [_, _], replaces: ["usage_cache"]} = ClaudeCode.read_cache(path)
       assert ClaudeCode.read_cache(Path.join(dir, "missing.json")) == nil
+    end
+
+    test "takes only the cache and the account out of a state file with secrets in it" do
+      dir = tmp_dir()
+      path = Path.join(dir, ".claude.json")
+
+      # Claude Code writes the file with line breaks, and a large one has
+      # its projects first, here with strings that look like JSON.
+      state =
+        fixture("claude.json")
+        |> Map.put("primaryApiKey", "sk-ant-secret")
+        |> Map.put("mcpServers", %{"x" => %{"env" => %{"TOKEN" => "mcp-secret"}}})
+        |> put_in(["oauthAccount", "emailAddress"], "someone@example.com")
+
+      projects = %{
+        "/work/\"quoted\" {path}" => %{"history" => String.duplicate("{[\"\\", 40_000)}
+      }
+
+      text =
+        "{\n  \"projects\": " <>
+          Jason.encode!(projects) <>
+          ",\n" <> (state |> Jason.encode!(pretty: true) |> String.trim_leading("{"))
+
+      File.write!(path, text)
+
+      assert {:ok, found} =
+               Joseph.Usage.JsonScan.top_level(path, ["cachedUsageUtilization", "oauthAccount"])
+
+      assert Map.keys(found) == ["cachedUsageUtilization", "oauthAccount"]
+      refute Enum.any?(Map.values(found), &(&1 =~ "secret"))
+
+      assert Jason.decode!(found["cachedUsageUtilization"]) ==
+               state["cachedUsageUtilization"]
+
+      assert %{readings: [_, _]} = ClaudeCode.read_cache(path)
+
+      # A compact file, with the values in another order, is read the same.
+      File.write!(path, Jason.encode!(Map.put(state, "projects", projects)))
+      assert %{readings: [_, _]} = ClaudeCode.read_cache(path)
+    end
+
+    test "the scan stops at a file that is not an object" do
+      dir = tmp_dir()
+      path = Path.join(dir, "state.json")
+
+      for text <- ["[1, 2]", "", "{\"cachedUsageUtilization\": {\"open\": ", "{\"a\": 1}"] do
+        File.write!(path, text)
+        assert Joseph.Usage.JsonScan.top_level(path, ["cachedUsageUtilization"]) == {:ok, %{}}
+        assert ClaudeCode.read_cache(path) == nil
+      end
+
+      assert {:error, :enoent} =
+               Joseph.Usage.JsonScan.top_level(Path.join(dir, "missing"), ["a"])
     end
   end
 end

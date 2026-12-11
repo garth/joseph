@@ -10,13 +10,16 @@ defmodule Joseph.Usage do
   The sources are read by `Joseph.Usage.ClaudeCode` and
   `Joseph.Usage.Codex`, on a timer by `Joseph.Usage.Collector`, and
   `sources/0` says what each one is and how far to trust it. Where two
-  sources give the same window, the figure taken last is kept.
+  sources give the same window, `record/3` keeps the newer figure, except
+  that within one period of the window use only rises, so a lower figure
+  never takes the place of a higher one before the window resets.
 
   A figure is only as new as `observed_at`. Use only goes up until the
   window resets, so an old figure is the least that is used. Once
-  `resets_at` has passed, the figure is about a window that is over, and
-  `snapshot/1` gives the window the state `:reset` with nothing known
-  about the new one.
+  `resets_at` has passed, or when no reset is known and the figure is
+  older than the window is long, the figure is about a window that is
+  over, and `snapshot/1` gives the window the state `:reset` with nothing
+  known about the new one.
 
   A turn that fails because a limit was reached is kept too
   (`note_failure/2`, `Joseph.Usage.Hit`), which says something where no
@@ -101,28 +104,60 @@ defmodule Joseph.Usage do
   end
 
   @doc """
-  Takes readings of a harness's windows and keeps each one that is newer
-  than what is stored for its key. A reading is a map with `:key`,
-  `:label`, `:used_percent`, `:observed_at` and `:source`, and optionally
-  `:model`, `:window_minutes`, `:resets_at` and `:plan`.
+  Takes readings of a harness's windows and keeps what they add to what
+  is stored. A reading is a map with `:key`, `:label`, `:used_percent`,
+  `:observed_at` and `:source`, and optionally `:model`,
+  `:window_minutes`, `:resets_at` and `:plan`.
+
+  Readings of one window from different sources are put together by
+  these rules, the first that applies deciding:
+
+    * A reading taken no later than the stored figure changes nothing.
+    * A reading of an older plan than the harness's latest changes
+      nothing, and one of another plan than the stored figure's replaces
+      it.
+    * A reading about an earlier period of the window than the stored
+      figure (it resets more than an hour before) changes nothing, and
+      one about a later period replaces it. When either reset is not
+      known, the stored period lasts until its reset, or failing that
+      for the window's length from when it was seen.
+    * Within one period use only rises, so a reading that says less is
+      used than the stored figure changes nothing. A redrawn status
+      line, or a cache fetched before a limit was hit, cannot lower a
+      window below what was seen. A reading with no reset takes the
+      stored one.
 
   With `:replaces`, a list of sources, and `:observed_at`, the readings
   are everything those sources know: a stored window that came from one
   of them, is not among the readings and is older than `:observed_at` is
-  removed. That is how a window goes when a plan changes.
+  removed. That is how a window goes when a plan changes. An empty list
+  removes nothing, since it more likely means the source's answer has
+  changed shape than that the plan has no windows.
 
-  Returns how many rows were written or removed.
+  The rows are read and written in one immediate transaction, so two
+  callers at once take turns. Returns how many rows were written or
+  removed.
   """
   def record(harness, readings, opts \\ []) when is_binary(harness) and is_list(readings) do
     replaces = Keyword.get(opts, :replaces, [])
     observed_at = opts |> Keyword.get(:observed_at) |> usec()
 
     {:ok, changed} =
-      Repo.transaction(fn ->
-        stored = Map.new(windows(harness), &{&1.key, &1})
-        written = Enum.count(readings, &write(harness, &1, stored[&1.key]))
-        written + remove(harness, readings, replaces, observed_at)
-      end)
+      Repo.transaction(
+        fn ->
+          rows = windows(harness)
+          stored = Map.new(rows, &{&1.key, &1})
+          plan = latest_plan(rows)
+
+          written =
+            Enum.count(readings, fn reading ->
+              not older_plan?(reading, plan) and write(harness, reading, stored[reading.key])
+            end)
+
+          written + remove(harness, readings, replaces, observed_at)
+        end,
+        mode: :immediate
+      )
 
     if changed > 0, do: broadcast()
     changed
@@ -134,29 +169,106 @@ defmodule Joseph.Usage do
   end
 
   defp write(_harness, reading, %Window{} = stored) do
-    if DateTime.compare(usec(reading.observed_at), stored.observed_at) == :gt do
-      stored |> Ecto.Changeset.change(Map.new(fields(reading, stored))) |> Repo.update!()
-      true
-    else
-      false
+    case take(reading, stored) do
+      false ->
+        false
+
+      same_period? ->
+        base = if same_period? == :same, do: stored
+
+        stored
+        |> Ecto.Changeset.change(Map.new(fields(reading, base, stored.plan)))
+        |> Repo.update!()
+
+        true
     end
   end
 
-  defp fields(reading, stored) do
+  # Whether a reading takes the place of the stored figure: false, or
+  # `:same` or `:new` for the period it is about.
+  defp take(reading, stored) do
+    cond do
+      DateTime.compare(usec(reading.observed_at), stored.observed_at) != :gt -> false
+      other_plan?(reading[:plan], stored.plan) -> :new
+      true -> rises(period(reading, stored), reading, stored)
+    end
+  end
+
+  defp rises(:earlier, _reading, _stored), do: false
+  defp rises(:later, _reading, _stored), do: :new
+
+  defp rises(:same, reading, stored),
+    do: (reading.used_percent || 0) >= (stored.used_percent || 0) && :same
+
+  # Sources give the same reset a few seconds apart; a later period of
+  # any window resets at least five hours later.
+  @same_reset 3_600
+
+  defp period(reading, stored) do
+    case {reading[:resets_at], stored.resets_at} do
+      {%DateTime{} = new, %DateTime{} = old} ->
+        diff = DateTime.diff(new, old)
+
+        cond do
+          diff < -@same_reset -> :earlier
+          diff > @same_reset -> :later
+          true -> :same
+        end
+
+      _ ->
+        ends = ends_at(stored)
+        if ends && DateTime.compare(ends, reading.observed_at) != :gt, do: :later, else: :same
+    end
+  end
+
+  # When a stored figure stops being about the window that is running:
+  # its reset, or when that is not known, the window's length after it
+  # was seen, by which time the window has certainly reset at least once.
+  defp ends_at(%{resets_at: %DateTime{} = at}), do: at
+
+  defp ends_at(%{window_minutes: minutes, observed_at: seen}) when is_integer(minutes),
+    do: DateTime.add(seen, minutes * 60)
+
+  defp ends_at(_row), do: nil
+
+  defp other_plan?(new, old), do: is_binary(new) and is_binary(old) and new != old
+
+  # The plan the harness's newest figure was taken on, and when.
+  defp latest_plan(rows) do
+    rows
+    |> Enum.filter(& &1.plan)
+    |> Enum.max_by(& &1.observed_at, DateTime, fn -> nil end)
+    |> then(&(&1 && {&1.plan, &1.observed_at}))
+  end
+
+  # A reading from before the plan changed, such as an old session file
+  # after the app server has given the new plan, is about windows that
+  # are gone.
+  defp older_plan?(reading, {plan, at}),
+    do:
+      other_plan?(reading[:plan], plan) and
+        DateTime.compare(usec(reading.observed_at), at) == :lt
+
+  defp older_plan?(_reading, nil), do: false
+
+  defp fields(reading, same_period, known_plan \\ nil) do
+    resets_at = reading[:resets_at] || (same_period && same_period.resets_at)
+
     [
       key: reading.key,
       label: reading.label,
       model: reading[:model],
       window_minutes: reading[:window_minutes],
       used_percent: reading.used_percent && reading.used_percent / 1,
-      resets_at: reading[:resets_at] && DateTime.truncate(reading[:resets_at], :second),
+      resets_at: resets_at && DateTime.truncate(resets_at, :second),
       observed_at: usec(reading.observed_at),
       source: reading.source,
       # A source that does not know the plan leaves the one known.
-      plan: reading[:plan] || (stored && stored.plan)
+      plan: reading[:plan] || known_plan
     ]
   end
 
+  defp remove(_harness, [], _replaces, _observed_at), do: 0
   defp remove(_harness, _readings, [], _observed_at), do: 0
   defp remove(_harness, _readings, _replaces, nil), do: 0
 
@@ -192,10 +304,12 @@ defmodule Joseph.Usage do
         reduce: 0 do
       changed ->
         changed +
-          record(harness, batch.readings,
-            replaces: batch.replaces,
-            observed_at: batch.observed_at
-          )
+          safely("recording #{harness}'s usage", 0, fn ->
+            record(harness, batch.readings,
+              replaces: batch.replaces,
+              observed_at: batch.observed_at
+            )
+          end)
     end
   end
 
@@ -203,14 +317,27 @@ defmodule Joseph.Usage do
   defp source_module(Joseph.Harness.Codex), do: Joseph.Usage.Codex
   defp source_module(_adapter), do: nil
 
-  # None of the sources is a stable interface, so one that breaks is
-  # logged and gives nothing.
-  defp read(module, opts) do
-    module.collect(opts)
+  # Each module reads its sources one by one (`safely/3`); this is for
+  # whatever is left.
+  defp read(module, opts), do: safely(inspect(module), [], fn -> module.collect(opts) end)
+
+  @doc """
+  Runs `fun`, and when it raises or exits logs that `what` failed and
+  returns `default`. None of the sources is a stable interface, so one
+  that breaks gives nothing and leaves the others alone. The log names
+  the kind of error and never its message, which can hold what was read,
+  such as a value from Claude Code's state file.
+  """
+  def safely(what, default, fun) do
+    fun.()
   rescue
     error ->
-      Logger.warning("Usage: #{inspect(module)} failed: #{Exception.message(error)}")
-      []
+      Logger.warning("Usage: #{what} failed (#{inspect(error.__struct__)})")
+      default
+  catch
+    kind, _reason ->
+      Logger.warning("Usage: #{what} failed (#{kind})")
+      default
   end
 
   @doc "Reads every source now, the app server included, and returns `snapshot/0`."
@@ -225,9 +352,10 @@ defmodule Joseph.Usage do
 
   A window is a map with the stored fields and `:state`, `:left_percent`,
   `:resets_in` and `:age` (both in seconds). Its state is `:current`, or
-  `:reset` when `resets_at` has passed: the figure is then about a window
-  that is over, `:used_percent` is nil and `:last_used_percent` has what
-  it was.
+  `:reset` when `resets_at` has passed, or when no reset is known and the
+  figure is older than the window is long: the figure is then about a
+  window that is over, `:used_percent` is nil and `:last_used_percent`
+  has what it was.
   """
   def snapshot(now \\ DateTime.utc_now()) do
     stored = Enum.group_by(windows(), & &1.harness)
@@ -251,7 +379,8 @@ defmodule Joseph.Usage do
   end
 
   defp window(%Window{} = row, now) do
-    reset? = row.resets_at != nil and DateTime.compare(row.resets_at, now) != :gt
+    ends = ends_at(row)
+    reset? = ends != nil and DateTime.compare(ends, now) != :gt
 
     %{
       key: row.key,
@@ -290,15 +419,18 @@ defmodule Joseph.Usage do
   Looks at a turn that failed, as `Joseph.Harness.turn_failure/2` gave it.
   When the error is a limit of the plan it is kept as a hit, the sources
   are read again soon, and the answer is `{:limit, usage}` with the
-  harness's part of `for_agent/1`, for the report upstream. Anything else
-  is `:ok`.
+  harness's part of `for_agent/1` and `:hit`, for the report upstream.
+  `:hit` has the limit's name and reset as the message gives them, and
+  `:reached`, true when the harness said the limit was reached rather
+  than that a request was turned away for a moment. Anything else, and
+  everything while usage tracking is off, is `:ok`.
 
   `Joseph.Usage.LimitMessage` reads the message for the limit's name and
   its reset time. When it names a window, that window is recorded as used
   up, from the source `limit_message`.
   """
   def note_failure(%Session{harness: harness} = session, %{} = failure, now \\ DateTime.utc_now()) do
-    if is_binary(harness) and limit_error?(harness, failure) do
+    if enabled?() and is_binary(harness) and limit_error?(harness, failure) do
       message = failure[:message] && String.slice(to_string(failure[:message]), 0, 500)
       said = message && LimitMessage.parse(harness, message, now)
 
@@ -337,14 +469,30 @@ defmodule Joseph.Usage do
       Collector.refresh_soon()
 
       usage = now |> snapshot() |> Enum.find(&(&1.harness == session.harness))
-      {:limit, usage && agent_harness(usage)}
+
+      hit = %{
+        limit: said && said.limit,
+        resets_at: iso(said && said.resets_at),
+        reached: reached?(failure, said)
+      }
+
+      {:limit, usage && Map.put(agent_harness(usage), :hit, hit)}
     else
       :ok
     end
   rescue
     error ->
-      Logger.warning("Usage: could not note a failed turn: #{Exception.message(error)}")
+      Logger.warning("Usage: could not note a failed turn (#{inspect(error.__struct__)})")
       :ok
+  end
+
+  # Whether the harness said outright that the plan's limit was reached,
+  # as against a request turned away for a moment: Claude Code's and
+  # Codex's "You've hit your ... limit", or Codex's usage_limit_exceeded.
+  defp reached?(failure, said) do
+    said != nil or
+      (is_binary(failure[:error]) and
+         failure[:error] |> String.downcase() |> String.replace("_", "") == "usagelimitexceeded")
   end
 
   @doc """
@@ -409,10 +557,7 @@ defmodule Joseph.Usage do
       model: window.model,
       used_percent: nil,
       left_percent: nil,
-      note:
-        "This window reset at #{iso(window.resets_at)}, after the last reading " <>
-          "(#{percent(window.last_used_percent)} used then). Nothing is known about " <>
-          "the new window yet, and it is most likely little used.",
+      note: reset_note(window),
       observed_at: iso(window.observed_at),
       age_minutes: div(window.age, 60),
       source: window.source
@@ -432,6 +577,20 @@ defmodule Joseph.Usage do
       age_minutes: div(window.age, 60),
       source: window.source
     }
+  end
+
+  # The plans are shared, so nothing is said about how much of the new
+  # window has gone since.
+  defp reset_note(window) do
+    since =
+      if window.resets_at,
+        do: "This window reset at #{iso(window.resets_at)}",
+        else: "This window has reset at least once"
+
+    since <>
+      ", after the last reading (#{percent(window.last_used_percent)} used then, " <>
+      "#{div(window.age, 60)} minutes ago). Nothing is known about the new window, " <>
+      "which other things on the account may have used since: refresh for a figure."
   end
 
   defp iso(nil), do: nil

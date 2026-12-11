@@ -223,11 +223,14 @@ defmodule Joseph.Coordinator do
     working for them.
 
     When a turn_failed report has usage, the error was a limit of the plan the task runs on, \
-    and usage holds that plan's windows as get_usage gives them. If one that covers the \
-    task's model is at or near 100 per cent, carrying on fails again until the window \
-    resets: send the task nothing, tell the user which limit it is and when it resets, and \
-    ask whether to wait or to move the work to another harness or model. If none is near \
-    full, the error was most likely passing.
+    and usage holds that plan's windows as get_usage gives them, with hit for what the \
+    harness said. If hit.reached is true, the harness said the limit was reached, or if a \
+    window that covers the task's model is at or near 100 per cent, carrying on fails again \
+    until the window resets: send the task nothing, tell the user which limit it is and \
+    when it resets (hit.resets_at, or the window's resets_at; when neither is known, say \
+    so), and ask whether to wait or to move the work to another harness or model. Only \
+    when hit.reached is false and no window is near full was the error most likely \
+    passing.
 
     A task_blocked report means a task is in a turn and its agent is waiting at a prompt in \
     its own terminal, which you cannot answer and send_to_task cannot reach. message is what \

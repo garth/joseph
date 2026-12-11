@@ -92,4 +92,36 @@ defmodule Joseph.Usage.LimitMessageTest do
       assert LimitMessage.parse("codex", "stream disconnected", @now) == nil
     end
   end
+
+  describe "times that are hard to place" do
+    test "a time that comes twice is the first one still to come" do
+      # 01:10 EST on 1 November 2026, after the clocks went back from EDT:
+      # 01:30 has already come once, as EDT, and comes again as EST.
+      now = ~U[2026-11-01 06:10:00Z]
+
+      assert LimitMessage.resets_at("resets 1:30am (America/New_York)", now) ==
+               ~U[2026-11-01 06:30:00Z]
+
+      assert LimitMessage.resets_at("resets Nov 1, 1:30am (America/New_York)", now) ==
+               ~U[2026-11-01 06:30:00Z]
+
+      # Before either, the first of the two.
+      earlier = ~U[2026-11-01 04:00:00Z]
+
+      assert LimitMessage.resets_at("resets 1:30am (America/New_York)", earlier) ==
+               ~U[2026-11-01 05:30:00Z]
+    end
+
+    test "a month, an hour or a minute that cannot be gives no time" do
+      assert LimitMessage.resets_at("resets Xyz 14, 5pm (UTC)", @now) == nil
+      assert LimitMessage.resets_at("resets Dec 14, 17pm (UTC)", @now) == nil
+      assert LimitMessage.resets_at("resets 0am (UTC)", @now) == nil
+      assert LimitMessage.resets_at("resets 25 (UTC)", @now) == nil
+      assert LimitMessage.resets_at("resets 9:75pm (UTC)", @now) == nil
+
+      assert LimitMessage.resets_at("resets 12am (UTC)", @now) == ~U[2026-12-12 00:00:00Z]
+      assert LimitMessage.resets_at("resets 12pm (UTC)", @now) == ~U[2026-12-11 12:00:00Z]
+      assert LimitMessage.resets_at("resets 17 (UTC)", @now) == ~U[2026-12-11 17:00:00Z]
+    end
+  end
 end

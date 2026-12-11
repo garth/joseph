@@ -307,17 +307,17 @@ Joseph on Codex runs in the `read-only` sandbox with approvals off, and with Cod
 
 Each harness runs on a plan whose allowances run out: Claude Code on the Claude subscription (a five-hour window, a weekly one and weekly limits for some models, such as Fable), and Codex on the ChatGPT plan (a five-hour window and a weekly one, shared by every Codex model). The **Usage** page (`/usage`, the chart icon in the header) shows how much of each window is used, when it resets, how old the figure is and where it came from. Joseph reads the same figures with its `get_usage` tool before it chooses a harness or a model for a large task, and a `turn_failed` report for a limit carries them, so Joseph can tell you when the window resets in place of sending the task on.
 
-The figures come from what the harnesses already have, as the user the server runs as. Nothing is set up, and the server never reads either account's credentials.
+The figures come from what the harnesses already have, as the user the server runs as. Nothing is set up, and the server calls no usage endpoint itself. Of Claude Code's state file, which can also hold a managed API key and your MCP servers' settings, the server takes only the usage cache and the account's ID and plan name, and decodes, keeps and logs nothing else. Codex signs in for its own app server, so the server never handles Codex's credentials.
 
 | Source | Harness | What it gives | How far to trust it |
 | --- | --- | --- | --- |
-| Claude Code's status line | claude-code | The five-hour and weekly windows, each time an agent of the server's gets a reply. | Documented by Claude Code. The server gives its agents a status line command that saves what Claude Code passes it, so their own status line is not drawn. |
+| Claude Code's status line | claude-code | The five-hour and weekly windows, each time an agent of the server's gets a reply. | Documented by Claude Code. The server gives its agents a status line command that saves the `rate_limits` part of what Claude Code passes it, and nothing else, in the session's runtime folder, readable only by the server's user. It writes the file only when the figures change, so a redraw does not make an old figure look new. Their own status line is not drawn. |
 | Claude Code's usage cache (`cachedUsageUtilization` in `~/.claude.json`) | claude-code | What `/usage` shows, with the limits for one model. | Undocumented. Claude Code refreshes it only now and then, so the age matters. A shape the server does not know gives nothing. |
 | Codex's app server (`account/rateLimits/read`) | codex | Both windows and the plan, asked for every ten minutes and soon after a limit is hit. It uses none of the allowance. | Published by Codex in its app server's schema, and marked experimental. |
 | Codex's session files | codex | The same, after each request a Codex agent makes. | Undocumented format. |
 | A limit that was hit | both | The message a turn stopped with. Claude Code's, such as `You've hit your Fable limit · resets Dec 13, 9pm (America/New_York)`, names the limit and its reset, and the server records that window as used up until then. Codex's gives no reset the server can place, so it only reads Codex's sources again. | The wording is not documented. A limit named for a model is taken to be weekly, which is what every such limit in the usage cache is. |
 
-The plans are shared with everything else you run on them, so the figures are for the whole account and say nothing about what one task used. Use only goes up until a window resets, so an old figure is the least that is used. `JOSEPH_USAGE=0` turns the tracking off, and agents then get no status line command.
+The plans are shared with everything else you run on them, so the figures are for the whole account and say nothing about what one task used. Use only goes up until a window resets, so an old figure is the least that is used, and the server never lets a lower figure replace a higher one for the same window before it resets: a limit that stopped a task stays at 100% until its reset, whatever another source said earlier. A figure from a newer plan replaces one from an older plan, and a figure from before a plan change is dropped. A window with no known reset counts as reset once its figure is older than the window is long. A source that gives a reply in a shape the server does not know changes nothing, and one that breaks leaves the others working. `JOSEPH_USAGE=0` turns the tracking off: nothing is read, failures on a limit are not recorded, and agents get no status line command.
 
 ### Progress of tasks
 
@@ -741,7 +741,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_COORDINATOR` | `0` stops Joseph's agent from starting with the server. The variable keeps an earlier name for Joseph. |
 | `JOSEPH_CODEX` | `0` or `false` never offers Codex as a harness. Otherwise it is offered when `codex` is on the `PATH` or `JOSEPH_CODEX_COMMAND` names it. |
 | `JOSEPH_CODEX_COMMAND` | The Codex command. |
-| `JOSEPH_USAGE` | `0` or `false` turns off the tracking of plan usage: nothing is read and Claude Code agents get no status line command. On by default. See [Plan usage](#plan-usage). |
+| `JOSEPH_USAGE` | `0` or `false` turns off the tracking of plan usage: nothing is read, a turn that fails on a limit is not recorded, and Claude Code agents get no status line command. On by default. See [Plan usage](#plan-usage). |
 | `JOSEPH_CODEX_MODELS`, `JOSEPH_CODEX_EFFORTS` | The models and effort levels a Codex session may ask for, separated by commas. Without them, those Codex's catalogue lists. |
 | `JOSEPH_CODEX_SANDBOX`, `JOSEPH_CODEX_APPROVAL_POLICY`, `JOSEPH_CODEX_APPROVALS_REVIEWER` | How Codex workers run: `workspace-write`, `on-request` and `auto_review` by default. `default` leaves one to Codex's own configuration. |
 

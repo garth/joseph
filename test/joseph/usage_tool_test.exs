@@ -106,4 +106,16 @@ defmodule Joseph.UsageToolTest do
   test "Joseph's instructions say what it is for" do
     assert Joseph.Coordinator.instructions() =~ "get_usage says how much of each"
   end
+
+  test "Joseph is told not to send on a task whose harness said the limit was reached" do
+    text = Joseph.Coordinator.instructions() |> String.replace(~r/\s+/, " ")
+    assert text =~ "If hit.reached is true, the harness said the limit was reached"
+    assert text =~ "Only when hit.reached is false and no window is near full"
+  end
+
+  test "the tool promises nothing about how new the figures are", %{coordinator: coordinator} do
+    tool = Enum.find(Joseph.MCP.Tools.list(coordinator), &(&1.name == "get_usage"))
+    refute tool.description =~ "at most a few minutes"
+    assert tool.description =~ "look at age_minutes"
+  end
 end

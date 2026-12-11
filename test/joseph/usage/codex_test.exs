@@ -222,8 +222,86 @@ defmodule Joseph.Usage.CodexTest do
       assert AppServer.read(command: path, timeout: 200) == {:error, :timeout}
     end
 
+    test "a Codex that never answers and ignores the end of its input is stopped" do
+      dir = tmp_dir()
+      path = Path.join(dir, "codex")
+      pid_file = Path.join(dir, "pid")
+
+      # It takes no notice of its input closing, nor of being asked to stop.
+      File.write!(path, """
+      #!/bin/sh
+      echo $$ > "#{pid_file}"
+      trap '' TERM
+      exec sleep 600 < /dev/null
+      """)
+
+      File.chmod!(path, 0o755)
+
+      assert AppServer.read(command: path, timeout: 300) == {:error, :timeout}
+
+      pid = pid_file |> File.read!() |> String.trim()
+      assert {_output, status} = System.cmd("sh", ["-c", ~s(kill -0 "$1" 2>/dev/null), "sh", pid])
+      assert status != 0, "the stand-in for Codex is still running"
+    end
+
     test "no Codex is an error" do
       assert AppServer.read(command: "/nowhere/codex") == {:error, :codex_not_found}
+    end
+
+    test "an answer of a shape not known replaces nothing" do
+      dir = tmp_dir()
+      codex = fake_codex(dir, ~s({"id":2,"result":{"limits":[{"kind":"weekly","used":40}]}}))
+      sessions = Path.join(dir, "sessions/2026/12/11")
+      File.mkdir_p!(sessions)
+      File.write!(Path.join(sessions, "rollout-x.jsonl"), fixture("rollout.jsonl"))
+
+      assert [%{readings: [_, _], replaces: []}] =
+               Codex.collect(command: codex, sessions: Path.join(dir, "sessions"))
+    end
+
+    test "a broken session file leaves the app server's answer, and its contents are not logged" do
+      dir = tmp_dir()
+      answer = Jason.encode!(%{id: 2, result: Jason.decode!(fixture("rate_limits.json"))})
+      codex = fake_codex(dir, answer)
+      sessions = Path.join(dir, "sessions/2026/12/11")
+      File.mkdir_p!(sessions)
+
+      broken =
+        fixture("rollout.jsonl")
+        |> String.split("\n", trim: true)
+        |> Enum.map_join("\n", fn line ->
+          case Jason.decode!(line) do
+            %{"timestamp" => _} = event ->
+              Jason.encode!(%{event | "timestamp" => %{"marker" => "do-not-log-me"}})
+
+            _ ->
+              line
+          end
+        end)
+
+      File.write!(Path.join(sessions, "rollout-x.jsonl"), broken)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert [%{replaces: ["app_server", "rollout"], readings: [_, _]}] =
+                   Codex.collect(command: codex, sessions: Path.join(dir, "sessions"))
+        end)
+
+      refute log =~ "do-not-log-me"
+    end
+
+    test "a limit whose names are not text is still read" do
+      snapshot = %{
+        "limitId" => 7,
+        "limitName" => %{"x" => 1},
+        "planType" => 3,
+        "primary" => %{"usedPercent" => 5, "windowDurationMins" => 300}
+      }
+
+      assert [%{key: "five_hour", label: "5-hour", plan: nil}] =
+               Codex.snapshot(snapshot, @seen, "app_server")
+
+      assert Codex.rate_limits("nonsense", @seen) == []
     end
 
     test "collect records what the app server and the rollouts give" do

@@ -88,7 +88,43 @@ defmodule JosephWeb.UsageLiveTest do
     window = "#usage-claude-code-seven_day"
     assert has_element?(view, window <> "[data-state=reset][data-level=unknown]", "Has reset")
     assert has_element?(view, window, "65% used then")
-    refute has_element?(view, window <> " [role=meter][aria-valuenow]")
+
+    # A meter must have a value, so the empty bar is not one.
+    refute has_element?(view, window <> " [role=meter]")
+    assert has_element?(view, window <> "-meter[aria-hidden=true]")
+    refute has_element?(view, window <> "-meter[aria-valuemin]")
+  end
+
+  test "a window with no known reset counts as reset once it is older than it is long", %{
+    conn: conn
+  } do
+    Usage.record("claude-code", [
+      reading(
+        key: "five_hour",
+        label: "5-hour",
+        window_minutes: 300,
+        resets_at: nil,
+        used_percent: 100.0,
+        observed_at: DateTime.add(DateTime.utc_now(), -6, :hour)
+      )
+    ])
+
+    {:ok, view, _html} = live(conn, ~p"/usage")
+
+    window = "#usage-claude-code-five_hour"
+    assert has_element?(view, window <> "[data-state=reset]", "Has reset since the last reading")
+    refute has_element?(view, window <> " [role=meter]")
+  end
+
+  test "a refresh that fails says so and leaves the figures as they were" do
+    socket = %Phoenix.LiveView.Socket{assigns: %{__changed__: %{}, flash: %{}, refreshing: true}}
+
+    assert {:noreply, socket} =
+             JosephWeb.UsageLive.handle_async(:refresh, {:exit, {:busy, :db}}, socket)
+
+    assert socket.assigns.refreshing == false
+    assert socket.assigns.flash["error"] =~ "could not be read"
+    assert [%{harness: "claude-code"}] = socket.assigns.harnesses
   end
 
   test "is drawn again when a figure changes", %{conn: conn} do

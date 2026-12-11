@@ -8,11 +8,17 @@ defmodule Joseph.Usage.ClaudeCode do
       a status line command: `five_hour` and `seven_day`, each with
       `used_percentage` and `resets_at` in Unix seconds. This is in Claude
       Code's documentation. The adapter gives every agent a status line
-      command that saves its input as `status-line.json` in the session's
-      runtime folder, and the newest of those files is read here. Claude
-      Code gives the figures only to a subscriber and only after the first
-      reply of a session, and it leaves out a window that is not running.
-      No limit for one model is in it.
+      command that saves `rate_limits` alone, and nothing else of its
+      input, as `status-line.json` in the session's runtime folder, which
+      only the server's user can open, and the newest of those files is
+      read here. Claude Code runs the command again whenever its screen
+      changes, such as when the permission mode is switched, with the
+      figures of the last reply, so the command writes the file only when
+      the figures differ from the ones in it: the file's time is then when
+      the figures were new. Claude Code gives the figures only to a
+      subscriber and only after the first reply of a session, and it
+      leaves out a window that is not running. No limit for one model is
+      in it.
 
     * Claude Code's own cache of the plan's usage (`usage_cache`), which is
       `cachedUsageUtilization` in its state file, `.claude.json`. It holds
@@ -22,12 +28,16 @@ defmodule Joseph.Usage.ClaudeCode do
       then, so a figure from it can be hours old. A shape that is not
       recognised gives nothing.
 
-  Both are read as they are found: this module asks Anthropic nothing and
-  never reads the account's credentials.
+  This module asks Anthropic nothing. Of the state file, which can hold a
+  managed API key and the configuration of MCP servers, it takes only the
+  text of `cachedUsageUtilization` and `oauthAccount`
+  (`Joseph.Usage.JsonScan`), and of `oauthAccount` it keeps the account's
+  ID and the plan's name. Nothing read is logged.
   """
 
   alias Joseph.Harness.ClaudeCode.Trust
   alias Joseph.Paths
+  alias Joseph.Usage.JsonScan
 
   @harness "claude-code"
 
@@ -48,15 +58,30 @@ defmodule Joseph.Usage.ClaudeCode do
   @doc "The name of the file a session's status line command writes."
   def status_file, do: @status_file
 
+  # The `rate_limits` object of Claude Code's input: an object of objects
+  # that hold numbers. Claude Code writes JSON with no line breaks inside
+  # strings, so taking the line breaks out leaves the input on one line.
+  @rate_limits ~S<s/.*("rate_limits"[[:space:]]*:[[:space:]]*\{([^{}]*\{[^{}]*\})*[^{}]*\}).*/{\1}/p>
+
   @doc """
-  The shell command for Claude Code's `statusLine` setting. It saves what
-  Claude Code passes it in `dir` and prints nothing, so no status line is
-  drawn. The file is written under another name first, so a reader never
-  finds half of one.
+  The shell command for Claude Code's `statusLine` setting. It takes the
+  `rate_limits` object out of what Claude Code passes it and saves it in
+  `dir` as `{"rate_limits":...}`, readable by the server's user alone, and
+  prints nothing, so no status line is drawn. The rest of the input, such
+  as the session's ID, folder and transcript, is not saved.
+
+  The file is written only when the figures differ from the ones in it,
+  so its time is when they changed, and under another name first, so a
+  reader never finds half of one.
   """
   def status_line_command(dir) do
-    file = Path.join(dir, @status_file)
-    "t=#{quote_arg(file <> ".")}$$; cat > \"$t\" && mv -f \"$t\" #{quote_arg(file)}"
+    file = quote_arg(Path.join(dir, @status_file))
+
+    "umask 077; " <>
+      "r=$(tr -d '\\r\\n' | sed -nE #{quote_arg(@rate_limits)}); " <>
+      "f=#{file}; " <>
+      "{ [ -n \"$r\" ] && [ \"$r\" != \"$(cat \"$f\" 2>/dev/null)\" ]; } || exit 0; " <>
+      "t=\"$f.$$\"; printf '%s\\n' \"$r\" > \"$t\" && mv -f \"$t\" \"$f\""
   end
 
   defp quote_arg(text), do: "'" <> String.replace(text, "'", "'\\''") <> "'"
@@ -77,7 +102,15 @@ defmodule Joseph.Usage.ClaudeCode do
         Keyword.get(config, :config_file, Trust.config_file())
       end)
 
-    Enum.reject([read_status_lines(runtime), read_cache(config_file)], &is_nil/1)
+    [
+      Joseph.Usage.safely("reading Claude Code's status line", nil, fn ->
+        read_status_lines(runtime)
+      end),
+      Joseph.Usage.safely("reading Claude Code's usage cache", nil, fn ->
+        read_cache(config_file)
+      end)
+    ]
+    |> Enum.reject(&is_nil/1)
   end
 
   @doc """
@@ -99,9 +132,11 @@ defmodule Joseph.Usage.ClaudeCode do
     |> Enum.find_value(fn {mtime, path} ->
       observed_at = DateTime.from_unix!(mtime)
 
+      # A file whose figures are all missing says nothing, and an older
+      # one may still have some.
       with {:ok, text} <- File.read(path),
            {:ok, %{} = input} <- Jason.decode(text),
-           {:ok, readings} <- status_line(input, observed_at) do
+           {:ok, [_ | _] = readings} <- status_line(input, observed_at) do
         %{readings: readings, observed_at: observed_at, replaces: []}
       else
         _ -> nil
@@ -137,11 +172,14 @@ defmodule Joseph.Usage.ClaudeCode do
 
   def status_line(_input, _observed_at), do: :none
 
-  @doc "The limits in Claude Code's usage cache in the state file at `path`, or nil."
+  @doc """
+  The limits in Claude Code's usage cache in the state file at `path`, or
+  nil. Only the two values the cache needs are taken from the file.
+  """
   def read_cache(path) do
-    with {:ok, text} <- File.read(path),
-         {:ok, %{} = state} <- Jason.decode(text),
-         {:ok, readings, observed_at} <- cache(state) do
+    with {:ok, found} <- JsonScan.top_level(path, ["cachedUsageUtilization", "oauthAccount"]),
+         {:ok, %{} = cached} <- decode(found["cachedUsageUtilization"]),
+         {:ok, readings, observed_at} <- cache(cache_state(cached, found["oauthAccount"])) do
       %{readings: readings, observed_at: observed_at, replaces: ["usage_cache"]}
     else
       _ -> nil
@@ -183,6 +221,20 @@ defmodule Joseph.Usage.ClaudeCode do
 
   def cache(_state), do: :none
 
+  defp decode(nil), do: :none
+  defp decode(text), do: Jason.decode(text)
+
+  # Of the account, only its ID and the plan's name are kept.
+  defp cache_state(cached, account) do
+    account =
+      case decode(account) do
+        {:ok, %{} = account} -> Map.take(account, ["accountUuid", "planDisplayName"])
+        _ -> %{}
+      end
+
+    %{"cachedUsageUtilization" => cached, "oauthAccount" => account}
+  end
+
   # Claude Code drops a cache that belongs to another account. A cache
   # that names no account is taken as it is.
   defp same_account?(nil, _account), do: true
@@ -207,12 +259,13 @@ defmodule Joseph.Usage.ClaudeCode do
   # The list the `/usage` screen is drawn from. An entry has a `kind` and
   # a `group`, a `percent`, and a `scope` when it is for one model or one
   # surface.
+  # An entry for a scope that is not known is left out, since giving it
+  # the whole plan's key would put one model's figure in its place.
   defp listed_limits(%{"limits" => limits}) when is_list(limits) do
     for %{} = limit <- limits,
         used = number(limit["percent_precise"]) || number(limit["percent"]),
-        {key, label, minutes} <- [window(limit)] do
-      {suffix, scope_label, model} = scope(limit["scope"])
-
+        {key, label, minutes} <- [window(limit)],
+        {suffix, scope_label, model} <- [scope(limit["scope"])] do
       %{
         key: key <> suffix,
         label: label <> scope_label,
@@ -239,13 +292,22 @@ defmodule Joseph.Usage.ClaudeCode do
     end
   end
 
-  defp scope(%{"model" => %{"display_name" => name}}) when is_binary(name) and name != "",
-    do: {":" <> slug(name), " · " <> name, slug(name)}
+  # The whole plan has no scope, or one with nothing in it.
+  defp scope(nil), do: {"", "", nil}
 
-  defp scope(%{"surface" => %{"display_name" => name}}) when is_binary(name) and name != "",
-    do: {":surface-" <> slug(name), " · " <> name, nil}
+  defp scope(%{} = scope) do
+    cond do
+      Enum.all?(Map.values(scope), &is_nil/1) -> {"", "", nil}
+      name = named(scope["model"]) -> {":" <> slug(name), " · " <> name, slug(name)}
+      name = named(scope["surface"]) -> {":surface-" <> slug(name), " · " <> name, nil}
+      true -> nil
+    end
+  end
 
-  defp scope(_scope), do: {"", "", nil}
+  defp scope(_scope), do: nil
+
+  defp named(%{"display_name" => name}) when is_binary(name) and name != "", do: name
+  defp named(_part), do: nil
 
   defp slug(name) do
     name |> String.downcase() |> String.replace(~r/[^a-z0-9.]+/, "-") |> String.trim("-")

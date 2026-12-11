@@ -119,6 +119,229 @@ defmodule Joseph.UsageTest do
     end
   end
 
+  describe "putting the sources together" do
+    test "a confirmed limit is not lowered by a status line redrawn after it" do
+      session = create_session(%{name: "worker", harness: "claude-code"})
+      stop_sessions_on_exit()
+      hit_at = ~U[2026-12-11 07:00:00Z]
+      message = "You've hit your session limit · resets 9am (UTC)"
+
+      assert {:limit, _usage} =
+               Usage.note_failure(session, %{error: "rate_limit", message: message}, hit_at)
+
+      redrawn =
+        reading(
+          key: "five_hour",
+          label: "5-hour",
+          window_minutes: 300,
+          used_percent: 25.0,
+          resets_at: ~U[2026-12-11 09:00:00Z],
+          observed_at: DateTime.add(hit_at, 1)
+        )
+
+      assert Usage.record("claude-code", [redrawn]) == 0
+
+      assert %{state: :current, used_percent: 100.0, left_percent: +0.0} =
+               window("claude-code", "five_hour")
+
+      # Once the window has reset, a new figure is taken as it is.
+      after_reset =
+        reading(
+          key: "five_hour",
+          label: "5-hour",
+          window_minutes: 300,
+          used_percent: 3.0,
+          resets_at: ~U[2026-12-11 14:00:00Z],
+          observed_at: ~U[2026-12-11 09:05:00Z]
+        )
+
+      assert Usage.record("claude-code", [after_reset]) == 1
+      assert [%Window{used_percent: 3.0, source: "status_line"}] = Usage.windows("claude-code")
+    end
+
+    test "within one period a figure only rises, and a higher one is taken from any source" do
+      Usage.record("claude-code", [reading(used_percent: 61.5, source: "usage_cache")])
+
+      assert Usage.record("claude-code", [
+               reading(used_percent: 50.0, observed_at: ~U[2026-12-11 07:30:00Z])
+             ]) == 0
+
+      # The same reset a few seconds apart is the same period.
+      higher =
+        reading(
+          used_percent: 70.0,
+          resets_at: ~U[2026-12-14 01:59:58Z],
+          observed_at: ~U[2026-12-11 07:40:00Z]
+        )
+
+      assert Usage.record("claude-code", [higher]) == 1
+      assert [%Window{used_percent: 70.0, source: "status_line"}] = Usage.windows()
+    end
+
+    test "a reading about an earlier period never replaces a later one" do
+      Usage.record("claude-code", [
+        reading(resets_at: ~U[2026-12-21 02:00:00Z], used_percent: 5.0)
+      ])
+
+      stale = reading(used_percent: 90.0, observed_at: ~U[2026-12-11 07:30:00Z])
+      assert Usage.record("claude-code", [stale]) == 0
+      assert [%Window{used_percent: 5.0}] = Usage.windows()
+    end
+
+    test "a reading on another plan starts afresh, even when it says less is used" do
+      Usage.record("codex", [reading(used_percent: 80.0, source: "app_server", plan: "plus")])
+
+      upgraded =
+        reading(
+          used_percent: 8.0,
+          source: "app_server",
+          plan: "pro",
+          observed_at: ~U[2026-12-11 07:30:00Z]
+        )
+
+      assert Usage.record("codex", [upgraded]) == 1
+      assert [%Window{used_percent: 8.0, plan: "pro"}] = Usage.windows("codex")
+    end
+
+    test "a hit with no reset keeps the reset that is known" do
+      Usage.record("claude-code", [
+        reading(
+          key: "seven_day:fable",
+          label: "Weekly · Fable",
+          model: "fable",
+          used_percent: 98.1
+        )
+      ])
+
+      session = create_session(%{name: "worker", harness: "claude-code", model: "fable"})
+      stop_sessions_on_exit()
+      message = "You've hit your Fable limit"
+      Usage.note_failure(session, %{error: "rate_limit", message: message}, @now)
+
+      assert %{used_percent: 100.0, resets_at: ~U[2026-12-14 02:00:00Z], source: "limit_message"} =
+               window("claude-code", "seven_day:fable")
+    end
+
+    test "a hit with no reset known stops counting once the window is over" do
+      session = create_session(%{name: "worker", harness: "claude-code", model: "fable"})
+      stop_sessions_on_exit()
+      message = "You've hit your session limit"
+      Usage.note_failure(session, %{error: "rate_limit", message: message}, @now)
+
+      [%{windows: [now]}] = Usage.snapshot(DateTime.add(@now, 4, :hour))
+      assert %{key: "five_hour", state: :current, used_percent: 100.0} = now
+
+      [%{windows: [later]}] = Usage.snapshot(DateTime.add(@now, 8, :day))
+      assert %{state: :reset, used_percent: nil, last_used_percent: 100.0} = later
+
+      %{harnesses: [%{windows: [agent]}]} = Usage.for_agent(DateTime.add(@now, 8, :day))
+      assert agent.note =~ "has reset at least once"
+    end
+
+    test "an old session file does not bring back the windows a plan change took away" do
+      Usage.record("codex", [
+        reading(key: "five_hour", label: "5-hour", source: "app_server", plan: "plus"),
+        reading(source: "app_server", plan: "plus")
+      ])
+
+      asked_at = ~U[2026-12-11 07:30:00Z]
+
+      free = [
+        reading(
+          key: "thirty_day",
+          label: "30-day",
+          window_minutes: 43_200,
+          used_percent: 2.0,
+          source: "app_server",
+          plan: "free",
+          observed_at: asked_at
+        )
+      ]
+
+      Usage.record("codex", free, replaces: ["app_server", "rollout"], observed_at: asked_at)
+
+      # The newest session file is from before the plan changed, and it
+      # is read on every collection after the app server's answer.
+      old_rollout = [
+        reading(key: "five_hour", label: "5-hour", source: "rollout", plan: "plus"),
+        reading(source: "rollout", plan: "plus")
+      ]
+
+      for _ <- 1..2, do: assert(Usage.record("codex", old_rollout) == 0)
+      assert Enum.map(Usage.windows("codex"), & &1.key) == ["thirty_day"]
+    end
+
+    test "a full reading with no windows removes nothing" do
+      Usage.record("codex", [reading(source: "app_server"), reading(key: "k", source: "rollout")])
+      at = ~U[2026-12-11 07:30:00Z]
+
+      assert Usage.record("codex", [], replaces: ["app_server", "rollout"], observed_at: at) == 0
+      assert length(Usage.windows("codex")) == 2
+    end
+  end
+
+  describe "two callers at once" do
+    alias Ecto.Adapters.SQL.Sandbox
+
+    setup do
+      on_exit(fn -> Sandbox.unboxed_run(Repo, fn -> Repo.delete_all(Window) end) end)
+    end
+
+    # Outside the test's sandbox, so that each process has a connection
+    # of its own, as the collector, the page and the tool do.
+    test "take turns instead of failing on SQLite's one writer" do
+      parent = self()
+
+      holder =
+        Task.async(fn ->
+          Sandbox.unboxed_run(Repo, fn ->
+            Repo.transaction(fn ->
+              Repo.insert!(%Window{
+                harness: "codex",
+                key: "other",
+                label: "Other",
+                observed_at: ~U[2026-12-11 07:00:00.000000Z],
+                source: "rollout"
+              })
+
+              send(parent, :writing)
+              Process.sleep(300)
+            end)
+          end)
+        end)
+
+      assert_receive :writing, 5_000
+
+      recorded =
+        Task.async(fn ->
+          Sandbox.unboxed_run(Repo, fn -> Usage.record("codex", [reading([])]) end)
+        end)
+
+      Task.await(holder)
+      assert Task.await(recorded) == 1
+
+      keys = Sandbox.unboxed_run(Repo, fn -> Enum.map(Usage.windows("codex"), & &1.key) end)
+      assert Enum.sort(keys) == ["other", "seven_day"]
+    end
+  end
+
+  describe "safely/3" do
+    test "logs the kind of error and never its message" do
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert Usage.safely("reading a source", :none, fn ->
+                   raise ArgumentError, "secret-value-from-the-file"
+                 end) == :none
+
+          assert Usage.safely("reading a source", :none, fn -> exit(:secret_reason) end) == :none
+        end)
+
+      assert log =~ "reading a source failed (ArgumentError)"
+      assert log =~ "reading a source failed (exit)"
+      refute log =~ "secret"
+    end
+  end
+
   describe "snapshot/1" do
     test "lists every configured harness, with or without figures" do
       assert [%{harness: "claude-code", name: "Claude", plan: nil, windows: [], hits: []}] =
@@ -239,6 +462,41 @@ defmodule Joseph.UsageTest do
                Usage.note_failure(session, %{error: "rate_limit", message: "limit"})
     end
 
+    test "says when the harness said the limit was reached", %{session: session} do
+      message = "You've hit your Fable limit · resets Dec 13, 9pm (America/New_York)"
+
+      assert {:limit, %{hit: %{reached: true, limit: "Fable", resets_at: "2026-12-14T02:00:00Z"}}} =
+               Usage.note_failure(session, %{error: "rate_limit", message: message}, @now)
+
+      assert {:limit, %{hit: %{reached: false, limit: nil, resets_at: nil}}} =
+               Usage.note_failure(session, %{error: "rate_limit", message: "API Error: 429"})
+    end
+
+    test "Codex's usage limit is reached even with no window or reset to show" do
+      session = create_session(%{name: "codex-task", harness: "codex"})
+      message = "You've hit your usage limit. Upgrade to Pro or try again at 3:04 PM."
+
+      assert {:limit, %{windows: [], hit: %{reached: true, limit: "usage", resets_at: nil}}} =
+               Usage.note_failure(session, %{error: nil, message: message})
+
+      assert {:limit, %{hit: %{reached: true}}} =
+               Usage.note_failure(session, %{error: "usage_limit_exceeded", message: ""})
+
+      assert {:limit, %{hit: %{reached: false}}} =
+               Usage.note_failure(session, %{error: "rate_limit_exceeded", message: "slow down"})
+    end
+
+    test "nothing is kept while usage tracking is off", %{session: session} do
+      usage = Application.get_env(:joseph, :usage)
+      Application.put_env(:joseph, :usage, Keyword.put(usage || [], :enabled, false))
+      on_exit(fn -> Application.put_env(:joseph, :usage, usage) end)
+
+      message = "You've hit your Fable limit · resets Dec 13, 9pm (America/New_York)"
+      assert Usage.note_failure(session, %{error: "rate_limit", message: message}, @now) == :ok
+      assert Repo.all(Hit) == []
+      assert Usage.windows() == []
+    end
+
     test "a session with no harness is passed over" do
       session = create_session(%{name: "no-harness"})
       assert Usage.note_failure(session, %{error: "rate_limit", message: "limit"}) == :ok
@@ -323,7 +581,9 @@ defmodule Joseph.UsageTest do
       assert %{windows: [window]} = Enum.find(harnesses, &(&1.harness == "codex"))
       assert %{used_percent: nil, left_percent: nil, note: note} = window
       assert note =~ "reset at 2026-12-11T07:30:00Z"
-      assert note =~ "65% used then"
+      assert note =~ "65% used then, 60 minutes ago"
+      assert note =~ "other things on the account may have used"
+      refute note =~ "little used"
     end
   end
 

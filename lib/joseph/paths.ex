@@ -23,10 +23,16 @@ defmodule Joseph.Paths do
     :joseph |> Application.fetch_env!(:paths) |> Keyword.fetch!(key)
   end
 
-  @doc "A session's own directory under `key`, created if it does not exist."
+  @doc """
+  A session's own directory under `key`, created if it does not exist. A
+  runtime directory is for the server's user alone, since it holds what an
+  agent's harness was started with and what it writes back, and the
+  runtime location may be in the shared temporary directory.
+  """
   def session_dir(key, session_id) do
     dir = Path.join(get(key), session_id)
     File.mkdir_p!(dir)
+    if key == :runtime, do: File.chmod!(dir, 0o700)
     dir
   end
 end
