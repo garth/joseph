@@ -1,9 +1,12 @@
 defmodule Joseph.Sessions.Boot do
   @moduledoc """
-  Restarts the processes of active sessions when the application boots,
-  and starts Joseph when the web server is being served. A
-  console or a one-off script does not launch one. `config :joseph,
-  :coordinator, autostart: false` turns it off altogether.
+  Starts Joseph when the application boots and the web server is being
+  served. A console or a one-off script does not launch one. `config
+  :joseph, :coordinator, autostart: false` turns it off altogether.
+
+  It runs once. The processes of the open sessions are started by
+  `Joseph.Sessions.Resumer`, which runs again whenever the session
+  supervisor has been restarted; see `Joseph.Sessions.Tree`.
   """
 
   use Task, restart: :temporary
@@ -13,8 +16,6 @@ defmodule Joseph.Sessions.Boot do
   def start_link(_arg), do: Task.start_link(__MODULE__, :run, [])
 
   def run do
-    Joseph.Sessions.resume_active()
-
     if start_coordinator?() do
       case Joseph.Coordinator.ensure_started() do
         {:ok, _session} -> :ok
@@ -25,7 +26,7 @@ defmodule Joseph.Sessions.Boot do
     backfill_in_use()
   rescue
     # A database that has not been migrated yet should not stop the boot.
-    error -> Logger.warning("Could not resume sessions: #{Exception.message(error)}")
+    error -> Logger.warning("Could not start Joseph's agent: #{Exception.message(error)}")
   end
 
   # Sessions that closed before their model and effort were recorded get
