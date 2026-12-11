@@ -220,6 +220,92 @@ defmodule Joseph.FailedAndBlockedTurnTest do
     end
   end
 
+  describe "an agent whose screen shows a prompt" do
+    # Codex has no notification for a prompt, so the server reads its screen
+    # on the regular check of the session.
+    defp check(task) do
+      [{pid, _}] = Registry.lookup(Joseph.Sessions.Registry, task.id)
+      send(pid, :check_agent)
+      Sessions.pending_permissions(task.id)
+    end
+
+    test "is reported upstream once two checks in a row have seen it",
+         %{coordinator: coordinator, task: task} do
+      Fake.waits_at("trust_prompt", "Trust this folder?")
+      Fake.tail("  Trust this folder?\n› 1. Trust and continue")
+
+      check(task)
+      assert reports(coordinator) == []
+
+      check(task)
+      assert [report] = reports(coordinator)
+      assert report["type"] == "task_blocked"
+
+      assert report["payload"] == %{
+               "kind" => "trust_prompt",
+               "message" => "Trust this folder?",
+               "screen" => "  Trust this folder?\n› 1. Trust and continue"
+             }
+
+      assert Sessions.get_session(task.id).attention == "blocked"
+
+      # The same prompt is not reported again in the turn.
+      check(task)
+      check(task)
+      assert [_] = reports(coordinator)
+    end
+
+    test "is reported for a session still starting, before its first turn",
+         %{coordinator: coordinator} do
+      # A session started with no brief stays `starting` until its agent is ready.
+      task = create_session(%{harness: "claude-code", parent_id: coordinator.id})
+      assert {:ok, %Session{status: "starting"}} = Sessions.start(task.id)
+      Fake.waits_at("trust_prompt")
+      check(task)
+      check(task)
+      assert [%{"type" => "task_blocked"}] = reports(coordinator)
+    end
+
+    test "is not reported when it went away between two checks",
+         %{coordinator: coordinator, task: task} do
+      Fake.waits_at("approval_prompt", "Would you like to run the following command?")
+      check(task)
+      Fake.waits_at(nil)
+      check(task)
+      Fake.waits_at("approval_prompt", "Would you like to run the following command?")
+      check(task)
+      assert reports(coordinator) == []
+      assert events(task, "blocked") == []
+    end
+
+    test "is not reported while a permission request is open for someone to answer",
+         %{coordinator: coordinator, task: task} do
+      asker =
+        Task.async(fn -> Sessions.request_permission(task.id, %{"tool_name" => "exec"}) end)
+
+      wait_until(fn -> Sessions.get_session(task.id).status == "waiting_input" end)
+      Fake.waits_at("approval_prompt")
+      check(task)
+      check(task)
+
+      assert reports(coordinator) == []
+      Task.shutdown(asker, :brutal_kill)
+    end
+
+    test "is not reported when the session is not in a turn",
+         %{coordinator: coordinator, task: task} do
+      {:ok, _} = Tasks.request_input(Sessions.get_session(task.id), "Which branch?")
+      before = length(reports(coordinator))
+
+      Fake.waits_at("dialog")
+      check(task)
+      check(task)
+
+      assert length(reports(coordinator)) == before
+      assert events(task, "blocked") == []
+    end
+  end
+
   describe "a stalled turn" do
     test "is reported with the end of the screen", %{coordinator: coordinator, task: task} do
       Application.put_env(:joseph, :stall_after, 40)
