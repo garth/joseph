@@ -154,8 +154,7 @@ defmodule JosephWeb.AttachmentComponents do
                 <span
                   class="block h-full rounded-full bg-primary transition-[width] duration-200 motion-reduce:transition-none"
                   style={"width: #{entry.progress}%"}
-                >
-                </span>
+                ></span>
               </span>
               <span :if={not entry.done?}>{entry.progress}%</span>
             </span>
