@@ -10,6 +10,7 @@ defmodule Joseph.MCP.Tools do
 
   alias Joseph.Artefacts.Artefact
   alias Joseph.MCP
+  alias Joseph.MCP.MemoryTools
   alias Joseph.Sessions.{Event, Input, Session}
   alias Joseph.Tasks
   alias Joseph.Workspaces
@@ -508,6 +509,16 @@ defmodule Joseph.MCP.Tools do
             description:
               "Only when your work cannot be committed and pushed at all: why not. " <>
                 "The task then completes with the problem recorded for the user."
+          },
+          memory_suggestions: %{
+            type: "array",
+            items: @string,
+            description:
+              "Only for a task on a repository: facts you learnt about the repository " <>
+                "that later tasks on it should know and that its own files do not " <>
+                "record, such as a quirk of its tests or build. One fact to an item, " <>
+                "with why it matters. Joseph decides what to keep in the repository's " <>
+                "memory. Leave it out when there is nothing worth keeping."
           }
         },
         required: ["outcome"]
@@ -527,14 +538,22 @@ defmodule Joseph.MCP.Tools do
 
   # The schedule tools are kept in a module of their own.
   @schedule_tools Joseph.MCP.ScheduleTools.names()
-  @tools @tools ++ Joseph.MCP.ScheduleTools.definitions()
+  @tools @tools ++ Joseph.MCP.ScheduleTools.definitions() ++ MemoryTools.definitions()
 
   @doc "The tool definitions `caller` may use, in the shape `tools/list` returns."
   def list(%Session{} = caller) do
     role = MCP.role(caller)
 
-    for tool <- @tools, role in tool.roles, do: tool |> Map.delete(:roles) |> with_config()
+    for tool <- @tools,
+        role in tool.roles,
+        available?(tool, caller, role),
+        do: tool |> Map.delete(:roles) |> with_config()
   end
+
+  # The memory tool is there only while memory is on, and for a worker
+  # only on a repository.
+  defp available?(%{name: "memory"}, caller, role), do: MemoryTools.available?(caller, role)
+  defp available?(_tool, _caller, _role), do: true
 
   # The harnesses are configuration, so what start_task may be given is
   # added to its description when the tools are listed.
@@ -573,7 +592,10 @@ defmodule Joseph.MCP.Tools do
   def call(%Session{} = caller, name, args) when is_map(args) do
     role = MCP.role(caller)
 
-    case Enum.find(@tools, &(&1.name == name and role in &1.roles)) do
+    case Enum.find(
+           @tools,
+           &(&1.name == name and role in &1.roles and available?(&1, caller, role))
+         ) do
       nil ->
         :unknown_tool
 
@@ -688,16 +710,27 @@ defmodule Joseph.MCP.Tools do
       artefacts: args["artefacts"] || [],
       needs_attention: args["needs_attention"] || [],
       pr_url: text(args["pr_url"]),
-      unpushed_reason: text(args["unpushed_reason"])
+      unpushed_reason: text(args["unpushed_reason"]),
+      memory_suggestions: suggestions(args["memory_suggestions"])
     })
   end
 
   defp run(caller, "fail_task", args), do: Tasks.fail_task(caller, args["reason"])
 
+  defp run(caller, "memory", args) do
+    with {:ok, text} <- MemoryTools.run(caller, MCP.role(caller), args),
+         do: {:ok, {:memory, text}}
+  end
+
   defp run(caller, name, args) when name in @schedule_tools do
     with {:ok, result} <- Joseph.MCP.ScheduleTools.run(caller, name, args),
          do: {:ok, {:schedules, result}}
   end
+
+  defp suggestions(list) when is_list(list),
+    do: for(item <- list, text = text(item), do: text)
+
+  defp suggestions(_other), do: []
 
   # An argument that is there and says something, or nil.
   defp text(value) when is_binary(value), do: if(String.trim(value) == "", do: nil, else: value)
@@ -745,6 +778,7 @@ defmodule Joseph.MCP.Tools do
 
   # The schedule tools shape their own results.
   defp result({:ok, {:schedules, result}}), do: {:ok, result}
+  defp result({:ok, {:memory, text}}), do: {:ok, %{result: text}}
   defp result({:ok, {:repos, repos}}), do: {:ok, %{repos: Enum.map(repos, &repo/1)}}
 
   defp result({:ok, {:artefacts, artefacts}}),

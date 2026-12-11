@@ -158,6 +158,8 @@ defmodule Joseph.Harness.CodexTest do
     assert config["features.shell_tool"] == "false"
     assert config["features.unified_exec"] == "false"
     assert config["features.multi_agent"] == "false"
+    # Joseph's memory is the server's, so Codex keeps none of its own.
+    assert config["features.memories"] == "false"
     refute Map.has_key?(config, "approvals_reviewer")
     assert config["mcp_servers.joseph"] =~ ~s(command = "/opt/joseph/bin/joseph")
   end
