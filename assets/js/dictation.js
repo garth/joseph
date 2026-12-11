@@ -5,15 +5,26 @@
 // text arrives.
 //
 // A tap starts dictation and a second tap stops it. Holding the button
-// for longer than HOLD_MS is push-to-talk: letting go stops it. Escape
-// throws the dictation away.
+// for longer than HOLD_MS is push-to-talk: letting go stops it.
+// Escape, or a tap while it transcribes, throws the dictation away.
+//
+// Every wait has an end: the token, the worklet's last frame and the
+// text each have a timeout, and a dropped connection while the audio is
+// on its way fails the dictation at once. The microphone is let go as
+// soon as anything ends the dictation.
 
 import {userSocket} from "./user_socket.js"
-import {frame, insertText, clock} from "./pcm.js"
+import {frame, insertText, clock, RATE} from "./pcm.js"
 import {WORKLET} from "./capture_worklet.js"
 import {inApp} from "./android.js"
 
 const HOLD_MS = 300
+const TOKEN_MS = 5000
+// Recording goes on this long after a stop, so the last word is not cut.
+const TAIL_MS = 250
+const FLUSH_MS = 500
+// How long the audio may take to start before the page says so.
+const AUDIO_START_MS = 1500
 
 let workletUrl = null
 const worklet = () =>
@@ -23,6 +34,8 @@ const newId = () =>
   window.crypto && crypto.randomUUID
     ? crypto.randomUUID()
     : `${Date.now()}-${Math.random().toString(16).slice(2)}`
+
+const touch = () => window.matchMedia && window.matchMedia("(pointer: coarse)").matches
 
 const MESSAGES = {
   busy: "Another dictation is open on this device.",
@@ -37,7 +50,8 @@ const MESSAGES = {
   bad_frame: "The audio could not be read.",
   no_microphone: "No microphone was found.",
   insecure: "The microphone needs the page to be served over HTTPS.",
-  connection: "The server could not be reached.",
+  connection: "The connection to the server was lost. Try again.",
+  audio_suspended: "The browser did not start the audio. Tap the microphone again.",
 }
 
 function deniedMessage() {
@@ -47,6 +61,10 @@ function deniedMessage() {
   return "The microphone was not allowed. Allow it for this site in the browser's site settings."
 }
 
+function stopTracks(stream) {
+  if (stream) stream.getTracks().forEach(track => track.stop())
+}
+
 export const Dictation = {
   mounted() {
     this.button = this.el.querySelector("[data-dictation-button]")
@@ -54,6 +72,8 @@ export const Dictation = {
     this.time = this.el.querySelector("[data-dictation-time]")
     this.message = document.getElementById(this.el.dataset.message)
     this.state = "idle"
+    this.attempt = null
+    this.timers = {}
 
     // The box keeps the focus, so the keyboard stays open on a phone.
     this.button.addEventListener("mousedown", event => {
@@ -69,34 +89,45 @@ export const Dictation = {
       }
     })
     this.button.addEventListener("pointerup", () => {
+      // On a touch screen only the end of a press lets audio start.
+      this.resumeAudio()
       const held = this.pressedAt && performance.now() - this.pressedAt > HOLD_MS
       this.pressedAt = null
       if (held && this.startedByPress && this.state === "listening") this.stop()
     })
     this.button.addEventListener("click", () => {
+      this.resumeAudio()
       if (this.startedByPress) {
         this.startedByPress = false
         return
       }
       if (this.state === "listening") this.stop()
-      else if (this.state === "starting") this.cancel()
+      else if (this.state === "starting" || this.state === "transcribing") this.cancel("Dictation cancelled")
       else if (this.state === "idle" || this.state === "error") this.start()
     })
+
+    // In the capture phase, so that while dictating an Escape goes no
+    // further: on a session page the terminal would pass it to the agent.
     this.escape = event => {
-      if (event.key !== "Escape") return
-      if (this.state === "listening" || this.state === "starting") {
-        event.preventDefault()
-        this.cancel()
-        this.say("Dictation cancelled")
-      }
+      if (event.key !== "Escape" || this.state === "idle" || this.state === "error") return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      this.cancel("Dictation cancelled")
     }
-    document.addEventListener("keydown", this.escape)
+    document.addEventListener("keydown", this.escape, true)
+
+    // A phone stops the microphone when the page goes to the background:
+    // what was said so far is transcribed.
+    this.hidden = () => {
+      if (document.visibilityState === "hidden" && touch() && this.state === "listening") this.stop()
+    }
+    document.addEventListener("visibilitychange", this.hidden)
   },
 
   destroyed() {
-    document.removeEventListener("keydown", this.escape)
-    this.release()
-    if (this.channel) this.channel.leave()
+    document.removeEventListener("keydown", this.escape, true)
+    document.removeEventListener("visibilitychange", this.hidden)
+    if (this.state !== "idle") this.cancel()
   },
 
   box() {
@@ -106,11 +137,19 @@ export const Dictation = {
   setState(state) {
     this.state = state
     this.el.dataset.state = state
-    const listening = state === "listening" || state === "starting"
-    this.button.setAttribute("aria-pressed", listening ? "true" : "false")
-    const label = listening ? "Stop dictating" : state === "transcribing" ? "Transcribing" : "Dictate"
+    const label =
+      state === "listening" || state === "starting"
+        ? "Stop dictating"
+        : state === "transcribing"
+          ? "Transcribing: tap to cancel"
+          : "Dictate"
     this.button.setAttribute("aria-label", label)
-    this.button.title = listening ? "Stop dictating (Escape throws it away)" : label === "Dictate" ? "Dictate: tap, or hold to talk" : label
+    this.button.title =
+      state === "listening" || state === "starting"
+        ? "Stop dictating (Escape throws it away)"
+        : state === "transcribing"
+          ? "Transcribing (tap or Escape to cancel)"
+          : "Dictate: tap, or hold to talk"
   },
 
   say(text) {
@@ -119,6 +158,8 @@ export const Dictation = {
     window.setTimeout(() => (this.status.textContent = text), 50)
   },
 
+  // The error stays until the microphone is pressed again, so there is
+  // time to follow the instructions in it.
   showError(reason) {
     const text = MESSAGES[reason] || reason
     this.setState("error")
@@ -126,8 +167,6 @@ export const Dictation = {
     if (this.message) {
       this.message.textContent = text
       this.message.hidden = false
-      window.clearTimeout(this.messageTimer)
-      this.messageTimer = window.setTimeout(() => (this.message.hidden = true), 6000)
     }
   },
 
@@ -135,13 +174,32 @@ export const Dictation = {
     if (this.message) this.message.hidden = true
   },
 
+  later(name, ms, fun) {
+    window.clearTimeout(this.timers[name])
+    this.timers[name] = window.setTimeout(fun, ms)
+  },
+
+  clearTimers() {
+    Object.values(this.timers).forEach(t => window.clearTimeout(t))
+    this.timers = {}
+    window.clearInterval(this.tick)
+  },
+
   token() {
     return new Promise((resolve, reject) => {
+      const timer = window.setTimeout(() => reject(new Error("connection")), TOKEN_MS)
       this.pushEvent("dictation_token", {}, reply => {
+        window.clearTimeout(timer)
         if (reply && reply.token) resolve(reply.token)
         else reject(new Error((reply && reply.error) || "unauthorised"))
       })
     })
+  },
+
+  resumeAudio() {
+    if (this.context && this.context.state !== "running" && this.context.state !== "closed") {
+      this.context.resume().catch(() => {})
+    }
   },
 
   async start() {
@@ -150,89 +208,125 @@ export const Dictation = {
       this.showError("insecure")
       return
     }
+    // Everything this dictation starts checks that it is still the one in
+    // hand; a cancel or a failure clears it.
+    const attempt = {}
+    this.attempt = attempt
+    const current = () => this.attempt === attempt
     this.setState("starting")
     this.frames = []
     this.sent = 0
+    this.samples = 0
     this.joined = false
-    this.flushed = false
-    this.cancelled = false
+    this.stopSent = false
     this.selection = this.selectionOf(this.box())
 
-    // iOS only lets the audio start inside the press itself.
+    // iOS only lets the audio start inside a press, so it is made here and
+    // resumed again on the press's end and once the microphone is open.
     try {
       this.context = new AudioContext()
-      this.context.resume()
+      this.resumeAudio()
     } catch (_error) {
       this.showError("insecure")
+      this.attempt = null
       return
     }
 
+    // The stream is kept the moment it comes, so a cancel in the meantime
+    // can still let the microphone go.
+    const media = navigator.mediaDevices
+      .getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1}})
+      .then(stream => {
+        if (!current()) {
+          stopTracks(stream)
+          throw new Error("cancelled")
+        }
+        this.stream = stream
+        stream.getAudioTracks().forEach(track =>
+          track.addEventListener("ended", () => {
+            if (current() && this.state === "listening") this.stop()
+          })
+        )
+        return stream
+      })
+
     let token
     try {
-      ;[token, this.stream] = await Promise.all([
-        this.token(),
-        navigator.mediaDevices.getUserMedia({
-          audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1},
-        }),
-      ])
+      ;[token] = await Promise.all([this.token(), media])
+      if (!current()) return
+      this.resumeAudio()
       await this.context.audioWorklet.addModule(worklet())
     } catch (error) {
-      this.release()
-      if (this.cancelled) return
+      // Whichever came first, the other is let go too.
+      media.then(stopTracks, () => {})
+      if (!current()) return
+      this.abandon()
       if (error.name === "NotAllowedError" || error.name === "SecurityError") this.showError(deniedMessage())
       else if (error.name === "NotFoundError" || error.name === "OverconstrainedError") this.showError("no_microphone")
       else this.showError(error.message || "connection")
       return
     }
-    if (this.cancelled) return this.release()
+    if (!current()) return
 
     this.node = new AudioWorkletNode(this.context, "joseph-capture", {
       numberOfOutputs: 1,
       processorOptions: {sampleRate: this.context.sampleRate},
     })
-    this.node.port.onmessage = ({data}) => this.captured(data)
+    this.node.port.onmessage = ({data}) => current() && this.captured(data)
     this.source = this.context.createMediaStreamSource(this.stream)
     this.source.connect(this.node)
     // A node that leads nowhere may not be run; this one writes silence.
     this.node.connect(this.context.destination)
 
-    this.channel = userSocket().channel(`dictation:${newId()}`, () => ({
+    const channel = userSocket().channel(`dictation:${newId()}`, () => ({
       token,
       session: this.el.dataset.session || null,
     }))
-    this.channel.on("final", ({text}) => this.finished(text))
-    this.channel.on("error", ({reason}) => this.failed(reason))
-    this.channel
+    this.channel = channel
+    channel.on("final", ({text}) => current() && this.finished(text))
+    channel.on("error", ({reason}) => current() && this.failed(reason))
+    // The server took all a dictation may hold and is transcribing it.
+    channel.on("limit", () => current() && this.atLimit())
+    // A dropped connection loses what the server held: the channel would
+    // come back as a new dictation that has none of it.
+    channel.onError(() => {
+      if (current() && this.state !== "starting") this.failed("connection")
+    })
+    channel
       .join()
       .receive("ok", ({max_seconds}) => {
+        if (!current()) return
         this.joined = true
         this.maxSeconds = max_seconds
         this.frames.slice(this.sent).forEach(f => this.send(f))
       })
-      .receive("error", ({reason}) => this.failed(reason))
-      .receive("timeout", () => this.failed("connection"))
+      .receive("error", ({reason}) => current() && this.failed(reason))
+      .receive("timeout", () => current() && this.failed("connection"))
 
     this.startedAt = performance.now()
     this.setState("listening")
     this.say("Listening")
     this.tick = window.setInterval(() => {
-      const seconds = (performance.now() - this.startedAt) / 1000
-      if (this.time) this.time.textContent = clock(seconds)
-      if (this.maxSeconds && seconds >= this.maxSeconds - 1) this.stop()
+      if (this.time) this.time.textContent = clock((performance.now() - this.startedAt) / 1000)
     }, 250)
+    this.later("audio", AUDIO_START_MS, () => {
+      if (current() && this.state === "listening" && this.context && this.context.state !== "running")
+        this.failed("audio_suspended")
+    })
   },
 
   captured({samples, level: value, last}) {
     this.button.style.setProperty("--level", value.toFixed(3))
-    if (samples.length > 0) {
+    if (samples.length > 0 && !this.stopSent) {
       const f = frame(this.frames.length, samples)
       this.frames.push(f)
+      this.samples += samples.length
       if (this.joined) this.send(f)
     }
-    if (last) {
-      this.flushed = true
-      this.sendStop()
-    }
+    // The length is counted in samples, which a slow or hidden tab cannot
+    // make late.
+    if (this.maxSeconds && this.samples >= (this.maxSeconds - 0.5) * RATE && this.state === "listening") this.stop()
+    if (last) this.sendStop()
   },
 
   send(buffer) {
@@ -246,12 +340,35 @@ export const Dictation = {
     if (this.time) this.time.textContent = ""
     this.setState("transcribing")
     this.say("Transcribing")
-    if (this.node) this.node.port.postMessage("flush")
-    else this.sendStop()
+    this.later("tail", TAIL_MS, () => {
+      if (this.node) {
+        this.node.port.postMessage("flush")
+        // A worklet that does not answer (a suspended context) is not
+        // waited for: the frames already here are sent.
+        this.later("flush", FLUSH_MS, () => this.sendStop())
+      } else {
+        this.sendStop()
+      }
+    })
+  },
+
+  // The server stopped by itself at the longest a dictation may be.
+  atLimit() {
+    if (this.state !== "listening" && this.state !== "transcribing") return
+    this.stopSent = true
+    this.clearTimers()
+    this.release()
+    if (this.time) this.time.textContent = ""
+    this.setState("transcribing")
+    this.say("That is as long as a dictation may be. Transcribing")
+    this.waitForText()
   },
 
   sendStop() {
-    this.releaseMicrophone()
+    if (this.stopSent || this.state !== "transcribing") return
+    this.stopSent = true
+    window.clearTimeout(this.timers.flush)
+    this.release()
     if (this.frames.length === 0) {
       this.cancel()
       return
@@ -263,6 +380,14 @@ export const Dictation = {
         .receive("timeout", () => this.failed("connection"))
     if (this.joined) push()
     else this.channel.joinPush.receive("ok", push)
+    this.waitForText()
+  },
+
+  // Whisper takes up to 30 s and a second for each second of audio; the
+  // page waits a little longer than the server does.
+  waitForText() {
+    const seconds = this.samples / RATE
+    this.later("final", 45000 + seconds * 1000, () => this.failed("timeout"))
   },
 
   finished(text) {
@@ -276,27 +401,27 @@ export const Dictation = {
     }
     const words = text ? text.trim().split(/\s+/).length : 0
     this.say(words === 0 ? "Nothing was heard" : words === 1 ? "Inserted 1 word" : `Inserted ${words} words`)
-    this.done()
+    this.abandon()
     this.setState("idle")
   },
 
   failed(reason) {
-    if (this.state === "idle") return
-    this.done()
+    if (this.attempt === null) return
+    this.abandon()
     this.showError(reason)
   },
 
-  cancel() {
-    this.cancelled = true
-    window.clearInterval(this.tick)
+  cancel(said) {
     if (this.channel && this.joined) this.channel.push("cancel", {})
-    this.done()
+    this.abandon()
     this.setState("idle")
+    if (said) this.say(said)
   },
 
   // Everything of this dictation goes, its audio first.
-  done() {
-    window.clearInterval(this.tick)
+  abandon() {
+    this.attempt = null
+    this.clearTimers()
     this.release()
     this.frames = []
     if (this.channel) {
@@ -307,15 +432,11 @@ export const Dictation = {
     this.button.style.removeProperty("--level")
   },
 
-  releaseMicrophone() {
-    if (this.stream) this.stream.getTracks().forEach(track => track.stop())
+  release() {
+    stopTracks(this.stream)
     this.stream = null
     if (this.source) this.source.disconnect()
     this.source = null
-  },
-
-  release() {
-    this.releaseMicrophone()
     if (this.node) {
       this.node.port.onmessage = null
       this.node.disconnect()

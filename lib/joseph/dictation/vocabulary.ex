@@ -26,9 +26,12 @@ defmodule Joseph.Dictation.Vocabulary do
   # Names that come up in any conversation with Joseph.
   @builtin ~w(Joseph LiveView Phoenix Elixir NixOS nixos-rebuild systemd tailnet Claude Fable Opus Sonnet Haiku)
 
-  # Whisper reads at most 224 tokens of prompt. Names cost more tokens per
-  # letter than prose, so this keeps well under.
-  @max_prompt 600
+  # Whisper reads at most 224 tokens of prompt and keeps the end of a
+  # longer one, which would lose the terms that matter most. Names cost two
+  # or three letters a token, so 380 letters stays well under. Measured
+  # with whisper-server 1.9.5: 588 letters of identifier-like names were
+  # already too many.
+  @max_prompt 380
 
   @open ~w(queued starting running waiting_input idle)
 
@@ -92,26 +95,40 @@ defmodule Joseph.Dictation.Vocabulary do
 
   @doc """
   Whisper's initial prompt for `context`: one sentence that names the
-  terms, cut to fit.
+  terms, most likely first, with as many as fit. Terms that look like
+  identifiers (`a_b`, paths, hashes, names with several hyphens such as
+  branch names) are left out: they pull Whisper towards writing hyphens.
   """
   def prompt(context \\ %{}) do
     # The sentence names Joseph already.
-    case Enum.reject(terms(context), &(String.downcase(&1) == "joseph")) do
-      [] ->
-        ""
+    terms =
+      context
+      |> terms()
+      |> Enum.reject(&(String.downcase(&1) == "joseph" or identifier?(&1)))
 
-      terms ->
-        {kept, _length} =
-          Enum.reduce_while(terms, {[], 0}, fn term, {kept, length} ->
-            length = length + String.length(term) + 2
+    {kept, _length} =
+      Enum.reduce(terms, {[], 0}, fn term, {kept, length} ->
+        longer = length + String.length(term) + 2
+        if longer > @max_prompt, do: {kept, length}, else: {[term | kept], longer}
+      end)
 
-            if length > @max_prompt,
-              do: {:halt, {kept, length}},
-              else: {:cont, {[term | kept], length}}
-          end)
-
-        "A message to Joseph about " <> Enum.join(Enum.reverse(kept), ", ") <> "."
+    case kept do
+      [] -> ""
+      kept -> "A message to Joseph about " <> Enum.join(Enum.reverse(kept), ", ") <> "."
     end
+  end
+
+  @doc "Whether a term looks like an identifier rather than a word or a name."
+  def identifier?(term) do
+    String.length(term) > 40 or
+      String.contains?(term, ["_", "/", "\\", "@", "=", "#", "<", ">"]) or
+      Enum.any?(String.split(term), fn word ->
+        length(String.split(word, "-")) > 3 or
+          (not String.contains?(term, " ") and length(String.split(word, "-")) > 2) or
+          Regex.match?(~r/^[0-9a-f]{7,}$/i, word) or
+          (Regex.match?(~r/[a-z][0-9]|[0-9][a-z]/i, word) and
+             not Regex.match?(~r/^[A-Za-z]+[0-9.]*$/, word))
+      end)
   end
 
   defp open_tasks do

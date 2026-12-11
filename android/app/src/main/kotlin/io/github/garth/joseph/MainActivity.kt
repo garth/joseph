@@ -178,6 +178,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        // A page waiting on Android's microphone dialog is answered, or its
+        // getUserMedia would never settle after a rotation.
+        listening?.deny()
+        listening = null
         chooser?.onReceiveValue(null)
         chooser = null
         web.destroy()

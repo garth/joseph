@@ -55,6 +55,26 @@ defmodule Joseph.Dictation do
     Keyword.merge(defaults, Application.get_env(:joseph, :dictation, []))
   end
 
+  @doc """
+  The correction backend in effect: `"off"`, `"matcher"` or `"local"`.
+  `"local"`, the default, needs the local model's address, and is `"off"`
+  without one. The correction pass itself comes in phase B of #70.
+  """
+  def correction do
+    config = config()
+
+    case config[:correction] do
+      "local" ->
+        if is_binary(config[:llm_url]) and config[:llm_url] != "", do: "local", else: "off"
+
+      "matcher" ->
+        "matcher"
+
+      _ ->
+        "off"
+    end
+  end
+
   @doc "Whether dictation is set up on this server."
   def enabled?, do: is_binary(config()[:whisper_url]) and config()[:whisper_url] != ""
 
@@ -77,18 +97,31 @@ defmodule Joseph.Dictation do
 
       true ->
         prompt = Vocabulary.prompt(context)
-        GPU.run(:final, fn -> Whisper.transcribe(pcm, prompt) end)
+        # The wait in the queue counts too: a minute more than Whisper's own.
+        GPU.run(:final, fn -> Whisper.transcribe(pcm, prompt) end, Whisper.timeout(pcm) + 60_000)
     end
   end
 
-  # Under a third of a second, or no sample louder than about -36 dBFS.
-  @quiet 500
+  # Under a third of a second, or fewer than three 20 ms windows louder
+  # than about -40 dBFS (root mean square): a click or two is still
+  # silence, and a single word has many more.
+  @quiet 330
+  @window 640
+  @loud_windows 3
   defp silent?(pcm) when byte_size(pcm) < div(@bytes_per_second, 3), do: true
-  defp silent?(pcm), do: peak(pcm, 0) < @quiet
+  defp silent?(pcm), do: loud_windows(pcm, 0) < @loud_windows
 
-  defp peak(<<sample::little-signed-16, rest::binary>>, max) do
-    if abs(sample) >= @quiet, do: abs(sample), else: peak(rest, max(abs(sample), max))
+  defp loud_windows(_pcm, @loud_windows), do: @loud_windows
+
+  defp loud_windows(<<window::binary-size(@window), rest::binary>>, count),
+    do: loud_windows(rest, if(rms(window) >= @quiet, do: count + 1, else: count))
+
+  defp loud_windows(_rest, count), do: count
+
+  defp rms(window) do
+    sum =
+      for <<sample::little-signed-16 <- window>>, reduce: 0, do: (acc -> acc + sample * sample)
+
+    :math.sqrt(sum / div(byte_size(window), 2))
   end
-
-  defp peak(_rest, max), do: max
 end

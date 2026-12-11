@@ -134,7 +134,6 @@ defmodule JosephWeb.ComposerComponents do
         type="button"
         id={"#{@id}-mic"}
         data-dictation-button
-        aria-pressed="false"
         aria-label="Dictate"
         title="Dictate: tap, or hold to talk"
         class={[

@@ -786,3 +786,8 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
 @media (prefers-reduced-motion: no-preference) {
   .dictation-button { transition: box-shadow 90ms linear, background-color 150ms; }
 }
+/* With less motion the ring does not move with the level: the red button
+   and the stop icon say it is listening. */
+@media (prefers-reduced-motion: reduce) {
+  .dictation:is([data-state="listening"], [data-state="starting"]) .dictation-button { box-shadow: none; }
+}

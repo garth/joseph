@@ -106,6 +106,38 @@ defmodule Joseph.Dictation.LiveTest do
     assert Enum.sum(shares) / length(shares) >= 0.8
   end
 
+  test "a full prompt still keeps its first terms", %{device: device} do
+    audio = System.fetch_env!("JOSEPH_TEST_DICTATION_AUDIO")
+
+    names =
+      ~w(vdirsyncer Kubernetes Grafana Prometheus Terraform Ansible Jenkins Elasticsearch Kibana Logstash
+      Cassandra MongoDB PostgreSQL Redis RabbitMQ Kafka Zookeeper Consul Vault Nomad Traefik Caddy Nginx HAProxy
+      Varnish Memcached Sentry Datadog Splunk Grafana Loki Tempo Mimir Thanos Cortex Jaeger Zipkin Envoy Istio
+      Linkerd Cilium Calico Flannel Weave Rancher Portainer Harbor Quay Gitea Forgejo Woodpecker Drone)
+
+    path = Path.join(Joseph.Vault.dir(:dictation), "glossary.md")
+    File.write!(path, Enum.map_join(names, "\n", &"- #{&1}"))
+
+    prompt = Joseph.Dictation.Vocabulary.prompt()
+    assert String.length(prompt) > 350
+    assert prompt =~ "about vdirsyncer,"
+
+    <<"RIFF", _::little-32, "WAVE", chunks::binary>> = File.read!(Path.join(audio, "W6.wav"))
+    {:ok, socket} = connect(UserSocket, %{})
+
+    {:ok, _reply, channel} =
+      subscribe_and_join(socket, DictationChannel, "dictation:long", %{
+        "token" => DictationChannel.token(device.id)
+      })
+
+    frames = Joseph.DictationHelpers.frames(data(chunks))
+    for frame <- frames, do: push(channel, "audio", {:binary, frame})
+    push(channel, "stop", %{"last" => length(frames) - 1})
+    assert_push "final", %{text: text}, 60_000
+    IO.puts("full prompt (#{String.length(prompt)} letters): #{text}")
+    assert text =~ "vdirsyncer"
+  end
+
   defp wait_until(fun) do
     unless fun.() do
       Process.sleep(5)
