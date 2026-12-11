@@ -161,6 +161,8 @@ defmodule Joseph.Terminal do
 
   @impl true
   def init(session_id) do
+    Logger.metadata(session_id: session_id)
+
     with %Sessions.Session{} = session <- Sessions.get_session(session_id),
          true <- Tmux.alive?(session) do
       port =
