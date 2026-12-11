@@ -6,9 +6,15 @@
 //
 // A tap starts dictation and a second tap stops it. Holding the button
 // for longer than HOLD_MS is push-to-talk: letting go stops it. A press
-// the browser cancels is not a letting go: on Android, Chrome seems to
-// end a hold after a few seconds with the finger still down
-// (assets/js/press.js).
+// the browser cancels is not a letting go (assets/js/press.js). On Android,
+// Chromium cancels the touches of a window that loses focus, even for a
+// moment with the finger still down, and then tells the page nothing more
+// of that touch, not even its end. An accessibility service that reads the
+// clipboard does that by taking the focus with a window of one pixel. The
+// Android app holds such a loss back until the finger lifts, and if a touch
+// is cancelled all the same it says when the finger leaves the screen
+// (watchRelease in assets/js/android.js). In Chrome nothing tells the page,
+// and the panel says to tap to stop.
 // Escape, or a tap while it transcribes, throws the dictation away.
 //
 // On a touch screen a panel over the box says which of the two it is
@@ -39,7 +45,7 @@
 import {userSocket} from "./user_socket.js"
 import {frame, insertText, clock, RATE} from "./pcm.js"
 import {WORKLET} from "./capture_worklet.js"
-import {inApp} from "./android.js"
+import {inApp, watchRelease, unwatchRelease} from "./android.js"
 import {follow, intact, replace, undo, retyped} from "./segment.js"
 import {panelText} from "./dictation_panel.js"
 import {pressEnd} from "./press.js"
@@ -162,6 +168,7 @@ export const Dictation = {
     this.button.addEventListener("pointerdown", event => {
       this.note("pointerdown")
       if (event.button !== 0) return
+      this.forgetLift()
       this.pressedAt = performance.now()
       this.startedByPress = false
       this.liftPending = false
@@ -197,34 +204,45 @@ export const Dictation = {
       // After a cancel the finger is still down, and the press goes on.
       if (!waitForLift) this.pressedAt = null
       this.liftPending = waitForLift
+      // The Android app sees the finger leave even when the page does not.
+      if (kind === "cancel" && waitForLift) this.watchLift()
       if (mode !== this.mode) {
         this.mode = mode
         this.updatePanel()
       }
       if (action === "stop") {
         rememberHeld()
-        this.stop(kind === "lift" ? "lift" : "release")
+        this.stop(event.type === "app-release" ? "app-release" : kind === "lift" ? "lift" : "release")
       } else if (action === "stopWhenListening") {
         this.stopWhenListening = true
       }
     }
     this.button.addEventListener("pointerup", event => ended("up", event))
-    // The browser took the pointer away. Chrome on Android seems to do this
-    // a few seconds into a hold while the finger is still down, so it is not
-    // a release: the recording goes on, and the finger leaving the screen
-    // (touchend, which still comes) ends it. If that does not come either,
-    // the panel says to tap to stop.
+    // The browser took the pointer away, which is not a release: on Android
+    // it does so when the window loses focus for a moment with the finger
+    // still down. The recording goes on, and the finger leaving the screen
+    // ends it: touchend, when the browser still reports it, or the Android
+    // app's word. If neither comes, the panel says to tap to stop.
     this.button.addEventListener("pointercancel", event => ended("cancel", event))
     this.button.addEventListener("touchend", event => ended("lift", event), {passive: true})
+    // The whole touch was cancelled: no touchend will come. Only the
+    // Android app can still say when the finger lifts.
     this.button.addEventListener(
       "touchcancel",
       event => {
         this.note(event.type)
         this.liftPending = false
-        this.pressedAt = null
+        if (!this.watchingLift) this.pressedAt = null
       },
       {passive: true}
     )
+    // The app says the finger has left the screen.
+    this.appLifted = () => {
+      if (!this.watchingLift) return
+      this.watchingLift = false
+      this.liftPending = true
+      ended("lift", {type: "app-release"})
+    }
 
     if (this.panel) {
       this.panelStop = this.panel.querySelector("[data-dictation-panel-stop]")
@@ -292,6 +310,19 @@ export const Dictation = {
 
   box() {
     return document.getElementById(this.el.dataset.box)
+  },
+
+  // Asks the Android app to say when the finger of a cancelled press
+  // leaves the screen.
+  watchLift() {
+    this.watchingLift = watchRelease(this.appLifted)
+    if (this.watchingLift) this.note("watch-release")
+  },
+
+  forgetLift() {
+    if (!this.watchingLift) return
+    this.watchingLift = false
+    unwatchRelease(this.appLifted)
   },
 
   setState(state) {
@@ -557,6 +588,7 @@ export const Dictation = {
   stop(why) {
     if (this.state !== "listening") return
     this.note(`stop-${why}`)
+    this.forgetLift()
     window.clearInterval(this.tick)
     buzz(10)
     if (this.time) this.time.textContent = ""
@@ -817,6 +849,7 @@ export const Dictation = {
   // Everything of this dictation goes, its audio first.
   abandon() {
     this.attempt = null
+    this.forgetLift()
     this.clearTimers()
     clearLive(this.live)
     this.release()

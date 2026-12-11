@@ -57,6 +57,9 @@ import java.time.format.DateTimeFormatter
  *   * Downloads are saved by the app itself (see [Downloads]).
  *   * The server's pages may use the microphone, for dictation. Android
  *     asks the user the first time.
+ *   * A touch is not cancelled when another window takes the focus for a
+ *     moment, so a hold on the microphone lasts until the finger lifts
+ *     (see [TouchFocus]).
  *
  * Whom the app trusts is in the network security configuration, which the
  * build writes from the server's address and its CA (app/build.gradle.kts).
@@ -64,7 +67,7 @@ import java.time.format.DateTimeFormatter
 class MainActivity : ComponentActivity() {
     private val server = Server(BuildConfig.SERVER_URL)
 
-    private lateinit var web: WebView
+    private lateinit var web: PageView
     private lateinit var unreachable: View
     private lateinit var unreachableDetail: TextView
 
@@ -114,7 +117,7 @@ class MainActivity : ComponentActivity() {
         window.isNavigationBarContrastEnforced = false
         super.onCreate(savedInstanceState)
 
-        web = WebView(this)
+        web = PageView(this, ::released)
         unreachable = unreachableView()
         val root = FrameLayout(this).apply {
             addView(web, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
@@ -217,7 +220,9 @@ class MainActivity : ComponentActivity() {
     }
 
     // What the page says: "hello" when it has loaded and again when a
-    // message box is ready, and "taken" when it has a share's contents.
+    // message box is ready, "taken" when it has a share's contents, and
+    // "watch-release" when it has lost a touch that is still going on (a
+    // hold on the microphone) and wants to hear when it ends.
     private fun heard(data: String?, reply: JavaScriptReplyProxy) {
         val message = try {
             JSONObject(data ?: return)
@@ -230,7 +235,16 @@ class MainActivity : ComponentActivity() {
                 offer()
             }
             "taken" -> if (message.optString("id") == share?.id) share = null
+            "watch-release" -> {
+                page = reply
+                web.watchRelease()
+            }
         }
+    }
+
+    // The touch the page watched has ended.
+    private fun released() {
+        page?.postMessage(JSONObject().put("type", "released").toString())
     }
 
     // A share from another app waits until a page takes it. The page may
