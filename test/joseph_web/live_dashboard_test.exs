@@ -46,6 +46,20 @@ defmodule JosephWeb.LiveDashboardTest do
     assert html =~ "joseph.sessions.count"
   end
 
+  test "the OS Data page shows the host's CPU, memory and disks", %{conn: conn} do
+    {:ok, _view, html} = live(conn, "/dashboard/live/os_mon")
+    assert html =~ "CPU"
+    assert html =~ "Memory"
+    refute html =~ "OS Data is not enabled"
+  end
+
+  test "the Ecto Stats page shows Joseph's database", %{conn: conn} do
+    {:ok, _view, html} = live(conn, "/dashboard/live/ecto_stats?nav=table_size")
+    assert html =~ "Joseph.Repo"
+    assert html =~ "sessions"
+    refute html =~ "No Ecto repository"
+  end
+
   test "no page can kill a process or log requests", %{conn: conn} do
     pid = Phoenix.LiveDashboard.PageBuilder.encode_pid(self())
     {:ok, view, _html} = live(conn, "/dashboard/live/processes?info=#{pid}")

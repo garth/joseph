@@ -273,6 +273,26 @@ defmodule JosephWeb.SettingsLive do
             </li>
           </ul>
         </section>
+
+        <section id="server-status-section" class="glass glass-card p-5">
+          <.link
+            href={~p"/dashboard/live"}
+            id="settings-server-status"
+            class="group -m-2 flex items-center gap-3 rounded-xl p-2 transition hover:bg-fill focus-visible:outline-2 focus-visible:outline-primary"
+          >
+            <.icon name="hero-cpu-chip" class="size-5 shrink-0 text-ink-faint" />
+            <span class="min-w-0">
+              <span class="block text-sm font-bold">Server status</span>
+              <span class="block text-sm text-ink-muted">
+                CPU, memory and disks, the processes inside the server, the database and its metrics.
+              </span>
+            </span>
+            <.icon
+              name="hero-chevron-right-mini"
+              class="ml-auto size-5 shrink-0 text-ink-faint transition group-hover:translate-x-0.5 motion-reduce:transition-none"
+            />
+          </.link>
+        </section>
       </div>
     </Layouts.app>
     """
