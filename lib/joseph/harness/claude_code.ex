@@ -430,7 +430,8 @@ defmodule Joseph.Harness.ClaudeCode do
   # status line command, so every agent gets one that saves it in the
   # session's runtime folder for `Joseph.Usage.ClaudeCode` and prints
   # nothing. It takes the place of the user's own status line for these
-  # agents. Without jq there is none, and the usage page says so.
+  # agents. Without jq there is none, and the usage panel and
+  # `get_usage` say so (`Joseph.Usage.current/1`).
   defp status_line(settings, context) do
     command =
       if Joseph.Usage.enabled?(),

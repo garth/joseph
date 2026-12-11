@@ -11,5 +11,10 @@ defmodule Joseph.Usage.Sample do
     field :resets_at, :utc_datetime
     field :observed_at, :utc_datetime_usec
     field :source, :string
+    # The account the harness had when the sample was taken (nil when no
+    # source has named one), and its generation: a change of account or
+    # plan starts a new one.
+    field :account, :string
+    field :generation, :integer, default: 0
   end
 end

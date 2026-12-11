@@ -11,7 +11,7 @@ The words this guide uses:
 
 ## What it needs
 
-- tmux and git on the `PATH` of the server, and jq for the usage page's Claude figures.
+- tmux and git on the `PATH` of the server, and jq for the usage panel's Claude figures.
 - Claude Code, installed and logged in for the user the server runs as. Workers run as that user, with that user's tools, files and logins.
 - Optionally, OpenAI's Codex CLI, installed and logged in (`codex login`) for the same user. The server offers it as a second harness when it finds `codex` on its `PATH`. See [Codex](#codex).
 - A browser. Notifications also need the app to be reached over HTTPS, or from `localhost`.
@@ -389,15 +389,17 @@ The task's page in the web app does not show this log. It shows the terminal and
 
 ### Plan usage
 
-The **Usage** page (the chart icon in the header) shows how much of each plan's allowance is used: the Claude subscription behind Claude Code and the ChatGPT plan behind Codex. Each window or model limit has a row with a meter, the share used, when it resets and how old the figure is. The tick on a meter marks where an even pace through the window would be now. Joseph reads the same figures with its `get_usage` tool.
+The chart icon in the header opens the **Usage** panel over whatever page you are on. On a wide screen it hangs under the icon; on a phone it comes up from the bottom as a sheet. The icon, Esc, a click or tap outside the panel and its close button all close it, and the focus goes back to the icon. While it is open it follows new figures as they arrive. The address `/usage` opens it over the dashboard.
+
+The panel shows how much of each plan's allowance is used: the Claude subscription behind Claude Code and the ChatGPT plan behind Codex. Each window or model limit has a row with a meter, the share used, when it resets and how old the figure is. The tick on a meter marks where an even pace through the window would be now. Joseph reads the same figures with its `get_usage` tool.
 
 Each row comes from one source, and nothing is blended:
 
-- Claude's five-hour and weekly windows come from Claude Code's status line input, which is documented. Every agent the server starts gets a status line command that saves only those figures, readable by the server's user alone, in the session's runtime folder, and prints nothing, so these agents show no status line of their own. The command needs jq. Figures arrive once an agent has had a reply.
-- Each Claude model's own weekly limit (Fable, Opus) comes from Anthropic's OAuth usage endpoint, which is not documented; Omarchy reads it the same way. The server reads Claude Code's access token from `.credentials.json` in Claude Code's folder (`CLAUDE_CONFIG_DIR`, or `~/.claude`) and asks at most every 15 minutes. It never writes the file or refreshes the token, and the token is never stored or logged. When the token has lapsed the page says **Paused** until Claude Code runs again and renews it, and when the sign-in has expired it says **Sign-in expired**: run `claude auth login` as the server's user. When Anthropic turns checks away (429), or the endpoint changes shape, the last figures stay, marked stale.
-- Codex's five-hour and weekly windows come from one long-lived `codex app-server`, asked every five minutes with `account/rateLimits/read` (experimental in Codex 0.177). If it dies it is started again at the next poll. The page warns when Codex says the account may not use its plan now.
+- Claude's five-hour and weekly windows come from Claude Code's status line input, which is documented. Every agent the server starts gets a status line command that saves only those figures, readable by the server's user alone, in the session's runtime folder, and prints nothing, so these agents show no status line of their own. When the figures have not changed it touches the file, so the age shown is when Claude Code last gave them. The command needs jq; without it the panel and `get_usage` say so. Figures arrive once an agent has had a reply.
+- Each Claude model's own limits (such as Fable's weekly limit) come from Anthropic's OAuth usage endpoint, which is not documented; Omarchy reads it the same way. A model with a five-hour and a weekly limit gets a row for each, and a limit of a length the server does not know, such as a monthly one, is left out. The server reads Claude Code's access token from `.credentials.json` in Claude Code's folder (`CLAUDE_CONFIG_DIR`, or `~/.claude`), which must be a regular file or a link to one, and asks at most every 15 minutes. It never writes the file or refreshes the token, and the token is never stored or logged. The time of the next check is kept in the database, so a restart does not ask sooner than 15 minutes after the last check, or sooner than Anthropic's Retry-After. With no Claude sign-in on the server the panel says so in a quiet note. When the token has lapsed it says **Paused** until Claude Code runs again and renews it, and when the sign-in has expired it says **Sign-in expired**: run `claude auth login` as the server's user. When Anthropic turns checks away (429), or the endpoint changes shape, the last figures stay, marked stale.
+- Codex's five-hour and weekly windows come from one long-lived `codex app-server`, asked every five minutes with `account/rateLimits/read` (experimental in Codex 0.177). It runs in a folder of the server's own under the runtime location, and a hung app server holds up none of Claude's checks. If it dies it is started again at the next poll. The panel warns when Codex says the account may not use its plan now.
 
-When a source names another account or plan, that harness's figures are cleared and start afresh. Every reading is also kept for 30 days in `usage_samples`, for the burn rate planned next. `JOSEPH_USAGE=0` turns all of it off.
+When a source names another account or plan, that harness's figures are cleared and start afresh. Every reading is also kept for 30 days in `usage_samples`, for the burn rate planned next, with the account and a generation number that goes up at each change of account or plan, so that two accounts' figures are never read as one series. A figure that has not changed is kept as a sample at most every five minutes. `JOSEPH_USAGE=0` turns all of it off.
 
 ### The terminal
 
@@ -680,8 +682,8 @@ In each case the run is in the log and on the Schedules page, and the next run c
 | `/` | The dashboard: the conversation with Joseph, requests for your decision and the task list. |
 | `/sessions/<id>` | One session's page: its terminal, log and files. Joseph's own session has one too. |
 | `/schedules` | The schedules. |
+| `/usage` | Opens the usage panel over the dashboard (see [Plan usage](#plan-usage)). |
 | `/memory` | What Joseph remembers, for itself and for each repository. |
-| `/usage` | How much of each plan's allowance is used (see [Plan usage](#plan-usage)). |
 | `/settings` | Notifications, the password, harness, model and effort, how much you hear of tasks' progress, the memory switch, and logged-in browsers. |
 | `/login` | The login page. |
 | `/files/<session id>/<file>` | A file a task put out. |

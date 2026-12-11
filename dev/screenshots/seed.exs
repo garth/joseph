@@ -358,8 +358,8 @@ usage = fn harness, source, observed, windows, extra ->
 end
 
 usage.("claude-code", "usage_api", 6, [
-  {"model:fable", "Fable weekly", 10_080, 82.0, 76 * 60},
-  {"model:opus", "Opus weekly", 10_080, 23.0, 76 * 60}
+  {"model:fable:10080", "Fable weekly", 10_080, 82.0, 76 * 60},
+  {"model:opus:10080", "Opus weekly", 10_080, 23.0, 76 * 60}
 ], %{account: "demo-claude", plan: "Max 20x"})
 
 usage.("claude-code", "status_line", 1, [

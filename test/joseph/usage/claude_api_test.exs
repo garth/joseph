@@ -2,6 +2,7 @@ defmodule Joseph.Usage.ClaudeApiTest do
   use Joseph.DataCase
 
   import ExUnit.CaptureLog
+  import Phoenix.LiveViewTest, only: [render_component: 2]
   import Joseph.SessionHelpers
 
   alias Joseph.MCP.Tools
@@ -66,13 +67,13 @@ defmodule Joseph.Usage.ClaudeApiTest do
     # model: only Fable and Opus are taken.
     assert [
              %{
-               window: "model:fable",
+               window: "model:fable:10080",
                label: "Fable weekly",
                percent: 100.0,
                minutes: 10_080,
                resets_at: fable
              },
-             %{window: "model:opus", label: "Opus weekly", percent: 41.0}
+             %{window: "model:opus:10080", label: "Opus weekly", percent: 41.0}
            ] = reading.windows
 
     assert fable == ~U[2026-12-14 02:00:00Z]
@@ -88,11 +89,6 @@ defmodule Joseph.Usage.ClaudeApiTest do
       Jason.encode!(
         update_in(good, ["limits"], fn [a, b | rest] ->
           [a, b |> Map.put("percent_precise", "a lot") |> Map.delete("percent") | rest]
-        end)
-      ),
-      Jason.encode!(
-        update_in(good, ["limits"], fn [a, b | rest] ->
-          [a, b |> Map.put("group", "fortnightly") |> Map.put("kind", "fortnight_scoped") | rest]
         end)
       ),
       Jason.encode!(
@@ -147,13 +143,91 @@ defmodule Joseph.Usage.ClaudeApiTest do
     assert ClaudeApi.fetch(credentials: path) == {:error, :sign_in_expired}
 
     write_login(path, %{"accessToken" => nil})
-    assert ClaudeApi.fetch(credentials: path) == {:error, :signed_out}
+    assert ClaudeApi.fetch(credentials: path) == {:error, :not_signed_in}
+
+    write_login(path, %{"expiresAt" => "tomorrow"})
+    assert ClaudeApi.fetch(credentials: path) == {:error, :unexpected_shape}
 
     File.write!(path, "{\"claudeAiOauth\": ")
     assert ClaudeApi.fetch(credentials: path) == {:error, :not_json}
 
     File.rm!(path)
-    assert ClaudeApi.fetch(credentials: path) == {:error, :signed_out}
+    assert ClaudeApi.fetch(credentials: path) == {:error, :not_signed_in}
+  end
+
+  test "a FIFO or a folder in place of the credentials is refused unread",
+       %{credentials: path, tmp_dir: dir} do
+    Req.Test.stub(ClaudeApi, fn _conn -> flunk("asked without a regular file") end)
+
+    File.rm!(path)
+    {_, 0} = System.cmd("mkfifo", [path])
+    # A read of a FIFO with no writer would wait for ever.
+    task = Task.async(fn -> ClaudeApi.fetch(credentials: path) end)
+    assert Task.await(task, 2_000) == {:error, :unreadable}
+
+    File.rm!(path)
+    File.mkdir_p!(path)
+    assert ClaudeApi.fetch(credentials: path) == {:error, :unreadable}
+
+    # A link to a regular file is followed.
+    File.rmdir!(path)
+    real = Path.join(dir, "real.json")
+    write_login(real, %{"expiresAt" => System.system_time(:millisecond) + @hour})
+    File.ln_s!(real, path)
+    answer()
+    assert {:ok, _reading} = ClaudeApi.fetch(credentials: path)
+  end
+
+  test "no sign-in is a quiet note, not an expired one", %{credentials: path} do
+    File.rm!(path)
+    Collector.collect_claude_api(credentials: path)
+
+    assert [%{annotations: [%{kind: :not_signed_in, message: "Not signed in with Claude" <> _}]}] =
+             Usage.current()
+  end
+
+  test "a model's limits are keyed by their length, and unknown lengths are passed over",
+       %{credentials: path} do
+    long = String.duplicate("Fable ", 20)
+
+    limits = [
+      %{
+        "kind" => "session_scoped",
+        "group" => "session",
+        "percent" => 12,
+        "resets_at" => "2026-12-11T16:00:00+00:00",
+        "scope" => %{"model" => %{"display_name" => "Fable"}}
+      },
+      %{
+        "kind" => "weekly_scoped",
+        "group" => "weekly",
+        "percent" => 70,
+        "resets_at" => "2026-12-14T02:00:00+00:00",
+        "scope" => %{"model" => %{"display_name" => "Fable"}}
+      },
+      %{
+        "kind" => "monthly_scoped",
+        "group" => "monthly",
+        "percent" => 3,
+        "resets_at" => "2026-12-31T00:00:00+00:00",
+        "scope" => %{"model" => %{"display_name" => "Fable"}}
+      },
+      %{
+        "kind" => "weekly_scoped",
+        "group" => "weekly",
+        "percent" => 5,
+        "resets_at" => nil,
+        "scope" => %{"model" => %{"display_name" => long}}
+      }
+    ]
+
+    answer(200, Jason.encode!(%{"limits" => limits}))
+    assert {:ok, %{windows: [session, weekly, other]}} = ClaudeApi.fetch(credentials: path)
+
+    assert %{window: "model:fable:300", label: "Fable 5-hour", percent: 12.0} = session
+    assert %{window: "model:fable:10080", label: "Fable weekly", percent: 70.0} = weekly
+    assert String.length(other.label) <= 40 + String.length(" weekly")
+    assert String.length(other.model) <= 40
   end
 
   test "a failure keeps the last figures, marked stale, and says why", %{credentials: path} do
@@ -164,7 +238,7 @@ defmodule Joseph.Usage.ClaudeApiTest do
     assert {:error, {:rate_limited, 0}} = Collector.collect_claude_api(credentials: path)
 
     [claude] = Usage.current()
-    assert [%{window: "model:fable", percent: 100.0, stale: true}, _opus] = claude.windows
+    assert [%{window: "model:fable:10080", percent: 100.0, stale: true}, _opus] = claude.windows
 
     assert [%{kind: :error, message: "Anthropic is turning usage checks away" <> _}] =
              claude.annotations
@@ -233,7 +307,15 @@ defmodule Joseph.Usage.ClaudeApiTest do
 
     {:ok, tool} = Tools.call(coordinator, "get_usage", %{})
 
-    for text <- [log, stored, Jason.encode!(tool), inspect(Usage.current())] do
+    panel =
+      render_component(JosephWeb.UsageComponent, %{
+        id: "usage-menu",
+        open: true
+      })
+
+    assert panel =~ "Fable weekly"
+
+    for text <- [log, stored, Jason.encode!(tool), inspect(Usage.current()), panel] do
       refute text =~ "NEVER-SHOW-THIS-TOKEN"
       refute text =~ "ALSO-SECRET"
     end

@@ -6,9 +6,10 @@ defmodule Joseph.Usage.ClaudeCode do
   agent gets the command `status_line_command/2`, which keeps only the
   top-level `rate_limits` of its input with `jq`, saves it as
   `status-line.json` (mode 0600) in the session's runtime folder and
-  prints nothing. It writes only when the figures change, so the file's
-  time is when they were new. When `jq` fails it removes the file and
-  leaves `status-line.error`, which `read_status_lines/1` reports.
+  prints nothing. It writes the file when the figures change and touches
+  it when they do not, so the file's time is when Claude Code last gave
+  them, which is how fresh they are. When `jq` fails it removes the file
+  and leaves `status-line.error`, which `read_status_lines/1` reports.
 
   A read gives `{:ok, reading}` for `Joseph.Usage.record/1`, `:none` when
   there is nothing yet, or `{:error, kind}`. A reading with any part that
@@ -38,8 +39,9 @@ defmodule Joseph.Usage.ClaudeCode do
   @doc """
   The command for Claude Code's `statusLine` setting, or nil without `jq`.
   It writes `{"rate_limits":...}` to `dir` under another name first, then
-  renames it, so a reader never sees half a file, and makes a file it
-  leaves unchanged 0600 too. It prints nothing, so no status line shows.
+  renames it, so a reader never sees half a file. A file whose figures
+  are unchanged is made 0600 too and touched. It prints nothing, so no
+  status line shows.
   """
   def status_line_command(dir, jq \\ jq())
   def status_line_command(_dir, nil), do: nil
@@ -53,7 +55,7 @@ defmodule Joseph.Usage.ClaudeCode do
       "{ rm -f \"$f\"; echo jq > \"$e\"; exit 0; }; " <>
       "[ -n \"$r\" ] || exit 0; " <>
       "rm -f \"$e\"; " <>
-      "if [ \"$r\" = \"$(cat \"$f\" 2>/dev/null)\" ]; then chmod 600 \"$f\"; exit 0; fi; " <>
+      "if [ \"$r\" = \"$(cat \"$f\" 2>/dev/null)\" ]; then chmod 600 \"$f\"; touch \"$f\"; exit 0; fi; " <>
       "t=\"$f.$$\"; printf '%s\\n' \"$r\" > \"$t\" && chmod 600 \"$t\" && mv -f \"$t\" \"$f\""
   end
 
