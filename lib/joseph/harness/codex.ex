@@ -1,0 +1,514 @@
+defmodule Joseph.Harness.Codex do
+  @moduledoc """
+  Runs OpenAI's Codex CLI in tmux.
+
+  Codex is started in its interactive terminal UI, as Claude Code is, and
+  everything Joseph needs is passed on the command line as `-c`
+  overrides (see `Joseph.Harness.Codex.Config`), so nothing is written to
+  the user's own Codex configuration:
+
+    * the joseph MCP server, `joseph mcp`, whose tools need no approval.
+      It is given the session's token and socket by name (`env_vars`), from
+      the environment tmux starts Codex with, so the token is never on a
+      command line
+    * hooks that run `joseph signal` at turn boundaries: `SessionStart`
+      (`ready`), `UserPromptSubmit` (`turn_started`) and `Stop`
+      (`turn_ended`), and `PermissionRequest`, which runs
+      `joseph permission` as Claude Code's hook of that name does.
+      Codex runs hooks it has not been told to trust only with
+      `--dangerously-bypass-hook-trust`, so the adapter passes that flag
+    * the instructions, as `developer_instructions`
+    * the working directory, marked as trusted, so Codex does not ask
+    * `--no-daemon`, so that the agent, its hooks and its MCP server all
+      run in the tmux session with the session's environment, and end
+      with it
+
+  Codex chooses its own thread ID, and reports it with every hook. The
+  adapter starts a session with a provisional ID (`pending-` and a UUID)
+  and `native_session_id/2` gives the real one from the first hook, which
+  is what `codex resume` takes later.
+
+  A turn that fails, on a usage limit, a rate limit or a model the
+  account cannot use, runs no `Stop` hook. Codex does run
+  `PostModelRequest` after each request to the model, with `status`
+  `failed` and the error, and retries some errors before it gives up. So
+  a failed request runs a small script that waits a moment and sends the
+  signal `model_failed` (twice, a few seconds apart, in the background).
+  `signal/3` looks in the rollout for the end of that turn: if the turn
+  ended in an error it becomes `turn_failed`, with Codex's kind of error
+  (`codex_error_info`) and its text; while Codex is still retrying it is
+  dropped.
+
+  Workers run in Codex's `workspace-write` sandbox with network access,
+  and with the session's files folder and, in a git worktree, the
+  repository's git folder writable too. Approvals are `on-request` and
+  are decided by Codex's automatic reviewer (`approvals_reviewer =
+  "auto_review"`), Codex's counterpart of Claude Code's `auto` mode. What
+  still reaches a person goes to the server through the `PermissionRequest`
+  hook. All of this can be changed in the configuration below.
+
+  Joseph's own agent (the role `:coordinator`) runs in the `read-only`
+  sandbox with approvals `never`, Codex's shell, web search, image,
+  browser, app and subagent tools switched off, and no MCP server but
+  Joseph's own that the adapter adds.
+
+  A message for an agent in the middle of a turn is typed into its prompt
+  (`interject/2`), and Codex gives it to the agent at its next step. It is
+  held back while the screen shows anything but the empty prompt (see
+  `Joseph.Harness.Codex.Screen`).
+
+  What is in use is read from the last `turn_context` in the rollout,
+  where Codex writes the model and the effort of each turn. With no
+  effort there, the model's default effort from Codex's model catalogue
+  is in use.
+
+  Configuration, under `config :joseph, Joseph.Harness.Codex`:
+
+    * `:command` is the Codex command (default `codex`)
+    * `:home` is Codex's folder, when it is not `CODEX_HOME` or `.codex`
+      in the home directory
+    * `:models` are the model names a session may ask for. Without it,
+      they are the models Codex's own catalogue lists for the account
+      (`models_cache.json`). A name beginning `gpt-` or `codex-` is always
+      allowed, since Codex checks it at the first turn
+    * `:efforts` are the effort levels a session may ask for. Without it,
+      the levels the catalogue's models take, or `low`, `medium`, `high`
+      and `xhigh`
+    * `:sandbox` (default `workspace-write`), `:approval_policy` (default
+      `on-request`), `:approvals_reviewer` (default `auto_review`; `nil`
+      leaves it to Codex) and `:network_access` (default `true`) are for
+      workers
+    * `:args` are extra arguments added to every launch
+  """
+
+  @behaviour Joseph.Harness
+
+  import Kernel, except: [send: 2]
+
+  alias Joseph.Harness.Codex.{Config, Screen, Transcript}
+  alias Joseph.Harness.Tmux
+  alias Joseph.Paths
+
+  # Codex hook events and the signal each one sends.
+  @hooks %{
+    "SessionStart" => "ready",
+    "UserPromptSubmit" => "turn_started",
+    "Stop" => "turn_ended"
+  }
+
+  # Codex's own tools that Joseph's agent is not given.
+  @coordinator_features ~w(shell_tool unified_exec apps browser_use browser_use_external
+                           computer_use image_generation in_app_browser multi_agent plugins
+                           view_image goals tool_suggest skill_mcp_dependency_install)
+
+  # How many lines from the end of the screen go into a report.
+  @screen_lines 40
+
+  # The prefix of the provisional ID a session has until Codex reports its own.
+  @pending "pending-"
+
+  @impl true
+  def start(session, brief, context) do
+    with :ok <- launch(session, [], brief, context) do
+      {:ok, @pending <> Ecto.UUID.generate()}
+    end
+  end
+
+  @impl true
+  def resume(%{native_session_id: native_id} = session, input, context)
+      when is_binary(native_id) do
+    case Ecto.UUID.cast(native_id) do
+      {:ok, id} -> launch(session, ["resume", id], input, context)
+      :error -> {:error, :no_native_session_id}
+    end
+  end
+
+  def resume(_session, _input, _context), do: {:error, :no_native_session_id}
+
+  @impl true
+  def send(session, input) do
+    Tmux.submit(session, input, Paths.session_dir(:runtime, session.id))
+  end
+
+  @impl true
+  def interject(session, input) do
+    case Tmux.capture(session, escapes: true) do
+      {:ok, screen} ->
+        case Screen.state(screen) do
+          :prompt -> send(session, input)
+          other -> {:hold, other}
+        end
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @impl true
+  def interrupt(session), do: Tmux.send_key(session, "Escape")
+
+  @impl true
+  def stop(session), do: Tmux.kill(session)
+
+  @impl true
+  def status(session), do: if(Tmux.alive?(session), do: :running, else: :exited)
+
+  @impl true
+  def capabilities,
+    do: %{mcp: true, resume: true, structured_output: false, mid_turn_input: true}
+
+  @impl true
+  def transcript(session, opts), do: Transcript.read(session, opts)
+
+  @impl true
+  def screen(session) do
+    case Tmux.capture(session, escapes: true) do
+      {:ok, screen} ->
+        text =
+          screen
+          |> Screen.plain()
+          |> String.split("\n")
+          |> Enum.map(&String.trim_trailing/1)
+          |> Enum.join("\n")
+          |> String.trim("\n")
+
+        {:ok, %{text: text, state: Atom.to_string(Screen.state(screen))}}
+
+      {:error, _reason} ->
+        {:error, :gone}
+    end
+  end
+
+  @impl true
+  def screen_tail(session) do
+    case Tmux.capture(session) do
+      {:ok, screen} ->
+        screen
+        |> String.split("\n")
+        |> Enum.map(&String.trim_trailing/1)
+        |> Enum.reject(&(&1 == ""))
+        |> Enum.take(-@screen_lines)
+        |> Enum.join("\n")
+
+      _ ->
+        nil
+    end
+  end
+
+  # Codex draws a spinner and a timer for as long as a turn runs.
+  @impl true
+  def last_output(session), do: Tmux.last_output(session)
+
+  @effort_order ~w(none minimal low medium high xhigh max ultra)
+  @default_efforts ~w(low medium high xhigh)
+
+  @impl true
+  def options do
+    config = Application.get_env(:joseph, __MODULE__, [])
+    catalogue = catalogue()
+
+    models =
+      case Keyword.get(config, :models) do
+        models when is_list(models) and models != [] -> models
+        _ -> for model <- catalogue, model.listed?, do: model.slug
+      end
+
+    efforts =
+      case Keyword.get(config, :efforts) do
+        efforts when is_list(efforts) and efforts != [] ->
+          efforts
+
+        _ ->
+          case catalogue |> Enum.filter(&(&1.slug in models)) |> Enum.flat_map(& &1.efforts) do
+            [] -> @default_efforts
+            known -> Enum.filter(@effort_order, &(&1 in known))
+          end
+      end
+
+    %{
+      models: models,
+      model_pattern: ~r/\A(gpt|codex)-[a-z0-9][a-z0-9.-]*\z/,
+      model_hint: "or a full model name beginning gpt- or codex-",
+      efforts: efforts
+    }
+  end
+
+  @doc """
+  The models in Codex's own catalogue, `models_cache.json` in its folder,
+  which Codex fills from the account: each a map with `:slug`, `:listed?`
+  (whether Codex offers it in its model picker), `:efforts` and
+  `:default_effort`. Empty when there is no catalogue to read.
+  """
+  def catalogue do
+    path = Path.join(Transcript.home(), "models_cache.json")
+
+    with {:ok, %File.Stat{mtime: mtime}} <- File.stat(path, time: :posix) do
+      key = {__MODULE__, :catalogue, path}
+
+      case :persistent_term.get(key, nil) do
+        {^mtime, models} ->
+          models
+
+        _ ->
+          models = read_catalogue(path)
+          :persistent_term.put(key, {mtime, models})
+          models
+      end
+    else
+      _ -> []
+    end
+  end
+
+  defp read_catalogue(path) do
+    with {:ok, text} <- File.read(path),
+         {:ok, %{"models" => models}} when is_list(models) <- Jason.decode(text) do
+      for %{"slug" => slug} = model when is_binary(slug) <- models do
+        efforts =
+          for %{"effort" => effort} when is_binary(effort) <-
+                List.wrap(model["supported_reasoning_levels"]),
+              do: effort
+
+        %{
+          slug: slug,
+          listed?: model["visibility"] == "list",
+          efforts: efforts,
+          default_effort: model["default_reasoning_level"]
+        }
+      end
+    else
+      _ -> []
+    end
+  end
+
+  @impl true
+  def in_use(session, data) do
+    turn = Transcript.last_turn_context(session)
+    model = if text?(turn[:model]), do: turn[:model], else: data["model"]
+
+    effort =
+      cond do
+        text?(turn[:effort]) -> turn[:effort]
+        text?(model) -> Enum.find_value(catalogue(), &(&1.slug == model && &1.default_effort))
+        true -> nil
+      end
+
+    for {key, value} <- [model: model, effort: effort], text?(value), into: %{}, do: {key, value}
+  end
+
+  defp text?(value), do: is_binary(value) and value != ""
+
+  @impl true
+  def native_session_id(_session, %{"session_id" => id}) when is_binary(id) do
+    case Ecto.UUID.cast(id) do
+      {:ok, id} -> id
+      :error -> nil
+    end
+  end
+
+  def native_session_id(_session, _data), do: nil
+
+  # A failed request to the model is a failed turn once the rollout says
+  # the turn ended in an error. While Codex retries, or once a later turn
+  # has begun, it means nothing.
+  @impl true
+  def signal(session, "model_failed", data) do
+    with true <- session.status in ["starting", "running"],
+         %{"turn_id" => turn_id} when is_binary(turn_id) <- data,
+         {:failed, failure} <- Transcript.turn_outcome(session, turn_id) do
+      {:ok, "turn_failed",
+       Map.merge(data, %{
+         "error" => failure.error,
+         "message" => failure.message || data["error"],
+         # What Joseph's conversation is shown of a turn that failed.
+         "last_assistant_message" => failure.message || data["error"]
+       })}
+    else
+      _ -> :ignore
+    end
+  end
+
+  def signal(_session, event, data), do: {:ok, event, data}
+
+  @impl true
+  def turn_failure(_session, data) do
+    %{error: data["error"], message: data["message"]}
+  end
+
+  defp launch(session, session_args, prompt, context) do
+    config = Application.get_env(:joseph, __MODULE__, [])
+    command = Keyword.get(config, :command, "codex")
+    failed_hook = write_failed_hook(context)
+
+    # A resume from another directory asks which one to use.
+    argv =
+      [command] ++
+        session_args ++
+        ["--no-daemon", "--dangerously-bypass-hook-trust"] ++
+        ["--cd", context.cwd] ++
+        flag("--model", Map.get(session, :model)) ++
+        role_args(context[:role], config, context) ++
+        Config.args(
+          effort(Map.get(session, :effort)) ++
+            [
+              {"developer_instructions", context.instructions},
+              {"check_for_update_on_startup", false},
+              {[:mcp_servers, :joseph], mcp_server(context)}
+            ] ++
+            hooks(context, failed_hook) ++ trust(context)
+        ) ++
+        Keyword.get(config, :args, []) ++
+        if(prompt, do: ["--", prompt], else: [])
+
+    Tmux.start(session, launcher(context, argv), context.cwd, context.env)
+  end
+
+  defp effort(nil), do: []
+  defp effort(effort), do: [{"model_reasoning_effort", effort}]
+
+  defp flag(_name, nil), do: []
+  defp flag(name, value), do: [name, value]
+
+  # Joseph's agent can read nothing, run nothing and change nothing; its
+  # only tools are the server's.
+  defp role_args(:coordinator, _config, _context) do
+    ["--sandbox", "read-only", "--ask-for-approval", "never"] ++
+      Config.args(
+        [{"web_search", "disabled"}] ++
+          Enum.map(@coordinator_features, &{[:features, &1], false})
+      )
+  end
+
+  defp role_args(_role, config, context) do
+    sandbox = Keyword.get(config, :sandbox, "workspace-write")
+
+    flag("--sandbox", sandbox) ++
+      flag("--ask-for-approval", Keyword.get(config, :approval_policy, "on-request")) ++
+      Config.args(
+        case Keyword.get(config, :approvals_reviewer, "auto_review") do
+          nil -> []
+          reviewer -> [{"approvals_reviewer", reviewer}]
+        end ++
+          if(sandbox == "workspace-write",
+            do: [
+              {"sandbox_workspace_write.network_access",
+               Keyword.get(config, :network_access, true)}
+            ],
+            else: []
+          )
+      ) ++
+      if(sandbox == "workspace-write",
+        do: Enum.flat_map(writable(context), &["--add-dir", &1]),
+        else: []
+      )
+  end
+
+  # Besides the working directory, a worker writes to its files folder,
+  # and in a git worktree to the repository's git folder, where commits go.
+  defp writable(context) do
+    files = context.env["JOSEPH_FILES_DIR"]
+    if files, do: File.mkdir_p(files)
+
+    [files, git_dir(context.cwd)]
+    |> Enum.filter(&(is_binary(&1) and File.dir?(&1)))
+    |> Enum.uniq()
+  end
+
+  defp git_dir(cwd) do
+    if File.exists?(Path.join(cwd, ".git")) do
+      case System.cmd("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+             cd: cwd,
+             stderr_to_stdout: true
+           ) do
+        {dir, 0} -> String.trim(dir)
+        _ -> nil
+      end
+    end
+  rescue
+    _ -> nil
+  end
+
+  defp mcp_server(context) do
+    %{
+      command: context.cli,
+      args: ["mcp"],
+      env_vars: context.env |> Map.keys() |> Enum.sort(),
+      default_tools_approval_mode: "approve",
+      startup_timeout_sec: 30,
+      tool_timeout_sec: 600
+    }
+  end
+
+  defp hooks(context, failed_hook) do
+    cli = shell_quote(context.cli)
+
+    signals =
+      for {event, signal} <- Enum.sort(@hooks) do
+        {[:hooks, event], [%{hooks: [%{type: "command", command: "#{cli} signal #{signal}"}]}]}
+      end
+
+    allowed = Application.get_env(:joseph, :permission_timeout, :timer.hours(24))
+
+    signals ++
+      [
+        {[:hooks, "PostModelRequest"],
+         [
+           %{
+             hooks: [
+               %{type: "command", command: "sh #{shell_quote(failed_hook)}", async: true}
+             ]
+           }
+         ]},
+        {[:hooks, "PermissionRequest"],
+         [
+           %{
+             hooks: [
+               %{type: "command", command: "#{cli} permission", timeout: div(allowed, 1000) + 60}
+             ]
+           }
+         ]}
+      ]
+  end
+
+  # Codex runs a hook after every request to the model, so the script
+  # passes on only the ones that failed, and waits for Codex to write the
+  # end of the turn first. The second try is for a slow write.
+  defp write_failed_hook(context) do
+    path = Path.join(context.runtime_dir, "model-failed.sh")
+    cli = shell_quote(context.cli)
+
+    File.write!(path, """
+    input=$(cat)
+    case "$input" in
+      *'"status":"failed"'*)
+        sleep 2
+        printf '%s' "$input" | #{cli} signal model_failed
+        sleep 8
+        printf '%s' "$input" | #{cli} signal model_failed
+        ;;
+    esac
+    exit 0
+    """)
+
+    File.chmod!(path, 0o600)
+    path
+  end
+
+  # Codex asks before it works in a folder it has not been told to trust.
+  defp trust(context) do
+    [context.cwd, context.trust_dir]
+    |> Enum.filter(&is_binary/1)
+    |> Enum.uniq()
+    |> Enum.map(&{[:projects, &1, :trust_level], "trusted"})
+  end
+
+  # The command goes in a file, as Claude Code's does, because tmux
+  # refuses a long one.
+  defp launcher(context, argv) do
+    path = Path.join(context.runtime_dir, "launch.sh")
+    File.write!(path, "exec " <> Enum.map_join(argv, " ", &shell_quote/1) <> "\n")
+    File.chmod!(path, 0o600)
+    [System.find_executable("sh") || "/bin/sh", path]
+  end
+
+  defp shell_quote(text), do: "'" <> String.replace(text, "'", "'\\''") <> "'"
+end

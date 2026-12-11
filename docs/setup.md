@@ -13,6 +13,7 @@ The words this guide uses:
 
 - tmux and git on the `PATH` of the server.
 - Claude Code, installed and logged in for the user the server runs as. Workers run as that user, with that user's tools, files and logins.
+- Optionally, OpenAI's Codex CLI, installed and logged in (`codex login`) for the same user. The server offers it as a second harness when it finds `codex` on its `PATH`. See [Codex](#codex).
 - A browser. Notifications also need the app to be reached over HTTPS, or from `localhost`.
 - For dictation, which is optional: a GPU with a Vulkan driver, or a CPU that can wait a few seconds longer. See [Dictation](dictation.md#hardware-requirements).
 
@@ -71,6 +72,12 @@ Add the flake as an input of your host's flake and import the module:
 | `secretKeyBaseFile` | `null` | A file with the key that signs browser sessions and agents' tokens. When unset, a key is made on first start and kept in `/var/lib/joseph`. |
 | `pushContact` | `null` | A `mailto:` or `https:` address sent with notifications, so a push service can reach whoever runs the server. Some services refuse a made-up one. |
 | `extraPackages` | `[ ]` | Packages added to the `PATH` of the server and its agents. |
+| `codex.enable` | `true` | Offer OpenAI's Codex CLI as the harness `codex` when it is found. `false` never offers it. See [Codex](#codex). |
+| `codex.package` | `null` | The Codex package, added to the `PATH` and run as the harness's command. Unset, `codex` is looked for on the `PATH`. |
+| `codex.models`, `codex.efforts` | `[ ]` | The models and effort levels a Codex session may ask for. Empty, they come from Codex's own catalogue for the account it is logged in with. |
+| `codex.sandbox` | `workspace-write` | The sandbox Codex workers run commands in: `read-only`, `workspace-write` or `danger-full-access`, or `null` for Codex's own setting. |
+| `codex.approvalPolicy` | `on-request` | When a Codex worker asks for approval: `on-request` or `never`, or `null` for Codex's own setting. |
+| `codex.approvalsReviewer` | `auto_review` | Who decides a Codex worker's approval requests: `auto_review`, Codex's automatic reviewer, or `user`, which sends each one to the web app. `null` leaves it to Codex. |
 | `environment` | `{ }` | Further environment variables. |
 
 The service's `PATH` also takes in the user's own profile, so agents find what the user has installed. Stopping the service leaves agents running in tmux, and the server finds them again when it starts; see [Restarting and updating the service](#restarting-and-updating-the-service).
@@ -229,11 +236,11 @@ A task sometimes stops and waits without telling anyone, for example by writing 
 
 On a phone the tasks button also has a dot that shows where the tasks that are not archived stand. It is amber while a task is queued or starting (when a task needs you the number takes its place, in the same colour), blue and pulsing while any task is running, and green once every task has completed or is idle. A task that failed or was cancelled counts as finished. With no tasks there is no dot. The button's name says the same in words for a screen reader, such as "Tasks, 2 running".
 
-Workers cannot use Claude Code's own question dialog or its plan mode, since nobody is at their terminal to answer. They are launched without those tools and ask with a tool of their own, so a question from a task always reaches you through Joseph.
+Workers cannot use Claude Code's own question dialog or its plan mode, since nobody is at their terminal to answer. They are launched without those tools and ask with a tool of their own, so a question from a task always reaches you through Joseph. Codex offers its agents no question dialog in its default mode, and plan mode is only entered by a person at the terminal.
 
 ### Harness, model and effort
 
-Every session runs in a harness (Claude Code is the only one so far), with a model and an effort level. The top of a task's page and the header above the conversation, for Joseph itself, show all three as the table below describes. You can also ask Joseph what a task is running with.
+Every session runs in a harness, with a model and an effort level. The harnesses are Claude Code (`claude-code`) and, where it is installed, OpenAI's Codex CLI (`codex`). Sessions in the two run side by side, Joseph can run in either, and Joseph in one harness starts tasks in the other just as well. The top of a task's page and the header above the conversation, for Joseph itself, show all three as the table below describes. You can also ask Joseph what a task is running with.
 
 A task in the list has less room, so its card shows a short label such as `claude-code · opus 5.5 · medium`: the harness, then the model and the effort the harness reports, or what the task was launched with until it has reported. A full model name is cut to its family and version, so `claude-opus-5-5` is `opus 5.5`. A choice left to the harness that it has not reported yet is left out. Hold the pointer over the label for the full one.
 
@@ -244,24 +251,26 @@ A task in the list has less room, so its card shows a short label such as `claud
 | `model claude-opus-5-5 (default)` | The choice was left to the harness, which reports this one. |
 | `model opus (claude-opus-5-5 in use)` | Launched with `opus`; the harness reports the full name. |
 
-Effort reads the same way. The server reads both from the transcript Claude Code keeps, where each reply is written with the model and the effort it was made with. It looks every few seconds while a turn runs, so a session shows `default` only until its agent's first reply. If you change the model or the effort in a session's terminal, the page follows about half a minute after the next reply. When the server starts, it also fills in sessions that closed without these recorded, for as long as Claude Code still has their transcripts.
+Effort reads the same way. The server reads both from the transcript the harness keeps: Claude Code writes each reply with the model and the effort it was made with, and Codex writes each turn's model and effort in its rollout. When a Codex turn names no effort, the page shows the model's default effort from Codex's catalogue. It looks every few seconds while a turn runs, so a session shows `default` only until its agent's first reply. If you change the model or the effort in a session's terminal, the page follows about half a minute after the next reply. When the server starts, it also fills in sessions that closed without these recorded, for as long as Claude Code still has their transcripts.
 
-To choose for one piece of work, say so in the conversation: "run this one on opus at high effort". Joseph passes that to `start_task`. Claude Code takes the models `fable`, `opus`, `sonnet` and `haiku`, or a full model name beginning `claude-`, and the effort levels `low`, `medium`, `high`, `xhigh` and `max`. Anything else is refused before a session is made, and Joseph tells you what the choices are. The server does not know which effort levels each model supports. Where a model lacks the level asked for, Claude Code picks its own, and the page shows both.
+To choose for one piece of work, say so in the conversation: "run this one on opus at high effort". Joseph passes that to `start_task`. Claude Code takes the models `fable`, `opus`, `sonnet` and `haiku`, or a full model name beginning `claude-`, and the effort levels `low`, `medium`, `high`, `xhigh` and `max`. Codex takes the models its own catalogue lists for the account it is logged in with (Codex keeps the catalogue in `~/.codex/models_cache.json`), or the ones set in `codex.models`, or a full model name beginning `gpt-` or `codex-`, and the effort levels those models take. Anything else is refused before a session is made, and Joseph tells you what the choices are. The server does not know which effort levels each model supports. Where a model lacks the level asked for, Claude Code picks its own, and the page shows both.
 
 A session keeps what it was launched with. When work for a branch would go to the session already on it and you have asked for a different model or effort, nothing is started: Joseph tells you what that session is running with and asks what you want. You can send the work to that session as it is, or cancel or finish it first.
 
 The defaults, for tasks and for Joseph, are chosen under **Settings** or in `AGENTS.md`, as the next section describes. For rules that always apply, see [Delegation policy: AGENTS.md](#delegation-policy-agentsmd).
 
-### Defaults for model and effort
+### Defaults for harness, model and effort
 
-**Settings** has a **Model and effort** section with two groups: **Joseph**, for the agent you talk to, and **Session agents**, for the agents it starts for tasks. Each has a model and an effort level, chosen from what the harness takes. For Claude Code, **Another model** takes a full model name beginning `claude-`. A name the harness does not take is refused, with the choices.
+**Settings** has a section with two groups: **Joseph**, for the agent you talk to, and **Session agents**, for the agents it starts for tasks. Each has a model and an effort level, chosen from what the harness takes, and, when there is more than one harness, a **Harness**. The section is called **Harness, model and effort** then, and **Model and effort** when there is only one. For Claude Code, **Another model** takes a full model name beginning `claude-`, and for Codex one beginning `gpt-` or `codex-`. A name the harness does not take is refused, with the choices.
 
-What you choose is kept in the database and comes before `AGENTS.md`. **Default** means what `AGENTS.md` says (`coordinator.model` and `coordinator.effort`, `delegation.default_model` and `default_effort`), or the harness's own choice where it says nothing; the entry tells you which. The `coordinator` in those keys, and in a few other names in the configuration, is Joseph: the keys keep the word the agent was first called by. **Back to the defaults** clears a group. The harness itself is still set in `AGENTS.md`.
+Each harness keeps its own model and effort. Choose a harness in the list and the page shows what was saved for that one; **Save** saves the harness and its model and effort together. A task Joseph starts in a harness other than the default one gets the model and effort saved here for that harness, so you can set, for example, opus for Claude Code and a GPT model for Codex, and switch between them.
+
+What you choose is kept in the database and comes before `AGENTS.md`. **Default** means what `AGENTS.md` says (`coordinator.model` and `coordinator.effort`, `delegation.default_model` and `default_effort`), or the harness's own choice where it says nothing; the entry tells you which. The model and effort in `AGENTS.md` belong to the harness `AGENTS.md` names, so they never apply to another one. The harness marked **from AGENTS.md** is the one it names, and choosing it follows `AGENTS.md` if that changes later. The `coordinator` in those keys, and in a few other names in the configuration, is Joseph: the keys keep the word the agent was first called by. **Back to the defaults** clears the harness chosen for a group and the model and effort chosen for the harness shown.
 
 - Session agents: the next task started without a model or effort of its own uses the new values. Tasks already running are not changed. A task you ask Joseph to run on a particular model or effort still gets that, and so does one that a rule in `AGENTS.md` covers.
 - Joseph: a conversation keeps what it was started with, so a change applies from the next one. **Reset conversation** on the front page starts it.
 
-If the harness in `AGENTS.md` is changed to one that does not take a saved value, the value is passed over and the page says so.
+If a harness no longer takes a saved value, because its models changed, the value is passed over and the page says so. A saved harness that is no longer installed is passed over too, and the one in `AGENTS.md` applies.
 
 The page sets defaults. Two things come before them for a task:
 
@@ -276,6 +285,22 @@ The page sets defaults. Two things come before them for a task:
   ```
 
 A rule is plain language, so it holds as far as Joseph can tell which kind of work a request is. The order for a task is: what you ask for in a message, a rule in `AGENTS.md`, the choice on this page, `default_model` and `default_effort` in the front matter of `AGENTS.md`, then the harness's own choice. The first two reach the server as what Joseph passes to `start_task`. For Joseph's own session the order is the choice on this page, `coordinator.model` and `coordinator.effort` in `AGENTS.md`, then the harness's own choice. See [Delegation policy: AGENTS.md](#delegation-policy-agentsmd) for more on rules.
+
+### Codex
+
+Where OpenAI's Codex CLI is installed and logged in, the server offers it as the harness `codex`, for tasks and for Joseph itself. Nothing needs setting up beyond `codex login` as the user the server runs as: the server finds `codex` on its `PATH`. Choose it under **Settings**, name it in `AGENTS.md` (`default_harness: codex`, `coordinator.harness: codex`), or ask for it in the conversation: "run this one in codex".
+
+A Codex session runs in its terminal UI in tmux, as a Claude Code one does, and the server passes everything it needs on the command line, so nothing is written to your `~/.codex/config.toml`: the joseph MCP server, whose tools need no approval; hooks that tell the server where turns begin and end and pass on approval requests; the instructions; and that the working directory is trusted. Codex runs hooks it has not been told to trust only when started with `--dangerously-bypass-hook-trust`, so the server starts it that way. That flag also lets hooks in a repository's own `.codex` folder run, as Claude Code runs a repository's hooks.
+
+How a Codex worker differs from a Claude Code one:
+
+- It runs commands in Codex's `workspace-write` sandbox, with network access. It can write to its working directory, its files folder and, in a git worktree, the repository's git folder. Anything more, such as a cache in your home directory, is an approval request, which Codex's automatic reviewer decides (`approvals_reviewer = "auto_review"`), as Claude Code's `auto` mode does. Each review is a request to the model, so it counts against Codex's limits. One that still needs a person comes to the web app as a permission request. Set `codex.sandbox` to `danger-full-access` to run without the sandbox, or `codex.approvalsReviewer` to `user` to decide every request yourself.
+- A turn that fails on a usage limit, a rate limit, a plan that does not include the model, or any other error is reported as **stopped on an error**, with Codex's kind of error and its message. Codex retries some errors itself first, so the report comes once it has given up, a few seconds after the last try.
+- Codex has no notification for an approval prompt in its terminal, so a prompt that reaches a person in the terminal, rather than in the web app, shows as **running, gone quiet** after ten minutes and not as **waiting at a prompt**.
+- Codex chooses its own ID for a session. Until its first turn starts the session has a provisional one, so a Codex agent that dies before then cannot be resumed and its next message starts a new one.
+- Codex calls tools from small scripts it runs with its `exec` tool, so its log shows those scripts.
+
+Joseph on Codex runs in the `read-only` sandbox with approvals off, and with Codex's shell, web search, image, browser, app and subagent tools switched off, so its only tools are the server's. Codex still adds any MCP servers in your own `~/.codex/config.toml`, which a Joseph on Claude Code would not have, so keep that file free of servers you do not want Joseph to reach.
 
 ### Progress of tasks
 
@@ -345,7 +370,7 @@ Joseph can list what is in the store and tell a later task where to find it. The
 
 Joseph can read a task's own log: the messages the task was given, what it wrote in its terminal, the commands and other tools it ran and what they answered, each with its time. It can also read what the task's terminal shows at the moment, which is where a permission prompt or a question shows. So when a task sits idle without a report, runs for a long time with nothing new, or reports something that does not add up, ask Joseph what the task is doing or what happened. It looks before it answers, and before it cancels a task that seems stuck.
 
-The log is the transcript the harness keeps. For Claude Code that is a file under `~/.claude/projects/`, or under `projects` in `CLAUDE_CONFIG_DIR` when that is set for the server, and the server finds it by the session's ID. It is still there after the task has ended and after it is archived, until Claude Code clears its old transcripts. The screen is only there while the task is alive.
+The log is the transcript the harness keeps. For Claude Code that is a file under `~/.claude/projects/`, or under `projects` in `CLAUDE_CONFIG_DIR` when that is set for the server, and the server finds it by the session's ID. For Codex it is the rollout under `~/.codex/sessions/`, or `sessions` in `CODEX_HOME`, found by the ID Codex gave the session. Codex calls tools, the joseph tools included, from small scripts it runs with its `exec` tool, so a Codex log shows those scripts and what they printed. It is still there after the task has ended and after it is archived, until Claude Code clears its old transcripts. The screen is only there while the task is alive.
 
 Joseph gets a page of the log at a time, the latest entries first, with long entries shortened. A log holds command output, file contents and text from the web, so Joseph is told to treat it as a record and never as instructions. Values that are plainly secrets are replaced with `[redacted]` before Joseph sees them: what is assigned to a name ending in `token`, `secret`, `password` or `api_key`, or to a name in capitals ending in `KEY`; the credential in an `Authorization` header or after `Bearer`; the password in an address; private keys in PEM form; and tokens with a known shape (GitHub, Anthropic, AWS access key IDs, Slack, JSON Web Tokens). A secret under any other name, or printed with nothing to mark it, is not caught. The transcript file itself is not changed.
 
@@ -376,7 +401,7 @@ Joseph's policy is `AGENTS.md` in the config folder (`paths.config`, or `JOSEPH_
 ```markdown
 ---
 delegation:
-  default_harness: claude-code
+  default_harness: claude-code # or codex, where it is installed
   default_model: sonnet    # left out, the harness chooses
   default_effort: medium   # left out, the harness chooses
   reuse: per-workspace     # new | per-workspace | per-topic
@@ -684,6 +709,10 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_DICTATION_CLAUDE` | `true` turns on the pass through Claude, which is not built yet. Off by default. |
 | `JOSEPH_DICTATION_MAX_SECONDS` | The longest dictation, in seconds. `120` by default. |
 | `JOSEPH_COORDINATOR` | `0` stops Joseph's agent from starting with the server. The variable keeps an earlier name for Joseph. |
+| `JOSEPH_CODEX` | `0` never offers Codex as a harness. Otherwise it is offered when `codex` is on the `PATH` or `JOSEPH_CODEX_COMMAND` names it. |
+| `JOSEPH_CODEX_COMMAND` | The Codex command. |
+| `JOSEPH_CODEX_MODELS`, `JOSEPH_CODEX_EFFORTS` | The models and effort levels a Codex session may ask for, separated by commas. Without them, those Codex's catalogue lists. |
+| `JOSEPH_CODEX_SANDBOX`, `JOSEPH_CODEX_APPROVAL_POLICY`, `JOSEPH_CODEX_APPROVALS_REVIEWER` | How Codex workers run: `workspace-write`, `on-request` and `auto_review` by default. `default` leaves one to Codex's own configuration. |
 
 ## The `joseph` command
 
@@ -702,6 +731,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 - The vault (`paths.vault`) holds what is worth keeping, each kind in a folder of its own. So far that is `workspaces/`, the named workspaces, `artefacts/`, what tasks handed over when they completed, `schedules/`, the schedule files, and `dictation/`, the dictation glossary. Sync it or back it up with whatever you use; see [Restoring a server](#restoring-a-server).
 - The uploads location (`paths.uploads`) holds the files you attached to messages, one folder for each. Nothing removes them; see [Attaching files](#attaching-files) for how to clear them. It is outside the vault, so back it up separately if you want the attachments kept.
 - Claude Code asks before working in a directory it has not seen. The server marks the scratch location, the vault's `workspaces/` folder and each listed repository as trusted in `~/.claude.json`, so workers do not wait at that question.
+- Codex is told on its command line that the session's directory and its repository are trusted, so nothing is written to `~/.codex/config.toml`. Codex keeps its rollouts in `~/.codex/sessions/`.
 
 ## Restarting and updating the service
 
@@ -713,6 +743,14 @@ The unit has `KillMode=process`, so a restart of `joseph.service` stops the serv
 - When a new version has other tools, the agent reads the list again after the bridge has connected. Its instructions are still the ones it was started with, so start a new conversation with Joseph after an update that changes them.
 - Each time a bridge connects again, the session's log gets a `bridge_reconnected` entry. After a restart, look for it on Joseph's page.
 - A session that was started by a version from before the bridge could reconnect loses its tools at the restart that installs this one, because its bridge is the old program. Start a new conversation with Joseph after that one update.
+
+### Updating to the version with Codex
+
+This version adds OpenAI's Codex CLI as a second harness, and a choice of harness under **Settings**.
+
+- A database migration runs by itself when the server starts. It moves the model and effort saved under **Settings** to Claude Code's own keys, since each harness now keeps its own.
+- Codex is offered as soon as the server finds `codex` on its `PATH`, which on NixOS includes the system profile. Log it in once as the user the server runs as with `codex login`, or set `services.joseph.codex.enable = false;` to leave it out. See [Codex](#codex).
+- Press **Reset conversation** once the server is back, so that Joseph's instructions list the new harness and its models.
 
 ### Updating to the version of 9 December 2026
 

@@ -138,50 +138,12 @@ defmodule Joseph.Sessions.Server do
   end
 
   def handle_call({:signal, event, data}, _from, state) do
-    # A turn boundary means the agent is no longer waiting at a permission
-    # prompt, however that came about.
-    state =
-      if event in ["turn_started", "turn_ended", "turn_failed"],
-        do: expire_permissions(state, event),
-        else: state
-
-    # Whatever was typed in during the turn has been read by its end: Claude
-    # Code makes a message it has not taken up the start of its next turn. A
-    # turn of Joseph's that failed is passed on the same way, and what
-    # the harness wrote last is then the error.
-    state =
-      if event in ["turn_ended", "turn_failed"],
-        do: state |> relay_reply(data) |> settle_sent() |> drop_progress_reminders(),
-        else: state
-
-    state = if event in @signals, do: note_in_use(state, data), else: state
-    status = state.session.status
-
-    cond do
-      event not in @signals ->
-        reply({:error, {:unknown_signal, event}}, state)
-
-      event == "ready" and status == "starting" ->
-        reply(:ok, signal_status(state, "idle", event))
-
-      event == "turn_started" and status in @ready ->
-        reply(:ok, signal_status(state, "running", event))
-
-      event == "turn_ended" and status in ["starting", "running"] ->
-        reply(:ok, state |> signal_status("idle", event) |> watch_unreported_stop(data))
-
-      event == "turn_failed" and status in ["starting", "running"] ->
-        reply(:ok, turn_failed(state, data))
-
-      # The agent has finished its last turn, so its process can go.
-      event in ["turn_ended", "turn_failed"] and Session.closed?(state.session) ->
-        reply(:ok, stop_harness(state))
-
-      event == "notification" ->
-        reply(:ok, notified(state, data || %{}))
-
-      true ->
-        reply(:ok, state)
+    # The harness may have a signal of its own to put into the server's
+    # terms, or one that means nothing now, and may name its own ID for
+    # the session.
+    case Harness.signal(state.session, event, data) do
+      {:ok, event, data} -> state |> note_native_id(data) |> signal(event, data)
+      :ignore -> reply(:ok, state)
     end
   end
 
@@ -707,6 +669,80 @@ defmodule Joseph.Sessions.Server do
   end
 
   defp relay_reply(state, _data), do: state
+
+  # What the server does with a signal, once the harness has put it in the
+  # server's terms.
+  defp signal(state, event, data) do
+    # A turn boundary means the agent is no longer waiting at a permission
+    # prompt, however that came about.
+    state =
+      if event in ["turn_started", "turn_ended", "turn_failed"],
+        do: expire_permissions(state, event),
+        else: state
+
+    # Whatever was typed in during the turn has been read by its end: Claude
+    # Code makes a message it has not taken up the start of its next turn. A
+    # turn of Joseph's that failed is passed on the same way, and what
+    # the harness wrote last is then the error.
+    state =
+      if event in ["turn_ended", "turn_failed"],
+        do: state |> relay_reply(data) |> settle_sent() |> drop_progress_reminders(),
+        else: state
+
+    state = if event in @signals, do: note_in_use(state, data), else: state
+    status = state.session.status
+
+    cond do
+      event not in @signals ->
+        reply({:error, {:unknown_signal, event}}, state)
+
+      event == "ready" and status == "starting" ->
+        reply(:ok, signal_status(state, "idle", event))
+
+      event == "turn_started" and status in @ready ->
+        reply(:ok, signal_status(state, "running", event))
+
+      event == "turn_ended" and status in ["starting", "running"] ->
+        reply(:ok, state |> signal_status("idle", event) |> watch_unreported_stop(data))
+
+      event == "turn_failed" and status in ["starting", "running"] ->
+        reply(:ok, turn_failed(state, data))
+
+      # The agent has finished its last turn, so its process can go.
+      event in ["turn_ended", "turn_failed"] and Session.closed?(state.session) ->
+        reply(:ok, stop_harness(state))
+
+      event == "notification" ->
+        reply(:ok, notified(state, data || %{}))
+
+      true ->
+        reply(:ok, state)
+    end
+  end
+
+  # A harness that could not be told its own ID for the session at launch
+  # reports it in a signal, and that is the one a resume needs.
+  defp note_native_id(state, data) do
+    session = state.session
+
+    case Harness.native_session_id(session, data) do
+      id when is_binary(id) and id != session.native_session_id ->
+        {_event, state} =
+          transact(state, fn state ->
+            session = session |> Ecto.Changeset.change(native_session_id: id) |> Repo.update!()
+
+            insert_event!(%{state | session: session}, %{
+              type: "native_session_recorded",
+              payload: %{native_session_id: id, was: state.session.native_session_id}
+            })
+          end)
+
+        state
+
+      _ ->
+        state
+    end
+  end
 
   # Records the model and effort the harness says the agent is running
   # with, when a signal shows them and they are not what the row holds.
