@@ -13,9 +13,10 @@ defmodule Joseph.Metrics do
       and terminal processes running, `session_mailbox_max`, the longest
       message queue among the session processes, and `dispatcher_mailbox`.
 
-  A measurement that raises is dropped by the poller for good, so the
-  database errors that can be passing (a busy or closed database, or a
-  test's sandbox) skip one round and nothing else.
+  A measurement that raises is dropped by the poller for good, so `measure/0`
+  never raises: each part catches its own errors and exits (a repo not yet
+  started, a busy or closed database, a supervisor that is gone or slow) and
+  skips that part for one round.
   """
 
   import Ecto.Query
@@ -25,8 +26,17 @@ defmodule Joseph.Metrics do
 
   @doc "Takes every measurement once."
   def measure do
-    processes()
-    database()
+    for part <- [&processes/0, &database/0] do
+      try do
+        part.()
+      rescue
+        error -> {:skipped, error}
+      catch
+        kind, reason -> {:skipped, {kind, reason}}
+      end
+    end
+
+    :ok
   end
 
   defp database do
@@ -47,9 +57,6 @@ defmodule Joseph.Metrics do
 
     queued = Repo.aggregate(from(i in Input, where: i.state == "queued"), :count)
     :telemetry.execute([:joseph, :inputs], %{queued: queued}, %{})
-  rescue
-    error in [Exqlite.Error, DBConnection.ConnectionError, DBConnection.OwnershipError] ->
-      {:skipped, error}
   end
 
   defp processes do
@@ -73,6 +80,8 @@ defmodule Joseph.Metrics do
     else
       []
     end
+  catch
+    :exit, _ -> []
   end
 
   defp mailbox(nil), do: 0

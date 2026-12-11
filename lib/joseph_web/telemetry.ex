@@ -11,7 +11,10 @@ defmodule JosephWeb.Telemetry do
     children = [
       # Telemetry poller will execute the given period measurements
       # every 10_000ms. Learn more here: https://hexdocs.pm/telemetry_metrics
-      {:telemetry_poller, measurements: periodic_measurements(), period: 10_000}
+      # The first round waits, so the repo and the supervisors that
+      # Joseph.Metrics reads are up.
+      {:telemetry_poller,
+       measurements: periodic_measurements(), period: 10_000, init_delay: 5_000}
       # Add reporters as children of your supervision tree.
       # {Telemetry.Metrics.ConsoleReporter, metrics: metrics()}
     ]
@@ -75,6 +78,9 @@ defmodule JosephWeb.Telemetry do
           "The time the connection spent waiting before being checked out for the query"
       ),
       summary("joseph.repo.query.total_time",
+        name: "joseph.repo.query.total_time_by_table",
+        event_name: [:joseph, :repo, :query],
+        measurement: :total_time,
         tags: [:source],
         unit: {:native, :millisecond},
         description: "Query time by table"
