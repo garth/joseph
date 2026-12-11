@@ -39,7 +39,7 @@ config :joseph, JosephWeb.Endpoint,
 # MIX_ESBUILD_PATH and MIX_TAILWIND_PATH name binaries to use in place of the
 # ones Mix downloads, which a build with no network needs.
 config :esbuild,
-  version: "0.25.4",
+  version: "0.27.2",
   path: System.get_env("MIX_ESBUILD_PATH"),
   joseph: [
     args:
@@ -50,7 +50,7 @@ config :esbuild,
 
 # Configure tailwind (the version is required)
 config :tailwind,
-  version: "4.1.7",
+  version: "4.3.5",
   path: System.get_env("MIX_TAILWIND_PATH"),
   version_check: System.get_env("MIX_TAILWIND_PATH") == nil,
   joseph: [
