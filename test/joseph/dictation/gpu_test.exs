@@ -53,6 +53,32 @@ defmodule Joseph.Dictation.GPUTest do
     assert GPU.run(:interim, fn -> :now end) == :now
   end
 
+  test "a final pass that comes during a live pass waits for it, and no other live pass starts" do
+    live = submit(:interim, held(:live))
+    live_pid = started(:live)
+
+    final = submit(:final, held(:final))
+    wait_for(%{final: 1})
+    assert GPU.run(:interim, fn -> :never end) == {:error, :busy}
+
+    send(live_pid, :go)
+    assert Task.await(live) == :live
+    send(started(:final), :go)
+    assert Task.await(final) == :final
+  end
+
+  test "a live pass whose caller is stopped gives the GPU to a final pass at once" do
+    live = held(:live)
+    caller = spawn(fn -> GPU.run(:interim, live) end)
+    started(:live)
+    final = submit(:final, held(:final))
+    wait_for(%{final: 1})
+
+    Process.exit(caller, :kill)
+    send(started(:final), :go)
+    assert Task.await(final) == :final
+  end
+
   test "a running job stops when its caller goes, and the next one starts" do
     orphan = held(:orphan)
     caller = spawn(fn -> GPU.run(:final, orphan) end)

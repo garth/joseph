@@ -163,6 +163,19 @@ if config_env() != :test do
       whisper_restart_file: System.get_env("JOSEPH_WHISPER_RESTART_FILE"),
       correction: System.get_env("JOSEPH_DICTATION_CORRECTION"),
       claude: System.get_env("JOSEPH_DICTATION_CLAUDE") in ~w(1 true),
+      interim_url: System.get_env("JOSEPH_WHISPER_INTERIM_URL"),
+      interim:
+        case System.get_env("JOSEPH_DICTATION_INTERIM") do
+          value when value in ~w(0 false) -> false
+          _ -> nil
+        end,
+      interim_every:
+        with value when is_binary(value) <- System.get_env("JOSEPH_DICTATION_INTERIM_EVERY"),
+             {ms, ""} when ms >= 200 <- Integer.parse(value) do
+          ms
+        else
+          _ -> nil
+        end,
       max_seconds:
         with value when is_binary(value) <- System.get_env("JOSEPH_DICTATION_MAX_SECONDS"),
              {seconds, ""} when seconds > 0 <- Integer.parse(value) do

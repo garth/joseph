@@ -80,6 +80,43 @@ let
 
   dictation = cfg.dictation;
   localModel = dictation.enable && dictation.correction.backend == "local";
+  interim = dictation.enable && dictation.interim.enable;
+
+  # A whisper-server, and a request after it starts that compiles the
+  # shaders before the first dictation needs them.
+  whisperServer = package: model: port: extraArgs: {
+    ExecStart = utils.escapeSystemdExecArgs (
+      [
+        "${package}/bin/whisper-server"
+        "--model"
+        model
+        "--host"
+        "127.0.0.1"
+        "--port"
+        (toString port)
+        "--threads"
+        (toString dictation.threads)
+      ]
+      ++ extraArgs
+    );
+    ExecStartPost = utils.escapeSystemdExecArgs [
+      "${pkgs.curl}/bin/curl"
+      "-sf"
+      "-o"
+      "/dev/null"
+      "--retry"
+      "60"
+      "--retry-connrefused"
+      "--retry-delay"
+      "1"
+      "-F"
+      "file=@${silence}"
+      "-F"
+      "response_format=json"
+      "http://127.0.0.1:${toString port}/inference"
+    ];
+    TimeoutStartSec = 300;
+  };
 
   # One second of silence, 16 kHz mono 16-bit, for whisper-server's warm-up.
   silence = pkgs.runCommand "joseph-silence.wav" { } ''
@@ -358,8 +395,8 @@ in
         dictation in the message box: speech to text with whisper.cpp,
         and a local model that checks doubtful corrections. See
         docs/dictation.md for the hardware it needs. It adds the units
-        `joseph-whisper` and, with the local correction backend,
-        `joseph-llm`
+        `joseph-whisper`, `joseph-whisper-interim` for live text and, with
+        the local correction backend, `joseph-llm`
       '';
 
       gpu = mkOption {
@@ -410,6 +447,50 @@ in
           type = types.listOf types.str;
           default = [ ];
           description = "Further arguments for `whisper-server`.";
+        };
+      };
+
+      interim = {
+        enable = mkOption {
+          type = types.bool;
+          default = true;
+          description = ''
+            Live text while the user speaks, from a second `whisper-server`
+            with a small model (`joseph-whisper-interim`). It is only a
+            preview: the final text still comes from `whisper.model`. With
+            `false` the text comes only after the user stops.
+          '';
+        };
+        model = mkOption {
+          type = types.path;
+          default = pkgs.fetchurl {
+            name = "ggml-base.en.bin";
+            url = "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.en.bin";
+            hash = "sha256-oDd5yG3zMjB19eeWyyzlAp8A7Ihp7uP9+4l6/jbG0AI=";
+          };
+          defaultText = lib.literalMD "whisper base.en (148 MB), pinned to a Hugging Face revision";
+          description = ''
+            The Whisper model for live text. It runs about once a second
+            while the user speaks, so it must be fast: base.en takes 0.1 to
+            0.2 s a pass on a Radeon 680M. small.en is more accurate and two
+            to three times slower, and holds up the final text a little more
+            when a pass overlaps it.
+          '';
+        };
+        every = mkOption {
+          type = types.ints.between 200 10000;
+          default = 1000;
+          description = "Milliseconds of new audio between live passes.";
+        };
+        port = mkOption {
+          type = types.port;
+          default = 8783;
+          description = "The port the live `whisper-server` listens on, on 127.0.0.1.";
+        };
+        extraArgs = mkOption {
+          type = types.listOf types.str;
+          default = [ ];
+          description = "Further arguments for the live `whisper-server`.";
         };
       };
 
@@ -607,41 +688,32 @@ in
           description = "Joseph dictation: whisper.cpp server";
           wantedBy = [ "multi-user.target" ];
           after = [ "network.target" ];
-          serviceConfig = engine "joseph-whisper" // {
-            ExecStart = utils.escapeSystemdExecArgs (
-              [
-                "${dictation.whisper.package}/bin/whisper-server"
-                "--model"
-                dictation.whisper.model
-                "--host"
-                "127.0.0.1"
-                "--port"
-                (toString dictation.whisper.port)
-                "--threads"
-                (toString dictation.threads)
-              ]
-              ++ dictation.whisper.extraArgs
-            );
-            # Compiles the shaders before the first dictation needs them.
-            ExecStartPost = utils.escapeSystemdExecArgs [
-              "${pkgs.curl}/bin/curl"
-              "-sf"
-              "-o"
-              "/dev/null"
-              "--retry"
-              "60"
-              "--retry-connrefused"
-              "--retry-delay"
-              "1"
-              "-F"
-              "file=@${silence}"
-              "-F"
-              "response_format=json"
-              "http://127.0.0.1:${toString dictation.whisper.port}/inference"
-            ];
-            TimeoutStartSec = 300;
-            MemoryMax = "3G";
-          };
+          serviceConfig =
+            engine "joseph-whisper"
+            // whisperServer dictation.whisper.package dictation.whisper.model dictation.whisper.port
+              dictation.whisper.extraArgs
+            // {
+              MemoryMax = "3G";
+            };
+        };
+
+        # Live text while the user speaks: a small model, about once a second.
+        # It is a server of its own because whisper-server finishes a pass it
+        # has started even when the caller has gone, so a live pass on the
+        # final pass's server would hold up the final text.
+        systemd.services.joseph-whisper-interim = mkIf interim {
+          description = "Joseph dictation: whisper.cpp server for live text";
+          wantedBy = [ "multi-user.target" ];
+          after = [ "network.target" ];
+          serviceConfig =
+            engine "joseph-whisper-interim"
+            // whisperServer dictation.whisper.package dictation.interim.model dictation.interim.port
+              dictation.interim.extraArgs
+            // {
+              MemoryMax = "1G";
+              # Behind the final pass's server when both want the CPU.
+              Nice = 10;
+            };
         };
 
         systemd.services.joseph-llm = mkIf localModel {
@@ -725,6 +797,10 @@ in
           JOSEPH_DICTATION_CLAUDE = lib.boolToString dictation.correction.claude;
           JOSEPH_DICTATION_MAX_SECONDS = toString dictation.maxSeconds;
           JOSEPH_WHISPER_RESTART_FILE = "/run/joseph/whisper-restart";
+        }
+        // lib.optionalAttrs interim {
+          JOSEPH_WHISPER_INTERIM_URL = "http://127.0.0.1:${toString dictation.interim.port}";
+          JOSEPH_DICTATION_INTERIM_EVERY = toString dictation.interim.every;
         }
         // lib.optionalAttrs localModel {
           JOSEPH_LLM_URL = "http://127.0.0.1:${toString dictation.correction.local.port}";

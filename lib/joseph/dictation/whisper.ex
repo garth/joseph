@@ -27,25 +27,8 @@ defmodule Joseph.Dictation.Whisper do
   def transcribe(pcm, prompt) when is_binary(pcm) do
     config = Dictation.config()
 
-    form =
-      [
-        file: {wav(pcm), filename: "dictation.wav", content_type: "audio/wav"},
-        response_format: "json",
-        temperature: "0",
-        language: config[:language]
-      ] ++ if(prompt in [nil, ""], do: [], else: [prompt: prompt])
-
-    request =
-      [
-        url: String.trim_trailing(config[:whisper_url], "/") <> "/inference",
-        form_multipart: form,
-        retry: false,
-        receive_timeout: timeout(pcm)
-      ]
-      |> Keyword.merge(config[:req_options])
-
-    case Req.post(request) do
-      {:ok, %Req.Response{status: 200, body: %{"text" => text}}} when is_binary(text) ->
+    case post(config[:whisper_url], pcm, prompt, [response_format: "json"], timeout(pcm)) do
+      {:ok, %{"text" => text}} when is_binary(text) ->
         text = clean(text)
 
         case garbled(text, pcm) do
@@ -59,15 +42,102 @@ defmodule Joseph.Dictation.Whisper do
             {:error, :garbled}
         end
 
-      {:ok, %Req.Response{}} ->
+      {:ok, _body} ->
         {:error, :engine_failed}
 
-      {:error, %Req.TransportError{reason: :timeout}} ->
-        {:error, :timeout}
-
-      {:error, _exception} ->
-        {:error, :engine_down}
+      error ->
+        error
     end
+  end
+
+  @live_timeout 10_000
+
+  @doc """
+  A live pass: sends `pcm` to the `whisper-server` at `url`, a small
+  model's, and returns `{:ok, words}`, each `%{text: text, start: s, end:
+  e}` with its times in seconds from the start of `pcm`, in the order
+  said. Whisper's markers for what is not speech are left out.
+
+  It asks for no fallback to higher temperatures, which would decode the
+  audio again, and gives up after ten seconds. Text that `garbled/2`
+  refuses is `{:error, :garbled}`, with no restart and nothing logged: a
+  live pass is only a preview, and the final pass checks its own text.
+  The other errors are those of `transcribe/2`.
+  """
+  def words(pcm, prompt, url) when is_binary(pcm) do
+    fields = [response_format: "verbose_json", temperature_inc: "0"]
+
+    case post(url, pcm, prompt, fields, @live_timeout) do
+      {:ok, %{"segments" => segments}} when is_list(segments) ->
+        words = segments |> Enum.flat_map(&tokens/1) |> join_tokens()
+
+        case garbled(Enum.map_join(words, " ", & &1.text), pcm) do
+          :ok -> {:ok, words}
+          _kind -> {:error, :garbled}
+        end
+
+      {:ok, _body} ->
+        {:error, :engine_failed}
+
+      error ->
+        error
+    end
+  end
+
+  defp post(url, pcm, prompt, fields, timeout) do
+    config = Dictation.config()
+
+    form =
+      [
+        file: {wav(pcm), filename: "dictation.wav", content_type: "audio/wav"},
+        temperature: "0",
+        language: config[:language]
+      ] ++ fields ++ if(prompt in [nil, ""], do: [], else: [prompt: prompt])
+
+    request =
+      [
+        url: String.trim_trailing(url, "/") <> "/inference",
+        form_multipart: form,
+        retry: false,
+        receive_timeout: timeout
+      ]
+      |> Keyword.merge(config[:req_options])
+
+    case Req.post(request) do
+      {:ok, %Req.Response{status: 200, body: body}} when is_map(body) -> {:ok, body}
+      {:ok, %Req.Response{}} -> {:error, :engine_failed}
+      {:error, %Req.TransportError{reason: :timeout}} -> {:error, :timeout}
+      {:error, _exception} -> {:error, :engine_down}
+    end
+  end
+
+  # whisper-server's `words` are its tokens: " Ask", " NY", "X", "OS", ",".
+  defp tokens(%{"words" => words}) when is_list(words) do
+    for %{"word" => text, "start" => start, "end" => stop} <- words,
+        is_binary(text) and is_number(start) and is_number(stop),
+        do: %{text: text, start: start / 1, end: stop / 1}
+  end
+
+  defp tokens(_segment), do: []
+
+  @doc false
+  # Tokens into words: a token that begins with a space begins a word, and
+  # any other is part of the word before it. Markers such as
+  # `[BLANK_AUDIO]` go.
+  def join_tokens(tokens) do
+    tokens
+    |> Enum.reduce([], fn token, words ->
+      case {words, token.text} do
+        {[word | rest], <<c, _::binary>> = text} when c not in [?\s, ?\n] ->
+          [%{word | text: word.text <> text, end: token.end} | rest]
+
+        _ ->
+          [%{token | text: String.trim(token.text)} | words]
+      end
+    end)
+    |> Enum.reverse()
+    |> Enum.map(&%{&1 | text: clean(&1.text)})
+    |> Enum.reject(&(&1.text == ""))
   end
 
   @doc """
