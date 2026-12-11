@@ -155,6 +155,8 @@ defmodule Joseph.Schedules.Scheduler do
       on_conflict: [set: [version: schedule.version, next_run_at: next, updated_at: now]],
       conflict_target: :id
     )
+
+    Schedules.broadcast_runs_changed()
   end
 
   defp due(schedule, state, now) do
@@ -284,6 +286,8 @@ defmodule Joseph.Schedules.Scheduler do
     })
     |> Repo.update!()
 
+    Schedules.broadcast_runs_changed()
+
     note(schedule, if(fired?, do: "schedule_fired", else: "schedule_skipped"), %{
       outcome: outcome,
       task_id: session_id
@@ -306,6 +310,7 @@ defmodule Joseph.Schedules.Scheduler do
     })
     |> Repo.update!()
 
+    Schedules.broadcast_runs_changed()
     Logger.warning("Schedule #{schedule.id} could not fire: #{error}")
     if pause?, do: Schedules.set(schedule.id, "paused", true)
 

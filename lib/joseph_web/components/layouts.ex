@@ -70,15 +70,8 @@ defmodule JosephWeb.Layouts do
               class="size-7.5 transition group-hover:rotate-6 motion-reduce:transition-none"
             /> Joseph
           </.link>
-          <.link
-            navigate={~p"/schedules"}
-            id="nav-schedules"
-            title="Schedules"
-            class="glass-btn glass-btn-quiet glass-btn-icon"
-          >
-            <.icon name="hero-clock" class="size-5" />
-            <span class="sr-only">Schedules</span>
-          </.link>
+          <%!-- The schedules link, with the next firing beside the clock. --%>
+          <.live_component module={JosephWeb.NextScheduleComponent} id="next-schedule" />
           <.link
             navigate={~p"/memory"}
             id="nav-memory"

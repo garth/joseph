@@ -110,6 +110,12 @@ defmodule Joseph.Schedules.Store do
       Phoenix.PubSub.broadcast(Joseph.PubSub, state.topic, {:schedules_changed, changes})
     end
 
+    # The scheduler writes nothing for a schedule that is gone, so the
+    # next firing it had is taken back here (`Joseph.Schedules.subscribe_runs/0`).
+    if changes.removed != [] do
+      Phoenix.PubSub.broadcast(Joseph.PubSub, state.topic <> ":runs", :schedule_runs_changed)
+    end
+
     {changes, %{state | schedules: schedules, problems: problems}}
   end
 
