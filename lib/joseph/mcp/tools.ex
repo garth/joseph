@@ -95,8 +95,7 @@ defmodule Joseph.MCP.Tools do
           workspace: %{
             type: "object",
             description:
-              "Where the worker works. Leave out for an empty scratch directory, which " <>
-                "is removed after the task. For work on a repository give type repo and " <>
+              "Where the worker works. For work on a repository give type repo and " <>
                 "the repository's name. For files that are kept from one task to the " <>
                 "next and are not a repository give type named and a name. For a task " <>
                 "that only uses tools and keeps no files give type none.",
@@ -548,7 +547,7 @@ defmodule Joseph.MCP.Tools do
     for tool <- @tools,
         role in tool.roles,
         available?(tool, caller, role),
-        do: tool |> Map.delete(:roles) |> with_harnesses()
+        do: tool |> Map.delete(:roles) |> with_config()
   end
 
   # The memory tool is there only while memory is on, and for a worker
@@ -558,15 +557,31 @@ defmodule Joseph.MCP.Tools do
 
   # The harnesses are configuration, so what start_task may be given is
   # added to its description when the tools are listed.
-  defp with_harnesses(%{name: "start_task"} = tool) do
-    Map.update!(
-      tool,
+  # So is the workspace a task gets when none is given (`workspaces.default`).
+  defp with_config(%{name: "start_task"} = tool) do
+    tool
+    |> Map.update!(
       :description,
       &(&1 <> " The harnesses and what each takes:\n" <> Joseph.Harness.summary())
     )
+    |> update_in(
+      [:inputSchema, :properties, :workspace, :description],
+      &(&1 <> " " <> default_workspace())
+    )
   end
 
-  defp with_harnesses(tool), do: tool
+  defp with_config(tool), do: tool
+
+  defp default_workspace do
+    case Joseph.Preferences.policy() do
+      {:ok, %{default_workspace: "none"}} ->
+        "Leave out for no workspace at all, not even a directory: the policy's " <>
+          "workspaces.default is none."
+
+      _ ->
+        "Leave out for an empty scratch directory, which is removed after the task."
+    end
+  end
 
   @doc """
   Runs a tool for `caller`.

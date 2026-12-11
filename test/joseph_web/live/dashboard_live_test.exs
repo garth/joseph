@@ -552,6 +552,41 @@ defmodule JosephWeb.DashboardLiveTest do
     assert is_binary(device)
   end
 
+  # At the lg width the tasks' upper stack comes after the requests in the
+  # page, and its frost runs up to the top of the screen. On the same
+  # z-index it was drawn over the requests and blurred them.
+  test "permission requests are drawn above the stacks that float over the lists",
+       %{conn: conn} do
+    coordinator()
+    {:ok, task} = Tasks.start_task(coordinator(), %{brief: "a", name: "builder"})
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    asking =
+      Task.async(fn ->
+        Sessions.request_permission(task.id, %{tool_name: "Bash", tool_input: %{command: "ls"}})
+      end)
+
+    [_request] = wait_for(fn -> Sessions.open_permissions() end)
+
+    [class] =
+      view
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("#permissions")
+      |> LazyHTML.attribute("class")
+
+    [_, requests] = Regex.run(~r/(?:^|\s)z-(\d+)(?:\s|$)/, class)
+
+    css = File.read!(Path.expand("../../../assets/css/app.css", __DIR__))
+
+    [_, stacks] =
+      Regex.run(~r/\.under-top, \.under-bottom \{[^}]*?z-index: (\d+);/s, css)
+
+    assert String.to_integer(requests) > String.to_integer(stacks)
+
+    Task.shutdown(asking, :brutal_kill)
+  end
+
   defp wait_for(fun, attempts \\ 250) do
     case fun.() do
       [] when attempts > 0 ->

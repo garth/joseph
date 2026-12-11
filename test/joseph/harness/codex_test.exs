@@ -131,8 +131,12 @@ defmodule Joseph.Harness.CodexTest do
     assert config["hooks.UserPromptSubmit"] =~ "signal turn_started"
     assert config["hooks.PermissionRequest"] =~ "'/opt/joseph/bin/joseph' permission"
     assert config["hooks.PostModelRequest"] =~ "async = true"
-    assert config[~s(projects."#{context.cwd}".trust_level)] == ~s("trusted")
-    assert config[~s(projects."#{dir}".trust_level)] == ~s("trusted")
+    # The working directory is trusted, and nothing else: not the folder
+    # the harness context names for trust, which for a worktree is the
+    # repository it belongs to.
+    assert config["projects"] == ~s({"#{context.cwd}" = {trust_level = "trusted"}})
+    refute Enum.any?(Map.keys(config), &String.starts_with?(&1, "projects."))
+    refute config["projects"] =~ ~s("#{dir}")
 
     # The script for a failed request passes on only a failed one.
     script = File.read!(Path.join(context.runtime_dir, "model-failed.sh"))
@@ -191,6 +195,20 @@ defmodule Joseph.Harness.CodexTest do
     read(dir, "args")
     assert :ok = Codex.send(session, "Next step.")
     assert wait_for(fn -> File.read(Path.join(dir, "input")) == {:ok, "Next step.\n"} end)
+  end
+
+  test "a dialog on the screen is what the agent waits at",
+       %{dir: dir, session: session, context: context} do
+    File.cp!("test/support/fixtures/codex/trust.screen", Path.join(dir, "screen"))
+    assert {:ok, _} = Codex.start(session, nil, context)
+    read(dir, "args")
+
+    assert %{kind: "trust_prompt", message: "Trust this folder?" <> _} =
+             wait_for(fn -> Codex.screen_waiting(session) end)
+  end
+
+  test "an agent whose terminal has gone waits at nothing", %{session: session} do
+    assert Codex.screen_waiting(session) == nil
   end
 
   test "a message is held back from a screen that is not the empty prompt",
