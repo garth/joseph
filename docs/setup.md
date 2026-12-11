@@ -673,6 +673,7 @@ In each case the run is in the log and on the Schedules page, and the next run c
 | `/login` | The login page. |
 | `/files/<session id>/<file>` | A file a task put out. |
 | `/uploads/<id>/<file>` | A file you attached to a message. |
+| `/dashboard/live` | Phoenix LiveDashboard, a look inside the running server (see [Looking inside the server](#looking-inside-the-server)). |
 | `/health` | The health check. Besides it, only the login page and the app's static files, such as its scripts and icons, need no login. |
 
 ## Health check
@@ -684,6 +685,16 @@ curl -fsS http://127.0.0.1:4000/health
 ```
 
 It is answered ahead of the request log, so a monitor that calls it every few seconds fills no log. There are no other names for it: `/healthz` and `/up` are not answered.
+
+## Looking inside the server
+
+`/dashboard/live` is Phoenix LiveDashboard, behind the same device login as every other page. It shows the processes and their message queues, memory, the ports, ETS tables and applications, and, under Metrics, request and database query times, the number of sessions in each status, the inputs waiting in session queues, the session and terminal processes running, the longest message queue of a session process and the dispatcher's. The metrics are taken every ten seconds and kept only while the page is open.
+
+It can look but not act: the button that kills a process is turned off, the request logger page is left out, and no environment variables are shown. Anyone with a logged-in device can open it, so treat a device login as giving that much as well.
+
+The server has no remote shell: the release runs with `RELEASE_DISTRIBUTION=none`, so `joseph remote` does not attach.
+
+Every log line from a session's process, or from the process that drives its terminal, carries `session_id=<id>`, so `journalctl -u joseph | grep session_id=<id>` follows one task.
 
 ## Environment variables
 

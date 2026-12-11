@@ -65,6 +65,13 @@ defmodule Joseph.TerminalTest do
     assert later =~ "hello-42"
   end
 
+  test "the terminal process tags its log lines with the session", %{id: id} do
+    {:ok, _} = Terminal.attach(id, "a")
+    [{pid, _}] = Registry.lookup(Joseph.Terminal.Registry, id)
+    {:dictionary, dictionary} = Process.info(pid, :dictionary)
+    assert %{session_id: ^id} = dictionary[:"$logger_metadata$"]
+  end
+
   test "a snapshot restores the modes of a full-screen program", %{id: id} do
     {:ok, _} = Terminal.attach(id, "a")
 

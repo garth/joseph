@@ -59,7 +59,21 @@ defmodule JosephWeb.Auth do
     |> redirect(to: ~p"/login")
   end
 
-  @doc "`on_mount` for LiveViews that need a logged-in device."
+  @doc """
+  `on_mount` for LiveViews that need a logged-in device.
+
+  `:require_device` also tracks the page in `JosephWeb.Presence`, which
+  holds push notifications back while the user is on it. `:device_only`
+  checks the device and tracks nothing, for pages such as LiveDashboard
+  that are not part of the conversation.
+  """
+  def on_mount(:device_only, _params, session, socket) do
+    case Auth.get_device_by_token(session[@session_key]) do
+      nil -> {:halt, Phoenix.LiveView.redirect(socket, to: ~p"/login")}
+      device -> {:cont, Phoenix.Component.assign(socket, :current_device, device)}
+    end
+  end
+
   def on_mount(:require_device, params, session, socket) do
     case Auth.get_device_by_token(session[@session_key]) do
       nil ->

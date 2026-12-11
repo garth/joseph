@@ -70,11 +70,17 @@ defmodule Joseph.Tasks.Dispatcher do
       {:error, reason} -> Logger.warning("No tasks started: #{inspect(reason)}")
     end
   rescue
-    # The database can be gone, as it is between tests. The next pass
-    # picks up whatever this one missed.
-    error -> Logger.debug("Dispatch failed: #{Exception.message(error)}")
+    # The next pass picks up whatever this one missed, but a dispatcher
+    # that keeps failing has to show in the production log. The test
+    # sandbox's ownership error, which only the tests raise between one
+    # test and the next, stays out of their output.
+    error in DBConnection.OwnershipError ->
+      Logger.debug("Dispatch failed: #{Exception.message(error)}")
+
+    error ->
+      Logger.warning("Dispatch failed: #{Exception.message(error)}")
   catch
-    :exit, reason -> Logger.debug("Dispatch failed: #{inspect(reason)}")
+    :exit, reason -> Logger.warning("Dispatch failed: #{inspect(reason)}")
   end
 
   defp maybe_start(task, policy) do

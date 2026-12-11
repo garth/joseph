@@ -90,6 +90,8 @@ defmodule Joseph.Sessions.Server do
 
   @impl true
   def init(session_id) do
+    Logger.metadata(session_id: session_id)
+
     case Repo.get(Session, session_id) do
       nil ->
         {:stop, {:shutdown, :not_found}}
