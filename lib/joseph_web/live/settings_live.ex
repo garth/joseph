@@ -459,22 +459,30 @@ defmodule JosephWeb.SettingsLive do
   def handle_event("set_password", %{"password" => params} = all, socket) do
     remove? = all["remove"] == "true"
 
-    current_ok? =
-      not socket.assigns.needs_current? or Auth.password_valid?(params["current"] || "")
+    current =
+      if socket.assigns.needs_current?,
+        do: Auth.check_password(params["current"] || ""),
+        else: :ok
 
     result =
-      cond do
-        not current_ok? ->
+      case current do
+        {:error, :invalid} ->
           {:error, "The current password is not right."}
 
-        remove? ->
-          Auth.remove_password()
+        {:error, {:wait, seconds}} ->
+          {:error, "Too many wrong passwords. Try again in #{wait(seconds)}."}
 
-        params["password"] != params["confirmation"] ->
-          {:error, "The two passwords are not the same."}
+        :ok ->
+          cond do
+            remove? ->
+              Auth.remove_password()
 
-        true ->
-          Auth.set_password(params["password"] || "")
+            params["password"] != params["confirmation"] ->
+              {:error, "The two passwords are not the same."}
+
+            true ->
+              Auth.set_password(params["password"] || "")
+          end
       end
 
     socket =
@@ -551,6 +559,10 @@ defmodule JosephWeb.SettingsLive do
     if id != socket.assigns.current_device.id, do: Auth.revoke_device(id)
     {:noreply, load(socket)}
   end
+
+  # The same words as the login page's.
+  defp wait(seconds) when seconds < 90, do: "#{seconds} seconds"
+  defp wait(seconds), do: "#{div(seconds + 59, 60)} minutes"
 
   defp load(socket) do
     password? = Auth.password_set?()
