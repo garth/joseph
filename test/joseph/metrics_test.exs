@@ -35,4 +35,25 @@ defmodule Joseph.MetricsTest do
                      %{sessions: _, terminals: _, session_mailbox_max: _, dispatcher_mailbox: _},
                      _}
   end
+
+  test "survives with no repo and no supervisors" do
+    Application.stop(:joseph)
+    on_exit(fn -> Application.ensure_all_started(:joseph) end)
+
+    assert Process.whereis(Joseph.Repo) == nil
+    assert Process.whereis(Joseph.Sessions.Supervisor) == nil
+    assert Joseph.Metrics.measure() == :ok
+  end
+
+  test "the poller keeps its measurement after start-up" do
+    {:ok, poller} =
+      :telemetry_poller.start_link(
+        measurements: [{Joseph.Metrics, :measure, []}],
+        period: 50,
+        init_delay: 0
+      )
+
+    Process.sleep(200)
+    assert [{Joseph.Metrics, :measure, []}] = :telemetry_poller.list_measurements(poller)
+  end
 end
