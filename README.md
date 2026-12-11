@@ -4,6 +4,35 @@ Joseph is a self-hosted system with one agent you talk to, which is called Josep
 
 The full design is in [docs/design-spec.md](docs/design-spec.md). Installing, logging in and configuring are covered in [docs/setup.md](docs/setup.md).
 
+## What it looks like
+
+The screenshots below come from a development server filled with made-up demo data.
+
+![The dashboard: the conversation with Joseph on the left and the task list on the right](docs/screenshots/dashboard.webp)
+
+*The dashboard. On the left is the conversation with Joseph: a picture a task put in its files area shows in place, a question comes with buttons to answer it in one tap, and Joseph's thumbs-up says it has taken a request on. Each message has the colour of its project. On the right are the tasks, newest first, each with its status, repository and branch, harness and model, how long it ran, its latest progress note and a link to its pull request.*
+
+![A running task's page with its live terminal, files and event log](docs/screenshots/session.webp)
+
+*A task's page. The worker's terminal is live in the browser, and anyone with the page open can watch or type into it. The message box under it queues a message for the agent and records it in the log. On the right are the task's files and its event log, and above them its latest progress note.*
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/phone.webp" alt="The conversation with Joseph on a phone, in the dark theme, with answer buttons under a question"></td>
+    <td width="50%"><img src="docs/screenshots/phone-tasks.webp" alt="The task list on a phone, opened as a sheet over the conversation"></td>
+  </tr>
+</table>
+
+*On a phone, as an installed web app or in the Android app. The app follows the device's light or dark setting, and the task list opens as a sheet over the conversation.*
+
+![The schedules page with a weekday and a weekly schedule](docs/screenshots/schedules.webp)
+
+*Schedules. Joseph makes them from what you say. The page gives each one's timing in words ("Every weekday at 07:30") and its time zone, when it fires next, the repository it works in and the brief its task starts with.*
+
+![The memory page listing what Joseph has learnt, grouped by type](docs/screenshots/memory.webp)
+
+*Memory. What Joseph has learnt about you and your repositories is kept in the vault as one Markdown file per fact, and this page lists, edits and deletes them.*
+
 ## Status
 
 Pre-MVP, and in daily use on its own development: Joseph is now developed in Joseph. Work on this repository is done by tasks that Joseph starts from a brief and reports on, each on a task branch with a pull request that is then merged, as pull requests #8 to #17 were on 2026-12-09.

@@ -1,0 +1,93 @@
+// Logs in to the isolated server and photographs each page as a PNG in
+// RAW_DIR. run.sh sets the environment and turns the PNGs into WebP.
+// With an argument, takes only the screenshot of that name.
+import { existsSync, readdirSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { chromium } from 'playwright-core';
+
+const here = fileURLToPath(new URL('.', import.meta.url));
+const { BASE_URL, LOGIN_URL, PRICING_ID, RAW_DIR, FILES_DIR } = process.env;
+const only = process.argv[2];
+
+// CHROMIUM_PATH names the browser; otherwise the newest Chromium that
+// `npx playwright install chromium` put in ~/.cache/ms-playwright.
+function chromiumPath() {
+  if (process.env.CHROMIUM_PATH) return process.env.CHROMIUM_PATH;
+  const cache = join(homedir(), '.cache', 'ms-playwright');
+  const found = existsSync(cache)
+    ? readdirSync(cache)
+        .filter(d => /^chromium-\d+$/.test(d))
+        .sort((a, b) => Number(b.split('-')[1]) - Number(a.split('-')[1]))
+        .map(d => join(cache, d, 'chrome-linux64', 'chrome'))
+        .find(existsSync)
+    : undefined;
+  if (!found) throw new Error('No Chromium found: set CHROMIUM_PATH');
+  return found;
+}
+
+const browser = await chromium.launch({ executablePath: chromiumPath() });
+
+// The pricing page's draft, which Joseph shows in the conversation, is a
+// fixture page drawn into the running task's files folder.
+{
+  const page = await browser.newPage({ viewport: { width: 1000, height: 560 } });
+  await page.goto(pathToFileURL(join(here, 'fixtures', 'pricing-draft.html')).href);
+  await page.screenshot({ path: join(FILES_DIR, PRICING_ID, 'pricing-draft.png') });
+  await page.close();
+}
+
+// Log in with the one-time link and keep the cookie for every shot.
+const login = await browser.newContext();
+{
+  const page = await login.newPage();
+  await page.goto(LOGIN_URL);
+  await page.locator('form button').first().click();
+  await page.waitForURL(url => !url.pathname.startsWith('/login'));
+}
+const storageState = await login.storageState();
+await login.close();
+
+const phone = {
+  viewport: { width: 390, height: 844 },
+  dpr: 2,
+  mobile: true,
+  scheme: 'dark',
+};
+
+async function shot(name, path, opts = {}, act) {
+  if (only && only !== name) return;
+  const context = await browser.newContext({
+    storageState,
+    timezoneId: 'Europe/London',
+    locale: 'en-GB',
+    colorScheme: opts.scheme || 'light',
+    viewport: opts.viewport || { width: 1440, height: 1000 },
+    deviceScaleFactor: opts.dpr || 1,
+    isMobile: !!opts.mobile,
+    hasTouch: !!opts.mobile,
+    userAgent: opts.mobile
+      ? 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Mobile Safari/537.36'
+      : undefined,
+  });
+  const page = await context.newPage();
+  await page.goto(BASE_URL + path);
+  await page.waitForTimeout(2500);
+  if (act) await act(page);
+  await page.screenshot({ path: join(RAW_DIR, `${name}.png`) });
+  await context.close();
+  console.log(`Took ${name}`);
+}
+
+await shot('dashboard', '/');
+await shot('session', `/sessions/${PRICING_ID}`, {}, page => page.waitForTimeout(2000));
+await shot('schedules', '/schedules');
+await shot('memory', '/memory');
+await shot('phone', '/', phone);
+await shot('phone-tasks', '/', phone, async page => {
+  await page.locator('#tasks-open').click();
+  await page.waitForTimeout(1200);
+});
+
+await browser.close();
