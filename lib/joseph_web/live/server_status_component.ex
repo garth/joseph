@@ -2,8 +2,8 @@ defmodule JosephWeb.ServerStatusComponent do
   @moduledoc """
   The host's CPU and memory use in the header, as two small meters with
   their percentages, labelled "CPU" and "Mem". The pair is one link to
-  the server status page (LiveDashboard at `/dashboard/live`). Below the
-  `sm` width it is hidden, so the header on a phone stays as it was.
+  the server status page (LiveDashboard at `/dashboard/live`). It shows
+  at every width: on a phone it is one of the few things the header keeps.
 
   `JosephWeb.Layouts.app/1` renders it, so no page passes anything in.
   The figures come from `Joseph.ServerStatus`, which samples the host
@@ -57,7 +57,7 @@ defmodule JosephWeb.ServerStatusComponent do
         id="nav-server-status"
         title={@label.title}
         aria-label={@label.aria}
-        class="glass-btn glass-btn-quiet server-status hidden flex-col items-stretch justify-center gap-1 px-3 sm:inline-flex"
+        class="glass-btn glass-btn-quiet server-status min-w-0 shrink flex-col items-stretch justify-center gap-1 px-2 min-[21rem]:px-3"
       >
         <.meter id="server-cpu" name="CPU" value={@sample.cpu} />
         <.meter id="server-mem" name="Mem" value={@sample.memory} />
@@ -73,8 +73,8 @@ defmodule JosephWeb.ServerStatusComponent do
   defp meter(assigns) do
     ~H"""
     <span id={@id} class="flex items-center gap-1.5 text-[0.625rem] leading-none" aria-hidden="true">
-      <span class="w-6 font-semibold text-ink-muted">{@name}</span>
-      <span class="server-meter" data-level={level(@value)}>
+      <span class="w-6 font-semibold text-ink-muted max-[21rem]:hidden">{@name}</span>
+      <span class="server-meter min-w-3 shrink" data-level={level(@value)}>
         <i style={"width: #{width(@value)}%"}></i>
       </span>
       <span id={"#{@id}-value"} class="w-7 text-right font-medium text-ink tabular-nums">
@@ -93,13 +93,14 @@ defmodule JosephWeb.ServerStatusComponent do
   defp level(_value), do: "normal"
 
   @doc """
-  The link's accessible name and tooltip for a sample, such as
-  "Server CPU 23%, memory 61%; open server status".
+  The link's accessible name and tooltip for a sample. The name, such as
+  "Server status: CPU 23%, Mem 61%", holds the words the link shows, in
+  the same order, so that someone who speaks to their device can say
+  what they see.
   """
   def labels(%ServerStatus{} = sample) do
     %{
-      aria:
-        "Server CPU #{spoken(sample.cpu)}, memory #{spoken(sample.memory)}; open server status",
+      aria: "Server status: CPU #{spoken(sample.cpu)}, Mem #{spoken(sample.memory)}",
       title: "Server status\nCPU #{ServerStatus.label(sample.cpu)}\nMemory #{memory(sample)}"
     }
   end

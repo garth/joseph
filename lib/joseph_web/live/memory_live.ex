@@ -40,7 +40,7 @@ defmodule JosephWeb.MemoryLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash}>
+    <Layouts.app flash={@flash} page={:memory}>
       <div class="mx-auto max-w-2xl space-y-6">
         <div class="glass glass-card p-5">
           <h1 class="text-lg font-bold tracking-tight">Memory</h1>

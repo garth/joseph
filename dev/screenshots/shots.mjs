@@ -89,6 +89,10 @@ await shot('phone-tasks', '/', phone, async page => {
   await page.locator('#tasks-open').click();
   await page.waitForTimeout(1200);
 });
+await shot('phone-menu', '/', phone, async page => {
+  await page.locator('#nav-menu').click();
+  await page.waitForTimeout(800);
+});
 
 // The usage panel, opened from the header over the dashboard.
 const openUsage = async page => {
@@ -101,5 +105,50 @@ await shot('usage', '/', {}, openUsage);
 await shot('usage-dark', '/', { scheme: 'dark' }, openUsage);
 await shot('phone-usage', '/', phone, openUsage);
 await shot('phone-usage-light', '/', { ...phone, scheme: 'light' }, openUsage);
+
+// `shots.mjs headers` photographs the phone header alone, at the widths it
+// has to fit, in both themes, for a check after a change to the header. The
+// pictures are not part of the README: take them with SCREENSHOTS_KEEP=1 and
+// read them from the kept folder's raw/ (run.sh turns them into WebP).
+if (only === 'headers') {
+  const sizes = [
+    [280, 1],
+    [320, 1],
+    [360, 1],
+    [430, 1],
+    [320, 1.5],
+  ];
+  for (const scheme of ['light', 'dark']) {
+    for (const [width, text] of sizes) {
+      const context = await browser.newContext({
+        storageState,
+        timezoneId: 'Europe/London',
+        colorScheme: scheme,
+        viewport: { width, height: 400 },
+        deviceScaleFactor: 2,
+        isMobile: true,
+        hasTouch: true,
+      });
+      for (const [page_name, path] of [['dashboard', '/'], ['settings', '/settings']]) {
+        const page = await context.newPage();
+        await page.goto(BASE_URL + path);
+        if (text !== 1) await page.addStyleTag({ content: `html { font-size: ${text * 100}% }` });
+        await page.waitForTimeout(2500);
+        const bar = await page.locator('#app-bar').boundingBox();
+        const overflow = await page.evaluate(() => {
+          const bar = document.getElementById('app-bar');
+          return bar.scrollWidth - bar.clientWidth;
+        });
+        console.log(`${page_name} ${width}px text ${text} ${scheme}: header overflow ${overflow}px`);
+        await page.screenshot({
+          path: join(RAW_DIR, `header-${page_name}-${width}${text !== 1 ? '-text' : ''}-${scheme}.png`),
+          clip: { x: 0, y: 0, width, height: Math.ceil(bar.y + bar.height + 12) },
+        });
+        await page.close();
+      }
+      await context.close();
+    }
+  }
+}
 
 await browser.close();

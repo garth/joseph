@@ -27,7 +27,7 @@ defmodule JosephWeb.ServerStatusTest do
 
     assert has_element?(
              view,
-             "#nav-server-status[aria-label='Server CPU not known, memory not known; open server status']"
+             "#nav-server-status[aria-label='Server status: CPU not known, Mem not known']"
            )
   end
 
@@ -45,7 +45,7 @@ defmodule JosephWeb.ServerStatusTest do
 
     assert has_element?(
              view,
-             "#nav-server-status[aria-label='Server CPU 23%, memory 61%; open server status']"
+             "#nav-server-status[aria-label='Server status: CPU 23%, Mem 61%']"
            )
 
     ServerStatus.broadcast(sample(97.0, 85.0))
@@ -54,7 +54,7 @@ defmodule JosephWeb.ServerStatusTest do
     assert has_element?(view, "#server-mem [data-level='high']")
   end
 
-  test "it is hidden on a phone" do
+  test "it shows at every width, a phone's too" do
     html = render_component(ServerStatusComponent, id: "server-status")
 
     [class] =
@@ -63,13 +63,13 @@ defmodule JosephWeb.ServerStatusTest do
       |> LazyHTML.query("#nav-server-status")
       |> LazyHTML.attribute("class")
 
-    assert class =~ "hidden"
-    assert class =~ "sm:inline-flex"
+    # No hidden at any width, whatever its variant (hidden, max-sm:hidden).
+    refute class =~ ~r/(^|\s)([\w\[\]\-.]+:)*hidden(\s|$)/
   end
 
   test "labels/1 names the figures and gives the memory in gigabytes" do
     labels = ServerStatusComponent.labels(sample(23.4, 61.2))
-    assert labels.aria == "Server CPU 23%, memory 61%; open server status"
+    assert labels.aria == "Server status: CPU 23%, Mem 61%"
     assert labels.title == "Server status\nCPU 23%\nMemory 61% (37.0 GB of 60.0 GB)"
   end
 end
