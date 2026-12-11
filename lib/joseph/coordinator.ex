@@ -503,11 +503,21 @@ defmodule Joseph.Coordinator do
   defp defaults(nil), do: "The defaults cannot be read at the moment."
 
   defp defaults(%Policy{} = policy) do
+    others =
+      for {harness, settings} <- Enum.sort(policy.harness_defaults),
+          harness != policy.default_harness do
+        "A task in the #{harness} harness gets #{chosen("model", settings[:model])} and " <>
+          "#{chosen("effort", settings[:effort])}. "
+      end
+
     "The defaults are the #{policy.default_harness} harness, " <>
       "#{chosen("model", policy.default_model)} and #{chosen("effort", policy.default_effort)}. " <>
-      "The user can change the default model and effort in the app's settings at any time, " <>
-      "so these are the defaults as this conversation starts. get_task shows what a task " <>
-      "was launched with."
+      Enum.join(others) <>
+      "A task in any other harness gets that harness's own choices unless you name them. " <>
+      "The user can change the default harness, and each harness's model and effort, in the " <>
+      "app's settings at any time, so these are the defaults as this conversation starts. " <>
+      "get_task shows what a task was launched with. Sessions in different harnesses run " <>
+      "side by side, and any of them can be sent work and messages in the same way."
   end
 
   defp own_settings(%Session{harness: harness} = session) when is_binary(harness) do

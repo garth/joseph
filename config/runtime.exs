@@ -32,6 +32,54 @@ if config_env() != :test do
       System.get_env("JOSEPH_MCP_SOCKET") || Path.join([runtime_dir, socket_dir, "mcp.sock"])
 end
 
+# OpenAI's Codex CLI as a second harness, `codex`, beside Claude Code. It is
+# offered when JOSEPH_CODEX_COMMAND names the command, or when `codex` is on
+# the PATH, unless JOSEPH_CODEX=0. JOSEPH_CODEX_MODELS and JOSEPH_CODEX_EFFORTS
+# (names separated by commas) set the models and effort levels sessions may
+# ask for; without them they are the ones Codex's own catalogue lists for
+# the account. JOSEPH_CODEX_SANDBOX, JOSEPH_CODEX_APPROVAL_POLICY and
+# JOSEPH_CODEX_APPROVALS_REVIEWER set how workers run (see
+# Joseph.Harness.Codex). Tests register their harnesses themselves.
+if config_env() != :test and System.get_env("JOSEPH_CODEX") not in ~w(0 false) do
+  command =
+    case System.get_env("JOSEPH_CODEX_COMMAND") do
+      command when command in [nil, ""] -> System.find_executable("codex")
+      command -> command
+    end
+
+  if command do
+    config :joseph, :harnesses, %{
+      "claude-code" => Joseph.Harness.ClaudeCode,
+      "codex" => Joseph.Harness.Codex
+    }
+
+    list = fn name ->
+      case System.get_env(name) do
+        value when value in [nil, ""] -> nil
+        value -> value |> String.split(",", trim: true) |> Enum.map(&String.trim/1)
+      end
+    end
+
+    # `default` leaves the setting to Codex.
+    setting = fn name, default ->
+      case System.get_env(name) do
+        value when value in [nil, ""] -> default
+        "default" -> nil
+        value -> value
+      end
+    end
+
+    config :joseph,
+           Joseph.Harness.Codex,
+           command: command,
+           models: list.("JOSEPH_CODEX_MODELS"),
+           efforts: list.("JOSEPH_CODEX_EFFORTS"),
+           sandbox: setting.("JOSEPH_CODEX_SANDBOX", "workspace-write"),
+           approval_policy: setting.("JOSEPH_CODEX_APPROVAL_POLICY", "on-request"),
+           approvals_reviewer: setting.("JOSEPH_CODEX_APPROVALS_REVIEWER", "auto_review")
+  end
+end
+
 # Data locations. JOSEPH_RUNTIME_DIR holds per-session files for harnesses,
 # JOSEPH_SCRATCH_DIR holds scratch areas and JOSEPH_WORKSPACES_DIR holds git
 # worktrees. JOSEPH_CONFIG_DIR holds the runtime configuration (AGENTS.md).

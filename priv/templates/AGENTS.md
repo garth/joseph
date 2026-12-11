@@ -1,6 +1,6 @@
 ---
 delegation:
-  default_harness: claude-code
+  default_harness: claude-code # or codex, where it is installed
   # default_model: sonnet  # left out, the harness chooses
   # default_effort: medium # left out, the harness chooses
   reuse: per-workspace     # new | per-workspace | per-topic

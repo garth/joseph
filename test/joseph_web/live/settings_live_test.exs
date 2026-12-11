@@ -160,6 +160,52 @@ defmodule JosephWeb.SettingsLiveTest do
       assert Preferences.get(:coordinator) == %{model: nil, effort: nil}
     end
 
+    test "with one harness there is no choice of harness", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/settings")
+      refute has_element?(view, "#tasks-harness")
+      assert has_element?(view, "#agents h2", "Model and effort")
+    end
+
+    test "with two harnesses, each keeps its own model and effort", %{conn: conn} do
+      harnesses = Application.get_env(:joseph, :harnesses)
+      Application.put_env(:joseph, :harnesses, Map.put(harnesses, "bare", Joseph.Harness.Bare))
+      on_exit(fn -> Application.put_env(:joseph, :harnesses, harnesses) end)
+
+      {:ok, view, _html} = live(conn, ~p"/settings")
+      assert has_element?(view, "#agents h2", "Harness, model and effort")
+
+      assert has_element?(
+               view,
+               ~s(#tasks-harness option[value="claude-code"][selected]),
+               "from AGENTS.md"
+             )
+
+      save(view, "tasks", %{harness: "claude-code", model: "haiku", effort: "low"})
+      assert Preferences.get(:tasks) == %{model: "haiku", effort: "low"}
+
+      # The other harness takes neither, and choosing it says so.
+      view |> form("#tasks-form", agent: %{harness: "bare"}) |> render_change()
+      assert has_element?(view, "#tasks-none", "takes neither")
+      refute has_element?(view, "#tasks-model")
+
+      save(view, "tasks", %{harness: "bare"})
+      assert {:ok, %{default_harness: "bare", default_model: nil}} = Preferences.policy()
+      assert has_element?(view, ~s(#tasks-harness option[value="bare"][selected]))
+
+      # Back on Claude Code, what was saved for it is there again.
+      view |> form("#tasks-form", agent: %{harness: "claude-code"}) |> render_change()
+      assert has_element?(view, ~s(#tasks-model option[value="haiku"][selected]))
+      save(view, "tasks", %{harness: "claude-code", model: "haiku", effort: "low"})
+
+      assert {:ok, %{default_harness: "claude-code", default_model: "haiku"}} =
+               Preferences.policy()
+
+      assert {:ok, %{chosen_harness: nil}} = Preferences.describe(:tasks)
+
+      # Joseph's harness is its own.
+      assert has_element?(view, ~s(#coordinator-harness option[value="claude-code"][selected]))
+    end
+
     test "takes a full model name, and says what is wrong with one it cannot take",
          %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/settings")
