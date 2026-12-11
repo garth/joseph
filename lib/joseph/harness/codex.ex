@@ -487,9 +487,10 @@ defmodule Joseph.Harness.Codex do
 
   defp git_dir(cwd) do
     if File.exists?(Path.join(cwd, ".git")) do
-      case System.cmd("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+      case Joseph.Command.run("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"],
              cd: cwd,
-             stderr_to_stdout: true
+             stderr_to_stdout: true,
+             timeout: 10_000
            ) do
         {dir, 0} -> String.trim(dir)
         _ -> nil

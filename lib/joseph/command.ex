@@ -5,21 +5,32 @@ defmodule Joseph.Command do
 
   `System.cmd/3` has no time limit, and killing the Elixir process that
   waits for it leaves the program running: a port closes its pipes but
-  does not end the program. So `run/3` starts the program under coreutils
-  `timeout`, which puts the program in a process group of its own and,
-  when the time is up, sends `TERM` to the whole group and `KILL` a few
-  seconds later to whatever is left. Children the program started (a
-  wrapper shell's, or the `ssh` behind a `git fetch`) end with it. `TERM`
-  comes first so that git can remove its lock files on the way out.
+  does not end the program. So `run/3` starts the program under GNU
+  coreutils `timeout`, which puts the program in a process group of its
+  own and, when the time is up, sends `TERM` to that group. `TERM` comes
+  first so that git can remove its lock files on the way out.
 
-  The limit holds even if the server stops while the program runs, since
-  `timeout` keeps counting on its own. That matters with the service's
-  `KillMode = "process"`, which leaves the server's children running
-  across a restart.
+  `timeout` exits as soon as its direct child has gone, so its own
+  `--kill-after` `KILL` never reaches a grandchild that ignores `TERM`.
+  After a timeout `run/3` therefore sends `KILL` to the group itself. The
+  group's ID is the process ID of `timeout`, which a small `sh` wrapper
+  records in a file for the purpose.
 
-  Where there is no `timeout` (it is in coreutils, which the NixOS module
-  puts on the service's path), the wait still ends at the limit but the
-  program is left running, as before, and a warning is logged.
+  What this ends is the program and whatever is still in its process
+  group: a wrapper shell's children, or the `ssh` behind a `git fetch`. A
+  process that has left the group (by calling `setsid`, as a daemon does)
+  is out of reach and is not stopped.
+
+  `timeout` keeps counting if the server stops while the program runs, so
+  the `TERM` and its `--kill-after` `KILL` of the program still come. That
+  matters with the service's `KillMode = "process"`, which leaves the
+  server's children running across a restart. The final `KILL` of the
+  group is the server's, and is not sent then.
+
+  Where there is no GNU `timeout` (it is in coreutils, which the NixOS
+  module puts on the service's path; busybox's does not take
+  `--kill-after`), the wait still ends at the limit but the program is
+  left running, as before, and a warning is logged once.
   """
 
   require Logger
@@ -36,17 +47,20 @@ defmodule Joseph.Command do
   Returns `{output, exit_status}` when the program ends by itself, and
   `:timeout` when it was stopped at the limit. The two cannot be mistaken
   for each other in a `case`, whatever order the clauses are in. Like
-  `System.cmd/3`, it raises `ErlangError` when the program cannot be
-  started.
+  `System.cmd/3`, it raises `ErlangError` in the caller when the program
+  cannot be started.
 
-  Options are `:timeout` (milliseconds, required) and any option
-  `System.cmd/3` takes, such as `:cd`, `:env` and `:stderr_to_stdout`.
+  Options are `:timeout` (milliseconds, required), `:guard` (`false` skips
+  `timeout` and takes the fallback, which the tests of that path use) and
+  any option `System.cmd/3` takes, such as `:cd`, `:env` and
+  `:stderr_to_stdout`.
   """
   @spec run(String.t(), [String.t()], keyword()) :: result()
   def run(program, args, opts) when is_binary(program) and is_list(args) do
     {timeout, opts} = Keyword.pop!(opts, :timeout)
+    {guard?, opts} = Keyword.pop(opts, :guard, true)
 
-    case timeout_program() do
+    case if(guard?, do: timeout_program()) do
       nil -> run_unguarded(program, args, timeout, opts)
       guard -> run_guarded(guard, program, args, timeout, opts)
     end
@@ -56,29 +70,77 @@ defmodule Joseph.Command do
     # `timeout` is given the path System.cmd/3 would use, and the same
     # error when there is none.
     path = System.find_executable(program) || raise ErlangError, original: :enoent
-    limit = ["--kill-after=#{@kill_after_seconds}s", seconds(timeout), path | args]
+
+    pid_file =
+      Path.join(System.tmp_dir!(), "joseph-command-#{System.unique_integer([:positive])}")
+
+    # `exec` keeps the shell's process ID for `timeout`, and `timeout`
+    # makes itself the leader of a group of that ID.
+    limit = [
+      "-c",
+      ~s(echo $$ > "$1"; shift; exec "$@"),
+      "sh",
+      pid_file,
+      guard,
+      "--kill-after=#{@kill_after_seconds}s",
+      seconds(timeout),
+      path | args
+    ]
+
     started = System.monotonic_time(:millisecond)
 
-    case System.cmd(guard, limit, opts) do
-      # `timeout` exits with 124 when it stopped the program with TERM,
-      # and the program's own 128 + 9 when KILL was needed. A program can
-      # exit with either code by itself, so the clock decides.
-      {output, status} when status in [124, 137] ->
-        if System.monotonic_time(:millisecond) - started >= timeout,
-          do: :timeout,
-          else: {output, status}
+    try do
+      case System.cmd("sh", limit, opts) do
+        # `timeout` exits with 124 when it stopped the program with TERM,
+        # and the program's own 128 + 9 when KILL was needed. A program can
+        # exit with either code by itself, so the clock decides.
+        {output, status} when status in [124, 137] ->
+          if System.monotonic_time(:millisecond) - started >= timeout do
+            kill_group(pid_file)
+            :timeout
+          else
+            {output, status}
+          end
 
-      result ->
-        result
+        result ->
+          result
+      end
+    after
+      File.rm(pid_file)
     end
   end
 
+  # `timeout` has gone, but something that ignored TERM may be left in its
+  # group. A group with a member left cannot have its ID given to another,
+  # and one with none is simply not found.
+  defp kill_group(pid_file) do
+    with {:ok, text} <- File.read(pid_file),
+         {pgid, _} when pgid > 1 <- Integer.parse(text) do
+      # The shell's own `kill`, which takes a negative ID for a group.
+      System.cmd("sh", ["-c", ~s(kill -KILL -- "-$1"), "sh", Integer.to_string(pgid)],
+        stderr_to_stdout: true
+      )
+    end
+
+    :ok
+  end
+
+  # No `timeout`: the wait ends at the limit, the program may not. The
+  # program is started inside the task, so a missing one is raised where
+  # the caller can rescue it, not in the task that is linked to the caller.
   defp run_unguarded(program, args, timeout, opts) do
-    Logger.warning("No `timeout` program: #{program} is not stopped when its time is up")
-    task = Task.async(fn -> System.cmd(program, args, opts) end)
+    task =
+      Task.async(fn ->
+        try do
+          {:done, System.cmd(program, args, opts)}
+        rescue
+          error in ErlangError -> {:raised, error}
+        end
+      end)
 
     case Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill) do
-      {:ok, result} -> result
+      {:ok, {:done, result}} -> result
+      {:ok, {:raised, error}} -> raise error
       {:exit, reason} -> exit(reason)
       nil -> :timeout
     end
@@ -88,15 +150,49 @@ defmodule Joseph.Command do
   defp seconds(ms) when is_integer(ms) and ms > 0,
     do: :erlang.float_to_binary(ms / 1000, decimals: 3) <> "s"
 
+  # The path of a `timeout` that takes `--kill-after`, or `nil`. Probed
+  # once and kept, with a warning logged then if there is none.
   defp timeout_program do
     case :persistent_term.get({__MODULE__, :timeout}, :unknown) do
       :unknown ->
-        found = System.find_executable("timeout")
+        found = probe()
         :persistent_term.put({__MODULE__, :timeout}, found)
         found
 
       found ->
         found
     end
+  end
+
+  defp probe do
+    path = System.find_executable("timeout")
+
+    cond do
+      is_nil(path) ->
+        Logger.warning("No `timeout` program: commands are not stopped when their time is up")
+        nil
+
+      gnu?(path) ->
+        path
+
+      true ->
+        Logger.warning(
+          "`timeout` at #{path} is not from coreutils and may not take --kill-after: " <>
+            "commands are not stopped when their time is up"
+        )
+
+        nil
+    end
+  end
+
+  # GNU's and uutils' `timeout --version` both name coreutils; busybox's
+  # does not know the option.
+  defp gnu?(path) do
+    case System.cmd(path, ["--version"], stderr_to_stdout: true) do
+      {output, 0} -> output =~ "coreutils"
+      _ -> false
+    end
+  rescue
+    _ -> false
   end
 end

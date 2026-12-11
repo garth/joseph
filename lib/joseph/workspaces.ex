@@ -58,7 +58,6 @@ defmodule Joseph.Workspaces do
   alias Joseph.Workspaces.{Git, Workspace}
 
   @default_scratch_ttl 7 * 24 * 60 * 60
-  @gh_timeout 10_000
 
   def get(nil), do: nil
   def get(id), do: Repo.get(Workspace, id)
@@ -283,7 +282,7 @@ defmodule Joseph.Workspaces do
       cd: path,
       stderr_to_stdout: true,
       env: [{"GH_PROMPT_DISABLED", "1"}, {"NO_COLOR", "1"}],
-      timeout: @gh_timeout
+      timeout: Application.get_env(:joseph, :gh_timeout, 10_000)
     )
   rescue
     error in ErlangError -> {Exception.message(error), 1}
