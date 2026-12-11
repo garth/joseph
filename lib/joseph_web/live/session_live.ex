@@ -291,6 +291,7 @@ defmodule JosephWeb.SessionLive do
                 form={@form}
                 upload={@uploads.attachments}
                 notice={@attachment_notice}
+                session={@session.id}
                 aria-describedby="input-help"
                 placeholder="Message the agent: logged, and delivered when it is ready"
               />

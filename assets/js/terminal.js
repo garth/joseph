@@ -2,20 +2,11 @@
 // "terminal:<session id>" channel. The code keeps to the part of the API
 // that xterm.js also has, so another renderer can take its place.
 
-import {Socket} from "phoenix"
+import {userSocket} from "./user_socket.js"
 import {init, Terminal, FitAddon} from "../vendor/ghostty-web/ghostty-web.js"
 import {wheelLines} from "./wheel.js"
 
 let ready = null
-let socket = null
-
-function connect() {
-  if (!socket) {
-    socket = new Socket("/socket")
-    socket.connect()
-  }
-  return socket
-}
 
 function bytes(base64) {
   const text = atob(base64)
@@ -170,7 +161,7 @@ export const TerminalHook = {
   },
 
   join() {
-    this.channel = connect().channel(this.el.dataset.topic, {
+    this.channel = userSocket().channel(this.el.dataset.topic, {
       token: this.el.dataset.token,
       client: this.client,
     })

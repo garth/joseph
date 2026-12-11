@@ -151,6 +151,27 @@ if config_env() != :test do
   # in seconds. No notification is pushed while one is in use.
   if window = System.get_env("JOSEPH_IDLE_WINDOW"),
     do: config(:joseph, :idle_window, :timer.seconds(String.to_integer(window)))
+
+  # Dictation (docs/dictation.md). JOSEPH_WHISPER_URL is whisper-server's
+  # address on loopback; without it there is no microphone button.
+  # services.joseph.dictation in the NixOS module sets all of these.
+  dictation =
+    [
+      whisper_url: System.get_env("JOSEPH_WHISPER_URL"),
+      llm_url: System.get_env("JOSEPH_LLM_URL"),
+      correction: System.get_env("JOSEPH_DICTATION_CORRECTION"),
+      claude: System.get_env("JOSEPH_DICTATION_CLAUDE") in ~w(1 true),
+      max_seconds:
+        with value when is_binary(value) <- System.get_env("JOSEPH_DICTATION_MAX_SECONDS"),
+             {seconds, ""} when seconds > 0 <- Integer.parse(value) do
+          seconds
+        else
+          _ -> nil
+        end
+    ]
+    |> Enum.reject(fn {_key, value} -> value in [nil, ""] end)
+
+  config :joseph, :dictation, dictation
 end
 
 # `joseph mcp`, `joseph signal` and `joseph permission` run from the release

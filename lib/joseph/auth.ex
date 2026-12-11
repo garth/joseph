@@ -204,6 +204,16 @@ defmodule Joseph.Auth do
 
   def get_device_by_token(_token), do: nil
 
+  @doc "Whether the device `id` exists and has not been revoked."
+  def active_device?(id) when is_binary(id) do
+    case Ecto.UUID.cast(id) do
+      {:ok, id} -> Repo.exists?(from d in Device, where: d.id == ^id and is_nil(d.revoked_at))
+      :error -> false
+    end
+  end
+
+  def active_device?(_id), do: false
+
   @doc "Notes that a device has just been used, at most once a minute."
   def touch(%Device{} = device) do
     now = DateTime.utc_now()

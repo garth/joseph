@@ -1,0 +1,236 @@
+defmodule JosephWeb.DictationChannelTest do
+  use Joseph.DataCase, async: false
+
+  import Phoenix.ChannelTest
+  import Joseph.DictationHelpers
+
+  alias Joseph.Auth
+  alias JosephWeb.{DictationChannel, UserSocket}
+
+  @endpoint JosephWeb.Endpoint
+
+  setup do
+    enable_dictation(max_seconds: 3)
+    "/login/link/" <> link = URI.parse(Auth.create_login_link().url).path
+    {:ok, device, _token} = Auth.redeem_login_link(link, "Test browser")
+    {:ok, socket} = connect(UserSocket, %{})
+    %{device: device, socket: socket}
+  end
+
+  defp start(socket, device, params \\ %{}) do
+    params = Map.merge(%{"token" => DictationChannel.token(device.id)}, params)
+    subscribe_and_join(socket, DictationChannel, "dictation:#{Ecto.UUID.generate()}", params)
+  end
+
+  defp send_frames(channel, frames) do
+    for frame <- frames, do: push(channel, "audio", {:binary, frame})
+  end
+
+  describe "joining" do
+    test "needs a token for a device that is still logged in", %{socket: socket, device: device} do
+      assert {:error, %{reason: "unauthorised"}} = start(socket, device, %{"token" => "nonsense"})
+
+      assert {:error, %{reason: "unauthorised"}} =
+               subscribe_and_join(socket, DictationChannel, "dictation:x", %{})
+
+      # A token of the terminal's is not one of dictation's.
+      terminal = JosephWeb.TerminalChannel.token(device.id)
+      assert {:error, %{reason: "unauthorised"}} = start(socket, device, %{"token" => terminal})
+
+      :ok = Auth.revoke_device(device.id)
+      assert {:error, %{reason: "unauthorised"}} = start(socket, device)
+    end
+
+    test "refuses a token older than five minutes", %{socket: socket, device: device} do
+      old =
+        Phoenix.Token.sign(@endpoint, "dictation", device.id,
+          signed_at: System.system_time(:second) - 301
+        )
+
+      assert {:error, %{reason: "unauthorised"}} = start(socket, device, %{"token" => old})
+    end
+
+    test "a device has one dictation at a time", %{socket: socket, device: device} do
+      assert {:ok, %{sample_rate: 16_000, max_seconds: 3}, first} = start(socket, device)
+      assert {:error, %{reason: "busy"}} = start(socket, device)
+
+      Process.unlink(first.channel_pid)
+      ref = leave(first)
+      assert_reply ref, :ok
+      wait_until(fn -> Registry.lookup(Joseph.Dictation.Registry, device.id) == [] end)
+      assert {:ok, _reply, _second} = start(socket, device)
+    end
+  end
+
+  describe "a dictation" do
+    test "is sent to Whisper with the vocabulary prompt when it stops", %{
+      socket: socket,
+      device: device
+    } do
+      whisper_says(" Ask Joseph to run nixos-rebuild switch.\n Then check LiveView.\n")
+      {:ok, _reply, channel} = start(socket, device)
+
+      frames = frames(tone(1.5))
+      send_frames(channel, frames)
+      assert_push "ack", %{upto: 9}
+
+      ref = push(channel, "stop", %{"last" => length(frames) - 1})
+      assert_reply ref, :ok
+
+      assert_push "final",
+                  %{text: "Ask Joseph to run nixos-rebuild switch. Then check LiveView."},
+                  2000
+
+      assert_received {:whisper, "/inference", fields}
+
+      assert fields["response_format"] == "json"
+      assert fields["language"] == "en"
+      assert fields["prompt"] =~ ~r/^A message to Joseph about .*nixos-rebuild/
+      assert <<"RIFF", _::32, "WAVE", _::binary>> = wav = fields["file"]
+      assert byte_size(wav) == 44 + 1.5 * 32_000
+    end
+
+    test "puts the name of the task being looked at first in the prompt", %{
+      socket: socket,
+      device: device
+    } do
+      whisper_says("ok")
+      session = Joseph.SessionHelpers.create_session(%{name: "Fix the Glühwein recipe"})
+      {:ok, _reply, channel} = start(socket, device, %{"session" => session.id})
+
+      frames = frames(tone(1))
+      send_frames(channel, frames)
+      push(channel, "stop", %{"last" => length(frames) - 1})
+
+      assert_push "final", %{text: "ok"}, 2000
+
+      assert_received {:whisper, _path,
+                       %{"prompt" => "A message to Joseph about Fix the Glühwein recipe, " <> _}}
+    end
+
+    test "of silence comes back empty without asking Whisper", %{socket: socket, device: device} do
+      whisper_says("Thank you.")
+      {:ok, _reply, channel} = start(socket, device)
+
+      frames = frames(silence(1))
+      send_frames(channel, frames)
+      push(channel, "stop", %{"last" => length(frames) - 1})
+
+      assert_push "final", %{text: ""}, 2000
+      refute_received {:whisper, _, _}
+    end
+
+    test "ignores a frame it already has", %{socket: socket, device: device} do
+      whisper_says("ok")
+      {:ok, _reply, channel} = start(socket, device)
+      [first, second | _] = frames = frames(tone(0.5))
+
+      send_frames(channel, [first, second, first | Enum.drop(frames, 2)])
+      ref = push(channel, "stop", %{"last" => length(frames) - 1})
+      assert_reply ref, :ok
+
+      assert_push "final", %{text: "ok"}, 2000
+      assert_received {:whisper, _path, %{"file" => wav}}
+      assert byte_size(wav) == 44 + 0.5 * 32_000
+    end
+
+    test "refuses to stop before every frame has come", %{socket: socket, device: device} do
+      {:ok, _reply, channel} = start(socket, device)
+      send_frames(channel, Enum.take(frames(tone(0.5)), 3))
+
+      ref = push(channel, "stop", %{"last" => 4})
+      assert_reply ref, :error, %{reason: "frames_missing", upto: 2}
+    end
+
+    test "ends when a frame is missed", %{socket: socket, device: device} do
+      {:ok, _reply, channel} = start(socket, device)
+      Process.unlink(channel.channel_pid)
+      [first, _second, third] = Enum.take(frames(tone(0.5)), 3)
+
+      send_frames(channel, [first, third])
+      assert_push "error", %{reason: "frames_missing"}
+      assert_closed()
+    end
+
+    test "ends at its longest", %{socket: socket, device: device} do
+      {:ok, _reply, channel} = start(socket, device)
+      Process.unlink(channel.channel_pid)
+
+      send_frames(channel, frames(tone(3.1)))
+      assert_push "error", %{reason: "too_long"}
+      assert_closed()
+    end
+
+    test "refuses audio that comes much faster than speech", %{socket: socket, device: device} do
+      enable_dictation(max_seconds: 120)
+      {:ok, _reply, channel} = start(socket, device)
+      Process.unlink(channel.channel_pid)
+
+      send_frames(channel, frames(tone(11)))
+      assert_push "error", %{reason: "too_fast"}
+      assert_closed()
+    end
+
+    test "refuses a frame that is not 16-bit audio", %{socket: socket, device: device} do
+      {:ok, _reply, channel} = start(socket, device)
+      Process.unlink(channel.channel_pid)
+
+      push(channel, "audio", {:binary, <<0::32, 1, 2, 3>>})
+      assert_push "error", %{reason: "bad_frame"}
+      assert_closed()
+    end
+
+    test "can be cancelled, and its audio goes", %{socket: socket, device: device} do
+      whisper_says("never")
+      {:ok, _reply, channel} = start(socket, device)
+      Process.unlink(channel.channel_pid)
+      send_frames(channel, frames(tone(0.5)))
+
+      ref = push(channel, "cancel", %{})
+      assert_reply ref, :ok
+      assert_closed()
+      refute_received {:whisper, _, _}
+    end
+
+    test "says so when the engine cannot be reached", %{socket: socket, device: device} do
+      Req.Test.stub(Joseph.Dictation.Engines, &Req.Test.transport_error(&1, :econnrefused))
+      {:ok, _reply, channel} = start(socket, device)
+      Process.unlink(channel.channel_pid)
+
+      frames = frames(tone(0.5))
+      send_frames(channel, frames)
+      push(channel, "stop", %{"last" => length(frames) - 1})
+
+      assert_push "error", %{reason: "engine_down"}, 2000
+    end
+
+    test "is not transcribed for a device revoked while it spoke", %{
+      socket: socket,
+      device: device
+    } do
+      whisper_says("never")
+      {:ok, _reply, channel} = start(socket, device)
+      Process.unlink(channel.channel_pid)
+
+      frames = frames(tone(0.5))
+      send_frames(channel, frames)
+      :ok = Auth.revoke_device(device.id)
+      push(channel, "stop", %{"last" => length(frames) - 1})
+
+      assert_push "error", %{reason: "unauthorised"}
+      refute_received {:whisper, _, _}
+    end
+  end
+
+  defp assert_closed do
+    assert_receive {:socket_close, _pid, :normal}, 1000
+  end
+
+  defp wait_until(fun, tries \\ 50) do
+    cond do
+      fun.() -> :ok
+      tries == 0 -> flunk("condition never held")
+      true -> Process.sleep(10) && wait_until(fun, tries - 1)
+    end
+  end
+end
