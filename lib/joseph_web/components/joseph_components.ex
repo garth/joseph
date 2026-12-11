@@ -138,8 +138,7 @@ defmodule JosephWeb.JosephComponents do
             hidden
             aria-live="polite"
             class="ml-auto px-2 text-sm tabular-nums text-[#cdd6f4]/70"
-          >
-          </span>
+          ></span>
           <button
             type="button"
             id={"#{@id}-close"}
@@ -475,8 +474,7 @@ defmodule JosephWeb.JosephComponents do
           hidden
           aria-hidden="true"
           class="absolute -right-1.5 -top-1.5 min-w-5 rounded-full bg-primary px-1.5 text-center text-[11px] font-semibold leading-5 tabular-nums text-primary-content"
-        >
-        </span>
+        ></span>
       </button>
     </div>
     """

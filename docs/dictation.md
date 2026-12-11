@@ -4,7 +4,7 @@ A microphone button in the message box, on the dashboard and on a session's page
 
 ## How it works
 
-1. A tap on the microphone starts dictation and a second tap stops it. Holding the button for longer than a third of a second is push-to-talk: letting go stops it. Escape throws a dictation away.
+1. A tap on the microphone starts dictation and a second tap stops it. Holding the button for longer than a third of a second is push-to-talk: letting go stops it. Escape throws a dictation away. On a phone the button is 44 pixels across, and while it records a panel above the box says "Tap to stop" or "Release to stop", with a level meter and the time. The whole panel is a stop button after a tap. Until you have held the button once, the panel also says that holding works. The phone buzzes when the microphone opens and when it stops, where the browser allows it (not on an iPhone).
 2. The page records with `getUserMedia` and an AudioWorklet, brings the sound down to 16 kHz mono 16-bit PCM and sends it in frames of 100 ms over the `dictation:<id>` channel on the app's socket (`JosephWeb.DictationChannel`), while you speak.
 3. When you stop, the server sends the audio to `whisper-server` on loopback, with a vocabulary prompt: one sentence naming the task you are looking at, the glossary, the listed repositories, the open tasks and Joseph's own names (`Joseph.Dictation.Vocabulary`). Whisper spells what it hears the way the prompt does, so "nixos-rebuild" and "LiveView" come out right more often.
 4. The text goes into the box where the caret was, with spaces around it where needed. Nothing is sent until you send it.
