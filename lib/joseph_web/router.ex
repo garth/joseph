@@ -41,7 +41,8 @@ defmodule JosephWeb.Router do
       on_mount: [
         {JosephWeb.Auth, :require_device},
         JosephWeb.DictationHook,
-        JosephWeb.NextScheduleComponent
+        JosephWeb.NextScheduleComponent,
+        JosephWeb.ServerStatusComponent
       ] do
       live "/", DashboardLive
       live "/sessions/:id", SessionLive
@@ -56,11 +57,16 @@ defmodule JosephWeb.Router do
   # first request and the `on_mount` for the LiveView socket. Nothing on it
   # runs code: killing a process is off (`allow_destructive_actions`), the
   # request logger page is off, and no environment variables are shown.
+  # The OS Data page reads :os_mon, and Ecto Stats runs the fixed, read-only
+  # queries of ecto_sqlite3_extras on Joseph.Repo: sizes of tables and
+  # indexes, PRAGMA values and an integrity check. Nothing typed on the
+  # page reaches the SQL.
   scope "/" do
     pipe_through [:browser, :require_device]
 
     live_dashboard "/dashboard/live",
       metrics: JosephWeb.Telemetry,
+      ecto_repos: [Joseph.Repo],
       on_mount: [{JosephWeb.Auth, :device_only}],
       live_session_name: :live_dashboard,
       home_app: {"Joseph", :joseph},

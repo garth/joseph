@@ -70,6 +70,8 @@ defmodule JosephWeb.Layouts do
               class="size-7.5 transition group-hover:rotate-6 motion-reduce:transition-none"
             /> Joseph
           </.link>
+          <%!-- The host's CPU and memory, from the sm width up. --%>
+          <.live_component module={JosephWeb.ServerStatusComponent} id="server-status" />
           <%!-- The schedules link, with the next firing beside the clock. --%>
           <.live_component module={JosephWeb.NextScheduleComponent} id="next-schedule" />
           <.link

@@ -366,6 +366,16 @@ defmodule JosephWeb.SettingsLiveTest do
     assert device_id == device.id
   end
 
+  test "ends with a link to the server status page", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/settings")
+
+    assert has_element?(
+             view,
+             "#server-status-section:last-child #settings-server-status[href='/dashboard/live']",
+             "Server status"
+           )
+  end
+
   @tag :logged_out
   test "needs a logged-in browser", %{conn: conn} do
     assert {:error, {:redirect, %{to: "/login"}}} = live(conn, ~p"/settings")

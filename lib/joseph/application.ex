@@ -20,6 +20,7 @@ defmodule Joseph.Application do
       {Registry, keys: :unique, name: Joseph.Dictation.Registry},
       {Task.Supervisor, name: Joseph.Dictation.TaskSupervisor},
       Joseph.Dictation.GPU,
+      Joseph.ServerStatus,
       Joseph.Auth.Throttle,
       Joseph.Tasks.Dispatcher,
       # The session processes, with their registry, crash budget and

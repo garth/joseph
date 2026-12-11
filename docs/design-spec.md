@@ -146,10 +146,10 @@ Every page needs a logged-in device, except the login page.
 | `/login` | Login by link, code or password |
 | `/files/<session id>/<path>` | A file from a task's files area |
 | `/uploads/<attachment id>/<name>` | A file the user attached to a message |
-| `/dashboard/live` | Phoenix LiveDashboard with the metrics in `JosephWeb.Telemetry`, read-only: no killing processes, no request logger, no environment variables |
+| `/dashboard/live` | Phoenix LiveDashboard with the metrics in `JosephWeb.Telemetry`, OS Data from `os_mon` and Ecto Stats from `ecto_sqlite3_extras`, read-only: no killing processes, no request logger, no environment variables. The settings page ends with a link to it |
 | `/health` | The health check, which is outside the router and needs no login |
 
-The header on every page links to `/schedules`. From the `sm` width up, the link also shows the next run of a schedule that is not paused: the schedule's name, and below it how long until it runs. Below that width it is the icon alone, with the next run in its accessible name.
+The header on every page links to `/schedules`. From the `sm` width up, the link also shows the next run of a schedule that is not paused: the schedule's name, and below it how long until it runs. Below that width it is the icon alone, with the next run in its accessible name. From the same width the header also shows the host's CPU and memory use as two small meters that link to LiveDashboard's OS Data page; one process samples them every five seconds and broadcasts each sample, and on a phone they are hidden.
 
 - The task list is newest first and twenty to a page, with the page in the address (`?page=2`, and `archived=1` to include archived tasks). A task that waits for someone and is not on the page shown is listed above it. A new task joins the first page at once; any other page stays as it is and offers the new ones.
 - The task list has a search (`search=` in the address, alongside `page` and `archived`). It is done in the database across all tasks: every word of the text has to be in the task's name, its workspace's repository or branch, or a named workspace's name, case aside, with LIKE wildcards in the text taken as plain characters. Status is not searched, since its words are common enough to flood a search for a name. The search respects the archived setting, pages within its results, starts again at the first page when the text changes, and filters the waiting tasks shown above the page too.
