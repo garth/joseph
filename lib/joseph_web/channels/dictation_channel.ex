@@ -21,7 +21,9 @@ defmodule JosephWeb.DictationChannel do
                                live text while the user speaks (see
                                below), never after "final" or "error"
       page -> server  "stopping"  the user has stopped: no more live
-                               passes, so none holds up the final one
+                               passes, so none holds up the final one;
+                               %{"why" => what stopped it, "trace" =>
+                               ["event@ms", ...]}, which is logged
       page -> server  "stop"   %{"last" => n}, the last frame's number
       server -> page  "limit"  the dictation has reached its longest: the
                                server transcribes what it has and takes no
@@ -69,6 +71,13 @@ defmodule JosephWeb.DictationChannel do
   @frames_per_second 20
   # How long the channel waits for the page to leave after the final text.
   @linger 30_000
+  # The page's account of a stop (log_stop/2): at most this many events,
+  # each a short name and a time.
+  @trace_max 32
+  @trace_word ~r/\A[a-z0-9_-]{1,32}\z/
+  @trace_entry ~r/\A[a-z0-9_-]{1,32}@-?\d{1,7}\z/
+
+  require Logger
 
   @doc "The token a page of `device_id` needs to start a dictation."
   def token(device_id), do: Phoenix.Token.sign(JosephWeb.Endpoint, @salt, device_id)
@@ -226,7 +235,10 @@ defmodule JosephWeb.DictationChannel do
   def handle_in("stop", _params, socket),
     do: {:reply, {:error, %{reason: "bad_request"}}, socket}
 
-  def handle_in("stopping", _params, socket), do: {:noreply, assign(socket, stopping: true)}
+  def handle_in("stopping", params, socket) do
+    log_stop(params, socket)
+    {:noreply, assign(socket, stopping: true)}
+  end
 
   def handle_in("cancel", _params, socket) do
     {:stop, :normal, :ok, assign(stop_interim(socket), frames: [], state: :done)}
@@ -432,6 +444,33 @@ defmodule JosephWeb.DictationChannel do
       fail(socket, "unauthorised")
     end
   end
+
+  # What ended the recording, as the page saw it: a cause such as
+  # "release" or "track_ended" and the latest events on the button and the
+  # page, each a name and the milliseconds since the dictation began. Only
+  # names and numbers of a known shape are logged, never words, so that a
+  # recording that stops by itself can be traced on the device it happens.
+  defp log_stop(params, socket) do
+    why = if trace_word?(params["why"]), do: params["why"], else: "?"
+
+    trace =
+      case params["trace"] do
+        list when is_list(list) ->
+          list
+          |> Enum.take(-@trace_max)
+          |> Enum.filter(&trace_entry?/1)
+          |> Enum.join(" ")
+
+        _ ->
+          ""
+      end
+
+    seconds = Float.round(socket.assigns.bytes / Dictation.bytes_per_second(), 2)
+    Logger.info("Dictation stopped by the page: why=#{why} audio=#{seconds}s trace=#{trace}")
+  end
+
+  defp trace_word?(word), do: is_binary(word) and Regex.match?(@trace_word, word)
+  defp trace_entry?(entry), do: is_binary(entry) and Regex.match?(@trace_entry, entry)
 
   defp allowed(socket) do
     elapsed = System.monotonic_time(:millisecond) - socket.assigns.started
