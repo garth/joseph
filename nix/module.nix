@@ -654,10 +654,10 @@ in
             # /slots would show a dictation's prompt to any local process.
             "--no-slots"
             # Qwen3.5-4B on Vulkan (Radeon 680M) turned to NaN output after 15
-            # to 45 requests and stayed so until a restart; with the prompt
-            # cache and its checkpoints off, 130 requests in a row were
-            # sound. Each request then reads its whole prompt again, about
-            # 0.15 s more.
+            # to 45 requests and stayed so until a restart. With the prompt
+            # cache and its checkpoints off it lasted about 140 requests
+            # before it did. Each request then reads its whole prompt again,
+            # about 0.15 s more.
             "--cache-ram"
             "0"
             "--ctx-checkpoints"
