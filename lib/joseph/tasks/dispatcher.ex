@@ -67,21 +67,45 @@ defmodule Joseph.Tasks.Dispatcher do
   defp run do
     case Policy.load() do
       {:ok, policy} -> Enum.each(waiting(), &maybe_start(&1, policy))
-      {:error, reason} -> Logger.warning("No tasks started: #{inspect(reason)}")
+      {:error, reason} -> Logger.warning("No tasks started: #{inspect(reason_kind(reason))}")
     end
   rescue
-    # The database can be gone, as it is between tests. The next pass
-    # picks up whatever this one missed.
-    error -> Logger.debug("Dispatch failed: #{Exception.message(error)}")
+    # The next pass picks up whatever this one missed, but a dispatcher
+    # that keeps failing has to show in the production log. The test
+    # sandbox's ownership error, which only the tests raise between one
+    # test and the next, stays out of their output.
+    error in DBConnection.OwnershipError ->
+      Logger.debug("Dispatch failed: #{Exception.message(error)}")
+
+    error ->
+      # Only the kind of failure at warning: a message can carry a task's
+      # brief or a call's arguments.
+      Logger.warning("Dispatch failed: #{inspect(error.__struct__)}")
+      Logger.debug("Dispatch failed: #{Exception.message(error)}")
   catch
-    :exit, reason -> Logger.debug("Dispatch failed: #{inspect(reason)}")
+    :exit, reason ->
+      Logger.warning("Dispatch failed: exit #{exit_shape(reason)}")
+      Logger.debug("Dispatch failed: #{inspect(reason, limit: 20, printable_limit: 200)}")
   end
+
+  defp exit_shape({reason, {mod, fun, _}}) when is_atom(mod) and is_atom(fun),
+    do: "#{inspect(reason_kind(reason))} in #{inspect(mod)}.#{fun}"
+
+  defp exit_shape(reason), do: inspect(reason_kind(reason))
+
+  defp reason_kind(reason) when is_atom(reason), do: reason
+  defp reason_kind(reason) when is_tuple(reason), do: elem(reason, 0) |> reason_kind()
+  defp reason_kind(_), do: :other
 
   defp maybe_start(task, policy) do
     if waiting_for(task, policy) == nil do
       case Sessions.start(task.id) do
-        {:ok, _session} -> :ok
-        {:error, reason} -> Logger.warning("Task #{task.id} not started: #{inspect(reason)}")
+        {:ok, _session} ->
+          :ok
+
+        {:error, reason} ->
+          Logger.warning("Task #{task.id} not started: #{inspect(reason_kind(reason))}")
+          Logger.debug("Task #{task.id} not started: #{inspect(reason, limit: 20)}")
       end
     end
   end

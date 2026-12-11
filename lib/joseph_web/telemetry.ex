@@ -11,7 +11,10 @@ defmodule JosephWeb.Telemetry do
     children = [
       # Telemetry poller will execute the given period measurements
       # every 10_000ms. Learn more here: https://hexdocs.pm/telemetry_metrics
-      {:telemetry_poller, measurements: periodic_measurements(), period: 10_000}
+      # The first round waits, so the repo and the supervisors that
+      # Joseph.Metrics reads are up.
+      {:telemetry_poller,
+       measurements: periodic_measurements(), period: 10_000, init_delay: 5_000}
       # Add reporters as children of your supervision tree.
       # {Telemetry.Metrics.ConsoleReporter, metrics: metrics()}
     ]
@@ -74,6 +77,29 @@ defmodule JosephWeb.Telemetry do
         description:
           "The time the connection spent waiting before being checked out for the query"
       ),
+      summary("joseph.repo.query.total_time",
+        name: "joseph.repo.query.total_time_by_table",
+        event_name: [:joseph, :repo, :query],
+        measurement: :total_time,
+        tags: [:source],
+        unit: {:native, :millisecond},
+        description: "Query time by table"
+      ),
+
+      # Sessions and their queues (Joseph.Metrics)
+      last_value("joseph.sessions.count",
+        tags: [:status],
+        description: "Sessions in each status, archived ones left out"
+      ),
+      last_value("joseph.inputs.queued", description: "Inputs waiting in session queues"),
+      last_value("joseph.processes.sessions", description: "Session processes running"),
+      last_value("joseph.processes.terminals", description: "Terminal processes running"),
+      last_value("joseph.processes.session_mailbox_max",
+        description: "The longest message queue of a session process"
+      ),
+      last_value("joseph.processes.dispatcher_mailbox",
+        description: "Messages waiting for the dispatcher"
+      ),
 
       # VM Metrics
       summary("vm.memory.total", unit: {:byte, :kilobyte}),
@@ -85,9 +111,7 @@ defmodule JosephWeb.Telemetry do
 
   defp periodic_measurements do
     [
-      # A module, function and arguments to be invoked periodically.
-      # This function must call :telemetry.execute/3 and a metric must be added above.
-      # {JosephWeb, :count_users, []}
+      {Joseph.Metrics, :measure, []}
     ]
   end
 end
