@@ -3,8 +3,8 @@
 // and nowhere else. Messages go both ways through it as JSON text. In a
 // browser there is no such object and nothing here does anything.
 //
-// So far it carries one thing: what another app shared to Joseph. The app
-// keeps a share until a page takes it.
+// It carries what another app shared to Joseph, which the app keeps until
+// a page takes it, and the end of a touch the page has lost.
 //
 //   page -> app   {type: "hello"}       the page has loaded, or a message
 //                                       box has just been drawn
@@ -12,6 +12,11 @@
 //                                       sent after a hello while a share
 //                                       waits, and when one arrives
 //   page -> app   {type: "taken", id}   the page has the share's contents
+//   page -> app   {type: "watch-release"}
+//                                       the page lost a touch that is still
+//                                       going on (a hold on the microphone)
+//   app -> page   {type: "released"}    that touch has ended, or none was
+//                                       going on
 //
 // A file's url is an address on this server that the app answers itself,
 // so the bytes come straight from the phone and are then uploaded like
@@ -42,6 +47,9 @@ export const withText = (current, text) => {
   const before = current.replace(/\s+$/, "")
   return before === "" ? shared : `${before}\n\n${shared}`
 }
+
+// Who waits to hear that a lost touch has ended (watchRelease).
+let onRelease = null
 
 // The attach forms on the page (the Attach hook, in attachments.js).
 let forms = []
@@ -105,8 +113,32 @@ export function watchAndroid() {
       return
     }
     if (message && message.type === "share") take(message)
+    if (message && message.type === "released") released()
   }
   say({type: "hello"})
+}
+
+function released() {
+  const callback = onRelease
+  onRelease = null
+  if (callback) callback()
+}
+
+// The browser cancelled a touch while the finger may still be down, and
+// tells the page nothing more of it. The app sees the finger itself, and
+// says when it leaves the screen: `callback` is called then. Answers
+// whether the app will, which it never does in a browser. A second watch
+// replaces the first.
+export function watchRelease(callback) {
+  if (!bridge()) return false
+  onRelease = callback
+  say({type: "watch-release"})
+  return true
+}
+
+// Nobody waits for the release any more.
+export function unwatchRelease(callback) {
+  if (onRelease === callback) onRelease = null
 }
 
 // An attach form was drawn: it can take a share that was waiting for one.
