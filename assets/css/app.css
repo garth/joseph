@@ -221,6 +221,37 @@ body::before {
   }
 }
 
+/* The phone's menu (Layouts.app_menu/1): a sheet that slides in from the
+   left edge, clear of the status bar, the cutout and the home indicator.
+   Its rows are as tall as a touch target, and the current page has the
+   fill a row has under the finger, with its icon in the accent. */
+.app-menu {
+  padding:
+    max(0.75rem, env(safe-area-inset-top, 0px))
+    0.75rem
+    max(0.75rem, env(safe-area-inset-bottom, 0px))
+    max(0.75rem, env(safe-area-inset-left, 0px));
+}
+.app-menu-link {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 2.75rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: var(--glass-radius-m);
+  color: var(--glass-ink);
+  font-weight: 500;
+  transition: background-color 150ms;
+}
+.app-menu-link > [class*="hero-"] { color: var(--glass-ink-muted); }
+.app-menu-link:hover, .app-menu-link[aria-current="page"] { background-color: var(--glass-fill); }
+.app-menu-link[aria-current="page"] { font-weight: 600; }
+.app-menu-link[aria-current="page"] > [class*="hero-"] { color: var(--glass-accent); }
+.app-menu-link:focus-visible { outline: 2px solid var(--glass-accent); outline-offset: -2px; }
+@media (prefers-reduced-motion: reduce) {
+  .app-menu-link { transition: none; }
+}
+
 /* Markdown written by an agent, as shown in the conversation. */
 .markdown > :first-child { margin-top: 0; }
 .markdown > :last-child { margin-bottom: 0; }
@@ -971,6 +1002,7 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
 .server-meter {
   display: block;
   width: 2rem;
+  flex: 0 1 2rem;
   height: 0.25rem;
   overflow: hidden;
   border-radius: 999px;
@@ -990,4 +1022,16 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
 @media (forced-colors: active) {
   .server-meter { border: 1px solid CanvasText; }
   .server-meter > i { background-color: Highlight; }
+}
+
+/* While a drawer is open over the page (the phone's menu, the tasks
+   sheet), a drag on its scrim must not scroll the page behind it. The page
+   stops scrolling, and the scrim takes no touch gestures of its own. The
+   tasks sheet only slides over the page below the lg width. */
+#app-menu-backdrop, #tasks-backdrop { touch-action: none; overscroll-behavior: contain; }
+@media (width < 40rem) {
+  html:has(#app-menu[data-open]) { overflow: hidden; }
+}
+@media (width < 64rem) {
+  html:has(#tasks-panel[data-open]) { overflow: hidden; }
 }

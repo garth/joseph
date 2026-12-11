@@ -18,12 +18,13 @@ The screenshots below come from a development server filled with made-up demo da
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/phone.webp" alt="The conversation with Joseph on a phone, in the dark theme, with answer buttons under a question"></td>
-    <td width="50%"><img src="docs/screenshots/phone-tasks.webp" alt="The task list on a phone, opened as a sheet over the conversation"></td>
+    <td width="33%"><img src="docs/screenshots/phone.webp" alt="The conversation with Joseph on a phone, in the dark theme, with answer buttons under a question"></td>
+    <td width="33%"><img src="docs/screenshots/phone-tasks.webp" alt="The task list on a phone, opened as a sheet over the conversation"></td>
+    <td width="33%"><img src="docs/screenshots/phone-menu.webp" alt="The menu on a phone, slid in from the left, with links to Home, Schedules with the next schedule, Memory, Settings and Server status"></td>
   </tr>
 </table>
 
-*On a phone, as an installed web app or in the Android app. The app follows the device's light or dark setting, and the task list opens as a sheet over the conversation.*
+*On a phone, as an installed web app or in the Android app. The app follows the device's light or dark setting. The task list opens as a sheet over the conversation, and the menu button in the header opens the links to the other pages.*
 
 ![The schedules page with a weekday and a weekly schedule](docs/screenshots/schedules.webp)
 
