@@ -442,8 +442,14 @@ in
         local = {
           package = mkOption {
             type = types.package;
-            default = if dictation.gpu then pkgs.llama-cpp-vulkan else pkgs.llama-cpp;
-            defaultText = lib.literalExpression "if gpu then pkgs.llama-cpp-vulkan else pkgs.llama-cpp";
+            default =
+              if !dictation.gpu then
+                pkgs.llama-cpp
+              else if dictation.correction.local.rocm then
+                pkgs.llama-cpp-rocm
+              else
+                pkgs.llama-cpp-vulkan;
+            defaultText = lib.literalExpression "llama-cpp-rocm with rocm, llama-cpp-vulkan with gpu, else llama-cpp";
             description = "The llama.cpp package with `llama-server`.";
           };
           model = mkOption {
@@ -460,6 +466,18 @@ in
             type = types.port;
             default = 8782;
             description = "The port `llama-server` listens on, on 127.0.0.1.";
+          };
+          rocm = mkOption {
+            type = types.bool;
+            default = false;
+            description = ''
+              Run the local model with llama.cpp's ROCm build rather than
+              Vulkan, for an AMD GPU. On the Radeon 680M, Vulkan turned
+              Qwen3.5-4B to NaN output after some hundred requests, until a
+              restart, and ROCm did not. It adds about 2 GB to the store and
+              gives the unit /dev/kfd. The 680M (gfx1035) is not on AMD's
+              list for ROCm, but worked.
+            '';
           };
           idleUnloadSeconds = mkOption {
             type = types.int;
@@ -630,65 +648,74 @@ in
           description = "Joseph dictation: local correction model (llama.cpp)";
           wantedBy = [ "multi-user.target" ];
           after = [ "network.target" ];
-          serviceConfig = engine "joseph-llm" // {
-            ExecStart = utils.escapeSystemdExecArgs (
-              [
-                "${dictation.correction.local.package}/bin/llama-server"
-                "--model"
-                dictation.correction.local.model
-                "--host"
-                "127.0.0.1"
-                "--port"
-                (toString dictation.correction.local.port)
-                "--n-gpu-layers"
-                (if dictation.gpu then "99" else "0")
-                "--ctx-size"
-                "4096"
-                "--parallel"
+          serviceConfig =
+            engine "joseph-llm"
+            // lib.optionalAttrs (dictation.gpu && dictation.correction.local.rocm) {
+              # ROCm's compute device, beside the render node.
+              DeviceAllow = [
+                "char-drm rw"
+                "char-kfd rw"
+              ];
+            }
+            // {
+              ExecStart = utils.escapeSystemdExecArgs (
+                [
+                  "${dictation.correction.local.package}/bin/llama-server"
+                  "--model"
+                  dictation.correction.local.model
+                  "--host"
+                  "127.0.0.1"
+                  "--port"
+                  (toString dictation.correction.local.port)
+                  "--n-gpu-layers"
+                  (if dictation.gpu then "99" else "0")
+                  "--ctx-size"
+                  "4096"
+                  "--parallel"
+                  "1"
+                  "--threads"
+                  (toString dictation.threads)
+                  "--reasoning"
+                  "off"
+                  "--no-webui"
+                  # /slots would show a dictation's prompt to any local process.
+                  "--no-slots"
+                  # Qwen3.5-4B on Vulkan (Radeon 680M) turned to NaN output after 15
+                  # to 45 requests and stayed so until a restart. With the prompt
+                  # cache and its checkpoints off it lasted about 140 requests
+                  # before it did. Each request then reads its whole prompt again,
+                  # about 0.15 s more.
+                  "--cache-ram"
+                  "0"
+                  "--ctx-checkpoints"
+                  "0"
+                  "--no-cache-prompt"
+                  "--sleep-idle-seconds"
+                  (toString dictation.correction.local.idleUnloadSeconds)
+                ]
+                ++ dictation.correction.local.extraArgs
+              );
+              # Compiles the shaders and fills the prompt cache before the first
+              # dictation needs them.
+              ExecStartPost = utils.escapeSystemdExecArgs [
+                "${pkgs.curl}/bin/curl"
+                "-sf"
+                "-o"
+                "/dev/null"
+                "--retry"
+                "60"
+                "--retry-connrefused"
+                "--retry-delay"
                 "1"
-                "--threads"
-                (toString dictation.threads)
-                "--reasoning"
-                "off"
-                "--no-webui"
-            # /slots would show a dictation's prompt to any local process.
-            "--no-slots"
-            # Qwen3.5-4B on Vulkan (Radeon 680M) turned to NaN output after 15
-            # to 45 requests and stayed so until a restart. With the prompt
-            # cache and its checkpoints off it lasted about 140 requests
-            # before it did. Each request then reads its whole prompt again,
-            # about 0.15 s more.
-            "--cache-ram"
-            "0"
-            "--ctx-checkpoints"
-            "0"
-            "--no-cache-prompt"
-                "--sleep-idle-seconds"
-                (toString dictation.correction.local.idleUnloadSeconds)
-              ]
-              ++ dictation.correction.local.extraArgs
-            );
-            # Compiles the shaders and fills the prompt cache before the first
-            # dictation needs them.
-            ExecStartPost = utils.escapeSystemdExecArgs [
-              "${pkgs.curl}/bin/curl"
-              "-sf"
-              "-o"
-              "/dev/null"
-              "--retry"
-              "60"
-              "--retry-connrefused"
-              "--retry-delay"
-              "1"
-              "-H"
-              "Content-Type: application/json"
-              "-d"
-              ''{"messages":[{"role":"user","content":"ok"}],"max_tokens":1}''
-              "http://127.0.0.1:${toString dictation.correction.local.port}/v1/chat/completions"
-            ];
-            TimeoutStartSec = 300;
-            MemoryMax = "6G";
-          };
+                "-H"
+                "Content-Type: application/json"
+                "-d"
+                ''{"messages":[{"role":"user","content":"ok"}],"max_tokens":1}''
+                "http://127.0.0.1:${toString dictation.correction.local.port}/v1/chat/completions"
+              ];
+              TimeoutStartSec = 300;
+              MemoryMax = "6G";
+            };
         };
 
         # The server finds the engines here.
