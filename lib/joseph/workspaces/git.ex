@@ -3,25 +3,38 @@ defmodule Joseph.Workspaces.Git do
   The git commands the server runs to manage worktrees.
   """
 
+  alias Joseph.Command
+
   @doc "Runs git in `dir`. Returns `:ok` or `{:error, {:git, output}}`."
   def run(dir, args) do
-    case System.cmd("git", ["-C", dir | args], stderr_to_stdout: true, env: env()) do
-      {_output, 0} -> :ok
-      {output, _status} -> {:error, {:git, String.trim(output)}}
+    with {:ok, _output} <- output(dir, args), do: :ok
+  end
+
+  @doc "Runs git in `dir`. Returns `{:ok, output}` or `{:error, {:git, output}}`."
+  def output(dir, args) do
+    case Command.run("git", ["-C", dir | args],
+           stderr_to_stdout: true,
+           env: env(),
+           timeout: timeout()
+         ) do
+      {output, 0} ->
+        {:ok, output}
+
+      {output, _status} ->
+        {:error, {:git, String.trim(output)}}
+
+      :timeout ->
+        {:error,
+         {:git, "git #{List.first(args)} gave no answer in #{div(timeout(), 1000)} seconds"}}
     end
   rescue
     error in ErlangError -> {:error, {:git, Exception.message(error)}}
   end
 
-  @doc "Runs git in `dir`. Returns `{:ok, output}` or `{:error, {:git, output}}`."
-  def output(dir, args) do
-    case System.cmd("git", ["-C", dir | args], stderr_to_stdout: true, env: env()) do
-      {output, 0} -> {:ok, output}
-      {output, _status} -> {:error, {:git, String.trim(output)}}
-    end
-  rescue
-    error in ErlangError -> {:error, {:git, Exception.message(error)}}
-  end
+  # Every git command has an end, so that one that hangs (on the network,
+  # or on a lock) cannot hold up whoever asked. Command.run/3 stops the
+  # program itself when the time is up, and anything it started.
+  defp timeout, do: Application.get_env(:joseph, :git_timeout, 60_000)
 
   @doc """
   What the worktree at `dir` holds that exists nowhere else. `branch` is
@@ -86,7 +99,10 @@ defmodule Joseph.Workspaces.Git do
   def valid_branch?(name) do
     match?(
       {_, 0},
-      System.cmd("git", ["check-ref-format", "--branch", name], stderr_to_stdout: true)
+      Command.run("git", ["check-ref-format", "--branch", name],
+        stderr_to_stdout: true,
+        timeout: timeout()
+      )
     )
   end
 
@@ -138,7 +154,7 @@ defmodule Joseph.Workspaces.Git do
   Fetches from `remote`. This talks to the network, so it is given up
   after `config :joseph, :git_timeout` milliseconds (a minute by default).
   """
-  def fetch(dir, remote), do: network(dir, ["fetch", "--quiet", remote])
+  def fetch(dir, remote), do: run(dir, ["fetch", "--quiet", remote])
 
   @doc """
   The name of the default branch of `remote`, or `nil` when it cannot be
@@ -149,7 +165,7 @@ defmodule Joseph.Workspaces.Git do
     prefix = "refs/remotes/#{remote}/"
 
     with {:error, _} <- output(dir, ["symbolic-ref", "--quiet", prefix <> "HEAD"]),
-         {:ok, listing} <- network_output(dir, ["ls-remote", "--symref", remote, "HEAD"]),
+         {:ok, listing} <- output(dir, ["ls-remote", "--symref", remote, "HEAD"]),
          [_, branch] <- Regex.run(~r{^ref: refs/heads/(\S+)\s+HEAD$}m, listing) do
       branch
     else
@@ -203,32 +219,13 @@ defmodule Joseph.Workspaces.Git do
   def clone(url, path, reference) do
     args = ["clone", "--quiet", "--reference-if-able", reference, "--dissociate", url, path]
 
-    with :ok <- network(Path.dirname(path), args) do
+    with :ok <- run(Path.dirname(path), args) do
       for key <- ["user.name", "user.email"],
           {:ok, value} <- [output(reference, ["config", "--local", "--get", key])] do
         run(path, ["config", key, String.trim(value)])
       end
 
       :ok
-    end
-  end
-
-  defp network(dir, args) do
-    with {:ok, _output} <- network_output(dir, args), do: :ok
-  end
-
-  # A command that talks to a remote can hang, so the wait has an end.
-  defp network_output(dir, args) do
-    timeout = Application.get_env(:joseph, :git_timeout, 60_000)
-    task = Task.async(fn -> output(dir, args) end)
-
-    case Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill) do
-      {:ok, result} ->
-        result
-
-      _ ->
-        {:error,
-         {:git, "git #{List.first(args)} gave no answer in #{div(timeout, 1000)} seconds"}}
     end
   end
 
