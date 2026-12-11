@@ -215,8 +215,7 @@ defmodule JosephWeb.ComposerComponents do
         <span
           data-dictation-panel-time
           class="min-w-9 text-right text-sm tabular-nums text-ink-muted empty:hidden"
-        >
-        </span>
+        ></span>
       </button>
     </div>
     """
