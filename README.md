@@ -1,6 +1,6 @@
 # Joseph
 
-Joseph is a self-hosted system with one agent you talk to, which is called Joseph too. Joseph delegates all real work to separate worker sessions, tracks them, and reports back with summaries. The design is agent-agnostic: any MCP-capable agent can be Joseph, and any supported harness can run a worker. Claude Code is the only harness built so far.
+Joseph is a self-hosted system with one agent you talk to, which is called Joseph too. Joseph delegates all real work to separate worker sessions, tracks them, and reports back with summaries. The design is agent-agnostic: any MCP-capable agent can be Joseph, and any supported harness can run a worker. Two harnesses are built: Claude Code and OpenAI's Codex CLI.
 
 The full design is in [docs/design-spec.md](docs/design-spec.md). Installing, logging in and configuring are covered in [docs/setup.md](docs/setup.md).
 
@@ -13,6 +13,7 @@ Phase 1 (the core loop) is built:
 - Session processes with an append-only event log and input queue in SQLite
 - MCP server over stdio (task and worker-reporting tools)
 - Claude Code adapter running workers in tmux on the host, in `scratch` areas or git worktrees, with permission prompts passed to the web app to allow or deny
+- A second adapter for OpenAI's Codex CLI, so that tasks, and Joseph itself, can run in either harness. With more than one harness, the settings page has a harness for Joseph and one for tasks, and each harness keeps its own model and effort
 - Joseph's own session, with the AGENTS.md delegation policy enforced by the server
 - LiveView dashboard and session page. The dashboard has the conversation with Joseph, shown as Markdown, and a paged task list that can be searched; tasks and messages are coloured by project, a click on a task shows only Joseph's messages about it, and a message you are half way through can be stashed as a draft. The app follows the device's light or dark setting
 - Files attached to a message, by a button, a drop or a paste, which Joseph passes on to the task that does the work
@@ -25,7 +26,7 @@ Phase 1 (the core loop) is built:
 - A files area for each task, where a worker puts what you should open (a screenshot, a report, a page), served to logged-in browsers and shown in the conversation
 - Login by a link from the terminal (a QR code, an address, or a short code to type, which an installed app needs) or an optional password
 - Web Push notifications, held back while you are using the app on any device and from a device that already has the news on screen, and an installable web app
-- An Android app (`android/`) that wraps the web app: it trusts the server's private CA, offers the camera when attaching, takes files and text shared from other apps and saves downloads. It has no notifications yet, and the rest of what is planned for it is in issue #46
+- An Android app (`android/`) that wraps the web app: it trusts the server's private CA, offers the camera when attaching, lets the server's pages use the microphone for dictation, takes files and text shared from other apps and saves downloads. It has no notifications yet, and the rest of what is planned for it is in issue #46
 - NixOS module `services.joseph`, with a `url` option for running behind a proxy that handles HTTPS. A restart of the service leaves the agents running, and they reconnect to the server when it is back
 - `GET /health`, a health check that needs no login
 
@@ -37,6 +38,8 @@ The first part of Phase 2 (everyday use) is built too:
 - `named` workspaces, which live in the vault so that a later task finds the files an earlier one left, and `none` workspaces for tasks that keep no files. `promote_workspace` turns a finished task's scratch area into a named workspace
 - An artefact store in the vault: what a task names as artefacts when it completes is copied there, and `list_artefacts` shows it
 - Schedules: files in the vault that the server reads, checks and fires. Joseph makes them from what you say ("every weekday at 07:30"), in the time zone your browser reports, and a schedule keeps its zone through daylight-saving changes. A page in the app lists them
+
+Dictation is built too, and is off unless the host turns it on: a microphone in the message box, speech to text on the server with Whisper, best on a GPU, live text while you speak, and a pass that puts misheard names right. [docs/dictation.md](docs/dictation.md) has how it works and the hardware it needs.
 
 The rest of Phase 2 is not built: the `ops` session, messaging between sessions, inbox events, digests, the approvals UI and `ask_user`. The next section describes the design as a whole, including those parts. See [MVP scope and roadmap](docs/design-spec.md#mvp-scope-and-roadmap) for the later phases.
 
@@ -54,18 +57,18 @@ Elixir/OTP and Phoenix: one GenServer per session, Phoenix.PubSub for fan-out, E
 
 ## Development
 
-Requirements: Elixir 1.15 or later with Erlang/OTP, SQLite, tmux and git. Running real workers also needs Claude Code, logged in.
+Requirements: Elixir 1.15 or later with Erlang/OTP, SQLite, tmux and git. Running real workers also needs Claude Code, logged in, or Codex for tasks in the `codex` harness.
 
 ```sh
 mix setup          # fetch deps, create and migrate the database, build assets
 mix phx.server     # start the app at http://localhost:4000
 bin/joseph login   # print a login link for your browser
 mix test           # run the tests
-mix precommit      # compile with warnings as errors, format, test
+mix precommit      # compile with warnings as errors, unlock unused deps, format, test
 nix build .#joseph # build the release with Nix
 ```
 
-The development database is `joseph_dev.db` in the project root and is ignored by git. `mix phx.server` starts Joseph's agent, which is a real Claude Code session; `JOSEPH_COORDINATOR=0` turns that off. After changing dependencies, update the `hash` in `nix/package.nix`.
+The development database is `joseph_dev.db` in the project root and is ignored by git. `mix phx.server` starts Joseph's agent, which is a real Claude Code session unless the settings or the policy choose Codex; `JOSEPH_COORDINATOR=0` turns that off. After changing dependencies, update the `hash` in `nix/package.nix`.
 
 ## Licence and contributions
 
