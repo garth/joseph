@@ -18,6 +18,8 @@ defmodule Joseph.Dictation do
 
     * `:llm_url`: the local model's `llama-server` (`JOSEPH_LLM_URL`), for
       the correction pass.
+    * `:llm_restart_file`: a file to write when the local model needs a
+      restart (`JOSEPH_LLM_RESTART_FILE`); see `Joseph.Dictation.Checker`.
     * `:correction`: `"off"`, `"matcher"` or `"local"`
       (`JOSEPH_DICTATION_CORRECTION`, `"local"` by default).
     * `:claude`: the opt-in pass through Claude, `false` by default
@@ -45,6 +47,7 @@ defmodule Joseph.Dictation do
     defaults = [
       whisper_url: nil,
       llm_url: nil,
+      llm_restart_file: nil,
       correction: "local",
       claude: false,
       max_seconds: 120,
@@ -58,7 +61,7 @@ defmodule Joseph.Dictation do
   @doc """
   The correction backend in effect: `"off"`, `"matcher"` or `"local"`.
   `"local"`, the default, needs the local model's address, and is `"off"`
-  without one. The correction pass itself comes in phase B of #70.
+  without one. `"matcher"` needs none. See `Joseph.Dictation.Correction`.
   """
   def correction do
     config = config()

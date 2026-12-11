@@ -8,6 +8,14 @@
 // for longer than HOLD_MS is push-to-talk: letting go stops it.
 // Escape, or a tap while it transcribes, throws the dictation away.
 //
+// The text Whisper heard goes in first. When the server's correction pass
+// changes words, the corrected text takes its place and a strip of chips
+// above the box shows each change ("dominoes → Domino's"); a chip puts the
+// words back, and the server is told, so that it does not make that change
+// again. Words the user retypes in dictated text are told to the server as
+// what was misheard ("Blue Queen" → Glühwein), which it learns when they
+// are a term it knows.
+//
 // Every wait has an end: the token, the worklet's last frame and the
 // text each have a timeout, and a dropped connection while the audio is
 // on its way fails the dictation at once. The microphone is let go as
@@ -17,6 +25,7 @@ import {userSocket} from "./user_socket.js"
 import {frame, insertText, clock, RATE} from "./pcm.js"
 import {WORKLET} from "./capture_worklet.js"
 import {inApp} from "./android.js"
+import {follow, intact, replace, undo, retyped} from "./segment.js"
 
 const HOLD_MS = 300
 const TOKEN_MS = 5000
@@ -25,6 +34,8 @@ const TAIL_MS = 250
 const FLUSH_MS = 500
 // How long the audio may take to start before the page says so.
 const AUDIO_START_MS = 1500
+// How long the raw text waits for its corrections.
+const CORRECTIONS_MS = 20000
 
 let workletUrl = null
 const worklet = () =>
@@ -74,6 +85,23 @@ export const Dictation = {
     this.state = "idle"
     this.attempt = null
     this.timers = {}
+    this.strip = document.getElementById(this.el.dataset.corrections)
+    this.tracked = null
+    this.changes = []
+
+    // The user's own edits, followed through the dictated words.
+    const box = this.box()
+    if (box) {
+      this.onInput = () => this.edited()
+      this.onSubmit = () => this.sent()
+      box.addEventListener("input", this.onInput)
+      if (box.form) box.form.addEventListener("submit", this.onSubmit)
+    }
+    if (this.strip) {
+      this.strip.addEventListener("mousedown", event => {
+        if (event.target.closest("button")) event.preventDefault()
+      })
+    }
 
     // The box keeps the focus, so the keyboard stays open on a phone.
     this.button.addEventListener("mousedown", event => {
@@ -126,6 +154,11 @@ export const Dictation = {
 
   destroyed() {
     document.removeEventListener("keydown", this.escape, true)
+    const box = this.box()
+    if (box && this.onInput) box.removeEventListener("input", this.onInput)
+    if (box && box.form && this.onSubmit) box.form.removeEventListener("submit", this.onSubmit)
+    window.clearTimeout(this.learnTimer)
+    if (this.correcting) this.correcting.channel.leave()
     document.removeEventListener("visibilitychange", this.hidden)
     if (this.state !== "idle") this.cancel()
   },
@@ -283,7 +316,9 @@ export const Dictation = {
       session: this.el.dataset.session || null,
     }))
     this.channel = channel
-    channel.on("final", ({text}) => current() && this.finished(text))
+    const dictation = {channel}
+    channel.on("final", payload => current() && this.finished(dictation, payload))
+    channel.on("corrections", payload => this.corrected(dictation, payload))
     channel.on("error", ({reason}) => current() && this.failed(reason))
     // The server took all a dictation may hold and is transcribing it.
     channel.on("limit", () => current() && this.atLimit())
@@ -390,19 +425,189 @@ export const Dictation = {
     this.later("final", 45000 + seconds * 1000, () => this.failed("timeout"))
   },
 
-  finished(text) {
+  finished(dictation, {text, correcting}) {
     const box = this.box()
+    text = (text || "").trim()
     if (box && text) {
       const {start, end} = this.selectionNow(box)
       const {value, caret} = insertText(box.value, start, end, text)
-      box.value = value
-      box.setSelectionRange(caret, caret)
-      box.dispatchEvent(new Event("input", {bubbles: true}))
+      this.write(box, value, caret)
+      this.hideStrip()
+      this.tracked = {dictation, segment: {start: caret - text.length, text}, dictated: text}
     }
-    const words = text ? text.trim().split(/\s+/).length : 0
+    const words = text ? text.split(/\s+/).length : 0
     this.say(words === 0 ? "Nothing was heard" : words === 1 ? "Inserted 1 word" : `Inserted ${words} words`)
+    // This dictation is over and the next one may start, but its channel
+    // stays open for the corrections, for a while.
+    if (correcting && text) {
+      if (this.correcting) this.correcting.channel.leave()
+      this.correcting = dictation
+      this.channel = null
+      window.clearTimeout(this.correctionsTimer)
+      this.correctionsTimer = window.setTimeout(() => this.corrected(dictation, {}), CORRECTIONS_MS)
+    }
     this.abandon()
     this.setState("idle")
+  },
+
+  corrected(dictation, {text, changes}) {
+    if (this.correcting !== dictation) return
+    this.correcting = null
+    window.clearTimeout(this.correctionsTimer)
+    dictation.channel.leave()
+    const box = this.box()
+    const tracked = this.tracked
+    if (!box || !text || !changes || changes.length === 0) return
+    if (!tracked || tracked.dictation !== dictation || tracked.segment.text !== tracked.dictated || !intact(tracked.segment, box.value)) {
+      this.say("Corrections skipped: the dictated text was changed")
+      return
+    }
+    const old = tracked.segment
+    const next = replace(box.value, old, text)
+    this.write(box, next.value, this.caretAfter(box, old, text.length - old.text.length))
+    tracked.segment = next.segment
+    tracked.dictated = text
+    this.changes = changes.map(c => ({...c}))
+    this.showStrip()
+    this.say(changes.length === 1 ? `Corrected ${changes[0].from} to ${changes[0].to}` : `Made ${changes.length} corrections`)
+  },
+
+  // Writes the box's value as the hook's own change, which the edit
+  // tracking leaves alone, and tells the Composer hook.
+  write(box, value, caret) {
+    this.ours = true
+    box.value = value
+    if (caret !== null && caret !== undefined) box.setSelectionRange(caret, caret)
+    box.dispatchEvent(new Event("input", {bubbles: true}))
+    this.ours = false
+    this.known = box.value
+  },
+
+  // Where the caret goes when the segment's length changes by `delta`: it
+  // moves along if it was after the segment.
+  caretAfter(box, segment, delta) {
+    const caret = box.selectionEnd
+    return caret >= segment.start + segment.text.length ? caret + delta : caret
+  },
+
+  edited() {
+    if (this.ours || !this.tracked) return
+    const box = this.box()
+    const segment = follow(this.tracked.segment, this.known ?? box.value, box.value)
+    this.known = box.value
+    if (!segment) {
+      this.tracked = null
+      this.hideStrip()
+      return
+    }
+    if (segment.text !== this.tracked.segment.text) {
+      // The chips' places no longer hold.
+      this.hideStrip()
+      window.clearTimeout(this.learnTimer)
+      this.learnTimer = window.setTimeout(() => this.learn(), 2000)
+    }
+    this.tracked.segment = segment
+  },
+
+  sent() {
+    window.clearTimeout(this.learnTimer)
+    this.learn()
+    this.tracked = null
+    this.hideStrip()
+  },
+
+  // Words retyped in the dictated text, for the server to learn.
+  learn() {
+    const tracked = this.tracked
+    if (!tracked) return
+    const pair = retyped(tracked.dictated, tracked.segment.text)
+    tracked.dictated = tracked.segment.text
+    if (pair) this.pushEvent("dictation_learn", {kind: "misheard", heard: pair.heard, meant: pair.meant})
+  },
+
+  showStrip() {
+    const strip = this.strip
+    if (!strip) return
+    strip.replaceChildren()
+    const label = document.createElement("span")
+    label.className = "text-xs text-ink-muted"
+    label.textContent = "Corrected:"
+    strip.append(label)
+    this.changes.forEach((change, index) => {
+      if (change.undone) return
+      const chip = document.createElement("button")
+      chip.type = "button"
+      chip.className = "dictation-chip glass-chip cursor-pointer text-xs"
+      chip.setAttribute("aria-label", `Undo: put back ${change.from} for ${change.to}`)
+      chip.title = "Undo this correction"
+      const from = document.createElement("span")
+      from.className = "dictation-chip-from"
+      from.textContent = change.from
+      const arrow = document.createElement("span")
+      arrow.setAttribute("aria-hidden", "true")
+      arrow.textContent = "→"
+      const to = document.createElement("span")
+      to.textContent = change.to
+      const icon = document.createElement("span")
+      icon.className = "hero-arrow-uturn-left size-3.5"
+      icon.setAttribute("aria-hidden", "true")
+      chip.append(from, arrow, to, icon)
+      chip.addEventListener("click", () => this.undoChange(index))
+      strip.append(chip)
+    })
+    const remaining = this.changes.filter(c => !c.undone).length
+    if (remaining > 1) {
+      const all = document.createElement("button")
+      all.type = "button"
+      all.className = "dictation-undo-all cursor-pointer rounded-full px-2 py-0.5 text-xs text-ink-muted hover:bg-fill hover:text-ink"
+      all.textContent = "Undo all"
+      all.addEventListener("click", () => this.undoAll())
+      strip.append(all)
+    }
+    const keep = document.createElement("button")
+    keep.type = "button"
+    keep.className = "dictation-keep ms-auto grid size-6 cursor-pointer place-items-center rounded-full text-ink-muted hover:bg-fill hover:text-ink"
+    keep.setAttribute("aria-label", "Keep the corrections")
+    keep.title = "Keep the corrections"
+    const x = document.createElement("span")
+    x.className = "hero-x-mark size-4"
+    x.setAttribute("aria-hidden", "true")
+    keep.append(x)
+    keep.addEventListener("click", () => this.hideStrip())
+    strip.append(keep)
+    strip.hidden = remaining === 0
+  },
+
+  hideStrip() {
+    if (this.strip) {
+      this.strip.hidden = true
+      this.strip.replaceChildren()
+    }
+    this.changes = []
+  },
+
+  undoChange(index) {
+    const box = this.box()
+    const tracked = this.tracked
+    const change = this.changes[index]
+    const result = tracked && undo(box.value, tracked.segment, this.changes, index)
+    if (!result) return this.hideStrip()
+    const delta = change.from.length - change.to.length
+    const caret = box.selectionEnd >= tracked.segment.start + change.at + change.to.length ? box.selectionEnd + delta : box.selectionEnd
+    this.write(box, result.value, caret)
+    tracked.segment = result.segment
+    tracked.dictated = result.segment.text
+    this.changes = result.changes
+    this.pushEvent("dictation_learn", {kind: "undone", heard: change.from, meant: change.to})
+    this.say(`Put back ${change.from}`)
+    this.showStrip()
+  },
+
+  undoAll() {
+    for (let i = this.changes.length - 1; i >= 0; i--) {
+      if (!this.changes[i].undone) this.undoChange(i)
+    }
+    this.hideStrip()
   },
 
   failed(reason) {

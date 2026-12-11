@@ -90,6 +90,34 @@ defmodule JosephWeb.DictationChannelTest do
       assert byte_size(wav) == 44 + 1.5 * 32_000
     end
 
+    test "the raw text comes first, then the corrections, and the device may start again meanwhile",
+         %{socket: socket, device: device} do
+      enable_dictation(max_seconds: 3, correction: "matcher")
+      whisper_says("check the live view page")
+      {:ok, _reply, channel} = start(socket, device)
+
+      frames = frames(tone(0.5))
+      send_frames(channel, frames)
+      push(channel, "stop", %{"last" => length(frames) - 1})
+
+      assert_push "final", %{text: "check the live view page", correcting: true}, 2000
+      assert_push "corrections", %{text: "check the LiveView page", changes: changes}, 2000
+      assert [%{from: "live view", to: "LiveView", at: 10, by: "matcher"}] = changes
+      assert Registry.lookup(Joseph.Dictation.Registry, device.id) == []
+    end
+
+    test "with no correction pass the final text is all", %{socket: socket, device: device} do
+      enable_dictation(max_seconds: 3, correction: "off")
+      whisper_says("check the live view page")
+      {:ok, _reply, channel} = start(socket, device)
+      frames = frames(tone(0.5))
+      send_frames(channel, frames)
+      push(channel, "stop", %{"last" => length(frames) - 1})
+
+      assert_push "final", %{text: "check the live view page", correcting: false}, 2000
+      refute_push "corrections", _, 300
+    end
+
     test "puts the name of the task being looked at first in the prompt", %{
       socket: socket,
       device: device
