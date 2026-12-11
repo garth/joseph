@@ -23,6 +23,12 @@ defmodule Joseph.Auth do
   alias Joseph.Repo
 
   @link_lifetime 5 * 60
+  # A link token is 32 random bytes in unpadded base64url: 43 characters.
+  @token_bytes 32
+  @token_length 43
+  # The whole input must be one link: an optional scheme and host, then
+  # the path, with nothing after the token but white space.
+  @pasted_link ~r"\A\s*(?:https?://[^/\s?#]+)?/login/link/([A-Za-z0-9_-]{#{@token_length}})\s*\z"
   @min_password 10
   @default_iterations 600_000
 
@@ -60,16 +66,22 @@ defmodule Joseph.Auth do
   keeps its own cookies, so a link opened in the phone's browser does not
   log the app in; the code does.
 
-  Returns `{:ok, device, device_token}`, `{:error, :invalid}`, or
-  `{:error, {:wait, seconds}}` after too many wrong codes. Wrong codes and
-  wrong passwords are counted together (see `Joseph.Auth.Throttle`). A
-  pasted link is not counted and is not held off: its token is 256 random
-  bits, which nobody can guess, and the link's own page takes it unthrottled
-  anyway. So a user whom someone else's guesses have locked out can still
-  log the app in with a fresh link.
+  Returns `{:ok, device, device_token}`, `{:error, :invalid}`,
+  `{:error, {:wait, seconds}}` after too many wrong codes, or
+  `{:error, :unavailable}` when the throttle does not answer. Wrong codes
+  and wrong passwords are counted together (see `Joseph.Auth.Throttle`).
+
+  A pasted link is not counted and is not held off: its token is 256
+  random bits, which nobody can guess, and the link's own page takes it
+  unthrottled anyway. So a user whom someone else's guesses have locked
+  out can still log the app in with a fresh link. Only the whole input
+  passes as a link: an address or a bare path ending in
+  `/login/link/<token>`, with a token of exactly the length
+  `create_login_link/1` makes, and white space around it. Anything else is
+  taken as a code and counted.
   """
   def log_in_with_code(input, device_name) when is_binary(input) do
-    case Regex.run(~r{/login/link/([A-Za-z0-9_-]+)}, input) do
+    case Regex.run(@pasted_link, input) do
       [_, token] -> redeem_login_link(token, device_name)
       nil -> throttled(fn -> redeem(:code_hash, normalise_code(input), device_name) end)
     end
@@ -170,8 +182,9 @@ defmodule Joseph.Auth do
 
   @doc """
   Logs a browser in with the password. Returns `{:ok, device, device_token}`,
-  `{:error, :invalid}`, or `{:error, {:wait, seconds}}` after too many
-  wrong passwords (see `Joseph.Auth.Throttle`).
+  `{:error, :invalid}`, `{:error, {:wait, seconds}}` after too many wrong
+  passwords (see `Joseph.Auth.Throttle`), or `{:error, :unavailable}` when
+  the throttle does not answer.
   """
   def log_in_with_password(password, device_name) when is_binary(password) do
     throttled(fn ->
@@ -184,7 +197,8 @@ defmodule Joseph.Auth do
   @doc """
   Checks the password for a device that is already logged in, as the
   settings page does before the password is changed. Returns `:ok`,
-  `{:error, :invalid}` or `{:error, {:wait, seconds}}`. It counts with
+  `{:error, :invalid}`, `{:error, {:wait, seconds}}` or
+  `{:error, :unavailable}`. It counts with
   logging in, so a stolen session cannot be used to guess the password
   faster than the login page allows.
   """
@@ -194,7 +208,8 @@ defmodule Joseph.Auth do
 
   # Runs one try at a secret under the throttle. The ticket is taken before
   # `check` runs and counts as a wrong guess until `check` says otherwise,
-  # so a check that raises or never returns stays counted.
+  # so a check that raises or never returns stays counted. A throttle that
+  # does not answer refuses the try without checking it.
   defp throttled(check) do
     case Throttle.reserve() do
       {:ok, ticket} ->
@@ -208,6 +223,9 @@ defmodule Joseph.Auth do
 
       {:wait, seconds} ->
         {:error, {:wait, seconds}}
+
+      {:error, :unavailable} ->
+        {:error, :unavailable}
     end
   end
 
@@ -332,7 +350,8 @@ defmodule Joseph.Auth do
     {:ok, device, token}
   end
 
-  defp random_token, do: 32 |> :crypto.strong_rand_bytes() |> Base.url_encode64(padding: false)
+  defp random_token,
+    do: @token_bytes |> :crypto.strong_rand_bytes() |> Base.url_encode64(padding: false)
 
   # Eight characters from an alphabet of 32, which is 40 bits: enough for
   # five minutes behind the throttle. I, L, O and U are left out.

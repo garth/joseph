@@ -469,8 +469,8 @@ defmodule JosephWeb.SettingsLive do
         {:error, :invalid} ->
           {:error, "The current password is not right."}
 
-        {:error, {:wait, seconds}} ->
-          {:error, "Too many wrong passwords. Try again in #{wait(seconds)}."}
+        {:error, reason} ->
+          {:error, JosephWeb.Auth.held_off_message(reason, "passwords")}
 
         :ok ->
           cond do
@@ -559,10 +559,6 @@ defmodule JosephWeb.SettingsLive do
     if id != socket.assigns.current_device.id, do: Auth.revoke_device(id)
     {:noreply, load(socket)}
   end
-
-  # The same words as the login page's.
-  defp wait(seconds) when seconds < 90, do: "#{seconds} seconds"
-  defp wait(seconds), do: "#{div(seconds + 59, 60)} minutes"
 
   defp load(socket) do
     password? = Auth.password_set?()
