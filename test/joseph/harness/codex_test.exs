@@ -100,7 +100,9 @@ defmodule Joseph.Harness.CodexTest do
     assert args =~ ~r/\A--no-daemon\n--dangerously-bypass-hook-trust\n--cd\n#{context.cwd}\n/
     assert args =~ "--sandbox\nworkspace-write\n--ask-for-approval\non-request\n"
     assert args =~ "--add-dir\n#{Path.join(dir, "files")}\n"
-    assert args =~ "--extra\n--\nFix it.\nThen test it.\n"
+    # A worker's brief is followed by the rule on how to report.
+    assert args =~ "--extra\n--\nFix it.\nThen test it.\n\n---\nFrom the Joseph server:"
+    assert args =~ "tools.mcp__joseph__complete_task"
     refute args =~ "--model"
 
     # The token reaches the agent's environment, and so its MCP server and
@@ -144,6 +146,7 @@ defmodule Joseph.Harness.CodexTest do
 
     args = read(dir, "args")
     assert args =~ "--sandbox\nread-only\n--ask-for-approval\nnever\n"
+    assert String.ends_with?(args, "--\nHello.\n")
     refute args =~ "--add-dir"
 
     config = overrides(args)

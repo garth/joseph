@@ -851,7 +851,8 @@ defmodule Joseph.Sessions.Server do
   ended, but you did not report through the joseph tools, so nobody has seen what you wrote: \
   nobody reads this terminal. Do one of these now:
   - If you asked a question or need a decision, call request_input with the whole question.
-  - If the work is done, call complete_task.
+  - If the work is done, call complete_task, with the result itself in outcome: the answer, \
+  figures, findings or links, not an account of what you did.
   - If you cannot finish, call fail_task with the reason.
   - If you stopped by mistake and there is more to do, carry on, and end with one of the above.
   You will not be reminded again. If this turn also ends without one of those calls, what \

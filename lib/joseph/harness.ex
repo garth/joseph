@@ -220,7 +220,16 @@ defmodule Joseph.Harness do
   """
   @callback native_session_id(Session.t(), data :: map()) :: String.t() | nil
 
+  @doc """
+  A worker's instructions as this harness should give them. The server
+  writes the rules every worker gets; an adapter whose agents need them
+  put another way, or said again, returns them changed. Joseph's own
+  instructions are not passed through it.
+  """
+  @callback worker_instructions(Session.t(), instructions :: String.t()) :: String.t()
+
   @optional_callbacks options: 0,
+                      worker_instructions: 2,
                       signal: 3,
                       native_session_id: 2,
                       in_use: 2,
@@ -559,7 +568,18 @@ defmodule Joseph.Harness do
   defp instructions(%Session{kind: "coordinator"} = session),
     do: Joseph.Coordinator.instructions(session)
 
-  defp instructions(%Session{} = session) do
+  defp instructions(%Session{harness: harness} = session) do
+    base = worker_rules(session)
+
+    with {:ok, adapter} <- fetch(harness),
+         true <- exports?(adapter, :worker_instructions, 2) do
+      adapter.worker_instructions(session, base)
+    else
+      _ -> base
+    end
+  end
+
+  defp worker_rules(%Session{} = session) do
     """
     You are running as a worker for Joseph, the agent the user talks to. Joseph does no work \
     itself: it delegates tasks to sessions like this one and tracks them. Your first message \
@@ -589,7 +609,9 @@ defmodule Joseph.Harness do
     the only way to ask: put the whole question in the call, with what the reader needs to \
     answer it. Then stop and wait; the reply arrives as your next message.
     - complete_task when the work is done, with the outcome, what changed, any artefacts and \
-    anything that needs attention. A file or folder you name among the artefacts, by its path \
+    anything that needs attention. The outcome is what whoever gave you the task reads, so \
+    put the result itself in it: the answer, the figures, the findings and the links the \
+    brief asked for, not an account of what you did to get them. A file or folder you name among the artefacts, by its path \
     in your working directory or your files folder, is copied to a store that is kept after \
     your working directory has been removed. Name what is worth keeping.
     - fail_task if you cannot finish, with the reason.
