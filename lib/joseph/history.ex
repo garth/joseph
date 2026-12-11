@@ -36,9 +36,10 @@ defmodule Joseph.History do
   (`Joseph.Transcript.redact/1`) from every string it holds before it is
   cut to size, and a search for an agent matches the masked text.
 
-  Nothing here reads a whole log: a window is read by `seq` with a limit
-  (`window/2`), and a search reads the logs newest first in ranges of
-  `seq`, up to a fixed number of events.
+  Nothing here reads a whole log or every conversation: a conversation is
+  found by its place in the order (`get/2`), a window is read by `seq`
+  with a limit (`window/2`), and a search reads the logs newest first, a
+  few messages at a time, up to a fixed number of events.
   """
 
   import Ecto.Query
@@ -55,14 +56,21 @@ defmodule Joseph.History do
   # The most characters one `read/2` hands over, all entries together.
   # The oldest entries of a window are left out until it fits.
   @budget 24_000
+  # The fewest characters of text an entry is cut to so that it fits, and
+  # the most of every other field: names, labels, projects and senders.
+  @min_chars 100
+  @max_field 100
+  @max_files 10
+  @max_options 4
   @default_hits 20
   @max_hits 50
   @title_chars 80
-  # The most words a search takes, and the most events one search reads,
-  # in ranges of `@scan_chunk` numbers of one conversation at a time.
+  # The most words a search takes, and the most events one search reads.
   @max_words 8
   @scan_events 50_000
-  @scan_chunk 5_000
+  # How many messages one round of a search decodes, at least and at most.
+  @min_batch 20
+  @max_batch 100
 
   @doc "The limits of `read/2` and `search/2`, for the tools' descriptions."
   def limits do
@@ -83,7 +91,8 @@ defmodule Joseph.History do
 
   @doc """
   One page of the conversations, newest first, as `{conversations,
-  total}`. Options: `:limit` (default 20) and `:offset`.
+  total}`. Options: `:limit` (default 20), `:offset` and `:until` (see
+  below).
 
   Each conversation is a map with `:number`, `:id` (the session's ID),
   `:session`, `:started_at`, `:ended_at`, `:ended` (`"current"`,
@@ -92,35 +101,57 @@ defmodule Joseph.History do
   of the user's first message, or `nil` when there is none) and
   `:masked_title`, the same with secrets taken out of the whole message
   before it was cut, which is the one an agent gets.
+
+  `:until`, one of Joseph's sessions, leaves out every conversation that
+  began after it. Joseph's tools pass the caller, so that a call let in
+  just before a reset cannot read the conversation the reset began: what
+  a session may read is fixed by the session itself, whatever happened
+  since its token was checked.
   """
   def list(opts \\ []) do
-    numbered = numbered()
-    total = length(numbered)
+    scoped = scoped(opts)
+    total = Repo.aggregate(scoped, :count)
     limit = opts[:limit] || @default_limit
     offset = opts[:offset] || 0
 
-    page = numbered |> Enum.reverse() |> Enum.drop(offset) |> Enum.take(limit)
-    {describe(page), total}
+    pairs =
+      scoped
+      |> order_by([s], desc: s.created_at, desc: s.id)
+      |> limit(^limit)
+      |> offset(^offset)
+      |> Repo.all()
+      |> Enum.with_index()
+      |> Enum.map(fn {session, index} -> {session, total - offset - index} end)
+
+    {describe(pairs), total}
   end
 
-  @doc "How many conversations there have been."
-  def count, do: Repo.aggregate(coordinators(), :count)
+  @doc "How many conversations there have been. Takes `:until`, as `list/1` does."
+  def count(opts \\ []), do: Repo.aggregate(scoped(opts), :count)
 
-  @doc "Conversation number `number`, described as `list/1` does, or `nil`."
-  def get(number) when is_integer(number) do
-    case Enum.find(numbered(), &match?({_session, ^number}, &1)) do
+  @doc """
+  Conversation number `number`, described as `list/1` does, or `nil`.
+  Takes `:until`, as `list/1` does.
+  """
+  def get(number, opts \\ [])
+
+  def get(number, opts) when is_integer(number) do
+    case numbered(number, opts) do
       nil -> nil
-      pair -> pair |> List.wrap() |> describe() |> hd()
+      session -> describe_one(session, number)
     end
   end
 
-  def get(_number), do: nil
+  def get(_number, _opts), do: nil
+
+  @doc "Whether there is a conversation `number`, without describing it. Takes `:until`."
+  def exists?(number, opts \\ []), do: is_integer(number) and numbered(number, opts) != nil
 
   @doc "The conversation that is Joseph's session `session_id`, or `nil`."
   def for_session(session_id) do
-    case Enum.find(numbered(), fn {session, _number} -> session.id == session_id end) do
-      nil -> nil
-      pair -> pair |> List.wrap() |> describe() |> hd()
+    case Repo.get(Session, session_id) do
+      %Session{kind: "coordinator"} = session -> describe_one(session, number(session))
+      _ -> nil
     end
   end
 
@@ -128,30 +159,83 @@ defmodule Joseph.History do
   The conversation before `session`, Joseph's session, or `nil` when
   `session` is the first.
   """
-  def previous(%Session{id: id}) do
-    numbered()
-    |> Enum.take_while(fn {session, _number} -> session.id != id end)
-    |> List.last()
+  def previous(%Session{} = session) do
+    coordinators()
+    |> before_session(session)
+    |> order_by([s], desc: s.created_at, desc: s.id)
+    |> limit(1)
+    |> Repo.one()
     |> case do
       nil -> nil
-      pair -> pair |> List.wrap() |> describe() |> hd()
+      previous -> describe_one(previous, number(session) - 1)
     end
   end
 
   @doc "The number conversation `session` has, or `nil` if it is not one."
-  def number(%Session{id: id}) do
-    Enum.find_value(numbered(), fn {session, number} -> if session.id == id, do: number end)
+  def number(%Session{kind: "coordinator"} = session),
+    do: coordinators() |> through_session(session) |> Repo.aggregate(:count)
+
+  def number(_session), do: nil
+
+  @doc """
+  How many messages and compactions conversation `session_id` holds, up
+  to event `through` when it is given, as `%{messages:, compactions:}`.
+  A page that follows a conversation counts from here on its own.
+  """
+  def counts(session_id, through \\ nil) do
+    base = from(e in Event, where: e.session_id == ^session_id) |> up_to(through)
+
+    %{
+      messages: base |> conversation_messages() |> Repo.aggregate(:count),
+      compactions: base |> where([e], e.type == "compacted") |> Repo.aggregate(:count)
+    }
+  end
+
+  @doc """
+  `conversation` with its session, start, end and ending read again, and
+  its number and counts left as they are.
+  """
+  def refresh(%{id: id} = conversation) do
+    session = Repo.get!(Session, id)
+
+    %{
+      conversation
+      | session: session,
+        started_at: session.started_at || session.created_at,
+        ended_at: session.ended_at,
+        ended: ended(session)
+    }
   end
 
   defp coordinators, do: from(s in Session, where: s.kind == "coordinator")
 
-  # Every conversation, oldest first, with its number.
-  defp numbered do
-    coordinators()
-    |> order_by([s], asc: s.created_at, asc: s.id)
-    |> Repo.all()
-    |> Enum.with_index(1)
+  defp scoped(opts) do
+    case opts[:until] do
+      %Session{} = session -> coordinators() |> through_session(session)
+      nil -> coordinators()
+    end
   end
+
+  # The conversations up to and including `session`, and those before it,
+  # in the order they are numbered.
+  defp through_session(query, %Session{id: id, created_at: at}),
+    do: where(query, [s], s.created_at < ^at or (s.created_at == ^at and s.id <= ^id))
+
+  defp before_session(query, %Session{id: id, created_at: at}),
+    do: where(query, [s], s.created_at < ^at or (s.created_at == ^at and s.id < ^id))
+
+  # The session that is conversation `number`, read on its own.
+  defp numbered(number, opts) when is_integer(number) and number >= 1 do
+    scoped(opts)
+    |> order_by([s], asc: s.created_at, asc: s.id)
+    |> offset(^(number - 1))
+    |> limit(1)
+    |> Repo.one()
+  end
+
+  defp numbered(_number, _opts), do: nil
+
+  defp describe_one(session, number), do: [{session, number}] |> describe() |> hd()
 
   defp describe([]), do: []
 
@@ -399,11 +483,17 @@ defmodule Joseph.History do
 
     {earlier, later} =
       case events do
+        # Nothing in the window, as with a limit of 0: whether there is
+        # anything on either side of where it would have been.
+        [] when after_seq != nil and before_seq == nil ->
+          {any?(up_to(base, after_seq)), any?(ranged)}
+
         [] ->
-          {before_seq != nil and after_seq == nil and exists?(ranged), false}
+          {any?(ranged) or (after_seq != nil and any?(up_to(base, after_seq))),
+           before_seq != nil and any?(seq_after(base, before_seq - 1))}
 
         [first | _] ->
-          {exists?(seq_before(base, first.seq)), exists?(seq_after(base, List.last(events).seq))}
+          {any?(seq_before(base, first.seq)), any?(seq_after(base, List.last(events).seq))}
       end
 
     %{
@@ -424,18 +514,33 @@ defmodule Joseph.History do
   @doc """
   The reactions on the messages numbered `seqs` in session `session_id`,
   as `Joseph.Reactions.of/1` gives them. A reaction comes after its
-  message, so only the log from the first of them on is read.
+  message, so only the log from the first of them on is read, and since
+  the latest reaction on a message replaces the others, only the latest
+  on each is loaded: one event a message at most.
   """
   def reactions_for(_session_id, []), do: %{}
 
   def reactions_for(session_id, seqs) do
+    latest =
+      from(e in Event,
+        where: e.session_id == ^session_id and e.seq > ^Enum.min(seqs),
+        where:
+          (e.type == "reacted_to_user" and
+             fragment("json_extract(?, '$.message')", e.payload) in ^seqs) or
+            (e.type == "input_queued" and e.sender == "user" and
+               fragment("json_extract(?, '$.reaction.message')", e.payload) in ^seqs),
+        group_by:
+          fragment(
+            "CASE WHEN ? = 'reacted_to_user' THEN json_extract(?, '$.message') ELSE json_extract(?, '$.reaction.message') END",
+            e.type,
+            e.payload,
+            e.payload
+          ),
+        select: max(e.seq)
+      )
+
     from(e in Event,
-      where: e.session_id == ^session_id and e.seq > ^Enum.min(seqs),
-      where:
-        (e.type == "reacted_to_user" and
-           fragment("json_extract(?, '$.message')", e.payload) in ^seqs) or
-          (e.type == "input_queued" and e.sender == "user" and
-             fragment("json_extract(?, '$.reaction.message')", e.payload) in ^seqs),
+      where: e.session_id == ^session_id and e.seq in subquery(latest),
       order_by: e.seq
     )
     |> Repo.all()
@@ -476,7 +581,7 @@ defmodule Joseph.History do
   defp up_to(query, nil), do: query
   defp up_to(query, seq), do: where(query, [e], e.seq <= ^seq)
 
-  defp exists?(query), do: Repo.exists?(query)
+  defp any?(query), do: Repo.exists?(query)
 
   ## For agents
 
@@ -485,18 +590,23 @@ defmodule Joseph.History do
 
   Options: `:limit` (entries, default 20, at most 100), `:before` and
   `:after` (event numbers the window lies between), `:max_chars` (the
-  most of any one entry, default 1000, at most 8000) and `:reports`
-  (whether reports from tasks and schedules are entries too). The window
-  keeps the last `:limit` entries that fall in it, unless `:after` is
-  given without `:before`, when it keeps the first. Whatever the limit,
-  the oldest entries are left out until every string in them comes to
-  24,000 characters or fewer.
+  most of any one entry's text, default 1000, at most 8000), `:reports`
+  (whether reports from tasks and schedules are entries too) and
+  `:until`, as `list/1` takes it. The window keeps the last `:limit`
+  entries that fall in it, unless `:after` is given without `:before`,
+  when it keeps the first.
+
+  Whatever the limit, the entries as JSON come to #{@budget} characters
+  at most: the oldest are left out until they fit, and an entry that
+  would not fit on its own has its text cut shorter than `:max_chars`.
+  The file names, options, reaction and projects of an entry are cut and
+  counted too (`size/1`), so no entry can pass the budget.
 
   With `:seq`, the window is that one entry, and its text from `:offset`
-  (in characters of the masked text, default 0) for `:max_chars`: the
-  entry has `:offset`, `:chars` (the length of the whole masked text) and,
-  when more of it is left, `:next_offset`. This is how a long entry is
-  read through.
+  (in characters of the masked text, default 0) for `:max_chars`, or
+  fewer if that would not fit: the entry has `:offset`, `:chars` (the
+  length of the whole masked text) and, when more of it is left,
+  `:next_offset`. This is how a long entry is read through.
 
   Returns `{:ok, %{conversation:, entries:, first:, last:, total:,
   earlier:, later:}}`, where `total` is how many entries the conversation
@@ -505,7 +615,7 @@ defmodule Joseph.History do
   conversation, and `{:error, :no_entry}` when `:seq` names no entry.
   """
   def read(number, opts \\ []) do
-    case get(number) do
+    case get(number, until: opts[:until]) do
       nil ->
         {:error, :not_found}
 
@@ -534,7 +644,7 @@ defmodule Joseph.History do
     presented =
       window.events
       |> entries(reports: reports?, reactions: window.reactions)
-      |> Enum.map(&for_agent(&1, max_chars))
+      |> Enum.map(&fitted(&1, max_chars))
 
     kept = within_budget(presented, forwards?)
     dropped? = length(kept) < length(presented)
@@ -567,33 +677,41 @@ defmodule Joseph.History do
              reactions: reactions_for(conversation.id, [seq])
            ) do
       text = Transcript.redact(entry.text)
-      chars = String.length(text)
-      part = String.slice(text, offset, max_chars)
-
-      presented =
-        entry
-        |> for_agent(max_chars)
-        |> Map.drop([:truncated])
-        |> Map.merge(%{text: part, offset: offset, chars: chars})
-        |> then(fn presented ->
-          if offset + max_chars < chars,
-            do: Map.put(presented, :next_offset, offset + max_chars),
-            else: presented
-        end)
 
       {:ok,
        %{
          conversation: conversation,
-         entries: [presented],
+         entries: [part(entry, text, offset, max_chars)],
          first: seq,
          last: seq,
          total: Repo.aggregate(base, :count),
-         earlier: exists?(seq_before(base, seq)),
-         later: exists?(seq_after(base, seq))
+         earlier: any?(seq_before(base, seq)),
+         later: any?(seq_after(base, seq))
        }}
     else
       _ -> {:error, :no_entry}
     end
+  end
+
+  # `count` characters of an entry's masked text from `offset`, or fewer
+  # when they would not fit the budget as JSON.
+  defp part(entry, text, offset, count) do
+    chars = String.length(text)
+
+    presented =
+      entry
+      |> for_agent(@min_chars)
+      |> Map.drop([:truncated])
+      |> Map.merge(%{text: String.slice(text, offset, count), offset: offset, chars: chars})
+
+    presented =
+      if offset + count < chars,
+        do: Map.put(presented, :next_offset, offset + count),
+        else: presented
+
+    if count > @min_chars and size(presented) + 2 > @budget,
+      do: part(entry, text, offset, max(div(count, 2), @min_chars)),
+      else: presented
   end
 
   defp bounded(value, _default, min, nil) when is_integer(value), do: max(value, min)
@@ -603,36 +721,60 @@ defmodule Joseph.History do
 
   defp bounded(_value, default, _min, _max), do: default
 
-  # Leaves out entries until the window fits the budget: the oldest, or
-  # the newest when the window was asked for forwards from `after`. One
-  # entry is always kept.
+  # Leaves out entries until the window fits the budget as a JSON list:
+  # the oldest, or the newest when the window was asked for forwards from
+  # `after`. One entry is always kept, and `fitted/2` has made each fit.
   defp within_budget(window, forwards?) do
     ordered = if forwards?, do: Enum.reverse(window), else: window
-    kept = drop_until_fits(ordered, Enum.sum_by(ordered, &size/1))
+    sized = Enum.map(ordered, &{&1, size(&1)})
+    # The brackets and the commas between the entries count too.
+    total = Enum.sum_by(sized, &elem(&1, 1)) + max(length(sized) - 1, 0) + 2
+    kept = sized |> drop_until_fits(total) |> Enum.map(&elem(&1, 0))
     if forwards?, do: Enum.reverse(kept), else: kept
   end
 
   defp drop_until_fits([_one] = window, _size), do: window
   defp drop_until_fits(window, size) when size <= @budget, do: window
-  defp drop_until_fits([first | rest], size), do: drop_until_fits(rest, size - size(first))
+
+  defp drop_until_fits([{_entry, entry_size} | rest], size),
+    do: drop_until_fits(rest, size - entry_size - 1)
+
   defp drop_until_fits([], _size), do: []
 
   @doc """
-  How many characters an entry as an agent gets it holds: every string in
-  it, its text, file names, reactions, options and projects alike.
+  How many characters `entry` (or a list of them) takes as JSON, which is
+  how an agent is given it: every field counts, its text, its time, its
+  file names, reactions, options and projects alike, and so does the
+  escaping JSON adds.
   """
-  def size(entry) when is_map(entry), do: entry |> Map.values() |> Enum.sum_by(&size/1)
-  def size(list) when is_list(list), do: Enum.sum_by(list, &size/1)
-  def size(text) when is_binary(text), do: String.length(text)
-  def size(_other), do: 0
+  def size(entry), do: entry |> Jason.encode!() |> String.length()
+
+  # An entry as an agent gets it, cut further than `max_chars` if it would
+  # not otherwise fit the budget on its own.
+  defp fitted(entry, max_chars) do
+    presented = for_agent(entry, max_chars)
+
+    if max_chars > @min_chars and size(presented) + 2 > @budget,
+      do: fitted(entry, max(div(max_chars, 2), @min_chars)),
+      else: presented
+  end
 
   # An entry as an agent gets it: every string with secrets taken out, the
   # text then cut to `max_chars`, and only the fields that say something.
+  # Every other field is cut too (`@max_files` names and so on, each of
+  # `@max_field` characters), so that what an entry holds besides its
+  # text can never fill the budget.
   defp for_agent(entry, max_chars) do
     [presented] = Transcript.present([%{text: entry.text}], max_chars)
 
     base =
-      %{seq: entry.seq, at: entry.at, kind: entry.kind, from: entry.from, text: presented.text}
+      %{
+        seq: entry.seq,
+        at: entry.at,
+        kind: entry.kind,
+        from: field(entry.from),
+        text: presented.text
+      }
       |> Map.merge(Map.take(presented, [:truncated, :chars]))
 
     entry
@@ -642,17 +784,28 @@ defmodule Joseph.History do
         acc
 
       {:attachments, files}, acc ->
-        Map.put(acc, :attachments, Enum.map(files, &mask(file_name(&1))))
+        Map.put(acc, :attachments, some(files, @max_files, &field(file_name(&1)), "files"))
 
       {:reaction, reaction}, acc ->
         Map.put(acc, :reaction, choice(reaction))
 
       {:options, options}, acc ->
-        Map.put(acc, :options, Enum.map(options, &choice/1))
+        Map.put(acc, :options, some(options, @max_options, &choice/1, "options"))
 
       {:projects, projects}, acc ->
-        Map.put(acc, :about, Enum.map(projects, &mask/1))
+        Map.put(acc, :about, some(projects, @max_files, &field/1, "projects"))
     end)
+  end
+
+  # The first `max` of a list, each made by `fun`, and a last item that
+  # says how many more there were.
+  defp some(list, max, fun, noun) do
+    shown = list |> Enum.take(max) |> Enum.map(fun)
+
+    case length(list) - max do
+      more when more > 0 -> shown ++ ["(#{more} more #{noun})"]
+      _ -> shown
+    end
   end
 
   defp file_name(%{} = file), do: to_string(file["name"] || file["stored_name"] || "")
@@ -660,31 +813,47 @@ defmodule Joseph.History do
 
   # An emoji, with its label when it has one.
   defp choice(%{emoji: emoji, label: label}) when is_binary(label) and label != "",
-    do: mask(to_string(emoji) <> " " <> label)
+    do: field(to_string(emoji) <> " " <> label)
 
-  defp choice(%{emoji: emoji}), do: mask(to_string(emoji))
+  defp choice(%{emoji: emoji}), do: field(to_string(emoji))
 
-  defp mask(text), do: Transcript.redact(text)
+  # A string other than the text, masked, then cut.
+  defp field(text) do
+    masked = Transcript.redact(to_string(text))
+
+    if String.length(masked) > @max_field,
+      do: String.slice(masked, 0, @max_field - 1) <> "…",
+      else: masked
+  end
 
   ## Search
 
   @doc """
   The messages of every conversation that hold each word of `query`,
-  whatever the case (compared after Unicode case folding), newest first.
+  whatever the case (compared after full Unicode case folding, so
+  `STRASSE` finds `Straße`), newest first by when they were written,
+  across every conversation.
 
   Options: `:limit` (default 20, at most 50), `:conversation`, a number,
-  to search that one alone, `:scan_events`, the most events to read (for
-  tests), and `:masked`, which matches and returns the
-  text with secrets taken out, as an agent must have it: a word that is
-  only inside a secret finds nothing.
+  to search that one alone, `:until`, as `list/1` takes it,
+  `:scan_events`, the most events to read (for tests, which can also set
+  `config :joseph, :history_scan_events`), and `:masked`,
+  which matches and returns the text with secrets taken out, as an agent
+  must have it: a word that is only inside a secret finds nothing.
 
   At most #{@max_words} words are taken; a query with more is
-  `{:error, :too_many_words}`. A search reads the conversations newest
-  first and stops after #{@scan_events} events, so its cost does not
-  grow with the archive; `complete: false` says it stopped before it had
-  read them all and found what it wanted.
+  `{:error, :too_many_words}`. A search reads the conversations from
+  their newest events back, always next in the one whose unread events
+  may be the newest, a few messages at a time, and stops as soon as it
+  has the hits it wants and nothing unread can be newer than them, or
+  after #{@scan_events} events, so its cost does not grow with the
+  archive. `complete: false` says it stopped there before it had found
+  what it wanted, and `unsearched` then gives the numbers of the
+  conversations it did not finish, newest first.
 
-  Returns `{:ok, %{hits:, more:, complete:}}`. Each hit is a map with
+  Returns `{:ok, %{hits:, more:, complete:, unsearched:, scanned:}}`,
+  where `scanned` is how many events it read, or `{:error, :not_found}`
+  when `:conversation` names no conversation. Each hit is a map with
   `:conversation` (its number), `:seq`, `:at`, `:from`, `:text` (the
   whole message) and `:words`, the words searched for. A query with no
   words finds nothing.
@@ -692,77 +861,151 @@ defmodule Joseph.History do
   def search(query, opts \\ []) do
     words = query |> to_string() |> String.split()
     limit = opts[:limit] |> bounded(@default_hits, 1, @max_hits)
+    wanted = limit + 1
+    masked? = opts[:masked] == true
+    folded = Enum.map(words, &fold/1)
 
     cond do
       length(words) > @max_words ->
         {:error, :too_many_words}
 
       words == [] ->
-        {:ok, %{hits: [], more: false, complete: true}}
+        {:ok, %{hits: [], more: false, complete: true, unsearched: [], scanned: 0}}
 
       true ->
-        numbered = numbered()
+        with {:ok, cursors} <- cursors(opts) do
+          scan = %{
+            words: words,
+            folded: folded,
+            filters: filters(folded, masked?),
+            masked?: masked?,
+            wanted: wanted,
+            # Few rows at a time, so a search that wants one hit decodes
+            # few messages; more when it wants more.
+            batch: wanted |> max(@min_batch) |> min(@max_batch),
+            budget:
+              opts[:scan_events] ||
+                Application.get_env(:joseph, :history_scan_events, @scan_events)
+          }
 
-        conversations =
-          case opts[:conversation] do
-            nil -> Enum.reverse(numbered)
-            number -> Enum.filter(numbered, &match?({_session, ^number}, &1))
+          {hits, left, scanned} = scan(cursors, scan, [], 0)
+          complete? = left == [] or length(hits) >= wanted
+
+          {:ok,
+           %{
+             hits: Enum.take(hits, limit),
+             more: length(hits) > limit,
+             complete: complete?,
+             unsearched:
+               if(complete?, do: [], else: left |> Enum.map(& &1.number) |> Enum.sort(:desc)),
+             scanned: scanned
+           }}
+        end
+    end
+  end
+
+  # Where to start reading each conversation: its newest event, and when
+  # that was written, which no unread event of it can be newer than. One
+  # query reads them with the numbers, the sessions' IDs and times alone.
+  defp cursors(opts) do
+    numbered =
+      scoped(opts)
+      |> order_by([s], asc: s.created_at, asc: s.id)
+      |> select([s], %{
+        id: s.id,
+        top: fragment("(SELECT max(seq) FROM events WHERE session_id = ?)", s.id),
+        at:
+          type(
+            fragment(
+              "(SELECT inserted_at FROM events WHERE session_id = ? ORDER BY seq DESC LIMIT 1)",
+              s.id
+            ),
+            :utc_datetime_usec
+          )
+      })
+      |> Repo.all()
+      |> Enum.with_index(1)
+      |> Enum.map(fn {cursor, number} -> Map.put(cursor, :number, number) end)
+
+    chosen =
+      case opts[:conversation] do
+        nil -> numbered
+        number -> Enum.filter(numbered, &(&1.number == number))
+      end
+
+    if opts[:conversation] != nil and chosen == [] do
+      {:error, :not_found}
+    else
+      {:ok,
+       for %{top: top, at: %DateTime{} = at} = cursor <- chosen, is_integer(top) and top > 0 do
+         Map.put(cursor, :bound, key(at, cursor.number, top))
+       end}
+    end
+  end
+
+  # Merges the conversations newest first. Each round reads the next few
+  # messages of the conversation whose unread events may be the newest,
+  # and the search stops once it has the hits it wants and no unread event
+  # anywhere can come before the last of them. Returns the hits, newest
+  # first, the conversations it did not finish and how many events it read.
+  defp scan([], _scan, hits, scanned), do: {hits, [], scanned}
+
+  defp scan(cursors, scan, hits, scanned) do
+    newest = Enum.max_by(cursors, & &1.bound)
+
+    cond do
+      length(hits) >= scan.wanted and
+          newest.bound < hits |> Enum.at(scan.wanted - 1) |> hit_key() ->
+        {hits, cursors, scanned}
+
+      scan.budget <= 0 ->
+        {hits, cursors, scanned}
+
+      true ->
+        rest = List.delete(cursors, newest)
+        low = max(newest.top - scan.budget, 0)
+
+        rows =
+          from(e in Event,
+            where: e.session_id == ^newest.id and e.seq > ^low and e.seq <= ^newest.top,
+            order_by: [desc: e.seq],
+            limit: ^scan.batch
+          )
+          |> conversation_messages()
+          |> prefilter(scan.filters)
+          |> Repo.all()
+
+        # Either a full batch, read down to its last row, or everything
+        # down to `low`.
+        {bottom, bound} =
+          case List.last(rows) do
+            %Event{seq: seq, inserted_at: at} when length(rows) == scan.batch ->
+              {seq - 1, key(at, newest.number, seq - 1)}
+
+            %Event{inserted_at: at} ->
+              {low, key(at, newest.number, low)}
+
+            nil ->
+              {low, newest.bound}
           end
 
-        scan = %{
-          words: words,
-          folded: Enum.map(words, &String.downcase/1),
-          like: like(words),
-          masked?: opts[:masked] == true,
-          wanted: limit + 1,
-          budget: opts[:scan_events] || @scan_events
-        }
+        found = Enum.flat_map(rows, &hit(&1, newest.number, scan))
+        hits = Enum.sort_by(hits ++ found, &hit_key/1, :desc)
+        read = newest.top - bottom
+        scan = %{scan | budget: scan.budget - read}
 
-        {hits, complete?} = scan(conversations, scan, [])
+        cursors =
+          if bottom <= 0, do: rest, else: [%{newest | top: bottom, bound: bound} | rest]
 
-        {:ok,
-         %{
-           hits: Enum.take(hits, limit),
-           more: length(hits) > limit,
-           complete: complete? or length(hits) > limit
-         }}
+        scan(cursors, scan, hits, scanned + read)
     end
   end
 
-  # Reads each conversation from its newest event back, a range of
-  # numbers at a time, until it has the hits it wants or has read as many
-  # events as it may. Returns the hits, newest first, and whether it read
-  # everything it was asked to.
-  defp scan([], _scan, hits), do: {hits, true}
-  defp scan(_conversations, %{wanted: wanted}, hits) when length(hits) >= wanted, do: {hits, true}
-  defp scan(_conversations, %{budget: budget}, hits) when budget <= 0, do: {hits, false}
+  # The order of the search: when an event was written, then the later
+  # conversation, then the later event.
+  defp key(%DateTime{} = at, number, seq), do: {DateTime.to_unix(at, :microsecond), number, seq}
 
-  defp scan([{session, number} | rest] = conversations, scan, hits) do
-    top = Map.get(scan, :top) || last_seq(session.id)
-
-    if top <= 0 do
-      scan(rest, Map.delete(scan, :top), hits)
-    else
-      bottom = max(top - min(@scan_chunk, scan.budget), 0)
-
-      found =
-        from(e in Event,
-          where: e.session_id == ^session.id and e.seq > ^bottom and e.seq <= ^top,
-          order_by: [desc: e.seq]
-        )
-        |> conversation_messages()
-        |> where_like(scan.like)
-        |> Repo.all()
-        |> Enum.flat_map(&hit(&1, number, scan))
-
-      scan = %{scan | budget: scan.budget - (top - bottom)}
-      hits = hits ++ found
-
-      if bottom == 0,
-        do: scan(rest, Map.delete(scan, :top), hits),
-        else: scan(conversations, Map.put(scan, :top, bottom), hits)
-    end
-  end
+  defp hit_key(hit), do: key(hit.at, hit.conversation, hit.seq)
 
   defp hit(event, number, scan) do
     {from, text} =
@@ -771,7 +1014,7 @@ defmodule Joseph.History do
         else: {"user", user_text(event)}
 
     text = if scan.masked?, do: Transcript.redact(text), else: text
-    folded = String.downcase(text)
+    folded = fold(text)
 
     if Enum.all?(scan.folded, &String.contains?(folded, &1)) do
       [
@@ -789,28 +1032,86 @@ defmodule Joseph.History do
     end
   end
 
-  # SQLite's LIKE folds only ASCII letters, so only words of ASCII alone
-  # narrow the query; every word is then matched again on the text with
-  # Unicode case folding.
-  defp like(words) do
-    for word <- words, ascii?(word), do: "%" <> escape_like(word) <> "%"
+  @doc "`text` with full Unicode case folding, as search compares it."
+  def fold(text), do: text |> :string.casefold() |> IO.chardata_to_string()
+
+  # What narrows the query in SQL before each message is matched in
+  # Elixir. SQLite's LIKE folds ASCII letters alone, and case folding can
+  # turn other letters into ASCII (the Kelvin sign into k, ß into ss), so
+  # a word's LIKE is only trusted on a text of ASCII alone: a text with
+  # anything else in it is always matched in Elixir. A folded word that is
+  # not ASCII can only be in such a text. A masked search matches the text
+  # with secrets replaced, and a word that the replacement could have
+  # made, or that runs into it, is not narrowed at all, since the raw text
+  # does not hold it. So the SQL keeps every message the match would.
+  defp filters(folded, masked?) do
+    for word <- folded, not (masked? and marker_overlap?(word)) do
+      if ascii?(word), do: {:like, "%" <> escape_like(word) <> "%"}, else: :not_ascii
+    end
+  end
+
+  @markers Enum.map(["[redacted]", "[private key redacted]"], &String.downcase/1)
+
+  # Whether `word` could be found in a masked text only because of what
+  # `Joseph.Transcript.redact/1` put there: it is in a marker, holds one,
+  # or begins or ends with part of one.
+  defp marker_overlap?(word) do
+    Enum.any?(@markers, fn marker ->
+      String.contains?(marker, word) or String.contains?(word, marker) or
+        overlaps?(marker, word) or overlaps?(word, marker)
+    end)
+  end
+
+  # Whether some end of `a` is the beginning of `b`.
+  defp overlaps?(a, b) do
+    longest = min(byte_size(a), byte_size(b))
+
+    Enum.any?(1..longest//1, fn n ->
+      binary_part(a, byte_size(a) - n, n) == binary_part(b, 0, n)
+    end)
   end
 
   defp ascii?(word), do: word |> String.to_charlist() |> Enum.all?(&(&1 < 128))
 
-  defp where_like(query, patterns) do
-    Enum.reduce(patterns, query, fn pattern, query ->
-      where(
-        query,
-        [e],
-        fragment(
-          "coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body')) LIKE ? ESCAPE '\\'",
-          e.payload,
-          e.payload,
-          e.payload,
-          ^pattern
+  # The text of a message in SQL is
+  # coalesce(json_extract(payload, '$.message'), '$.text', '$.body'),
+  # written out each time, since a fragment must be one literal string. A
+  # text is all ASCII when it is as long in bytes as in characters.
+  defp prefilter(query, filters) do
+    Enum.reduce(filters, query, fn
+      {:like, pattern}, query ->
+        where(
+          query,
+          [e],
+          fragment(
+            "(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body')) LIKE ? ESCAPE '\\' OR length(CAST(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body')) AS BLOB)) != length(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body'))))",
+            e.payload,
+            e.payload,
+            e.payload,
+            ^pattern,
+            e.payload,
+            e.payload,
+            e.payload,
+            e.payload,
+            e.payload,
+            e.payload
+          )
         )
-      )
+
+      :not_ascii, query ->
+        where(
+          query,
+          [e],
+          fragment(
+            "length(CAST(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body')) AS BLOB)) != length(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body')))",
+            e.payload,
+            e.payload,
+            e.payload,
+            e.payload,
+            e.payload,
+            e.payload
+          )
+        )
     end)
   end
 

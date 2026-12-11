@@ -32,6 +32,23 @@ defmodule Joseph.HistoryTest do
     session
   end
 
+  # An event written straight to the log, with no session process, as a
+  # late write on a closed session would be, at time `at`.
+  defp late_event(session, type, payload, at) do
+    seq = History.last_seq(session.id) + 1
+
+    Repo.insert!(%Joseph.Sessions.Event{
+      session_id: session.id,
+      seq: seq,
+      type: type,
+      sender: if(type == "input_queued", do: "user", else: "server"),
+      payload: payload,
+      inserted_at: at
+    })
+  end
+
+  defp json(term), do: term |> Jason.encode!() |> String.length()
+
   defp reset do
     {:ok, session} = Coordinator.restart()
     :ok = Sessions.signal(session.id, "ready")
@@ -172,7 +189,7 @@ defmodule Joseph.HistoryTest do
       assert String.length(entry.text) < 1_100
 
       {:ok, wide} = History.read(1, max_chars: 8_000)
-      assert History.size(wide.entries) <= History.limits().budget
+      assert json(wide.entries) <= History.limits().budget
       assert length(wide.entries) < 10
       assert wide.earlier
     end
@@ -193,15 +210,120 @@ defmodule Joseph.HistoryTest do
 
       {:ok, page} = History.read(1, limit: 100)
       assert Enum.sum_by(page.entries, &String.length(&1.text)) < 1_000
-      assert History.size(page.entries) <= History.limits().budget
+      assert json(page.entries) <= History.limits().budget
       assert length(page.entries) < 100
       assert page.earlier
 
       # And forwards, the newest are left out.
       {:ok, on} = History.read(1, after: 0, limit: 100)
-      assert History.size(on.entries) <= History.limits().budget
+      assert json(on.entries) <= History.limits().budget
       assert hd(on.entries).text == "Q1"
       assert on.later
+    end
+
+    test "measures entries as JSON, times and escaping included", %{session: session} do
+      # Short texts: the times, keys and quotes are most of each entry.
+      for n <- 1..100, do: say(session, "#{n}")
+
+      {:ok, page} = History.read(1, limit: 100)
+      assert json(page.entries) <= History.limits().budget
+      assert History.size(page.entries) == json(page.entries)
+
+      # Characters JSON writes six to one: 7,000 of them are 42,000.
+      escaped = String.duplicate("\u0001", 7_000)
+      for _ <- 1..3, do: say(session, escaped)
+
+      {:ok, page} = History.read(1, max_chars: 8_000)
+      assert json(page.entries) <= History.limits().budget
+      assert [entry] = page.entries
+      assert entry.truncated
+      assert page.earlier
+    end
+
+    test "no single entry passes the budget, whatever it holds", %{session: session} do
+      escaped = String.duplicate("\u0001", 8_000)
+      name = String.duplicate("n", 300)
+      label = String.duplicate("\u0002", 300)
+
+      event =
+        late_event(
+          session,
+          "user_notified",
+          %{
+            "message" => escaped,
+            "reactions" => for(e <- ~w(👍 👎 🎉 🚀 👀 🙏), do: %{"emoji" => e, "label" => label}),
+            "projects" => for(n <- 1..40, do: "#{n}-#{name}")
+          },
+          DateTime.utc_now()
+        )
+
+      upload =
+        late_event(
+          session,
+          "input_queued",
+          %{
+            "body" => "Files",
+            "text" => "Files",
+            "attachments" => for(n <- 1..50, do: %{"name" => "#{n}-#{name}.txt"})
+          },
+          DateTime.utc_now()
+        )
+
+      budget = History.limits().budget
+
+      {:ok, page} = History.read(1, max_chars: 8_000)
+      assert json(page.entries) <= budget
+      assert [heavy, _files] = page.entries
+      assert length(heavy.options) == 5
+      assert List.last(heavy.options) == "(2 more options)"
+      assert length(heavy.about) == 11
+      assert Enum.all?(heavy.about, &(String.length(&1) <= 100))
+
+      {:ok, %{entries: [files]}} = History.read(1, seq: upload.seq)
+      assert length(files.attachments) == 11
+      assert List.last(files.attachments) == "(40 more files)"
+
+      # Read through by seq, a part is cut to fit as well, and the next
+      # offset follows the part.
+      {:ok, %{entries: [part]}} = History.read(1, seq: event.seq, max_chars: 8_000)
+      assert json([part]) <= budget
+      assert part.next_offset == String.length(part.text)
+      assert part.next_offset < 8_000
+    end
+
+    test "a limit of 0 still says what is on either side", %{session: session} do
+      for n <- 1..3, do: say(session, "Message #{n}")
+
+      assert {:ok, %{entries: [], earlier: true, later: false}} = History.read(1, limit: 0)
+
+      assert {:ok, %{entries: [], earlier: false, later: true}} =
+               History.read(1, after: 0, limit: 0)
+
+      {:ok, all} = History.read(1)
+      second = Enum.at(all.entries, 1).seq
+
+      assert {:ok, %{entries: [], earlier: true, later: true}} =
+               History.read(1, before: second, limit: 0)
+
+      assert {:ok, %{entries: [], earlier: true, later: true}} =
+               History.read(1, after: second, limit: 0)
+    end
+
+    test "masks the sender of a report, which a schedule's id can make a secret", %{
+      session: session
+    } do
+      token = "ghp_abcdefghijklmnopqrstuvwxyz0123"
+
+      {:ok, _} =
+        Sessions.send_input(session.id, %{body: "Fired", sender: "schedule/#{token}"})
+
+      {:ok, %{entries: [report]}} = History.read(1, reports: true)
+      assert report.kind == "report"
+      refute report.from =~ token
+      assert report.from == "schedule/[redacted]"
+
+      {:ok, %{entries: [entry]}} = History.read(1, reports: true, seq: report.seq)
+      refute entry.from =~ token
     end
 
     test "reads a long entry through, from an offset", %{session: session} do
@@ -350,6 +472,84 @@ defmodule Joseph.HistoryTest do
       assert {:ok, %{hits: [_hit]}} = History.search("ärger öl")
       assert {:ok, %{hits: [_hit]}} = History.search("Ärger")
       assert {:ok, %{hits: []}} = History.search("ärgerlich")
+    end
+
+    test "folds case fully, beyond what LIKE and downcasing do", %{session: session} do
+      say(session, "Die Straße ist lang.")
+      say(session, "Two hundred \u212Aelvin in the lab.")
+      say(session, "SHOUTING STRASSE")
+
+      assert {:ok, %{hits: [shout, street]}} = History.search("STRASSE")
+      assert shout.text =~ "SHOUTING"
+      assert street.text =~ "Straße"
+
+      assert {:ok, %{hits: [_, _]}} = History.search("straße")
+      assert {:ok, %{hits: [%{text: "Two hundred" <> _}]}} = History.search("kelvin")
+      assert {:ok, %{hits: [_]}} = History.search("KELVIN", masked: true)
+    end
+
+    test "masked, finds what the masking wrote, and the same masked text alike", %{
+      session: session
+    } do
+      say(session, "Set password=hunter2 there.")
+      say(session, "Set password=[redacted] there.")
+
+      # Both read the same once masked, so both are found, by the words
+      # of the marker as by the words round it.
+      for query <- ["redacted", "[redacted]", "password=[red", "acted] there"] do
+        assert {:ok, %{hits: [_, _]}} = History.search(query, masked: true), query
+      end
+
+      assert {:ok, %{hits: [_]}} = History.search("hunter2")
+      assert {:ok, %{hits: []}} = History.search("hunter2", masked: true)
+    end
+
+    test "orders hits by when they were written, across conversations", %{session: first} do
+      tell("The backup of Monday")
+      second = reset()
+      say(second, "A backup in the new conversation")
+
+      # A message the old session wrote after the new one's first message.
+      later = DateTime.add(DateTime.utc_now(), 5, :second)
+      late = late_event(first, "user_notified", %{"message" => "A late backup note"}, later)
+
+      assert {:ok, %{hits: [hit], more: true}} = History.search("backup", limit: 1)
+      assert {hit.conversation, hit.seq} == {1, late.seq}
+
+      assert {:ok, %{hits: [%{conversation: 1}, %{conversation: 2}, %{conversation: 1}]}} =
+               History.search("backup")
+    end
+
+    test "stops as soon as it has the hits it wants", %{session: session} do
+      for n <- 1..300, do: say(session, "needle #{n}")
+
+      assert {:ok, %{hits: [hit], more: true, complete: true, scanned: scanned}} =
+               History.search("needle", limit: 1)
+
+      assert hit.text == "needle 300"
+      # One small round of messages, not the conversation.
+      assert scanned < 100
+
+      assert {:ok, %{hits: hits, scanned: all}} = History.search("needle", limit: 50)
+      assert length(hits) == 50
+      assert all < 300
+    end
+
+    test "a search that stopped short names the conversations it did not finish", %{
+      session: first
+    } do
+      say(first, "needle in the first")
+      for n <- 1..20, do: say(first, "Hay #{n}")
+      second = reset()
+      for n <- 1..20, do: say(second, "Hay #{n}")
+
+      assert {:ok, %{hits: [], complete: false, unsearched: [2, 1]}} =
+               History.search("needle", scan_events: 5)
+
+      assert {:ok, %{hits: [_], complete: true, unsearched: []}} =
+               History.search("needle", conversation: 1)
+
+      assert {:error, :not_found} = History.search("needle", conversation: 3)
     end
 
     test "refuses more words than it takes" do

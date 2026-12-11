@@ -182,6 +182,70 @@ defmodule JosephWeb.HistoryLiveTest do
     assert has_element?(view, "#history-next[href='/history/2']")
   end
 
+  test "counts every message once while messages arrive as the page opens", %{
+    conn: conn,
+    session: session
+  } do
+    say(session, "Before")
+
+    # Messages written while the page subscribes and reads: each is either
+    # in what it read and counted there, or comes from the subscription
+    # and is counted then, never both and never neither.
+    writer = Task.async(fn -> for n <- 1..30, do: say(session, "During #{n}") end)
+    {:ok, view, _html} = live(conn, ~p"/history/1")
+    Task.await(writer)
+
+    # Every broadcast reached the page before this render asks it.
+    assert has_element?(view, "#history-count", "31 messages")
+
+    say(session, "After")
+    total = Joseph.History.counts(session.id).messages
+    assert total == 32
+    assert has_element?(view, "#history-count", "#{total} messages")
+
+    html = render(view)
+
+    assert html
+           |> LazyHTML.from_fragment()
+           |> LazyHTML.query("#history-messages > [id^='messages-']")
+           |> Enum.count() ==
+             total
+  end
+
+  test "learns of a later conversation that begins as the page opens", %{conn: conn} do
+    tell("Hello")
+
+    resetter = Task.async(fn -> reset() end)
+    {:ok, view, _html} = live(conn, ~p"/history/1")
+    Task.await(resetter)
+
+    assert has_element?(view, "#history-ended", "Reset")
+    assert has_element?(view, "#history-next[href='/history/2']")
+  end
+
+  test "an ended conversation's page stops following once the next has begun", %{
+    conn: conn,
+    session: first
+  } do
+    tell("Hello")
+    {:ok, _} = Sessions.set_status(first.id, "failed")
+
+    {:ok, view, _html} = live(conn, ~p"/history/1")
+    assert view.pid in subscribers()
+
+    {:ok, _second} = Coordinator.ensure_started()
+    assert has_element?(view, "#history-next[href='/history/2']")
+    refute view.pid in subscribers()
+
+    # A page opened after that does not follow at all.
+    {:ok, view, _html} = live(conn, ~p"/history/1")
+    refute view.pid in subscribers()
+
+    # The conversation in use is always followed.
+    {:ok, view, _html} = live(conn, ~p"/history/2")
+    assert view.pid in subscribers()
+  end
+
   test "draws an event it has already read once, and a newer one as it comes", %{
     conn: conn,
     session: session
@@ -229,6 +293,46 @@ defmodule JosephWeb.HistoryLiveTest do
     refute has_element?(view, "#history-later")
   end
 
+  test "holds 400 messages at most, and pages back to what left", %{
+    conn: conn,
+    session: session
+  } do
+    events = for n <- 1..450, do: say(session, "Line #{n}")
+
+    shown = fn view ->
+      view
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("#history-messages > [id^='messages-']")
+      |> Enum.count()
+    end
+
+    reset()
+
+    {:ok, view, _html} = live(conn, ~p"/history/1")
+    assert shown.(view) == 200
+
+    view |> element("#history-earlier") |> render_click()
+    assert shown.(view) == 400
+    refute has_element?(view, "#history-later")
+
+    # Back to the start: the newest leave the page.
+    view |> element("#history-earlier") |> render_click()
+    assert shown.(view) == 400
+    assert has_element?(view, "#messages-#{hd(events).seq}", "Line 1")
+    refute has_element?(view, "#messages-#{List.last(events).seq}")
+    refute has_element?(view, "#history-earlier")
+    assert has_element?(view, "#history-later")
+
+    # And on again: the oldest leave.
+    view |> element("#history-later") |> render_click()
+    assert shown.(view) == 400
+    assert has_element?(view, "#messages-#{List.last(events).seq}", "Line 450")
+    refute has_element?(view, "#messages-#{hd(events).seq}")
+    assert has_element?(view, "#history-earlier")
+    refute has_element?(view, "#history-later")
+  end
+
   @tag :logged_out
   test "needs a logged-in browser", %{conn: conn} do
     assert {:error, {:redirect, %{to: "/login"}}} = live(conn, ~p"/history")
@@ -267,5 +371,44 @@ defmodule JosephWeb.HistoryLiveTest do
     {:ok, view, _html} = live(conn, ~p"/history?q=a+b+c+d+e+f+g+h+i")
     assert has_element?(view, "#history-too-many-words")
     refute has_element?(view, "#history-no-hits")
+  end
+
+  test "a search that stopped short says so and offers each conversation", %{
+    conn: conn,
+    session: first
+  } do
+    tell("The needle is here")
+    for n <- 1..10, do: say(first, "Hay #{n}")
+    second = reset()
+    for n <- 1..10, do: say(second, "Hay #{n}")
+
+    Application.put_env(:joseph, :history_scan_events, 5)
+    on_exit(fn -> Application.delete_env(:joseph, :history_scan_events) end)
+
+    {:ok, view, _html} = live(conn, ~p"/history?q=needle")
+    assert has_element?(view, "#history-no-hits", "The search stopped there")
+    assert has_element?(view, "#history-search-partial")
+    assert has_element?(view, "#history-search-in-2")
+
+    view |> element("#history-search-in-1") |> render_click()
+    assert_patch(view, ~p"/history?q=needle&in=1")
+    Application.delete_env(:joseph, :history_scan_events)
+
+    {:ok, view, _html} = live(conn, ~p"/history?q=needle&in=1")
+    assert has_element?(view, "#history-scope", "conversation 1")
+    assert has_element?(view, "#history-hits-title", "1 message found")
+    refute has_element?(view, "#history-search-partial")
+
+    view |> element("#history-scope-clear") |> render_click()
+    assert_patch(view, ~p"/history?q=needle")
+
+    assert {:error, {:live_redirect, %{to: "/history?q=needle", flash: flash}}} =
+             live(conn, ~p"/history?q=needle&in=9")
+
+    assert flash["error"] == "There is no conversation 9."
+  end
+
+  defp subscribers do
+    for {pid, _value} <- Registry.lookup(Joseph.PubSub, "sessions"), do: pid
   end
 end
