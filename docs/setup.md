@@ -14,6 +14,7 @@ The words this guide uses:
 - tmux and git on the `PATH` of the server.
 - Claude Code, installed and logged in for the user the server runs as. Workers run as that user, with that user's tools, files and logins.
 - A browser. Notifications also need the app to be reached over HTTPS, or from `localhost`.
+- For dictation, which is optional: a GPU with a Vulkan driver, or a CPU that can wait a few seconds longer. See [Dictation](dictation.md#hardware-requirements).
 
 ## Install on NixOS
 
@@ -147,6 +148,7 @@ On a phone Joseph uses the whole screen: the conversation and the task list scro
 - Other apps can share files and text to Joseph. They land in the message box of the conversation, or of the session page if that is the page showing, and are sent when you send the message.
 - A file the server offers as a download is saved to the phone's Downloads.
 - When the server cannot be reached, the app says so and offers to try again.
+- The microphone button in the message box works, once the server has [dictation](dictation.md) turned on. Android asks the first time whether Joseph may record audio, and the app lets only the server's own pages use the microphone.
 - The page fills the whole screen. The conversation and the task list scroll under the clear status bar and navigation bar, and the header and the message box stay clear of them. This needs Android System WebView 136 or later, which an up-to-date phone has; with an older one the app keeps the page below the status bar and above the navigation bar. An app built before 11 December 2026 keeps the page clear of the bars, so build and install it again to get this.
 
 It has no notifications yet ([#51](https://github.com/garth/joseph/issues/51)). Until it has, keep the web app installed from the browser for those. The rest of what is planned for the app is in [#46](https://github.com/garth/joseph/issues/46).
@@ -294,6 +296,12 @@ The waits are set in the server's configuration, in milliseconds or `nil` to tur
 A task can put files out for you to open: a screenshot, a report, a web page. Joseph shows them in the conversation: a picture appears in place and opens full screen over the conversation when you click or tap it (close it with the cross, Escape or a tap on the dark part; **Open original** there opens the file itself), a link to a picture opens it the same way, a page or a document is a link that opens in a new tab, and any other file is a download button. When a message has several pictures or links to pictures, the arrows at the sides and the left and right arrow keys step through them. Ctrl, Cmd or Shift with a click, or the middle button, opens a picture in a new tab. They are also listed under **Files** on the task's page. Each has an address of the form `https://<your address>/files/<task id>/<file name>`, which the agent prints in its terminal too. Only logged-in browsers can open them.
 
 The agent has a folder for this, apart from the folder it works in, so nothing is put out by accident. A page among the files is shown sandboxed: its scripts run, but it cannot use your login or reach the rest of the app. Links inside the folder are not served. The files stay after the task is archived, so the conversation can go on showing them; the bin beside **Files** on the task's page deletes them. A video among them can be moved about in as it plays.
+
+### Dictation
+
+With dictation turned on, the message box on the dashboard and on a task's page has a microphone beside the paperclip. Tap it, speak and tap again, or hold it while you speak and let go. The words go into the box where the caret was, for you to read and send; nothing is sent by itself. Escape throws a dictation away. The audio is turned into text on the server and is never kept.
+
+It is off until `services.joseph.dictation.enable = true;` is set, and it needs a GPU to be quick. [Dictation](dictation.md) has how it works, the options, the hardware it needs and what to do without a GPU. Words it should know go in `dictation/glossary.md` in the vault, one list item each.
 
 ### Attaching files
 
@@ -665,6 +673,11 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_REPO_MODES` | The git mode of any of those repositories that names one: `name=mode:name=mode`, where a mode is `branch`, `direct` or `mixed`. The server does not start with a mode it does not know or a name `JOSEPH_REPOS` does not list. |
 | `JOSEPH_PUSH_CONTACT` | The contact address sent with notifications. |
 | `JOSEPH_IDLE_WINDOW` | How many seconds a page of the app counts as in use after you last touched it. No notification is pushed while one is. `120` by default. |
+| `JOSEPH_WHISPER_URL` | The address of `whisper-server`, such as `http://127.0.0.1:8781`. Without it there is no dictation. See [Dictation](dictation.md). |
+| `JOSEPH_LLM_URL` | The address of the local model's `llama-server`, for dictation's correction pass. |
+| `JOSEPH_DICTATION_CORRECTION` | `off`, `matcher` or `local` (the default): how a dictation is corrected. |
+| `JOSEPH_DICTATION_CLAUDE` | `true` turns on the pass through Claude, which is not built yet. Off by default. |
+| `JOSEPH_DICTATION_MAX_SECONDS` | The longest dictation, in seconds. `120` by default. |
 | `JOSEPH_COORDINATOR` | `0` stops Joseph's agent from starting with the server. The variable keeps an earlier name for Joseph. |
 
 ## The `joseph` command
@@ -681,7 +694,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 
 - The database holds sessions, their logs, devices and push subscriptions, stashed drafts, a record of each attached file (the file itself is in the uploads location), the model, effort and progress level chosen under **Settings**, and each schedule's last and next run. Back it up with whatever you use.
 - Agents run in a tmux server kept for them. `tmux -L joseph attach` shows them from a terminal (`tmux -L joseph-dev attach` for a server started from a checkout).
-- The vault (`paths.vault`) holds what is worth keeping, each kind in a folder of its own. So far that is `workspaces/`, the named workspaces, `artefacts/`, what tasks handed over when they completed, and `schedules/`, the schedule files. Sync it or back it up with whatever you use; see [Restoring a server](#restoring-a-server).
+- The vault (`paths.vault`) holds what is worth keeping, each kind in a folder of its own. So far that is `workspaces/`, the named workspaces, `artefacts/`, what tasks handed over when they completed, `schedules/`, the schedule files, and `dictation/`, the dictation glossary. Sync it or back it up with whatever you use; see [Restoring a server](#restoring-a-server).
 - The uploads location (`paths.uploads`) holds the files you attached to messages, one folder for each. Nothing removes them; see [Attaching files](#attaching-files) for how to clear them. It is outside the vault, so back it up separately if you want the attachments kept.
 - Claude Code asks before working in a directory it has not seen. The server marks the scratch location, the vault's `workspaces/` folder and each listed repository as trusted in `~/.claude.json`, so workers do not wait at that question.
 

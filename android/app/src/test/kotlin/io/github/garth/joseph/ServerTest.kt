@@ -88,4 +88,18 @@ class ServerTest {
             Server.userAgent("Mozilla/5.0 (Linux; Android 17) Chrome/140.0 Mobile Safari/537.36", "0.1.0"),
         )
     }
+
+    @Test
+    fun `only the server's own pages may use the microphone, and nothing else`() {
+        val audio = Server.AUDIO_CAPTURE
+        val video = "android.webkit.resource.VIDEO_CAPTURE"
+
+        assertEquals(listOf(audio), server.capture("https://joseph.example/", arrayOf(audio, video)).toList())
+        assertEquals(listOf(audio), server.capture("https://Joseph.Example:443", arrayOf(audio)).toList())
+        assertEquals(emptyList<String>(), server.capture("https://joseph.example", arrayOf(video)).toList())
+        assertEquals(emptyList<String>(), server.capture("https://elsewhere.example/", arrayOf(audio)).toList())
+        assertEquals(emptyList<String>(), server.capture("http://joseph.example/", arrayOf(audio)).toList())
+        assertEquals(emptyList<String>(), server.capture(null, arrayOf(audio)).toList())
+        assertEquals(emptyList<String>(), server.capture("not a uri", arrayOf(audio)).toList())
+    }
 }

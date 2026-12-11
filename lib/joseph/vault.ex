@@ -10,6 +10,7 @@ defmodule Joseph.Vault do
         schedules/     schedule definitions
         inbox/         dropped files become events
         digests/       daily summaries as markdown
+        dictation/     the dictation glossary
 
   The vault is at `Joseph.Paths.get(:vault)`. A folder can be put somewhere
   else under `config :joseph, :vault_folders`, a keyword list of folder to
@@ -26,7 +27,7 @@ defmodule Joseph.Vault do
 
   alias Joseph.Paths
 
-  @folders ~w(coordinator workspaces artefacts schedules inbox digests)a
+  @folders ~w(coordinator workspaces artefacts schedules inbox digests dictation)a
 
   def folders, do: @folders
 

@@ -793,3 +793,32 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
 /* The header's lens: the GlassRefract hook names its filter in
    --app-bar-lens on <html>, and the bar takes it from there. */
 #app-bar.glass-refract { --glass-lens: var(--app-bar-lens,); }
+
+/* The microphone button in the message box (the Dictation hook). One
+   icon shows for each state, which the hook keeps in the button's
+   data-state: the span around it is phx-update="ignore", whose data-
+   attributes LiveView would put back. While listening the button is red, with a
+   ring that grows with the level (--level, 0 to 1), and the time beside
+   it; the stop icon says the same without colour. */
+.dictation :is(.dictation-listening, .dictation-busy) { display: none; }
+.dictation-button:is([data-state="listening"], [data-state="starting"]) .dictation-idle { display: none; }
+.dictation-button:is([data-state="listening"], [data-state="starting"]) .dictation-listening { display: block; }
+.dictation-button[data-state="transcribing"] .dictation-idle { display: none; }
+.dictation-button[data-state="transcribing"] .dictation-busy { display: block; }
+.dictation-button:is([data-state="listening"], [data-state="starting"]) {
+  background-color: var(--color-error);
+  color: var(--color-error-content);
+  box-shadow: 0 0 0 calc(var(--level, 0) * 6px) color-mix(in oklab, var(--color-error) 35%, transparent);
+}
+.dictation-button[data-state="starting"] { opacity: 0.7; }
+.dictation-button[data-state="error"] { color: var(--color-error); }
+.dictation-time:empty { display: none; }
+.dictation-time { margin-inline-end: 0.25rem; }
+@media (prefers-reduced-motion: no-preference) {
+  .dictation-button { transition: box-shadow 90ms linear, background-color 150ms; }
+}
+/* With less motion the ring does not move with the level: the red button
+   and the stop icon say it is listening. */
+@media (prefers-reduced-motion: reduce) {
+  .dictation-button:is([data-state="listening"], [data-state="starting"]) { box-shadow: none; }
+}

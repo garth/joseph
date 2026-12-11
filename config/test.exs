@@ -97,3 +97,8 @@ config :joseph, :unreported_stop_grace, nil
 config :joseph, :stall_after, nil
 # Nor is a worker reminded to write a progress note, except in those tests.
 config :joseph, :progress_reminder_after, nil
+
+# Dictation is off unless a test turns it on, and its requests to the
+# engines go to Req.Test stubs.
+config :joseph, :dictation,
+  req_options: [plug: {Req.Test, Joseph.Dictation.Engines}, retry: false]

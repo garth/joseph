@@ -11,6 +11,12 @@ defmodule JosephWeb.ComposerComponents do
   send button `<id>-send`. The page puts the `attach_form/1` from
   `JosephWeb.AttachmentComponents` outside the form, with `box` set to
   `<id>-body`.
+
+  When dictation is set up (`Joseph.Dictation.enabled?/0`), a microphone
+  button `<id>-mic` sits beside the paperclip, inside `<id>-dictation`,
+  which the `Dictation` hook owns. Its words go into the box. On a session
+  page `session` is the session's ID, so that the vocabulary puts its
+  task's name first.
   """
 
   use Phoenix.Component
@@ -34,12 +40,19 @@ defmodule JosephWeb.ComposerComponents do
   attr :notice, :string, default: nil
   attr :attach_form, :string, default: "attach-form"
   attr :class, :any, default: nil
+  attr :dictation, :boolean, default: nil, doc: "defaults to `Joseph.Dictation.enabled?/0`"
+  attr :session, :string, default: nil
   attr :rest, :global, include: ~w(placeholder data-keep)
 
   slot :inner_block
   slot :after_box
 
   def composer(assigns) do
+    assigns =
+      if assigns.dictation == nil,
+        do: assign(assigns, :dictation, Joseph.Dictation.enabled?()),
+        else: assigns
+
     ~H"""
     <.form
       for={@form}
@@ -66,8 +79,18 @@ defmodule JosephWeb.ComposerComponents do
           ></textarea>
         </div>
         <.attach_button id="attach-files" for={@attach_form} inline />
+        <.dictation_button :if={@dictation} id={@id} session={@session} />
         {render_slot(@inner_block)}
       </div>
+      <p
+        :if={@dictation}
+        id={"#{@id}-dictation-message"}
+        phx-update="ignore"
+        role="alert"
+        hidden
+        class="glass-solid absolute right-2 bottom-full z-10 mb-2 max-w-80 rounded-2xl px-3 py-2 text-xs text-ink"
+      >
+      </p>
       {render_slot(@after_box)}
       <.action
         id={"#{@id}-send"}
@@ -80,6 +103,53 @@ defmodule JosephWeb.ComposerComponents do
         <.icon name="hero-paper-airplane" class="size-4.5" />
       </.action>
     </.form>
+    """
+  end
+
+  @doc """
+  The microphone button inside the box's outline, the size of the
+  paperclip. The `Dictation` hook owns it and its parts, so the server
+  never draws them again: the button's state (`data-state`: `idle`,
+  `starting`, `listening`, `transcribing`, `error`, on the button because
+  LiveView keeps the `data-` attributes of an ignored element in step with
+  the server), the level meter (`--level`), the time and the live region
+  that says what is happening.
+  """
+  attr :id, :string, required: true
+  attr :session, :string, default: nil
+
+  def dictation_button(assigns) do
+    ~H"""
+    <span
+      id={"#{@id}-dictation"}
+      phx-update="ignore"
+      phx-hook="Dictation"
+      data-box={"#{@id}-body"}
+      data-message={"#{@id}-dictation-message"}
+      data-session={@session}
+      class="dictation flex shrink-0 items-end"
+    >
+      <span data-dictation-time class="dictation-time self-center text-xs tabular-nums text-ink-muted">
+      </span>
+      <button
+        type="button"
+        id={"#{@id}-mic"}
+        data-dictation-button
+        data-state="idle"
+        aria-label="Dictate"
+        title="Dictate: tap, or hold to talk"
+        class={[
+          "dictation-button relative my-1 me-1 grid size-8 shrink-0 cursor-pointer place-items-center",
+          "rounded-full text-ink-muted transition hover:bg-fill hover:text-ink active:scale-[0.95]",
+          "focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-primary"
+        ]}
+      >
+        <.icon name="hero-microphone" class="dictation-idle size-5" />
+        <.icon name="hero-stop-solid" class="dictation-listening size-4" />
+        <.icon name="hero-arrow-path" class="dictation-busy size-4.5 motion-safe:animate-spin" />
+      </button>
+      <span data-dictation-status role="status" class="sr-only"></span>
+    </span>
     """
   end
 end
