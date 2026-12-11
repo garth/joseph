@@ -3,6 +3,11 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
 
+    <!-- Dictation in the message box: the page records through
+         getUserMedia, which the WebView allows only with these. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+
     <!-- The camera is asked for a photo through its own app, which needs no
          permission here. This lets the app see that there is one. -->
     <queries>
