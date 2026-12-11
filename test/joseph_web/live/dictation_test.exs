@@ -47,6 +47,47 @@ defmodule JosephWeb.DictationLiveTest do
     assert id == device.id
   end
 
+  test "the box has a strip for the corrections, and the page passes on what to learn", %{
+    conn: conn
+  } do
+    enable_dictation()
+    dir = Joseph.Vault.dir(:dictation)
+    File.write!(Path.join(dir, "glossary.md"), "- Glühwein\n")
+
+    on_exit(fn ->
+      Enum.each(~w(glossary.md learned.md rejected.md), &File.rm(Path.join(dir, &1)))
+    end)
+
+    {:ok, view, _html} = live(conn, ~p"/")
+    assert has_element?(view, "#message-corrections[phx-update=ignore][hidden][role=group]")
+    assert has_element?(view, "#message-dictation[data-corrections=message-corrections]")
+
+    render_hook(view, "dictation_learn", %{
+      "kind" => "misheard",
+      "heard" => "Blue Queen",
+      "meant" => "Glühwein"
+    })
+
+    assert_reply view, %{ok: true}
+    assert [%{term: "Glühwein", aliases: ["Blue Queen"]}] = Joseph.Dictation.Learned.aliases()
+
+    render_hook(view, "dictation_learn", %{
+      "kind" => "undone",
+      "heard" => "glue wine",
+      "meant" => "Glühwein"
+    })
+
+    assert_reply view, %{ok: true}
+
+    render_hook(view, "dictation_learn", %{
+      "kind" => "misheard",
+      "heard" => "blue cheese",
+      "meant" => "Stilton"
+    })
+
+    assert_reply view, %{ok: false}
+  end
+
   test "a session page's box has one too, which names the session", %{
     conn: conn,
     coordinator: coordinator
