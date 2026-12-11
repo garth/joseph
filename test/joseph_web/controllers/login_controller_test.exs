@@ -4,7 +4,7 @@ defmodule JosephWeb.LoginControllerTest do
   alias Joseph.Auth
 
   setup do
-    Auth.Throttle.succeeded()
+    Auth.Throttle.reset()
     :ok
   end
 
@@ -91,6 +91,22 @@ defmodule JosephWeb.LoginControllerTest do
       conn |> post(~p"/login", login: %{password: "correct horse battery"}) |> html_response(401)
 
     assert html =~ "Too many wrong passwords"
+  end
+
+  @tag :logged_out
+  test "a throttle that does not answer gets a message to try again shortly", %{conn: conn} do
+    :ok = Auth.set_password("correct horse battery")
+    link = Auth.create_login_link()
+    Joseph.ThrottleHelpers.stop_throttle_answering()
+
+    html =
+      conn |> post(~p"/login", login: %{password: "correct horse battery"}) |> html_response(503)
+
+    assert html =~ "Try again shortly"
+
+    html = conn |> post(~p"/login/code", login: %{code: link.code}) |> html_response(503)
+    assert html =~ "Try again shortly"
+    assert Auth.list_devices() == []
   end
 
   @tag :logged_out

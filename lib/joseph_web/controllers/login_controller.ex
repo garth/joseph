@@ -23,8 +23,8 @@ defmodule JosephWeb.LoginController do
       {:error, :invalid} ->
         failed(conn, "That is not the password.")
 
-      {:error, {:wait, seconds}} ->
-        failed(conn, "Too many wrong passwords. Try again in #{wait(seconds)}.")
+      {:error, reason} ->
+        failed(conn, WebAuth.held_off_message(reason, "passwords"), :password, reason)
     end
   end
 
@@ -49,8 +49,8 @@ defmodule JosephWeb.LoginController do
       {:error, :invalid} ->
         failed(conn, "That code does not work. Run joseph login for a new one.", :code)
 
-      {:error, {:wait, seconds}} ->
-        failed(conn, "Too many wrong tries. Try again in #{wait(seconds)}.", :code)
+      {:error, reason} ->
+        failed(conn, WebAuth.held_off_message(reason, "tries"), :code, reason)
     end
   end
 
@@ -59,16 +59,15 @@ defmodule JosephWeb.LoginController do
   def delete(conn, _params), do: WebAuth.log_out(conn)
 
   # `field` is the form the message belongs to: the password or the code.
-  defp failed(conn, message, field \\ :password) do
+  # A throttle that did not answer is the server's fault, not the
+  # person's, so it is a 503.
+  defp failed(conn, message, field \\ :password, reason \\ :invalid) do
     conn
-    |> put_status(:unauthorized)
+    |> put_status(if reason == :unavailable, do: :service_unavailable, else: :unauthorized)
     |> render(:new,
       password?: Auth.password_set?(),
       error: field == :password && message,
       code_error: field == :code && message
     )
   end
-
-  defp wait(seconds) when seconds < 90, do: "#{seconds} seconds"
-  defp wait(seconds), do: "#{div(seconds + 59, 60)} minutes"
 end

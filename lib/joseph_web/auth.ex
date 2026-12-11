@@ -121,6 +121,21 @@ defmodule JosephWeb.Auth do
   defp view_name(JosephWeb.SessionLive, %{"id" => id}), do: "session:" <> id
   defp view_name(_view, _params), do: "other"
 
+  @doc """
+  What the login page and the settings page say when the throttle
+  (`Joseph.Auth.Throttle`) refuses a try: `{:wait, seconds}` while wrong
+  guesses hold tries off, or `:unavailable` when it did not answer.
+  `noun` names what was guessed, such as "passwords".
+  """
+  def held_off_message({:wait, seconds}, noun),
+    do: "Too many wrong #{noun}. Try again in #{wait_words(seconds)}."
+
+  def held_off_message(:unavailable, _noun),
+    do: "The server could not check that just now. Try again shortly."
+
+  defp wait_words(seconds) when seconds < 90, do: "#{seconds} seconds"
+  defp wait_words(seconds), do: "#{div(seconds + 59, 60)} minutes"
+
   @doc "A short name for a browser, from its User-Agent header."
   def device_name(conn) do
     agent = conn |> get_req_header("user-agent") |> List.first() || ""
