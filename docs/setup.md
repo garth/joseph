@@ -146,6 +146,8 @@ Any browser that supports it offers to install Joseph as an app.
 
 On a phone Joseph uses the whole screen: the conversation and the task list scroll right up under the status bar and down to the bottom edge, under the glass of the header and the message box. On an iPhone this needs the app to be added to the Home Screen after the change that brought it (December 2026). iOS reads how the app treats the status bar only when it is added, so an app added before then has to be removed from the Home Screen and added again. In the light theme the status bar's white text sits on a dark strip. The Android app (below) does the same under clear status and navigation bars, whose icons turn dark in the light theme. In the web app installed from Chrome on Android the page stops below the status bar, which is painted the page's own lavender or dark purple to look like the iPhone's; it takes the colour from the page each time it loads.
 
+On a phone the header holds only the menu button on the left, the server's CPU and memory, the usage button and, on the main page, the tasks button. The menu button opens a menu that slides in from the left with a link to every page: Home, Schedules (with the schedule that runs next), Memory, Settings and Server status. A tap outside it, Esc, its close button or a link closes it.
+
 ## The Android app
 
 `android/` in the repository is an Android app that shows Joseph's web app and adds what a browser tab does not give it on a phone. It needs Android 14 or later. So far it does this:
@@ -373,7 +375,7 @@ Joseph remembers things across conversations: your preferences and corrections, 
 
 Each memory is a Markdown file in the vault: Joseph's own in `coordinator/`, and what it has learnt about a repository in `repos/<name>/`. Each folder has an index, `MEMORY.md`, which goes into the instructions at launch. A repository's memory is given to every task on that repository, Claude Code or Codex, and tasks can read it but not change it. A task can suggest something for it when it finishes, and Joseph decides whether to keep it. Passwords, tokens and keys are refused.
 
-The **Memory** page (`/memory`, the light bulb in the header) lists what Joseph has kept, by type, for itself and for each repository. From there you can open a memory, edit it, delete it, or import a folder of Claude Code's own memories (from `~/.claude/projects/*/memory`). You can also edit the files in the vault directly. Joseph reads them as they are whenever it looks, and the index in its instructions is read again the next time it starts. **Settings** has a switch that turns memory off: Joseph and tasks then neither see nor change it, and the files stay where they are.
+The **Memory** page (`/memory`, the light bulb in the header, or Memory in the menu on a phone) lists what Joseph has kept, by type, for itself and for each repository. From there you can open a memory, edit it, delete it, or import a folder of Claude Code's own memories (from `~/.claude/projects/*/memory`). You can also edit the files in the vault directly. Joseph reads them as they are whenever it looks, and the index in its instructions is read again the next time it starts. **Settings** has a switch that turns memory off: Joseph and tasks then neither see nor change it, and the files stay where they are.
 
 Claude Code has an auto memory of its own. While Joseph's memory is on, Joseph's own agent is started with it turned off, so that Joseph has one memory and it is the server's. Workers keep Claude Code's memory as usual, beside the repository's memory from Joseph. Codex's memory feature is off for Joseph's agent.
 
@@ -665,7 +667,7 @@ The zone rules come from the IANA time zone database, built into the server thro
 
 The scheduler looks once a second for schedules that are due. A schedule that is new, or whose file has changed, counts from the moment the server reads it, so a paused schedule that is resumed does not make up for what it missed.
 
-The clock in the header of every page links to the Schedules page. On a screen wider than a phone's, the link also shows the schedule that runs next: its name, and below it how long until it runs ("in 35 min", "in 2 h 10 min", "in 3 days", "now"). Paused schedules are left out. When nothing is due to run, and on a phone, the link is the clock alone. A screen reader hears the next run at every width, and the tooltip gives its full name and its time in your zone.
+The clock in the header of every page links to the Schedules page. The link also shows the schedule that runs next: its name, and below it how long until it runs ("in 35 min", "in 2 h 10 min", "in 3 days", "now"). Paused schedules are left out. When nothing is due to run, the link is the clock alone. A screen reader hears the next run, and the tooltip gives its full name and its time in your zone. On a phone the clock is not in the header: Schedules in the menu shows the same schedule and countdown under its name.
 
 - `action: new-session` starts a task through the delegation policy, as if Joseph had started it. The task's origin is `schedule/<id>`, and its report goes to Joseph.
 - `action: send-to-session` sends the text to the session named by `session`, by name or ID. `session: coordinator` sends it to Joseph as a report, which is how a reminder reaches you.
@@ -728,7 +730,7 @@ OS Data shows the host's CPU load and use, its memory and its disks, which Erlan
 
 Ecto Stats shows Joseph's SQLite database through `ecto_sqlite3_extras`: the total size, the size of each table and index, the autoincrement counters, the PRAGMA values, SQLite's compile options and an integrity check. Each of these is a fixed `SELECT`, and nothing typed on the page goes into the SQL: its search box and sorting work on the rows after they come back.
 
-The settings page ends with a link to `/dashboard/live`, and the header shows the host's CPU and memory as two small meters, labelled CPU and Mem, from the `sm` width up. They are sampled once every five seconds for the whole server, however many pages are open, and clicking them opens the OS Data page. Each shows a dash when `os_mon` gives no figure.
+The settings page ends with a link to `/dashboard/live`, and the header shows the host's CPU and memory as two small meters, labelled CPU and Mem, at every width. They are sampled once every five seconds for the whole server, however many pages are open, and clicking them opens the OS Data page. Each shows a dash when `os_mon` gives no figure.
 
 It can look but not act: the button that kills a process is turned off, the request logger page is left out, and no environment variables are shown. Anyone with a logged-in device can open it, so treat a device login as giving that much as well.
 
