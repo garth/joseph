@@ -1,0 +1,331 @@
+# Fills an empty development database and vault with the made-up demo data
+# that the README's screenshots show. Run by run.sh with `mix run`, after the
+# environment in env.sh is set. Every name, path and address here is
+# invented: keep it that way.
+
+alias Joseph.Repo
+alias Joseph.Sessions.{Session, Event}
+alias Joseph.Workspaces.Workspace
+
+now = DateTime.utc_now()
+ago = fn min -> DateTime.add(now, -round(min * 60), :second) end
+uuid = &Ecto.UUID.generate/0
+fixtures = Path.join(__DIR__, "fixtures")
+run_dir = System.fetch_env!("SCREENSHOTS_RUN_DIR")
+
+ws = fn attrs ->
+  Repo.insert!(struct(Workspace, Map.merge(%{id: uuid.()}, attrs)))
+end
+
+seqs = :ets.new(:seqs, [:public])
+
+ev = fn sid, type, at, payload, sender ->
+  n = :ets.update_counter(seqs, sid, 1, {sid, 0})
+
+  Repo.insert!(%Event{
+    session_id: sid,
+    seq: n,
+    type: type,
+    sender: sender || "server",
+    payload: Jason.decode!(Jason.encode!(payload)),
+    inserted_at: at
+  })
+
+  n
+end
+
+coord_id = uuid.()
+
+Repo.insert!(%Session{
+  id: coord_id,
+  kind: "coordinator",
+  name: "coordinator",
+  status: "idle",
+  harness: "claude-code",
+  model: "claude-opus-5-5",
+  model_in_use: "claude-opus-5-5",
+  effort_in_use: "medium",
+  native_session_id: uuid.(),
+  started_at: ago.(200),
+  created_at: ago.(200),
+  updated_at: ago.(1)
+})
+
+ev.(coord_id, "status_changed", ago.(200), %{from: "queued", to: "starting"}, nil)
+ev.(coord_id, "status_changed", ago.(199), %{from: "starting", to: "idle"}, nil)
+
+task = fn name, status, workspace, start_min, end_min, extra ->
+  id = uuid.()
+
+  base = %{
+    id: id,
+    kind: "worker",
+    name: name,
+    status: status,
+    harness: "claude-code",
+    model: "claude-opus-5-5",
+    model_in_use: "claude-opus-5-5",
+    effort_in_use: "medium",
+    native_session_id: uuid.(),
+    workspace_id: workspace && workspace.id,
+    parent_id: coord_id,
+    origin: "session/" <> coord_id,
+    started_at: ago.(start_min),
+    ended_at: end_min && ago.(end_min),
+    created_at: ago.(start_min + 0.1),
+    updated_at: ago.(end_min || 0)
+  }
+
+  Repo.insert!(struct(Session, Map.merge(base, extra)))
+  ev.(id, "input_queued", ago.(start_min), %{body: name, text: name}, "session/" <> coord_id)
+  ev.(id, "status_changed", ago.(start_min), %{from: "queued", to: "starting"}, nil)
+  ev.(id, "status_changed", ago.(start_min - 0.2), %{from: "starting", to: "running"}, nil)
+  if end_min, do: ev.(id, "status_changed", ago.(end_min), %{from: "running", to: status}, nil)
+  id
+end
+
+repo_ws = fn repo, branch, lane ->
+  ws.(%{
+    type: "repo",
+    repo: repo,
+    branch: branch,
+    lane: lane,
+    path: Path.join(["/srv/joseph/workspaces", repo, branch])
+  })
+end
+
+# Tasks, oldest first
+gen =
+  task.(
+    "Compare static site generators for the website",
+    "completed",
+    ws.(%{type: "scratch", path: "/srv/joseph/scratch/ssg-comparison", ttl: 604_800}),
+    190,
+    172,
+    %{}
+  )
+
+run =
+  task.(
+    "Log this morning's run",
+    "completed",
+    repo_ws.("fitness", "main", "direct"),
+    11,
+    7.5,
+    %{}
+  )
+
+form =
+  task.(
+    "Fix the contact form returning a 500",
+    "completed",
+    repo_ws.("website", "fix-contact-form", "branch"),
+    120,
+    101,
+    %{pr_url: "https://git.example.com/demo/website/pull/42"}
+  )
+
+deps =
+  task.(
+    "Weekly dependency check",
+    "completed",
+    repo_ws.("website", "weekly-deps-2026-12-07", "branch"),
+    98,
+    90,
+    %{origin: "schedule/weekly-deps", pr_url: "https://git.example.com/demo/website/pull/43"}
+  )
+
+pricing =
+  task.(
+    "Build the new pricing page from the sketch",
+    "running",
+    repo_ws.("website", "pricing-page", "branch"),
+    64,
+    nil,
+    %{}
+  )
+
+recipes =
+  task.(
+    "Merge duplicate recipes in the notes",
+    "waiting_input",
+    repo_ws.("notes", "main", "direct"),
+    30,
+    nil,
+    %{}
+  )
+
+ev.(
+  pricing,
+  "progress",
+  ago.(40),
+  %{message: "Pricing grid and plan cards are in; working on the annual/monthly toggle."},
+  "session/" <> pricing
+)
+
+ev.(
+  pricing,
+  "progress",
+  ago.(6),
+  %{
+    message:
+      "Toggle works and the tests pass. Checking the layout on narrow screens before opening a pull request."
+  },
+  "session/" <> pricing
+)
+
+ev.(
+  recipes,
+  "progress",
+  ago.(15.5),
+  %{
+    message:
+      "Found 4 pairs of duplicate recipes; 3 are identical and merged. One pair differs, so I've asked which to keep."
+  },
+  "session/" <> recipes
+)
+
+ev.(recipes, "status_changed", ago.(14.2), %{from: "running", to: "waiting_input"}, nil)
+
+for {id, note, min} <- [
+      {gen, "Report and screenshots are in the files folder.", 173},
+      {form, "Pull request #42 is open with the fix and a regression test.", 102},
+      {run, "Added the run and pushed.", 8},
+      {deps, "Two patch updates; tests pass; PR #43 opened.", 91}
+    ] do
+  ev.(id, "progress", ago.(min), %{message: note}, "session/" <> id)
+end
+
+# Files for the generator comparison. The pricing page's draft picture is
+# drawn by shots.mjs from fixtures/pricing-draft.html.
+File.cp_r!(Path.join(fixtures, "files/ssg"), Joseph.Files.dir(gen))
+Joseph.Files.dir(pricing)
+
+# The conversation
+u = fn min, text ->
+  ev.(coord_id, "input_queued", ago.(min), %{body: text, text: text, input_seq: 0}, "user")
+end
+
+j = fn min, text, extra ->
+  ev.(
+    coord_id,
+    "user_notified",
+    ago.(min),
+    Map.merge(%{message: text}, extra),
+    "session/" <> coord_id
+  )
+end
+
+u.(
+  192,
+  "Could you compare a few static site generators for the website? Something fast to build, with good image handling."
+)
+
+j.(
+  171,
+  "I compared **Hugo**, **Eleventy** and **Astro** on a copy of the website. Astro builds it in 2.1 s and handles responsive images out of the box; Hugo is fastest at 0.4 s but its image pipeline needs more setup.\n\nThe full report is here: [comparison.html](/files/#{gen}/comparison.html)",
+  %{projects: [], tasks: [gen]}
+)
+
+u.(121, "The contact form on the website is throwing a 500 again. Can you look?")
+
+j.(
+  100,
+  "Fixed. The mailer settings were read before the config was loaded, so every send failed. The fix and a regression test are in [pull request #42](https://git.example.com/demo/website/pull/42).",
+  %{projects: ["website"], tasks: [form]}
+)
+
+j.(
+  89,
+  "The weekly dependency check found two patch updates for the website. The tests pass with both, and they're in [pull request #43](https://git.example.com/demo/website/pull/43).",
+  %{projects: ["website"], tasks: [deps]}
+)
+
+u.(
+  65,
+  "Next, please build the new pricing page from the sketch I sent yesterday. Three plans, with a monthly/annual switch."
+)
+
+j.(
+  63,
+  "Started a task on the website for the pricing page. I'll send you a preview before it opens a pull request.",
+  %{projects: ["website"], tasks: [pricing]}
+)
+
+u.(31, "Also, the recipes in my notes have a few duplicates. Can you merge them?")
+
+j.(
+  20,
+  "Here's the pricing page so far, from the task's files:\n\n![Draft of the pricing page](/files/#{pricing}/pricing-draft.png)\n\nThe layout on narrow screens is next, then the pull request.",
+  %{projects: ["website"], tasks: [pricing]}
+)
+
+j.(
+  14,
+  "Three of the four duplicate recipes were identical and are merged. The two **Lentil soup** recipes differ: one has cumin and smoked paprika, the other ginger and turmeric. What should I do with them?",
+  %{
+    projects: ["notes"],
+    tasks: [recipes],
+    reactions: [
+      %{emoji: "🔀", label: "Merge them"},
+      %{emoji: "📚", label: "Keep both"},
+      %{emoji: "1️⃣", label: "Keep the first"}
+    ]
+  }
+)
+
+m = u.(11.5, "Add this morning's run to the fitness log: 5.2 km in 27:40, easy pace.")
+
+ev.(
+  coord_id,
+  "reacted_to_user",
+  ago.(11.4),
+  %{message: m, emoji: "👍", quote: "Add this morning's run"},
+  "session/" <> coord_id
+)
+
+j.(
+  7,
+  "Logged: **5.2 km in 27:40** (5:19 per km) for Friday. That's 18.4 km this week, 3 km more than last week.",
+  %{projects: ["fitness"], tasks: [run]}
+)
+
+File.write!(Path.join(run_dir, "ids.env"), """
+COORDINATOR_ID=#{coord_id}
+PRICING_ID=#{pricing}
+GENERATORS_ID=#{gen}
+RECIPES_ID=#{recipes}
+""")
+
+mem = [
+  {"british-english.md", "british-english", "Write in British English", "feedback", "user",
+   "Write everything in British English.\n\n**Why:** the website's readers are in the UK.\n**How to apply:** spelling, dates as day/month/year, prices in pounds."},
+  {"website-stack.md", "website-stack", "The website is Astro, deployed from main", "project",
+   "task",
+   "The website moved to Astro after the generator comparison. Pushes to `main` deploy it, so every change goes through a pull request."},
+  {"fitness-log-format.md", "fitness-log-format", "How runs are written in the fitness log",
+   "reference", "inferred",
+   "One line per run in `log/2026.md`: date, distance in km, time, pace per km, and a short note."},
+  {"user-profile.md", "user-profile", "Runs a small design studio; prefers short answers", "user",
+   "user", "Runs a small design studio. Prefers short answers with a link to the details."}
+]
+
+for {file, name, desc, type, source, body} <- mem do
+  content =
+    "---\nname: #{name}\ndescription: #{desc}\ntype: #{type}\nsource: #{source}\n---\n\n#{body}\n"
+
+  {:ok, _} = Joseph.Memory.write(:joseph, file, content)
+end
+
+index =
+  Enum.map_join(mem, "\n", fn {file, _n, desc, _t, _s, _b} -> "- [#{desc}](#{file})" end) <> "\n"
+
+{:ok, _} = Joseph.Memory.write(:joseph, "MEMORY.md", index)
+
+# The schedules are files in the vault, as on a real server.
+schedules = Path.join(System.fetch_env!("JOSEPH_VAULT_DIR"), "schedules")
+File.mkdir_p!(schedules)
+
+for file <- Path.wildcard(Path.join(fixtures, "schedules/*.md")) do
+  File.cp!(file, Path.join(schedules, Path.basename(file)))
+end

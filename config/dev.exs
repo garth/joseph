@@ -1,8 +1,9 @@
 import Config
 
-# Configure your database
+# Configure your database. JOSEPH_DEV_DATABASE points a development server
+# at another file, as the screenshot run in dev/screenshots does.
 config :joseph, Joseph.Repo,
-  database: Path.expand("../joseph_dev.db", __DIR__),
+  database: System.get_env("JOSEPH_DEV_DATABASE") || Path.expand("../joseph_dev.db", __DIR__),
   pool_size: 5,
   stacktrace: true,
   show_sensitive_data_on_connection_error: true
