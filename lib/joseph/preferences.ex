@@ -1,25 +1,33 @@
 defmodule Joseph.Preferences do
   @moduledoc """
-  The model and effort the user chose in the web app, for Joseph
-  and for tasks.
+  The harness, model and effort the user chose in the web app, for
+  Joseph and for tasks.
 
   They are kept in the database, one row for each, under the name of the
-  policy key they stand in for: `coordinator.model`, `coordinator.effort`,
-  `delegation.default_model` and `delegation.default_effort`. A value
-  chosen here comes before the one in AGENTS.md. With nothing chosen, the
-  one in AGENTS.md applies, and with nothing there either the harness
-  chooses. So for a task the order is: what `start_task` names, then what
-  was chosen here, then AGENTS.md, then the harness.
+  policy key they stand in for. The harness is `coordinator.harness` or
+  `delegation.default_harness`. A model and an effort belong to a harness,
+  so their keys end in its name: `coordinator.model:codex`,
+  `delegation.default_effort:claude-code`. So each harness keeps its own
+  defaults, and changing the harness does not lose what was chosen for
+  another one.
 
-  The harness is not chosen here. It stays with AGENTS.md
-  (`coordinator.harness` and `delegation.default_harness`), and a choice
-  is checked against what that harness takes before it is saved. If the
-  harness is changed afterwards and no longer takes a saved value, the
-  value is passed over as if it had not been chosen, so a stale choice
-  cannot stop tasks from starting.
+  A value chosen here comes before the one in AGENTS.md. With nothing
+  chosen, the one in AGENTS.md applies, and with nothing there either the
+  harness chooses. So for a task the order is: what `start_task` names,
+  then what was chosen here, then AGENTS.md, then the harness. The model
+  and effort in AGENTS.md belong to the harness AGENTS.md names, so they
+  never apply to another one.
+
+  Each choice is checked against what its harness takes before it is
+  saved. If the harness's options change afterwards and it no longer takes
+  a saved value, or a saved harness is no longer configured, the value is
+  passed over as if it had not been chosen, so a stale choice cannot stop
+  tasks from starting.
 
   `policy/0` is `Joseph.Policy.load/0` with these choices put in, and is
-  what launches a session.
+  what launches a session. Its `harness_defaults` hold the model and
+  effort chosen for tasks in each harness, which is what a task started
+  in a harness other than the default one gets.
 
   It also holds how much the user hears about the progress of tasks
   (`progress/0`, under the key `progress`): `off`, `important` (the
@@ -35,12 +43,12 @@ defmodule Joseph.Preferences do
 
   @scopes %{
     coordinator: %{
-      harness: :coordinator_harness,
+      harness: {:coordinator_harness, "coordinator.harness"},
       model: {:coordinator_model, "coordinator.model"},
       effort: {:coordinator_effort, "coordinator.effort"}
     },
     tasks: %{
-      harness: :default_harness,
+      harness: {:default_harness, "delegation.default_harness"},
       model: {:default_model, "delegation.default_model"},
       effort: {:default_effort, "delegation.default_effort"}
     }
@@ -57,90 +65,204 @@ defmodule Joseph.Preferences do
   def apply_to(%Policy{} = policy) do
     stored = stored()
 
-    for {scope, _fields} <- @scopes, what <- [:model, :effort], reduce: policy do
-      policy ->
-        {field, key} = @scopes[scope][what]
-        value = stored[key]
+    policy =
+      for scope <- Map.keys(@scopes), reduce: policy do
+        policy -> apply_scope(policy, scope, stored)
+      end
 
-        if value != nil and takes?(Map.fetch!(policy, @scopes[scope].harness), what, value),
-          do: Map.put(policy, field, value),
-          else: policy
+    defaults =
+      for harness <- Harness.names(),
+          chosen = chosen(stored, :tasks, harness),
+          chosen != %{model: nil, effort: nil},
+          into: %{},
+          do: {harness, chosen}
+
+    %{policy | harness_defaults: defaults}
+  end
+
+  defp apply_scope(policy, scope, stored) do
+    {harness_field, _key} = @scopes[scope].harness
+    configured = Map.fetch!(policy, harness_field)
+    harness = harness_of(stored, scope, configured)
+    chosen = chosen(stored, scope, harness)
+
+    for what <- [:model, :effort], reduce: Map.put(policy, harness_field, harness) do
+      policy ->
+        {field, _key} = @scopes[scope][what]
+
+        cond do
+          chosen[what] != nil -> Map.put(policy, field, chosen[what])
+          # What AGENTS.md says belongs to the harness it names.
+          harness != configured -> Map.put(policy, field, nil)
+          true -> policy
+        end
     end
   end
 
-  @doc "What the user chose for `scope`: a map with `:model` and `:effort`, each a string or `nil`."
+  # The harness chosen for `scope`, if it is still configured, or else the
+  # one AGENTS.md names.
+  defp harness_of(stored, scope, configured) do
+    case stored[key(scope, :harness)] do
+      harness when is_binary(harness) ->
+        if Harness.fetch(harness) == :error, do: configured, else: harness
+
+      _ ->
+        configured
+    end
+  end
+
+  # The model and effort chosen for `scope` in `harness`, each only if the
+  # harness still takes it.
+  defp chosen(stored, scope, harness) do
+    for what <- [:model, :effort], into: %{} do
+      value = stored[key(scope, what, harness)]
+      {what, if(value != nil and takes?(harness, what, value), do: value)}
+    end
+  end
+
+  @doc """
+  What the user chose for `scope` in the harness that applies to it: a map
+  with `:model` and `:effort`, each a string or `nil`.
+  """
   def get(scope) when is_map_key(@scopes, scope) do
     stored = stored()
-    %{model: stored[key(scope, :model)], effort: stored[key(scope, :effort)]}
+
+    policy =
+      case Policy.load() do
+        {:ok, policy} -> policy
+        _ -> %Policy{}
+      end
+
+    get(
+      scope,
+      harness_of(stored, scope, Map.fetch!(policy, field(scope)) || policy.default_harness)
+    )
+  end
+
+  @doc "What the user chose for `scope` in `harness`, saved whether or not it still takes it."
+  def get(scope, harness) when is_map_key(@scopes, scope) and is_binary(harness) do
+    stored = stored()
+    %{model: stored[key(scope, :model, harness)], effort: stored[key(scope, :effort, harness)]}
   end
 
   @doc """
   Everything the settings page shows for `scope`:
 
-    * `:harness` is the harness the choice is for, and `:options` what it
-      takes (see `t:Joseph.Harness.options/0`)
-    * `:chosen` is what the user chose
-    * `:configured` is what AGENTS.md says, which applies where nothing
-      is chosen
-    * `:ignored` lists `:model` or `:effort` when the chosen one is no
-      longer taken by the harness and is passed over
+    * `:harness` is the harness that applies, `:configured_harness` the
+      one AGENTS.md names, `:chosen_harness` the one chosen here (or
+      `nil`), and `:harnesses` the names of every harness there is
+    * `:options`, `:chosen`, `:configured` and `:ignored` are about the
+      harness that applies: what it takes (see `t:Joseph.Harness.options/0`),
+      what the user chose for it, what AGENTS.md says (only for the harness
+      AGENTS.md names), and `:model` or `:effort` when the chosen one is
+      no longer taken and is passed over
+    * `:by_harness` holds `:options`, `:chosen`, `:configured` and
+      `:ignored` for each harness, by name
 
   Returns `{:ok, map}`, or the error from a policy that cannot be read.
   """
   def describe(scope) when is_map_key(@scopes, scope) do
     with {:ok, policy} <- Policy.load() do
-      fields = @scopes[scope]
-      harness = Map.fetch!(policy, fields.harness)
-      chosen = get(scope)
+      stored = stored()
+      configured_harness = Map.fetch!(policy, field(scope))
+      harness = harness_of(stored, scope, configured_harness)
 
-      options =
-        case Harness.options(harness) do
-          {:ok, options} -> options
-          :error -> %{models: [], efforts: []}
+      by_harness =
+        for name <- Enum.uniq(Harness.names() ++ [harness]), into: %{} do
+          {name, about(policy, scope, name, configured_harness, stored)}
         end
 
       {:ok,
-       %{
+       by_harness[harness]
+       |> Map.merge(%{
          harness: harness,
-         options: options,
-         chosen: chosen,
-         configured: %{
-           model: Map.fetch!(policy, elem(fields.model, 0)),
-           effort: Map.fetch!(policy, elem(fields.effort, 0))
-         },
-         ignored:
-           for(
-             what <- [:model, :effort],
-             chosen[what] != nil and not takes?(harness, what, chosen[what]),
-             do: what
-           )
-       }}
+         configured_harness: configured_harness,
+         chosen_harness: stored[key(scope, :harness)],
+         harnesses: Harness.names(),
+         by_harness: by_harness
+       })}
     end
   end
 
-  @doc """
-  Saves the user's choice for `scope`. `attrs` has `:model` and `:effort`.
-  `nil`, an empty string and `"default"` clear a choice.
+  defp about(policy, scope, harness, configured_harness, stored) do
+    chosen = %{
+      model: stored[key(scope, :model, harness)],
+      effort: stored[key(scope, :effort, harness)]
+    }
 
-  Returns `{:ok, chosen}`, `{:error, {:unsupported, ...}}` as
-  `Joseph.Harness.check/3` gives it when the harness does not take a
-  value, in which case nothing is saved, or the error from a policy that
-  cannot be read.
+    options =
+      case Harness.options(harness) do
+        {:ok, options} -> options
+        :error -> %{models: [], efforts: []}
+      end
+
+    configured =
+      if harness == configured_harness,
+        do: %{
+          model: Map.fetch!(policy, elem(@scopes[scope].model, 0)),
+          effort: Map.fetch!(policy, elem(@scopes[scope].effort, 0))
+        },
+        else: %{model: nil, effort: nil}
+
+    %{
+      options: options,
+      chosen: chosen,
+      configured: configured,
+      ignored:
+        for(
+          what <- [:model, :effort],
+          chosen[what] != nil and not takes?(harness, what, chosen[what]),
+          do: what
+        )
+    }
+  end
+
+  @doc """
+  Saves the user's choice for `scope`. `attrs` has `:model` and `:effort`,
+  and may have `:harness`. The model and effort are saved for that harness,
+  or for the one that applies to `scope` when it has none. When `attrs`
+  has the key `:harness`, the harness is saved too, and `nil` goes back
+  to the one AGENTS.md names. `nil`, an empty string and `"default"`
+  clear a choice.
+
+  Returns `{:ok, chosen}`, `{:error, {:unknown_harness, name}}`,
+  `{:error, {:unsupported, ...}}` as `Joseph.Harness.check/3` gives it when
+  the harness does not take a value, in which case nothing is saved, or
+  the error from a policy that cannot be read.
   """
   def put(scope, attrs) when is_map_key(@scopes, scope) do
     model = Harness.setting(attrs[:model])
     effort = Harness.setting(attrs[:effort])
+    chosen_harness = if Map.has_key?(attrs, :harness), do: Harness.setting(attrs[:harness])
 
     with {:ok, policy} <- Policy.load(),
-         harness = Map.fetch!(policy, @scopes[scope].harness),
+         configured = Map.fetch!(policy, field(scope)),
+         harness = harness_for(attrs, chosen_harness, scope, configured),
          :ok <- Harness.check(harness, model, effort),
          {:ok, _} <-
            Repo.transaction(fn ->
-             store(key(scope, :model), model)
-             store(key(scope, :effort), effort)
+             if Map.has_key?(attrs, :harness), do: store(key(scope, :harness), chosen_harness)
+             store(key(scope, :model, harness), model)
+             store(key(scope, :effort, harness), effort)
            end) do
       {:ok, %{model: model, effort: effort}}
     end
+  end
+
+  @doc """
+  Goes back to the defaults for `scope`: forgets the harness chosen for it
+  and the model and effort chosen for it in `harness`. Returns
+  `{:ok, %{model: nil, effort: nil}}`.
+  """
+  def clear(scope, harness) when is_map_key(@scopes, scope) and is_binary(harness) do
+    {:ok, _} =
+      Repo.transaction(fn ->
+        store(key(scope, :harness), nil)
+        store(key(scope, :model, harness), nil)
+        store(key(scope, :effort, harness), nil)
+      end)
+
+    {:ok, %{model: nil, effort: nil}}
   end
 
   @progress_levels Joseph.Sessions.Session.progress_levels()
@@ -182,7 +304,20 @@ defmodule Joseph.Preferences do
 
   def put_progress(_level), do: {:error, :invalid}
 
+  # The harness a choice is saved for: the one it names, the one AGENTS.md
+  # names when it names none on purpose, and otherwise the one in use.
+  defp harness_for(attrs, chosen_harness, scope, configured) do
+    cond do
+      chosen_harness -> chosen_harness
+      Map.has_key?(attrs, :harness) -> configured
+      true -> harness_of(stored(), scope, configured)
+    end
+  end
+
   defp key(scope, what), do: elem(@scopes[scope][what], 1)
+  defp key(scope, what, harness), do: "#{key(scope, what)}:#{harness}"
+
+  defp field(scope), do: elem(@scopes[scope].harness, 0)
 
   defp stored, do: Preference |> Repo.all() |> Map.new(&{&1.key, &1.value})
 

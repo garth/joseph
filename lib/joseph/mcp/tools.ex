@@ -60,7 +60,9 @@ defmodule Joseph.MCP.Tools do
           name: %{type: "string", description: "Short name shown in task lists."},
           harness: %{
             type: "string",
-            description: "Harness to run the worker in, such as claude-code."
+            description:
+              "Harness to run the worker in: one of those this tool's description lists, " <>
+                "such as claude-code or codex. Each takes its own models and effort levels."
           },
           model: %{
             type: "string",

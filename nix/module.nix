@@ -353,6 +353,104 @@ in
       description = "Packages added to the PATH of the server and its agents.";
     };
 
+    codex = {
+      enable = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Whether to offer OpenAI's Codex CLI as a harness, `codex`, beside
+          Claude Code, for tasks and for Joseph itself. It is offered when
+          `codex.package` is set or when `codex` is on the server's PATH,
+          so a host without Codex works as before. Codex must be logged in
+          (`codex login`) as the user the server runs as.
+        '';
+      };
+
+      package = mkOption {
+        type = types.nullOr types.package;
+        default = null;
+        example = lib.literalExpression "pkgs.codex";
+        description = ''
+          The Codex package. It is added to the PATH of the server and its
+          agents and is the command the harness runs. Left unset, `codex`
+          is looked for on the PATH.
+        '';
+      };
+
+      models = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        example = [
+          "gpt-6-luna"
+          "gpt-5.6-luna"
+        ];
+        description = ''
+          The models a Codex session may ask for. Left empty, they are the
+          models Codex's own catalogue lists for the account it is logged
+          in with. A name beginning `gpt-` or `codex-` is always accepted.
+        '';
+      };
+
+      efforts = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        example = [
+          "low"
+          "medium"
+          "high"
+        ];
+        description = ''
+          The effort levels (`model_reasoning_effort`) a Codex session may
+          ask for. Left empty, the levels the catalogue's models take.
+        '';
+      };
+
+      sandbox = mkOption {
+        type = types.nullOr (
+          types.enum [
+            "read-only"
+            "workspace-write"
+            "danger-full-access"
+          ]
+        );
+        default = "workspace-write";
+        description = ''
+          The sandbox Codex workers run commands in. `workspace-write` lets
+          them write to their working directory, their files folder and,
+          in a git worktree, the repository's git folder, with network
+          access. `null` leaves it to Codex's own configuration. Joseph's
+          own agent is always `read-only`.
+        '';
+      };
+
+      approvalPolicy = mkOption {
+        type = types.nullOr (
+          types.enum [
+            "on-request"
+            "never"
+          ]
+        );
+        default = "on-request";
+        description = "When a Codex worker asks for approval. `null` leaves it to Codex.";
+      };
+
+      approvalsReviewer = mkOption {
+        type = types.nullOr (
+          types.enum [
+            "auto_review"
+            "user"
+          ]
+        );
+        default = "auto_review";
+        description = ''
+          Who decides a Codex worker's approval requests: Codex's automatic
+          reviewer, which is its counterpart of Claude Code's auto mode, or
+          `user`, which sends each one to the web app as a permission
+          request. `null` leaves it to Codex.
+        '';
+      };
+    };
+
     dictation = {
       enable = mkEnableOption ''
         dictation in the message box: speech to text with whisper.cpp,
@@ -550,6 +648,7 @@ in
             pkgs.git
             pkgs.coreutils
           ]
+          ++ lib.optional (cfg.codex.enable && cfg.codex.package != null) cfg.codex.package
           ++ cfg.extraPackages;
 
           environment = {
@@ -574,6 +673,27 @@ in
             RELEASE_DISTRIBUTION = "none";
             LANG = "C.UTF-8";
           }
+          // (
+            if cfg.codex.enable then
+              {
+                JOSEPH_CODEX_SANDBOX = if cfg.codex.sandbox == null then "default" else cfg.codex.sandbox;
+                JOSEPH_CODEX_APPROVAL_POLICY =
+                  if cfg.codex.approvalPolicy == null then "default" else cfg.codex.approvalPolicy;
+                JOSEPH_CODEX_APPROVALS_REVIEWER =
+                  if cfg.codex.approvalsReviewer == null then "default" else cfg.codex.approvalsReviewer;
+              }
+              // lib.optionalAttrs (cfg.codex.package != null) {
+                JOSEPH_CODEX_COMMAND = lib.getExe cfg.codex.package;
+              }
+              // lib.optionalAttrs (cfg.codex.models != [ ]) {
+                JOSEPH_CODEX_MODELS = lib.concatStringsSep "," cfg.codex.models;
+              }
+              // lib.optionalAttrs (cfg.codex.efforts != [ ]) {
+                JOSEPH_CODEX_EFFORTS = lib.concatStringsSep "," cfg.codex.efforts;
+              }
+            else
+              { JOSEPH_CODEX = "0"; }
+          )
           // lib.optionalAttrs (cfg.pushContact != null) { JOSEPH_PUSH_CONTACT = cfg.pushContact; }
           // lib.optionalAttrs (cfg.url != null) { JOSEPH_URL = cfg.url; }
           // cfg.environment;
