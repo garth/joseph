@@ -8,36 +8,37 @@ defmodule Joseph.Sessions.Tree do
        by its ID.
     2. `Joseph.Sessions.TaskSupervisor`, for the work `Joseph.Sessions.CrashBudget`
        does outside its own process.
-    3. `Joseph.Sessions.CrashBudget`, which counts each session's crashes
-       and stops one that keeps crashing.
+    3. `Joseph.Sessions.CrashBudget`, which restarts the session
+       processes that crash and stops a session that keeps crashing.
     4. `Joseph.Sessions.Supervisor`, the `DynamicSupervisor` of the
        session processes. Every session is started through the crash
-       budget (`Joseph.Sessions.CrashBudget.session_spec/1`).
+       budget (`Joseph.Sessions.CrashBudget.session_spec/1`), as a
+       `:temporary` child, so this supervisor never restarts one itself.
     5. `Joseph.Sessions.Resumer`, which starts the processes of the
        sessions that are open.
 
   The strategy is `:rest_for_one`: when a child stops, every child after
   it is started again too. So whenever the session supervisor is started
   again, the resumer is as well, and the open sessions come back without
-  anything having to call them. The crash budget comes before the session
-  supervisor so that the counts survive a restart of the supervisor, and
-  a session that brought it down is still refused when the resumer starts
-  it.
+  anything having to call them. The crash budget keeps its counts in an
+  ETS table that this supervisor's own process owns (made in `init/1`),
+  so they outlive a restart of the crash budget as well as of the session
+  supervisor, and a session that is being given up is still refused when
+  the resumer starts it.
 
-  Restart intensities, chosen rather than left at their defaults:
+  Restart intensities:
 
-    * A session has its own budget of 3 crashes in 60 seconds
-      (`Joseph.Sessions.CrashBudget`). On the third it is marked `failed`
-      and not started again, so one session can never use up the session
-      supervisor's intensity on its own.
-    * The session supervisor allows 20 restarts in 5 seconds. That is
-      several sessions using up their budgets at the same moment, which
-      means something they share is broken (the database, say). The
-      supervisor then stops and this tree starts it again with every open
-      session.
-    * This tree allows 3 restarts in 5 seconds, the default. Beyond that
-      it stops, and the application's supervisor decides; see
-      `Joseph.Application`.
+    * A session has its own budget of 3 crashes in 60 seconds, with a
+      pause before each restart (`Joseph.Sessions.CrashBudget`). On the
+      third it is marked `failed` and not started again.
+    * The session supervisor restarts nothing, since its children are
+      `:temporary`, so its intensity never comes into play and it keeps
+      the default.
+    * This tree keeps the default of 3 restarts in 5 seconds. Its
+      children are the registry, the task supervisor, the crash budget and
+      the session supervisor, none of which should ever stop; one that
+      stops 4 times in 5 seconds means something is wrong beyond a
+      restart, and the tree stops for `Joseph.Application` to decide.
   """
 
   use Supervisor
@@ -46,15 +47,16 @@ defmodule Joseph.Sessions.Tree do
 
   @impl true
   def init(_opts) do
+    Joseph.Sessions.CrashBudget.create_table()
+
     children = [
       {Registry, keys: :unique, name: Joseph.Sessions.Registry},
       {Task.Supervisor, name: Joseph.Sessions.TaskSupervisor},
       Joseph.Sessions.CrashBudget,
-      {DynamicSupervisor,
-       name: Joseph.Sessions.Supervisor, strategy: :one_for_one, max_restarts: 20, max_seconds: 5},
+      {DynamicSupervisor, name: Joseph.Sessions.Supervisor, strategy: :one_for_one},
       Joseph.Sessions.Resumer
     ]
 
-    Supervisor.init(children, strategy: :rest_for_one, max_restarts: 3, max_seconds: 5)
+    Supervisor.init(children, strategy: :rest_for_one)
   end
 end

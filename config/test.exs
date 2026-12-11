@@ -98,6 +98,10 @@ config :joseph, :stall_after, nil
 # Nor is a worker reminded to write a progress note, except in those tests.
 config :joseph, :progress_reminder_after, nil
 
+# A crashed session process is started again after a few milliseconds,
+# not seconds.
+config :joseph, Joseph.Sessions.CrashBudget, backoff: [10, 20], retries: [10, 10]
+
 # Dictation is off unless a test turns it on, and its requests to the
 # engines go to Req.Test stubs.
 config :joseph, :dictation,

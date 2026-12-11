@@ -34,9 +34,10 @@ defmodule Joseph.Application do
     children = children ++ sweeper() ++ notifier() ++ scheduler() ++ [JosephWeb.Endpoint]
 
     # The children are independent of one another, so one that stops is
-    # started again alone. More than 3 restarts in 5 seconds means the
-    # server cannot run, and it stops, for systemd to start it again.
-    opts = [strategy: :one_for_one, max_restarts: 3, max_seconds: 5, name: Joseph.Supervisor]
+    # started again alone. Supervisor's default intensity, 3 restarts in
+    # 5 seconds, is right here: more than that means the server cannot
+    # run, and it stops, for systemd to start it again.
+    opts = [strategy: :one_for_one, name: Joseph.Supervisor]
     Supervisor.start_link(children, opts)
   end
 

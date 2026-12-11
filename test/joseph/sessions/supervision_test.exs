@@ -6,7 +6,7 @@ defmodule Joseph.Sessions.SupervisionTest do
 
   alias Joseph.Harness.Crashing
   alias Joseph.Sessions
-  alias Joseph.Sessions.{CrashBudget, Server}
+  alias Joseph.Sessions.{CrashBudget, Input, Server}
 
   @moduletag :capture_log
 
@@ -51,24 +51,207 @@ defmodule Joseph.Sessions.SupervisionTest do
       assert GenServer.whereis(Server.via(sibling.id)) == sibling_pid
       assert Process.alive?(sibling_pid)
 
-      # Failed, it recovers nothing and can be started again once the
-      # budget has heard that the giving up is done.
-      wait_until(fn -> match?({:ok, _pid}, Sessions.ensure_started(poisoned.id)) end)
-      assert Process.alive?(GenServer.whereis(Server.via(poisoned.id)))
+      # Its process ran once for each crash of its budget, and no more.
+      wait_until(fn -> settled?(poisoned.id) end)
+      assert runs(poisoned.id) == crashes
+      assert CrashBudget.info(poisoned.id).crashes == 0
+
+      # Failed, it recovers nothing and can be started again.
+      assert {:ok, pid} = Sessions.ensure_started(poisoned.id)
+      assert Process.alive?(pid)
     end
 
-    test "is restarted while it is within its budget" do
+    test "has the same budget when two callers start it at once" do
+      poisoned = poisoned_session(idle_session())
+
+      for task <- for(_ <- 1..2, do: Task.async(fn -> Sessions.ensure_started(poisoned.id) end)) do
+        assert {:ok, _pid} = Task.await(task)
+      end
+
+      wait_until(fn -> Sessions.get_session(poisoned.id).status == "failed" end)
+      wait_until(fn -> settled?(poisoned.id) end)
+
+      {crashes, _seconds} = CrashBudget.limit()
+      assert runs(poisoned.id) == crashes
+    end
+
+    # A start while the process ran used to wipe the budget's record of
+    # it, so its crashes were counted from scratch and it ran once more.
+    test "keeps counting when a start comes while its process runs" do
       session = idle_session()
       pid = GenServer.whereis(Server.via(session.id))
 
-      Process.exit(pid, :kill)
+      assert {:error, {:already_started, ^pid}} =
+               DynamicSupervisor.start_child(
+                 Joseph.Sessions.Supervisor,
+                 CrashBudget.session_spec(session.id)
+               )
+
+      {crashes, _seconds} = CrashBudget.limit()
+
+      last =
+        Enum.reduce(1..(crashes - 1), pid, fn _crash, pid ->
+          kill(pid)
+          wait_for_new_process(session.id, pid)
+        end)
+
+      kill(last)
+      wait_until(fn -> Sessions.get_session(session.id).status == "failed" end)
+    end
+
+    test "is restarted after a pause while it is within its budget" do
+      put_backoff([150, 150])
+      session = idle_session()
+      pid = GenServer.whereis(Server.via(session.id))
+
+      kill(pid)
+
+      # The restart waits out its pause.
+      wait_until(fn -> CrashBudget.info(session.id).restarting end)
+      assert CrashBudget.info(session.id).crashes == 1
+      refute GenServer.whereis(Server.via(session.id))
+
+      second = wait_for_new_process(session.id, pid)
+      assert Sessions.get_session(session.id).status == "idle"
+
+      # A second crash in a row is not the end of it either.
+      kill(second)
+      wait_for_new_process(session.id, second)
+      assert %{crashes: 2, restarting: false} = CrashBudget.info(session.id)
+      assert Sessions.get_session(session.id).status == "idle"
+    end
+
+    test "is started at once by a caller during the pause" do
+      put_backoff([60_000])
+      session = idle_session()
+      pid = GenServer.whereis(Server.via(session.id))
+
+      kill(pid)
+      wait_until(fn -> CrashBudget.info(session.id).restarting end)
+      wait_until(fn -> Registry.lookup(Joseph.Sessions.Registry, session.id) == [] end)
+
+      assert {:ok, new} = Sessions.ensure_started(session.id)
+      assert new != pid
+      assert %{crashes: 1, restarting: false} = CrashBudget.info(session.id)
+    end
+
+    test "is refused while it is being given up" do
+      Crashing.hold_stop()
+      poisoned = poisoned_session(idle_session())
+
+      assert {:ok, _pid} = Sessions.ensure_started(poisoned.id)
+      assert_receive {:harness_stopping, id, stopping}, 2_000
+      assert id == poisoned.id
+
+      assert CrashBudget.info(poisoned.id).giving_up
+      assert Sessions.ensure_started(poisoned.id) == {:error, :crash_loop}
+      assert Sessions.archive(poisoned.id) == {:error, :crash_loop}
+
+      Crashing.release_stop(stopping)
+      wait_until(fn -> settled?(poisoned.id) end)
+      assert {:ok, _pid} = Sessions.ensure_started(poisoned.id)
+    end
+
+    test "reports the input its agent had not read" do
+      parent = idle_session()
+      poisoned = poisoned_session(parent, input: "before the crashes")
+
+      assert {:ok, _pid} = Sessions.ensure_started(poisoned.id)
+      wait_until(fn -> Sessions.get_session(poisoned.id).status == "failed" end)
+
+      assert [%Input{body: "before the crashes", state: "undelivered"}] =
+               Sessions.list_inputs(poisoned.id)
+
+      assert %{payload: %{"body" => "before the crashes", "reason" => "failed"}} =
+               Enum.find(Sessions.list_events(poisoned.id), &(&1.type == "input_undelivered"))
+
+      wait_until(fn -> report(parent.id, "input_undelivered") end)
+
+      assert [%{"body" => "before the crashes"}] =
+               report(parent.id, "input_undelivered")["payload"]["inputs"]
+    end
+  end
+
+  describe "a process that stops" do
+    test "normally, when its session is archived, is not counted or restarted" do
+      session = idle_session()
+      {:ok, _} = Sessions.cancel(session.id)
+      pid = GenServer.whereis(Server.via(session.id))
+      ref = Process.monitor(pid)
+
+      assert {:ok, _session} = Sessions.archive(session.id)
+      assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
+
+      assert %{crashes: 0, restarting: false} = CrashBudget.info(session.id)
+      refute GenServer.whereis(Server.via(session.id))
+    end
+
+    test "because its supervisor stopped it is not counted or restarted" do
+      session = idle_session()
+      pid = GenServer.whereis(Server.via(session.id))
+      ref = Process.monitor(pid)
+
+      :ok = DynamicSupervisor.terminate_child(Joseph.Sessions.Supervisor, pid)
+      assert_receive {:DOWN, ^ref, :process, ^pid, :shutdown}
+
+      assert %{crashes: 0, restarting: false} = CrashBudget.info(session.id)
+      refute GenServer.whereis(Server.via(session.id))
+    end
+
+    test "of a closed session is neither restarted, counted nor refused" do
+      session = idle_session()
+      {:ok, _} = Sessions.cancel(session.id)
+      {crashes, _seconds} = CrashBudget.limit()
+
+      for _crash <- 1..(crashes + 1) do
+        {:ok, pid} = Sessions.ensure_started(session.id)
+        kill(pid)
+        wait_until(fn -> CrashBudget.info(session.id) == idle_budget() end)
+        refute GenServer.whereis(Server.via(session.id))
+      end
+
+      assert {:ok, _session} = Sessions.archive(session.id)
+      refute Enum.any?(Sessions.list_events(session.id), &(&1.type == "crash_loop"))
+    end
+  end
+
+  describe "a crash of the crash budget" do
+    test "keeps the counts and the session being given up" do
+      Crashing.hold_stop()
+      counted = idle_session()
+      kill(GenServer.whereis(Server.via(counted.id)))
+      wait_until(fn -> GenServer.whereis(Server.via(counted.id)) end)
+
+      poisoned = poisoned_session(idle_session())
+      assert {:ok, _pid} = Sessions.ensure_started(poisoned.id)
+      assert_receive {:harness_stopping, _id, stopping}, 2_000
+
+      tree = Process.whereis(Joseph.Sessions.Tree)
+      budget = Process.whereis(CrashBudget)
+      supervisor = Process.whereis(Joseph.Sessions.Supervisor)
+      ref = Process.monitor(budget)
+      Process.exit(budget, :kill)
+      assert_receive {:DOWN, ^ref, :process, _, :killed}
 
       wait_until(fn ->
-        new = GenServer.whereis(Server.via(session.id))
-        new && new != pid
+        new = Process.whereis(Joseph.Sessions.Supervisor)
+        new && new != supervisor && Process.whereis(CrashBudget)
       end)
 
-      assert Sessions.get_session(session.id).status == "idle"
+      assert Process.whereis(Joseph.Sessions.Tree) == tree
+
+      # The task giving the session up is still running, and the new
+      # budget knows it.
+      assert Process.alive?(stopping)
+      assert Sessions.ensure_started(poisoned.id) == {:error, :crash_loop}
+
+      # The crash before it is still counted, and the session is back.
+      assert CrashBudget.info(counted.id).crashes == 1
+      wait_until(fn -> GenServer.whereis(Server.via(counted.id)) end)
+
+      Crashing.release_stop(stopping)
+      wait_until(fn -> not CrashBudget.giving_up?(poisoned.id) end)
+      assert {:ok, _pid} = Sessions.ensure_started(poisoned.id)
     end
   end
 
@@ -89,6 +272,9 @@ defmodule Joseph.Sessions.SupervisionTest do
             pid -> pid not in old and Process.alive?(pid)
           end
         end)
+
+        # Going down with the supervisor is not a crash of their own.
+        assert %{crashes: 0, restarting: false} = CrashBudget.info(session.id)
       end
 
       refute GenServer.whereis(Server.via(closed.id))
@@ -107,8 +293,13 @@ defmodule Joseph.Sessions.SupervisionTest do
       wait_until(fn -> GenServer.whereis(Server.via(healthy.id)) end)
       healthy_pid = GenServer.whereis(Server.via(healthy.id))
 
-      # Long enough for a loop to show.
-      Process.sleep(200)
+      # Nothing is left to start the failed session again: no restart is
+      # due and nothing is giving it up.
+      wait_until(fn -> settled?(poisoned.id) end)
+      refute GenServer.whereis(Server.via(poisoned.id))
+
+      {crashes, _seconds} = CrashBudget.limit()
+      assert runs(poisoned.id) == crashes
 
       assert Process.whereis(Joseph.Sessions.Supervisor) == supervisor
       assert Process.whereis(Joseph.Sessions.Tree) == tree
@@ -126,7 +317,7 @@ defmodule Joseph.Sessions.SupervisionTest do
 
   # A `running` session in the crashing harness, with no process: the
   # first process that recovers it crashes, and so does each one after.
-  defp poisoned_session(parent) do
+  defp poisoned_session(parent, opts \\ []) do
     {:ok, session} =
       Sessions.create_session(%{
         kind: "worker",
@@ -138,10 +329,58 @@ defmodule Joseph.Sessions.SupervisionTest do
     {:ok, _} = Sessions.set_status(session.id, "starting")
     {:ok, session} = Sessions.set_status(session.id, "running")
 
+    if body = opts[:input] do
+      {:ok, _input} = Sessions.send_input(session.id, %{body: body, sender: "user"})
+    end
+
     pid = GenServer.whereis(Server.via(session.id))
     :ok = DynamicSupervisor.terminate_child(Joseph.Sessions.Supervisor, pid)
     wait_until(fn -> Registry.lookup(Joseph.Sessions.Registry, session.id) == [] end)
     session
+  end
+
+  defp put_backoff(backoff) do
+    config = Application.get_env(:joseph, CrashBudget, [])
+    Application.put_env(:joseph, CrashBudget, Keyword.put(config, :backoff, backoff))
+    on_exit(fn -> Application.put_env(:joseph, CrashBudget, config) end)
+  end
+
+  defp kill(pid) do
+    ref = Process.monitor(pid)
+    Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
+  end
+
+  # Returns once the new process has recovered its session. A process
+  # killed while it reads the database would take the test's connection
+  # with it.
+  defp wait_for_new_process(session_id, old) do
+    wait_until(fn ->
+      case GenServer.whereis(Server.via(session_id)) do
+        nil -> false
+        pid -> pid != old
+      end
+    end)
+
+    pid = GenServer.whereis(Server.via(session_id))
+    _state = :sys.get_state(pid)
+    pid
+  end
+
+  defp idle_budget, do: %{crashes: 0, restarting: false, giving_up: false}
+
+  # No restart of the session is due and nothing is giving it up.
+  defp settled?(session_id) do
+    match?(%{restarting: false, giving_up: false}, CrashBudget.info(session_id))
+  end
+
+  # How many processes of the session ran its recovery.
+  defp runs(session_id, count \\ 0) do
+    receive do
+      {:status_called, ^session_id} -> runs(session_id, count + 1)
+    after
+      0 -> count
+    end
   end
 
   # Kills the session supervisor and waits for its replacement. Returns
