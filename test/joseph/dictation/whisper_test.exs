@@ -51,4 +51,24 @@ defmodule Joseph.Dictation.WhisperTest do
              16_000::little-32, 32_000::little-32, 2::little-16, 16::little-16, "data",
              32_000::little-32, ^pcm::binary>> = Whisper.wav(pcm)
   end
+
+  test "a live pass's tokens become words, with their times, and markers go" do
+    tokens = [
+      %{text: " Ask", start: 0.0, end: 0.19},
+      %{text: " NY", start: 1.07, end: 1.22},
+      %{text: "X", start: 1.22, end: 1.25},
+      %{text: "OS", start: 1.36, end: 1.43},
+      %{text: ",", start: 1.43, end: 1.45},
+      %{text: " [", start: 1.5, end: 1.5},
+      %{text: "BLANK_AUDIO", start: 1.5, end: 1.6},
+      %{text: "]", start: 1.6, end: 1.6},
+      %{text: " switch.", start: 2.23, end: 2.64}
+    ]
+
+    assert Whisper.join_tokens(tokens) == [
+             %{text: "Ask", start: 0.0, end: 0.19},
+             %{text: "NYXOS,", start: 1.07, end: 1.45},
+             %{text: "switch.", start: 2.23, end: 2.64}
+           ]
+  end
 end

@@ -23,6 +23,11 @@
 // what was misheard ("Blue Queen" → Glühwein), which it learns when they
 // are a term it knows.
 //
+// While the user speaks, the server may send live text (`interim`), which
+// a row above the box shows in faint ink until the final text takes its
+// place (assets/js/live_text.js). It never goes into the box, so it cannot
+// be sent or kept as a draft.
+//
 // Every wait has an end: the token, the worklet's last frame and the
 // text each have a timeout, and a dropped connection while the audio is
 // on its way fails the dictation at once. The microphone is let go as
@@ -34,6 +39,7 @@ import {WORKLET} from "./capture_worklet.js"
 import {inApp} from "./android.js"
 import {follow, intact, replace, undo, retyped} from "./segment.js"
 import {panelText} from "./dictation_panel.js"
+import {accept, render as renderLive, clear as clearLive} from "./live_text.js"
 
 const HOLD_MS = 300
 const TOKEN_MS = 5000
@@ -122,6 +128,8 @@ export const Dictation = {
     this.attempt = null
     this.timers = {}
     this.strip = document.getElementById(this.el.dataset.corrections)
+    this.live = document.getElementById(this.el.dataset.live)
+    this.liveSeq = 0
     this.tracked = null
     this.changes = []
 
@@ -358,6 +366,8 @@ export const Dictation = {
     this.joined = false
     this.stopSent = false
     this.selection = this.selectionOf(this.box())
+    this.liveSeq = 0
+    clearLive(this.live)
 
     // iOS only lets the audio start inside a press, so it is made here and
     // resumed again on the press's end and once the microphone is open.
@@ -425,6 +435,7 @@ export const Dictation = {
     channel.on("final", payload => current() && this.finished(dictation, payload))
     channel.on("corrections", payload => this.corrected(dictation, payload))
     channel.on("error", ({reason}) => current() && this.failed(reason))
+    channel.on("interim", payload => current() && this.interim(payload))
     // The server took all a dictation may hold and is transcribing it.
     channel.on("limit", () => current() && this.atLimit())
     // A dropped connection loses what the server held: the channel would
@@ -479,6 +490,13 @@ export const Dictation = {
     if (last) this.sendStop()
   },
 
+  // Live text: newer than what is shown, and only until the final text.
+  interim(payload) {
+    if (!accept(this.liveSeq, this.state, payload)) return
+    this.liveSeq = payload.seq
+    renderLive(this.live, payload)
+  },
+
   send(buffer) {
     this.channel.push("audio", buffer)
     this.sent++
@@ -492,6 +510,9 @@ export const Dictation = {
     if (this.panelTime) this.panelTime.textContent = ""
     this.setState("transcribing")
     this.say("Transcribing")
+    // The server starts no more live passes, so none holds up the final
+    // one while the last of the audio comes.
+    if (this.channel && this.joined) this.channel.push("stopping", {})
     this.later("tail", TAIL_MS, () => {
       if (this.node) {
         this.node.port.postMessage("flush")
@@ -744,6 +765,7 @@ export const Dictation = {
   abandon() {
     this.attempt = null
     this.clearTimers()
+    clearLive(this.live)
     this.release()
     this.frames = []
     if (this.channel) {
