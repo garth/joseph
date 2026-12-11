@@ -54,6 +54,80 @@ defmodule Joseph.Harness.Codex.Screen do
     end
   end
 
+  # The answer a dialog has marked: `› 1. Trust and continue`, or
+  # `> 1. Sign in with ChatGPT` on the sign-in screen.
+  @chosen ~r/^\s*[›>]\s*\d+\.\s+\S/u
+  @first_option ~r/^\s*(?:[›>]\s*)?1\.\s+\S/u
+
+  # How far above its answers a dialog's question is looked for.
+  @question_lines 12
+
+  @doc """
+  What the screen shows Codex waiting at for a person, or `nil`: a map
+  with `:kind` and `:message`, the dialog's question as it reads on the
+  screen.
+
+  A dialog is a screen with no prompt box (see `state/1`) and a list of
+  numbered answers, one of them marked. The kinds are `trust_prompt`
+  ("Trust this folder?"), `login_prompt` (Codex is not signed in),
+  `approval_prompt` (a command, an edit, a permission or a tool call to
+  approve) and `dialog` for any other.
+  """
+  def waiting(screen) when is_binary(screen) do
+    lines =
+      screen
+      |> String.split("\n")
+      |> Enum.map(&(&1 |> plain() |> String.trim_trailing()))
+
+    with :dialog <- state(screen),
+         chosen when is_integer(chosen) <- Enum.find_index(lines, &(&1 =~ @chosen)) do
+      above = Enum.take(lines, first_option(lines, chosen))
+      text = Enum.join(lines, "\n")
+      %{kind: kind(text), message: question(above)}
+    else
+      _ -> nil
+    end
+  end
+
+  defp first_option(lines, chosen) do
+    lines
+    |> Enum.take(chosen + 1)
+    |> Enum.with_index()
+    |> Enum.filter(fn {line, _index} -> line =~ @first_option end)
+    |> List.last()
+    |> case do
+      {_line, index} -> index
+      nil -> chosen
+    end
+  end
+
+  defp kind(text) do
+    cond do
+      text =~ ~r/Trust this folder\?|Do you trust the (files|contents)/ -> "trust_prompt"
+      text =~ ~r/Sign in with|Sign in to/ -> "login_prompt"
+      text =~ ~r/Would you like to|Approve |Allow / -> "approval_prompt"
+      true -> "dialog"
+    end
+  end
+
+  # The paragraph nearest above the answers that asks something, or failing
+  # that the nearest paragraph, as one line.
+  defp question(above) do
+    paragraphs =
+      above
+      |> Enum.take(-@question_lines)
+      |> Enum.chunk_by(&(String.trim(&1) == ""))
+      |> Enum.reject(fn [line | _] -> String.trim(line) == "" end)
+      |> Enum.map(fn lines -> Enum.map_join(lines, " ", &String.trim/1) end)
+
+    asking = paragraphs |> Enum.reverse() |> Enum.find(&String.contains?(&1, "?"))
+
+    case asking || List.last(paragraphs) do
+      nil -> nil
+      text -> String.replace(text, ~r/\s+/u, " ")
+    end
+  end
+
   @doc "A line or a screen without its control sequences."
   def plain(text), do: String.replace(text, @sequence, "")
 

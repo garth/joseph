@@ -297,7 +297,7 @@ How a Codex worker differs from a Claude Code one:
 
 - It runs commands in Codex's `workspace-write` sandbox, with network access. It can write to its working directory, its files folder and, in a git worktree, the repository's git folder. Anything more, such as a cache in your home directory, is an approval request, which Codex's automatic reviewer decides (`approvals_reviewer = "auto_review"`), as Claude Code's `auto` mode does. Each review is a request to the model, so it counts against Codex's limits. One that still needs a person comes to the web app as a permission request. Set `codex.sandbox` to `danger-full-access` to run without the sandbox, or `codex.approvalsReviewer` to `user` to decide every request yourself.
 - A turn that fails on a usage limit, a rate limit, a plan that does not include the model, or any other error is reported as **stopped on an error**, with Codex's kind of error and its message. Codex retries some errors itself first, so the report comes once it has given up, a few seconds after the last try.
-- Codex has no notification for an approval prompt in its terminal, so a prompt that reaches a person in the terminal, rather than in the web app, shows as **running, gone quiet** after ten minutes and not as **waiting at a prompt**.
+- Codex has no notification for a prompt in its terminal, so the server reads the screen every few seconds. An approval prompt, the "Trust this folder?" question, Codex's sign-in screen or any other dialog with numbered answers that stays up for two checks in a row shows as **waiting at a prompt**, with the question, within about ten seconds.
 - Codex chooses its own ID for a session. Until its first turn starts the session has a provisional one, so a Codex agent that dies before then cannot be resumed and its next message starts a new one.
 - Codex calls tools from small scripts it runs with its `exec` tool, so its log shows those scripts.
 
@@ -735,7 +735,7 @@ Without the module, a location left unset is in a folder named `joseph` (`joseph
 - The vault (`paths.vault`) holds what is worth keeping, each kind in a folder of its own. So far that is `workspaces/`, the named workspaces, `artefacts/`, what tasks handed over when they completed, `schedules/`, the schedule files, and `dictation/`, the dictation glossary and what dictation has learned. Sync it or back it up with whatever you use; see [Restoring a server](#restoring-a-server).
 - The uploads location (`paths.uploads`) holds the files you attached to messages, one folder for each. Nothing removes them; see [Attaching files](#attaching-files) for how to clear them. It is outside the vault, so back it up separately if you want the attachments kept.
 - Claude Code asks before working in a directory it has not seen. The server marks the scratch location, the vault's `workspaces/` folder, each listed repository and each direct lane's clone as trusted in `~/.claude.json`, so workers do not wait at that question.
-- Codex is told on its command line that the session's directory and its repository are trusted, so nothing is written to `~/.codex/config.toml`. Codex keeps its rollouts in `~/.codex/sessions/`.
+- Codex is told on its command line that the session's working directory, and nothing else, is trusted, so nothing is written to `~/.codex/config.toml`. In a git worktree that is enough, though Codex's own question would trust the whole repository. Codex keeps its rollouts in `~/.codex/sessions/`.
 
 ## Restarting and updating the service
 

@@ -197,6 +197,14 @@ defmodule Joseph.Harness do
               %{kind: String.t(), message: String.t() | nil} | nil
 
   @doc """
+  What the agent waits at for a person, read from its screen: a map with
+  `:kind` and `:message`, as from `c:waiting_at/2`, or `nil`. It is for a
+  harness that sends no notification when it puts up a prompt, so the
+  server asks it on its regular check of a session in a turn.
+  """
+  @callback screen_waiting(Session.t()) :: %{kind: String.t(), message: String.t() | nil} | nil
+
+  @doc """
   The last lines on the agent's screen as text, or `nil`. They go with a
   report that the agent is waiting or has stalled, so that whoever reads
   it can see the question.
@@ -238,6 +246,7 @@ defmodule Joseph.Harness do
                       last_output: 1,
                       turn_failure: 2,
                       waiting_at: 2,
+                      screen_waiting: 1,
                       screen_tail: 1
 
   @doc "The adapter registered for a harness name."
@@ -490,6 +499,20 @@ defmodule Joseph.Harness do
   end
 
   def waiting_at(_session, _data), do: nil
+
+  @doc """
+  What the session's agent is waiting at, as its screen shows it: a map
+  with `:kind` and `:message`, or `nil`, also when its harness cannot say.
+  """
+  def screen_waiting(%Session{harness: harness} = session) do
+    with {:ok, adapter} <- fetch(harness),
+         true <- exports?(adapter, :screen_waiting, 1),
+         %{kind: kind} = waiting when is_binary(kind) <- adapter.screen_waiting(session) do
+      %{kind: kind, message: text(waiting[:message])}
+    else
+      _ -> nil
+    end
+  end
 
   @doc "The last lines on the agent's screen, or `nil` when its harness cannot show them."
   def screen_tail(%Session{harness: harness} = session) do
