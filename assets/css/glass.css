@@ -365,7 +365,13 @@
     color: inherit;
     font: inherit;
   }
-  .glass-field ::placeholder { color: var(--glass-ink-faint); opacity: 1; }
+  /* The message box's placeholder is the ink at half strength: fainter than
+     faint ink, so that it is not taken for typed text, and still about 3 to
+     1 on the glass. */
+  .glass-field ::placeholder {
+    color: color-mix(in srgb, var(--glass-ink) 50%, transparent);
+    opacity: 1;
+  }
 
   /* A field that is one element: an input or a select with no buttons
      inside it. The same well as .glass-field. */
@@ -650,6 +656,7 @@
   }
   .glass-btn, .glass-accent-fill, .glass-chip, .glass-field, .glass-input, .glass-strip { box-shadow: inset 0 0 0 1px var(--glass-rim); }
   .glass-field:focus-within, .glass-input:focus { box-shadow: inset 0 0 0 2px var(--glass-accent); }
+  .glass-field ::placeholder { color: var(--glass-ink-faint); }
   /* A surface's edge is its border alone, with no shadow round it to dim
      the text that scrolls out from under it. */
   .glass, .glass-sheet, .glass-card:is(a, button, [data-interactive]):hover, .glass-card:has(> a:hover) {
