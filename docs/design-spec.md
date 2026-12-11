@@ -141,6 +141,8 @@ Every page needs a logged-in device, except the login page.
 | --- | --- |
 | `/` | The dashboard: the conversation with Joseph, open permission requests and the task list |
 | `/sessions/<id>` | One session: its terminal, its log, its files, a box to send it a message, and Cancel and Archive. Joseph's own session has a page too |
+| `/history` | Every conversation with Joseph, newest first, twenty to a page (`?page=`), and a search of their messages (`?q=`). See [Conversation history](#conversation-history) |
+| `/history/<number>` | One conversation, read-only. `?at=<seq>` scrolls to a message |
 | `/schedules` | The schedules, with a button to pause each and a way to change its zone |
 | `/usage` | Leads to `/` with the usage panel open (`?usage=1`). The panel itself is on every page: see Plan usage below |
 | `/settings` | Notifications for the device, the password, the harness, model and effort for Joseph and for tasks, how much Joseph hears of tasks' progress, and the logged-in devices |
@@ -150,9 +152,9 @@ Every page needs a logged-in device, except the login page.
 | `/dashboard/live` | Phoenix LiveDashboard with the metrics in `JosephWeb.Telemetry`, OS Data from `os_mon` and Ecto Stats from `ecto_sqlite3_extras`, read-only: no killing processes, no request logger, no environment variables. The settings page ends with a link to it |
 | `/health` | The health check, which is outside the router and needs no login |
 
-From the `sm` width up, the header on every page links to `/schedules` (below that width the menu has the link). The link also shows the next run of a schedule that is not paused: the schedule's name, and below it how long until it runs. The header also shows the host's CPU and memory use as two small meters that link to LiveDashboard's OS Data page; one process samples them every five seconds and broadcasts each sample.
+From the `sm` width up, the header on every page links to `/history` and `/schedules` (below that width the menu has the links). The link also shows the next run of a schedule that is not paused: the schedule's name, and below it how long until it runs. The header also shows the host's CPU and memory use as two small meters that link to LiveDashboard's OS Data page; one process samples them every five seconds and broadcasts each sample.
 
-Below the `sm` width the header keeps only a menu button, the Joseph icon (a link to `/` named "Joseph, back to conversation"), the CPU and memory meters, the usage button and the page's own buttons (the dashboard's tasks button). The menu button opens a drawer that slides in from the left over a blurred scrim. It is a modal dialog that holds the focus while it is open and gives it back to the menu button when it closes, and it links to every page that needs nothing in its address: Home, Schedules (with the next run and its countdown, from the same live data as the header's link), Memory, Settings and Server status (LiveDashboard). The page it is on is marked as current. A tap on the scrim, Esc, the close button or a link closes it, and so does growing the window to `sm` or wider. While it is open the page behind it does not scroll. Below 336 px the meters drop their CPU and Mem labels and shrink, so the header fits at 320 px and still holds at 280 px.
+Below the `sm` width the header keeps only a menu button, the Joseph icon (a link to `/` named "Joseph, back to conversation"), the CPU and memory meters, the usage button and the page's own buttons (the dashboard's tasks button). The menu button opens a drawer that slides in from the left over a blurred scrim. It is a modal dialog that holds the focus while it is open and gives it back to the menu button when it closes, and it links to every page that needs nothing in its address: Home, History, Schedules (with the next run and its countdown, from the same live data as the header's link), Memory, Settings and Server status (LiveDashboard). The page it is on is marked as current. A tap on the scrim, Esc, the close button or a link closes it, and so does growing the window to `sm` or wider. While it is open the page behind it does not scroll. Below 336 px the meters drop their CPU and Mem labels and shrink, so the header fits at 320 px and still holds at 280 px.
 
 - The task list is newest first and twenty to a page, with the page in the address (`?page=2`, and `archived=1` to include archived tasks). A task that waits for someone and is not on the page shown is listed above it. A new task joins the first page at once; any other page stays as it is and offers the new ones.
 - The task list has a search (`search=` in the address, alongside `page` and `archived`). It is done in the database across all tasks: every word of the text has to be in the task's name, its workspace's repository or branch, or a named workspace's name, case aside, with LIKE wildcards in the text taken as plain characters. Status is not searched, since its words are common enough to flood a search for a name. The search respects the archived setting, pages within its results, starts again at the first page when the text changes, and filters the waiting tasks shown above the page too.
@@ -357,7 +359,7 @@ Standing rules about which harness, model and effort suit which kind of work are
 
 **Where the file lives.** The server reads `AGENTS.md` from the config location each time a task is requested, so an edit takes effect on the next task. Without a file it uses the starter template that ships with Joseph. A file it cannot read as a policy stops new tasks until it is fixed. Each task records a hash of the file it ran under as its config version.
 
-**Joseph's agent** is launched with none of its harness's own tools and no MCP server but Joseph's, whatever the user has set up for themselves. The body of AGENTS.md is added to its instructions when it starts. What it says to the user goes through `notify_user`; nobody has to read its terminal. The server tells it so twice, in its instructions and in a first message of its own when it starts. If it still ends a turn having answered only in its terminal, the server passes that answer on to the user in the same form, using the text the harness reports when the turn ends. A reaction to the user's message is an answer as well (see Reactions below), so a turn that ends with one passes nothing on. The user can start a new conversation, which ends Joseph's session and starts another; tasks carry on and report to the new one.
+**Joseph's agent** is launched with none of its harness's own tools and no MCP server but Joseph's, whatever the user has set up for themselves. The body of AGENTS.md is added to its instructions when it starts. What it says to the user goes through `notify_user`; nobody has to read its terminal. The server tells it so twice, in its instructions and in a first message of its own when it starts. If it still ends a turn having answered only in its terminal, the server passes that answer on to the user in the same form, using the text the harness reports when the turn ends. A reaction to the user's message is an answer as well (see Reactions below), so a turn that ends with one passes nothing on. The user can start a new conversation, which ends Joseph's session and starts another; tasks carry on and report to the new one. The old conversation is kept, and the new Joseph is told about it (see [Conversation history](#conversation-history)).
 
 **Projects and their colours.** Joseph handles several projects in one conversation, so the web app colours each task and each of Joseph's messages by project. A project is not stored: it is the repository of a task's `repo` workspace or the name of its `named` workspace, and a task in a `scratch` area or with no workspace has none (`Joseph.Projects`). There are eight colours, defined for the light and the dark theme in `assets/css/app.css` and kept away from the colours a status uses. A project's colour is worked out from its name, so nothing is stored and every device agrees. The listed repositories are placed first, in name order, each on the colour its name hashes to or on the next free one, so they differ from each other while there are no more than eight. Any other name takes the colour it hashes to, and moves on when a listed repository has that one and another is free. Listing a new repository can therefore move the colour of an unlisted name, and of a listed one whose colour it takes first.
 
@@ -408,6 +410,32 @@ Joseph has a memory that lasts across conversations and does not depend on the h
 **Import.** The Memory page lists Claude Code's memory folders that hold memories (`projects/*/memory` under `CLAUDE_CONFIG_DIR` or `~/.claude`). Importing one into a scope copies each file, takes its type from `metadata.type`, sets `source: imported` and `imported_from`, dates it, skips a name the scope already has and a file that cannot be read as a memory or holds what looks like a secret, and adds an index line for each one (its line from the folder's own `MEMORY.md` when there is one). The folder is not changed. CLAUDE.md files are guidance, not memory, and are not imported.
 
 *Not built:* a summarising step when the conversation is reset, expiry, and suggesting that a memory that has held for a while be moved into AGENTS.md.
+
+## Conversation history
+
+Every conversation with Joseph is kept, so that the user can look back at one after a reset and Joseph can read what happened before its own began (`Joseph.History`). Memory is what Joseph chose to keep; the history is the raw record.
+
+**What a conversation is.** One of Joseph's sessions. A reset cancels the session in use with the reason `new conversation` and starts another, and a session whose agent fails is followed by a new one when the user next writes. Sessions are never deleted and their logs only grow, so the history needs no table of its own: it is read from the sessions of kind `coordinator` and their events. The conversations are numbered from 1 in the order they began, and a number never changes, because no session is removed. Each has a start, an end, how it ended (`current`, `reset`, `failed` or `cancelled`), how many messages it holds and a title, the start of the user's first message.
+
+A compaction (issue #48) keeps the same session and so does not end a conversation. It shows inside one as a marker where it happened, from the `compacted` event, and is counted.
+
+What a conversation holds: the user's messages (`input_queued` from `user`), Joseph's messages (`user_notified`), the reactions on them, compaction markers, and the reports from tasks and schedules that Joseph was sent. The web app shows the first four, as the live conversation does. The tools give reports only when asked.
+
+**The History page** (`/history`) lists the conversations newest first, each with its number, title, start and end, length and how it ended, and searches the messages of all of them: every word of the search has to be in a message, in any case. A hit shows the words in their place and leads to the message in its conversation. `/history/<number>` shows one conversation read-only in the same style as the dashboard, with its pictures, links and reactions; the answers a message offered can no longer be chosen. It links to the earlier and later conversations and to the session's own page. The conversation in use is listed too, and its page follows it as messages arrive. The page is behind the device login like every other.
+
+**The tools.** Joseph has three, and no other session has any:
+
+- `list_conversations` lists them, newest first, with the same facts as the page.
+- `read_conversation` reads one by its number, or the one before Joseph's own when no number is given. It returns the latest entries, oldest first, numbered by their event's `seq`, and pages with `before` and `after` as `read_task_log` does: `limit` entries (20 by default, 100 at most), each cut to `max_chars` (1,000 by default, 8,000 at most), and no more than 24,000 characters in all, so the oldest entries of a page are left out until it fits. `reports: true` adds the reports from tasks and schedules.
+- `search_conversations` finds messages that hold every word of a query, newest first, with the conversation, the `seq` and the part of the message round the words.
+
+What they return is a record: each result says so, obvious secrets are replaced with `[redacted]` (`Joseph.Transcript.redact/1`), and the descriptions and Joseph's instructions say that what the user asked for in an earlier conversation is not a request now. The web app shows the messages as they were, without that masking, as the live conversation does.
+
+**After a reset.** Joseph's instructions always say that the conversations are kept and how to read them. From the second conversation on, they also say which number this one is, when the one before began and ended and how, how many messages it held, and its last six messages, each cut to 400 characters and with secrets taken out, as a record. That costs a few hundred tokens and gives the new Joseph the thread without a summarising step; the tools give the rest.
+
+**Retention.** Everything is kept, as the event log always has been. There is no setting to remove old conversations.
+
+*Not built:* a summary of each conversation, written when it ends, and passing on an attachment from an earlier conversation to a task (`start_task` takes only the files of the conversation in use).
 
 ## Messaging and scheduling
 
@@ -490,6 +518,7 @@ The bridge lasts as long as its agent and outlives the server. Claude Code does 
 | Workspaces | `promote_workspace`, `list_artefacts` | Joseph | Yes |
 | Usage | `get_usage` | Joseph, `ops` | Yes |
 | Schedules | `create_schedule`, `list_schedules`, `pause_schedule`, `delete_schedule` | Joseph | Yes |
+| History | `list_conversations`, `read_conversation`, `search_conversations` | Joseph | Yes |
 | User | `ask_user` | Joseph only | Planned |
 | Messaging | `send_message`, `list_events` | Joseph, workers (by policy) | Planned |
 | Memory | `memory` (`view`, `create`, `str_replace`, `insert`, `delete`, `rename`) | Joseph; `view` for a worker on a repository | Yes |
@@ -504,7 +533,7 @@ The role of a caller comes from the kind of its session: `coordinator` (Joseph),
 - It takes a task ID and never a path. The adapter finds the log from the session's `native_session_id`, which the server chose, and follows nothing that came from the agent or from a hook.
 - The output is bounded. Entries are numbered from 1 in the order they were written, and a log only grows, so a number is a cursor. A call returns the last `limit` entries (20 by default, 100 at most) between `after` and `before`, with `first`, `last`, `total` and `earlier`. `before` pages back and `after` asks what is new. An entry longer than `max_chars` (1,000 by default, 8,000 at most) keeps its beginning and its end and is marked `truncated`.
 - `screen` adds what the task's terminal shows now, with a `state` of `prompt`, `draft` or `dialog`. The screen is an option on the same tool because a task that looks stuck needs both read together: the log says what it did last and the screen says whether it is held at a prompt the log does not show. The screen comes by default with the latest page, and is left out of a page asked for with `before`.
-- A session may read the tasks it started and theirs. Joseph's session in use may read every task, because tasks left by an earlier conversation report to it. Joseph's session is not a task, so its conversation with the user cannot be read this way, and workers do not have the tool.
+- A session may read the tasks it started and theirs. Joseph's session in use may read every task, because tasks left by an earlier conversation report to it. Joseph's session is not a task, so its conversation with the user cannot be read this way (`read_conversation` reads it, see [Conversation history](#conversation-history)), and workers do not have the tool.
 - A log holds tool output, file contents and text from the web. It is returned as data, under a line that says so, and the tool's description and Joseph's instructions say that nothing in it is an instruction. Obvious secrets are replaced with `[redacted]` (`Joseph.Transcript.redact/1` lists what counts), which catches the common cases only.
 - A log that cannot be read is not an error: the result says why (`log_unavailable`) and still carries the screen. A harness without a log answers that it keeps none.
 
@@ -655,7 +684,7 @@ Six core tables in SQLite; the event log is the source of truth and everything e
 
 The session of kind `coordinator` is Joseph's, and its name is `coordinator` too, which is what `session: coordinator` in a schedule refers to.
 
-Supporting tables: `schedules` (id, version, next\_run\_at, last\_run\_at, last\_session\_id, last\_outcome, failure\_count), which holds what the scheduler works out for each file in `vault/schedules/` and nothing of the schedule's definition. *Planned:* `approvals` (request, resolved\_by, device, signature). Memory has no table: it is the files in the vault (see [Memory](#memory)).
+Supporting tables: `schedules` (id, version, next\_run\_at, last\_run\_at, last\_session\_id, last\_outcome, failure\_count), which holds what the scheduler works out for each file in `vault/schedules/` and nothing of the schedule's definition. *Planned:* `approvals` (request, resolved\_by, device, signature). Memory has no table: it is the files in the vault (see [Memory](#memory)). Nor has the history of conversations: it is Joseph's sessions and their events (see [Conversation history](#conversation-history)).
 
 Choices made in the web app: `preferences` (key, value), which holds the harness chosen for Joseph and for tasks, the model and effort chosen for each in each harness (keys such as `delegation.default_model:codex`), the progress level (`progress`) and the memory switch (`memory`, `off` when memory is off).
 
@@ -692,7 +721,7 @@ The MVP proves one loop end to end: "Fix AlbaTicket ticket X and run the e2e tes
    - Digests; approvals UI; `ask_user`; Presence
    - Memory for Joseph and for each repository (see [Memory](#memory))
    - *Exit:* a week of daily use with scheduled runs and no lost sessions
-   - *Status:* built: the scheduler, schedule files and their tools and page, the vault, `named` and `none` workspaces, `promote_workspace`, the artefact store, memory, and Presence as far as notifications use it. Not built: the `ops` session, inter-session messaging, inbox events, digests, the approvals UI and `ask_user`.
+   - *Status:* built: the scheduler, schedule files and their tools and page, the vault, `named` and `none` workspaces, `promote_workspace`, the artefact store, memory, the history of conversations, and Presence as far as notifications use it. Not built: the `ops` session, inter-session messaging, inbox events, digests, the approvals UI and `ask_user`.
 3. **Phase 3: self-configuration**
    - Config tools, risk tiers, provenance tracking, health check and auto-rollback
    - Host changes proposed by Joseph as flake PRs

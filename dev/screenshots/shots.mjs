@@ -106,6 +106,17 @@ await shot('usage-dark', '/', { scheme: 'dark' }, openUsage);
 await shot('phone-usage', '/', phone, openUsage);
 await shot('phone-usage-light', '/', { ...phone, scheme: 'light' }, openUsage);
 
+// The History page: the list of conversations and an earlier one, in both
+// themes on a desktop and a phone.
+await shot('history', '/history');
+await shot('history-dark', '/history', { scheme: 'dark' });
+await shot('history-conversation', '/history/1');
+await shot('history-conversation-dark', '/history/1', { scheme: 'dark' });
+await shot('phone-history', '/history', phone);
+await shot('phone-history-light', '/history', { ...phone, scheme: 'light' });
+await shot('phone-history-conversation', '/history/1', phone);
+await shot('phone-history-conversation-light', '/history/1', { ...phone, scheme: 'light' });
+
 // `shots.mjs headers` photographs the phone header alone, at the widths it
 // has to fit, in both themes, for a check after a change to the header. The
 // pictures are not part of the README: take them with SCREENSHOTS_KEEP=1 and

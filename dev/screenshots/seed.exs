@@ -290,6 +290,80 @@ j.(
   %{projects: ["fitness"], tasks: [run]}
 )
 
+# Two earlier conversations, ended by resets, for the History page.
+past = fn start_min, end_min, messages ->
+  id = uuid.()
+
+  Repo.insert!(%Session{
+    id: id,
+    kind: "coordinator",
+    name: "coordinator",
+    status: "cancelled",
+    harness: "claude-code",
+    model: "claude-opus-5-5",
+    native_session_id: uuid.(),
+    started_at: ago.(start_min),
+    ended_at: ago.(end_min),
+    created_at: ago.(start_min),
+    updated_at: ago.(end_min)
+  })
+
+  ev.(id, "status_changed", ago.(start_min), %{from: "queued", to: "starting"}, nil)
+
+  for {min, kind, text, extra} <- messages do
+    case kind do
+      :user ->
+        ev.(id, "input_queued", ago.(min), %{body: text, text: text, input_seq: 0}, "user")
+
+      :joseph ->
+        ev.(id, "user_notified", ago.(min), Map.merge(%{message: text}, extra), "session/" <> id)
+
+      :compacted ->
+        ev.(id, "compacted", ago.(min), %{trigger: "manual"}, nil)
+    end
+  end
+
+  ev.(
+    id,
+    "status_changed",
+    ago.(end_min),
+    %{from: "idle", to: "cancelled", reason: "new conversation"},
+    "user"
+  )
+
+  id
+end
+
+day = 24 * 60
+
+first_past =
+  past.(3 * day + 300, 3 * day, [
+    {3 * day + 290, :user, "Set up a nightly backup of the photo library to the NAS.", %{}},
+    {3 * day + 270, :joseph,
+     "Started a task for the backup. It will use **restic** with a 30-day retention.",
+     %{projects: ["homelab"]}},
+    {3 * day + 200, :joseph,
+     "The backup runs at 02:00 every night. The first run copied 48 GB in 41 minutes.",
+     %{projects: ["homelab"]}},
+    {3 * day + 190, :user, "Great, thanks!", %{}},
+    {3 * day + 120, :joseph, "Should the backup also cover the music folder?",
+     %{projects: ["homelab"], reactions: [%{emoji: "👍", label: "Yes"}, %{emoji: "👎", label: "No"}]}}
+  ])
+
+ev.(first_past, "input_queued", ago.(3 * day + 100), %{body: "{}", reaction: %{message: 6, emoji: "👍", label: "Yes"}}, "user")
+
+past.(day + 400, day, [
+  {day + 390, :user, "What did the photo backup cost in disk space this week?", %{}},
+  {day + 380, :joseph,
+   "The repository grew by 2.3 GB this week, to 52 GB. Pruning keeps 30 daily snapshots.",
+   %{projects: ["homelab"]}},
+  {day + 300, :compacted, nil, nil},
+  {day + 120, :user, "Draft a short note for the newsletter about the new website.", %{}},
+  {day + 110, :joseph,
+   "Here is a draft:\n\n> The new website is live. It loads twice as fast and works offline.\n\nShall I shorten it?",
+   %{projects: ["website"]}}
+])
+
 File.write!(Path.join(run_dir, "ids.env"), """
 COORDINATOR_ID=#{coord_id}
 PRICING_ID=#{pricing}
