@@ -160,6 +160,7 @@ if config_env() != :test do
       whisper_url: System.get_env("JOSEPH_WHISPER_URL"),
       llm_url: System.get_env("JOSEPH_LLM_URL"),
       llm_restart_file: System.get_env("JOSEPH_LLM_RESTART_FILE"),
+      whisper_restart_file: System.get_env("JOSEPH_WHISPER_RESTART_FILE"),
       correction: System.get_env("JOSEPH_DICTATION_CORRECTION"),
       claude: System.get_env("JOSEPH_DICTATION_CLAUDE") in ~w(1 true),
       max_seconds:

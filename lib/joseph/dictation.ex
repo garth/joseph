@@ -18,8 +18,10 @@ defmodule Joseph.Dictation do
 
     * `:llm_url`: the local model's `llama-server` (`JOSEPH_LLM_URL`), for
       the correction pass.
-    * `:llm_restart_file`: a file to write when the local model needs a
-      restart (`JOSEPH_LLM_RESTART_FILE`); see `Joseph.Dictation.Checker`.
+    * `:llm_restart_file` and `:whisper_restart_file`: files to write
+      when the local model or Whisper needs a restart
+      (`JOSEPH_LLM_RESTART_FILE`, `JOSEPH_WHISPER_RESTART_FILE`); see
+      `request_restart/1`.
     * `:correction`: `"off"`, `"matcher"` or `"local"`
       (`JOSEPH_DICTATION_CORRECTION`, `"local"` by default).
     * `:claude`: the opt-in pass through Claude, `false` by default
@@ -48,6 +50,7 @@ defmodule Joseph.Dictation do
       whisper_url: nil,
       llm_url: nil,
       llm_restart_file: nil,
+      whisper_restart_file: nil,
       correction: "local",
       claude: false,
       max_seconds: 120,
@@ -75,6 +78,29 @@ defmodule Joseph.Dictation do
 
       _ ->
         "off"
+    end
+  end
+
+  @restart_every 120
+
+  @doc """
+  Asks for an engine's service to be restarted (`:llm` for `joseph-llm`,
+  `:whisper` for `joseph-whisper`), by writing the file its
+  `*_restart_file` setting names, which a systemd path unit watches. It
+  asks at most once in two minutes for each engine, and returns whether it
+  asked.
+  """
+  def request_restart(engine) when engine in [:llm, :whisper] do
+    now = System.monotonic_time(:second)
+    last = :persistent_term.get({__MODULE__, :restarted, engine}, nil)
+    file = config()[:"#{engine}_restart_file"]
+
+    if is_binary(file) and file != "" and (last == nil or now - last >= @restart_every) do
+      :persistent_term.put({__MODULE__, :restarted, engine}, now)
+      File.write(file, DateTime.to_iso8601(DateTime.utc_now()))
+      true
+    else
+      false
     end
   end
 

@@ -12,9 +12,8 @@ defmodule Joseph.Dictation.Checker do
   stand alone. That includes the "GGGG…" a Vulkan driver sometimes makes
   of a model, which `llama-server` reports as a grammar error. A server in
   that state stays so until it restarts, so the checker then asks for a
-  restart, at most once in two minutes, by writing the file
-  `config :joseph, :dictation, llm_restart_file:` names
-  (`JOSEPH_LLM_RESTART_FILE`), which a systemd path unit watches.
+  restart, at most once in two minutes, through
+  `Joseph.Dictation.request_restart/1`.
   """
 
   require Logger
@@ -84,25 +83,17 @@ defmodule Joseph.Dictation.Checker do
     end
   end
 
-  @restart_every 120
-
   @doc """
-  Asks for `joseph-llm` to be restarted, unless that was asked in the last
-  two minutes. Returns whether it asked.
+  Asks for `joseph-llm` to be restarted (`Joseph.Dictation.request_restart/1`),
+  unless that was asked in the last two minutes. Returns whether it asked.
   """
   def restart do
-    now = System.monotonic_time(:second)
-    last = :persistent_term.get({__MODULE__, :restarted}, nil)
-    file = Dictation.config()[:llm_restart_file]
+    asked = Dictation.request_restart(:llm)
 
-    if is_binary(file) and file != "" and (last == nil or now - last >= @restart_every) do
-      :persistent_term.put({__MODULE__, :restarted}, now)
-      Logger.warning("Dictation: the local model gives NaN; asking for joseph-llm to restart")
-      File.write(file, DateTime.to_iso8601(DateTime.utc_now()))
-      true
-    else
-      false
-    end
+    if asked,
+      do: Logger.warning("Dictation: the local model gives NaN; asking for joseph-llm to restart")
+
+    asked
   end
 
   @doc """

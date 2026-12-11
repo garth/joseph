@@ -107,6 +107,78 @@ defmodule JosephWeb.DictationChannelTest do
       assert Registry.lookup(Joseph.Dictation.Registry, device.id) == []
     end
 
+    @tag :capture_log
+    test "when the local model gives NaN, the raw text still comes, then the matcher's fixes alone",
+         %{socket: socket, device: device} do
+      file = Path.join(System.tmp_dir!(), "llm-restart-#{System.unique_integer([:positive])}")
+      on_exit(fn -> File.rm(file) end)
+      :persistent_term.erase({Joseph.Dictation, :restarted, :llm})
+
+      enable_dictation(
+        max_seconds: 3,
+        correction: "local",
+        llm_url: "http://llm.test",
+        llm_restart_file: file
+      )
+
+      Req.Test.stub(Joseph.Dictation.Engines, fn
+        %{request_path: "/inference"} = conn ->
+          Req.Test.json(conn, %{"text" => "check the live view page and the fable model"})
+
+        conn ->
+          conn
+          |> Plug.Conn.put_status(500)
+          |> Req.Test.json(%{
+            error: %{
+              message:
+                "got exception: Unexpected empty grammar stack after accepting piece: G (38)"
+            }
+          })
+      end)
+
+      {:ok, _reply, channel} = start(socket, device)
+      frames = frames(tone(0.5))
+      send_frames(channel, frames)
+      push(channel, "stop", %{"last" => length(frames) - 1})
+
+      assert_push "final",
+                  %{text: "check the live view page and the fable model", correcting: true},
+                  2000
+
+      assert_push "corrections", %{text: text, changes: changes}, 2000
+      assert text == "check the LiveView page and the fable model"
+      assert [%{from: "live view", to: "LiveView", by: "matcher"}] = changes
+      assert File.exists?(file)
+    end
+
+    @tag :capture_log
+    test "refuses Whisper's text when it looks like a broken GPU's, and asks for a restart",
+         %{socket: socket, device: device} do
+      file = Path.join(System.tmp_dir!(), "whisper-restart-#{System.unique_integer([:positive])}")
+      on_exit(fn -> File.rm(file) end)
+      :persistent_term.erase({Joseph.Dictation, :restarted, :whisper})
+      enable_dictation(max_seconds: 3, correction: "off", whisper_restart_file: file)
+
+      whisper_says("GGGGGGGGGGGGGGGGGGGG")
+      {:ok, _reply, channel} = start(socket, device)
+      frames = frames(tone(0.5))
+      send_frames(channel, frames)
+      push(channel, "stop", %{"last" => length(frames) - 1})
+      assert_push "error", %{reason: "garbled"}, 2000
+      refute_push "final", _, 100
+      assert File.exists?(file)
+
+      # A loop is refused as well, with no restart.
+      File.rm!(file)
+      :persistent_term.erase({Joseph.Dictation, :restarted, :whisper})
+      whisper_says(String.duplicate("thank you ", 8))
+      {:ok, _reply, channel} = start(socket, device)
+      send_frames(channel, frames)
+      push(channel, "stop", %{"last" => length(frames) - 1})
+      assert_push "error", %{reason: "garbled"}, 2000
+      refute File.exists?(file)
+    end
+
     test "with no correction pass the final text is all", %{socket: socket, device: device} do
       enable_dictation(max_seconds: 3, correction: "off")
       whisper_says("check the live view page")
