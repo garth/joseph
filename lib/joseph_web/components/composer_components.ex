@@ -109,9 +109,11 @@ defmodule JosephWeb.ComposerComponents do
   @doc """
   The microphone button inside the box's outline, the size of the
   paperclip. The `Dictation` hook owns it and its parts, so the server
-  never draws them again: the state (`data-state`: `idle`, `starting`,
-  `listening`, `transcribing`, `error`), the level meter (`--level`), the
-  time and the live region that says what is happening.
+  never draws them again: the button's state (`data-state`: `idle`,
+  `starting`, `listening`, `transcribing`, `error`, on the button because
+  LiveView keeps the `data-` attributes of an ignored element in step with
+  the server), the level meter (`--level`), the time and the live region
+  that says what is happening.
   """
   attr :id, :string, required: true
   attr :session, :string, default: nil
@@ -125,7 +127,6 @@ defmodule JosephWeb.ComposerComponents do
       data-box={"#{@id}-body"}
       data-message={"#{@id}-dictation-message"}
       data-session={@session}
-      data-state="idle"
       class="dictation flex shrink-0 items-end"
     >
       <span data-dictation-time class="dictation-time self-center text-xs tabular-nums text-ink-muted">
@@ -134,6 +135,7 @@ defmodule JosephWeb.ComposerComponents do
         type="button"
         id={"#{@id}-mic"}
         data-dictation-button
+        data-state="idle"
         aria-label="Dictate"
         title="Dictate: tap, or hold to talk"
         class={[
