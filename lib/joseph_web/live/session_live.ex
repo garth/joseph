@@ -105,7 +105,10 @@ defmodule JosephWeb.SessionLive do
           <p class="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-ink-muted">
             <.status status={@session.status} attention={@session.attention} />
             <span>
-              {session_kind(@session)}<span :if={@session.harness} id="session-settings">{if session_kind(@session), do: " · "}{settings_label(@session)}</span>
+              {session_kind(@session)}
+              <span :if={@session.harness} id="session-settings">
+                {if session_kind(@session), do: " · "}{settings_label(@session)}
+              </span>
             </span>
           </p>
 
