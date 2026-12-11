@@ -3,13 +3,13 @@ defmodule Joseph.Dictation.CorrectionTest do
 
   import Joseph.DictationHelpers
 
-  alias Joseph.Dictation.{Checker, Correction}
+  alias Joseph.Dictation.Correction
 
   @terms ~w(LiveView Fable Glühwein HIIT Vulkan Domino's)
 
   setup do
     enable_dictation(llm_url: "http://llm.test", correction: "local")
-    :persistent_term.erase({Checker, :restarted})
+    :persistent_term.erase({Joseph.Dictation, :restarted, :llm})
 
     %{
       context: %{

@@ -676,6 +676,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_WHISPER_URL` | The address of `whisper-server`, such as `http://127.0.0.1:8781`. Without it there is no dictation. See [Dictation](dictation.md). |
 | `JOSEPH_LLM_URL` | The address of the local model's `llama-server`, for dictation's correction pass. |
 | `JOSEPH_LLM_RESTART_FILE` | A file the server writes when the local model needs a restart; the module watches it with a systemd path unit. |
+| `JOSEPH_WHISPER_RESTART_FILE` | The same for `whisper-server`, written when its text looks like a broken GPU's output. |
 | `JOSEPH_DICTATION_CORRECTION` | `off`, `matcher` or `local` (the default): how a dictation is corrected. `local` with no `JOSEPH_LLM_URL` is `off`. |
 | `JOSEPH_DICTATION_CLAUDE` | `true` turns on the pass through Claude, which is not built yet. Off by default. |
 | `JOSEPH_DICTATION_MAX_SECONDS` | The longest dictation, in seconds. `120` by default. |

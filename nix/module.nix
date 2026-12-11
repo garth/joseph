@@ -472,9 +472,9 @@ in
             default = false;
             description = ''
               Run the local model with llama.cpp's ROCm build rather than
-              Vulkan, for an AMD GPU. On the Radeon 680M, Vulkan turned
-              Qwen3.5-4B to NaN output after some hundred requests, until a
-              restart, and ROCm did not. It adds about 2 GB to the store and
+              Vulkan, for an AMD GPU, where it is recommended. On the Radeon
+              680M, Vulkan turned Qwen3.5-4B to NaN output after 15 to 140
+              requests, until a restart, and ROCm did not in 260. It adds about 2 GB to the store and
               gives the unit /dev/kfd. The 680M (gfx1035) is not on AMD's
               list for ROCm, but worked.
             '';
@@ -724,6 +724,7 @@ in
           JOSEPH_DICTATION_CORRECTION = dictation.correction.backend;
           JOSEPH_DICTATION_CLAUDE = lib.boolToString dictation.correction.claude;
           JOSEPH_DICTATION_MAX_SECONDS = toString dictation.maxSeconds;
+          JOSEPH_WHISPER_RESTART_FILE = "/run/joseph/whisper-restart";
         }
         // lib.optionalAttrs localModel {
           JOSEPH_LLM_URL = "http://127.0.0.1:${toString dictation.correction.local.port}";
@@ -744,6 +745,22 @@ in
           serviceConfig = {
             Type = "oneshot";
             ExecStart = "${pkgs.systemd}/bin/systemctl try-restart joseph-llm.service";
+          };
+        };
+
+        # The same for Whisper, when what it gives looks like a broken GPU's
+        # output (see Joseph.Dictation.Whisper.garbled/2).
+        systemd.paths.joseph-whisper-restart = {
+          description = "Joseph dictation: restart whisper-server when asked";
+          wantedBy = [ "multi-user.target" ];
+          pathConfig.PathModified = "/run/joseph/whisper-restart";
+        };
+
+        systemd.services.joseph-whisper-restart = {
+          description = "Joseph dictation: restart whisper-server";
+          serviceConfig = {
+            Type = "oneshot";
+            ExecStart = "${pkgs.systemd}/bin/systemctl try-restart joseph-whisper.service";
           };
         };
       })

@@ -56,6 +56,7 @@ const MESSAGES = {
   engine_down: "The speech engine is not running. Try again in a moment.",
   engine_failed: "The speech engine failed on this dictation. Try again.",
   timeout: "The speech engine took too long. Try again.",
+  garbled: "The speech engine gave garbled text, so none was inserted. Try again.",
   too_long: "That was longer than a dictation may be.",
   too_fast: "The audio came faster than speech can.",
   frames_missing: "Some of the audio was lost on the way. Try again.",
