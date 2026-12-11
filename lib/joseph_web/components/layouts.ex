@@ -35,6 +35,11 @@ defmodule JosephWeb.Layouts do
     default: false,
     doc: "makes the page as tall as the screen, for a page that scrolls inside itself"
 
+  attr :page, :atom,
+    default: nil,
+    values: [nil, :home, :schedules, :memory, :settings],
+    doc: "which page of the menu this is, marked as the current one there"
+
   slot :actions, doc: "a page's own buttons, shown in the header after the settings link"
   slot :inner_block, required: true
 
@@ -57,12 +62,28 @@ defmodule JosephWeb.Layouts do
           data-glass-lens="--app-bar-lens"
           data-glass-bezel="14"
           data-glass-strength="22"
-          class="glass glass-bar glass-shine glass-refract mx-auto flex h-14 w-full max-w-[calc(80rem-2*var(--app-gutter))] items-center gap-1 pl-4 pr-2"
+          class="glass glass-bar glass-shine glass-refract mx-auto flex h-14 w-full max-w-[calc(80rem-2*var(--app-gutter))] items-center gap-1 pl-2 pr-2 sm:pl-4"
         >
+          <%!-- Below the sm width the header keeps only the server's meters,
+          the usage button and the page's own buttons, and this button opens
+          the menu with the rest (app_menu/1). --%>
+          <button
+            type="button"
+            id="nav-menu"
+            aria-label="Menu"
+            aria-haspopup="dialog"
+            aria-controls="app-menu"
+            aria-expanded="false"
+            title="Menu"
+            phx-click={open_menu()}
+            class="glass-btn glass-btn-quiet glass-btn-icon mr-auto sm:hidden"
+          >
+            <.icon name="hero-bars-3" class="size-5" />
+          </button>
           <.link
             navigate={~p"/"}
             id="nav-home"
-            class="group mr-auto flex items-center gap-2 rounded-full font-semibold tracking-tight focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary"
+            class="group mr-auto hidden items-center sm:flex gap-2 rounded-full font-semibold tracking-tight focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary"
           >
             <img
               src={~p"/icons/icon.svg"}
@@ -70,7 +91,7 @@ defmodule JosephWeb.Layouts do
               class="size-7.5 transition group-hover:rotate-6 motion-reduce:transition-none"
             /> Joseph
           </.link>
-          <%!-- The host's CPU and memory, from the sm width up. --%>
+          <%!-- The host's CPU and memory. --%>
           <.live_component module={JosephWeb.ServerStatusComponent} id="server-status" />
           <%!-- The schedules link, with the next firing beside the clock. --%>
           <.live_component module={JosephWeb.NextScheduleComponent} id="next-schedule" />
@@ -78,7 +99,7 @@ defmodule JosephWeb.Layouts do
             navigate={~p"/memory"}
             id="nav-memory"
             title="Memory"
-            class="glass-btn glass-btn-quiet glass-btn-icon"
+            class="glass-btn glass-btn-quiet glass-btn-icon hidden sm:inline-flex"
           >
             <.icon name="hero-light-bulb" class="size-5" />
             <span class="sr-only">Memory</span>
@@ -89,7 +110,7 @@ defmodule JosephWeb.Layouts do
             navigate={~p"/settings"}
             id="nav-settings"
             title="Settings"
-            class="glass-btn glass-btn-quiet glass-btn-icon"
+            class="glass-btn glass-btn-quiet glass-btn-icon hidden sm:inline-flex"
           >
             <.icon name="hero-cog-6-tooth" class="size-5" />
             <span class="sr-only">Settings</span>
@@ -105,8 +126,156 @@ defmodule JosephWeb.Layouts do
       </main>
     </div>
 
+    <.app_menu page={@page} />
+
     <.flash_group flash={@flash} />
     """
+  end
+
+  # The menu a phone opens from the header: a drawer that slides in from
+  # the left over a scrim, with a link to every page. It sits outside the
+  # header, whose glass would clip it and become the box it is placed in.
+  # It opens and closes in the browser. The focus goes into it when it
+  # opens, stays inside it while it is open (focus_wrap) and goes back to
+  # the menu button when it closes; the scrim, Esc, the close button and
+  # each link close it. Esc is a window key, so the command runs only when
+  # the menu is open, through its data-close.
+  attr :page, :atom, default: nil
+
+  defp app_menu(assigns) do
+    ~H"""
+    <div
+      id="app-menu-backdrop"
+      aria-hidden="true"
+      phx-click={close_menu()}
+      class={[
+        "glass-scrim invisible fixed inset-0 z-50 opacity-0 sm:hidden",
+        "transition-[opacity,visibility] duration-200 motion-reduce:transition-none",
+        "data-[open]:visible data-[open]:opacity-100"
+      ]}
+    >
+    </div>
+    <.focus_wrap
+      id="app-menu"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Menu"
+      tabindex="-1"
+      data-side="left"
+      data-close={close_menu()}
+      phx-window-keydown={JS.exec("data-close", to: "#app-menu[data-open]")}
+      phx-key="Escape"
+      class={[
+        "app-menu glass glass-sheet sm:hidden",
+        "invisible fixed inset-y-0 left-0 z-50 flex w-[min(20rem,85vw)] flex-col -translate-x-full",
+        "transition-[translate,visibility] duration-200 motion-reduce:transition-none",
+        "data-[open]:visible data-[open]:translate-x-0 data-[open]:transition-[translate]"
+      ]}
+    >
+      <div class="flex items-center gap-2 pb-3 pl-2">
+        <img src={~p"/icons/icon.svg"} alt="" class="size-7.5" />
+        <h2 id="app-menu-title" class="mr-auto font-semibold tracking-tight">Joseph</h2>
+        <button
+          type="button"
+          id="app-menu-close"
+          aria-label="Close menu"
+          title="Close menu"
+          phx-click={close_menu()}
+          class="glass-btn glass-btn-quiet glass-btn-icon"
+        >
+          <.icon name="hero-x-mark" class="size-5" />
+        </button>
+      </div>
+      <nav aria-label="Pages" class="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        <ul class="flex flex-col gap-1">
+          <li>
+            <.menu_link id="menu-home" navigate={~p"/"} icon="hero-home" current={@page == :home}>
+              Home
+            </.menu_link>
+          </li>
+          <li>
+            <%!-- The same live schedule as the header's link (on_mount in
+            JosephWeb.NextScheduleComponent feeds both). --%>
+            <.live_component
+              module={JosephWeb.NextScheduleComponent}
+              id="menu-next-schedule"
+              variant={:menu}
+              current={@page == :schedules}
+              on_choose={close_menu()}
+            />
+          </li>
+          <li>
+            <.menu_link
+              id="menu-memory"
+              navigate={~p"/memory"}
+              icon="hero-light-bulb"
+              current={@page == :memory}
+            >
+              Memory
+            </.menu_link>
+          </li>
+          <li>
+            <.menu_link
+              id="menu-settings"
+              navigate={~p"/settings"}
+              icon="hero-cog-6-tooth"
+              current={@page == :settings}
+            >
+              Settings
+            </.menu_link>
+          </li>
+          <li>
+            <%!-- LiveDashboard is a live_session of its own, so this is a
+            whole page load. --%>
+            <.menu_link id="menu-server-status" href={~p"/dashboard/live"} icon="hero-cpu-chip">
+              Server status
+            </.menu_link>
+          </li>
+        </ul>
+      </nav>
+    </.focus_wrap>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :navigate, :string, default: nil
+  attr :href, :string, default: nil
+  attr :icon, :string, required: true
+  attr :current, :boolean, default: false
+  slot :inner_block, required: true
+
+  defp menu_link(assigns) do
+    ~H"""
+    <.link
+      id={@id}
+      navigate={@navigate}
+      href={@href}
+      aria-current={@current && "page"}
+      phx-click={close_menu()}
+      class="app-menu-link"
+    >
+      <.icon name={@icon} class="size-5 shrink-0" />
+      <span>{render_slot(@inner_block)}</span>
+    </.link>
+    """
+  end
+
+  # The menu opens and closes in the browser, so it answers at once.
+  defp open_menu do
+    %JS{}
+    |> JS.set_attribute({"data-open", "true"}, to: "#app-menu")
+    |> JS.set_attribute({"data-open", "true"}, to: "#app-menu-backdrop")
+    |> JS.set_attribute({"aria-expanded", "true"}, to: "#nav-menu")
+    |> JS.push_focus(to: "#nav-menu")
+    |> JS.focus(to: "#app-menu-close")
+  end
+
+  defp close_menu do
+    %JS{}
+    |> JS.remove_attribute("data-open", to: "#app-menu")
+    |> JS.remove_attribute("data-open", to: "#app-menu-backdrop")
+    |> JS.set_attribute({"aria-expanded", "false"}, to: "#nav-menu")
+    |> JS.pop_focus()
   end
 
   @doc "The layout of the pages a browser sees before it has logged in."

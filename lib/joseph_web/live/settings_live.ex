@@ -37,7 +37,7 @@ defmodule JosephWeb.SettingsLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash}>
+    <Layouts.app flash={@flash} page={:settings}>
       <div class="mx-auto max-w-2xl space-y-6">
         <h1 class="glass-strip w-fit pr-4 text-sm normal-case tracking-tight text-ink">Settings</h1>
 

@@ -490,6 +490,9 @@
   .glass-sheet[data-side="right"] {
     border-radius: var(--glass-radius-l) 0 0 var(--glass-radius-l);
   }
+  .glass-sheet[data-side="left"] {
+    border-radius: 0 var(--glass-radius-l) var(--glass-radius-l) 0;
+  }
   dialog.glass-sheet { color: var(--glass-ink); padding: 0; max-width: min(28rem, calc(100vw - 2rem)); }
   /* The scrim behind a sheet blurs the page and does not darken it: the
      blur, and the sheet's own rim and raised shadow, set the sheet apart.

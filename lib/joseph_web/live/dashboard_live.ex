@@ -208,7 +208,7 @@ defmodule JosephWeb.DashboardLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash} fill>
+    <Layouts.app flash={@flash} page={:home} fill>
       <:actions>
         <%!-- Only below the lg width, where the tasks are in a panel. --%>
         <button
