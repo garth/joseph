@@ -67,6 +67,18 @@ defmodule JosephWeb.SettingsLiveTest do
     assert Auth.password_valid?("another password")
   end
 
+  test "wrong current passwords are held off like wrong logins", %{conn: conn} do
+    {conn, _device} = log_in(conn, "password")
+    {:ok, view, _html} = live(conn, ~p"/settings")
+    params = %{current: "wrong", password: "another password", confirmation: "another password"}
+
+    for _ <- 1..5, do: submit(view, params)
+    submit(view, %{params | current: "correct horse battery"})
+
+    assert has_element?(view, "#password-error", "Too many wrong passwords")
+    assert Auth.password_valid?("correct horse battery")
+  end
+
   test "the password can be removed", %{conn: conn} do
     :ok = Auth.set_password("correct horse battery")
     {:ok, view, _html} = live(conn, ~p"/settings")

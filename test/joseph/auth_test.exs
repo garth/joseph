@@ -6,7 +6,7 @@ defmodule Joseph.AuthTest do
   alias Joseph.MCP.Protocol
 
   setup do
-    Throttle.succeeded()
+    Throttle.reset()
     :ok
   end
 
@@ -184,27 +184,73 @@ defmodule Joseph.AuthTest do
       assert {:error, {:wait, seconds}} = Auth.log_in_with_password("correct horse battery", "x")
       assert seconds in 1..30
     end
-  end
 
-  describe "Throttle" do
-    test "the wait doubles with each further failure and clears on success" do
-      now = ~U[2026-12-09 10:00:00Z]
+    # Review finding F8: the throttle was checked before the hash and
+    # counted after it, so every guess sent while the first few were being
+    # hashed got through. With no password set the check still runs the
+    # full 600,000 iterations, which keeps each guess in flight long
+    # enough for the others to arrive.
+    test "parallel wrong guesses get no more tries than the limit" do
+      results =
+        1..20
+        |> Task.async_stream(fn _ -> Auth.log_in_with_password("guess", "x") end,
+          max_concurrency: 20,
+          timeout: :infinity
+        )
+        |> Enum.map(fn {:ok, result} -> result end)
 
-      for _ <- 1..4, do: Throttle.failed(now)
-      assert Throttle.check(now) == :ok
+      checked = Enum.count(results, &(&1 == {:error, :invalid}))
+      held_off = Enum.count(results, &match?({:error, {:wait, _}}, &1))
 
-      Throttle.failed(now)
-      assert Throttle.check(now) == {:wait, 30}
-      assert Throttle.check(DateTime.add(now, 31)) == :ok
+      assert checked <= 5
+      assert checked + held_off == 20
+    end
 
-      Throttle.failed(now)
-      assert Throttle.check(now) == {:wait, 60}
+    test "parallel wrong codes get no more tries than the limit" do
+      _link = Auth.create_login_link()
 
-      for _ <- 1..20, do: Throttle.failed(now)
-      assert Throttle.check(now) == {:wait, 3600}
+      results =
+        1..20
+        |> Task.async_stream(fn _ -> Auth.log_in_with_code("0000-0000", "x") end,
+          max_concurrency: 20,
+          timeout: :infinity
+        )
+        |> Enum.map(fn {:ok, result} -> result end)
 
-      Throttle.succeeded()
-      assert Throttle.check(now) == :ok
+      assert Enum.count(results, &(&1 == {:error, :invalid})) <= 5
+    end
+
+    test "a pasted link logs in while wrong guesses hold everything else off" do
+      :ok = Auth.set_password("correct horse battery")
+      for _ <- 1..5, do: Auth.log_in_with_password("wrong", "x")
+      assert {:error, {:wait, _}} = Auth.log_in_with_code("ABCD-EFGH", "x")
+
+      link = Auth.create_login_link()
+      assert {:ok, %Device{method: "link"}, _token} = Auth.log_in_with_code(link.url, "Phone")
+
+      # The link proves nothing about the guesses, so they stay held off.
+      assert {:error, {:wait, _}} = Auth.log_in_with_password("correct horse battery", "x")
+    end
+
+    test "the right password or code clears the count" do
+      :ok = Auth.set_password("correct horse battery")
+      for _ <- 1..4, do: Auth.log_in_with_password("wrong", "x")
+      assert %{failures: 4} = Throttle.state()
+
+      assert {:ok, _device, _token} = Auth.log_in_with_password("correct horse battery", "x")
+      assert %{failures: 0, until: nil, pending: 0} = Throttle.state()
+
+      for _ <- 1..4, do: Auth.log_in_with_code("ABCD-EFGH", "x")
+      assert {:ok, _device, _token} = Auth.log_in_with_code(Auth.create_login_link().code, "x")
+      assert %{failures: 0, until: nil} = Throttle.state()
+    end
+
+    test "checking the password on the settings page counts with logging in" do
+      :ok = Auth.set_password("correct horse battery")
+      for _ <- 1..5, do: assert({:error, :invalid} = Auth.check_password("wrong"))
+
+      assert {:error, {:wait, _}} = Auth.check_password("correct horse battery")
+      assert {:error, {:wait, _}} = Auth.log_in_with_password("correct horse battery", "x")
     end
   end
 

@@ -4,7 +4,7 @@ defmodule JosephWeb.LoginControllerTest do
   alias Joseph.Auth
 
   setup do
-    Auth.Throttle.succeeded()
+    Auth.Throttle.reset()
     :ok
   end
 

@@ -124,7 +124,7 @@ Use the short code for the installed app. A phone keeps an installed app's login
 
 ### A password
 
-Once logged in, open **Settings** and set a password of at least 10 characters. After that the login page also takes the password, so you can log in when you cannot reach the terminal. There is no password until you set one, and you can remove it again. Five wrong passwords in a row start a wait of 30 seconds that doubles with each further one, up to an hour.
+Once logged in, open **Settings** and set a password of at least 10 characters. After that the login page also takes the password, so you can log in when you cannot reach the terminal. There is no password until you set one, and you can remove it again. Five wrong passwords in a row start a wait of 30 seconds that doubles with each further one, up to an hour. Wrong login codes count with them, and so does a wrong current password on the Settings page. While a wait runs, a fresh link from `joseph login` still logs you in, whether you open it or paste it into the code box.
 
 ### Logging out
 

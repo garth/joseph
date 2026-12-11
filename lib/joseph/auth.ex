@@ -62,24 +62,16 @@ defmodule Joseph.Auth do
 
   Returns `{:ok, device, device_token}`, `{:error, :invalid}`, or
   `{:error, {:wait, seconds}}` after too many wrong codes. Wrong codes and
-  wrong passwords are counted together (see `Joseph.Auth.Throttle`).
+  wrong passwords are counted together (see `Joseph.Auth.Throttle`). A
+  pasted link is not counted and is not held off: its token is 256 random
+  bits, which nobody can guess, and the link's own page takes it unthrottled
+  anyway. So a user whom someone else's guesses have locked out can still
+  log the app in with a fresh link.
   """
   def log_in_with_code(input, device_name) when is_binary(input) do
-    with :ok <- Throttle.check() do
-      result =
-        case Regex.run(~r{/login/link/([A-Za-z0-9_-]+)}, input) do
-          [_, token] -> redeem_login_link(token, device_name)
-          nil -> redeem(:code_hash, normalise_code(input), device_name)
-        end
-
-      case result do
-        {:ok, _device, _token} -> Throttle.succeeded()
-        {:error, :invalid} -> Throttle.failed()
-      end
-
-      result
-    else
-      {:wait, seconds} -> {:error, {:wait, seconds}}
+    case Regex.run(~r{/login/link/([A-Za-z0-9_-]+)}, input) do
+      [_, token] -> redeem_login_link(token, device_name)
+      nil -> throttled(fn -> redeem(:code_hash, normalise_code(input), device_name) end)
     end
   end
 
@@ -182,18 +174,46 @@ defmodule Joseph.Auth do
   wrong passwords (see `Joseph.Auth.Throttle`).
   """
   def log_in_with_password(password, device_name) when is_binary(password) do
-    with :ok <- Throttle.check() do
-      if password_valid?(password) do
-        Throttle.succeeded()
-        create_device(device_name, "password")
-      else
-        Throttle.failed()
-        {:error, :invalid}
-      end
-    else
-      {:wait, seconds} -> {:error, {:wait, seconds}}
+    throttled(fn ->
+      if password_valid?(password),
+        do: create_device(device_name, "password"),
+        else: {:error, :invalid}
+    end)
+  end
+
+  @doc """
+  Checks the password for a device that is already logged in, as the
+  settings page does before the password is changed. Returns `:ok`,
+  `{:error, :invalid}` or `{:error, {:wait, seconds}}`. It counts with
+  logging in, so a stolen session cannot be used to guess the password
+  faster than the login page allows.
+  """
+  def check_password(password) when is_binary(password) do
+    throttled(fn -> if password_valid?(password), do: :ok, else: {:error, :invalid} end)
+  end
+
+  # Runs one try at a secret under the throttle. The ticket is taken before
+  # `check` runs and counts as a wrong guess until `check` says otherwise,
+  # so a check that raises or never returns stays counted.
+  defp throttled(check) do
+    case Throttle.reserve() do
+      {:ok, ticket} ->
+        try do
+          result = check.()
+          if success?(result), do: Throttle.succeeded(ticket)
+          result
+        after
+          Throttle.finished(ticket)
+        end
+
+      {:wait, seconds} ->
+        {:error, {:wait, seconds}}
     end
   end
+
+  defp success?(:ok), do: true
+  defp success?({:ok, _device, _token}), do: true
+  defp success?(_result), do: false
 
   ## Devices
 
