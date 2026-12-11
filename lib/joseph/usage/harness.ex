@@ -20,6 +20,8 @@ defmodule Joseph.Usage.Harness do
     # The earliest time each source may be asked again, by source, as
     # ISO 8601 text.
     field :not_before, :map, default: %{}
+    # When each remote source was last asked, by source, as ISO 8601 text.
+    field :polled_at, :map, default: %{}
 
     timestamps(type: :utc_datetime_usec)
   end
