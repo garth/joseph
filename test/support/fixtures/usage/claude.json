@@ -1,0 +1,51 @@
+{
+  "numStartups": 12,
+  "oauthAccount": {
+    "accountUuid": "11111111-2222-3333-4444-555555555555",
+    "organizationUuid": "66666666-7777-8888-9999-000000000000",
+    "planDisplayName": "Ultra"
+  },
+  "cachedUsageUtilization": {
+    "fetchedAtMs": 1796961374029,
+    "accountUuid": "11111111-2222-3333-4444-555555555555",
+    "utilization": {
+      "five_hour": null,
+      "seven_day": {
+        "utilization": 62,
+        "utilization_precise": 61.5,
+        "resets_at": "2026-12-14T01:59:59.942876+00:00",
+        "limit_dollars": null,
+        "used_dollars": null,
+        "remaining_dollars": null,
+        "locked_reason": null
+      },
+      "seven_day_oauth_apps": null,
+      "seven_day_opus": null,
+      "seven_day_sonnet": null,
+      "extra_usage": {"is_enabled": false, "monthly_limit": null, "used_credits": null},
+      "limits": [
+        {
+          "kind": "weekly_all",
+          "group": "weekly",
+          "percent": 62,
+          "severity": "normal",
+          "resets_at": "2026-12-14T01:59:59.942876+00:00",
+          "scope": null,
+          "is_active": false,
+          "percent_precise": 61.5
+        },
+        {
+          "kind": "weekly_scoped",
+          "group": "weekly",
+          "percent": 99,
+          "severity": "critical",
+          "resets_at": "2026-12-14T01:59:59.943080+00:00",
+          "scope": {"model": {"id": null, "display_name": "Fable"}, "surface": null},
+          "is_active": true,
+          "percent_precise": 98.1
+        }
+      ],
+      "meter": {"show_from": 70, "warning": 75, "critical": 90}
+    }
+  }
+}

@@ -222,6 +222,13 @@ defmodule Joseph.Coordinator do
     says and ask what they want done. Tell the user in either case when the task had been \
     working for them.
 
+    When a turn_failed report has usage, the error was a limit of the plan the task runs on, \
+    and usage holds that plan's windows as get_usage gives them. If one that covers the \
+    task's model is at or near 100 per cent, carrying on fails again until the window \
+    resets: send the task nothing, tell the user which limit it is and when it resets, and \
+    ask whether to wait or to move the work to another harness or model. If none is near \
+    full, the error was most likely passing.
+
     A task_blocked report means a task is in a turn and its agent is waiting at a prompt in \
     its own terminal, which you cannot answer and send_to_task cannot reach. message is what \
     the agent's program said and screen is the end of its screen, where the prompt is. Tell \
@@ -391,7 +398,17 @@ defmodule Joseph.Coordinator do
     the choices are. A session keeps the harness, model and effort it was launched with. If \
     start_task answers ask because the session in that workspace has another harness, model or effort, tell the \
     user what that session runs with and ask whether to send the work to it as it is, with \
-    send_to_task, or to do something else.#{own_settings(session)}\
+    send_to_task, or to do something else.
+
+    Each harness runs on a plan with allowances that run out: the Claude subscription \
+    behind claude-code and the ChatGPT plan behind codex. get_usage says how much of each \
+    window is used, when it resets and how old the figure is, with a window of its own for a \
+    model that has its own limit. Look at it before you start a large task and whenever you \
+    choose a harness or a model with no rule to settle it, and prefer one with room left. \
+    When the harness or model the user or your guidance names is nearly used up, start \
+    nothing: say how it stands and when it resets, and ask. The figures are for the whole \
+    account, which other things use too, so they never say what one task cost.\
+    #{own_settings(session)}\
     """ <> guidance <> memory()
   end
 

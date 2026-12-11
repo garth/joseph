@@ -141,6 +141,11 @@ defmodule Joseph.Harness.ClaudeCodeTest do
     # ramp the scrolling up on top of it.
     assert settings["wheelScrollAccelerationEnabled"] == false
 
+    # The status line command saves what Claude Code passes it, the plan's
+    # limits among it, in the session's runtime folder.
+    assert %{"type" => "command", "command" => status_line} = settings["statusLine"]
+    assert status_line =~ Path.join(context.runtime_dir, "status-line.json")
+
     assert Map.keys(settings["hooks"]) ==
              ~w(Notification PermissionRequest PreToolUse SessionStart Stop StopFailure
                 UserPromptSubmit)

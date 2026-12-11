@@ -1,0 +1,29 @@
+{
+  "session_id": "e32291f7-caf8-444b-9ffe-f15770d07f2d",
+  "transcript_path": "/home/someone/.claude/projects/-work/e32291f7-caf8-444b-9ffe-f15770d07f2d.jsonl",
+  "cwd": "/work",
+  "effort": {"level": "medium"},
+  "model": {"id": "claude-haiku-5-5", "display_name": "Haiku 5.5"},
+  "workspace": {"current_dir": "/work", "project_dir": "/work", "added_dirs": []},
+  "version": "2.1.331",
+  "output_style": {"name": "default"},
+  "cost": {
+    "total_cost_usd": 0.01021909,
+    "total_duration_ms": 2452,
+    "total_api_duration_ms": 1888,
+    "total_lines_added": 0,
+    "total_lines_removed": 0
+  },
+  "context_window": {
+    "total_input_tokens": 71952,
+    "total_output_tokens": 4,
+    "context_window_size": 1000000,
+    "used_percentage": 7,
+    "remaining_percentage": 93
+  },
+  "exceeds_200k_tokens": false,
+  "rate_limits": {
+    "five_hour": {"used_percentage": 23.5, "resets_at": 1796990400},
+    "seven_day": {"used_percentage": 65, "resets_at": 1797213600}
+  }
+}

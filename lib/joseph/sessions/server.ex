@@ -1002,6 +1002,15 @@ defmodule Joseph.Sessions.Server do
       message: clip(failure.message)
     }
 
+    # A failure on a limit of the plan is kept, and the report says how
+    # the plan's windows stand, so that whoever reads it knows when to
+    # try again.
+    usage =
+      case Joseph.Usage.note_failure(state.session, failure) do
+        {:limit, %{} = usage} -> %{usage: usage}
+        _ -> %{}
+      end
+
     {event, state} =
       transact(state, fn state ->
         {_session, state} = change_status!(state, "idle", %{reason: "turn_failed"})
@@ -1012,7 +1021,7 @@ defmodule Joseph.Sessions.Server do
     if report? do
       Joseph.Tasks.report_turn_failed(
         state.session,
-        payload |> Map.delete(:action) |> Map.put(:times, times),
+        payload |> Map.delete(:action) |> Map.put(:times, times) |> Map.merge(usage),
         event.seq
       )
     end

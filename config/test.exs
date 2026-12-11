@@ -68,6 +68,9 @@ config :joseph, :workspaces, sweep_interval: nil
 # schedules themselves.
 config :joseph, :schedules, poll_interval: nil, tick: nil
 
+# Tests read the usage sources when they choose to.
+config :joseph, :usage, interval: nil
+
 # Tests never ask GitHub for a pull request. The test of the lookup puts a
 # script of its own here.
 config :joseph, :gh, false

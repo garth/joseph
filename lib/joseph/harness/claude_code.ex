@@ -419,10 +419,24 @@ defmodule Joseph.Harness.ClaudeCode do
     # moves. Claude Code would scroll up to six lines for a report that
     # comes soon after another, which made a trackpad run away, so its ramp
     # is turned off and it scrolls one line a report.
-    %{
+    status_line(context, %{
       hooks: Map.merge(hooks, dialog_hooks(context[:role])),
       wheelScrollAccelerationEnabled: false
-    }
+    })
+  end
+
+  # Claude Code passes the plan's limits to a status line command, and to
+  # nothing else. So every agent gets one that saves what it is passed in
+  # the session's runtime folder, where `Joseph.Usage.ClaudeCode` reads
+  # it, and prints nothing, so no status line is drawn. It takes the place
+  # of a status line in the user's own settings for these agents.
+  defp status_line(context, settings) do
+    if Joseph.Usage.enabled?() do
+      command = Joseph.Usage.ClaudeCode.status_line_command(context.runtime_dir)
+      Map.put(settings, :statusLine, %{type: "command", command: command})
+    else
+      settings
+    end
   end
 
   defp dialog_hooks(:coordinator), do: %{}

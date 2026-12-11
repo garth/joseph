@@ -303,6 +303,22 @@ How a Codex worker differs from a Claude Code one:
 
 Joseph on Codex runs in the `read-only` sandbox with approvals off, and with Codex's shell, web search, image, browser, app and subagent tools switched off, so its only tools are the server's. Codex still adds any MCP servers in your own `~/.codex/config.toml`, which a Joseph on Claude Code would not have, so keep that file free of servers you do not want Joseph to reach.
 
+### Plan usage
+
+Each harness runs on a plan whose allowances run out: Claude Code on the Claude subscription (a five-hour window, a weekly one and weekly limits for some models, such as Fable), and Codex on the ChatGPT plan (a five-hour window and a weekly one, shared by every Codex model). The **Usage** page (`/usage`, the chart icon in the header) shows how much of each window is used, when it resets, how old the figure is and where it came from. Joseph reads the same figures with its `get_usage` tool before it chooses a harness or a model for a large task, and a `turn_failed` report for a limit carries them, so Joseph can tell you when the window resets in place of sending the task on.
+
+The figures come from what the harnesses already have, as the user the server runs as. Nothing is set up, and the server never reads either account's credentials.
+
+| Source | Harness | What it gives | How far to trust it |
+| --- | --- | --- | --- |
+| Claude Code's status line | claude-code | The five-hour and weekly windows, each time an agent of the server's gets a reply. | Documented by Claude Code. The server gives its agents a status line command that saves what Claude Code passes it, so their own status line is not drawn. |
+| Claude Code's usage cache (`cachedUsageUtilization` in `~/.claude.json`) | claude-code | What `/usage` shows, with the limits for one model. | Undocumented. Claude Code refreshes it only now and then, so the age matters. A shape the server does not know gives nothing. |
+| Codex's app server (`account/rateLimits/read`) | codex | Both windows and the plan, asked for every ten minutes and soon after a limit is hit. It uses none of the allowance. | Published by Codex in its app server's schema, and marked experimental. |
+| Codex's session files | codex | The same, after each request a Codex agent makes. | Undocumented format. |
+| A limit that was hit | both | The message a turn stopped with. Claude Code's, such as `You've hit your Fable limit · resets Dec 13, 9pm (America/New_York)`, names the limit and its reset, and the server records that window as used up until then. Codex's gives no reset the server can place, so it only reads Codex's sources again. | The wording is not documented. A limit named for a model is taken to be weekly, which is what every such limit in the usage cache is. |
+
+The plans are shared with everything else you run on them, so the figures are for the whole account and say nothing about what one task used. Use only goes up until a window resets, so an old figure is the least that is used. `JOSEPH_USAGE=0` turns the tracking off, and agents then get no status line command.
+
 ### Progress of tasks
 
 A worker writes progress notes as it goes. The latest one of an open task is on its card on the front page and at the top of its page, and a note the worker marked as important has a flag there and in the task's log. A task that has been working for 15 minutes with no note shows "No progress note for 15 min" instead, counting up. At that point the server also reminds the worker, once, to write one. If another 15 minutes pass with nothing, Joseph is told, looks at what the task is doing and gives you a line. A task that has gone quiet altogether is reported as stalled instead, never as both.
@@ -667,6 +683,7 @@ In each case the run is in the log and on the Schedules page, and the next run c
 | `/sessions/<id>` | One session's page: its terminal, log and files. Joseph's own session has one too. |
 | `/schedules` | The schedules. |
 | `/memory` | What Joseph remembers, for itself and for each repository. |
+| `/usage` | How much of each plan's allowance is used, for Claude Code and Codex. See [Plan usage](#plan-usage). |
 | `/settings` | Notifications, the password, harness, model and effort, how much you hear of tasks' progress, the memory switch, and logged-in browsers. |
 | `/login` | The login page. |
 | `/files/<session id>/<file>` | A file a task put out. |
@@ -724,6 +741,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_COORDINATOR` | `0` stops Joseph's agent from starting with the server. The variable keeps an earlier name for Joseph. |
 | `JOSEPH_CODEX` | `0` or `false` never offers Codex as a harness. Otherwise it is offered when `codex` is on the `PATH` or `JOSEPH_CODEX_COMMAND` names it. |
 | `JOSEPH_CODEX_COMMAND` | The Codex command. |
+| `JOSEPH_USAGE` | `0` or `false` turns off the tracking of plan usage: nothing is read and Claude Code agents get no status line command. On by default. See [Plan usage](#plan-usage). |
 | `JOSEPH_CODEX_MODELS`, `JOSEPH_CODEX_EFFORTS` | The models and effort levels a Codex session may ask for, separated by commas. Without them, those Codex's catalogue lists. |
 | `JOSEPH_CODEX_SANDBOX`, `JOSEPH_CODEX_APPROVAL_POLICY`, `JOSEPH_CODEX_APPROVALS_REVIEWER` | How Codex workers run: `workspace-write`, `on-request` and `auto_review` by default. `default` leaves one to Codex's own configuration. |
 

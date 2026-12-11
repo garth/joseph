@@ -52,11 +52,19 @@ defmodule Joseph.FailedAndBlockedTurnTest do
       assert report["type"] == "turn_failed"
       assert report["task"] == %{"id" => task.id, "name" => "ci-failures"}
 
-      assert report["payload"] == %{
+      # The error is a limit of the plan, so the report says how the plan's
+      # windows stand and the failure is kept as a hit.
+      assert %{"usage" => usage} = report["payload"]
+
+      assert Map.delete(report["payload"], "usage") == %{
                "error" => "rate_limit",
                "message" => "API Error: Rate limit reached",
                "times" => 1
              }
+
+      assert %{"harness" => "claude-code", "windows" => [], "recent_limit_hits" => [hit]} = usage
+      assert %{"task" => "ci-failures", "message" => "API Error: Rate limit reached"} = hit
+      assert hit["task_id"] == task.id
 
       assert %Session{status: "idle", attention: "turn_failed"} = Sessions.get_session(task.id)
       assert [payload] = events(task, "turn_failed")

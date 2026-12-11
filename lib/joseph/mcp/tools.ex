@@ -408,6 +408,35 @@ defmodule Joseph.MCP.Tools do
       inputSchema: %{type: "object", properties: %{}}
     },
     %{
+      name: "get_usage",
+      roles: [:coordinator, :ops],
+      description:
+        "How much of each plan's allowance is used: the Claude subscription behind the " <>
+          "claude-code harness and the ChatGPT plan behind codex. Each harness has " <>
+          "windows, such as five_hour and seven_day, and a window with a model is a " <>
+          "limit for that model alone. A window gives used_percent and left_percent, " <>
+          "when it resets, when the figure was taken (observed_at, age_minutes) and " <>
+          "its source; sources says what each source is and how far to trust it. Use " <>
+          "only rises until a window resets, so an old figure is the least that is " <>
+          "used. A window that is not listed has no figure: it is not known to be " <>
+          "free. recent_limit_hits are turns that failed on a limit in the last week. " <>
+          "Look before you start a large task or choose a harness or model for it, and " <>
+          "after a turn_failed report that names a limit, to see when the window " <>
+          "resets. The plans are shared with whatever else the user runs on them, so " <>
+          "the figures say nothing about what one task used. refresh reads every " <>
+          "source again first, which takes a few seconds; without it you get what the " <>
+          "server last read, which is at most a few minutes old.",
+      inputSchema: %{
+        type: "object",
+        properties: %{
+          refresh: %{
+            type: "boolean",
+            description: "True reads every source again before answering."
+          }
+        }
+      }
+    },
+    %{
       name: "list_artefacts",
       roles: [:coordinator],
       description:
@@ -692,6 +721,11 @@ defmodule Joseph.MCP.Tools do
 
   defp run(_caller, "list_repos", _args), do: {:ok, {:repos, Workspaces.repos()}}
 
+  defp run(_caller, "get_usage", args) do
+    if args["refresh"] == true, do: Joseph.Usage.refresh()
+    {:ok, {:usage, Joseph.Usage.for_agent()}}
+  end
+
   defp run(caller, "promote_workspace", args),
     do: Tasks.promote_workspace(caller, args["task_id"], args["name"])
 
@@ -780,6 +814,7 @@ defmodule Joseph.MCP.Tools do
   defp result({:ok, {:schedules, result}}), do: {:ok, result}
   defp result({:ok, {:memory, text}}), do: {:ok, %{result: text}}
   defp result({:ok, {:repos, repos}}), do: {:ok, %{repos: Enum.map(repos, &repo/1)}}
+  defp result({:ok, {:usage, usage}}), do: {:ok, usage}
 
   defp result({:ok, {:artefacts, artefacts}}),
     do: {:ok, %{artefacts: Enum.map(artefacts, &artefact/1)}}

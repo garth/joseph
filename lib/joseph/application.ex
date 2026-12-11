@@ -29,7 +29,8 @@ defmodule Joseph.Application do
       {Joseph.MCP.Server, socket: Joseph.MCP.socket_path()}
     ]
 
-    children = children ++ sweeper() ++ notifier() ++ scheduler() ++ [JosephWeb.Endpoint]
+    children =
+      children ++ sweeper() ++ notifier() ++ scheduler() ++ usage() ++ [JosephWeb.Endpoint]
 
     # See https://hexdocs.pm/elixir/Supervisor.html
     # for other strategies and supported options
@@ -72,6 +73,22 @@ defmodule Joseph.Application do
         |> Application.get_env(:schedules, [])
         |> Keyword.get(:poll_interval, :timer.seconds(5))
     ]
+  end
+
+  # The usage sources are read this often. Tests read them when they
+  # choose to.
+  defp usage do
+    config = Application.get_env(:joseph, :usage, [])
+
+    case Keyword.get(config, :interval, :timer.minutes(1)) do
+      nil ->
+        []
+
+      interval ->
+        if Joseph.Usage.enabled?(),
+          do: [{Joseph.Usage.Collector, Keyword.put(config, :interval, interval)}],
+          else: []
+    end
   end
 
   defp sweeper do
