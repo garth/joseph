@@ -129,6 +129,7 @@ defmodule Joseph.Harness.CodexTest do
 
     assert config["hooks.SessionStart"] =~ "signal ready"
     assert config["hooks.UserPromptSubmit"] =~ "signal turn_started"
+    assert config["hooks.PostCompact"] =~ "signal compacted"
     assert config["hooks.PermissionRequest"] =~ "'/opt/joseph/bin/joseph' permission"
     assert config["hooks.PostModelRequest"] =~ "async = true"
     # The working directory is trusted, and nothing else: not the folder

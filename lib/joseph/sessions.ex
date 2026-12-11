@@ -302,6 +302,53 @@ defmodule Joseph.Sessions do
   @doc "Cancels a session and every input still in its queue."
   def cancel(session_id, meta \\ %{}), do: call(session_id, {:cancel, meta})
 
+  @doc """
+  Asks the session's agent to compact its conversation in its harness,
+  keeping a summary in place of the history (see
+  `Joseph.Harness.compact/2`). An agent in the middle of a turn compacts
+  when the turn ends, before its next input. `meta` takes `:sender`,
+  `:device`, `:idempotency_key` and `:instructions`, what the summary
+  should keep.
+
+  Returns `{:ok, :running}` once the compaction has begun, `{:ok, :queued}`
+  while it waits for the turn to end (also when one was asked for
+  already), `{:error, :not_supported}` for a harness that cannot compact
+  and `{:error, {:closed, status}}` for a session that has ended. The log
+  gets `compact_requested`, then `compact_started`, then `compacted` or
+  `compact_failed`.
+  """
+  def compact(session_id, meta \\ %{}), do: call(session_id, {:compact, meta})
+
+  @doc """
+  Where the session's last compaction asked for stands, from its log:
+  `{:queued, requested}` while it waits for the agent,
+  `{:running, requested, started}` while the agent compacts, and `nil`
+  when none is under way. The events are the `compact_requested` and
+  `compact_started` ones.
+  """
+  def compact_state(session_id) do
+    events =
+      Repo.all(
+        from e in Event,
+          where:
+            e.session_id == ^session_id and
+              e.type in ["compact_requested", "compact_started", "compacted", "compact_failed"],
+          order_by: [desc: e.seq],
+          limit: 2
+      )
+
+    case events do
+      [%Event{type: "compact_requested"} = requested | _] ->
+        {:queued, requested}
+
+      [%Event{type: "compact_started"} = started, %Event{type: "compact_requested"} = requested] ->
+        {:running, requested, started}
+
+      _ ->
+        nil
+    end
+  end
+
   @doc "Archives a completed, failed or cancelled session."
   def archive(session_id, meta \\ %{}), do: call(session_id, {:archive, meta})
 

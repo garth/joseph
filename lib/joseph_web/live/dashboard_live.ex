@@ -281,6 +281,30 @@ defmodule JosephWeb.DashboardLive do
               >
                 {settings_label(@coordinator)}
               </span>
+              <%!-- Compacting keeps the thread and drops the bulk, so it sits
+              beside the reset, which drops everything. When it cannot be
+              done the button stays and says why when pressed, which a
+              disabled button could not do on a phone. --%>
+              <button
+                :if={@coordinator}
+                type="button"
+                id="compact-conversation"
+                phx-click="compact_conversation"
+                data-confirm={
+                  !@compact_blocked &&
+                    "Compact the conversation? Joseph keeps a summary of it and forgets the details, so each reply is faster and cheaper. Tasks are not affected. If Joseph is working, this waits until it finishes."
+                }
+                aria-disabled={@compact_blocked && "true"}
+                aria-label="Compact conversation"
+                title={
+                  @compact_blocked ||
+                    "Summarise the conversation so far to make Joseph faster and cheaper"
+                }
+                class={["ml-auto aria-disabled:opacity-50", header_button_class()]}
+              >
+                <.icon name="hero-arrows-pointing-in-mini" class="size-5 sm:size-4" />
+                <span class="hidden sm:inline">Compact</span>
+              </button>
               <button
                 :if={@coordinator}
                 type="button"
@@ -289,7 +313,7 @@ defmodule JosephWeb.DashboardLive do
                 data-confirm="Reset the conversation? Joseph will not remember this one. Tasks carry on."
                 aria-label="Reset conversation"
                 title="Reset conversation"
-                class={["ml-auto", header_button_class()]}
+                class={header_button_class()}
               >
                 <.icon name="hero-arrow-path-mini" class="size-5 sm:size-4" />
                 <span class="hidden sm:inline">Reset conversation</span>
@@ -369,8 +393,34 @@ defmodule JosephWeb.DashboardLive do
               :for={{id, message} <- @streams.messages}
               id={id}
               data-own={message.who == :user}
-              class={["flex", message.who == :user && "justify-end"]}
+              class={[
+                "flex",
+                message.who == :user && "justify-end",
+                message.who == :marker && "justify-center"
+              ]}
             >
+              <%!-- Where Joseph's memory of the conversation was summarised,
+              or a compaction that did not happen. The messages above it stay:
+              they come from the log, not from Joseph's context. --%>
+              <p
+                :if={message.who == :marker}
+                id={"#{id}-marker"}
+                data-marker={message.kind}
+                class="glass-chip flex max-w-[90%] items-center gap-1.5 rounded-full px-3 py-1 text-[11px] text-ink-muted"
+              >
+                <.icon
+                  :if={message.kind == :compacted}
+                  name="hero-arrows-pointing-in-micro"
+                  class="size-3.5 shrink-0"
+                />
+                <.icon
+                  :if={message.kind == :compact_failed}
+                  name="hero-exclamation-triangle-micro"
+                  class="size-3.5 shrink-0 text-warning"
+                />
+                <span>{message.text}</span>
+                <.clock id={"#{id}-at"} at={message.at} class="shrink-0" />
+              </p>
               <%!-- A message from Joseph has its right edge in the colour of
               the project it is about, as wide as a task card's, and the
               project's name above it. Its four corners are alike. It is
@@ -381,6 +431,7 @@ defmodule JosephWeb.DashboardLive do
               message is in the accent. On a phone a message may take nine
               tenths of the screen's width. --%>
               <div
+                :if={message.who != :marker}
                 data-projects={message.who == :joseph && Enum.join(message.projects, " ")}
                 style={project_bar_style(message.projects)}
                 class={[
@@ -462,7 +513,7 @@ defmodule JosephWeb.DashboardLive do
               class="under-float glass flex items-center gap-2 rounded-full px-3 py-1 text-xs text-ink-muted"
             >
               <span class="size-1.5 rounded-full bg-info motion-safe:animate-pulse" />
-              {if @coordinator.status == "starting", do: "Starting", else: "Working"}
+              {busy_label(@coordinator.status, @compact_state)}
             </div>
 
             <div :if={!@coordinator} id="coordinator-missing" class="glass p-4">
@@ -1338,6 +1389,28 @@ defmodule JosephWeb.DashboardLive do
     {:noreply, load_coordinator(socket)}
   end
 
+  def handle_event("compact_conversation", _params, socket) do
+    socket =
+      case socket.assigns.compact_blocked do
+        nil ->
+          case Coordinator.compact(%{device: socket.assigns.current_device.id}) do
+            {:ok, :queued} ->
+              put_flash(socket, :info, "Joseph will compact the conversation when it finishes.")
+
+            {:ok, :running} ->
+              socket
+
+            {:error, reason} ->
+              put_flash(socket, :error, "Not compacted: #{compact_refusal(reason)}")
+          end
+
+        reason ->
+          put_flash(socket, :info, reason)
+      end
+
+    {:noreply, load_compact(socket)}
+  end
+
   def handle_event("start_coordinator", _params, socket) do
     socket =
       case Coordinator.ensure_started() do
@@ -1382,6 +1455,8 @@ defmodule JosephWeb.DashboardLive do
     {:noreply, socket}
   end
 
+  @compact_events ~w(compact_requested compact_started compacted compact_failed)
+
   # A new session for Joseph replaces the conversation; events of the current one
   # add to it.
   defp coordinator_event(socket, %{type: "session_created", payload: %{"kind" => "coordinator"}}),
@@ -1410,9 +1485,12 @@ defmodule JosephWeb.DashboardLive do
             else: update(socket, :hidden_count, &(&1 + 1))
       end
 
-    if event.type in ["status_changed", "settings_in_use"],
-      do: load_coordinator(socket, false),
-      else: socket
+    socket =
+      if event.type in ["status_changed", "settings_in_use"],
+        do: load_coordinator(socket, false),
+        else: socket
+
+    if event.type in @compact_events, do: load_compact(socket), else: socket
   end
 
   defp coordinator_event(socket, _event), do: socket
@@ -1619,10 +1697,45 @@ defmodule JosephWeb.DashboardLive do
     |> JS.pop_focus()
   end
 
+  # Where a compaction of Joseph's conversation stands (`nil`, `:queued` or
+  # `:running`), and why the compact button cannot be used now, or `nil`.
+  defp load_compact(socket) do
+    coordinator = socket.assigns[:coordinator]
+
+    compact_state =
+      case coordinator && Sessions.compact_state(coordinator.id) do
+        {:queued, _requested} -> :queued
+        {:running, _requested, _started} -> :running
+        _ -> nil
+      end
+
+    blocked =
+      case compact_state do
+        :queued -> "Joseph will compact the conversation when it finishes what it is doing."
+        :running -> "Joseph is compacting the conversation."
+        nil -> Coordinator.compact_unavailable(coordinator)
+      end
+
+    socket
+    |> assign(:compact_state, compact_state)
+    |> assign(:compact_blocked, blocked)
+  end
+
+  defp compact_refusal(:not_supported), do: "Joseph's harness cannot compact a conversation."
+  defp compact_refusal(:no_session), do: "Joseph is not running."
+  defp compact_refusal({:closed, _status}), do: "Joseph is not running."
+  defp compact_refusal(reason), do: inspect(reason)
+
+  # What the line under the conversation says while Joseph is busy.
+  defp busy_label("starting", _compact), do: "Starting"
+  defp busy_label(_status, :running), do: "Compacting"
+  defp busy_label(_status, :queued), do: "Working, then compacting"
+  defp busy_label(_status, _compact), do: "Working"
+
   defp load_coordinator(socket, reset_messages? \\ true) do
     coordinator = Sessions.coordinator()
 
-    socket = assign(socket, :coordinator, coordinator)
+    socket = socket |> assign(:coordinator, coordinator) |> load_compact()
 
     cond do
       not reset_messages? ->
@@ -1698,7 +1811,44 @@ defmodule JosephWeb.DashboardLive do
       reaction: reaction(reactions, event)
     }
 
+  defp message(%{type: "compacted"} = event, _reactions) do
+    text =
+      if payload(event, "trigger") == "auto",
+        do: "Joseph's harness compacted the conversation",
+        else: "Conversation compacted"
+
+    marker(event, :compacted, text)
+  end
+
+  defp message(%{type: "compact_failed"} = event, _reactions) do
+    text =
+      case {payload(event, "reason"), payload(event, "message")} do
+        {"timeout", _} -> "Compacting took too long and was given up"
+        {"interrupted", _} -> "Compacting was interrupted"
+        {_reason, ""} -> "The conversation was not compacted"
+        {_reason, message} -> "The conversation was not compacted: #{message}"
+      end
+
+    marker(event, :compact_failed, text)
+  end
+
   defp message(_event, _reactions), do: nil
+
+  # A line across the conversation, not a message from anyone.
+  defp marker(event, kind, text) do
+    %{
+      id: event.seq,
+      who: :marker,
+      kind: kind,
+      text: text,
+      attachments: [],
+      at: event.inserted_at,
+      projects: [],
+      tasks: [],
+      options: [],
+      reaction: nil
+    }
+  end
 
   defp reaction(reactions, event), do: get_in(reactions, [event.seq, :emoji])
 

@@ -56,6 +56,17 @@ defmodule Joseph.Harness.Fake do
   @impl true
   def interrupt(session), do: record(:interrupt, session, nil)
 
+  # The compaction ends when the test sends the `compacted` signal, as the
+  # harness's hook would.
+  @impl true
+  def compact(session, instructions), do: record(:compact, session, instructions)
+
+  @doc "Sets what `compact_failure/2` finds: why a compaction was turned down, or `nil`."
+  def refuses_compact(message), do: put(:compact_failure, message)
+
+  @impl true
+  def compact_failure(_session, _since), do: config()[:compact_failure]
+
   @impl true
   def stop(session) do
     record(:stop, session, nil)

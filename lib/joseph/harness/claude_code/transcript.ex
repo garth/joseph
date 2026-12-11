@@ -103,6 +103,80 @@ defmodule Joseph.Harness.ClaudeCode.Transcript do
     end
   end
 
+  # How much of the end of a transcript is searched for a refused compaction.
+  @compact_tail 256 * 1024
+
+  @doc """
+  What Claude Code said when it turned down a `/compact` run at or after
+  `since`, or `nil`. A refusal is written as `type: "system"` with
+  `subtype: "local_command"`, `commandRun.command` of `compact` and the
+  text in `<local-command-stdout>` or `<local-command-stderr>`. A
+  compaction that worked writes its output as a `user` entry instead,
+  after a `compact_boundary`, so it is not taken for a refusal.
+  """
+  def compact_failure(%Session{} = session, %DateTime{} = since) do
+    with {:ok, path} <- path(session),
+         {:ok, %File.Stat{size: size}} <- File.stat(path),
+         {:ok, tail} <- read_tail(path, size) do
+      tail
+      |> String.split("\n", trim: true)
+      |> Enum.filter(&String.contains?(&1, ~s("local_command")))
+      |> Enum.flat_map(fn line ->
+        case Jason.decode(line) do
+          {:ok, entry} -> [entry]
+          _ -> []
+        end
+      end)
+      |> Enum.filter(&refused_compact?(&1, since))
+      |> List.last()
+      |> case do
+        nil -> nil
+        entry -> command_output(entry["content"])
+      end
+    else
+      _ -> nil
+    end
+  end
+
+  defp read_tail(path, size) do
+    File.open(path, [:read, :binary], fn file ->
+      case :file.pread(file, max(size - @compact_tail, 0), @compact_tail) do
+        {:ok, data} when is_binary(data) -> data
+        _ -> ""
+      end
+    end)
+  end
+
+  defp refused_compact?(
+         %{
+           "type" => "system",
+           "subtype" => "local_command",
+           "commandRun" => %{"command" => "compact"},
+           "timestamp" => timestamp
+         },
+         since
+       )
+       when is_binary(timestamp) do
+    case DateTime.from_iso8601(timestamp) do
+      {:ok, at, _offset} -> DateTime.compare(at, since) != :lt
+      _ -> false
+    end
+  end
+
+  defp refused_compact?(_entry, _since), do: false
+
+  defp command_output(content) when is_binary(content) do
+    text =
+      content
+      |> String.replace(~r/<\/?local-command-(stdout|stderr)>/, "")
+      |> String.replace(~r/\e\[[0-9;]*m/, "")
+      |> String.trim()
+
+    if text == "", do: "Claude Code did not compact the conversation.", else: text
+  end
+
+  defp command_output(_content), do: "Claude Code did not compact the conversation."
+
   @doc "The folder Claude Code keeps its transcripts under."
   def projects_dir do
     config = Application.get_env(:joseph, Joseph.Harness.ClaudeCode, [])

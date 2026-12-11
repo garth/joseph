@@ -142,8 +142,11 @@ defmodule Joseph.Harness.ClaudeCodeTest do
     assert settings["wheelScrollAccelerationEnabled"] == false
 
     assert Map.keys(settings["hooks"]) ==
-             ~w(Notification PermissionRequest PreToolUse SessionStart Stop StopFailure
-                UserPromptSubmit)
+             ~w(Notification PermissionRequest PostCompact PreToolUse SessionStart Stop
+                StopFailure UserPromptSubmit)
+
+    assert [%{"hooks" => [%{"command" => "'/opt/joseph/bin/joseph' signal compacted"}]}] =
+             settings["hooks"]["PostCompact"]
 
     assert [%{"hooks" => [%{"command" => "'/opt/joseph/bin/joseph' signal turn_failed"}]}] =
              settings["hooks"]["StopFailure"]
@@ -476,6 +479,31 @@ defmodule Joseph.Harness.ClaudeCodeTest do
 
     test "is an error when the agent has gone", %{session: session} do
       assert {:error, {:tmux, _}} = ClaudeCode.interject(session, "anyone there?")
+    end
+  end
+
+  describe "compact/2" do
+    test "types /compact with the instructions on one line", %{dir: dir} = context do
+      start_showing(@working, context)
+
+      assert :ok = ClaudeCode.compact(context.session, "Keep the tasks.\nAnd the questions.")
+      typed = "/compact Keep the tasks. And the questions.\n"
+      assert typed(dir, typed) == typed
+    end
+
+    test "types /compact alone without instructions", %{dir: dir} = context do
+      start_showing(@working, context)
+
+      assert :ok = ClaudeCode.compact(context.session, nil)
+      assert typed(dir, "/compact\n") == "/compact\n"
+    end
+
+    test "types nothing while a dialog is showing", %{dir: dir} = context do
+      start_showing(@permission_prompt, context)
+
+      assert {:error, {:not_at_prompt, :dialog}} = ClaudeCode.compact(context.session, nil)
+      Process.sleep(500)
+      assert File.read!(Path.join(dir, "input")) == ""
     end
   end
 

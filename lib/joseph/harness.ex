@@ -218,8 +218,8 @@ defmodule Joseph.Harness do
   @doc """
   What a signal from the harness means to the server. A harness's hooks
   can send signals of its own, and this turns one into a signal the
-  server knows (`ready`, `turn_started`, `turn_ended`, `turn_failed` or
-  `notification`) with its data, or drops it with `:ignore`. Without this
+  server knows (`ready`, `turn_started`, `turn_ended`, `turn_failed`,
+  `notification` or `compacted`) with its data, or drops it with `:ignore`. Without this
   callback every signal is taken as it comes.
   """
   @callback signal(Session.t(), event :: String.t(), data :: map() | nil) ::
@@ -241,7 +241,26 @@ defmodule Joseph.Harness do
   """
   @callback worker_instructions(Session.t(), instructions :: String.t()) :: String.t()
 
+  @doc """
+  Asks the agent, which is waiting for its next message, to compact its
+  conversation: to swap its history for a summary in the same session.
+  `instructions` say what the summary should keep, for a harness that
+  takes them; one that does not ignores them. The harness signals
+  `compacted` when it has finished. A harness without this callback
+  cannot be asked to compact.
+  """
+  @callback compact(Session.t(), instructions :: String.t() | nil) :: :ok | {:error, term()}
+
+  @doc """
+  Why a compaction asked for at `since` did not happen, when the harness
+  turned it down without a signal (for want of anything to compact, for
+  example), or `nil` while nothing says so.
+  """
+  @callback compact_failure(Session.t(), since :: DateTime.t()) :: String.t() | nil
+
   @optional_callbacks options: 0,
+                      compact: 2,
+                      compact_failure: 2,
                       worker_instructions: 2,
                       signal: 3,
                       native_session_id: 2,
@@ -402,6 +421,41 @@ defmodule Joseph.Harness do
       adapter.signal(session, event, data)
     else
       _ -> {:ok, event, data}
+    end
+  end
+
+  @doc "Whether the harness named `name` can compact a conversation on request."
+  def compact?(name) do
+    case fetch(name) do
+      {:ok, adapter} -> exports?(adapter, :compact, 2)
+      :error -> false
+    end
+  end
+
+  @doc """
+  Asks the session's agent to compact its conversation. See the
+  `compact/2` callback. `{:error, :not_supported}` for a harness that
+  cannot.
+  """
+  def compact(%Session{harness: harness} = session, instructions) do
+    with {:ok, adapter} <- fetch(harness),
+         true <- exports?(adapter, :compact, 2) do
+      adapter.compact(session, instructions)
+    else
+      _ -> {:error, :not_supported}
+    end
+  end
+
+  @doc """
+  Why a compaction asked for at `since` did not happen, as far as the
+  harness can tell without a signal, or `nil`.
+  """
+  def compact_failure(%Session{harness: harness} = session, %DateTime{} = since) do
+    with {:ok, adapter} <- fetch(harness),
+         true <- exports?(adapter, :compact_failure, 2) do
+      text(adapter.compact_failure(session, since))
+    else
+      _ -> nil
     end
   end
 

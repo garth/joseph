@@ -12,8 +12,8 @@ defmodule Joseph.Harness.Codex do
       the environment tmux starts Codex with, so the token is never on a
       command line
     * hooks that run `joseph signal` at turn boundaries: `SessionStart`
-      (`ready`), `UserPromptSubmit` (`turn_started`) and `Stop`
-      (`turn_ended`), and `PermissionRequest`, which runs
+      (`ready`), `UserPromptSubmit` (`turn_started`), `Stop`
+      (`turn_ended`) and `PostCompact` (`compacted`), and `PermissionRequest`, which runs
       `joseph permission` as Claude Code's hook of that name does.
       Codex runs hooks it has not been told to trust only with
       `--dangerously-bypass-hook-trust`, so the adapter passes that flag
@@ -100,7 +100,8 @@ defmodule Joseph.Harness.Codex do
   @hooks %{
     "SessionStart" => "ready",
     "UserPromptSubmit" => "turn_started",
-    "Stop" => "turn_ended"
+    "Stop" => "turn_ended",
+    "PostCompact" => "compacted"
   }
 
   # Codex's own tools that Joseph's agent is not given.
@@ -199,6 +200,24 @@ defmodule Joseph.Harness.Codex do
         case Screen.state(screen) do
           :prompt -> send(session, input)
           other -> {:hold, other}
+        end
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  # Codex's `/compact` takes no instructions: text after it is sent to the
+  # model as an ordinary message. So the command goes alone, at the empty
+  # prompt only. It runs no `UserPromptSubmit` or `Stop`, and the
+  # `PostCompact` hook says it is done.
+  @impl true
+  def compact(session, _instructions) do
+    case Tmux.capture(session, escapes: true) do
+      {:ok, screen} ->
+        case Screen.state(screen) do
+          :prompt -> send(session, "/compact")
+          other -> {:error, {:not_at_prompt, other}}
         end
 
       {:error, reason} ->
