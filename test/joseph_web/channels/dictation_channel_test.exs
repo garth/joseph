@@ -494,6 +494,49 @@ defmodule JosephWeb.DictationChannelTest do
       assert_push "final", %{text: "done"}, 2000
     end
 
+    test "logs why the page stopped, with event names and times only", %{
+      socket: socket,
+      device: device
+    } do
+      # Tests log warnings only; this one needs the info line.
+      level = Logger.level()
+      Logger.configure(level: :info)
+      on_exit(fn -> Logger.configure(level: level) end)
+
+      whisper_stub("done", fn _n -> "live" end)
+      {:ok, _reply, channel} = start(socket, device)
+      frames = frames(tone(1))
+      send_frames(channel, frames)
+
+      log =
+        ExUnit.CaptureLog.capture_log([level: :info], fn ->
+          push(channel, "stopping", %{
+            "why" => "release",
+            "trace" => ["start@0", "pointercancel@3764", "said words here@5", "touchend@9000"]
+          })
+
+          push(channel, "stop", %{"last" => length(frames) - 1})
+          assert_push "final", %{text: "done"}, 2000
+        end)
+
+      assert log =~ "Dictation stopped by the page: why=release audio=1.0s"
+      assert log =~ "trace=start@0 pointercancel@3764 touchend@9000"
+      refute log =~ "said words"
+
+      # Anything that is not a short name is dropped.
+      log =
+        ExUnit.CaptureLog.capture_log([level: :info], fn ->
+          {:ok, _reply, channel} = start(socket, device)
+          send_frames(channel, frames)
+          push(channel, "stopping", %{"why" => "Hello there", "trace" => "start@0"})
+          push(channel, "stop", %{"last" => length(frames) - 1})
+          assert_push "final", _, 2000
+        end)
+
+      assert log =~ ~r/why=\? audio=1\.0s trace=$/m
+      refute log =~ "Hello"
+    end
+
     test "silence asks the live engine nothing", %{socket: socket, device: device} do
       whisper_stub("", fn _n -> "never" end)
       {:ok, _reply, channel} = start(socket, device)

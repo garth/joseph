@@ -5,7 +5,10 @@
 // text arrives.
 //
 // A tap starts dictation and a second tap stops it. Holding the button
-// for longer than HOLD_MS is push-to-talk: letting go stops it.
+// for longer than HOLD_MS is push-to-talk: letting go stops it. A press
+// the browser cancels is not a letting go: on Android, Chrome seems to
+// end a hold after a few seconds with the finger still down
+// (assets/js/press.js).
 // Escape, or a tap while it transcribes, throws the dictation away.
 //
 // On a touch screen a panel over the box says which of the two it is
@@ -39,6 +42,7 @@ import {WORKLET} from "./capture_worklet.js"
 import {inApp} from "./android.js"
 import {follow, intact, replace, undo, retyped} from "./segment.js"
 import {panelText} from "./dictation_panel.js"
+import {pressEnd} from "./press.js"
 import {accept, render as renderLive, clear as clearLive} from "./live_text.js"
 
 const HOLD_MS = 300
@@ -50,6 +54,8 @@ const FLUSH_MS = 500
 const AUDIO_START_MS = 1500
 // How long the raw text waits for its corrections.
 const CORRECTIONS_MS = 20000
+// How many of the latest events a stop reports.
+const TRACE_MAX = 24
 
 let workletUrl = null
 const worklet = () =>
@@ -154,9 +160,11 @@ export const Dictation = {
     // A long press is push-to-talk, not a request to select or copy.
     this.button.addEventListener("contextmenu", event => event.preventDefault())
     this.button.addEventListener("pointerdown", event => {
+      this.note("pointerdown")
       if (event.button !== 0) return
       this.pressedAt = performance.now()
       this.startedByPress = false
+      this.liftPending = false
       this.stopWhenListening = false
       if (this.state === "idle" || this.state === "error") {
         this.startedByPress = true
@@ -171,28 +179,52 @@ export const Dictation = {
         })
       }
     })
-    const released = () => {
+    const ended = (kind, event) => {
+      this.note(event.type)
       // On a touch screen only the end of a press lets audio start.
       this.resumeAudio()
-      const held = this.pressedAt && performance.now() - this.pressedAt > HOLD_MS
-      this.pressedAt = null
-      if (!this.startedByPress) return
-      if (held) {
-        if (this.state === "listening") {
-          rememberHeld()
-          this.stop()
-        } else if (this.state === "starting") {
-          // Let go before the microphone opened: it stops once it has.
-          this.stopWhenListening = true
-        }
-      } else if (this.mode === "pressed") {
-        this.mode = "tap"
+      // A touch that ends after its pointer did, as every one does, is
+      // already dealt with; only one whose pointer was cancelled is not.
+      if (kind === "lift" && !this.liftPending) return
+      const held = Boolean(this.pressedAt) && performance.now() - this.pressedAt > HOLD_MS
+      const {action, mode, waitForLift} = pressEnd({
+        kind,
+        held,
+        state: this.state,
+        mode: this.mode,
+        startedByPress: this.startedByPress,
+      })
+      // After a cancel the finger is still down, and the press goes on.
+      if (!waitForLift) this.pressedAt = null
+      this.liftPending = waitForLift
+      if (mode !== this.mode) {
+        this.mode = mode
         this.updatePanel()
       }
+      if (action === "stop") {
+        rememberHeld()
+        this.stop(kind === "lift" ? "lift" : "release")
+      } else if (action === "stopWhenListening") {
+        this.stopWhenListening = true
+      }
     }
-    this.button.addEventListener("pointerup", released)
-    // The browser took the press over (a gesture): a hold ends there too.
-    this.button.addEventListener("pointercancel", released)
+    this.button.addEventListener("pointerup", event => ended("up", event))
+    // The browser took the pointer away. Chrome on Android seems to do this
+    // a few seconds into a hold while the finger is still down, so it is not
+    // a release: the recording goes on, and the finger leaving the screen
+    // (touchend, which still comes) ends it. If that does not come either,
+    // the panel says to tap to stop.
+    this.button.addEventListener("pointercancel", event => ended("cancel", event))
+    this.button.addEventListener("touchend", event => ended("lift", event), {passive: true})
+    this.button.addEventListener(
+      "touchcancel",
+      event => {
+        this.note(event.type)
+        this.liftPending = false
+        this.pressedAt = null
+      },
+      {passive: true}
+    )
 
     if (this.panel) {
       this.panelStop = this.panel.querySelector("[data-dictation-panel-stop]")
@@ -206,18 +238,20 @@ export const Dictation = {
       })
       this.panelStop.addEventListener("click", () => {
         this.resumeAudio()
+        this.note("panel-click")
         if (this.panelStop.dataset.stop !== "true") return
-        if (this.state === "listening") this.stop()
+        if (this.state === "listening") this.stop("panel")
         else if (this.state === "starting") this.cancel("Dictation cancelled")
       })
     }
     this.button.addEventListener("click", () => {
+      this.note("click")
       this.resumeAudio()
       if (this.startedByPress) {
         this.startedByPress = false
         return
       }
-      if (this.state === "listening") this.stop()
+      if (this.state === "listening") this.stop("button")
       else if (this.state === "starting" || this.state === "transcribing") this.cancel("Dictation cancelled")
       else if (this.state === "idle" || this.state === "error") {
         // From the keyboard, or a click with no press before it.
@@ -239,7 +273,8 @@ export const Dictation = {
     // A phone stops the microphone when the page goes to the background:
     // what was said so far is transcribed.
     this.hidden = () => {
-      if (document.visibilityState === "hidden" && touch() && this.state === "listening") this.stop()
+      this.note(`visibility-${document.visibilityState}`)
+      if (document.visibilityState === "hidden" && touch() && this.state === "listening") this.stop("hidden")
     }
     document.addEventListener("visibilitychange", this.hidden)
   },
@@ -368,6 +403,9 @@ export const Dictation = {
     this.selection = this.selectionOf(this.box())
     this.liveSeq = 0
     clearLive(this.live)
+    this.trace = []
+    this.traceFrom = performance.now()
+    this.note("start")
 
     // iOS only lets the audio start inside a press, so it is made here and
     // resumed again on the press's end and once the microphone is open.
@@ -392,7 +430,8 @@ export const Dictation = {
         this.stream = stream
         stream.getAudioTracks().forEach(track =>
           track.addEventListener("ended", () => {
-            if (current() && this.state === "listening") this.stop()
+            this.note("track-ended")
+            if (current() && this.state === "listening") this.stop("track_ended")
           })
         )
         return stream
@@ -448,6 +487,7 @@ export const Dictation = {
       .receive("ok", ({max_seconds}) => {
         if (!current()) return
         this.joined = true
+        this.note("joined")
         this.maxSeconds = max_seconds
         this.frames.slice(this.sent).forEach(f => this.send(f))
       })
@@ -455,6 +495,7 @@ export const Dictation = {
       .receive("timeout", () => current() && this.failed("connection"))
 
     this.startedAt = performance.now()
+    this.note("listening")
     this.setState("listening")
     this.say("Listening")
     buzz(15)
@@ -467,7 +508,7 @@ export const Dictation = {
     this.tick = window.setInterval(showTime, 250)
     if (this.stopWhenListening) {
       this.stopWhenListening = false
-      this.stop()
+      this.stop("early_release")
     }
     this.later("audio", AUDIO_START_MS, () => {
       if (current() && this.state === "listening" && this.context && this.context.state !== "running")
@@ -486,7 +527,7 @@ export const Dictation = {
     }
     // The length is counted in samples, which a slow or hidden tab cannot
     // make late.
-    if (this.maxSeconds && this.samples >= (this.maxSeconds - 0.5) * RATE && this.state === "listening") this.stop()
+    if (this.maxSeconds && this.samples >= (this.maxSeconds - 0.5) * RATE && this.state === "listening") this.stop("max_length")
     if (last) this.sendStop()
   },
 
@@ -494,6 +535,7 @@ export const Dictation = {
   interim(payload) {
     if (!accept(this.liveSeq, this.state, payload)) return
     this.liveSeq = payload.seq
+    this.note(`interim-${payload.seq}`)
     renderLive(this.live, payload)
   },
 
@@ -502,8 +544,19 @@ export const Dictation = {
     this.sent++
   },
 
-  stop() {
+  // What ended the recording, and what the button and the page saw
+  // before it, goes to the server's log with "stopping": event names and
+  // times only, never words. It is how a stop nobody asked for is found.
+  note(what) {
+    if (!this.trace) return
+    const at = Math.round(performance.now() - this.traceFrom)
+    this.trace.push(`${what}@${at}`)
+    if (this.trace.length > TRACE_MAX) this.trace.shift()
+  },
+
+  stop(why) {
     if (this.state !== "listening") return
+    this.note(`stop-${why}`)
     window.clearInterval(this.tick)
     buzz(10)
     if (this.time) this.time.textContent = ""
@@ -512,7 +565,7 @@ export const Dictation = {
     this.say("Transcribing")
     // The server starts no more live passes, so none holds up the final
     // one while the last of the audio comes.
-    if (this.channel && this.joined) this.channel.push("stopping", {})
+    if (this.channel && this.joined) this.channel.push("stopping", {why, trace: this.trace})
     this.later("tail", TAIL_MS, () => {
       if (this.node) {
         this.node.port.postMessage("flush")
