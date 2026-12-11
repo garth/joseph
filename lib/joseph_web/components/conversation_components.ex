@@ -8,6 +8,7 @@ defmodule JosephWeb.ConversationComponents do
   use Phoenix.Component
 
   import JosephWeb.AttachmentComponents
+  import JosephWeb.CoreComponents, only: [icon: 1]
   import JosephWeb.JosephComponents
   import JosephWeb.ReactionComponents
 
@@ -56,7 +57,49 @@ defmodule JosephWeb.ConversationComponents do
       reaction: reaction(reactions, event)
     }
 
+  # Where Joseph's harness compacted the conversation, or a compaction
+  # that did not happen (issue #48): a line across the conversation, not a
+  # message from anyone. Only the compaction of pull request #91 writes
+  # these events, and the dashboard's wording there is kept.
+  def message(%{type: "compacted"} = event, _reactions) do
+    text =
+      if payload(event, "trigger") == "auto",
+        do: "Joseph's harness compacted the conversation",
+        else: "Conversation compacted"
+
+    marker(event, :compacted, text)
+  end
+
+  def message(%{type: "compact_failed"} = event, _reactions) do
+    text =
+      case {payload(event, "reason"), payload(event, "message")} do
+        {"timeout", _} -> "Compacting took too long and was given up"
+        {"interrupted", _} -> "Compacting was interrupted"
+        {"not_started", _} -> "Joseph's harness did not start compacting"
+        {"busy", _} -> "Joseph stayed busy too long, so the conversation was not compacted"
+        {_reason, ""} -> "The conversation was not compacted"
+        {_reason, message} -> "The conversation was not compacted: #{message}"
+      end
+
+    marker(event, :compact_failed, text)
+  end
+
   def message(_event, _reactions), do: nil
+
+  defp marker(event, kind, text) do
+    %{
+      id: event.seq,
+      who: :marker,
+      kind: kind,
+      text: text,
+      attachments: [],
+      at: event.inserted_at,
+      projects: [],
+      tasks: [],
+      options: [],
+      reaction: nil
+    }
+  end
 
   @doc "The messages among `events`, in order, with their reactions."
   def messages(events) do
@@ -79,6 +122,37 @@ defmodule JosephWeb.ConversationComponents do
   # when the event has just been written.
   defp payload(event, key) do
     event.payload[key] || event.payload[String.to_existing_atom(key)] || ""
+  end
+
+  @doc """
+  A marker, a line across the conversation: where it was compacted, or a
+  compaction that did not happen. The messages above it stay, since they
+  come from the log and not from Joseph's context.
+  """
+  attr :id, :string, required: true
+  attr :message, :map, required: true
+
+  def marker(assigns) do
+    ~H"""
+    <p
+      id={"#{@id}-marker"}
+      data-marker={@message.kind}
+      class="glass-chip flex max-w-[90%] items-center gap-1.5 rounded-full px-3 py-1 text-[11px] text-ink-muted"
+    >
+      <.icon
+        :if={@message.kind == :compacted}
+        name="hero-arrows-pointing-in-micro"
+        class="size-3.5 shrink-0"
+      />
+      <.icon
+        :if={@message.kind == :compact_failed}
+        name="hero-exclamation-triangle-micro"
+        class="size-3.5 shrink-0 text-warning"
+      />
+      <span>{@message.text}</span>
+      <.clock id={"#{@id}-at"} at={@message.at} class="shrink-0" />
+    </p>
+    """
   end
 
   @doc """

@@ -31,7 +31,7 @@ defmodule JosephWeb.DashboardLive do
 
   import JosephWeb.AttachmentComponents
   import JosephWeb.ComposerComponents
-  import JosephWeb.ConversationComponents, only: [bubble: 1, message: 2]
+  import JosephWeb.ConversationComponents, only: [bubble: 1, marker: 1, message: 2]
 
   alias Joseph.Coordinator
   alias Joseph.Drafts
@@ -369,9 +369,14 @@ defmodule JosephWeb.DashboardLive do
               :for={{id, message} <- @streams.messages}
               id={id}
               data-own={message.who == :user}
-              class={["flex", message.who == :user && "justify-end"]}
+              class={[
+                "flex",
+                message.who == :user && "justify-end",
+                message.who == :marker && "justify-center"
+              ]}
             >
-              <.bubble id={id} message={message} />
+              <.marker :if={message.who == :marker} id={id} message={message} />
+              <.bubble :if={message.who != :marker} id={id} message={message} />
             </div>
           </div>
 
@@ -1593,8 +1598,11 @@ defmodule JosephWeb.DashboardLive do
   end
 
   # Whether a message is shown with `filter` on: every message when there
-  # is no filter, and otherwise Joseph's messages about the task.
+  # is no filter, and otherwise Joseph's messages about the task. A marker
+  # is about the whole conversation and is always shown, so a compaction
+  # started from a filtered view is seen to end.
   defp shown?(_message, nil), do: true
+  defp shown?(%{who: :marker}, _filter), do: true
   defp shown?(%{who: :joseph, tasks: tasks}, %{id: id}), do: id in tasks
   defp shown?(_message, _filter), do: false
 

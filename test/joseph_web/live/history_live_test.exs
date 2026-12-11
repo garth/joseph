@@ -123,7 +123,7 @@ defmodule JosephWeb.HistoryLiveTest do
     assert has_element?(view, "#messages-#{asked.seq}-reactions-0[disabled]")
     refute has_element?(view, "#messages-#{asked.seq}-reactions-0[phx-click]")
 
-    assert has_element?(view, "#history-messages", "Compacted")
+    assert has_element?(view, "#history-messages [data-marker='compacted']", "compacted")
     refute has_element?(view, "#history-live")
     assert has_element?(view, "#history-session[href='/sessions/#{first.id}']")
     assert has_element?(view, "#history-previous[aria-disabled]")
@@ -142,6 +142,97 @@ defmodule JosephWeb.HistoryLiveTest do
 
     reset()
     assert has_element?(view, "#history-ended", "Reset")
+  end
+
+  test "keeps its header up to date: counts, how it ended and the later conversation", %{
+    conn: conn,
+    session: session
+  } do
+    say(session, "One")
+    {:ok, view, _html} = live(conn, ~p"/history/1")
+    assert has_element?(view, "#history-count", "1 message")
+    assert has_element?(view, "#history-next[aria-disabled]")
+
+    say(session, "Two")
+    tell("Three")
+    assert has_element?(view, "#history-count", "3 messages")
+
+    {:ok, _} = Sessions.append_event(session.id, %{type: "compacted", payload: %{}})
+    assert has_element?(view, "#history-compactions", "compacted once")
+
+    reset()
+    assert has_element?(view, "#history-ended", "Reset")
+    assert has_element?(view, "#history-end")
+    refute has_element?(view, "#history-live")
+    assert has_element?(view, "#history-next[href='/history/2']")
+  end
+
+  test "an ended conversation's page learns of the next one when it begins", %{
+    conn: conn,
+    session: first
+  } do
+    tell("Hello")
+    {:ok, _} = Sessions.set_status(first.id, "failed")
+
+    {:ok, view, _html} = live(conn, ~p"/history/1")
+    assert has_element?(view, "#history-ended", "Failed")
+    assert has_element?(view, "#history-next[aria-disabled]")
+
+    {:ok, _second} = Coordinator.ensure_started()
+    assert has_element?(view, "#history-next[href='/history/2']")
+  end
+
+  test "draws an event it has already read once, and a newer one as it comes", %{
+    conn: conn,
+    session: session
+  } do
+    first = say(session, "First")
+    {:ok, view, _html} = live(conn, ~p"/history/1")
+
+    # The page read the log after it subscribed, so an event it already
+    # has that reaches it again (the subscription's catch-up, or a late
+    # broadcast) is passed over, and its count is not raised twice.
+    stale = %{first | payload: %{"message" => "Changed since"}}
+    send(view.pid, {:session_event, stale})
+    assert has_element?(view, "#messages-#{first.seq}", "First")
+    refute has_element?(view, "#history-messages", "Changed since")
+
+    second = say(session, "Second")
+    assert has_element?(view, "#messages-#{second.seq}", "Second")
+    assert has_element?(view, "#history-count", "2 messages")
+  end
+
+  test "reads a long conversation a window at a time", %{conn: conn, session: session} do
+    events = for n <- 1..230, do: say(session, "Line #{n}")
+    reset()
+
+    {:ok, view, _html} = live(conn, ~p"/history/1")
+    oldest_shown = Enum.at(events, 30)
+    refute has_element?(view, "#messages-#{Enum.at(events, 29).seq}")
+    assert has_element?(view, "#messages-#{oldest_shown.seq}", "Line 31")
+    assert has_element?(view, "#messages-#{List.last(events).seq}", "Line 230")
+    refute has_element?(view, "#history-later")
+
+    view |> element("#history-earlier") |> render_click()
+    assert has_element?(view, "#messages-#{hd(events).seq}", "Line 1")
+    refute has_element?(view, "#history-earlier")
+
+    # A search hit opens round its message, with what lies after it a
+    # button away.
+    middle = Enum.at(events, 9)
+    {:ok, view, _html} = live(conn, ~p"/history/1?at=#{middle.seq}")
+    assert has_element?(view, "#messages-#{middle.seq}[data-target='true']")
+    refute has_element?(view, "#messages-#{List.last(events).seq}")
+
+    view |> element("#history-later") |> render_click()
+    assert has_element?(view, "#messages-#{List.last(events).seq}", "Line 230")
+    refute has_element?(view, "#history-later")
+  end
+
+  @tag :logged_out
+  test "needs a logged-in browser", %{conn: conn} do
+    assert {:error, {:redirect, %{to: "/login"}}} = live(conn, ~p"/history")
+    assert {:error, {:redirect, %{to: "/login"}}} = live(conn, ~p"/history/1")
   end
 
   test "an unknown conversation goes back to the list", %{conn: conn} do
@@ -172,5 +263,9 @@ defmodule JosephWeb.HistoryLiveTest do
 
     {:ok, view, _html} = live(conn, ~p"/history?q=zebra")
     assert has_element?(view, "#history-no-hits")
+
+    {:ok, view, _html} = live(conn, ~p"/history?q=a+b+c+d+e+f+g+h+i")
+    assert has_element?(view, "#history-too-many-words")
+    refute has_element?(view, "#history-no-hits")
   end
 end

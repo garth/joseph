@@ -635,13 +635,28 @@ defmodule Joseph.MCP.Tools do
         :unknown_tool
 
       tool ->
-        with :ok <- check_required(tool, args) do
+        with :ok <- in_use(caller, role),
+             :ok <- check_required(tool, args) do
           caller |> run(name, args) |> result()
         end
     end
   end
 
   def call(_caller, _name, _args), do: {:error, "arguments must be an object"}
+
+  # A token never expires and names its session, so the token of a
+  # conversation that has ended (after a reset, or a failure) still
+  # authenticates. Joseph's tools answer only Joseph's session in use: an
+  # old one must not read the conversations that came after it, start
+  # tasks, write the memory or speak to the user.
+  defp in_use(%Session{id: id}, :coordinator) do
+    case Joseph.Sessions.coordinator() do
+      %Session{id: ^id} -> :ok
+      _ -> {:error, "this conversation has ended, so its tools no longer answer it"}
+    end
+  end
+
+  defp in_use(_caller, _role), do: :ok
 
   defp check_required(tool, args) do
     missing =
