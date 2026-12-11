@@ -7,19 +7,29 @@ defmodule JosephWeb.HistoryLive do
   `/history` lists the conversations twenty to a page (`?page=2`) and
   searches the messages of all of them (`?q=`). `/history/<number>` shows
   one; `?at=<seq>` scrolls to a message, which is where a search hit
-  leads. The conversation in use is listed too, and its page follows it
-  as messages arrive.
+  leads. A conversation page holds a window of at most 200 messages,
+  read by `seq` (`Joseph.History.window/2`), with buttons that load the
+  ones before and after it. The conversation in use is listed too, and
+  its page follows it as messages arrive: it subscribes before it reads,
+  reads up to the event it subscribed at, and takes the events after that
+  from the subscription, so none is missed or drawn twice. Its header
+  follows the counts, how it ended and whether a later conversation has
+  begun.
   """
 
   use JosephWeb, :live_view
 
-  import JosephWeb.ConversationComponents, only: [bubble: 1, message: 2]
+  import JosephWeb.ConversationComponents, only: [bubble: 1, marker: 1, message: 2]
 
   alias Joseph.History
   alias Joseph.Reactions
   alias Joseph.Sessions
 
   @per_page 20
+  # The most messages a conversation page reads at once, and the most on
+  # either side of the one `?at=` names.
+  @window 200
+  @around 100
 
   @impl true
   def mount(_params, _session, socket) do
@@ -27,7 +37,7 @@ defmodule JosephWeb.HistoryLive do
      socket
      |> assign(:page_title, "History")
      |> assign(:conversation, nil)
-     |> assign(:subscribed, nil)}
+     |> assign(:subscribed, false)}
   end
 
   @impl true
@@ -72,19 +82,30 @@ defmodule JosephWeb.HistoryLive do
             conversations: conversations,
             hits: [],
             more_hits?: false,
+            complete?: true,
+            too_many_words?: false,
             page_title: "History"
           )
         end
       else
-        {hits, more?} = History.search(query, limit: 50)
+        found =
+          case History.search(query, limit: 50) do
+            {:ok, found} ->
+              Map.put(found, :too_many_words, false)
+
+            {:error, :too_many_words} ->
+              %{hits: [], more: false, complete: true, too_many_words: true}
+          end
 
         assign(socket,
           page: 1,
           page_count: 1,
           total: 0,
           conversations: [],
-          hits: hits,
-          more_hits?: more?,
+          hits: found.hits,
+          more_hits?: found.more,
+          complete?: found.complete,
+          too_many_words?: found.too_many_words,
           page_title: "History: #{query}"
         )
       end
@@ -100,11 +121,32 @@ defmodule JosephWeb.HistoryLive do
   end
 
   defp show(socket, conversation, at) do
-    events = Sessions.list_events(conversation.id)
-    reactions = Reactions.of(events)
+    socket = unsubscribe(socket)
+    next = next_number(conversation)
+    live? = connected?(socket) and (conversation.ended == "current" or next == nil)
 
-    items =
-      for event <- events, item = item(event, reactions), do: item
+    # Subscribed first, then read up to the event it subscribed at; what
+    # came after that comes from the subscription, so nothing falls between.
+    if live?, do: Sessions.subscribe_all()
+    through = History.last_seq(conversation.id)
+
+    {events, reactions, earlier?, later?} =
+      case Integer.parse(to_string(at)) do
+        {seq, ""} ->
+          back =
+            History.window(conversation.id, before: seq + 1, limit: @around, through: through)
+
+          on = History.window(conversation.id, after: seq, limit: @around, through: through)
+
+          {back.events ++ on.events, Map.merge(back.reactions, on.reactions), back.earlier,
+           on.later}
+
+        _ ->
+          window = History.window(conversation.id, limit: @window, through: through)
+          {window.events, window.reactions, window.earlier, window.later}
+      end
+
+    items = for event <- events, item = message(event, reactions), do: item
 
     at =
       case Integer.parse(to_string(at)) do
@@ -112,39 +154,37 @@ defmodule JosephWeb.HistoryLive do
         _ -> nil
       end
 
-    socket
-    |> unsubscribe()
-    |> subscribe(conversation, events |> List.last() |> then(&((&1 && &1.seq) || 0)))
-    |> assign(:conversation, conversation)
-    |> assign(:at, at)
-    |> assign(:item_count, length(items))
-    |> assign(:previous, conversation.number > 1 && conversation.number - 1)
-    |> assign(:next, History.get(conversation.number + 1) && conversation.number + 1)
-    |> assign(:page_title, "Conversation #{conversation.number}")
-    |> stream(:messages, items, reset: true)
-  end
+    socket =
+      socket
+      |> assign(:subscribed, live?)
+      |> assign(:conversation, conversation)
+      |> assign(:at, at)
+      |> assign(:item_count, length(items))
+      |> assign(:first_seq, events |> List.first() |> then(&(&1 && &1.seq)))
+      |> assign(:last_seq, events |> List.last() |> then(&(&1 && &1.seq)))
+      |> assign(:earlier?, earlier?)
+      |> assign(:later?, later?)
+      |> assign(:seen, through)
+      |> assign(:previous, conversation.number > 1 && conversation.number - 1)
+      |> assign(:next, next)
+      |> assign(:page_title, "Conversation #{conversation.number}")
+      |> stream(:messages, items, reset: true)
 
-  # A message, or a mark where the conversation was compacted.
-  defp item(%{type: "compacted"} = event, _reactions),
-    do: %{id: event.seq, who: :compacted, at: event.inserted_at}
-
-  defp item(event, reactions), do: message(event, reactions)
-
-  # The conversation in use goes on, so its page follows it.
-  defp subscribe(socket, %{ended: "current", id: id}, last_seq) do
-    if connected?(socket) do
-      {:ok, _since} = Sessions.subscribe(id, last_seq)
-      assign(socket, :subscribed, id)
+    if live? do
+      conversation.id
+      |> Sessions.list_events(after_seq: through)
+      |> Enum.reduce(socket, &follow(&2, &1))
     else
       socket
     end
   end
 
-  defp subscribe(socket, _conversation, _last_seq), do: socket
+  defp next_number(conversation),
+    do: History.get(conversation.number + 1) && conversation.number + 1
 
-  defp unsubscribe(%{assigns: %{subscribed: id}} = socket) when is_binary(id) do
-    Sessions.unsubscribe(id)
-    assign(socket, :subscribed, nil)
+  defp unsubscribe(%{assigns: %{subscribed: true}} = socket) do
+    Sessions.unsubscribe_all()
+    assign(socket, :subscribed, false)
   end
 
   defp unsubscribe(socket), do: socket
@@ -154,39 +194,107 @@ defmodule JosephWeb.HistoryLive do
     {:noreply, push_patch(socket, to: history_path(1, query))}
   end
 
+  def handle_event("earlier", _params, %{assigns: %{conversation: %{}}} = socket) do
+    %{conversation: conversation, first_seq: first, seen: seen} = socket.assigns
+    window = History.window(conversation.id, before: first, limit: @window, through: seen)
+    items = for event <- window.events, item = message(event, window.reactions), do: item
+
+    {:noreply,
+     socket
+     |> assign(:earlier?, window.earlier)
+     |> assign(:first_seq, (List.first(window.events) || %{seq: first}).seq)
+     |> update(:item_count, &(&1 + length(items)))
+     |> stream(:messages, Enum.reverse(items), at: 0)}
+  end
+
+  def handle_event("later", _params, %{assigns: %{conversation: %{}}} = socket) do
+    %{conversation: conversation, last_seq: last, seen: seen} = socket.assigns
+    window = History.window(conversation.id, after: last, limit: @window, through: seen)
+    items = for event <- window.events, item = message(event, window.reactions), do: item
+
+    {:noreply,
+     socket
+     |> assign(:later?, window.later)
+     |> assign(:last_seq, (List.last(window.events) || %{seq: last}).seq)
+     |> update(:item_count, &(&1 + length(items)))
+     |> stream(:messages, items)}
+  end
+
   @impl true
   def handle_info(
-        {:session_event, %{session_id: id} = event},
-        %{assigns: %{subscribed: id}} = socket
+        {:session_event, %{session_id: id, seq: seq} = event},
+        %{assigns: %{subscribed: true, conversation: %{id: id}, seen: seen}} = socket
       ) do
+    {:noreply, if(seq > seen, do: follow(socket, event), else: socket)}
+  end
+
+  # Another conversation began: after a reset, or the first message after
+  # a failure. The link to the later one may now have somewhere to go.
+  def handle_info(
+        {:session_event, %{type: "session_created", payload: payload}},
+        %{assigns: %{subscribed: true, next: nil, conversation: conversation}} = socket
+      ) do
+    if (payload["kind"] || payload[:kind]) == "coordinator",
+      do: {:noreply, assign(socket, :next, next_number(conversation))},
+      else: {:noreply, socket}
+  end
+
+  def handle_info(_message, socket), do: {:noreply, socket}
+
+  # One new event of the conversation on the page.
+  defp follow(socket, event) do
+    socket = assign(socket, :seen, event.seq)
+
     socket =
-      case {item(event, %{}), Reactions.target(event)} do
+      case {message(event, %{}), Reactions.target(event)} do
         {nil, nil} ->
           socket
 
         {nil, {seq, _reaction}} ->
-          # A reaction draws its message again, with the reactions as they
-          # are now.
-          events = Sessions.list_events(id)
+          redraw(socket, seq)
 
-          case Enum.find(events, &(&1.seq == seq)) do
-            nil -> socket
-            message -> stream_insert(socket, :messages, item(message, Reactions.of(events)))
-          end
+        {_item, _} when socket.assigns.later? ->
+          # The page is on an earlier window, so the message waits for the
+          # button that loads what comes after it.
+          socket
 
         {item, _} ->
-          socket |> update(:item_count, &(&1 + 1)) |> stream_insert(:messages, item)
+          socket
+          |> update(:item_count, &(&1 + 1))
+          |> update(:first_seq, &(&1 || event.seq))
+          |> assign(:last_seq, event.seq)
+          |> stream_insert(:messages, item)
       end
 
-    socket =
-      if event.type == "status_changed",
-        do: assign(socket, :conversation, History.get(socket.assigns.conversation.number)),
-        else: socket
+    cond do
+      event.type == "status_changed" ->
+        conversation = History.get(socket.assigns.conversation.number)
 
-    {:noreply, socket}
+        socket
+        |> assign(:conversation, conversation)
+        |> assign(:next, next_number(conversation))
+
+      message(event, %{}) != nil ->
+        assign(socket, :conversation, History.get(socket.assigns.conversation.number))
+
+      true ->
+        socket
+    end
   end
 
-  def handle_info(_message, socket), do: {:noreply, socket}
+  # A reaction draws its message again, with the reactions as they are now,
+  # if the message is on the page.
+  defp redraw(socket, seq) do
+    %{conversation: %{id: id}, first_seq: first, last_seq: last} = socket.assigns
+
+    with true <- is_integer(first) and seq >= first and seq <= last,
+         %{} = event <- Sessions.get_event(id, seq),
+         %{} = item <- message(event, History.reactions_for(id, [seq])) do
+      stream_insert(socket, :messages, item)
+    else
+      _ -> socket
+    end
+  end
 
   defp history_path(page, query) do
     params =
@@ -243,7 +351,14 @@ defmodule JosephWeb.HistoryLive do
               {hits_label(length(@hits), @more_hits?)}
             </h2>
             <p
-              :if={@hits == []}
+              :if={@too_many_words?}
+              id="history-too-many-words"
+              class="glass glass-card p-5 text-sm text-ink-muted"
+            >
+              A search takes at most {History.limits().max_words} words. Leave out the less telling ones.
+            </p>
+            <p
+              :if={@hits == [] and not @too_many_words?}
               id="history-no-hits"
               class="glass glass-card p-5 text-sm text-ink-muted"
             >
@@ -271,6 +386,13 @@ defmodule JosephWeb.HistoryLive do
                 </.link>
               </li>
             </ul>
+            <p
+              :if={not @complete?}
+              id="history-search-partial"
+              class="px-1 text-xs text-ink-muted"
+            >
+              Only the newest messages were searched. Open an older conversation to search further back.
+            </p>
           </section>
         <% else %>
           <section id="history-list" aria-label="Conversations" class="space-y-2">
@@ -369,9 +491,9 @@ defmodule JosephWeb.HistoryLive do
               Ended <.clock id="history-end" at={@conversation.ended_at} />
             </span>
             <span aria-hidden="true">·</span>
-            <span>{messages_label(@conversation.messages)}</span>
+            <span id="history-count">{messages_label(@conversation.messages)}</span>
             <span :if={@conversation.compactions > 0} aria-hidden="true">·</span>
-            <span :if={@conversation.compactions > 0}>
+            <span :if={@conversation.compactions > 0} id="history-compactions">
               {compactions_label(@conversation.compactions)}
             </span>
           </p>
@@ -385,7 +507,7 @@ defmodule JosephWeb.HistoryLive do
               <.icon name="hero-chat-bubble-left-right-mini" class="size-4" /> Go to the conversation
             </.link>
             <a
-              :if={@item_count > 3}
+              :if={@item_count > 3 and not @later?}
               href="#history-end-mark"
               id="history-jump-end"
               class="glass-btn min-h-10 gap-1.5 text-xs"
@@ -420,6 +542,17 @@ defmodule JosephWeb.HistoryLive do
           </div>
         </div>
 
+        <div :if={@earlier?} class="flex justify-center">
+          <button
+            type="button"
+            id="history-earlier"
+            phx-click="earlier"
+            class="glass-btn min-h-10 gap-1.5 text-xs"
+          >
+            <.icon name="hero-arrow-up-mini" class="size-4" /> Earlier messages
+          </button>
+        </div>
+
         <%!-- The messages lie on the page as they do on the dashboard. A
         search hit's message is scrolled to and marked (`ScrollTarget`). --%>
         <div
@@ -444,19 +577,22 @@ defmodule JosephWeb.HistoryLive do
             class={[
               "flex scroll-mt-24",
               item.who == :user && "justify-end",
-              item.who == :compacted && "justify-center"
+              item.who == :marker && "justify-center"
             ]}
           >
-            <p
-              :if={item.who == :compacted}
-              class="glass-chip text-[11px]"
-              title="The harness replaced the conversation so far with a summary here."
-            >
-              <.icon name="hero-arrows-pointing-in-mini" class="size-3.5" /> Compacted
-              <.clock id={"#{id}-at"} at={item.at} />
-            </p>
-            <.bubble :if={item.who != :compacted} id={id} message={item} readonly />
+            <.marker :if={item.who == :marker} id={id} message={item} />
+            <.bubble :if={item.who != :marker} id={id} message={item} readonly />
           </div>
+        </div>
+        <div :if={@later?} class="flex justify-center">
+          <button
+            type="button"
+            id="history-later"
+            phx-click="later"
+            class="glass-btn min-h-10 gap-1.5 text-xs"
+          >
+            <.icon name="hero-arrow-down-mini" class="size-4" /> Later messages
+          </button>
         </div>
         <span id="history-end-mark" class="block scroll-mt-24"></span>
       </div>
