@@ -374,7 +374,8 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
      shrink. It only blurs: no tint and no saturation, so where nothing is
      behind it the backdrop shows through unchanged. The bars carry the
      tint that keeps their words readable. The sheet reaches out to the
-     sides as far as the list does (--under-bleed). The bars in a stack do
+     sides as far as the list does (--under-bleed), and on the left as far
+     as --under-bleed-left where that is set. The bars in a stack do
      not blur again: what is behind them is blurred already, so one surface
      does the work of several.
 
@@ -393,7 +394,7 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
     content: "";
     position: absolute;
     z-index: -1;
-    --_gl: calc(var(--under-inset, 0px) + var(--under-bleed, 0px));
+    --_gl: calc(var(--under-inset, 0px) + var(--under-bleed-left, var(--under-bleed, 0px)));
     --_gr: calc(var(--under-inset-right, var(--under-inset, 0px)) + var(--under-bleed, 0px));
     --_w: calc(100% - var(--_gl) - var(--_gr));
     left: calc(-1 * var(--_gl));
@@ -539,6 +540,11 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
   --under-inset-right: calc(0.5rem + env(safe-area-inset-right, 0px));
   --under-top: var(--tasks-top, 4rem);
   --under-bottom: var(--tasks-bottom, 4.5rem);
+  /* The sheet has no panel of its own, so its frost runs on to the left
+     edge of the screen: stopping at the sheet's edge would leave a hard
+     seam in the blur above the header and below the pager. 22rem and 88vw
+     are the sheet's width (dashboard_live.ex). */
+  --under-bleed-left: calc(100vw - min(22rem, 88vw));
 }
 @media (min-width: 64rem) {
   #conversation { --under-offset: var(--app-bar-space); }
@@ -547,6 +553,7 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
     --under-inset: 0px;
     --under-inset-right: 0px;
     --under-bleed: 0.5rem;
+    --under-bleed-left: 0.5rem;
   }
 }
 
@@ -587,20 +594,41 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
    another says that nothing matches. */
 #tasks[data-searching] > #tasks-empty { display: none; }
 
-/* The tasks. Below the lg width their panel is a sheet of thick glass
-   that slides in from the right. Beside the conversation it is no surface
-   at all, only the column the cards are in, so there the sheet's glass is
-   taken off again. */
-@media (min-width: 64rem) {
+/* The tasks. Their panel is no surface of its own, only the column the
+   cards are in, so the sheet's glass is taken off. Beside the conversation
+   the cards sit on the page. Below the lg width the panel slides in from
+   the right over the scrim, which blurs the page, and the cards sit
+   straight on that, as the conversation's messages sit on the page; the
+   header and the pager keep their frost and their bars.
+
+   Where the scrim does not blur (no backdrop-filter, less transparency,
+   more contrast) the page would show sharp between the cards, so there
+   the sheet keeps a solid fill and an edge, and the cards stay on one
+   quiet ground. */
+#tasks-panel.glass {
+  background: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: none;
+  border-radius: 0;
+  isolation: auto;
+}
+#tasks-panel.glass::before { display: none; }
+@media (max-width: 63.99rem) and ((prefers-reduced-transparency: reduce) or (prefers-contrast: more)) {
   #tasks-panel.glass {
-    background: none;
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-    box-shadow: none;
-    border-radius: 0;
-    isolation: auto;
+    background-color: var(--glass-tint-thick);
+    box-shadow: inset 0 0 0 1px var(--glass-rim);
+    border-radius: var(--glass-radius-l) 0 0 var(--glass-radius-l);
   }
-  #tasks-panel.glass::before { display: none; }
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  @media (max-width: 63.99rem) {
+    #tasks-panel.glass {
+      background-color: light-dark(rgb(250 250 253 / 0.94), rgb(24 24 37 / 0.94));
+      box-shadow: inset 0 0 0 1px var(--glass-rim);
+      border-radius: var(--glass-radius-l) 0 0 var(--glass-radius-l);
+    }
+  }
 }
 
 /* The dot on the button that opens the tasks panel: where the tasks stand,
@@ -646,10 +674,11 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
 }
 
 /* A task's card. Beside the conversation it is glass that blurs the
-   picture. In the sheet of a narrow screen it sits on thick glass that
+   picture. In the sheet of a narrow screen it sits on the scrim, which
    has blurred the page already, and a phone would pay for every card
    again, so there it has the firmer tint and no blur. The same goes for
-   the strips in the sheet. */
+   the strips in the sheet. That tint keeps ink, muted and faint ink and
+   the accent at 4.5 to 1 or more over anything the blurred page shows. */
 @media (max-width: 63.99rem) {
   #tasks-panel :is(.glass-card, .glass-strip) {
     -webkit-backdrop-filter: none;
