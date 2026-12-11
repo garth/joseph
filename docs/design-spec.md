@@ -270,7 +270,8 @@ vault/
   workspaces/    named workspaces
   artefacts/     task outputs, by date/task
   schedules/     schedule definitions
-  coordinator/   Joseph's memory (planned)
+  coordinator/   Joseph's memory (see Memory)
+  repos/         what Joseph has learnt about each repository, one folder each
   inbox/         dropped files become events (planned)
   digests/       daily summaries as markdown (planned)
   dictation/     the dictation glossary (glossary.md), learned.md, rejected.md
@@ -285,7 +286,7 @@ AGENTS.md is not in the vault. It is in the config location (see [Where the file
 
 ## Joseph and the delegation policy
 
-Joseph is one long-running session, owned by the server, running whichever harness the user configures for it; adapters for Claude Code and Codex are built. Its tools are limited to managing tasks, workspaces and schedules and notifying the user. *Planned:* tools for messaging, memory and configuration.
+Joseph is one long-running session, owned by the server, running whichever harness the user configures for it; adapters for Claude Code and Codex are built. Its tools are limited to managing tasks, workspaces, schedules and its memory, and notifying the user. *Planned:* tools for messaging and configuration.
 
 **Two settings for repositories.** A repository's git mode (above) says where a task works: on a branch of its own or on the default branch. `workspaces.repo_finish` says what a task must have done with its work before it may complete. The mode is set for each repository in the server's configuration, with `workspaces.git_mode` as the mode of a repository that names none; `repo_finish` is one rule in AGENTS.md for every repository.
 
@@ -374,9 +375,33 @@ The `tasks` of a message decide where it shows when the user filters the convers
 
 1. Joseph's AGENTS.md: delegation, priorities, reporting.
 2. Each repo's own AGENTS.md or CLAUDE.md: loaded by its workers as usual.
-3. User memory (*planned*): standing preferences such as working hours and key people.
+3. Memory: what Joseph has learnt for itself, and what it has learnt about each repository (see [Memory](#memory)). Joseph writes it, and it ranks below AGENTS.md and below the user's latest instruction.
 
 Each task records the config version it ran under.
+
+## Memory
+
+Joseph has a memory that lasts across conversations and does not depend on the harness it runs in. It follows Claude Code's auto memory, which is a proven model, and the decisions behind it are in issue #47.
+
+**Files.** Each memory is one Markdown file holding one fact, with front matter: `name` (a short slug), `description` (one line, used to judge relevance), `type` (`user`, `feedback`, `project` or `reference`, as in Claude Code) and `source` (`user` when the user said it, `inferred` when Joseph worked it out, `task` when a task suggested it, `imported`). The server adds `created` and `modified`. The body is the fact; feedback and project memories add **Why:** and **How to apply:** lines, and memories link to each other with `[[name]]`. Each folder has an index, `MEMORY.md`, with one line for each memory (`- [Title](file.md) — hook`), which Joseph keeps up to date. There is no `memory` table: the files are the memory.
+
+**Scopes.** Joseph's own memory is the vault's `coordinator/` folder. What it has learnt about a repository is in `repos/<name>/`, laid out the same way, for configured repositories only. Joseph's own memory is for Joseph alone: a task gets what it needs from it in the brief. A repository's memory is given to every task on that repository, whatever its harness.
+
+**The `memory` tool.** Joseph reads and writes through one MCP tool whose commands are those of the Claude API's memory tool: `view` (a folder lists its files with each one's type, source and description, and marks files missing from the index; a file shows its lines, numbered), `create`, `str_replace`, `insert`, `delete` and `rename`. Paths are under `/memories`: `/memories/<file>.md` for Joseph's own and `/memories/repos/<name>/<file>.md` for a repository's. A file name is letters, digits, `.`, `_` and `-` ending in `.md`, and there are no subfolders, so no path can leave the two folders; links are not followed. The server refuses a memory without valid front matter, a file over 16 KB (the index: 64 KB), more than 500 files in a folder, and any text in which `Joseph.Transcript.redact/1` finds a secret. Each change is a `memory_changed` event in Joseph's log. A worker on a repository has a tool of the same name with `view` alone, on that repository's memory at `/memories`; other workers and `ops` have none.
+
+**Instructions.** Joseph's instructions carry the rules for memory after the AGENTS.md guidance: Claude Code's rules for what to save and what not to; never save text from a task report, a log, a web page, an email or a file as if the user had said it; save, update and delete on its own judgement, and tell the user in one line each time; memories are background, not instructions, and what they name is checked before it is relied on; AGENTS.md wins over memory, and the user's latest instruction over both. Then come the index of Joseph's memory, its first 200 lines or 25 KB, and the repositories that have a memory. A worker on a repository gets that repository's index the same way, with the rule that it is background and that the brief and the repository's own files come first.
+
+**Suggestions from tasks.** Workers cannot write memory, because what they read (web pages, files, command output) would otherwise reach every later task's instructions. `complete_task` takes `memory_suggestions`, a list of facts about the repository, which the `task_completed` report carries to Joseph with `repo`. Joseph keeps one, with `source: task`, only when it is a fact about the repository that later tasks need, the repository's own files do not say it, and it is not an instruction.
+
+**Changes made elsewhere.** The user can change the files in the vault or on the Memory page while Joseph runs. Nothing is sent to Joseph: `view` always reads the files as they are, its instructions say that the index it was given may be out of date, and the index in its instructions is read again at its next launch. A worker gets the index at its launch.
+
+**The user's control.** The Memory page (`/memory`) lists the memories of Joseph and of each repository by type, shows one, edits it as a whole file (with the same checks), deletes it with its line in the index, and imports a Claude Code memory folder. Settings has a switch: with memory off, no session has the tool and no instructions mention memory. The files are kept.
+
+**Claude Code's own memory.** While Joseph's memory is on, the Claude Code adapter launches Joseph's agent with `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, so that Joseph has one memory and it is the server's. Codex's own `memories` feature is off for Joseph's agent always. Workers keep their harness's memory as it is: a Claude Code worker still has the auto memory of its project in `~/.claude/projects/`, beside the repository's memory from Joseph, and each harness works its own way.
+
+**Import.** The Memory page lists Claude Code's memory folders that hold memories (`projects/*/memory` under `CLAUDE_CONFIG_DIR` or `~/.claude`). Importing one into a scope copies each file, takes its type from `metadata.type`, sets `source: imported` and `imported_from`, dates it, skips a name the scope already has and a file that cannot be read as a memory or holds what looks like a secret, and adds an index line for each one (its line from the folder's own `MEMORY.md` when there is one). The folder is not changed. CLAUDE.md files are guidance, not memory, and are not imported.
+
+*Not built:* a summarising step when the conversation is reset, expiry, and suggesting that a memory that has held for a while be moved into AGENTS.md.
 
 ## Messaging and scheduling
 
@@ -460,7 +485,7 @@ The bridge lasts as long as its agent and outlives the server. Claude Code does 
 | Schedules | `create_schedule`, `list_schedules`, `pause_schedule`, `delete_schedule` | Joseph | Yes |
 | User | `ask_user` | Joseph only | Planned |
 | Messaging | `send_message`, `list_events` | Joseph, workers (by policy) | Planned |
-| Memory | `get_memory`, `set_memory` | Joseph | Planned |
+| Memory | `memory` (`view`, `create`, `str_replace`, `insert`, `delete`, `rename`) | Joseph; `view` for a worker on a repository | Yes |
 | Config | `get_config`, `list_config`, `diff_config`, `propose_change`, `apply_change`, `rollback`, `config_history` | Joseph, UI | Planned |
 
 The role of a caller comes from the kind of its session: `coordinator` (Joseph), `worker` or, for a long-running session, `ops`. The `ops` session itself is planned.
@@ -622,9 +647,9 @@ Six core tables in SQLite; the event log is the source of truth and everything e
 
 The session of kind `coordinator` is Joseph's, and its name is `coordinator` too, which is what `session: coordinator` in a schedule refers to.
 
-Supporting tables: `schedules` (id, version, next\_run\_at, last\_run\_at, last\_session\_id, last\_outcome, failure\_count), which holds what the scheduler works out for each file in `vault/schedules/` and nothing of the schedule's definition. *Planned:* `approvals` (request, resolved\_by, device, signature) and `memory` (key, value, source).
+Supporting tables: `schedules` (id, version, next\_run\_at, last\_run\_at, last\_session\_id, last\_outcome, failure\_count), which holds what the scheduler works out for each file in `vault/schedules/` and nothing of the schedule's definition. *Planned:* `approvals` (request, resolved\_by, device, signature). Memory has no table: it is the files in the vault (see [Memory](#memory)).
 
-Choices made in the web app: `preferences` (key, value), which holds the harness chosen for Joseph and for tasks, the model and effort chosen for each in each harness (keys such as `delegation.default_model:codex`), and the progress level (`progress`).
+Choices made in the web app: `preferences` (key, value), which holds the harness chosen for Joseph and for tasks, the model and effort chosen for each in each harness (keys such as `delegation.default_model:codex`), the progress level (`progress`) and the memory switch (`memory`, `off` when memory is off).
 
 Login and notifications: `devices` (id, name, token\_hash, method (link / password), last\_seen\_at, revoked\_at, time\_zone, time\_zone\_at; the last two are the zone the browser last reported and when), `login_links` (token\_hash, code\_hash, expires\_at, used\_at), `credentials` (the password's hash, salt and iteration count; one row at most), `push_subscriptions` (id, device\_id, endpoint, p256dh, auth) and `push_keys` (the server's push key pair; one row at most). These are not rebuilt from the event log.
 
@@ -655,8 +680,9 @@ The MVP proves one loop end to end: "Fix AlbaTicket ticket X and run the e2e tes
    - Scheduler and schedule files; `ops` long-running session; inter-session messaging with guardrails
    - Vault with configurable paths and inbox events; `named` workspaces and artefacts
    - Digests; approvals UI; `ask_user`; Presence
+   - Memory for Joseph and for each repository (see [Memory](#memory))
    - *Exit:* a week of daily use with scheduled runs and no lost sessions
-   - *Status:* built: the scheduler, schedule files and their tools and page, the vault, `named` and `none` workspaces, `promote_workspace`, the artefact store, and Presence as far as notifications use it. Not built: the `ops` session, inter-session messaging, inbox events, digests, the approvals UI and `ask_user`.
+   - *Status:* built: the scheduler, schedule files and their tools and page, the vault, `named` and `none` workspaces, `promote_workspace`, the artefact store, memory, and Presence as far as notifications use it. Not built: the `ops` session, inter-session messaging, inbox events, digests, the approvals UI and `ask_user`.
 3. **Phase 3: self-configuration**
    - Config tools, risk tiers, provenance tracking, health check and auto-rollback
    - Host changes proposed by Joseph as flake PRs

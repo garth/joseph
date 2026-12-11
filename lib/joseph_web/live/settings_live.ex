@@ -29,6 +29,7 @@ defmodule JosephWeb.SettingsLive do
       |> load()
       |> load_agents()
       |> assign_progress()
+      |> assign(:memory_on, Joseph.Memory.enabled?())
 
     {:ok, socket}
   end
@@ -93,6 +94,31 @@ defmodule JosephWeb.SettingsLive do
               <.action id="progress-save" variant="primary" type="submit">Save</.action>
             </div>
           </.form>
+        </section>
+
+        <section id="memory" class="glass glass-card p-5">
+          <h2 class="text-sm font-bold">Memory</h2>
+          <p class="mt-1 text-sm text-ink-muted">
+            Joseph keeps what it learns about you and your repositories as files in the vault,
+            and tasks on a repository see what it knows about that repository.
+            <.link navigate={~p"/memory"} id="memory-page" class="text-primary underline">
+              The Memory page
+            </.link>
+            shows what it has kept. Turning memory off hides it from Joseph and from tasks and
+            keeps the files. It applies to tasks at once, and to Joseph from its next start.
+          </p>
+          <div class="mt-4 flex flex-wrap items-center gap-3">
+            <span id="memory-state" class="text-sm font-semibold">
+              {if @memory_on, do: "Memory is on.", else: "Memory is off."}
+            </span>
+            <.action
+              id="memory-toggle"
+              variant={if @memory_on, do: "quiet", else: "primary"}
+              phx-click="memory_toggle"
+            >
+              {if @memory_on, do: "Turn off", else: "Turn on"}
+            </.action>
+          </div>
         </section>
 
         <section id="password" class="glass glass-card p-5">
@@ -419,6 +445,16 @@ defmodule JosephWeb.SettingsLive do
   end
 
   def handle_event("progress_save", _params, socket), do: {:noreply, socket}
+
+  def handle_event("memory_toggle", _params, socket) do
+    on? = not Joseph.Memory.enabled?()
+    :ok = Joseph.Memory.put_enabled(on?)
+
+    {:noreply,
+     socket
+     |> assign(:memory_on, on?)
+     |> put_flash(:info, if(on?, do: "Memory is on.", else: "Memory is off."))}
+  end
 
   def handle_event("set_password", %{"password" => params} = all, socket) do
     remove? = all["remove"] == "true"

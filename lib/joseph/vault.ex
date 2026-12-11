@@ -4,7 +4,8 @@ defmodule Joseph.Vault do
   sync or back up with any tool they like.
 
       vault/
-        coordinator/   Joseph's memory and standing rules
+        coordinator/   Joseph's memory (`Joseph.Memory`)
+        repos/         what Joseph has learnt about each repository
         workspaces/    named workspaces
         artefacts/     task outputs, by date and task
         schedules/     schedule definitions
@@ -27,7 +28,7 @@ defmodule Joseph.Vault do
 
   alias Joseph.Paths
 
-  @folders ~w(coordinator workspaces artefacts schedules inbox digests dictation)a
+  @folders ~w(coordinator repos workspaces artefacts schedules inbox digests dictation)a
 
   def folders, do: @folders
 

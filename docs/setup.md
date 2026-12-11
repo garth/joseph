@@ -367,6 +367,16 @@ When a task completes it names what it produced. A file or folder among those, i
 
 Joseph can list what is in the store and tell a later task where to find it. The store has no page in the web app yet: open the files in the vault, or ask for one to be put in a task's files folder.
 
+### Memory
+
+Joseph remembers things across conversations: your preferences and corrections, facts about you and your projects, and lessons from how earlier conversations went. It saves, changes and deletes these on its own judgement and tells you in a line each time ("Saved to memory: …"). Ask it what it remembers, or tell it to forget something. A new conversation (**Reset conversation**) keeps the memory, and so does a change of Joseph's harness.
+
+Each memory is a Markdown file in the vault: Joseph's own in `coordinator/`, and what it has learnt about a repository in `repos/<name>/`. Each folder has an index, `MEMORY.md`, which goes into the instructions at launch. A repository's memory is given to every task on that repository, Claude Code or Codex, and tasks can read it but not change it. A task can suggest something for it when it finishes, and Joseph decides whether to keep it. Passwords, tokens and keys are refused.
+
+The **Memory** page (`/memory`, the light bulb in the header) lists what Joseph has kept, by type, for itself and for each repository. From there you can open a memory, edit it, delete it, or import a folder of Claude Code's own memories (from `~/.claude/projects/*/memory`). You can also edit the files in the vault directly. Joseph reads them as they are whenever it looks, and the index in its instructions is read again the next time it starts. **Settings** has a switch that turns memory off: Joseph and tasks then neither see nor change it, and the files stay where they are.
+
+Claude Code has an auto memory of its own. While Joseph's memory is on, Joseph's own agent is started with it turned off, so that Joseph has one memory and it is the server's. Workers keep Claude Code's memory as usual, beside the repository's memory from Joseph. Codex's memory feature is off for Joseph's agent.
+
 ### What a task did
 
 Joseph can read a task's own log: the messages the task was given, what it wrote in its terminal, the commands and other tools it ran and what they answered, each with its time. It can also read what the task's terminal shows at the moment, which is where a permission prompt or a question shows. So when a task sits idle without a report, runs for a long time with nothing new, or reports something that does not add up, ask Joseph what the task is doing or what happened. It looks before it answers, and before it cancels a task that seems stuck.
@@ -656,7 +666,8 @@ In each case the run is in the log and on the Schedules page, and the next run c
 | `/` | The dashboard: the conversation with Joseph, requests for your decision and the task list. |
 | `/sessions/<id>` | One session's page: its terminal, log and files. Joseph's own session has one too. |
 | `/schedules` | The schedules. |
-| `/settings` | Notifications, the password, harness, model and effort, how much you hear of tasks' progress, and logged-in browsers. |
+| `/memory` | What Joseph remembers, for itself and for each repository. |
+| `/settings` | Notifications, the password, harness, model and effort, how much you hear of tasks' progress, the memory switch, and logged-in browsers. |
 | `/login` | The login page. |
 | `/files/<session id>/<file>` | A file a task put out. |
 | `/uploads/<id>/<file>` | A file you attached to a message. |
@@ -732,7 +743,7 @@ Without the module, a location left unset is in a folder named `joseph` (`joseph
 
 - The database holds sessions, their logs, devices and push subscriptions, stashed drafts, a record of each attached file (the file itself is in the uploads location), the harness, model, effort and progress level chosen under **Settings**, and each schedule's last and next run. Back it up with whatever you use.
 - Agents run in a tmux server kept for them. `tmux -L joseph attach` shows them from a terminal (`tmux -L joseph-dev attach` for a server started from a checkout).
-- The vault (`paths.vault`) holds what is worth keeping, each kind in a folder of its own. So far that is `workspaces/`, the named workspaces, `artefacts/`, what tasks handed over when they completed, `schedules/`, the schedule files, and `dictation/`, the dictation glossary and what dictation has learned. Sync it or back it up with whatever you use; see [Restoring a server](#restoring-a-server).
+- The vault (`paths.vault`) holds what is worth keeping, each kind in a folder of its own. So far that is `workspaces/`, the named workspaces, `artefacts/`, what tasks handed over when they completed, `schedules/`, the schedule files, `coordinator/` and `repos/`, Joseph's memory (see [Memory](#memory)), and `dictation/`, the dictation glossary and what dictation has learned. Sync it or back it up with whatever you use; see [Restoring a server](#restoring-a-server).
 - The uploads location (`paths.uploads`) holds the files you attached to messages, one folder for each. Nothing removes them; see [Attaching files](#attaching-files) for how to clear them. It is outside the vault, so back it up separately if you want the attachments kept.
 - Claude Code asks before working in a directory it has not seen. The server marks the scratch location, the vault's `workspaces/` folder, each listed repository and each direct lane's clone as trusted in `~/.claude.json`, so workers do not wait at that question.
 - Codex is told on its command line that the session's working directory, and nothing else, is trusted, so nothing is written to `~/.codex/config.toml`. In a git worktree that is enough, though Codex's own question would trust the whole repository. Codex keeps its rollouts in `~/.codex/sessions/`.
@@ -747,6 +758,15 @@ The unit has `KillMode=process`, so a restart of `joseph.service` stops the serv
 - When a new version has other tools, the agent reads the list again after the bridge has connected. Its instructions are still the ones it was started with, so start a new conversation with Joseph after an update that changes them.
 - Each time a bridge connects again, the session's log gets a `bridge_reconnected` entry. After a restart, look for it on Joseph's page.
 - A session that was started by a version from before the bridge could reconnect loses its tools at the restart that installs this one, because its bridge is the old program. Start a new conversation with Joseph after that one update.
+
+### Updating to the version with memory
+
+This version gives Joseph a memory (see [Memory](#memory)).
+
+- Nothing to migrate in the database. The memory is files in the vault, in two new folders, `coordinator/` and `repos/`, which the server makes as it first writes them. They are backed up with the rest of the vault.
+- Memory is on from the start. To import what Claude Code already knows, open **Memory**, choose a folder under **Import from Claude Code** (the one named after your home directory holds what Claude Code learnt in sessions started there) and press **Import**. Then delete anything Joseph does not need. `~/.claude/CLAUDE.md` is guidance for coding sessions, not memory, and stays where it is.
+- Press **Reset conversation** once the server is back, so that Joseph's agent is started with the memory rules and the index, and with Claude Code's own auto memory off.
+- Workers started before the update have no memory tool and no repository memory until they finish.
 
 ### Updating to the version with Codex
 
@@ -774,7 +794,7 @@ The server makes no backups of its own, so a rebuilt server has what you bring b
 | What | Where it is | How it comes back |
 | --- | --- | --- |
 | The machine and the service's settings | Your host's flake | `nixos-rebuild`, or `nixos-anywhere` on a new machine. |
-| Schedules, named workspaces, artefacts, dictation's word lists | The vault (`paths.vault`) | From the tool you sync or back the vault up with. Restore the directory before starting the service, or while it runs: schedule files are picked up as they arrive. |
+| Schedules, named workspaces, artefacts, dictation's word lists, memory | The vault (`paths.vault`) | From the tool you sync or back the vault up with. Restore the directory before starting the service, or while it runs: schedule files are picked up as they arrive. |
 | `AGENTS.md` | The config folder (`paths.config`) | From your own copy. Keeping the folder in a git repository with a remote is the simplest. Without the file, the starter policy applies. |
 | Files attached to messages | The uploads location (`paths.uploads`) | From a backup of the directory, if you make one. Without it, restored conversations name their attachments and show them as deleted. |
 | Sessions, logs, logged-in devices, stashed drafts, the choices under **Settings** | The database (`paths.database`) | From a backup of the file. Without one the server starts empty, and you log in again with `joseph login`. |
