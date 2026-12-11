@@ -60,7 +60,7 @@ config :joseph, JosephWeb.Endpoint,
     ]
   ]
 
-# Enable dev routes for dashboard and mailbox
+# Enable dev routes for the LiveDashboard (the app has no mailer)
 config :joseph, dev_routes: true
 
 # A tmux server of its own, so that stopping it does not stop the agents of
