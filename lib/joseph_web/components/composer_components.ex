@@ -62,6 +62,18 @@ defmodule JosephWeb.ComposerComponents do
       class={["relative flex flex-wrap items-end gap-2", @class]}
     >
       <.pending_attachments id="attachments-pending" upload={@upload} notice={@notice} />
+      <%!-- The corrections of the last dictation, as chips that undo them.
+      The Dictation hook fills it. --%>
+      <div
+        :if={@dictation}
+        id={"#{@id}-corrections"}
+        phx-update="ignore"
+        hidden
+        aria-label="Corrections to the dictated text"
+        role="group"
+        class="flex basis-full flex-wrap items-center gap-1.5 px-1"
+      >
+      </div>
       <%!-- The box is the browser's to keep: it holds a draft and its own
       height, which a change from the server must not undo. The paperclip
       (and on the dashboard the stash button) is inside the box's outline,
@@ -126,6 +138,7 @@ defmodule JosephWeb.ComposerComponents do
       phx-hook="Dictation"
       data-box={"#{@id}-body"}
       data-message={"#{@id}-dictation-message"}
+      data-corrections={"#{@id}-corrections"}
       data-session={@session}
       class="dictation flex shrink-0 items-end"
     >

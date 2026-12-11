@@ -700,6 +700,24 @@ in
         }
         // lib.optionalAttrs localModel {
           JOSEPH_LLM_URL = "http://127.0.0.1:${toString dictation.correction.local.port}";
+          JOSEPH_LLM_RESTART_FILE = "/run/joseph/llm-restart";
+        };
+
+        # On the Radeon 680M a model can turn to NaN output and stay so until
+        # it restarts. The server writes this file when it sees that (at most
+        # once in two minutes), and systemd restarts joseph-llm.
+        systemd.paths.joseph-llm-restart = mkIf localModel {
+          description = "Joseph dictation: restart the local model when asked";
+          wantedBy = [ "multi-user.target" ];
+          pathConfig.PathModified = "/run/joseph/llm-restart";
+        };
+
+        systemd.services.joseph-llm-restart = mkIf localModel {
+          description = "Joseph dictation: restart the local model";
+          serviceConfig = {
+            Type = "oneshot";
+            ExecStart = "${pkgs.systemd}/bin/systemctl try-restart joseph-llm.service";
+          };
         };
       })
     ]

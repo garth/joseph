@@ -1,0 +1,36 @@
+defmodule Joseph.Dictation.MatcherTest do
+  use ExUnit.Case, async: true
+
+  alias Joseph.Dictation.Matcher
+
+  @terms ~w(LiveView Fable nixos-rebuild Glühwein jalapeños beetroot HIIT Vulkan Radeon tailnet Domino's composer)
+
+  defp sure(raw), do: raw |> Matcher.correct(@terms) |> Enum.map(&{&1.from, &1.to})
+
+  defp doubtful(raw),
+    do: raw |> Matcher.candidates(@terms) |> elem(1) |> Enum.map(&{&1.from, &1.to})
+
+  test "the same letters, spaced or accented differently, are sure" do
+    assert sure("check the live view page") == [{"live view", "LiveView"}]
+    assert sure("on the tail net") == [{"tail net", "tailnet"}]
+    assert sure("pizza with jalapenos") == [{"jalapenos", "jalapeños"}]
+  end
+
+  test "close spelling and sound are sure, but not for a common word or across 'a' and 'to'" do
+    assert sure("add Gluhwei to the list") == [{"Gluhwei", "Glühwein"}]
+    assert sure("a beat root salad") == [{"beat root", "beetroot"}]
+    assert sure("I had a fable") == []
+  end
+
+  test "capitals alone, and common words that sound alike, are only doubtful" do
+    assert sure("the fable model") == []
+    assert {"fable", "Fable"} in doubtful("the fable model")
+    assert {"vulcan", "Vulkan"} in doubtful("does vulcan see the GPU")
+    assert {"hit", "HIIT"} in doubtful("a hit workout")
+  end
+
+  test "a term already right is left alone" do
+    assert sure("LiveView and Fable") == []
+    assert doubtful("LiveView and Fable") == []
+  end
+end

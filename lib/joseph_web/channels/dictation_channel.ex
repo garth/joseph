@@ -37,6 +37,7 @@ defmodule JosephWeb.DictationChannel do
   use JosephWeb, :channel
 
   alias Joseph.{Auth, Dictation}
+  alias Joseph.Dictation.{Checker, Correction}
 
   @salt "dictation"
   @max_age 300
@@ -62,6 +63,7 @@ defmodule JosephWeb.DictationChannel do
          true <- Auth.active_device?(device),
          {:ok, _owner} <- Registry.register(Joseph.Dictation.Registry, device, id) do
       Process.send_after(self(), :too_long, :timer.seconds(Dictation.max_seconds() + 30))
+      wake()
 
       socket =
         assign(socket,
@@ -83,6 +85,16 @@ defmodule JosephWeb.DictationChannel do
   end
 
   def join(_topic, _params, _socket), do: {:error, %{reason: "unauthorised"}}
+
+  # The local model may have gone to sleep. Asking it for one token while
+  # the user speaks loads it again in time for the correction pass. It runs
+  # beside the GPU queue: loading is mostly copying, and a dictation's
+  # final pass must not wait behind it.
+  defp wake do
+    if Correction.enabled?(:local) do
+      Task.Supervisor.start_child(Joseph.Dictation.TaskSupervisor, &Checker.wake_now/0)
+    end
+  end
 
   # The task the user is looking at helps Whisper with its name.
   defp context(%{"session" => session}) when is_binary(session) do
@@ -153,7 +165,7 @@ defmodule JosephWeb.DictationChannel do
 
   # The server stopped by itself, at the limit: the page's stop is late.
   def handle_in("stop", _params, %{assigns: %{state: state}} = socket)
-      when state in [:transcribing, :done],
+      when state in [:transcribing, :correcting, :done],
       do: {:reply, :ok, socket}
 
   def handle_in("stop", _params, socket),
@@ -166,19 +178,57 @@ defmodule JosephWeb.DictationChannel do
   def handle_in(_event, _params, socket), do: {:reply, {:error, %{reason: "bad_request"}}, socket}
 
   @impl true
-  def handle_info({ref, result}, %{assigns: %{task: %Task{ref: ref}}} = socket) do
+  def handle_info(
+        {ref, result},
+        %{assigns: %{task: %Task{ref: ref}, state: :transcribing}} = socket
+      ) do
     Process.demonitor(ref, [:flush])
     socket = assign(socket, task: nil, state: :done)
 
     case result do
       {:ok, text} ->
-        push(socket, "final", %{text: text})
-        Process.send_after(self(), :linger, @linger)
-        {:noreply, socket}
+        correcting = text != "" and Correction.enabled?()
+        push(socket, "final", %{text: text, correcting: correcting})
+        # The device may start its next dictation while this one is
+        # corrected.
+        Registry.unregister(Joseph.Dictation.Registry, socket.assigns.device)
+
+        if correcting do
+          context = socket.assigns.context
+
+          task =
+            Task.Supervisor.async_nolink(Joseph.Dictation.TaskSupervisor, fn ->
+              Correction.correct(text, context)
+            end)
+
+          {:noreply, assign(socket, task: task, state: :correcting)}
+        else
+          Process.send_after(self(), :linger, @linger)
+          {:noreply, socket}
+        end
 
       {:error, reason} ->
         fail(socket, reason)
     end
+  end
+
+  def handle_info(
+        {ref, result},
+        %{assigns: %{task: %Task{ref: ref}, state: :correcting}} = socket
+      ) do
+    Process.demonitor(ref, [:flush])
+    push(socket, "corrections", corrections(result))
+    Process.send_after(self(), :linger, @linger)
+    {:noreply, assign(socket, task: nil, state: :done)}
+  end
+
+  def handle_info(
+        {:DOWN, ref, :process, _pid, _reason},
+        %{assigns: %{task: %Task{ref: ref}, state: :correcting}} = socket
+      ) do
+    push(socket, "corrections", %{text: nil, changes: []})
+    Process.send_after(self(), :linger, @linger)
+    {:noreply, assign(socket, task: nil, state: :done)}
   end
 
   def handle_info(
@@ -191,6 +241,13 @@ defmodule JosephWeb.DictationChannel do
 
   def handle_info(:linger, socket), do: {:stop, :normal, socket}
   def handle_info(_message, socket), do: {:noreply, socket}
+
+  defp corrections(%{text: text, changes: changes}) do
+    %{
+      text: text,
+      changes: Enum.map(changes, &Map.take(&1, [:from, :to, :at, :by]))
+    }
+  end
 
   @impl true
   def terminate(_reason, socket) do
