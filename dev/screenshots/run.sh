@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# Retakes the README's screenshots: starts an isolated development server,
+# fills it with made-up demo data, photographs six pages and writes WebP
+# files to docs/screenshots/. Everything it starts is stopped at the end.
+#
+#   dev/screenshots/run.sh              all six
+#   dev/screenshots/run.sh session      one of them, by name
+#
+# See dev/screenshots/README.md for the settings it takes.
+set -euo pipefail
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(cd "$HERE/../.." && pwd)
+OUT=${SCREENSHOTS_OUT:-$ROOT/docs/screenshots}
+
+# A short path, because Unix socket paths are limited to about 100 bytes.
+SCREENSHOTS_RUN_DIR=$(mktemp -d "${TMPDIR:-/tmp}/joseph-shots.XXXXXX")
+export SCREENSHOTS_RUN_DIR
+# shellcheck source=env.sh
+. "$HERE/env.sh"
+
+if ss -ltn 2>/dev/null | grep -q ":$PORT "; then
+  echo "Port $PORT is in use. Set SCREENSHOTS_PORT to a free one." >&2
+  exit 1
+fi
+
+server_pid=""
+
+cleanup() {
+  # Stop only what this run started: the process listening on our port and
+  # our own tmux server. Never pkill by name.
+  local pid
+  pid=$(ss -ltnpH "sport = :$PORT" 2>/dev/null | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2 || true)
+  [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
+  [ -n "$server_pid" ] && kill "$server_pid" 2>/dev/null || true
+  tmux -L joseph-dev kill-server 2>/dev/null || true
+  if [ -n "${SCREENSHOTS_KEEP:-}" ]; then
+    echo "Kept $SCREENSHOTS_RUN_DIR"
+  else
+    rm -rf "$SCREENSHOTS_RUN_DIR"
+  fi
+}
+trap cleanup EXIT
+
+# The browser driver: playwright-core, installed next to this script once.
+if [ ! -d "$HERE/node_modules/playwright-core" ]; then
+  echo "Installing playwright-core in $HERE/node_modules"
+  npm install --silent --no-audit --no-fund --prefix "$HERE" >/dev/null
+fi
+
+# The WebP encoder: cwebp from libwebp, or Nix's copy when it is not on the PATH.
+if [ -z "${CWEBP:-}" ]; then
+  if command -v cwebp >/dev/null; then
+    CWEBP=cwebp
+  elif command -v nix >/dev/null; then
+    CWEBP="nix shell nixpkgs#libwebp -c cwebp"
+  else
+    echo "cwebp not found. Install libwebp or set CWEBP." >&2
+    exit 1
+  fi
+fi
+
+cd "$ROOT"
+
+echo "Preparing the database in $SCREENSHOTS_RUN_DIR"
+mix ecto.create --quiet >/dev/null
+mix ecto.migrate --quiet >/dev/null
+mix run "$HERE/seed.exs" >"$SCREENSHOTS_RUN_DIR/seed.log" 2>&1 || {
+  tail -40 "$SCREENSHOTS_RUN_DIR/seed.log" >&2
+  exit 1
+}
+# shellcheck disable=SC1091
+. "$SCREENSHOTS_RUN_DIR/ids.env"
+
+# The running task's terminal: a tmux session under the name the server
+# gives it, showing a mock Claude Code screen. With it alive the server
+# keeps the task running when it boots.
+tmux -L joseph-dev new-session -d -s "joseph-$PRICING_ID" -x 140 -y 40 "$HERE/mock-agent.sh"
+
+echo "Starting the server on port $PORT"
+mix phx.server >"$SCREENSHOTS_RUN_DIR/server.log" 2>&1 &
+server_pid=$!
+
+for _ in $(seq 1 90); do
+  curl -sf -o /dev/null "http://localhost:$PORT/health" && break
+  sleep 1
+done
+curl -sf -o /dev/null "http://localhost:$PORT/health" || {
+  tail -40 "$SCREENSHOTS_RUN_DIR/server.log" >&2
+  exit 1
+}
+
+LOGIN_URL=$(bin/joseph login 2>&1 | grep -o "http://localhost:$PORT/[^ ]*" | head -1)
+[ -n "$LOGIN_URL" ] || { echo "No login link from bin/joseph login" >&2; exit 1; }
+
+mkdir -p "$SCREENSHOTS_RUN_DIR/raw" "$OUT"
+BASE_URL="http://localhost:$PORT" LOGIN_URL="$LOGIN_URL" PRICING_ID="$PRICING_ID" \
+  RAW_DIR="$SCREENSHOTS_RUN_DIR/raw" FILES_DIR="$JOSEPH_FILES_DIR" \
+  node "$HERE/shots.mjs" "$@"
+
+# Desktop pages at their own size; the phone's 2x pictures at 585 pixels wide.
+for png in "$SCREENSHOTS_RUN_DIR"/raw/*.png; do
+  name=$(basename "$png" .png)
+  case "$name" in
+    phone*) $CWEBP -quiet -q 85 -m 6 -resize 585 0 "$png" -o "$OUT/$name.webp" ;;
+    *) $CWEBP -quiet -q 88 -m 6 "$png" -o "$OUT/$name.webp" ;;
+  esac
+  echo "Wrote $OUT/$name.webp"
+done
