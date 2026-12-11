@@ -37,7 +37,11 @@ defmodule JosephWeb.Router do
     get "/uploads/:id/:name", UploadsController, :show
 
     live_session :device,
-      on_mount: [{JosephWeb.Auth, :require_device}, JosephWeb.DictationHook] do
+      on_mount: [
+        {JosephWeb.Auth, :require_device},
+        JosephWeb.DictationHook,
+        JosephWeb.NextScheduleComponent
+      ] do
       live "/", DashboardLive
       live "/sessions/:id", SessionLive
       live "/settings", SettingsLive

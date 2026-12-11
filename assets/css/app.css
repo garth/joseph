@@ -889,3 +889,16 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
 @media (prefers-reduced-motion: reduce) {
   .dictation-panel-icon { box-shadow: none; }
 }
+
+/* The schedules link in the header with the next firing beside the clock
+   (JosephWeb.NextScheduleComponent). From the sm width up it is a quiet
+   pill with a faint fill and rim, so the clock and the two lines read as
+   one control. Below that width the text is hidden and the link is the
+   plain icon button again. */
+@media (width >= 40rem) {
+  .glass-btn.next-run {
+    background-color: color-mix(in oklab, var(--glass-fill) 55%, transparent);
+    box-shadow: inset 0 0 0 1px var(--glass-rim);
+  }
+  .glass-btn.next-run:hover { background-color: var(--glass-fill-hover); }
+}
