@@ -23,7 +23,25 @@ defmodule Joseph.Paths do
     :joseph |> Application.fetch_env!(:paths) |> Keyword.fetch!(key)
   end
 
-  @doc "A session's own directory under `key`, created if it does not exist."
+  @doc """
+  A session's own directory under `key`, created if it does not exist. A
+  runtime directory, and the runtime location, are for the server's user
+  alone (0700): they hold what a harness was started with and what it
+  writes back, such as the plan's usage, and the location may be in the
+  shared temporary directory.
+  """
+  def session_dir(:runtime, session_id) do
+    root = get(:runtime)
+    File.mkdir_p!(root)
+    # A location the server does not own keeps its mode; each folder is
+    # still closed.
+    _ = File.chmod(root, 0o700)
+    dir = Path.join(root, session_id)
+    File.mkdir_p!(dir)
+    File.chmod!(dir, 0o700)
+    dir
+  end
+
   def session_dir(key, session_id) do
     dir = Path.join(get(key), session_id)
     File.mkdir_p!(dir)

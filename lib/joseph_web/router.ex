@@ -36,10 +36,14 @@ defmodule JosephWeb.Router do
     delete "/logout", LoginController, :delete
     get "/files/:session_id/*path", FilesController, :show
     get "/uploads/:id/:name", UploadsController, :show
+    # Usage is a panel over every page now; the old page's address opens
+    # it over the dashboard.
+    get "/usage", UsageController, :show
 
     live_session :device,
       on_mount: [
         {JosephWeb.Auth, :require_device},
+        JosephWeb.UsageComponent,
         JosephWeb.DictationHook,
         JosephWeb.NextScheduleComponent,
         JosephWeb.ServerStatusComponent
