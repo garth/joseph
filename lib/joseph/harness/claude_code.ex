@@ -44,6 +44,14 @@ defmodule Joseph.Harness.ClaudeCode do
   person interrupts runs no hook at all, so the server only learns of
   that from its check on a stalled turn.
 
+  Joseph's conversation can be compacted on request (`compact/2`), by
+  typing `/compact` with instructions at the empty prompt. Claude Code
+  runs it with no `UserPromptSubmit` or `Stop`. Its `PreCompact` hook
+  sends `compacting` and its `PostCompact` hook `compacted`, also when it
+  compacts on its own. A compaction it turns down runs no hook after
+  `PreCompact`, and `compact_failure/2` finds what it said in the
+  transcript. Checked against Claude Code 2.1.331.
+
   A `Notification` whose type says Claude Code is waiting for a person (a
   permission prompt the `PermissionRequest` hook did not settle, or a
   form an MCP server put up) is what `waiting_at/2` picks out, and
@@ -102,7 +110,9 @@ defmodule Joseph.Harness.ClaudeCode do
     "UserPromptSubmit" => "turn_started",
     "Stop" => "turn_ended",
     "StopFailure" => "turn_failed",
-    "Notification" => "notification"
+    "Notification" => "notification",
+    "PreCompact" => "compacting",
+    "PostCompact" => "compacted"
   }
 
   # Tools that put a dialog on the screen and wait for a person.
@@ -157,6 +167,39 @@ defmodule Joseph.Harness.ClaudeCode do
         {:error, reason}
     end
   end
+
+  # `/compact` is typed like a message, at the empty prompt only, and
+  # takes the instructions on the same line. Claude Code runs it there and
+  # then, with no `UserPromptSubmit` or `Stop`; the `PreCompact` hook says
+  # it has begun and the `PostCompact` hook that it is done.
+  @impl true
+  def compact(session, instructions) do
+    command =
+      case instructions && String.trim(instructions) do
+        text when is_binary(text) and text != "" ->
+          "/compact " <> String.replace(text, ~r/\s+/, " ")
+
+        _ ->
+          "/compact"
+      end
+
+    case Tmux.capture(session) do
+      {:ok, screen} ->
+        case Screen.state(screen) do
+          :prompt -> send(session, command)
+          other -> {:error, {:not_at_prompt, other}}
+        end
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  # A compaction Claude Code turns down ("Not enough messages to compact.",
+  # or an error from the model) runs no hook after `PreCompact`. What it
+  # said is in the transcript, as the output of the local command.
+  @impl true
+  def compact_failure(session, since), do: Transcript.compact_failure(session, since)
 
   @impl true
   def interrupt(session), do: Tmux.send_key(session, "Escape")

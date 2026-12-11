@@ -129,6 +129,8 @@ defmodule Joseph.Harness.CodexTest do
 
     assert config["hooks.SessionStart"] =~ "signal ready"
     assert config["hooks.UserPromptSubmit"] =~ "signal turn_started"
+    assert config["hooks.PreCompact"] =~ "signal compacting"
+    assert config["hooks.PostCompact"] =~ "signal compacted"
     assert config["hooks.PermissionRequest"] =~ "'/opt/joseph/bin/joseph' permission"
     assert config["hooks.PostModelRequest"] =~ "async = true"
     # The working directory is trusted, and nothing else: not the folder
@@ -195,6 +197,71 @@ defmodule Joseph.Harness.CodexTest do
     read(dir, "args")
     assert :ok = Codex.send(session, "Next step.")
     assert wait_for(fn -> File.read(Path.join(dir, "input")) == {:ok, "Next step.\n"} end)
+  end
+
+  test "compact types /compact alone at the empty prompt",
+       %{dir: dir, session: session, context: context} do
+    File.cp!("test/support/fixtures/codex/idle.screen", Path.join(dir, "screen"))
+    assert {:ok, _} = Codex.start(session, nil, context)
+    read(dir, "args")
+    wait_for(fn -> Codex.screen_tail(session) =~ "Ask Codex" end)
+
+    assert :ok = Codex.compact(session, "Keep the open questions.")
+    assert wait_for(fn -> File.read(Path.join(dir, "input")) == {:ok, "/compact\n"} end)
+  end
+
+  # A stand-in that reads its terminal raw, so a control key reaches it
+  # as the byte it is.
+  @raw_stand_in """
+  #!/bin/sh
+  [ -f "$OUT/screen" ] && cat "$OUT/screen"
+  stty raw -echo
+  exec cat > "$OUT/input"
+  """
+
+  defp start_with_draft(dir, session, context, draft) do
+    File.write!(Path.join(dir, "codex"), @raw_stand_in)
+
+    screen =
+      "test/support/fixtures/codex/idle.screen"
+      |> File.read!()
+      |> String.replace("\e[2mAsk Codex to do anything\e[0m", draft)
+
+    File.write!(Path.join(dir, "screen"), screen)
+    assert {:ok, _} = Codex.start(session, nil, context)
+    wait_for(fn -> Codex.screen_tail(session) =~ draft end)
+    # The stand-in has its terminal raw once the input file is there.
+    wait_for(fn -> File.exists?(Path.join(dir, "input")) end)
+  end
+
+  # Second review: pressing Enter on a draft that read `/compact` sent a
+  # draft someone else had typed, and a retry after Codex turned the
+  # command down could send the next message after it.
+  test "compact types nothing into a prompt that holds a draft",
+       %{dir: dir, session: session, context: context} do
+    start_with_draft(dir, session, context, "/compact")
+
+    assert {:error, {:not_at_prompt, :draft}} = Codex.compact(session, nil)
+    Process.sleep(300)
+    assert File.read!(Path.join(dir, "input")) == ""
+  end
+
+  # Codex leaves a `/compact` it turned down in its prompt.
+  test "withdraw_compact clears a /compact left in the prompt",
+       %{dir: dir, session: session, context: context} do
+    start_with_draft(dir, session, context, "/compact")
+
+    assert :ok = Codex.withdraw_compact(session)
+    assert wait_for(fn -> File.read(Path.join(dir, "input")) == {:ok, "\x15"} end)
+  end
+
+  test "withdraw_compact leaves any other draft alone",
+       %{dir: dir, session: session, context: context} do
+    start_with_draft(dir, session, context, "/compact please")
+
+    assert :ok = Codex.withdraw_compact(session)
+    Process.sleep(300)
+    assert File.read!(Path.join(dir, "input")) == ""
   end
 
   test "a dialog on the screen is what the agent waits at",

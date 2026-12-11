@@ -35,6 +35,25 @@ defmodule Joseph.Harness.Codex.ScreenTest do
     assert Screen.state(screen) == :draft
   end
 
+  test "the text of a one-line draft is read without the marker or a hint" do
+    draft = """
+    #{@rule}
+    #{@marker} /compact
+    #{@rule}
+    #{@status}
+    """
+
+    empty = """
+    #{@rule}
+    #{@marker} \e[2mAsk Codex to do anything\e[0m
+    #{@rule}
+    #{@status}
+    """
+
+    assert Screen.draft(draft) == "/compact"
+    assert Screen.draft(empty) == nil
+  end
+
   test "a draft of several lines is a draft too" do
     screen = """
     #{@rule}

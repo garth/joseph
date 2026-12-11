@@ -218,9 +218,9 @@ defmodule Joseph.Harness do
   @doc """
   What a signal from the harness means to the server. A harness's hooks
   can send signals of its own, and this turns one into a signal the
-  server knows (`ready`, `turn_started`, `turn_ended`, `turn_failed` or
-  `notification`) with its data, or drops it with `:ignore`. Without this
-  callback every signal is taken as it comes.
+  server knows (`ready`, `turn_started`, `turn_ended`, `turn_failed`,
+  `notification`, `compacting` or `compacted`) with its data, or drops it
+  with `:ignore`. Without this callback every signal is taken as it comes.
   """
   @callback signal(Session.t(), event :: String.t(), data :: map() | nil) ::
               {:ok, String.t(), map() | nil} | :ignore
@@ -241,7 +241,38 @@ defmodule Joseph.Harness do
   """
   @callback worker_instructions(Session.t(), instructions :: String.t()) :: String.t()
 
+  @doc """
+  Asks the agent, which is waiting for its next message, to compact its
+  conversation: to swap its history for a summary in the same session.
+  `instructions` say what the summary should keep, for a harness that
+  takes them; one that does not ignores them. The command goes in only
+  at an empty prompt, never after text already there. The harness's
+  hooks signal `compacting` when it begins and `compacted` when it has
+  finished, each with its `trigger` and, for a harness that names its
+  turns, `turn_id`. The server counts the command as taken only once
+  `compacting` comes, and asks once for each request. A harness without
+  this callback cannot be asked to compact.
+  """
+  @callback compact(Session.t(), instructions :: String.t() | nil) :: :ok | {:error, term()}
+
+  @doc """
+  Takes back a compaction command the harness never began, from a prompt
+  that still holds it, so that the next message is not typed in after
+  it. Anything else in the prompt is left alone.
+  """
+  @callback withdraw_compact(Session.t()) :: :ok | {:error, term()}
+
+  @doc """
+  Why a compaction asked for at `since` did not happen, when the harness
+  turned it down without a signal (for want of anything to compact, for
+  example), or `nil` while nothing says so.
+  """
+  @callback compact_failure(Session.t(), since :: DateTime.t()) :: String.t() | nil
+
   @optional_callbacks options: 0,
+                      compact: 2,
+                      compact_failure: 2,
+                      withdraw_compact: 1,
                       worker_instructions: 2,
                       signal: 3,
                       native_session_id: 2,
@@ -402,6 +433,69 @@ defmodule Joseph.Harness do
       adapter.signal(session, event, data)
     else
       _ -> {:ok, event, data}
+    end
+  end
+
+  # The version of the hooks the adapters install, which the server
+  # writes down each time it launches or resumes an agent. Raise it when
+  # the server comes to depend on a hook an agent launched before would
+  # not have: an agent keeps the hooks it was launched with.
+  #
+  # 1: `PreCompact` and `PostCompact` signal `compacting` and `compacted`.
+  @hooks_version 1
+
+  @doc """
+  The version of the hooks an agent launched now gets. See
+  `Joseph.Sessions.hooks_version/1` for the one a session's agent has.
+  """
+  def hooks_version, do: @hooks_version
+
+  @doc "Whether the harness named `name` can compact a conversation on request."
+  def compact?(name) do
+    case fetch(name) do
+      {:ok, adapter} -> exports?(adapter, :compact, 2)
+      :error -> false
+    end
+  end
+
+  @doc """
+  Asks the session's agent to compact its conversation. See the
+  `compact/2` callback. `{:error, :not_supported}` for a harness that
+  cannot.
+  """
+  def compact(%Session{harness: harness} = session, instructions) do
+    with {:ok, adapter} <- fetch(harness),
+         true <- exports?(adapter, :compact, 2) do
+      adapter.compact(session, instructions)
+    else
+      _ -> {:error, :not_supported}
+    end
+  end
+
+  @doc """
+  Takes back a compaction command the harness never began. See the
+  `withdraw_compact/1` callback; a harness without it has nothing to take
+  back.
+  """
+  def withdraw_compact(%Session{harness: harness} = session) do
+    with {:ok, adapter} <- fetch(harness),
+         true <- exports?(adapter, :withdraw_compact, 1) do
+      adapter.withdraw_compact(session)
+    else
+      _ -> :ok
+    end
+  end
+
+  @doc """
+  Why a compaction asked for at `since` did not happen, as far as the
+  harness can tell without a signal, or `nil`.
+  """
+  def compact_failure(%Session{harness: harness} = session, %DateTime{} = since) do
+    with {:ok, adapter} <- fetch(harness),
+         true <- exports?(adapter, :compact_failure, 2) do
+      text(adapter.compact_failure(session, since))
+    else
+      _ -> nil
     end
   end
 

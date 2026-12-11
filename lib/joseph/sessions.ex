@@ -302,6 +302,118 @@ defmodule Joseph.Sessions do
   @doc "Cancels a session and every input still in its queue."
   def cancel(session_id, meta \\ %{}), do: call(session_id, {:cancel, meta})
 
+  @doc """
+  Asks the session's agent to compact its conversation in its harness,
+  keeping a summary in place of the history (see
+  `Joseph.Harness.compact/2`). An agent in the middle of a turn compacts
+  when the turn ends, before its next input. `meta` takes `:sender`,
+  `:device`, `:idempotency_key` and `:instructions`, what the summary
+  should keep.
+
+  Returns `{:ok, phase}`: `:sent` once the command has been typed in,
+  `:queued` while it waits for the turn to end, and for a request made
+  while one is under way, that one's phase (`:queued`, `:sent` or
+  `:started`). A request repeated with its idempotency key is answered
+  the same way from the first, or with `{:ok, :ended}` once that is over,
+  and asks for nothing new. Errors: `{:error, :not_supported}` for a
+  harness that cannot compact, `{:error, :old_hooks}` for an agent
+  launched before the server could follow a compaction (see
+  `hooks_version/1`), `{:error, {:closed, status}}` for a session that
+  has ended, and `{:error, {:harness, reason}}` when the command could
+  not be typed, in which case the request has already failed.
+
+  The log gets `compact_requested`, then `compact_sent` when the command
+  is typed (once at most), `compact_started` when the harness says it
+  has begun, and `compacted` or `compact_failed`. Every one of them after
+  the first names the request (its `seq`) in `request`. A compaction
+  leaves the session's status alone. While one is under way no input is
+  delivered, and each phase has a deadline: `config :joseph,
+  :compact_timeout` (ten minutes) for the turn to end and for the
+  compaction to finish, and `:compact_confirm_after` (20 seconds) for the
+  harness to say it began.
+  """
+  def compact(session_id, meta \\ %{}), do: call(session_id, {:compact, meta})
+
+  @compact_events ~w(compact_requested compact_sent compact_started compacted compact_failed)
+
+  @doc """
+  Where the session's latest compaction request stands, from its log, or
+  `nil` when none is under way. A map with `request` (the
+  `compact_requested` event), `phase` (`:queued` while it waits for the
+  agent, `:sent` once the command has been typed, `:started` once the
+  harness has said it began), `sent_at` and `started_at` (when those
+  happened, or `nil`) and `turn` (the harness's name for the turn it
+  compacts in, or `nil`).
+
+  Only events that name the request count, so a compaction the harness
+  made of its own accord does not end one that was asked for, and events
+  this server did not write are passed over.
+  """
+  def compact_state(session_id) do
+    requested =
+      Repo.one(
+        from e in Event,
+          where: e.session_id == ^session_id and e.type == "compact_requested",
+          order_by: [desc: e.seq],
+          limit: 1
+      )
+
+    with %Event{seq: seq} <- requested do
+      events =
+        Repo.all(
+          from e in Event,
+            where: e.session_id == ^session_id and e.type in @compact_events and e.seq > ^seq,
+            order_by: e.seq
+        )
+        |> Enum.filter(&match?(%{"request" => ^seq}, &1.payload))
+
+      first = fn type -> Enum.find(events, &(&1.type == type)) end
+      sent = first.("compact_sent")
+      started = first.("compact_started")
+
+      cond do
+        Enum.any?(events, &(&1.type in ["compacted", "compact_failed"])) ->
+          nil
+
+        true ->
+          %{
+            request: requested,
+            phase:
+              cond do
+                started -> :started
+                sent -> :sent
+                true -> :queued
+              end,
+            sent_at: sent && sent.inserted_at,
+            started_at: started && started.inserted_at,
+            turn: started && compact_turn(started.payload)
+          }
+      end
+    end
+  end
+
+  defp compact_turn(%{"turn" => turn}) when is_binary(turn), do: turn
+  defp compact_turn(_payload), do: nil
+
+  @doc """
+  The version of the hooks the session's agent was last launched or
+  resumed with (`Joseph.Harness.hooks_version/0`), from its log. `0` for
+  an agent launched before the server wrote it down.
+  """
+  def hooks_version(session_id) do
+    Repo.one(
+      from e in Event,
+        where: e.session_id == ^session_id and e.type in ["harness_started", "harness_resumed"],
+        order_by: [desc: e.seq],
+        limit: 1,
+        select: e.payload
+    )
+    |> case do
+      %{"hooks" => version} when is_integer(version) -> version
+      _ -> 0
+    end
+  end
+
   @doc "Archives a completed, failed or cancelled session."
   def archive(session_id, meta \\ %{}), do: call(session_id, {:archive, meta})
 

@@ -12,8 +12,9 @@ defmodule Joseph.Harness.Codex do
       the environment tmux starts Codex with, so the token is never on a
       command line
     * hooks that run `joseph signal` at turn boundaries: `SessionStart`
-      (`ready`), `UserPromptSubmit` (`turn_started`) and `Stop`
-      (`turn_ended`), and `PermissionRequest`, which runs
+      (`ready`), `UserPromptSubmit` (`turn_started`), `Stop`
+      (`turn_ended`), `PreCompact` (`compacting`) and `PostCompact`
+      (`compacted`), and `PermissionRequest`, which runs
       `joseph permission` as Claude Code's hook of that name does.
       Codex runs hooks it has not been told to trust only with
       `--dangerously-bypass-hook-trust`, so the adapter passes that flag
@@ -100,7 +101,9 @@ defmodule Joseph.Harness.Codex do
   @hooks %{
     "SessionStart" => "ready",
     "UserPromptSubmit" => "turn_started",
-    "Stop" => "turn_ended"
+    "Stop" => "turn_ended",
+    "PreCompact" => "compacting",
+    "PostCompact" => "compacted"
   }
 
   # Codex's own tools that Joseph's agent is not given.
@@ -200,6 +203,45 @@ defmodule Joseph.Harness.Codex do
           :prompt -> send(session, input)
           other -> {:hold, other}
         end
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  # Codex's `/compact` takes no instructions: text after it is sent to the
+  # model as an ordinary message. So the command goes alone, at the empty
+  # prompt only. It runs no `UserPromptSubmit` or `Stop`; the `PreCompact`
+  # hook says it has begun and the `PostCompact` hook that it is done,
+  # both with the `turn_id` of the compaction. Codex shows its prompt
+  # while a turn runs too, and turns `/compact` down then ("'/compact' is
+  # disabled while a task is in progress."), which is why the server waits
+  # for `compacting` before it counts the command as taken.
+  @impl true
+  def compact(session, _instructions) do
+    case Tmux.capture(session, escapes: true) do
+      {:ok, screen} ->
+        case Screen.state(screen) do
+          :prompt -> send(session, "/compact")
+          other -> {:error, {:not_at_prompt, other}}
+        end
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  # A `/compact` Codex turned down stays in its prompt, where the next
+  # message would be typed after it, so it is cleared with Ctrl-U, Codex's
+  # key for deleting to the start of the line (`editor.kill_line_start` in
+  # rust-v0.177.0). A prompt that holds anything else is left alone.
+  @impl true
+  def withdraw_compact(session) do
+    case Tmux.capture(session, escapes: true) do
+      {:ok, screen} ->
+        if Screen.draft(screen) == "/compact",
+          do: Tmux.send_key(session, "C-u"),
+          else: :ok
 
       {:error, reason} ->
         {:error, reason}

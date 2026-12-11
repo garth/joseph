@@ -80,7 +80,7 @@ defmodule Joseph.Sessions.Server do
   # Statuses in which the agent is waiting and the next input can be delivered.
   @ready ~w(idle waiting_input)
 
-  @signals ~w(ready turn_started turn_ended turn_failed notification)
+  @signals ~w(ready turn_started turn_ended turn_failed notification compacting compacted)
 
   def start_link(session_id) do
     GenServer.start_link(__MODULE__, session_id, name: via(session_id))
@@ -110,7 +110,12 @@ defmodule Joseph.Sessions.Server do
           # After a restart the count starts again.
           last_event_at: DateTime.utc_now(),
           # What the last check found the agent waiting at on its screen.
-          screen_waiting: nil
+          screen_waiting: nil,
+          # The compaction asked for and not yet over, or `nil`. See
+          # `new_compact/3`.
+          compact: pending_compact(session_id),
+          # Whether a start of the compaction is already due.
+          compact_due: false
         }
 
         schedule_agent_check()
@@ -119,7 +124,8 @@ defmodule Joseph.Sessions.Server do
   end
 
   @impl true
-  def handle_continue(:recover, state), do: {:noreply, state |> recover() |> maybe_deliver()}
+  def handle_continue(:recover, state),
+    do: {:noreply, state |> recover() |> check_compact() |> maybe_deliver()}
 
   @impl true
   def handle_call({:start, meta}, _from, state) do
@@ -188,6 +194,60 @@ defmodule Joseph.Sessions.Server do
       reply(:ok, state |> close_permission(request, event, {:ok, decision}) |> maybe_deliver())
     else
       reply({:error, :not_pending}, state)
+    end
+  end
+
+  def handle_call({:compact, meta}, _from, state) do
+    session = state.session
+    key = meta[:idempotency_key]
+
+    cond do
+      # A request repeated with its key is answered from the first one.
+      earlier = key && compact_request(session.id, key) ->
+        reply({:ok, compact_phase(state, earlier)}, state)
+
+      Session.closed?(session) ->
+        reply({:error, {:closed, session.status}}, state)
+
+      not Harness.compact?(session.harness) ->
+        reply({:error, :not_supported}, state)
+
+      # An agent launched before the hooks that say a compaction began and
+      # ended would never say so, and would hold its input back until the
+      # compaction timed out.
+      Sessions.hooks_version(session.id) < Harness.hooks_version() ->
+        reply({:error, :old_hooks}, state)
+
+      state.compact != nil ->
+        reply({:ok, state.compact.phase}, state)
+
+      true ->
+        instructions = meta[:instructions]
+
+        {event, state} =
+          transact(
+            state,
+            &insert_event!(&1, %{
+              type: "compact_requested",
+              sender: meta[:sender] || "server",
+              device: meta[:device],
+              payload: %{instructions: instructions, idempotency_key: key}
+            })
+          )
+
+        state = %{state | compact: new_compact(event.seq, instructions, event.inserted_at)}
+
+        # An agent that is free is asked at once, so the caller hears
+        # whether the command could be typed. One in a turn is asked when
+        # the turn ends.
+        if free?(state) do
+          case send_compact(state) do
+            {:ok, state} -> reply({:ok, :sent}, state)
+            {:error, reason, state} -> reply({:error, {:harness, reason}}, maybe_deliver(state))
+          end
+        else
+          reply({:ok, :queued}, state)
+        end
     end
   end
 
@@ -402,9 +462,29 @@ defmodule Joseph.Sessions.Server do
       |> check_progress()
       |> relay_progress()
       |> check_in_use()
+      |> check_compact()
 
     unless Session.closed?(state.session), do: schedule_agent_check()
     # Input the agent could not take a moment ago is tried again.
+    {:noreply, maybe_deliver(state)}
+  end
+
+  # The agent's turn ended a moment ago, and a compaction waits for it.
+  def handle_info({:compact_due, seq}, state) do
+    state = %{state | compact_due: false}
+
+    state =
+      with %{seq: ^seq, phase: :queued} = compact <- state.compact,
+           false <- overdue?(compact),
+           true <- free?(state) do
+        case send_compact(state) do
+          {:ok, state} -> state
+          {:error, _reason, state} -> state
+        end
+      else
+        _ -> state
+      end
+
     {:noreply, maybe_deliver(state)}
   end
 
@@ -435,6 +515,24 @@ defmodule Joseph.Sessions.Server do
   # An agent in the middle of a turn gets the input too, if its harness can
   # take one then. Such an input is `sent`: the agent has it in hand, and
   # nothing says when it reads it.
+  #
+  # A compaction asked for comes before any input queued after it, so
+  # nothing is delivered or typed in while one waits or runs. One that
+  # waits is started once the agent is free, and one that has run out of
+  # time is given up on, which lets the input go.
+  defp maybe_deliver(%{compact: %{} = compact} = state) do
+    cond do
+      overdue?(compact) ->
+        state |> end_compact(overdue_reason(compact.phase), nil) |> maybe_deliver()
+
+      compact.phase == :queued and free?(state) ->
+        compact_due(state)
+
+      true ->
+        state
+    end
+  end
+
   defp maybe_deliver(%{session: %Session{status: status}, permissions: permissions} = state)
        when status in @ready and permissions == %{} do
     case next_queued(state) do
@@ -443,12 +541,12 @@ defmodule Joseph.Sessions.Server do
 
       input ->
         case hand_over(state, input) do
-          :ok ->
+          {:ok, state} ->
             {_session, state} = transact(state, &deliver!(&1, input))
             # More can follow it, in a harness that takes input mid-turn.
             maybe_deliver(state)
 
-          {:error, reason} ->
+          {:error, reason, state} ->
             harness_failed(state, reason)
         end
     end
@@ -727,6 +825,12 @@ defmodule Joseph.Sessions.Server do
       event == "notification" ->
         reply(:ok, notified(state, data || %{}))
 
+      event == "compacting" ->
+        reply(:ok, compacting(state, data || %{}))
+
+      event == "compacted" ->
+        reply(:ok, compacted(state, data || %{}))
+
       true ->
         reply(:ok, state)
     end
@@ -854,6 +958,297 @@ defmodule Joseph.Sessions.Server do
         )
     end
   end
+
+  ## Compaction
+  #
+  # The server alone follows a compaction, by the number of its
+  # `compact_requested` event, which every later event about it names in
+  # `request`. It goes `:queued` (waiting for the agent to be free), then
+  # `:sent` (the command typed in, once only), then `:started` (the
+  # harness's `PreCompact` hook said it began), and ends with `compacted`
+  # or `compact_failed`.
+  #
+  # A compaction leaves the session's status alone, so what the agent's
+  # hooks say about its turns always counts. It holds back every input
+  # while it lasts, and each of its phases has a deadline, so no input is
+  # held for ever.
+
+  # How long a compaction may wait for the agent's turn to end, and how
+  # long one the harness has begun may take. Claude Code takes a minute
+  # or two for a long conversation.
+  @compact_timeout :timer.minutes(10)
+
+  # How long the harness has to say it began, once the command is typed.
+  # Codex turns `/compact` down without a word while a turn is still
+  # ending, and leaves it in its prompt.
+  @compact_confirm_after :timer.seconds(20)
+
+  # How long after a turn ends a compaction that waited for it is typed.
+  # Codex holds the turn open until its `Stop` hook, which is what tells
+  # the server the turn ended, has its answer.
+  @compact_delay 1_000
+
+  defp compact_timeout, do: Application.get_env(:joseph, :compact_timeout, @compact_timeout)
+
+  defp compact_confirm_after,
+    do: Application.get_env(:joseph, :compact_confirm_after, @compact_confirm_after)
+
+  defp new_compact(seq, instructions, requested_at) do
+    %{
+      seq: seq,
+      instructions: instructions,
+      phase: :queued,
+      # When the phase began, which its deadline counts from.
+      phase_at: requested_at,
+      # Where a refusal the harness wrote only in its own records is looked
+      # for from: when the command was typed, or else when the harness said
+      # it began.
+      since: nil,
+      # The harness's own name for the turn it compacts in, for a harness
+      # that gives one (Codex), or `nil`.
+      turn: nil
+    }
+  end
+
+  # Whether the compaction has been in its phase too long: waiting for the
+  # turn to end or compacting for `:compact_timeout`, or waiting for the
+  # harness to say it began for `:compact_confirm_after`.
+  defp overdue?(%{phase: phase, phase_at: at}) do
+    limit = if phase == :sent, do: compact_confirm_after(), else: compact_timeout()
+    DateTime.diff(DateTime.utc_now(), at, :millisecond) >= limit
+  end
+
+  # What a compaction that has run out of time is given up as.
+  defp overdue_reason(:queued), do: "busy"
+  defp overdue_reason(:sent), do: "not_started"
+  defp overdue_reason(:started), do: "timeout"
+
+  defp free?(state),
+    do: state.session.status in @ready and state.permissions == %{}
+
+  # The agent is free and a compaction waits for it. It is typed in a
+  # moment later, from a message of its own, so that the signal that freed
+  # the agent has had its answer first.
+  defp compact_due(%{compact_due: true} = state), do: state
+
+  defp compact_due(state) do
+    delay = Application.get_env(:joseph, :compact_delay, @compact_delay)
+    Process.send_after(self(), {:compact_due, state.compact.seq}, delay)
+    %{state | compact_due: true}
+  end
+
+  # Types the command, after writing down that it is about to be typed: a
+  # restart in between finds the compaction `:sent` and does not type it
+  # again. It is typed once only: a harness that took it but whose signal
+  # was lost would otherwise compact twice.
+  defp send_compact(%{compact: compact} = state) do
+    {sent, state} =
+      transact(
+        state,
+        &insert_event!(&1, %{type: "compact_sent", payload: %{request: compact.seq}})
+      )
+
+    state = %{
+      state
+      | compact: %{
+          compact
+          | phase: :sent,
+            since: sent.inserted_at,
+            phase_at: sent.inserted_at
+        }
+    }
+
+    case Harness.compact(state.session, compact.instructions) do
+      :ok -> {:ok, state}
+      {:error, reason} -> {:error, reason, end_compact(state, "harness_error", inspect(reason))}
+    end
+  end
+
+  # The harness has begun to compact (its `PreCompact` hook). Unless it
+  # began of its own accord (`trigger: "auto"`), this is the compaction
+  # asked for: the command typed in, or a `/compact` someone typed in the
+  # terminal first, which does just as well.
+  defp compacting(%{compact: %{phase: phase} = compact} = state, data)
+       when phase in [:queued, :sent] do
+    if data["trigger"] == "auto" do
+      state
+    else
+      turn = turn_id(data)
+
+      {started, state} =
+        transact(
+          state,
+          &insert_event!(&1, %{
+            type: "compact_started",
+            payload: %{request: compact.seq, trigger: data["trigger"], turn: turn}
+          })
+        )
+
+      %{
+        state
+        | compact: %{
+            compact
+            | phase: :started,
+              turn: turn,
+              since: compact.since || started.inserted_at,
+              phase_at: started.inserted_at
+          }
+      }
+    end
+  end
+
+  defp compacting(state, _data), do: state
+
+  # The harness has compacted the conversation (its `PostCompact` hook).
+  # That ends the request the harness said it began, unless it compacted
+  # of its own accord or, for a harness that names its turns (Codex), in
+  # another turn. Any other is written down with its `trigger` alone:
+  # Claude Code compacts on its own when the context is nearly full, a
+  # person can type `/compact` in the terminal, and a compaction that was
+  # given up on can still end. Claude Code names no turn, but it runs one
+  # compaction at a time and waits for each hook to be answered, so the
+  # `PostCompact` of one cannot come after the `PreCompact` of the next.
+  defp compacted(state, data) do
+    trigger = data["trigger"]
+    turn = turn_id(data)
+
+    if ends_request?(state.compact, trigger, turn) do
+      seq = state.compact.seq
+
+      {_event, state} =
+        transact(
+          state,
+          &insert_event!(&1, %{
+            type: "compacted",
+            payload: %{request: seq, trigger: trigger || "manual", turn: turn}
+          })
+        )
+
+      maybe_deliver(%{state | compact: nil})
+    else
+      {_event, state} =
+        transact(
+          state,
+          &insert_event!(&1, %{
+            type: "compacted",
+            payload: %{trigger: trigger || "auto", turn: turn}
+          })
+        )
+
+      state
+    end
+  end
+
+  defp ends_request?(%{phase: :started, turn: started}, trigger, turn) when trigger != "auto",
+    do: started == nil or turn == nil or started == turn
+
+  defp ends_request?(_compact, _trigger, _turn), do: false
+
+  defp turn_id(%{"turn_id" => turn}) when is_binary(turn) and turn != "", do: turn
+  defp turn_id(_data), do: nil
+
+  # The regular check. A compaction whose agent has gone, that the harness
+  # turned down without a signal (Claude Code writes why only in its
+  # transcript) or that has run out of time is given up on, and the input
+  # it held back can go in.
+  defp check_compact(%{compact: %{} = compact} = state) do
+    cond do
+      agent_exited?(state) ->
+        end_compact(state, "interrupted", nil)
+
+      message = compact.since && Harness.compact_failure(state.session, compact.since) ->
+        end_compact(state, "refused", message)
+
+      overdue?(compact) ->
+        end_compact(state, overdue_reason(compact.phase), nil)
+
+      true ->
+        state
+    end
+  end
+
+  defp check_compact(state), do: state
+
+  defp agent_exited?(state) do
+    case Harness.fetch(state.session.harness) do
+      {:ok, adapter} -> adapter.status(state.session) == :exited
+      :error -> false
+    end
+  end
+
+  # Gives up on the compaction. A command typed in that the harness never
+  # said it began is taken back from its prompt first, where Codex leaves
+  # one it turned down, so that the next message is not typed in after it.
+  defp end_compact(%{compact: compact} = state, reason, message) do
+    if reason == "not_started", do: Harness.withdraw_compact(state.session)
+
+    {_event, state} =
+      transact(
+        state,
+        &insert_event!(&1, %{
+          type: "compact_failed",
+          payload: %{request: compact.seq, reason: reason, message: message}
+        })
+      )
+
+    %{state | compact: nil}
+  end
+
+  # A session that closes ends the compaction asked of it. This is
+  # written before the change of status, so that a page following the
+  # session hears of it while the session is still the one it follows.
+  defp drop_compact!(%{compact: %{} = compact} = state) do
+    {_event, state} =
+      insert_event!(state, %{
+        type: "compact_failed",
+        payload: %{request: compact.seq, reason: "interrupted", message: nil}
+      })
+
+    %{state | compact: nil}
+  end
+
+  defp drop_compact!(state), do: state
+
+  # The compaction the log shows as asked for and not over, when the
+  # process starts again. A command typed just before the restart gets its
+  # whole wait again from now, since the hook that says the harness began
+  # may still be on its way: `joseph signal` waits for the server to come
+  # back.
+  defp pending_compact(session_id) do
+    case Sessions.compact_state(session_id) do
+      nil ->
+        nil
+
+      found ->
+        %{
+          new_compact(found.request.seq, instructions(found.request), found.request.inserted_at)
+          | phase: found.phase,
+            since: found.sent_at || found.started_at,
+            turn: found.turn,
+            phase_at: recovered_phase_at(found)
+        }
+    end
+  end
+
+  defp recovered_phase_at(%{phase: :queued, request: request}), do: request.inserted_at
+  defp recovered_phase_at(%{phase: :sent}), do: DateTime.utc_now()
+  defp recovered_phase_at(%{phase: :started, started_at: at}), do: at
+
+  defp instructions(%Event{payload: %{"instructions" => text}}) when is_binary(text), do: text
+  defp instructions(_event), do: nil
+
+  # An earlier request with the same idempotency key, if there is one.
+  defp compact_request(session_id, key) do
+    Repo.all(
+      from e in Event,
+        where: e.session_id == ^session_id and e.type == "compact_requested",
+        order_by: e.seq
+    )
+    |> Enum.find(&(&1.payload["idempotency_key"] == key))
+  end
+
+  defp compact_phase(%{compact: %{seq: seq, phase: phase}}, %Event{seq: seq}), do: phase
+  defp compact_phase(_state, _event), do: :ended
 
   ## A worker that stops without a report
 
@@ -1610,7 +2005,8 @@ defmodule Joseph.Sessions.Server do
                   harness: session.harness,
                   model: session.model,
                   effort: session.effort,
-                  native_session_id: native_id
+                  native_session_id: native_id,
+                  hooks: Harness.hooks_version()
                 }
               })
 
@@ -1629,20 +2025,39 @@ defmodule Joseph.Sessions.Server do
   # input is marked as delivered only after this has worked, so one the
   # agent never got is not recorded as if it had. A session without an
   # adapter is driven by its callers, who read the input from the log.
+  #
+  # An agent launched again gets this server's hooks, and their version is
+  # written down before the launch: a restart in between then leaves no
+  # agent running with hooks older than the log says.
   defp hand_over(state, input) do
     session = state.session
 
     case Harness.fetch(session.harness) do
       {:ok, adapter} ->
         case adapter.status(session) do
-          :exited -> adapter.resume(session, input.body, Harness.context(session))
-          _alive -> adapter.send(session, input.body)
+          :exited ->
+            {_event, state} =
+              transact(
+                state,
+                &insert_event!(&1, %{
+                  type: "harness_resumed",
+                  payload: %{hooks: Harness.hooks_version()}
+                })
+              )
+
+            handed(adapter.resume(session, input.body, Harness.context(session)), state)
+
+          _alive ->
+            handed(adapter.send(session, input.body), state)
         end
 
       :error ->
-        :ok
+        {:ok, state}
     end
   end
+
+  defp handed(:ok, state), do: {:ok, state}
+  defp handed({:error, reason}, state), do: {:error, reason, state}
 
   # After a restart: finishes a launch that was cut short, and notes when
   # an agent that should be working has gone. It is resumed when the next
@@ -1932,6 +2347,7 @@ defmodule Joseph.Sessions.Server do
   # Whatever the session needed looking at for belongs to the status it
   # is leaving.
   defp change_status!(state, to, meta) do
+    state = if to in Session.closed_statuses(), do: drop_compact!(state), else: state
     from = state.session.status
     now = DateTime.utc_now()
 

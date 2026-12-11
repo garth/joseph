@@ -247,4 +247,60 @@ defmodule Joseph.Harness.ClaudeCode.TranscriptTest do
       assert {:ok, %{entries: [%{text: "The newer one."}], total: 1}} = Transcript.read(session)
     end
   end
+
+  describe "a compaction Claude Code turned down" do
+    # As Claude Code 2.1.331 wrote them: the refusal as the output of a
+    # local command, and a compaction that worked as a boundary and a
+    # `user` entry with its output.
+    @refused %{
+      "type" => "system",
+      "subtype" => "local_command",
+      "content" => "<local-command-stdout>Not enough messages to compact.</local-command-stdout>",
+      "commandRun" => %{"command" => "compact", "args" => ""},
+      "timestamp" => "2026-12-11T06:58:57.080Z"
+    }
+
+    @worked [
+      %{
+        "type" => "system",
+        "subtype" => "compact_boundary",
+        "content" => "Conversation compacted",
+        "timestamp" => "2026-12-11T06:59:23.100Z"
+      },
+      %{
+        "type" => "user",
+        "message" => %{
+          "role" => "user",
+          "content" =>
+            "<local-command-stdout>\e[2mCompacted (ctrl+o to see full summary)\e[22m</local-command-stdout>"
+        },
+        "timestamp" => "2026-12-11T06:59:23.200Z"
+      }
+    ]
+
+    test "is found with what it said", %{path: path, session: session} do
+      File.write!(path, line(@refused))
+      {:ok, since, 0} = DateTime.from_iso8601("2026-12-11T06:58:57.000Z")
+
+      assert Transcript.compact_failure(session, since) == "Not enough messages to compact."
+    end
+
+    test "is not one asked for earlier", %{path: path, session: session} do
+      File.write!(path, line(@refused))
+      {:ok, since, 0} = DateTime.from_iso8601("2026-12-11T06:59:20.000Z")
+
+      assert Transcript.compact_failure(session, since) == nil
+    end
+
+    test "is not a compaction that worked", %{path: path, session: session} do
+      File.write!(path, Enum.map_join(@worked, &line/1))
+      {:ok, since, 0} = DateTime.from_iso8601("2026-12-11T06:59:20.000Z")
+
+      assert Transcript.compact_failure(session, since) == nil
+    end
+
+    test "is nothing when there is no transcript", %{session: session} do
+      assert Transcript.compact_failure(session, DateTime.utc_now()) == nil
+    end
+  end
 end

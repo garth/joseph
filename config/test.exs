@@ -60,6 +60,9 @@ config :joseph, :coordinator, autostart: false
 config :joseph, :push_notifier, false
 config :joseph, :push_req_options, plug: {Req.Test, Joseph.Push}
 
+# A compaction that waited for a turn to end starts at once.
+config :joseph, :compact_delay, 0
+
 # Enough work to test with, without slowing every test down.
 config :joseph, :password_iterations, 1_000
 config :joseph, :workspaces, sweep_interval: nil

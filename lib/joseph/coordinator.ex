@@ -60,6 +60,80 @@ defmodule Joseph.Coordinator do
     ensure_started()
   end
 
+  @compact_instructions "Keep what the user is waiting for: open questions, decisions " <>
+                          "taken, and what each open task is for and who asked for it. Keep " <>
+                          "that only notify_user and react_to_user reach the user. Tasks, their " <>
+                          "status and their logs can be read again with list_tasks, get_task " <>
+                          "and read_task_log, so their details may go."
+
+  @doc """
+  What Joseph's summary should keep when its conversation is compacted,
+  for a harness whose compaction takes instructions.
+  """
+  def compact_instructions, do: @compact_instructions
+
+  @doc """
+  Compacts Joseph's conversation in its harness: the history gives way to
+  a summary in the same session, so Joseph keeps the thread and each turn
+  costs less. While Joseph is in a turn, the compaction waits for it to
+  end. See `Joseph.Sessions.compact/2` for what comes back; `{:error,
+  :no_session}` when Joseph has no session in use.
+
+  `meta` may name the conversation the user saw, as `:session_id`; when
+  that is no longer the one in use (it was reset from another device,
+  say), nothing is compacted and the answer is `{:error,
+  :conversation_changed}`.
+  """
+  def compact(meta \\ %{}) do
+    {expected, meta} = Map.pop(meta, :session_id)
+
+    case Sessions.coordinator() do
+      %Session{id: id} when expected != nil and id != expected ->
+        {:error, :conversation_changed}
+
+      %Session{id: id} ->
+        Sessions.compact(
+          id,
+          Map.merge(%{sender: "user", instructions: @compact_instructions}, meta)
+        )
+
+      nil ->
+        {:error, :no_session}
+    end
+  end
+
+  @old_hooks "This conversation began before the server could compact one. Reset the " <>
+               "conversation to use Compact."
+
+  @doc """
+  Why the conversation cannot be compacted, in words for the user, when
+  Joseph's agent was launched before the server could follow a
+  compaction.
+  """
+  def old_hooks_reason, do: @old_hooks
+
+  @doc """
+  `nil` when Joseph's conversation can be compacted, and otherwise why
+  not, in words for the user.
+  """
+  def compact_unavailable(%Session{harness: harness} = session) do
+    cond do
+      Session.closed?(session) ->
+        "Joseph is not running."
+
+      not Joseph.Harness.compact?(harness) ->
+        "The #{harness} harness cannot compact a conversation."
+
+      Sessions.hooks_version(session.id) < Joseph.Harness.hooks_version() ->
+        @old_hooks
+
+      true ->
+        nil
+    end
+  end
+
+  def compact_unavailable(nil), do: "Joseph is not running."
+
   @doc """
   Queues a message from the user for Joseph. `meta` may carry
   `:device` and `:idempotency_key`, and `:attachments`, the files the user
