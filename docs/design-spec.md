@@ -613,7 +613,7 @@ The server is Elixir/OTP with Phoenix, because supervised processes, PubSub and 
 
 | Concern | Choice |
 | --- | --- |
-| Session process | One GenServer per session under a `DynamicSupervisor`, located via `Registry`; restarts from its event log |
+| Session process | One GenServer per session under a `DynamicSupervisor`, located via `Registry`; restarts from its event log. A session whose process crashes is restarted after a pause that grows with each crash, and one that crashes 3 times in 60 seconds is marked `failed` and not restarted, and the open sessions are started again whenever the `DynamicSupervisor` restarts |
 | Fan-out to clients | Phoenix.PubSub |
 | Who is attached | Phoenix.Presence |
 | Persistence | Ecto + SQLite via ecto\_sqlite3 in WAL mode (event log, registry, schedules index); file location configurable, backup left to the user |

@@ -15,8 +15,6 @@ defmodule Joseph.Application do
       {DNSCluster, query: Application.get_env(:joseph, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: Joseph.PubSub},
       JosephWeb.Presence,
-      {Registry, keys: :unique, name: Joseph.Sessions.Registry},
-      {DynamicSupervisor, name: Joseph.Sessions.Supervisor, strategy: :one_for_one},
       {Registry, keys: :unique, name: Joseph.Terminal.Registry},
       {DynamicSupervisor, name: Joseph.Terminal.Supervisor, strategy: :one_for_one},
       {Registry, keys: :unique, name: Joseph.Dictation.Registry},
@@ -24,6 +22,10 @@ defmodule Joseph.Application do
       Joseph.Dictation.GPU,
       Joseph.Auth.Throttle,
       Joseph.Tasks.Dispatcher,
+      # The session processes, with their registry, crash budget and
+      # resumer. A restart among them leaves the other children alone;
+      # see `Joseph.Sessions.Tree`.
+      Joseph.Sessions.Tree,
       Joseph.Sessions.Boot,
       {Joseph.Schedules.Store, schedules()},
       {Joseph.MCP.Server, socket: Joseph.MCP.socket_path()}
@@ -31,8 +33,10 @@ defmodule Joseph.Application do
 
     children = children ++ sweeper() ++ notifier() ++ scheduler() ++ [JosephWeb.Endpoint]
 
-    # See https://hexdocs.pm/elixir/Supervisor.html
-    # for other strategies and supported options
+    # The children are independent of one another, so one that stops is
+    # started again alone. Supervisor's default intensity, 3 restarts in
+    # 5 seconds, is right here: more than that means the server cannot
+    # run, and it stops, for systemd to start it again.
     opts = [strategy: :one_for_one, name: Joseph.Supervisor]
     Supervisor.start_link(children, opts)
   end
