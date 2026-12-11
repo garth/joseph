@@ -57,7 +57,7 @@ defmodule JosephWeb.ServerStatusComponent do
         id="nav-server-status"
         title={@label.title}
         aria-label={@label.aria}
-        class="glass-btn glass-btn-quiet server-status flex-col items-stretch justify-center gap-1 px-3"
+        class="glass-btn glass-btn-quiet server-status min-w-0 shrink flex-col items-stretch justify-center gap-1 px-2 min-[21rem]:px-3"
       >
         <.meter id="server-cpu" name="CPU" value={@sample.cpu} />
         <.meter id="server-mem" name="Mem" value={@sample.memory} />
@@ -73,8 +73,8 @@ defmodule JosephWeb.ServerStatusComponent do
   defp meter(assigns) do
     ~H"""
     <span id={@id} class="flex items-center gap-1.5 text-[0.625rem] leading-none" aria-hidden="true">
-      <span class="w-6 font-semibold text-ink-muted">{@name}</span>
-      <span class="server-meter" data-level={level(@value)}>
+      <span class="w-6 font-semibold text-ink-muted max-[21rem]:hidden">{@name}</span>
+      <span class="server-meter min-w-3 shrink" data-level={level(@value)}>
         <i style={"width: #{width(@value)}%"}></i>
       </span>
       <span id={"#{@id}-value"} class="w-7 text-right font-medium text-ink tabular-nums">
