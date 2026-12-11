@@ -55,6 +55,22 @@ defmodule Joseph.HarnessTest do
                  "beginning claude-. Effort levels: low, medium, high, xhigh, max."
     end
 
+    test "a pattern's hint reads well with a list of models and without one" do
+      hint = "or a full model name beginning gpt- or codex-"
+      with_list = %{models: ~w(gpt-5.5 gpt-5.4), efforts: ~w(low high), model_hint: hint}
+      without = %{with_list | models: []}
+
+      assert Joseph.Harness.refusal({:unsupported, :model, "codex", "x", with_list}) ==
+               "the codex harness has no model called x. Models: gpt-5.5, gpt-5.4, " <>
+                 "or a full model name beginning gpt- or codex-."
+
+      assert Joseph.Harness.refusal({:unsupported, :model, "codex", "x", without}) ==
+               "the codex harness has no model called x. Models: any full model name " <>
+                 "beginning gpt- or codex-."
+
+      assert Joseph.Harness.model_choices(%{models: [], efforts: []}) == nil
+    end
+
     test "Claude Code takes its short model names, full names and effort levels" do
       options = Joseph.Harness.ClaudeCode.options()
 
