@@ -466,7 +466,13 @@ defmodule Joseph.MCP.Tools do
       inputSchema: %{
         type: "object",
         properties: %{
-          outcome: %{type: "string", description: "What was achieved."},
+          outcome: %{
+            type: "string",
+            description:
+              "The result itself, which is what whoever gave you the task reads: the " <>
+                "answer, the figures, the findings and the links the brief asked for, in " <>
+                "full. Not an account of what you did to get them."
+          },
           changes: %{type: "array", items: @string, description: "What changed."},
           artefacts: %{
             type: "array",

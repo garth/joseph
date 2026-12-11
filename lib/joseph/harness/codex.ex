@@ -107,8 +107,62 @@ defmodule Joseph.Harness.Codex do
   # The prefix of the provisional ID a session has until Codex reports its own.
   @pending "pending-"
 
+  # Codex models were seen to answer a brief in the terminal and end the
+  # turn without a joseph tool, and when reminded, to put an account of
+  # the work in complete_task's outcome in place of the result. Inside
+  # Codex the joseph tools are nested in its `exec` tool and may be left
+  # out of its description, so the rules are said at the start and again
+  # at the end of the instructions, with the calls written out, and once
+  # more after the brief.
+  @worker_opening """
+  Nobody reads this terminal: not the user and not Joseph. A reply you \
+  write here is seen by nobody. What you find or do reaches someone only through a call to \
+  a joseph tool, and every turn of yours must end with one of these three calls, made in the \
+  exec tool:
+
+      await tools.mcp__joseph__complete_task({outcome: "..."})   // the work is done
+      await tools.mcp__joseph__request_input({question: "..."})  // you need an answer first
+      await tools.mcp__joseph__fail_task({reason: "..."})        // you cannot finish
+
+  The joseph tools may be missing from the exec tool's description. They are on the tools \
+  object all the same, and ALL_TOOLS lists them with their descriptions.
+
+  complete_task's outcome is the only part of your work that whoever gave you the task \
+  reads, so it must hold the result itself: the answer, the figures, the findings and the \
+  links, written out in full, as you would have written them in a reply. "Looked up the \
+  forecast and summarised it" is not an outcome; the forecast is.
+
+  Do not use request_user_input_async or any other question tool of Codex's own: nobody \
+  answers them. Ask with request_input.
+  """
+
+  @worker_closing """
+  Before a turn of yours ends, check that you called complete_task, request_input or \
+  fail_task in it, and if you did not, call one now: a reply left in the terminal is never \
+  seen. In complete_task, put the result itself in outcome, not an account of the work.
+  """
+
+  @brief_footer """
+  ---
+  From the Joseph server: nobody reads this terminal. End your turn by calling \
+  tools.mcp__joseph__complete_task in the exec tool, with the result itself (the answer, \
+  figures, findings, links) in outcome. If you need an answer first, call request_input; if \
+  you cannot finish, call fail_task.\
+  """
+
+  @impl true
+  def worker_instructions(_session, instructions) do
+    @worker_opening <> "\n" <> instructions <> "\n" <> @worker_closing
+  end
+
+  @doc "The brief as a Codex worker gets it, with the reporting rule after it."
+  def brief(nil), do: nil
+  def brief(brief), do: String.trim_trailing(brief) <> "\n\n" <> @brief_footer
+
   @impl true
   def start(session, brief, context) do
+    brief = if context[:role] == :worker, do: brief(brief), else: brief
+
     with :ok <- launch(session, [], brief, context) do
       {:ok, @pending <> Ecto.UUID.generate()}
     end
