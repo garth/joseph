@@ -32,10 +32,10 @@ defmodule JosephWeb.DictationLiveTest do
 
     assert has_element?(
              view,
-             "#message-box #message-dictation[phx-hook=Dictation][phx-update=ignore][data-box=message-body][data-state=idle]"
+             "#message-box #message-dictation[phx-hook=Dictation][phx-update=ignore][data-box=message-body]"
            )
 
-    assert has_element?(view, "#message-mic[type=button][aria-label=Dictate]")
+    assert has_element?(view, "#message-mic[type=button][data-state=idle][aria-label=Dictate]")
     assert has_element?(view, "#message-dictation [data-dictation-status][role=status]")
     assert has_element?(view, "#message-dictation-message[role=alert][hidden][phx-update=ignore]")
     refute has_element?(view, "#message-dictation[data-session]")

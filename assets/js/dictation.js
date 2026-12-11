@@ -136,7 +136,7 @@ export const Dictation = {
 
   setState(state) {
     this.state = state
-    this.el.dataset.state = state
+    this.button.dataset.state = state
     const label =
       state === "listening" || state === "starting"
         ? "Stop dictating"
