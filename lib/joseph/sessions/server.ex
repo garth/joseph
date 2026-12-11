@@ -1011,6 +1011,9 @@ defmodule Joseph.Sessions.Server do
         insert_event!(state, %{type: "turn_failed", payload: payload})
       end)
 
+    # A limit that was hit is the moment to read the plan's figures again.
+    Joseph.Usage.turn_failed(state.session.harness, failure.error)
+
     if report? do
       Joseph.Tasks.report_turn_failed(
         state.session,

@@ -36,10 +36,114 @@ defmodule Joseph.Usage do
 
   @harness_names %{"claude-code" => "Claude Code", "codex" => "Codex"}
 
+  # How often the sources are read, all in milliseconds. `config :joseph,
+  # :usage` overrides them; the floors cannot be set below `@min_floor`.
+  @defaults [
+    interval: :timer.minutes(1),
+    claude_api_every: :timer.minutes(30),
+    claude_api_floor: :timer.minutes(15),
+    codex_every: :timer.minutes(30),
+    codex_floor: :timer.minutes(10),
+    active_within: :timer.minutes(45),
+    app_server_idle: :timer.minutes(10),
+    refresh_wait: :timer.seconds(20)
+  ]
+  @min_floor %{claude_api_floor: :timer.minutes(15), codex_floor: :timer.minutes(5)}
+
+  # The remote source of each harness, which is only asked when there is
+  # a reason to.
+  @remote %{"claude-code" => "usage_api", "codex" => "app_server"}
+
+  # The kinds of turn failure that mean a plan's limit was hit: Claude
+  # Code's `rate_limit` and Codex's `usage_limit_exceeded`.
+  @limit_errors ~w(rate_limit rate_limited usage_limit_exceeded)
+
   def topic, do: @topic
 
   @doc "Whether usage is collected: `config :joseph, :usage, enabled:`."
   def enabled?, do: :joseph |> Application.get_env(:usage, []) |> Keyword.get(:enabled, true)
+
+  @doc """
+  A timing setting, in milliseconds, from `config :joseph, :usage` or the
+  default. A floor is never below its minimum, and an interval between
+  polls never below its floor. `overrides` (a keyword list, such as the
+  collector's start options) comes before the configuration.
+  """
+  def setting(key, overrides \\ []) do
+    config = Application.get_env(:joseph, :usage, [])
+    value = Keyword.get_lazy(overrides, key, fn -> Keyword.get(config, key, @defaults[key]) end)
+
+    case key do
+      :claude_api_every -> max(value, setting(:claude_api_floor, overrides))
+      :codex_every -> max(value, setting(:codex_floor, overrides))
+      floor when is_map_key(@min_floor, floor) -> max(value, @min_floor[floor])
+      _ -> value
+    end
+  end
+
+  @doc "The remote source of `harness`, or nil when it has none."
+  def remote_source(harness), do: Map.get(@remote, harness)
+
+  @doc """
+  When a session of `harness` was last active: now, while one is starting
+  or in a turn, and otherwise the last change to any session of the
+  harness that has started and is not archived. Nil when there is none.
+  """
+  def last_active(harness, now \\ DateTime.utc_now()) do
+    sessions =
+      from s in Joseph.Sessions.Session,
+        where: s.harness == ^harness and not is_nil(s.started_at) and s.status != "archived"
+
+    if Repo.exists?(where(sessions, [s], s.status in ["starting", "running"])),
+      do: now,
+      else: Repo.one(select(sessions, [s], max(s.updated_at)))
+  end
+
+  @doc "Whether a session of `harness` was active within `active_within`."
+  def active?(harness, now \\ DateTime.utc_now(), within \\ nil) do
+    within = within || setting(:active_within)
+
+    case last_active(harness, now) do
+      %DateTime{} = at -> DateTime.diff(now, at, :millisecond) <= within
+      nil -> false
+    end
+  end
+
+  @doc """
+  Asks the collector to read the remote sources of `harnesses` (all by
+  default) now, if their floors allow; within a floor nothing is asked
+  and the stored figures stand. With `wait: true` it waits until the
+  reads are done, or `refresh_wait` has passed, and returns `:ok`;
+  otherwise it returns at once. Does nothing when the collector is not
+  running.
+  """
+  def refresh(harnesses \\ :all, opts \\ []) do
+    server = Keyword.get(opts, :server, Joseph.Usage.Collector)
+
+    if Keyword.get(opts, :wait, false) do
+      try do
+        GenServer.call(server, {:refresh, harnesses, true}, setting(:refresh_wait) + 5_000)
+      catch
+        :exit, _reason -> :ok
+      end
+    else
+      GenServer.cast(server, {:refresh, harnesses, false})
+    end
+  end
+
+  @doc """
+  Called when a turn of a `harness` session failed with the kind of error
+  `error`: one that means a limit was hit asks for that harness's figures
+  again, within the floor. Returns whether it asked.
+  """
+  def turn_failed(harness, error, opts \\ []) do
+    if enabled?() and error in @limit_errors and Map.has_key?(@remote, harness) do
+      refresh([harness], opts)
+      true
+    else
+      false
+    end
+  end
 
   @doc """
   Records a reading: a map with `:harness`, `:source`, `:observed_at` and
@@ -221,6 +325,34 @@ defmodule Joseph.Usage do
     end
   end
 
+  @doc "When `source` of `harness` was last asked, or nil."
+  def polled_at(harness, source) do
+    with %Harness{polled_at: %{} = times} <- Repo.get(Harness, harness),
+         text when is_binary(text) <- times[source],
+         {:ok, at, _offset} <- DateTime.from_iso8601(text) do
+      at
+    else
+      _ -> nil
+    end
+  end
+
+  @doc """
+  Records that `source` of `harness` is being asked at `at`, and is not to
+  be asked again before `not_before`, in one write.
+  """
+  def put_polled(harness, source, %DateTime{} = at, %DateTime{} = not_before) do
+    row = harness_row(harness)
+
+    row
+    |> Ecto.Changeset.change(
+      polled_at: Map.put(row.polled_at || %{}, source, DateTime.to_iso8601(at)),
+      not_before: Map.put(row.not_before || %{}, source, DateTime.to_iso8601(not_before))
+    )
+    |> Repo.insert_or_update!()
+
+    :ok
+  end
+
   @doc "Records that `source` of `harness` is not to be asked before `at`."
   def put_not_before(harness, source, %DateTime{} = at) do
     row = harness_row(harness)
@@ -246,8 +378,10 @@ defmodule Joseph.Usage do
   `:harness`, `:name`, `:plan`, `:annotations` (for the harness as a
   whole) and `:windows`, each with `:window`, `:label`, `:model`,
   `:percent`, `:resets_at`, `:observed_at`, `:minutes`, `:source`,
-  `:state` and `:stale` (its source failed since, so it is the last figure
-  known).
+  `:state`, `:stale` (its source failed since, so it is the last figure
+  known) and `:idle` (no session of the harness has been active within
+  `active_within`, so it is not being read again). Each harness also has
+  `:active` and `:last_active_at` (`last_active/2`).
 
   A window whose reset has passed has the state `reset` and no percent,
   since nothing is known of the new one. An annotation is a map with
@@ -260,23 +394,30 @@ defmodule Joseph.Usage do
 
     harnesses = Repo.all(Harness) |> Map.new(&{&1.harness, &1})
     no_jq? = no_jq?()
+    within = setting(:active_within)
 
     (Map.keys(harnesses) ++ Map.keys(windows) ++ if(no_jq?, do: ["claude-code"], else: []))
     |> Enum.uniq()
     |> Enum.sort_by(&{Map.has_key?(@harness_names, &1) |> Kernel.not(), &1})
     |> Enum.map(fn name ->
       row = harnesses[name] || %Harness{harness: name}
+      last_active = last_active(name, now)
+
+      active? =
+        last_active != nil and DateTime.diff(now, last_active, :millisecond) <= within
 
       %{
         harness: name,
         name: Map.get(@harness_names, name, name),
         plan: row.plan,
+        active: active?,
+        last_active_at: last_active,
         annotations: annotations(row, no_jq?),
         windows:
           windows
           |> Map.get(name, [])
           |> Enum.sort_by(&order/1)
-          |> Enum.map(&window_view(&1, row, now))
+          |> Enum.map(&window_view(&1, row, active?, now))
       }
     end)
   end
@@ -286,7 +427,11 @@ defmodule Joseph.Usage do
   defp order(%Window{window: window}), do: {2, window}
 
   # A figure whose source failed since is stale: it is the last one known.
-  defp window_view(window, row, now) do
+  # One that has not failed but is not being read again, because no
+  # session of the harness has been active lately, is idle.
+  defp window_view(window, row, active?, now) do
+    stale = Map.has_key?(row.errors || %{}, window.source)
+
     state =
       if window.resets_at && DateTime.compare(window.resets_at, now) != :gt,
         do: :reset,
@@ -302,7 +447,8 @@ defmodule Joseph.Usage do
       observed_at: window.observed_at,
       source: window.source,
       state: state,
-      stale: Map.has_key?(row.errors || %{}, window.source)
+      stale: stale,
+      idle: not active? and not stale
     }
   end
 
@@ -381,14 +527,19 @@ defmodule Joseph.Usage do
             :observed_at,
             :source,
             :state,
-            :stale
+            :stale,
+            :idle
           ])
           |> Map.merge(%{
             harness: h.harness,
             age_minutes: w.observed_at && div(DateTime.diff(now, w.observed_at), 60)
           })
         end,
-      harnesses: Enum.map(harnesses, &Map.take(&1, [:harness, :plan, :annotations]))
+      harnesses:
+        Enum.map(
+          harnesses,
+          &Map.take(&1, [:harness, :plan, :active, :last_active_at, :annotations])
+        )
     }
   end
 

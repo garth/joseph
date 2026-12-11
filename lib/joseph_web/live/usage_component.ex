@@ -19,7 +19,11 @@ defmodule JosephWeb.UsageComponent do
   `Joseph.Usage.subscribe/0` and hands `:usage_changed` on to the
   component, which reads the figures again only while the panel is open.
   It also opens the panel when the address has `usage=1`, which is where
-  the old `/usage` address now leads. While open, the panel is drawn
+  the old `/usage` address now leads. Opening the panel asks the
+  collector for fresh figures (`Joseph.Usage.refresh/2`), which it reads
+  only when the sources' floors allow. A figure that is not being read
+  again because nothing has been active lately says "no recent activity"
+  beside its age, and one whose source failed says "stale". While open, the panel is drawn
   again every half minute, so that the times stay true.
   """
 
@@ -83,7 +87,13 @@ defmodule JosephWeb.UsageComponent do
   def handle_event("open", _params, socket), do: {:noreply, open(socket)}
   def handle_event("close", _params, socket), do: {:noreply, close(socket)}
 
-  defp open(socket), do: socket |> assign(:open, true) |> load() |> schedule()
+  # Opening the panel asks the remote sources for fresh figures, which
+  # the collector does only when their floors allow; new figures arrive
+  # as `:usage_changed`.
+  defp open(socket) do
+    if connected?(socket), do: Usage.refresh()
+    socket |> assign(:open, true) |> load() |> schedule()
+  end
 
   defp close(socket) do
     if socket.assigns.timer, do: Process.cancel_timer(socket.assigns.timer)
@@ -187,8 +197,8 @@ defmodule JosephWeb.UsageComponent do
               id="usage-empty"
               class="mt-4 border-t border-rim pt-4 text-sm text-ink-muted"
             >
-              Nothing has been read yet. Claude Code's figures arrive once an agent has had a reply,
-              and Codex's within a few minutes of the server starting.
+              Nothing has been read yet. Figures are read while a task or Joseph is working, and
+              when this panel opens. Claude Code's arrive once an agent has had a reply.
             </p>
 
             <section
@@ -299,9 +309,7 @@ defmodule JosephWeb.UsageComponent do
         <span id={"#{@id}-reset"} title={@window.resets_at && DateTime.to_iso8601(@window.resets_at)}>
           {resets(@window, @now)}
         </span>
-        ·
-        <span id={"#{@id}-age"}>read {ago(@window.observed_at, @now)}{if @window.stale,
-          do: ", stale"}</span>
+        · <span id={"#{@id}-age"}>read {ago(@window.observed_at, @now)}{age_note(@window)}</span>
       </p>
     </div>
     """
@@ -325,13 +333,14 @@ defmodule JosephWeb.UsageComponent do
       Enum.any?(h.windows, &(&1.percent && &1.percent >= 100)) -> "Used up"
       Enum.any?(kinds, &(&1 != :not_signed_in)) -> "Check"
       h.windows == [] -> "No figures"
+      not Map.get(h, :active, true) -> "Idle"
       true -> "Active"
     end
   end
 
   defp tone("Active"), do: "success"
   defp tone(word) when word in ["Check", "Paused"], do: "warning"
-  defp tone("No figures"), do: nil
+  defp tone(word) when word in ["No figures", "Idle"], do: nil
   defp tone(_word), do: "danger"
 
   defp harness_icon("claude-code"), do: "hero-sparkles"
@@ -358,6 +367,12 @@ defmodule JosephWeb.UsageComponent do
   defp resets(%{state: :reset, resets_at: at}, now), do: "reset #{span(now, at)} ago"
   defp resets(%{resets_at: nil}, _now), do: "no reset time given"
   defp resets(%{resets_at: at}, now), do: "resets in #{span(at, now)}"
+
+  # Why a figure may be old: its source failed since, or nothing of its
+  # harness has been active lately, so it is not being read again.
+  defp age_note(%{stale: true}), do: ", stale"
+  defp age_note(%{idle: true}), do: ", no recent activity"
+  defp age_note(_window), do: ""
 
   defp ago(at, now) do
     case DateTime.diff(now, at) do
