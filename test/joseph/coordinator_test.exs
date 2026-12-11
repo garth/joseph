@@ -117,6 +117,20 @@ defmodule Joseph.CoordinatorTest do
     assert instructions =~ "Use haiku for README edits."
   end
 
+  test "its instructions say what workspace a task gets when it names none" do
+    {:ok, session} = Coordinator.ensure_started()
+
+    assert Harness.context(session).instructions =~
+             "A task works in an empty scratch directory unless you give start_task a workspace."
+
+    File.mkdir_p!(Joseph.Paths.get(:config))
+    File.write!(Policy.path(), "---\nworkspaces:\n  default: none\n---\n")
+
+    instructions = Coordinator.instructions(session)
+    assert instructions =~ "A task has no workspace at all, not even a directory"
+    refute instructions =~ "A task works in an empty scratch directory"
+  end
+
   test "its instructions say to pass a model and effort the user or a rule names" do
     File.mkdir_p!(Joseph.Paths.get(:config))
 

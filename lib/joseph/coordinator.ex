@@ -184,8 +184,7 @@ defmodule Joseph.Coordinator do
     already working in that workspace, which will report on it in its own summary. \
     ask means nothing was done: tell the user which task is busy and ask what they want.
 
-    A task works in an empty scratch directory unless you give start_task a workspace. The \
-    scratch directory is removed after the task. For work on a repository, give a repo \
+    #{default_workspace(policy)} For work on a repository, give a repo \
     workspace. For files that should be kept and worked on again, such as research notes, \
     give a named workspace: a later task that names the same workspace finds the files there. \
     If a finished task's scratch directory turns out to be worth keeping, promote_workspace \
@@ -498,6 +497,18 @@ defmodule Joseph.Coordinator do
         "The repositories and their modes: " <>
           Enum.map_join(repos, ", ", &"#{&1.name} (#{&1.mode})") <> "."
     end
+  end
+
+  # What a task gets when start_task names no workspace, as the policy's
+  # `workspaces.default` says.
+  defp default_workspace(%Policy{default_workspace: "none"}) do
+    "A task has no workspace at all, not even a directory, unless you give start_task a " <>
+      "workspace, because the policy's workspaces.default is none."
+  end
+
+  defp default_workspace(_policy) do
+    "A task works in an empty scratch directory unless you give start_task a workspace. " <>
+      "The scratch directory is removed after the task."
   end
 
   defp defaults(nil), do: "The defaults cannot be read at the moment."
