@@ -603,26 +603,38 @@ defmodule Joseph.MCP.WidgetTools do
         }
       },
       %{
-        about: "Calories eaten today against the day's aim",
+        about:
+          "Calories eaten today against a target and a higher standard, with both marked " <>
+            "on the bar and the eaten part green up to the target, orange up to the " <>
+            "standard and red past it",
         id: "calories-today",
         spec: %{
           "title" => "Calories today",
           "icon" => "hero-fire",
           "size" => "half",
           "stale_after" => "2h",
-          "data" => %{"values" => %{"eaten" => "number", "target" => "number"}},
+          "data" => %{
+            "values" => %{"eaten" => "number", "target" => "number", "standard" => "number"}
+          },
           "body" => %{
             "type" => "progress",
             "label" => "Eaten",
             "value" => %{"$value" => "eaten"},
-            "max" => %{"$value" => "target"},
+            "max" => %{"$value" => "standard"},
             "format" => "integer",
             "unit" => "kcal",
-            "show" => "remaining",
-            "over" => "bad"
+            "marks" => [
+              %{"at" => %{"$value" => "target"}, "label" => "Target"},
+              %{"at" => %{"$value" => "standard"}, "label" => "Standard"}
+            ],
+            "segments" => [
+              %{"to" => %{"$value" => "target"}, "tone" => "ok"},
+              %{"to" => %{"$value" => "standard"}, "tone" => "warn"},
+              %{"tone" => "bad"}
+            ]
           }
         },
-        values: %{"eaten" => 1840, "target" => 2300}
+        values: %{"eaten" => 1785, "target" => 1830, "standard" => 2424}
       },
       %{
         about: "Whether CI is green, with the open pull requests as Markdown links",
