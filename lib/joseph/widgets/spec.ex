@@ -57,6 +57,7 @@ defmodule Joseph.Widgets.Spec do
   @max_slots 50
   @max_series 20
   @max_chart_series 6
+  @max_marker_points 60
   @max_string 500
   @max_markdown 8 * 1024
 
@@ -73,7 +74,8 @@ defmodule Joseph.Widgets.Spec do
   #   :series            a binding to a declared series, {"$series": name}
   #   :delta             a number, as {:value, ["number"]}, or the change in a
   #                      series over a length of time: {"series": name, "over": "7d"}
-  #   :chart_series      [{"series": name, "label": text, "line": solid | dashed}]
+  #   :chart_series      [{"series": name, "label": text, "line": solid | dashed,
+  #                        "points": true | false}]
   #   :references        [{"value": number, "label": text}]
   #   :axis              {"min": number, "max": number, "unit": text}
   @label {:text, 60}
@@ -175,7 +177,9 @@ defmodule Joseph.Widgets.Spec do
       doc:
         "A chart of up to #{@max_chart_series} series over time, as lines or bars. window " <>
           "keeps the points from that long before now (a point either side is kept so a " <>
-          "line runs to the edge). A series drawn dashed suits a target trend: two points, " <>
+          "line runs to the edge). A series with points true gets a dot at each reading (a " <>
+          "line chart only, and not once it has more than #{@max_marker_points} points showing). " <>
+          "A series drawn dashed suits a target trend: two points, " <>
           "the start and the goal. reference draws a horizontal line at a value, such as " <>
           "a daily target.",
       fields: %{
@@ -192,6 +196,9 @@ defmodule Joseph.Widgets.Spec do
       }
     }
   }
+
+  @doc "The most points a series may show and still be drawn with dots."
+  def max_marker_points, do: @max_marker_points
 
   @top %{
     "title" => {:text, 80},
@@ -644,7 +651,7 @@ defmodule Joseph.Widgets.Spec do
       {%{"series" => name} = item, i} ->
         item_path = "#{path}/#{i}"
 
-        unknown_keys(item, ["series", "label", "line"], item_path) ++
+        unknown_keys(item, ["series", "label", "line", "points"], item_path) ++
           series_name(name, item_path <> "/series", slots) ++
           if(Map.has_key?(item, "label"),
             do: text(item["label"], 40, item_path <> "/label"),
@@ -652,6 +659,10 @@ defmodule Joseph.Widgets.Spec do
           ) ++
           if(Map.has_key?(item, "line"),
             do: enum(item["line"], ~w(solid dashed), item_path <> "/line"),
+            else: []
+          ) ++
+          if(Map.has_key?(item, "points") and not is_boolean(item["points"]),
+            do: [problem(item_path <> "/points", "expected true or false")],
             else: []
           )
 
@@ -1031,7 +1042,14 @@ defmodule Joseph.Widgets.Spec do
         "properties" => %{
           "series" => %{"type" => "string", "description" => "A declared series."},
           "label" => schema({:text, 40}),
-          "line" => schema({:enum, ~w(solid dashed)})
+          "line" => schema({:enum, ~w(solid dashed)}),
+          "points" => %{
+            "type" => "boolean",
+            "description" =>
+              "true draws a dot at each point of this series on a line chart (default " <>
+                "false). Dots are left out of a series with more than #{@max_marker_points} " <>
+                "points showing, and have no effect on bars."
+          }
         }
       }
     }
