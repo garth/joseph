@@ -371,6 +371,26 @@ defmodule Joseph.TranscriptTest do
       assert Transcript.redact("password:\nport: 1") == "password:\nport: 1"
     end
 
+    test "takes out the rest of the line after a colon or a spaced equals sign" do
+      assert Transcript.redact("the wifi password: correct horse battery staple\nnext") ==
+               "the wifi password: [redacted]\nnext"
+
+      assert Transcript.redact("password = correct horse battery") == "password = [redacted]"
+
+      # As far as the quote that ends a JSON string, or its escaped newline.
+      assert Transcript.redact(~s(log "note": "password: abc def", "x": 1)) ==
+               ~s(log "note": "password: [redacted]", "x": 1)
+
+      assert Transcript.redact(~S(log password: abc def\nnext)) ==
+               ~S(log password: [redacted]\nnext)
+
+      # A bare `=`, as a shell or an address writes it, ends at white space.
+      assert Transcript.redact("GH_TOKEN=abc make test") == "GH_TOKEN=[redacted] make test"
+
+      assert Transcript.redact("https://x.test/?token=abc&page=2") ==
+               "https://x.test/?token=[redacted]&page=2"
+    end
+
     test "takes out the next line when a secret's name ends its line" do
       assert Transcript.redact("Login\npassword:\nhunter2\nThanks") ==
                "Login\npassword:[redacted]\nThanks"
