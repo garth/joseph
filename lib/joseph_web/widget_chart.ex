@@ -15,6 +15,8 @@ defmodule JosephWeb.WidgetChart do
   slots, one for each time any series has a point.
   """
 
+  alias Joseph.Widgets.Spec
+
   @size 1000
 
   defstruct lines: [],
@@ -27,7 +29,8 @@ defmodule JosephWeb.WidgetChart do
   @doc """
   Works out a chart. `series` is a list of maps with `:points` (`[{at,
   v}]` sorted by time), `:index` (its colour, 1 to 6) and `:line`
-  (`"solid"` or `"dashed"`). `opts`: `:kind` (`"line"` or `"bar"`),
+  (`"solid"` or `"dashed"`) and optionally `:markers` (true for a dot
+  at each point, left out above `Spec.max_marker_points/0` points). `opts`: `:kind` (`"line"` or `"bar"`),
   `:window` (seconds or nil), `:now`, `:y_min`, `:y_max` and `:refs`
   (numbers).
   """
@@ -150,7 +153,7 @@ defmodule JosephWeb.WidgetChart do
             do: path <> " l0.01 0",
             else: path
 
-        %{index: s.index, line: s.line, d: path}
+        %{index: s.index, line: s.line, d: path, dots: dots(s, x, y)}
       end
 
     ticks =
@@ -160,6 +163,15 @@ defmodule JosephWeb.WidgetChart do
       |> Enum.map(fn {at, pos} -> {pos, at} end)
 
     %__MODULE__{lines: lines, x_ticks: ticks}
+  end
+
+  # One zero-length subpath for each point; the SVG draws each as a round
+  # dot with a stroke that does not stretch, so it stays a circle in a
+  # stretched plot.
+  defp dots(%{points: points} = s, x, y) do
+    if Map.get(s, :markers, false) and length(points) <= Spec.max_marker_points() do
+      Enum.map_join(points, " ", fn {at, v} -> "M#{num(x.(at))} #{num(y.(v))} l0.01 0" end)
+    end
   end
 
   defp bars(series, y, y0) do
