@@ -241,7 +241,18 @@ defmodule Joseph.Harness do
   """
   @callback worker_instructions(Session.t(), instructions :: String.t()) :: String.t()
 
+  @doc """
+  Answers a prompt on the agent's screen that the harness turned into a
+  permission request (one whose request has `"screen" => true`), once a
+  person has decided it. `request` is what the harness sent and
+  `decision` the decision, with `"behavior"` `"allow"` or `"deny"`. The
+  adapter types the answer only if the prompt is still on the screen.
+  """
+  @callback answer_prompt(Session.t(), request :: map(), decision :: map()) ::
+              :ok | {:error, term()}
+
   @optional_callbacks options: 0,
+                      answer_prompt: 3,
                       worker_instructions: 2,
                       signal: 3,
                       native_session_id: 2,
@@ -515,6 +526,20 @@ defmodule Joseph.Harness do
       %{kind: kind, message: text(waiting[:message])}
     else
       _ -> nil
+    end
+  end
+
+  @doc """
+  Answers a prompt on the session's screen that became a permission
+  request, as the `answer_prompt/3` callback does. `{:error,
+  :not_supported}` when the harness has no such prompts.
+  """
+  def answer_prompt(%Session{harness: harness} = session, %{} = request, %{} = decision) do
+    with {:ok, adapter} <- fetch(harness),
+         true <- exports?(adapter, :answer_prompt, 3) do
+      adapter.answer_prompt(session, request, decision)
+    else
+      _ -> {:error, :not_supported}
     end
   end
 

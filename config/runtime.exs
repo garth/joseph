@@ -32,51 +32,79 @@ if config_env() != :test do
       System.get_env("JOSEPH_MCP_SOCKET") || Path.join([runtime_dir, socket_dir, "mcp.sock"])
 end
 
-# OpenAI's Codex CLI as a second harness, `codex`, beside Claude Code. It is
-# offered when JOSEPH_CODEX_COMMAND names the command, or when `codex` is on
-# the PATH, unless JOSEPH_CODEX=0. JOSEPH_CODEX_MODELS and JOSEPH_CODEX_EFFORTS
-# (names separated by commas) set the models and effort levels sessions may
-# ask for; without them they are the ones Codex's own catalogue lists for
-# the account. JOSEPH_CODEX_SANDBOX, JOSEPH_CODEX_APPROVAL_POLICY and
-# JOSEPH_CODEX_APPROVALS_REVIEWER set how workers run (see
-# Joseph.Harness.Codex). Tests register their harnesses themselves.
-if config_env() != :test and System.get_env("JOSEPH_CODEX") not in ~w(0 false) do
-  command =
-    case System.get_env("JOSEPH_CODEX_COMMAND") do
-      command when command in [nil, ""] -> System.find_executable("codex")
-      command -> command
+# OpenAI's Codex CLI and GitHub Copilot CLI as harnesses beside Claude Code,
+# `codex` and `copilot`. Each is offered when its command is named
+# (JOSEPH_CODEX_COMMAND, JOSEPH_COPILOT_COMMAND) or is on the PATH (`codex`,
+# `copilot`), unless JOSEPH_CODEX=0 or JOSEPH_COPILOT=0. JOSEPH_CODEX_MODELS,
+# JOSEPH_CODEX_EFFORTS, JOSEPH_COPILOT_MODELS and JOSEPH_COPILOT_EFFORTS (names
+# separated by commas) set the models and effort levels sessions may ask for;
+# without them they are the ones each CLI lists for the account.
+# JOSEPH_CODEX_SANDBOX, JOSEPH_CODEX_APPROVAL_POLICY and
+# JOSEPH_CODEX_APPROVALS_REVIEWER set how Codex workers run (see
+# Joseph.Harness.Codex), and JOSEPH_COPILOT_PERMISSIONS (allow-tools,
+# allow-all or ask) how Copilot workers run (see Joseph.Harness.Copilot).
+# Tests register their harnesses themselves.
+if config_env() != :test do
+  list = fn name ->
+    case System.get_env(name) do
+      value when value in [nil, ""] -> nil
+      value -> value |> String.split(",", trim: true) |> Enum.map(&String.trim/1)
     end
+  end
 
-  if command do
-    config :joseph, :harnesses, %{
-      "claude-code" => Joseph.Harness.ClaudeCode,
-      "codex" => Joseph.Harness.Codex
-    }
+  # `default` leaves the setting to the harness.
+  setting = fn name, default ->
+    case System.get_env(name) do
+      value when value in [nil, ""] -> default
+      "default" -> nil
+      value -> value
+    end
+  end
 
-    list = fn name ->
-      case System.get_env(name) do
-        value when value in [nil, ""] -> nil
-        value -> value |> String.split(",", trim: true) |> Enum.map(&String.trim/1)
+  # The command of an optional harness, or nil when it is turned off or
+  # cannot be found.
+  command = fn switch, variable, name ->
+    if System.get_env(switch) not in ~w(0 false) do
+      case System.get_env(variable) do
+        command when command in [nil, ""] -> System.find_executable(name)
+        command -> command
       end
     end
+  end
 
-    # `default` leaves the setting to Codex.
-    setting = fn name, default ->
-      case System.get_env(name) do
-        value when value in [nil, ""] -> default
-        "default" -> nil
-        value -> value
-      end
-    end
+  codex = command.("JOSEPH_CODEX", "JOSEPH_CODEX_COMMAND", "codex")
+  copilot = command.("JOSEPH_COPILOT", "JOSEPH_COPILOT_COMMAND", "copilot")
 
+  if codex do
     config :joseph,
            Joseph.Harness.Codex,
-           command: command,
+           command: codex,
            models: list.("JOSEPH_CODEX_MODELS"),
            efforts: list.("JOSEPH_CODEX_EFFORTS"),
            sandbox: setting.("JOSEPH_CODEX_SANDBOX", "workspace-write"),
            approval_policy: setting.("JOSEPH_CODEX_APPROVAL_POLICY", "on-request"),
            approvals_reviewer: setting.("JOSEPH_CODEX_APPROVALS_REVIEWER", "auto_review")
+  end
+
+  if copilot do
+    config :joseph,
+           Joseph.Harness.Copilot,
+           command: copilot,
+           models: list.("JOSEPH_COPILOT_MODELS"),
+           efforts: list.("JOSEPH_COPILOT_EFFORTS"),
+           permissions: setting.("JOSEPH_COPILOT_PERMISSIONS", "allow-tools")
+  end
+
+  if codex || copilot do
+    config :joseph,
+           :harnesses,
+           Map.merge(
+             %{"claude-code" => Joseph.Harness.ClaudeCode},
+             Map.merge(
+               if(codex, do: %{"codex" => Joseph.Harness.Codex}, else: %{}),
+               if(copilot, do: %{"copilot" => Joseph.Harness.Copilot}, else: %{})
+             )
+           )
   end
 end
 
@@ -195,23 +223,26 @@ if config_env() != :test do
   if zone = System.get_env("JOSEPH_DEFAULT_TIME_ZONE"),
     do: config(:joseph, :default_time_zone, zone)
 
-  # The server reads how much of the Claude and ChatGPT plans' allowances
-  # is used (Joseph.Usage). JOSEPH_USAGE=0 turns that off: nothing is
+  # The server reads how much of the Claude, ChatGPT and GitHub Copilot
+  # plans' allowances is used (Joseph.Usage). JOSEPH_USAGE=0 turns that off: nothing is
   # collected and Claude Code agents get no status line command.
   if System.get_env("JOSEPH_USAGE") in ~w(0 false),
     do: config(:joseph, :usage, enabled: false)
 
   # How often the usage sources are asked, in whole minutes. The remote
   # sources are asked only while a harness has been active within
-  # JOSEPH_USAGE_ACTIVE_WITHIN, every JOSEPH_USAGE_CLAUDE_EVERY or
-  # JOSEPH_USAGE_CODEX_EVERY then, and never more often than their floors,
-  # which cannot be set below 15 minutes for Claude or 5 for Codex.
+  # JOSEPH_USAGE_ACTIVE_WITHIN, every JOSEPH_USAGE_CLAUDE_EVERY,
+  # JOSEPH_USAGE_CODEX_EVERY or JOSEPH_USAGE_COPILOT_EVERY then, and never
+  # more often than their floors, which cannot be set below 15 minutes for
+  # Claude or 5 for Codex and Copilot.
   usage_timing =
     for {var, key} <- [
           {"JOSEPH_USAGE_CLAUDE_EVERY", :claude_api_every},
           {"JOSEPH_USAGE_CLAUDE_FLOOR", :claude_api_floor},
           {"JOSEPH_USAGE_CODEX_EVERY", :codex_every},
           {"JOSEPH_USAGE_CODEX_FLOOR", :codex_floor},
+          {"JOSEPH_USAGE_COPILOT_EVERY", :copilot_every},
+          {"JOSEPH_USAGE_COPILOT_FLOOR", :copilot_floor},
           {"JOSEPH_USAGE_ACTIVE_WITHIN", :active_within},
           {"JOSEPH_USAGE_CODEX_IDLE", :app_server_idle}
         ],
