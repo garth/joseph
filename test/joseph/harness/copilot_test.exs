@@ -33,7 +33,11 @@ defmodule Joseph.Harness.CopilotTest do
       efforts: ~w(low medium high)
     )
 
-    session = %Session{id: Ecto.UUID.generate(), status: "starting"}
+    session = %Session{
+      id: Ecto.UUID.generate(),
+      status: "starting",
+      native_session_id: Ecto.UUID.generate()
+    }
 
     on_exit(fn ->
       Application.delete_env(:joseph, Copilot)
@@ -432,6 +436,8 @@ defmodule Joseph.Harness.CopilotTest do
       |> File.read!()
       |> String.replace(original, String.pad_trailing(shown, width))
 
+    screen = if String.contains?(shown, "->"), do: screen, else: without_note(screen)
+
     screen =
       if marked == 2,
         do:
@@ -443,9 +449,35 @@ defmodule Joseph.Harness.CopilotTest do
     File.write!(Path.join(dir, "screen"), screen)
   end
 
+  # The fixture's dialog says a link's target is what counts only when it
+  # shows a link.
+  defp without_note(screen) do
+    String.replace(screen, ~r/\n[^\n]*Permission is checked against[^\n]*\n[^\n]*/u, "")
+  end
+
+  # Writes the session's log, with Copilot waiting on a path prompt for
+  # `path`.
+  defp waiting_on(dir, session, path) do
+    log = Path.join([dir, "session-state", session.native_session_id, "events.jsonl"])
+    File.mkdir_p!(Path.dirname(log))
+
+    lines = [
+      %{"type" => "session.start", "data" => %{}},
+      %{
+        "type" => "permission.requested",
+        "data" => %{
+          "requestId" => "req-" <> path,
+          "promptRequest" => %{"kind" => "path", "paths" => [path], "accessKind" => "shell"}
+        }
+      }
+    ]
+
+    File.write!(log, Enum.map(lines, &[Jason.encode!(&1), "\n"]))
+  end
+
   # A request for a path prompt, as the server pins it when it opens.
-  defp prompt_for(path) do
-    Copilot.pin_prompt(nil, %{
+  defp prompt_for(session, path) do
+    Copilot.pin_prompt(session, %{
       "tool_input" => %{"message" => "Path permission needed: " <> path},
       "screen" => true
     })
@@ -476,26 +508,98 @@ defmodule Joseph.Harness.CopilotTest do
     link = Path.join(short, "link")
 
     path_screen(dir, "#{link} -> #{short}/target")
+    waiting_on(dir, session, link)
     on_screen(session, context, dir)
 
     # Text above the dialog names /etc/hostname, but the dialog does not.
     assert {:error, :other_dialog} =
-             Copilot.answer_prompt(session, prompt_for("/etc/hostname"), %{"behavior" => "allow"})
+             Copilot.answer_prompt(session, prompt_for(session, "/etc/hostname"), %{
+               "behavior" => "allow"
+             })
 
     # A path that only begins what the box holds is not it.
     assert {:error, :other_dialog} =
-             Copilot.answer_prompt(session, prompt_for(Path.join(short, "lin")), %{
+             Copilot.answer_prompt(session, prompt_for(session, Path.join(short, "lin")), %{
                "behavior" => "allow"
              })
 
     assert {:error, :other_dialog} =
-             Copilot.answer_prompt(session, prompt_for(short), %{"behavior" => "allow"})
+             Copilot.answer_prompt(session, prompt_for(session, short), %{"behavior" => "allow"})
 
     Process.sleep(200)
     assert typed(dir) == ""
 
-    assert :ok = Copilot.answer_prompt(session, prompt_for(link), %{"behavior" => "allow"})
+    assert :ok =
+             Copilot.answer_prompt(session, prompt_for(session, link), %{"behavior" => "allow"})
+
     assert wait_for(fn -> typed(dir) == "\n" end)
+  end
+
+  test "an approval is refused when a link has been pointed elsewhere since the request opened",
+       %{dir: dir, session: session, context: context} do
+    short = Path.join("/tmp", "jc#{System.unique_integer([:positive])}")
+    File.mkdir_p!(short)
+    on_exit(fn -> File.rm_rf!(short) end)
+    File.write!(Path.join(short, "target"), "")
+    File.write!(Path.join(short, "other"), "")
+    link = Path.join(short, "link")
+    File.ln_s!(Path.join(short, "target"), link)
+
+    path_screen(dir, "#{link} -> #{short}/target")
+    waiting_on(dir, session, link)
+    on_screen(session, context, dir)
+    request = prompt_for(session, link)
+
+    # Copilot showed the target the link had when it asked; it now leads
+    # somewhere else.
+    File.rm!(link)
+    File.ln_s!(Path.join(short, "other"), link)
+
+    assert {:error, :target_changed} =
+             Copilot.answer_prompt(session, request, %{"behavior" => "allow"})
+
+    Process.sleep(200)
+    assert typed(dir) == ""
+  end
+
+  test "a request is pinned to the one Copilot's log shows it waiting on",
+       %{dir: dir, session: session} do
+    waiting_on(dir, session, "/srv/data/a.csv")
+
+    assert %{"copilot_request" => %{"id" => "req-/srv/data/a.csv", "kind" => "path"}} =
+             prompt_for(session, "/srv/data/a.csv")
+
+    # A notification about another path is not pinned to it.
+    refute Map.has_key?(prompt_for(session, "/srv/data/b.csv"), "copilot_request")
+
+    # A shell command: its text goes with the request, for the web app.
+    log = Path.join([dir, "session-state", session.native_session_id, "events.jsonl"])
+
+    File.write!(
+      log,
+      Jason.encode!(%{
+        "type" => "permission.requested",
+        "data" => %{
+          "requestId" => "c1",
+          "promptRequest" => %{"kind" => "commands", "fullCommandText" => "cat /etc/hostname"}
+        }
+      }) <> "\n"
+    )
+
+    pinned =
+      Copilot.pin_prompt(session, %{
+        "tool_input" => %{"message" => "Copilot wants to run a command"},
+        "screen" => true
+      })
+
+    assert %{
+             "copilot_request" => %{"id" => "c1", "kind" => "commands"},
+             "tool_input" => %{"command" => "cat /etc/hostname"}
+           } = pinned
+
+    # With two waiting, which one the notification is about cannot be told.
+    File.write!(log, File.read!(log) <> String.replace(File.read!(log), "c1", "c2"))
+    refute Map.has_key?(prompt_for(session, "/srv/data/a.csv"), "copilot_request")
   end
 
   test "a box drawn like a dialog above the real one supplies neither the path nor the answer",
@@ -516,14 +620,19 @@ defmodule Joseph.Harness.CopilotTest do
       |> String.replace("❯ 1. Yes", "  1. Yes")
       |> String.replace("  2. Yes, and remember", "❯ 2. Yes, and remember")
 
-    File.write!(Path.join(dir, "screen"), fake <> "\n" <> real)
+    File.write!(Path.join(dir, "screen"), fake <> "\n" <> without_note(real))
+    waiting_on(dir, session, "/tmp/real")
     on_screen(session, context, dir)
 
     assert {:error, :other_dialog} =
-             Copilot.answer_prompt(session, prompt_for("/tmp/fake"), %{"behavior" => "allow"})
+             Copilot.answer_prompt(session, prompt_for(session, "/tmp/fake"), %{
+               "behavior" => "allow"
+             })
 
     assert {:error, :not_once} =
-             Copilot.answer_prompt(session, prompt_for("/tmp/real"), %{"behavior" => "allow"})
+             Copilot.answer_prompt(session, prompt_for(session, "/tmp/real"), %{
+               "behavior" => "allow"
+             })
 
     Process.sleep(200)
     assert typed(dir) == ""
@@ -538,15 +647,18 @@ defmodule Joseph.Harness.CopilotTest do
 
     # The answer marked is the one that remembers the path for the session.
     path_screen(dir, path, 2)
+    waiting_on(dir, session, path)
     on_screen(session, context, dir)
 
     assert {:error, :not_once} =
-             Copilot.answer_prompt(session, prompt_for(path), %{"behavior" => "allow"})
+             Copilot.answer_prompt(session, prompt_for(session, path), %{"behavior" => "allow"})
 
     Process.sleep(200)
     assert typed(dir) == ""
 
-    assert :ok = Copilot.answer_prompt(session, prompt_for(path), %{"behavior" => "deny"})
+    assert :ok =
+             Copilot.answer_prompt(session, prompt_for(session, path), %{"behavior" => "deny"})
+
     # cat sees the Escape once a line ends.
     :ok = Tmux.send_key(session, "Enter")
     assert wait_for(fn -> typed(dir) == "\e\n" end)

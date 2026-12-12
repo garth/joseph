@@ -81,9 +81,13 @@ defmodule Joseph.Harness.Copilot do
   type `permission_prompt`, whose hook runs `joseph permission copilot`.
   That opens a permission request on the server and waits for a person's
   answer in the web app; the server then answers the prompt on the screen
-  (`answer_prompt/3`), but only while the dialog asks about exactly what
-  the notification named: Enter while its first answer, "Yes" (once), is
-  the one marked, or Escape for "No". A prompt with no notification, such
+  (`answer_prompt/3`). It fails closed: a key is typed only when the
+  screen, read whole, and Copilot's session log agree that the dialog is
+  this request's and Copilot waits on nothing else. Enter is typed only
+  for a path prompt that names exactly the notification's path on one
+  line, while its first answer, "Yes" (once), is the one marked; Escape
+  ("No") also for a shell command or another permission. Anything else is
+  left for a person at the terminal. A prompt with no notification, such
   as "Session in use", is found on the screen (`screen_waiting/1`) and
   reported as blocked.
 
@@ -343,17 +347,24 @@ defmodule Joseph.Harness.Copilot do
 
   @doc """
   Pins what a permission prompt on the screen is about, when the request
-  opens: for a path, where it leads once every link in it is followed, as
-  this machine resolves it then. That goes in the request's `tool_input`
-  as `"target"` (left out when the path is no link), which the web app
-  shows with the request, and the request is marked `"pinned"`. The answer
-  is later typed only into a dialog that shows that same target, so a link
-  changed while the request waits does not get the approval given for the
-  old one.
+  opens, so that an answer given later reaches only that prompt.
+
+    * For a path, where it leads once every link in it is followed, as
+      this machine resolves it then. That goes in the request's
+      `tool_input` as `"target"` (left out when the path is no link),
+      which the web app shows with the request.
+    * Which of Copilot's permission requests it is, from the session's
+      log (`Joseph.Harness.Copilot.Transcript.pending_permissions/1`):
+      when the log shows Copilot waiting on exactly one, and for a path
+      prompt only when that one asks about exactly the notification's
+      path, its ID and kind go in the request as `"copilot_request"`. A
+      shell command's text goes in `tool_input` as `"command"`, for the
+      web app to show.
+
+  The request is marked `"pinned"`.
   """
   @impl true
-  def pin_prompt(_session, %{} = request) do
-    input = input(request)
+  def pin_prompt(session, %{} = request) do
     subject = subject(request)
 
     target =
@@ -364,126 +375,241 @@ defmodule Joseph.Harness.Copilot do
         _ -> nil
       end
 
-    input = Map.delete(input, "target")
+    pending = if is_map(session), do: Transcript.pending_permissions(session), else: :none
+    copilot = pinned_request(pending, request)
+
+    input = request |> input() |> Map.drop(["target", "command"])
     input = if target, do: Map.put(input, "target", target), else: input
-    request |> Map.put("tool_input", input) |> Map.put("pinned", true)
+
+    input =
+      case copilot do
+        %{"kind" => "commands", "command" => command} -> Map.put(input, "command", command)
+        _ -> input
+      end
+
+    request
+    |> Map.delete("copilot_request")
+    |> Map.put("tool_input", input)
+    |> Map.put("pinned", true)
+    |> then(&if(copilot, do: Map.put(&1, "copilot_request", copilot), else: &1))
   end
+
+  # The one request Copilot's log shows it waiting on, when it can be
+  # this notification's.
+  defp pinned_request({:ok, [%{"id" => id, "prompt" => prompt}]}, request) do
+    kind = prompt["kind"]
+
+    fits? =
+      if path_request?(request),
+        do: kind == "path" and prompt["paths"] == [subject(request)],
+        else: kind != "path"
+
+    if fits? do
+      command = prompt["fullCommandText"]
+      pin = %{"id" => id, "kind" => kind}
+      if is_binary(command), do: Map.put(pin, "command", command), else: pin
+    end
+  end
+
+  defp pinned_request(_pending, _request), do: nil
+
+  # How long apart the two looks at the screen are.
+  @steady_ms 150
 
   @doc """
   Answers a permission prompt on the screen, once a person has decided the
   request `request` (what `joseph permission copilot` sent, as
-  `pin_prompt/2` pinned it) with `decision`. See `screen_answer/3` for
+  `pin_prompt/2` pinned it) with `decision`. See `screen_answer/4` for
   when a key is typed and which.
 
-  The screen is read and the key typed straight after, with nothing in
-  between but reading the capture, but they are two tmux commands: a
-  person typing in the same terminal in that moment could still change
-  what the key lands on.
+  The screen is captured and checked twice, a moment apart, and the key
+  is typed only when both give the same answer for the same dialog, so a
+  screen caught in the middle of being drawn again types nothing. The
+  second check and the key are still two tmux commands: a person typing
+  in the same terminal in that moment could change what the key lands on.
   """
   @impl true
   def answer_prompt(session, request, %{} = decision) do
     allow = (decision["behavior"] || decision[:behavior]) == "allow"
 
-    with {:ok, screen} <- Tmux.capture(session, escapes: true),
-         {:ok, key} <- screen_answer(screen, request, allow) do
+    with {:ok, first} <- Tmux.capture(session, escapes: true),
+         {:ok, key} <- screen_answer(first, request, allow, facts(session)),
+         :ok <- Process.sleep(@steady_ms),
+         {:ok, second} <- Tmux.capture(session, escapes: true),
+         {:ok, ^key} <- screen_answer(second, request, allow, facts(session)),
+         true <- Screen.dialog(first).rows == Screen.dialog(second).rows do
       Tmux.send_key(session, key)
+    else
+      {:error, reason} -> {:error, reason}
+      _changed -> {:error, :other_dialog}
     end
+  end
+
+  # What an answer is checked against besides the screen: the permission
+  # requests the log shows Copilot waiting on, and where a path leads now.
+  defp facts(session) do
+    %{pending: Transcript.pending_permissions(session), resolve: &real_path/1}
   end
 
   @doc """
   The key that answers the request `request` on `screen`, the approval if
   `allow` and the refusal if not: `{:ok, "Enter"}`, `{:ok, "Escape"}`, or
-  why no key may be typed.
+  why no key may be typed. Nothing is typed unless everything below holds;
+  whatever cannot be checked is left for a person at the terminal.
 
-  The dialog must be the one at the bottom of the screen (see
-  `Joseph.Harness.Copilot.Screen.dialog/1`); text elsewhere, such as an
-  earlier dialog still showing above, counts for nothing. For an
-  approval:
+  `facts` has `:pending`, the permission requests the session's log shows
+  Copilot waiting on (`Joseph.Harness.Copilot.Transcript.pending_permissions/1`),
+  and `:resolve`, a function that gives where a path leads now.
 
-    * its title must be the one for the kind of request ("Allow path
-      access" for "Path permission needed")
-    * the one box inside it must show exactly what the request names
-      (for a link, that, `->` and the target pinned when the request
-      opened). A text Joseph cannot read back exactly from the screen (one
-      with spaces, box lines or invisible characters in it) is never
-      approved from here
-    * the marked answer must be the first, "Yes", which allows the request
+  For either key, the dialog must be a permission dialog at the bottom of
+  the screen, drawn whole in a layout Copilot uses
+  (`Joseph.Harness.Copilot.Screen.permission/1`), and the log must show
+  Copilot waiting on exactly one permission request, this one: the one
+  pinned when the request opened (`pin_prompt/2`) or, for a path request
+  not pinned to one, one that asks about exactly its path.
+
+  An approval (Enter) is only ever given to a path prompt, when:
+
+    * the request was pinned, and its path is absolute and holds no
+      spaces, controls, invisible characters or box lines
+    * the log's request asks about exactly that one path, with the
+      access the dialog names
+    * the dialog asks about one path, in a box of one line that is
+      exactly the path, or the path, `->` and the target pinned when the
+      request opened, with the note about links exactly when there is a
+      target; a path that wraps onto a second line is not approved
+    * the path still leads where it did when the request opened
+    * the marked answer is the first, "Yes", which allows the request
       once, never one that remembers it
 
-  A refusal (Escape, the dialog's "No") needs only an approval dialog
-  whose box shows the request's path, read loosely, since it can grant
-  nothing.
+  A refusal (Escape, the dialog's "No") grants nothing, so the dialog
+  need only agree loosely with the log's request: a path dialog whose box
+  begins with its path, a command whose box holds its command, or any
+  other permission dialog for a request of another kind.
 
   The errors: `:no_prompt` when Copilot's own prompt is on the screen, so
-  the dialog has gone; `:other_dialog` when a dialog is on the screen
-  that is not this request's, or cannot be read; `:unverifiable` for an
-  approval of a request whose text cannot be checked on the screen; and
-  `:not_once` when the marked answer is not the one-time "Yes".
+  the dialog has gone; `:other_dialog` when the dialog on the screen
+  cannot be read whole, or is not this request's; `:unverifiable` when it
+  cannot be told for certain that the dialog is this request's, or the
+  approval is of something that cannot be checked exactly on the screen;
+  `:target_changed` when a path now leads somewhere else; and `:not_once`
+  when the marked answer is not the one-time "Yes".
   """
-  def screen_answer(screen, %{} = request, allow) do
+  def screen_answer(screen, %{} = request, allow, %{} = facts) do
     if Screen.state(screen) in [:prompt, :draft] do
       {:error, :no_prompt}
     else
-      case Screen.approval(screen) do
-        %{subject: lines} = approval when is_list(lines) -> decide(approval, request, allow)
-        _ -> {:error, :other_dialog}
+      case Screen.permission(screen) do
+        nil -> {:error, :other_dialog}
+        prompt when allow -> approve(prompt, request, facts)
+        prompt -> refuse(prompt, request, facts)
       end
     end
   end
 
-  defp decide(approval, request, allow) do
-    case expected(request) do
-      {:ok, title, text} ->
-        cond do
-          String.downcase(approval.title || "") != title -> {:error, :other_dialog}
-          not Screen.shows?(approval.subject, text) -> {:error, :other_dialog}
-          not allow -> {:ok, "Escape"}
-          approval.chosen == {1, "Yes"} -> {:ok, "Enter"}
-          true -> {:error, :not_once}
-        end
-
-      {:error, :unverifiable} when allow ->
-        {:error, :unverifiable}
-
-      # A refusal grants nothing, so the dialog need only be an approval
-      # whose box names the request's path, read without spaces.
-      {:error, :unverifiable} ->
-        subject = request |> subject() |> String.trim()
-        shown = squash(Enum.join(approval.subject))
-
-        if String.starts_with?(approval.title || "", "Allow ") and subject != "" and
-             (shown == squash(subject) or String.starts_with?(shown, squash(subject) <> "->")),
-           do: {:ok, "Escape"},
-           else: {:error, :other_dialog}
-    end
-  end
-
-  # The dialog title and the text in its box that approving `request`
-  # needs, or `{:error, :unverifiable}` when they cannot be known or read
-  # back exactly: a request not pinned when it opened, one whose message
-  # does not say what kind of permission it is, or a path or target with
-  # characters that a box does not show as they are.
-  defp expected(request) do
-    message = input(request)["message"]
-    target = input(request)["target"]
-    subject = subject(request)
-
-    with true <- request["pinned"] == true,
-         true <- is_binary(message),
-         [_, kind] <- Regex.run(~r/\A(\w+) permission needed: /, message),
-         true <- plain?(subject),
-         true <- is_nil(target) or (is_binary(target) and plain?(target)) do
-      text = if target, do: subject <> " -> " <> target, else: subject
-      {:ok, "allow #{String.downcase(kind)} access", text}
+  defp approve(prompt, request, facts) do
+    with {:ok, subject, target} <- approvable(request),
+         {:path, shown} <- prompt,
+         {:ok, asked} <- ours(request, facts.pending),
+         :ok <- check(path_prompt?(asked, subject), :other_dialog),
+         line = if(target, do: subject <> " -> " <> target, else: subject),
+         :ok <-
+           check(
+             shown.access == access_words(asked["accessKind"]) and not shown.several and
+               shown.paths == [line] and shown.note == (target != nil),
+             :other_dialog
+           ),
+         :ok <- check(facts.resolve.(subject) == (target || subject), :target_changed),
+         :ok <- check(shown.chosen == {1, "Yes"}, :not_once) do
+      {:ok, "Enter"}
     else
-      _ -> {:error, :unverifiable}
+      {kind, _shown} when kind in [:command, :other] -> {:error, :other_dialog}
+      {:error, reason} -> {:error, reason}
     end
   end
 
-  # Text a box shows as it is: no spaces, controls, invisible characters
-  # or box lines.
-  defp plain?(text),
-    do: is_binary(text) and text =~ ~r/\A[^\p{C}\p{Z}\s\x{2500}-\x{259F}]+\z/u
+  defp refuse({kind, shown}, request, facts) do
+    with {:ok, asked} <- ours(request, facts.pending),
+         :ok <- check(agrees?(kind, shown, asked), :other_dialog) do
+      {:ok, "Escape"}
+    end
+  end
+
+  # The path and target an approval of `request` needs, or
+  # `{:error, :unverifiable}` when they cannot be checked exactly on the
+  # screen: a request not pinned when it opened, one that is not for a
+  # path, or a path or target that is not absolute, or holds characters a
+  # box does not show as they are.
+  defp approvable(request) do
+    subject = subject(request)
+    target = input(request)["target"]
+
+    if request["pinned"] == true and path_request?(request) and plain_path?(subject) and
+         (is_nil(target) or plain_path?(target)),
+       do: {:ok, subject, target},
+       else: {:error, :unverifiable}
+  end
+
+  # The one request the log shows Copilot waiting on, when it is this
+  # request's: the one pinned when it opened, or, for a path request not
+  # pinned to one, one that asks about exactly its path. With none, the
+  # prompt has been answered; with more than one, or no log, or for a
+  # request of another kind that was not pinned, which dialog is on the
+  # screen cannot be told for certain.
+  defp ours(request, {:ok, [%{"id" => id, "prompt" => asked}]}) do
+    case request["copilot_request"] do
+      %{"id" => ^id} -> {:ok, asked}
+      %{"id" => _other} -> {:error, :other_dialog}
+      _ -> unpinned(request, asked)
+    end
+  end
+
+  defp ours(_request, {:ok, []}), do: {:error, :other_dialog}
+  defp ours(_request, _pending), do: {:error, :unverifiable}
+
+  defp unpinned(request, asked) do
+    cond do
+      path_prompt?(asked, subject(request)) -> {:ok, asked}
+      path_request?(request) -> {:error, :other_dialog}
+      true -> {:error, :unverifiable}
+    end
+  end
+
+  defp path_prompt?(asked, subject), do: asked["kind"] == "path" and asked["paths"] == [subject]
+
+  # Whether the dialog on the screen is, read loosely, the one the log
+  # describes.
+  defp agrees?(:path, shown, %{"kind" => "path", "paths" => [first | _]}) when is_binary(first),
+    do: String.starts_with?(squash(Enum.join(shown.paths)), squash(first))
+
+  defp agrees?(:command, shown, %{"kind" => "commands", "fullCommandText" => command})
+       when is_binary(command),
+       do: squash(Enum.join(shown.command)) == squash(command)
+
+  defp agrees?(:other, _shown, %{"kind" => kind}) when kind not in ["path", "commands"],
+    do: true
+
+  defp agrees?(_kind, _shown, _asked), do: false
+
+  # The words the path dialog uses for what a request may do.
+  defp access_words("read"), do: "read"
+  defp access_words("write"), do: "write"
+  defp access_words(_other), do: "read or write"
+
+  defp check(true, _reason), do: :ok
+  defp check(_false, reason), do: {:error, reason}
+
+  # Whether the request is for a path prompt: its notification says "Path
+  # permission needed: ".
+  defp path_request?(request) do
+    message = input(request)["message"]
+    is_binary(message) and String.starts_with?(message, "Path permission needed: ")
+  end
+
+  # An absolute path a box shows as it is: no spaces, controls, invisible
+  # characters or box lines.
+  defp plain_path?(text),
+    do: is_binary(text) and text =~ ~r/\A\/[^\p{C}\p{Z}\s\x{2500}-\x{259F}]*\z/u
 
   # What a request's prompt is about: the part of the notification's
   # message after its first colon, such as a path, exactly as it is (a
