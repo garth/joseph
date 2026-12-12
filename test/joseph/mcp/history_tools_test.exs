@@ -194,6 +194,40 @@ defmodule Joseph.MCP.HistoryToolsTest do
              Tools.call(second, "read_conversation", %{"seq" => 999})
   end
 
+  test "read_conversation keeps its whole result within the budget, not the entries alone", %{
+    session: first
+  } do
+    budget = Joseph.History.limits().budget
+
+    # Entries that come close to the budget together, and text that JSON
+    # escapes to six characters a letter.
+    for length <- [7_800, 7_850, 7_880, 7_900], do: say(first, String.duplicate("x", length))
+    escaped = say(first, String.duplicate("\u0001", 8_000))
+    second = reset()
+
+    for max_chars <- [7_800, 7_850, 7_880, 7_900, 8_000] do
+      assert {:ok, result} =
+               Tools.call(second, "read_conversation", %{
+                 "conversation" => 1,
+                 "before" => escaped.seq,
+                 "max_chars" => max_chars
+               })
+
+      assert result.entries != []
+      assert result |> Jason.encode!() |> String.length() <= budget
+    end
+
+    for max_chars <- [3_950, 3_970, 3_990] do
+      assert {:ok, %{entries: [_]} = result} =
+               Tools.call(second, "read_conversation", %{
+                 "seq" => escaped.seq,
+                 "max_chars" => max_chars
+               })
+
+      assert result |> Jason.encode!() |> String.length() <= budget
+    end
+  end
+
   test "read_conversation with a limit of 0 says what there is", %{session: first} do
     for n <- 1..3, do: say(first, "Line #{n}")
     second = reset()

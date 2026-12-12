@@ -25,13 +25,20 @@ defmodule Joseph.Sessions do
   @doc """
   Creates a session in status `queued`, writes its `session_created` event
   and starts its process.
+
+  There is one conversation of Joseph's in use at a time: a session of
+  kind `coordinator` is refused with `{:error, {:coordinator_in_use,
+  session}}` while another is open. The check and the insert are one
+  immediate transaction, so two callers that both found none in use
+  cannot both create one.
   """
   def create_session(attrs) do
     changeset = Session.create_changeset(%Session{}, attrs)
 
     result =
       Repo.transaction(fn ->
-        with {:ok, session} <- Repo.insert(changeset) do
+        with :ok <- none_in_use(changeset),
+             {:ok, session} <- changeset |> numbered() |> Repo.insert() do
           event =
             session.id
             |> Event.changeset(1, %{
@@ -55,7 +62,7 @@ defmodule Joseph.Sessions do
 
           {session, event}
         else
-          {:error, changeset} -> Repo.rollback(changeset)
+          {:error, reason} -> Repo.rollback(reason)
         end
       end)
 
@@ -63,6 +70,30 @@ defmodule Joseph.Sessions do
       broadcast(event)
       {:ok, _pid} = ensure_started(session.id)
       {:ok, session}
+    end
+  end
+
+  defp none_in_use(changeset) do
+    with "coordinator" <- Ecto.Changeset.get_field(changeset, :kind),
+         %Session{} = open <- coordinator() do
+      {:error, {:coordinator_in_use, open}}
+    else
+      _ -> :ok
+    end
+  end
+
+  # Joseph's conversations are numbered in the order they were created,
+  # and a caller's reach in the history is cut off by that number
+  # (`Joseph.History`). The transaction is immediate, so no other session
+  # is created between the read and the insert. The number is not a time,
+  # so a clock set back changes neither it nor `created_at`, which stays
+  # what the clock read.
+  defp numbered(changeset) do
+    if Ecto.Changeset.get_field(changeset, :kind) == "coordinator" do
+      last = Repo.one(from s in Session, select: max(s.conversation))
+      Ecto.Changeset.put_change(changeset, :conversation, (last || 0) + 1)
+    else
+      changeset
     end
   end
 
@@ -164,13 +195,19 @@ defmodule Joseph.Sessions do
   defp escape_like(text), do: String.replace(text, ["\\", "%", "_"], &("\\" <> &1))
 
   @doc "Joseph's session that is in use, or `nil` if there is none."
-  def coordinator do
-    Repo.one(
-      from s in Session,
-        where: s.kind == "coordinator" and s.status not in ^Session.closed_statuses(),
-        order_by: [asc: s.created_at, asc: s.id],
-        limit: 1
-    )
+  def coordinator, do: open_coordinators_query() |> limit(1) |> Repo.one()
+
+  @doc """
+  Joseph's open sessions, oldest first. The first is the one in use. There
+  is one at most, since `create_session/1` refuses a second, unless an
+  older release left more: two starts at once could make two.
+  """
+  def open_coordinators, do: Repo.all(open_coordinators_query())
+
+  defp open_coordinators_query do
+    from s in Session,
+      where: s.kind == "coordinator" and s.status not in ^Session.closed_statuses(),
+      order_by: [asc: s.created_at, asc: s.id]
   end
 
   @doc """
@@ -268,11 +305,23 @@ defmodule Joseph.Sessions do
 
   @doc """
   Records `url` as the session's pull request, with a `pr_recorded` event.
-  Nothing is written when the session already has that address.
+  Nothing is written when the session already has that address, and
+  nothing at all once it has closed: `{:error, {:closed, status}}`.
   """
   def set_pr_url(session_id, url, meta \\ %{}) when is_binary(url) do
     call(session_id, {:set_pr_url, url, meta})
   end
+
+  @doc """
+  Marks the archived session's files as gone (`files_removed_at`), with a
+  `files_removed` event when `event?`, both in one transaction, so that a
+  stop between the two cannot leave one without the other. Only the
+  archive whose `archived_at` is given is marked: a session unarchived, or
+  archived again, since is left as it is. Returns whether this call marked
+  them; `false` when they were marked already or the archive has changed.
+  """
+  def files_removed(session_id, archived_at, event?),
+    do: call(session_id, {:files_removed, archived_at, event?})
 
   @doc """
   Asks the session's harness what its agent runs with and records what has
@@ -317,9 +366,15 @@ defmodule Joseph.Sessions do
   kept for the grace period and then removed: see
   `Joseph.Sessions.Cleanup`.
   """
+  #
+  # Archiving and unarchiving hold the locks a removal of the session's
+  # files takes (`Joseph.Sessions.Cleanup.holding/2`), so neither can come
+  # between a removal's last check and its delete.
   def archive(session_id, meta \\ %{}) do
-    with {:ok, session} <- call(session_id, {:archive, meta}) do
-      Joseph.Sessions.Cleanup.after_archive(session.id)
+    archive = fn -> call(session_id, {:archive, meta}) end
+
+    with {:ok, session} <- Joseph.Sessions.Cleanup.holding(session_id, archive) do
+      Joseph.Sessions.Cleanup.after_archive(session)
       {:ok, session}
     end
   end
@@ -334,7 +389,9 @@ defmodule Joseph.Sessions do
   files written for its harness are always gone. A session that is not
   archived but closed is left as it is; any other is refused.
   """
-  def unarchive(session_id, meta \\ %{}), do: call(session_id, {:unarchive, meta})
+  def unarchive(session_id, meta \\ %{}) do
+    Joseph.Sessions.Cleanup.holding(session_id, fn -> call(session_id, {:unarchive, meta}) end)
+  end
 
   ## Events
 
@@ -343,6 +400,18 @@ defmodule Joseph.Sessions do
   `:device`, `:chain_id`, `:hop` and `:payload`.
   """
   def append_event(session_id, attrs), do: call(session_id, {:append_event, attrs})
+
+  @doc """
+  Runs `fun` in the session's process while the session is open, and
+  appends the event it returns, so that the session cannot close between
+  what `fun` does and its record in the log. `fun` returns `{:ok, result,
+  event_attrs}`, which becomes `{:ok, result}`, or an error, returned as it
+  is. A closed session runs nothing: `{:error, :closed}`.
+
+  It holds up the session while it runs, so `fun` must be short.
+  """
+  def while_open(session_id, fun) when is_function(fun, 0),
+    do: call(session_id, {:while_open, fun}, 15_000)
 
   @doc """
   Lists a session's events in order. Options: `:after_seq` (default 0) and
