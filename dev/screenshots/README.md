@@ -49,6 +49,14 @@ Other settings: `SCREENSHOTS_OUT` writes the WebP files somewhere other than
 `docs/screenshots/`, and `SCREENSHOTS_KEEP=1` keeps the temporary folder,
 with the server's log and the raw PNGs, for a look afterwards.
 
+Two names run checks and not only photographs: `run.sh toggle` taps the
+header's widgets and usage buttons on a desktop and a phone and fails if an
+open panel does not close and stay closed, and `run.sh layout` puts one
+full-width widget alone in the overlay and fails if its footer is covered or
+the body scrolls with everything fitting. `LAYOUT_ENGINES=webkit,firefox`
+adds those browsers when Playwright has them. Its pictures,
+`widgets-single-*`, stay in the temporary folder (`SCREENSHOTS_KEEP=1`).
+
 ## The pictures
 
 | Name | Page | Size |
@@ -68,6 +76,7 @@ with the server's log and the raw PNGs, for a look afterwards.
 | `widgets-dark` | `/` with the widgets overlay open | 1440 × 1000, dark |
 | `phone-widgets` | `/` with the widgets sheet open | as `phone` |
 | `phone-widgets-light` | `/` with the widgets sheet open | as `phone`, light |
+| `widgets-scrolled`, `widgets-scrolled-dark`, `phone-widgets-scrolled`, `phone-widgets-scrolled-light` | the widgets overlay scrolled down, so the fixed header shows over moved cards | as the shots above |
 | `history` | `/history` | 1440 × 1000, light |
 | `history-dark` | `/history` | 1440 × 1000, dark |
 | `history-conversation` | `/history/1`, an earlier conversation | 1440 × 1000, light |

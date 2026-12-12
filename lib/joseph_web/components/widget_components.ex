@@ -504,23 +504,29 @@ defmodule JosephWeb.WidgetComponents do
           <i></i><span>{s.label}</span>
         </li>
       </ul>
-      <table :if={!@chart.empty} class="sr-only">
-        <caption>{@node["label"] || "Chart"}, the points</caption>
-        <thead>
-          <tr>
-            <th scope="col">Series</th><th scope="col">Time</th><th scope="col">Value</th>
-          </tr>
-        </thead>
-        <tbody>
-          <%= for s <- @series, {at, v} <- Enum.take(s.points, -100) do %>
+      <%!-- The wrapper is the one that is clipped to a pixel. A table is not
+           clipped by overflow, so with sr-only on the table itself its rows
+           took their full height over the card's footer and made the
+           scrolling area thousands of pixels too long. --%>
+      <div :if={!@chart.empty} class="sr-only">
+        <table>
+          <caption>{@node["label"] || "Chart"}, the points</caption>
+          <thead>
             <tr>
-              <td>{s.label}</td>
-              <td>{day(at, @zone, :full)}</td>
-              <td>{format(v, Map.put(@unit_node, "unit", s.unit || @unit_node["unit"]))}</td>
+              <th scope="col">Series</th><th scope="col">Time</th><th scope="col">Value</th>
             </tr>
-          <% end %>
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            <%= for s <- @series, {at, v} <- Enum.take(s.points, -100) do %>
+              <tr>
+                <td>{s.label}</td>
+                <td>{day(at, @zone, :full)}</td>
+                <td>{format(v, Map.put(@unit_node, "unit", s.unit || @unit_node["unit"]))}</td>
+              </tr>
+            <% end %>
+          </tbody>
+        </table>
+      </div>
     </figure>
     """
   end

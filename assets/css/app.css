@@ -1090,9 +1090,23 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
   translate: -50% 0;
   width: min(56rem, calc(100vw - var(--app-gutter-left) - var(--app-gutter-right)));
   max-height: calc(100dvh - var(--app-bar-space) - 1rem);
+  /* The panel itself never scrolls: the header (.widgets-head) stays put
+     and only the cards (.widgets-body) scroll under it. */
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.widgets-head {
+  flex: none;
+  padding: 1.25rem 1.25rem 0.875rem;
+  border-bottom: 1px solid var(--glass-line);
+}
+.widgets-body {
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 1.25rem;
+  padding: 1rem 1.25rem 1.25rem;
 }
 .widgets-scrim, .widgets-grip { display: none; }
 .glass-btn.widgets-open { background-color: var(--glass-fill-hover); }
@@ -1107,7 +1121,12 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
     width: auto;
     max-height: calc(100dvh - var(--app-bar-top) - 1rem);
     border-radius: var(--glass-radius-l) var(--glass-radius-l) 0 0;
-    padding: 0.625rem max(1rem, env(safe-area-inset-right)) calc(1.25rem + env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+  }
+  .widgets-head {
+    padding: 0.625rem max(1rem, env(safe-area-inset-right)) 0.75rem max(1rem, env(safe-area-inset-left));
+  }
+  .widgets-body {
+    padding: 0.875rem max(1rem, env(safe-area-inset-right)) calc(1.25rem + env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
   }
   .widgets-grip {
     display: block;
