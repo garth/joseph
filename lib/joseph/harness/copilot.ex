@@ -675,17 +675,21 @@ defmodule Joseph.Harness.Copilot do
 
   # The git folder of a linked worktree (`<repository>/.git/worktrees/<name>`),
   # which holds its HEAD and index. A clone's is inside the working
-  # directory already.
+  # directory already. A `.git` file is not enough to tell: a checkout
+  # made with `--separate-git-dir`, or a `.git` file written by hand, also
+  # has one, and its git folder is the repository's whole shared one. So
+  # the folder is added only when it is a folder of its own below the
+  # shared one's `worktrees`.
   defp git_dir(cwd) do
-    if File.regular?(Path.join(cwd, ".git")) do
-      case Joseph.Command.run("git", ["rev-parse", "--path-format=absolute", "--git-dir"],
-             cd: cwd,
-             stderr_to_stdout: true,
-             timeout: 10_000
-           ) do
-        {dir, 0} -> String.trim(dir)
-        _ -> nil
-      end
+    args = ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]
+
+    with true <- File.regular?(Path.join(cwd, ".git")),
+         {out, 0} <- Joseph.Command.run("git", args, cd: cwd, timeout: 10_000),
+         [dir, common] <- String.split(out, "\n", trim: true),
+         true <- Path.dirname(Path.expand(dir)) == Path.join(Path.expand(common), "worktrees") do
+      dir
+    else
+      _ -> nil
     end
   rescue
     _ -> nil
