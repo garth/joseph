@@ -71,19 +71,14 @@ defmodule Joseph.Harness.ClaudeCode.Trust do
   defp object(_missing), do: OrderedObject.new([])
 
   # Written beside the file and renamed over it, so Claude Code never reads
-  # half a file. The file holds account details, so only the owner may read it.
+  # half a file. The file holds account details, so only the owner may read
+  # it, from the moment it is made.
   defp write(file, config) do
-    temp = "#{file}.joseph-#{System.unique_integer([:positive])}"
-
     with :ok <- File.mkdir_p(Path.dirname(file)),
-         :ok <- File.write(temp, Jason.encode_to_iodata!(config, pretty: true)),
-         :ok <- File.chmod(temp, 0o600),
-         :ok <- File.rename(temp, file) do
+         :ok <- Joseph.PrivateFile.write(file, Jason.encode_to_iodata!(config, pretty: true)) do
       :ok
     else
-      {:error, reason} ->
-        File.rm(temp)
-        {:error, {:claude_config, file, reason}}
+      {:error, reason} -> {:error, {:claude_config, file, reason}}
     end
   end
 end

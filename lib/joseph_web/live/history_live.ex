@@ -95,7 +95,9 @@ defmodule JosephWeb.HistoryLive do
             hits: [],
             more_hits?: false,
             complete?: true,
+            stopped?: false,
             unsearched: [],
+            misplaced: [],
             too_many_words?: false,
             page_title: "History"
           )
@@ -117,8 +119,11 @@ defmodule JosephWeb.HistoryLive do
       result ->
         found =
           case result do
-            {:ok, found} -> Map.put(found, :too_many_words, false)
-            {:error, :too_many_words} -> %{hits: [], more: false, complete: true, unsearched: []}
+            {:ok, found} ->
+              Map.put(found, :too_many_words, false)
+
+            {:error, :too_many_words} ->
+              %{hits: [], more: false, complete: true, unsearched: [], misplaced: []}
           end
 
         assign(socket,
@@ -129,11 +134,22 @@ defmodule JosephWeb.HistoryLive do
           hits: found.hits,
           more_hits?: found.more,
           complete?: found.complete,
+          # It stopped at its limit of events, rather than only meeting
+          # messages written after their conversation ended.
+          stopped?: found.unsearched -- found.misplaced != [],
           unsearched: found.unsearched |> List.delete(scope) |> Enum.take(@offered),
+          misplaced: found.misplaced,
           too_many_words?: Map.get(found, :too_many_words, true),
           page_title: "History: #{query}"
         )
     end
+  end
+
+  defp conversations_text([number]), do: "conversation #{number}"
+
+  defp conversations_text(numbers) do
+    {rest, [last]} = Enum.split(numbers, -1)
+    "conversations #{Enum.join(rest, ", ")} and #{last}"
   end
 
   defp page_number(value) do
@@ -505,11 +521,18 @@ defmodule JosephWeb.HistoryLive do
               id="history-search-partial"
               class="space-y-2 px-1 text-xs text-ink-muted"
             >
-              <p :if={@hits != []}>
+              <p :if={@hits != [] and @stopped?}>
                 The search stopped after the newest {History.limits().scan_events} events, so older messages were not searched.
               </p>
+              <p :if={@misplaced != []} id="history-search-misplaced">
+                Some messages in {conversations_text(@misplaced)} were written after it ended, as an older release allowed, so where they fall among these results is not known.
+              </p>
               <p :if={@unsearched != []}>
-                Search one conversation at a time to go further back:
+                <%= if @stopped? do %>
+                  Search one conversation at a time to go further back:
+                <% else %>
+                  Search one conversation at a time to see its messages in order:
+                <% end %>
               </p>
               <p :if={@unsearched == [] and @scope}>
                 Only the newest part of conversation {@scope} was searched.
