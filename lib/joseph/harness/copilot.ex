@@ -31,9 +31,10 @@ defmodule Joseph.Harness.Copilot do
   Copilot asks whether to trust a folder before it works in it, and keeps
   the answer in `trustedFolders` in its `config.json`, where a folder
   below a trusted one is trusted too. Before each launch the task's own
-  working directory, and nothing above it, is put there, and `stop/1`
-  takes it out again unless another running agent was launched in the
-  same folder (see `Joseph.Harness.Copilot.Trust`).
+  working directory, and nothing above it, is put there for the session,
+  unless a person trusted it already, and `stop/1` lets go of it: it is
+  taken out once no open session holds it. A ledger beside the file
+  records which entries are Joseph's (see `Joseph.Harness.Copilot.Trust`).
 
   ## Permissions
 
@@ -129,6 +130,8 @@ defmodule Joseph.Harness.Copilot do
   @behaviour Joseph.Harness
 
   import Kernel, except: [send: 2]
+
+  require Logger
 
   alias Joseph.Harness.Copilot.{Catalogue, Screen, Transcript, Trust}
   alias Joseph.Harness.Tmux
@@ -613,7 +616,7 @@ defmodule Joseph.Harness.Copilot do
 
     env = launch_env(context, instructions_dir, config)
 
-    with :ok <- trust(config, context) do
+    with :ok <- trust(config, context, session) do
       Tmux.start(session, Tmux.launcher(context.runtime_dir, argv, env), context.cwd)
     end
   end
@@ -722,57 +725,58 @@ defmodule Joseph.Harness.Copilot do
 
   ## Trust
 
-  # The name of the file in the runtime folder that says which folder the
-  # launch trusted, for `stop/1`.
-  @trust_file "copilot-trust"
-
-  defp trust(config, context) do
+  # The task's folder is trusted for this session until it stops (see
+  # `Joseph.Harness.Copilot.Trust`), unless a person trusted it already.
+  defp trust(config, context, session) do
     if Keyword.get(config, :trust, true) do
-      dir = Path.expand(context.cwd)
-
-      with :ok <- Trust.ensure(dir, trust_file(config), revoke: trust_roots()) do
-        File.write(Path.join(context.runtime_dir, @trust_file), dir)
-        :ok
-      end
+      Trust.acquire(Path.expand(context.cwd), session.id, trust_file(config),
+        legacy: trust_roots(),
+        alive?: &holds_trust?/1
+      )
     else
       :ok
     end
   end
 
-  # Takes back the trust the launch gave the task's folder, unless another
-  # agent that is still running was launched there.
+  # Lets go of the trust the launch gave the task's folder; the folder is
+  # taken out once no other session holds it.
   defp release_trust(session) do
     config = Application.get_env(:joseph, __MODULE__, [])
-    runtime = safe(fn -> Paths.get(:runtime) end)
-    marker = runtime && Path.join([runtime, session.id, @trust_file])
 
-    with true <- Keyword.get(config, :trust, true),
-         true <- is_binary(marker),
-         {:ok, dir} <- File.read(marker),
-         false <- trusted_elsewhere?(runtime, session.id, dir) do
-      Trust.release(dir, trust_file(config))
-      File.rm(marker)
+    if Keyword.get(config, :trust, true) do
+      case Trust.release(session.id, trust_file(config), alive?: &holds_trust?/1) do
+        :ok ->
+          :ok
+
+        {:error, reason} ->
+          Logger.warning("Copilot's trust could not be taken back (#{inspect(reason)})")
+      end
     end
 
     :ok
   end
 
-  defp trusted_elsewhere?(runtime, own, dir) do
-    runtime
-    |> Path.join("*/" <> @trust_file)
-    |> Path.wildcard()
-    |> Enum.any?(fn path ->
-      id = path |> Path.dirname() |> Path.basename()
+  # Whether a session may still need the folder it was trusted for: it is
+  # open, or its agent still runs. A session the database does not know,
+  # or that has closed and whose agent has gone, does not.
+  defp holds_trust?(id) do
+    open =
+      try do
+        case Joseph.Repo.get(Joseph.Sessions.Session, id) do
+          %Joseph.Sessions.Session{} = session -> not Joseph.Sessions.Session.closed?(session)
+          nil -> false
+        end
+      rescue
+        _ -> false
+      end
 
-      id != own and File.read(path) == {:ok, dir} and
-        Tmux.alive?(%Joseph.Sessions.Session{id: id})
-    end)
+    open or Tmux.alive?(%Joseph.Sessions.Session{id: id})
   end
 
   defp trust_file(config), do: Keyword.get(config, :config_file, Trust.config_file())
 
   # The folders that hold every task, which earlier versions trusted as a
-  # whole.
+  # whole and kept no record of.
   defp trust_roots do
     for root <- [
           safe(fn -> Paths.get(:workspaces) end),
