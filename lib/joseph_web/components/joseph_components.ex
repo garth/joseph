@@ -747,7 +747,11 @@ defmodule JosephWeb.JosephComponents do
 
       {:error, {:not_delivered, :unverifiable}} ->
         {:error,
-         "This prompt names something that can't be checked exactly on the agent's screen, so it can only be approved in the agent's terminal."}
+         "This prompt can't be checked exactly against the agent's screen and log, so answer it in the agent's terminal."}
+
+      {:error, {:not_delivered, :target_changed}} ->
+        {:error,
+         "The link in this prompt now points somewhere else than when it was asked. Answer it in the agent's terminal."}
 
       {:error, {:not_delivered, :not_once}} ->
         {:error,

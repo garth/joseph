@@ -29,6 +29,9 @@ defmodule Joseph.Harness.Copilot.Transcript do
       `message` and sometimes `statusCode`.
     * `session.start` and `session.model_change`: the model and the
       reasoning effort in use.
+    * `permission.requested` (`requestId`, and `promptRequest`, what the
+      prompt on the screen asks) and `permission.completed` (`requestId`):
+      a permission Copilot waits on, and its answer.
 
   Every other line is bookkeeping and is skipped. A line that should hold
   an entry and cannot be read is counted and skipped.
@@ -149,6 +152,60 @@ defmodule Joseph.Harness.Copilot.Transcript do
     do: Map.put(acc, key, value)
 
   defp put_text(acc, _key, _value), do: acc
+
+  @doc """
+  The permission requests the session's log shows Copilot waiting on,
+  oldest first: each `permission.requested` written since the session
+  last started or resumed that no `permission.completed` has settled. Each
+  is a map of `"id"` (its `requestId`) and `"prompt"` (its `promptRequest`,
+  what the prompt asks: a `kind` such as `path` or `commands`, with
+  `paths` and `accessKind`, or `fullCommandText` and `intention`).
+
+  The whole log is read, since a request still waiting can be anywhere in
+  it, so `{:error, reason}` comes back for a log that cannot be read whole:
+  none yet (`:not_started`, `:missing`), or one larger than
+  #{div(@scan_limit, 1024 * 1024)} MiB (`:too_large`). A line that cannot
+  be read, such as one still being written, is skipped. The lines are read
+  as JSON, so text a tool wrote into the log cannot pass for an entry.
+  """
+  def pending_permissions(%Session{} = session) do
+    with {:ok, path} <- path(session),
+         {:ok, %File.Stat{size: size}} <- File.stat(path),
+         true <- size <= @scan_limit || {:error, :too_large} do
+      pending =
+        path
+        |> File.stream!()
+        |> Enum.reduce([], fn line, pending ->
+          if String.contains?(line, ["permission.", "session.start", "session.resume"]),
+            do: permission_entry(line, pending),
+            else: pending
+        end)
+
+      {:ok, Enum.reverse(pending)}
+    end
+  rescue
+    File.Error -> {:error, :missing}
+  end
+
+  # The requests still waiting, newest first, after one line of the log.
+  defp permission_entry(line, pending) do
+    case Jason.decode(line) do
+      {:ok, %{"type" => type}} when type in ["session.start", "session.resume"] ->
+        []
+
+      {:ok, %{"type" => "permission.requested", "data" => %{"requestId" => id} = data}}
+      when is_binary(id) ->
+        prompt = if is_map(data["promptRequest"]), do: data["promptRequest"], else: %{}
+        [%{"id" => id, "prompt" => prompt} | Enum.reject(pending, &(&1["id"] == id))]
+
+      {:ok, %{"type" => "permission.completed", "data" => %{"requestId" => id}}}
+      when is_binary(id) ->
+        Enum.reject(pending, &(&1["id"] == id))
+
+      _ ->
+        pending
+    end
+  end
 
   @doc """
   The text of the agent's last reply in the turn the user (or Joseph)

@@ -15,7 +15,9 @@ defmodule Joseph.Harness.Copilot.Screen do
   empty.
 
   As with the other harnesses, the check looks for what is known to be
-  safe and treats everything else as unsafe. The screen is not a stable
+  safe and treats everything else as unsafe. A dialog that a key may
+  answer (`permission/1`) must be drawn whole, every line of it in place,
+  in a layout Copilot is known to use. The screen is not a stable
   interface; this is what Copilot CLI 1.0.108 draws.
   """
 
@@ -54,6 +56,12 @@ defmodule Joseph.Harness.Copilot.Screen do
   @first_option ~r/^\s*(?:❯\s*)?1\.\s+\S/u
   # A numbered answer, marked or not: `❯ 1. Yes`.
   @option ~r/^(❯\s*)?(\d+)\.\s+(.*\S)\s*$/u
+  # A numbered answer as a line of a dialog holds it: the mark and a
+  # space, or two spaces, then its number and its label.
+  @option_row ~r/^(❯ |  )(\d+)\. (\S.*)$/u
+  # Box lines: a line of a dialog with one of these outside a box inside
+  # it cannot be read.
+  @box_lines ~r/[\x{2500}-\x{257F}]/u
 
   # How far above its answers a dialog's question is looked for.
   @question_lines 20
@@ -71,25 +79,25 @@ defmodule Joseph.Harness.Copilot.Screen do
   `login_prompt`, `approval_prompt` (a permission to allow a tool, a path
   or an address), `session_in_use` (another process holds the session)
   and `dialog` for any other.
+
+  This only reports what a person should see to; nothing is answered from
+  it, so a dialog that is not drawn whole is still reported.
   """
   def waiting(screen) when is_binary(screen) do
     case dialog(screen) do
-      %{chosen: {_n, _label}, body: body} ->
-        lines = Enum.map(body, &unbox/1)
-        first = Enum.find_index(body, &(String.trim(&1) =~ @option)) || length(body)
+      %{chosen: {_n, _label}, rows: rows} ->
+        lines = Enum.map(rows, &unbox/1)
+        first = Enum.find_index(rows, &(String.trim(&1) =~ @option)) || length(rows)
         text = Enum.join(lines, "\n")
         %{kind: kind(text), message: question(Enum.take(lines, first), text)}
 
-      %{} ->
-        nil
-
-      nil ->
+      _ ->
         loose_waiting(screen)
     end
   end
 
-  # A dialog that is not drawn as a box at the bottom of the screen: the
-  # first marked answer anywhere, and the question above it. Only ever
+  # A dialog that is not drawn as a whole box at the bottom of the screen:
+  # the first marked answer anywhere, and the question above it. Only ever
   # reported, never answered.
   defp loose_waiting(screen) do
     lines =
@@ -109,24 +117,33 @@ defmodule Joseph.Harness.Copilot.Screen do
   end
 
   @doc """
-  The dialog Copilot shows at the bottom of the screen, or `nil`.
+  The dialog Copilot shows at the bottom of the screen, read strictly, or
+  `nil`.
 
   It is the box whose bottom border is the last line on the screen that
-  is not blank, and whose top border is the nearest line above that has
-  the same indent and width, every line between being a line of that box
-  (`│` at both ends). Nothing outside the box is read, so an earlier
-  dialog, or text drawn like one, higher up the screen counts for
-  nothing. A map of:
+  is not blank. Every line from there up to its top border must be a line
+  of the same box: the same indent and the same width as its borders,
+  `│` at both ends and a space inside each. A line of any other width or
+  shape before the top border, such as one left half drawn, means there
+  is no dialog. Nothing outside the box is read, so an earlier dialog, or
+  text drawn like one, higher up the screen counts for nothing. A map of:
 
     * `:title`, its first line, such as "Allow path access"
-    * `:body`, its lines without its own border
-    * `:options`, the numbered answers outside any box inside it, as
-      `{number, label}`
+    * `:rows`, its lines without its border and the space inside it
+    * `:parts`, what those lines are, in order, or `nil` when one of them
+      cannot be read (see below)
+    * `:options`, the numbered answers as `{number, label}`
     * `:chosen`, the answer that is marked, as `{number, label}`, or `nil`
       unless exactly one is
-    * `:boxes`, the boxes inside it, each the list of its lines without
-      their borders and trimmed, or `:unreadable` for one with a line
-      that is not bordered on both sides
+
+  The parts are `:blank`, `:rule` (a ruled line the width of the
+  dialog), `{:text, text}` (lines of text one after another, joined by a
+  space, as a paragraph wraps), `{:box, lines}` (a box inside the dialog,
+  as wide as it, every line bordered, each line without its border and
+  the space inside it, trailing spaces cut) and
+  `{:option, marked?, number, label}`. A line that is none of these, such
+  as an indented one, or one with a box line in it outside a box, leaves
+  `:parts` `nil`.
   """
   def dialog(screen) when is_binary(screen) do
     lines = screen |> String.split("\n") |> Enum.map(&(&1 |> plain() |> String.trim_trailing()))
@@ -134,88 +151,175 @@ defmodule Joseph.Harness.Copilot.Screen do
     with :dialog <- state(screen),
          {bottom, indent, width} <- bottom_border(lines),
          {:ok, top} <- top_border(lines, bottom, indent, width) do
-      body =
+      rows =
         lines
         |> Enum.slice((top + 1)..(bottom - 1)//1)
-        |> Enum.map(&String.slice(&1, (indent + 1)..-2//1))
+        |> Enum.map(&String.slice(&1, (indent + 2)..-3//1))
 
       options =
-        for line <- body, [_, mark, n, label] <- [Regex.run(@option, String.trim(line))] do
-          {mark != "", String.to_integer(n), label}
+        for row <- rows, [_, mark, n, label] <- [Regex.run(@option_row, row)] do
+          {mark == @marker <> " ", String.to_integer(n), String.trim_trailing(label)}
         end
 
       %{
-        title: body |> Enum.map(&String.trim/1) |> Enum.find(&(&1 != "")),
-        body: body,
+        title: rows |> Enum.map(&String.trim/1) |> Enum.find(&(&1 != "")),
+        rows: rows,
+        parts: parts(rows, width - 2, []),
         options: for({_marked, n, label} <- options, do: {n, label}),
         chosen:
           case for({true, n, label} <- options, do: {n, label}) do
             [one] -> one
             _ -> nil
-          end,
-        boxes: boxes(body)
+          end
       }
     else
       _ -> nil
     end
   end
 
+  @hint "↑/↓ to navigate · enter to select · esc to cancel"
+  @path_sentence ~r/\AThis action may (read|write|read or write) the following (path|paths) outside the paths currently allowed for this session\.\z/
+  @symlink_note "Permission is checked against the resolved target shown after each arrow, not the symlink itself."
+  @read_covers [
+    "Read access covers this directory and its descendants:",
+    "Read access covers these directories and their descendants:"
+  ]
+  @command_question "Do you want to run this command?"
+  @command_refusal "No, and tell Copilot what to do differently (Esc to stop)"
+
   @doc """
-  The approval dialog at the bottom of the screen (see `dialog/1`), or
-  `nil` when there is none:
+  The permission dialog at the bottom of the screen, when every line of it
+  can be read (see `dialog/1`) and it is drawn in a layout Copilot CLI
+  1.0.108 uses for one, or `nil`:
 
-    * `:title`, its first line, such as "Allow path access"
-    * `:subject`, the lines of the one box inside the dialog, which holds
-      what it asks about (a path, with `->` and where it leads for a
-      link), as they wrap, each trimmed. `nil` when the dialog has no box
-      inside it, more than one, or one that cannot be read
-    * `:options`, its numbered answers as `{number, label}`
-    * `:chosen`, the answer that is marked, as `{number, label}`, or `nil`
-      unless exactly one is
+    * `{:path, prompt}`, "Allow path access", where `prompt` has
+      `:access` (the words for what it may do: "read", "write" or "read or
+      write"), `:several` (whether it says "paths"), `:paths` (the lines of
+      the box that names them), `:note` (whether it says that a link's
+      target is what counts) and `:directories` (the lines of the box of
+      folders that its third answer would let it read, or `nil` when there
+      is none)
+    * `{:command, prompt}`, a shell command, with `:title` (what the
+      command is for) and `:command` (the lines of the box that holds it)
+    * `{:other, prompt}`, any other dialog with a title, a ruled line, a
+      first answer of "Yes" and a last that is a "No" Escape chooses, with
+      `:title`
+
+  Every `prompt` also has `:options` and `:chosen` as `dialog/1` gives
+  them. Any line out of place, an answer that is not where the layout has
+  it, or a box inside the dialog that is not drawn whole gives `nil`.
   """
-  def approval(screen) when is_binary(screen) do
-    case dialog(screen) do
-      %{options: [_ | _]} = dialog ->
-        %{
-          title: dialog.title,
-          subject:
-            case dialog.boxes do
-              [lines] when is_list(lines) -> lines
-              _ -> nil
-            end,
-          options: dialog.options,
-          chosen: dialog.chosen
-        }
-
-      _ ->
-        nil
+  def permission(screen) when is_binary(screen) do
+    with %{parts: [_ | _] = parts, options: options, chosen: chosen} <- dialog(screen),
+         {kind, prompt} <- layout(parts) do
+      {kind, Map.merge(prompt, %{options: options, chosen: chosen})}
+    else
+      _ -> nil
     end
   end
 
-  @doc """
-  Whether `lines`, the lines of a box as `approval/1` gives them, show
-  exactly `text`. A long text wraps in the box, and where it wraps at a
-  space the space is not drawn, so two lines are read as joined directly
-  or by one space, whichever gives `text`. That is exact only for a text
-  whose words hold no spaces of their own, and whose words end where its
-  spaces are: a word cannot be told from the same word with a space at
-  its end once the box pads its line.
-  """
-  def shows?(lines, text) when is_list(lines) and is_binary(text) do
-    joins?(Enum.map(lines, &String.trim/1), text)
+  # The layouts of the permission dialogs, as they read in parts.
+  defp layout(parts), do: path_layout(parts) || command_layout(parts) || other_layout(parts)
+
+  # "Allow path access": what it may do, the paths in a box, the note for
+  # a link, the folders the third answer covers, and the answers.
+  defp path_layout([
+         {:text, "Allow path access"},
+         :rule,
+         {:text, sentence},
+         :blank,
+         {:box, paths},
+         :blank | rest
+       ]) do
+    with [_, access, noun] <- Regex.run(@path_sentence, sentence),
+         {note, rest} <- symlink_note(rest),
+         {directories, rest} <- directories(rest),
+         [{:text, "Do you want to allow this?"}, :blank | rest] <- rest,
+         {:ok, labels} <- answers(rest),
+         true <- labels == path_labels(noun, directories) do
+      {:path,
+       %{
+         access: access,
+         several: noun == "paths",
+         paths: paths,
+         note: note,
+         directories: directories
+       }}
+    else
+      _ -> nil
+    end
   end
 
-  defp joins?([], text), do: text == ""
+  defp path_layout(_parts), do: nil
 
-  defp joins?([line | rest], text) do
-    if String.starts_with?(text, line) do
-      after_line = binary_part(text, byte_size(line), byte_size(text) - byte_size(line))
+  defp symlink_note([{:text, @symlink_note}, :blank | rest]), do: {true, rest}
+  defp symlink_note(rest), do: {false, rest}
 
-      joins?(rest, after_line) or
-        (rest != [] and String.starts_with?(after_line, " ") and
-           joins?(rest, binary_part(after_line, 1, byte_size(after_line) - 1)))
+  defp directories([{:text, covers}, :blank, {:box, dirs}, :blank | rest])
+       when covers in @read_covers,
+       do: {dirs, rest}
+
+  defp directories(rest), do: {nil, rest}
+
+  defp path_labels(noun, directories) do
+    these = if noun == "path", do: "this path", else: "these paths"
+
+    ["Yes", "Yes, and remember #{these} for this session"] ++
+      if(directories,
+        do: [
+          if(length(directories) == 1,
+            do: "Yes, allow Copilot to read files in the listed directory for this session",
+            else: "Yes, allow Copilot to read files in the listed directories for this session"
+          )
+        ],
+        else: []
+      ) ++ ["No (Esc)"]
+  end
+
+  # A shell command: what it is for as the title, any warning, the
+  # command in a box, the question and the answers.
+  defp command_layout([{:text, title}, :rule | rest]) do
+    {before, rest} = Enum.split_while(rest, &(not match?({:box, _}, &1)))
+
+    with true <- Enum.all?(before, &(&1 == :blank or match?({:text, _}, &1))),
+         [{:box, command}, :blank, {:text, @command_question}, :blank | rest] <- rest,
+         {:ok, ["Yes" | _] = labels} <- answers(rest),
+         @command_refusal <- List.last(labels) do
+      {:command, %{title: title, command: command}}
     else
-      false
+      _ -> nil
+    end
+  end
+
+  defp command_layout(_parts), do: nil
+
+  defp other_layout([{:text, title}, :rule | rest]) do
+    {_body, answers} = Enum.split_while(rest, &(not match?({:option, _, _, _}, &1)))
+
+    with {:ok, ["Yes" | _] = labels} <- answers(answers),
+         "No" <> _ = last <- List.last(labels),
+         true <- String.ends_with?(last, ["(Esc)", "(Esc to stop)"]) do
+      {:other, %{title: title}}
+    else
+      _ -> nil
+    end
+  end
+
+  defp other_layout(_parts), do: nil
+
+  # The answers that end a dialog, numbered from 1, then a blank line and
+  # the hints: their labels.
+  defp answers(parts) do
+    case Enum.split_while(parts, &match?({:option, _, _, _}, &1)) do
+      {[_, _ | _] = options, [:blank, {:text, @hint}]} ->
+        numbers = for {:option, _marked, n, _label} <- options, do: n
+
+        if numbers == Enum.to_list(1..length(options)),
+          do: {:ok, for({:option, _marked, _n, label} <- options, do: label)},
+          else: :error
+
+      _ ->
+        :error
     end
   end
 
@@ -232,12 +336,11 @@ defmodule Joseph.Harness.Copilot.Screen do
     end
   end
 
-  # The top border that matches the bottom one, with only lines of the
-  # box between them.
+  # The top border that matches the bottom one, with only whole lines of
+  # the box between them.
   defp top_border(lines, bottom, indent, width) do
     pad = String.duplicate(" ", indent)
     top = pad <> "╭" <> String.duplicate("─", width) <> "╮"
-    side = pad <> "│"
 
     lines
     |> Enum.take(bottom)
@@ -246,45 +349,68 @@ defmodule Joseph.Harness.Copilot.Screen do
     |> Enum.reduce_while(:error, fn {line, i}, _acc ->
       cond do
         line == top -> {:halt, {:ok, i}}
-        String.starts_with?(line, side) and String.ends_with?(line, "│") -> {:cont, :error}
+        boxed?(line, pad, width) -> {:cont, :error}
         true -> {:halt, :error}
       end
     end)
   end
 
-  # The boxes inside a dialog, each the list of its lines without the
-  # box's border, trimmed.
-  defp boxes(body) do
-    body
-    |> Enum.map(&String.trim/1)
-    |> Enum.chunk_while(
-      nil,
-      fn line, box ->
-        cond do
-          is_nil(box) and String.starts_with?(line, "╭") -> {:cont, []}
-          is_nil(box) -> {:cont, nil}
-          String.starts_with?(line, "╰") -> {:cont, finish(box), nil}
-          true -> {:cont, [inner(line) | box]}
+  # A whole line of a box `width` wide between its corners: `│`, a space,
+  # what it holds, a space and `│`, after the box's indent.
+  defp boxed?(line, pad, width) do
+    String.length(line) == String.length(pad) + width + 2 and
+      String.starts_with?(line, pad <> "│ ") and String.ends_with?(line, " │")
+  end
+
+  # The parts of a dialog's lines, each `width` wide, or nil (see `dialog/1`).
+  defp parts([], _width, acc), do: Enum.reverse(acc)
+
+  defp parts([row | rest], width, acc) do
+    line = String.trim_trailing(row)
+
+    cond do
+      line == "" ->
+        parts(rest, width, [:blank | acc])
+
+      row == String.duplicate("─", width) ->
+        parts(rest, width, [:rule | acc])
+
+      row == "╭" <> String.duplicate("─", width - 2) <> "╮" ->
+        case inner_box(rest, width, []) do
+          {:ok, lines, rest} -> parts(rest, width, [{:box, lines} | acc])
+          :error -> nil
         end
-      end,
-      fn
-        nil -> {:cont, nil}
-        _open -> {:cont, :unreadable, nil}
-      end
-    )
+
+      match = Regex.run(@option_row, line) ->
+        [_, mark, n, label] = match
+        parts(rest, width, [{:option, mark == @marker <> " ", String.to_integer(n), label} | acc])
+
+      line =~ @box_lines or String.starts_with?(line, " ") ->
+        nil
+
+      true ->
+        case acc do
+          [{:text, before} | acc] -> parts(rest, width, [{:text, before <> " " <> line} | acc])
+          _ -> parts(rest, width, [{:text, line} | acc])
+        end
+    end
   end
 
-  defp finish(box) do
-    box = Enum.reverse(box)
-    if Enum.any?(box, &(&1 == :unreadable)), do: :unreadable, else: box
-  end
+  # The lines of a box inside a dialog, up to its bottom border, each as
+  # wide as the dialog's lines and bordered.
+  defp inner_box([], _width, _acc), do: :error
 
-  # A line inside a box, without the box's border on either side.
-  defp inner(line) do
-    if String.starts_with?(line, "│") and String.ends_with?(line, "│") and
-         String.length(line) >= 2,
-       do: line |> String.slice(1..-2//1) |> String.trim(),
-       else: :unreadable
+  defp inner_box([row | rest], width, acc) do
+    cond do
+      row == "╰" <> String.duplicate("─", width - 2) <> "╯" ->
+        {:ok, Enum.reverse(acc), rest}
+
+      boxed?(row, "", width - 2) ->
+        inner_box(rest, width, [row |> String.slice(2..-3//1) |> String.trim_trailing() | acc])
+
+      true ->
+        :error
+    end
   end
 
   defp first_option(lines, chosen) do
