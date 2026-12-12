@@ -259,11 +259,20 @@ defmodule Joseph.Sessions do
 
   @doc """
   Records `url` as the session's pull request, with a `pr_recorded` event.
-  Nothing is written when the session already has that address.
+  Nothing is written when the session already has that address, and
+  nothing at all once it has closed: `{:error, {:closed, status}}`.
   """
   def set_pr_url(session_id, url, meta \\ %{}) when is_binary(url) do
     call(session_id, {:set_pr_url, url, meta})
   end
+
+  @doc """
+  Marks the archived session's files as gone (`files_removed_at`), with a
+  `files_removed` event when `event?`, both in one transaction, so that a
+  stop between the two cannot leave one without the other. Returns whether
+  this call marked them; `false` when they were marked already.
+  """
+  def files_removed(session_id, event?), do: call(session_id, {:files_removed, event?})
 
   @doc """
   Asks the session's harness what its agent runs with and records what has
@@ -310,7 +319,7 @@ defmodule Joseph.Sessions do
   """
   def archive(session_id, meta \\ %{}) do
     with {:ok, session} <- call(session_id, {:archive, meta}) do
-      Joseph.Sessions.Cleanup.after_archive(session.id)
+      Joseph.Sessions.Cleanup.after_archive(session)
       {:ok, session}
     end
   end

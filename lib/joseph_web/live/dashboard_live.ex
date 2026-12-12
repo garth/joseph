@@ -1047,10 +1047,19 @@ defmodule JosephWeb.DashboardLive do
           <%= case @task.files do %>
             <% {:kept, due} -> %>
               <span>Files kept until <.clock id={"#{@id}-files-due"} at={due} /></span>
+            <% {:kept_unless_low, due} -> %>
+              <span>
+                Files kept until <.clock id={"#{@id}-files-due"} at={due} />
+                unless disk space runs low
+              </span>
             <% :removing -> %>
               <span>Files being removed</span>
             <% :removed -> %>
               <span>Files removed</span>
+            <% :shared -> %>
+              <span>Files kept while another task uses them</span>
+            <% :left -> %>
+              <span>Files not removed yet</span>
           <% end %>
         </p>
         <%!-- What the worker last said of its progress, while the task is open. --%>
@@ -1116,13 +1125,18 @@ defmodule JosephWeb.DashboardLive do
   end
 
   # How long a tap on the button that just took the place of the one
-  # pressed is ignored. Tests set it to 0 unless they test it.
-  defp bounced?({id, done, at}, id, action) when done != action,
+  # pressed is ignored. Tests set it to 0 unless they test it. When the
+  # card left the list, as an archived one does unless archived tasks are
+  # shown, the next card moves up under the finger, and a tap on its
+  # archive button is ignored for as long.
+  defp bounced?({id, done, at, _left?}, id, action) when done != action, do: recent?(at)
+  defp bounced?({_id, "archive", at, true}, _other, "archive"), do: recent?(at)
+  defp bounced?(_last, _id, _action), do: false
+
+  defp recent?(at),
     do:
       System.monotonic_time(:millisecond) - at <
         Application.get_env(:joseph, :card_action_bounce_ms, 1_000)
-
-  defp bounced?(_last, _id, _action), do: false
 
   defp card_action(socket, action, id, meta) do
     result =
@@ -1151,6 +1165,7 @@ defmodule JosephWeb.DashboardLive do
           session_id: id,
           payload: %{from: if(action == "unarchive", do: "archived"), to: session.status}
         })
+        |> note_card_left(session)
         |> assign(:task_action_status, "#{done} #{name}.")
         |> push_event("tasks:acted", %{
           card: "task-" <> id,
@@ -1161,6 +1176,12 @@ defmodule JosephWeb.DashboardLive do
         put_flash(socket, :error, archive_failure(action, reason))
     end
   end
+
+  defp note_card_left(%{assigns: %{last_card_action: {id, action, at, _}}} = socket, session) do
+    assign(socket, :last_card_action, {id, action, at, not listed?(socket, session)})
+  end
+
+  defp note_card_left(socket, _session), do: socket
 
   # What the button under a card's session link does: a finished task can
   # be archived, and an archived one taken back out. Others have none.
@@ -1339,7 +1360,7 @@ defmodule JosephWeb.DashboardLive do
 
       socket =
         socket
-        |> assign(:last_card_action, {id, action, System.monotonic_time(:millisecond)})
+        |> assign(:last_card_action, {id, action, System.monotonic_time(:millisecond), false})
         |> card_action(action, id, meta)
 
       {:noreply, socket}
@@ -1516,7 +1537,7 @@ defmodule JosephWeb.DashboardLive do
   # The events that change what a task's card shows.
   @task_events ~w(session_created status_changed settings_in_use pr_recorded
                   stopped_without_report stalled stall_over turn_failed blocked progress
-                  files_removed)
+                  files_removed workspace_kept files_kept)
 
   defp task_event(socket, %{type: type} = event) when type in @task_events do
     case Sessions.get_session(event.session_id) do
@@ -1802,13 +1823,34 @@ defmodule JosephWeb.DashboardLive do
   defp files(%Session{status: "archived"}, %Workspace{type: "named"}), do: nil
   defp files(%Session{status: "archived"}, %Workspace{lane: "direct"}), do: nil
 
-  defp files(%Session{status: "archived"} = session, _workspace) do
-    case Joseph.Sessions.Cleanup.removal_due(session) do
-      nil ->
+  defp files(%Session{status: "archived"} = session, workspace) do
+    cond do
+      session.files_removed_at != nil ->
         :removed
 
-      due ->
-        if DateTime.compare(due, DateTime.utc_now()) == :gt, do: {:kept, due}, else: :removing
+      # Gone before the task was archived, as a scratch area goes once its
+      # own time is over: there is nothing an unarchive could bring back.
+      match?(
+        %Workspace{type: type, removed_at: %DateTime{}} when type in ~w(scratch repo),
+        workspace
+      ) ->
+        :removed
+
+      due = Joseph.Sessions.Cleanup.removal_due(session) ->
+        cond do
+          DateTime.compare(due, DateTime.utc_now()) != :gt -> :removing
+          Joseph.Sessions.Cleanup.early?() -> {:kept_unless_low, due}
+          true -> {:kept, due}
+        end
+
+      # The grace period is over and something is still there: another
+      # task uses the workspace, or the clean-up could not remove it yet
+      # (a worktree with work that is not committed), and tries again.
+      workspace && Workspaces.in_use?(workspace) ->
+        :shared
+
+      true ->
+        :left
     end
   end
 

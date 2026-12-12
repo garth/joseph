@@ -345,9 +345,9 @@ The waits are set in the server's configuration, in milliseconds or `nil` to tur
 
 ### Archived tasks
 
-Archiving a task stops its agent and removes the agent's own runtime files at once, but keeps the task's scratch area or worktree, or the empty directory a task with no workspace started in, for 7 days. Unarchive it within that time and everything is back as it was. After it, a sweep that runs every hour removes them. **Settings** has an **Archived tasks** section where you set the number of days, a whole number from 0 to 365; 0 removes the files when the task is archived, as before. A change applies from the next sweep, to tasks archived earlier too. With **Show archived** on, an archived task's card says until when its files are kept, or that they have been removed. A workspace that another task still uses is kept until that task has gone the same way. A named workspace, the direct lane's clone and the files a task put out for you are never removed by this.
+Archiving a task stops its agent and removes the agent's own runtime files at once, but keeps the task's scratch area or worktree, or the empty directory a task with no workspace started in, for 7 days. Unarchive it within that time and everything is back as it was. After it, a sweep that runs every hour removes them. **Settings** has an **Archived tasks** section where you set the number of days, a whole number from 0 to 365; 0 removes the files when the task is archived, as before. A change applies from the next sweep, to tasks archived earlier too. With **Show archived** on, an archived task's card says until when its files are kept (adding "unless disk space runs low" while the early removal below is on), or that they have been removed. A workspace that another task still uses is kept until that task has gone the same way, and the card says so. So is a worktree with work that is not committed, which the card shows as not removed yet; each sweep tries again until the files are gone. A named workspace, the direct lane's clone and the files a task put out for you are never removed by this.
 
-When the disk that holds the workspaces has less than 10% free, the sweep removes the files of archived tasks before their time, oldest archive first, until there is 10% free again. `config :joseph, :archive, low_disk_percent:` changes the figure, and `nil` turns this off. `config :joseph, :archive, keep_days:` sets the days used when none have been chosen in **Settings**.
+When the disk that holds the workspaces, or the one that holds the scratch areas, has less than 10% free, the sweep removes before their time the files of archived tasks that are on that disk, oldest archive first, until it has 10% free again. So the days set in **Settings** are the most a task's files are kept, not a promise. `config :joseph, :archive, low_disk_percent:` changes the figure, and `nil` turns this off. `config :joseph, :archive, keep_days:` sets the days used when none have been chosen in **Settings**.
 
 ### Files from a task
 
@@ -855,6 +855,13 @@ The unit has `KillMode=process`, so a restart of `joseph.service` stops the serv
 - When a new version has other tools, the agent reads the list again after the bridge has connected. Its instructions are still the ones it was started with, so start a new conversation with Joseph after an update that changes them.
 - Each time a bridge connects again, the session's log gets a `bridge_reconnected` entry. After a restart, look for it on Joseph's page.
 - A session that was started by a version from before the bridge could reconnect loses its tools at the restart that installs this one, because its bridge is the old program. Start a new conversation with Joseph after that one update.
+
+### Updating to the version that finishes archive clean-ups
+
+This version fixes the clean-up of archived tasks that came with the history of conversations.
+
+- Two database migrations run by themselves when the server starts. The first adds `files_removed_at` to sessions, and sets it for archived tasks whose scratch area or worktree is gone, or whose workspace is never removed. The first sweep, within the hour, retries every other task marked as cleaned up: it removes what nothing else uses and has no uncommitted work, and leaves the rest. Among those are worktrees the version before the grace period kept, which the update to the history version marked as cleaned up, and the directories that tasks with no workspace started in, which the old clean-up could leave behind. The second adds `branch` to sessions, the task branch each task asked for, and fills it in from its worktree.
+- A completed, failed, cancelled or archived task can no longer use its tools, apart from repeating the call that finished it. Nothing to do.
 
 ### Updating to the version with GitHub Copilot
 

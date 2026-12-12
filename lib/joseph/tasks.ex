@@ -26,6 +26,7 @@ defmodule Joseph.Tasks do
   alias Joseph.Workspaces.Workspace
 
   @task_kinds ~w(worker long-running)
+  @closed Session.closed_statuses()
 
   @recent_events 20
 
@@ -69,6 +70,23 @@ defmodule Joseph.Tasks do
   `policy_decision` event (for `"ask"`, the caller's log).
   """
   def delegate(%Session{} = caller, %{brief: brief} = attrs) when is_binary(brief) do
+    delegate(caller, attrs, 3)
+  end
+
+  # A workspace that is there when it is looked up can be removed by the
+  # clean-up, or relabelled by another request, before the task is created
+  # in it (`create_in/2`). The next try looks again.
+  defp delegate(caller, attrs, tries) do
+    case delegate_once(caller, attrs) do
+      {:error, reason} when reason in [:workspace_removed, :workspace_changed] and tries > 1 ->
+        delegate(caller, attrs, tries - 1)
+
+      result ->
+        result
+    end
+  end
+
+  defp delegate_once(caller, %{brief: brief} = attrs) do
     with {:ok, attachments} <- Attachments.fetch_for(caller, attrs[:attachments]),
          {:ok, policy} <- Preferences.policy(),
          settings = settings(attrs, policy),
@@ -224,11 +242,28 @@ defmodule Joseph.Tasks do
   end
 
   # A workspace made for a session that was then not created is removed.
+  # The session is created under the workspace's lock, so the clean-up
+  # cannot remove a kept worktree between finding it and the new task
+  # holding it, and with the branch it asked for, which the worktree's row
+  # may not name by the time the task starts.
   defp create_in(%Workspace{} = workspace, session_attrs) do
-    with {:error, reason} <-
-           Sessions.create_session(Map.put(session_attrs, :workspace_id, workspace.id)) do
-      Workspaces.release(workspace)
-      {:error, reason}
+    result =
+      Workspaces.occupy(workspace, fn workspace ->
+        session_attrs
+        |> Map.merge(%{workspace_id: workspace.id, branch: Workspaces.task_branch(workspace)})
+        |> Sessions.create_session()
+      end)
+
+    case result do
+      {:error, reason} when reason in [:workspace_removed, :workspace_changed] ->
+        result
+
+      {:error, reason} ->
+        Workspaces.release(workspace)
+        {:error, reason}
+
+      ok ->
+        ok
     end
   end
 
@@ -613,6 +648,12 @@ defmodule Joseph.Tasks do
       # A repeated call after the session has finished writes nothing.
       %Session{status: "completed"} = session ->
         {:ok, session}
+
+      # Nor does one that comes after it closed some other way, or after
+      # the user archived it: the tools let a repeat through when they
+      # read the task as completed, and the archive can come between.
+      %Session{status: status} when status in @closed ->
+        {:error, {:closed, status}}
 
       _ ->
         workspace = Workspaces.get(caller.workspace_id)

@@ -19,9 +19,10 @@ defmodule Joseph.Workspaces.Sweeper do
 
   @impl true
   def handle_info(:sweep, interval) do
-    for id <- Joseph.Sessions.Cleanup.sweep() do
-      Logger.info("Removed the files of archived session #{id}")
-    end
+    # The clean-up logs the sessions whose files it has removed. Those whose
+    # grace period it ended may still have them, kept for another task or
+    # for work that is not committed.
+    Joseph.Sessions.Cleanup.sweep()
 
     for workspace <- Joseph.Workspaces.sweep() do
       Logger.info("Removed workspace #{workspace.path}")

@@ -386,7 +386,8 @@ defmodule Joseph.MCP.Tools do
         "Keep the scratch directory of a finished task as a named workspace, so that " <>
           "later tasks can work in it. The task must have completed, failed or been " <>
           "cancelled. An archived task's directory is kept for some days after the " <>
-          "archive (the user sets how many) and can be kept this way until it is removed.",
+          "archive (the user sets how many), or less if the disk runs short of space, and " <>
+          "can be kept this way until it is removed.",
       inputSchema: %{
         type: "object",
         properties: %{
@@ -644,7 +645,7 @@ defmodule Joseph.MCP.Tools do
         :unknown_tool
 
       tool ->
-        with :ok <- in_use(caller, role),
+        with :ok <- in_use(caller, role, name),
              :ok <- check_required(tool, args) do
           caller |> run(name, args) |> result()
         end
@@ -658,14 +659,31 @@ defmodule Joseph.MCP.Tools do
   # authenticates. Joseph's tools answer only Joseph's session in use: an
   # old one must not read the conversations that came after it, start
   # tasks, write the memory or speak to the user.
-  defp in_use(%Session{id: id}, :coordinator) do
+  defp in_use(%Session{id: id}, :coordinator, _name) do
     case Joseph.Sessions.coordinator() do
       %Session{id: ^id} -> :ok
       _ -> {:error, "this conversation has ended, so its tools no longer answer it"}
     end
   end
 
-  defp in_use(_caller, _role), do: :ok
+  # The same goes for a task or a long-running session that has ended:
+  # completed, failed, cancelled or archived. The connection holds the
+  # session as it was when the bridge connected, so its status is read
+  # again on each call. A finished agent may still repeat the call that
+  # finished it, since a reply can be lost on the way back, and that call
+  # writes nothing the second time. Signals and permission requests from
+  # the harness's hooks are not tools and still arrive: the `Stop` hook of
+  # a task that completed in one turn runs after it completed.
+  defp in_use(%Session{id: id}, _role, name) do
+    case Joseph.Sessions.get_session(id) do
+      %Session{status: "completed"} when name == "complete_task" -> :ok
+      %Session{status: "failed"} when name == "fail_task" -> :ok
+      %Session{} = session -> if Session.closed?(session), do: ended(session), else: :ok
+      nil -> {:error, "this session no longer exists"}
+    end
+  end
+
+  defp ended(%Session{status: status}), do: {:error, message({:closed, status})}
 
   defp check_required(tool, args) do
     missing =
@@ -1083,6 +1101,9 @@ defmodule Joseph.MCP.Tools do
   defp message(:no_workspace), do: "the task has no workspace"
   defp message(:workspace_removed), do: "the task's workspace has been removed"
 
+  defp message(:workspace_changed),
+    do: "the workspace changed while the task was being created in it; try again"
+
   defp message(:workspace_in_use),
     do: "a task is still at work in that workspace; wait for it to finish, or cancel it"
 
@@ -1108,6 +1129,9 @@ defmodule Joseph.MCP.Tools do
 
   defp message({:invalid_transition, from, to}),
     do: "a session that is #{from} cannot become #{to}"
+
+  defp message({:closed, status}),
+    do: "this task has ended (#{status}), so its tools no longer answer it"
 
   defp message({:not_accepting_input, status}),
     do: "the task is #{status} and takes no more input"

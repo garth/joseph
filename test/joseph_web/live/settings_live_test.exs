@@ -27,6 +27,8 @@ defmodule JosephWeb.SettingsLiveTest do
     # Tests configure 0 days when nothing is chosen.
     {:ok, view, _html} = live(conn, ~p"/settings")
     assert has_element?(view, "#archive-days[value='0'][min='0'][max='365']")
+    # The days are not a promise: the disk running short of space cuts them short.
+    assert has_element?(view, "#archive", "runs short of space")
 
     view |> form("#archive-form", archive: %{days: "14"}) |> render_submit()
     assert Joseph.Preferences.archive_days() == 14

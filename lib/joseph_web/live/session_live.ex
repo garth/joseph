@@ -701,7 +701,7 @@ defmodule JosephWeb.SessionLive do
   defp event_detail(%{type: "policy_decision"} = event), do: get(event, "rule")
 
   defp event_detail(%{type: type} = event)
-       when type in ~w(task_failed harness_error crash_loop workspace_kept workspace_not_ready permission_expired),
+       when type in ~w(task_failed harness_error crash_loop workspace_kept files_kept workspace_not_ready permission_expired),
        do: get(event, "reason")
 
   defp event_detail(%{type: type} = event) when type in ~w(workspace_removed workspace_prepared),
@@ -809,7 +809,8 @@ defmodule JosephWeb.SessionLive do
 
         days ->
           "Its workspace is kept for #{days} #{if days == 1, do: "day", else: "days"} and then " <>
-            "removed if nothing else uses it. Unarchive it before then to get it back as it was."
+            "removed if nothing else uses it, or sooner if the disk runs short of space. " <>
+            "Unarchive it before then to get it back as it was."
       end
 
     "Archive this session? #{workspace} The files it put out are kept."

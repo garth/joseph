@@ -14,8 +14,8 @@ defmodule JosephWeb.DashboardArchiveTest do
     stop_sessions_on_exit()
   end
 
-  defp finished(name) do
-    session = create_session(%{name: name})
+  defp finished(name, workspace_id \\ nil) do
+    session = create_session(%{name: name, workspace_id: workspace_id})
     {:ok, _} = Sessions.set_status(session.id, "starting")
     {:ok, _} = Sessions.set_status(session.id, "running")
     {:ok, session} = Sessions.set_status(session.id, "completed")
@@ -84,6 +84,30 @@ defmodule JosephWeb.DashboardArchiveTest do
     assert %{status: "archived"} = Sessions.get_session(other.id)
   end
 
+  test "a second tap on the card that moved up into an archived one's place is ignored",
+       %{conn: conn} do
+    Application.put_env(:joseph, :card_action_bounce_ms, 60_000)
+    on_exit(fn -> Application.put_env(:joseph, :card_action_bounce_ms, 0) end)
+
+    task = finished("fix-login")
+    other = finished("other")
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    # Archived tasks are not shown, so the card leaves the list and the
+    # next one takes its place under the finger.
+    view |> element("#task-#{task.id}-archive") |> render_click()
+    assert %{status: "archived"} = Sessions.get_session(task.id)
+    refute has_element?(view, "#task-#{task.id}")
+
+    view |> element("#task-#{other.id}-archive") |> render_click()
+    assert %{status: "completed"} = Sessions.get_session(other.id)
+
+    # A tap after the moment has passed archives it.
+    Application.put_env(:joseph, :card_action_bounce_ms, 0)
+    view |> element("#task-#{other.id}-archive") |> render_click()
+    assert %{status: "archived"} = Sessions.get_session(other.id)
+  end
+
   test "an archived card says when its files go, and when they have gone", %{conn: conn} do
     {:ok, 7} = Preferences.put_archive_days(7)
     task = finished("fix-login")
@@ -103,6 +127,42 @@ defmodule JosephWeb.DashboardArchiveTest do
     refute has_element?(view, "#{card}-files")
   end
 
+  test "an archived card does not promise a date the low-disk clean-up can cut short",
+       %{conn: conn} do
+    {:ok, 7} = Preferences.put_archive_days(7)
+    before = Application.get_env(:joseph, :archive)
+    Application.put_env(:joseph, :archive, Keyword.put(before, :low_disk_percent, 10))
+    on_exit(fn -> Application.put_env(:joseph, :archive, before) end)
+
+    task = finished("fix-login")
+    {:ok, _} = Sessions.archive(task.id)
+
+    {:ok, view, _html} = live(conn, ~p"/?archived=1")
+    assert has_element?(view, "#task-#{task.id}-files", "unless disk space runs low")
+    assert has_element?(view, "#task-#{task.id}-files-due")
+  end
+
+  test "an archived card does not say its files are gone while another task uses them",
+       %{conn: conn} do
+    {:ok, 7} = Preferences.put_archive_days(7)
+    {:ok, workspace} = Joseph.Workspaces.create(%{type: "scratch"})
+    task = finished("first", workspace.id)
+    other = finished("second", workspace.id)
+    {:ok, _} = Sessions.archive(task.id)
+
+    {:ok, view, _html} = live(conn, ~p"/?archived=1")
+    card = "#task-#{task.id}"
+    later = DateTime.add(DateTime.utc_now(), 8, :day)
+    assert Cleanup.sweep(later) == [task.id]
+    assert File.dir?(workspace.path)
+    assert has_element?(view, "#{card}-files", "Files kept while another task uses them")
+
+    {:ok, _} = Sessions.archive(other.id)
+    assert Cleanup.sweep(later) == [other.id]
+    refute File.exists?(workspace.path)
+    assert has_element?(view, "#{card}-files", "Files removed")
+  end
+
   test "a task unarchived elsewhere is put right on a later page of archived tasks",
        %{conn: conn} do
     oldest = finished("oldest")
@@ -117,6 +177,15 @@ defmodule JosephWeb.DashboardArchiveTest do
     assert has_element?(view, "#task-#{oldest.id}-archive")
     refute has_element?(view, "#task-#{oldest.id}-unarchive")
     assert has_element?(view, "#tasks-range", "Page 2 of 2")
+  end
+
+  test "the session page's archive does not promise the days", %{conn: conn} do
+    {:ok, 7} = Preferences.put_archive_days(7)
+    task = finished("fix-login")
+    {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
+
+    assert has_element?(view, "#archive-session[data-confirm*='kept for 7 days']")
+    assert has_element?(view, "#archive-session[data-confirm*='sooner if the disk runs short']")
   end
 
   test "the session page refuses in words too", %{conn: conn} do
