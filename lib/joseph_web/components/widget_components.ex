@@ -396,6 +396,7 @@ defmodule JosephWeb.WidgetComponents do
           name: name,
           index: i,
           line: item["line"] || "solid",
+          markers: item["points"] == true,
           label: item["label"] || data.declared[name]["label"] || name,
           unit: data.declared[name]["unit"],
           points: data.series[name] || []
@@ -467,6 +468,14 @@ defmodule JosephWeb.WidgetComponents do
               class="widget-chart-line"
               data-series={line.index}
               data-line={line.line}
+              vector-effect="non-scaling-stroke"
+            />
+            <path
+              :for={line <- @chart.lines}
+              :if={line.dots}
+              d={line.dots}
+              class="widget-chart-dots"
+              data-series={line.index}
               vector-effect="non-scaling-stroke"
             />
             <line
