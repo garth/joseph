@@ -351,7 +351,9 @@ defmodule Joseph.HistoryTest do
       {:ok, task} = Tasks.start_task(session, %{brief: "a"})
 
       outcome =
-        ~s(Set password = "hunter2 xyz", {"api_key": "abc123"} and Authorization: "Basic dXNlcjpwYXNz")
+        ~s(Set password = "hunter2 xyz", {"api_key": "abc123"} and Authorization: "Basic dXNlcjpwYXNz") <>
+          ~S(, DB_PASSWORD="pre\"suffix1 words", ) <>
+          ~s(Authorization: Digest username="bob", response="6629fae4"\nBuild succeeded)
 
       {:ok, _} = Tasks.complete_task(task, %{outcome: outcome})
 
@@ -361,8 +363,13 @@ defmodule Joseph.HistoryTest do
 
       {:ok, %{entries: [whole]}} = History.read(1, reports: true, seq: report.seq)
 
-      for text <- [report.text, whole.text], secret <- ["hunter2", "abc123", "dXNlcjpwYXNz"] do
-        refute text =~ secret
+      for text <- [report.text, whole.text] do
+        for secret <- ["hunter2", "abc123", "dXNlcjpwYXNz", "suffix1", "words", "6629fae4"] do
+          refute text =~ secret
+        end
+
+        # What follows on the next line is kept.
+        assert text =~ "Build succeeded"
       end
     end
 

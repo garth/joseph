@@ -135,7 +135,7 @@ defmodule Joseph.TranscriptTest do
                "DB_PASSWORD=[redacted]\nPORT=4000"
 
       assert Transcript.redact(~s({"api_key": "abc123", "name": "x"})) ==
-               ~s({"api_key": [redacted], "name": "x"})
+               ~s({"api_key":"[redacted]","name":"x"})
 
       assert Transcript.redact("password: hunter2") == "password: [redacted]"
     end
@@ -159,6 +159,107 @@ defmodule Joseph.TranscriptTest do
                ~s("password = [redacted] and more")
 
       assert Transcript.redact(~s("line\\nDB_KEY=abc")) == ~s("line\\nDB_KEY=[redacted]")
+    end
+
+    test "takes out the whole of a quoted value with escaped quotes inside, at any depth" do
+      text = ~S(password = "abc\"def ghi" and done)
+      assert Transcript.redact(text) == "password = [redacted] and done"
+
+      # The same text in a report, and in a report sent on in another.
+      once = Jason.encode!(%{outcome: text})
+      twice = Jason.encode!(%{body: once})
+
+      for encoded <- [once, twice, "log: " <> once, "log: " <> twice] do
+        redacted = Transcript.redact(encoded)
+        refute redacted =~ "def", encoded
+        refute redacted =~ "ghi", encoded
+        assert redacted =~ "and done", encoded
+      end
+    end
+
+    test "takes out a value quoted with JSON's \\u0022, many words and all" do
+      # A quote as JSON may write it, `\u0022`.
+      q = "\\" <> "u0022"
+
+      assert Transcript.redact("password=#{q}correct horse battery#{q} end") ==
+               "password=[redacted] end"
+
+      assert Transcript.redact("{#{q}password#{q}:#{q}correct horse#{q}, #{q}x#{q}: 1}") ==
+               "{#{q}password#{q}:[redacted], #{q}x#{q}: 1}"
+
+      # As a whole document it is decoded first.
+      assert Transcript.redact(~s({"password": "correct#{"\\"}u0020horse"})) ==
+               ~s({"password":"[redacted]"})
+    end
+
+    test "takes out a value in single quotes up to the quote that ends it" do
+      assert Transcript.redact("password='don't tell' ok") == "password=[redacted] ok"
+
+      assert Transcript.redact("password: 'abc', and the user's name") ==
+               "password: [redacted], and the user's name"
+    end
+
+    test "takes out every credential of a header whose scheme has parameters" do
+      digest =
+        ~s(Authorization: Digest username="bob", realm="x", nonce="abc", response="6629fae49393")
+
+      assert Transcript.redact(digest) == "Authorization: Digest [redacted]"
+
+      aws =
+        "Authorization: AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/iam, " <>
+          "SignedHeaders=content-type;host, Signature=5d672d79c15b13162d9279b0855cfba6"
+
+      assert Transcript.redact(aws) == "Authorization: AWS4-HMAC-SHA256 [redacted]"
+
+      assert Transcript.redact(
+               ~s(curl -H "Authorization: Digest username=\\"bob\\", response=\\"xyz\\"" https://x)
+             ) ==
+               ~s(curl -H "Authorization: Digest [redacted]" https://x)
+
+      assert Transcript.redact("Authorization: SharedKey acct:ctzMq410TV3wS7upTBcun=") ==
+               "Authorization: SharedKey [redacted]"
+
+      for encoded <- [
+            Jason.encode!(%{outcome: digest}),
+            Jason.encode!(%{a: Jason.encode!(%{b: digest})})
+          ] do
+        refute Transcript.redact(encoded) =~ "6629fae49393"
+      end
+    end
+
+    test "finds a token by its shape right after JSON's escaped newline" do
+      github = "ghp_" <> String.duplicate("a1B2", 9)
+
+      assert Transcript.redact(~S(log\n) <> github <> " end") == ~S(log\n[redacted] end)
+      assert Transcript.redact(~S(log\nAKIAIOSFODNN7EXAMPLE end)) == ~S(log\n[redacted] end)
+    end
+
+    test "leaves what follows a value on the next line, escaped or not" do
+      assert Transcript.redact(~S(x DB_KEY=placeholder\nBuild succeeded)) ==
+               ~S(x DB_KEY=[redacted]\nBuild succeeded)
+
+      assert Transcript.redact(~S(x Authorization: Bearer abc\nBuild succeeded)) ==
+               ~S(x Authorization: Bearer [redacted]\nBuild succeeded)
+
+      report = Jason.encode!(%{outcome: "DB_KEY=placeholder\nBuild succeeded"}, pretty: true)
+      assert Transcript.redact(report) =~ ~S(DB_KEY=[redacted]\nBuild succeeded)
+
+      assert Transcript.redact(~S({\"note\": \"Authorization: Bearer abc\", \"ok\": true})) ==
+               ~S({\"note\": \"Authorization: Bearer [redacted]\", \"ok\": true})
+    end
+
+    test "re-encodes a document only when it took something out, as it was printed" do
+      clean = Jason.encode!(%{type: "task_completed", outcome: "All done"}, pretty: true)
+      assert Transcript.redact(clean) == clean
+
+      report = Jason.encode!(%{type: "task_completed", outcome: "GH_TOKEN=abc123"}, pretty: true)
+      assert Transcript.redact(report) == String.replace(report, "abc123", "[redacted]")
+
+      assert Transcript.redact(~s({"token": 12345, "user": {"password": ["a", "b"]}})) ==
+               ~s({"token":"[redacted]","user":{"password":["[redacted]","[redacted]"]}})
+
+      assert Transcript.redact(~s({"Authorization": "Bearer abc", "x": "$TOKEN"})) ==
+               ~s({"Authorization":"Bearer [redacted]","x":"$TOKEN"})
     end
 
     test "takes out the credential of an Authorization header" do
