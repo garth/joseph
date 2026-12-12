@@ -1255,6 +1255,14 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
   stroke-linejoin: round;
 }
 .widget-chart-line[data-line="dashed"] { stroke-width: 2; stroke-dasharray: 7 6; }
+/* A dot for each point: a zero-length subpath with a round cap, so that it
+   stays round in the stretched plot. Same colour as its line. */
+.widget-chart-dots {
+  fill: none;
+  stroke: var(--series);
+  stroke-width: 7;
+  stroke-linecap: round;
+}
 .widget-chart-bar { fill: var(--series); }
 .widget-spark { height: 2rem; }
 .widget-legend {
@@ -1269,7 +1277,7 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
 .widget-legend i { width: 1rem; border-top: 2.5px solid var(--series); }
 .widget-legend [data-line="dashed"] i { border-top-style: dashed; border-top-width: 2px; }
 @media (forced-colors: active) {
-  .widget-chart-line, .widget-chart-ref { stroke: CanvasText; }
+  .widget-chart-line, .widget-chart-dots, .widget-chart-ref { stroke: CanvasText; }
   .widget-chart-bar { fill: CanvasText; }
   .widget-legend i { border-top-color: CanvasText; }
 }

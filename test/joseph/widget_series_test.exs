@@ -51,6 +51,25 @@ defmodule Joseph.WidgetSeriesTest do
   end
 
   describe "the spec" do
+    test "a series takes points true or false and nothing else" do
+      chart = fn points ->
+        put_in(@weight, ["body", "children", Access.at(1), "series"], [
+          %{"series" => "weight", "points" => points}
+        ])
+      end
+
+      assert {:ok, _} = Spec.validate(chart.(true))
+      assert {:ok, _} = Spec.validate(chart.(false))
+
+      for bad <- ["dot", 1, nil] do
+        assert {:error, problems} = Spec.validate(chart.(bad))
+        assert inspect(problems) =~ "/points"
+      end
+
+      series = Spec.json_schema() |> inspect(limit: :infinity)
+      assert series =~ "\"points\""
+    end
+
     test "series are declared, bound and charted" do
       assert {:ok, spec} = Spec.validate(@weight)
       assert spec["data"]["series"]["weight"] == %{"unit" => "kg", "label" => "Weight"}
