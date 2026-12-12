@@ -65,6 +65,16 @@ Built. The README's screenshots show the overlay as `widgets`, `widgets-dark`, `
 
 Acceptance: a fitness tracker can be built end to end by Joseph from numbers in a report: today's calories against the daily aim as a progress bar, weight over 90 days against a dashed target trend, an on or off target status, and how far off as a stat with a delta. Screenshots of it in the overlay, light and dark, on a phone and a desktop, with contrast and focus order checked with a tool.
 
+### Progress bars with marks and segments (beside phase 1b)
+
+Built, for a calories bar that shows how far along the day is against a target and a higher standard.
+
+- `progress` takes `marks`, up to 6 ticks on the bar at values, each a number or a binding (`$value` or `$series`) with an optional `label` of up to 24 characters: `[{"at": {"$value": "target"}, "label": "Target"}]`. Each tick has its label and figure under it, or above it when it would meet the label before.
+- `progress` takes `segments`, up to 6 sections that colour the filled part: from 0 to the first `to` in the first tone, to the next `to` in the next tone, and past the last `to` in the last tone, so the last may leave `to` out. Every other segment needs `to`, and literal boundaries must rise. A bound boundary with no value yet leaves its section out, and one below the boundary before it makes an empty section. `segments` cannot be given with `thresholds` or `over`, which colour the whole bar and still work as before.
+- Past `max` the bar runs to the value, or the furthest mark, up to twice `max`, with a tick at `max`, so how far over shows as a length. A value past twice `max` fills the bar, and the end of the fill is cut into stripes. This applies to every progress bar, with or without marks.
+- With marks, a line under the bar says how far the value is from the marks either side, such as "270 kcal over Target, 324 kcal under Standard", and the bar's `aria-valuetext` gives the figure, the marks and that line.
+- The fills use `--bar-ok`, `--bar-warn`, `--bar-bad` and `--bar-info` in `app.css`, brighter than the text tones, each measured from screenshot pixels at 3 to 1 or more against the track and the card in both themes. Two sections are kept apart by a 2px gap and the ticks are ink, so colour is never the only sign.
+
 ### Phase 2: requests from tasks
 
 - Workers get `widget_schema`, `get_widget` (read only, marked as data) and `request_widget_change`, and `complete_task` takes `widget_requests`. Each request is checked when it is made. It becomes a `widget_requested` event in the task's log, which holds the request, and Joseph gets a `widget_request` report with a summary but not the data.

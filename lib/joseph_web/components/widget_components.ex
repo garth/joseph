@@ -232,13 +232,16 @@ defmodule JosephWeb.WidgetComponents do
     max = resolve(node["max"], assigns.data)
     measurable? = is_number(value) and is_number(max) and max > 0
     words = if measurable?, do: progress_words(value, max, node), else: "No figure yet"
+    bar = if measurable?, do: progress_bar(value, max, node, assigns.data)
 
     assigns =
       assign(assigns,
         measurable: measurable?,
-        width: if(measurable?, do: (value / max * 100) |> min(100) |> max(0) |> Float.round(1)),
-        tone: measurable? && progress_tone(value / max, node),
+        bar: bar,
+        detailed: Map.has_key?(node, "marks") or Map.has_key?(node, "segments"),
+        tone: measurable? && !node["segments"] && progress_tone(value / max, node),
         words: words,
+        text: if(bar, do: Enum.join([words | bar.summary], "; "), else: words),
         value: value,
         max: max
       )
@@ -250,18 +253,52 @@ defmodule JosephWeb.WidgetComponents do
         <span id={"#{@id}-figure"} class="ml-auto text-sm font-semibold tabular-nums">{@words}</span>
       </div>
       <div
-        class="widget-bar mt-1.5"
-        data-tone={@tone}
-        role="meter"
-        aria-labelledby={@node["label"] && "#{@id}-label"}
-        aria-label={!@node["label"] && "Progress"}
-        aria-valuemin="0"
-        aria-valuemax={@measurable && @max}
-        aria-valuenow={@measurable && Kernel.min(@value, @max)}
-        aria-valuetext={@words}
+        class={["widget-meter", @bar && @bar.above != [] && "has-above"]}
+        data-detailed={@detailed}
       >
-        <i :if={@measurable} style={"width: #{@width}%"}></i>
+        <div :if={@bar && @bar.above != []} class="widget-marks widget-marks-above" aria-hidden="true">
+          <.progress_mark :for={mark <- @bar.above} id={@id} mark={mark} />
+        </div>
+        <div
+          id={"#{@id}-bar"}
+          class="widget-bar"
+          data-tone={@tone}
+          data-clipped={@bar && @bar.clipped}
+          role="meter"
+          aria-labelledby={@node["label"] && "#{@id}-label"}
+          aria-label={!@node["label"] && "Progress"}
+          aria-valuemin="0"
+          aria-valuemax={@measurable && @max}
+          aria-valuenow={@measurable && Kernel.min(@value, @max)}
+          aria-valuetext={@text}
+        >
+          <i
+            :for={{section, i} <- Enum.with_index((@bar && @bar.sections) || [])}
+            id={"#{@id}-section-#{i}"}
+            data-tone={section.tone || @tone}
+            data-end={section.end}
+            style={"left: #{section.left}%; width: #{section.width}%"}
+          ></i>
+        </div>
+        <b
+          :for={mark <- (@bar && @bar.ticks) || []}
+          class="widget-tick"
+          data-mark={mark.index}
+          style={"left: #{mark.left}%"}
+          aria-hidden="true"
+        ></b>
+        <div :if={@bar && @bar.below != []} class="widget-marks" aria-hidden="true">
+          <.progress_mark :for={mark <- @bar.below} id={@id} mark={mark} />
+        </div>
       </div>
+      <p
+        :if={@bar && @bar.position}
+        id={"#{@id}-position"}
+        class="mt-1 text-xs text-ink-muted tabular-nums"
+        aria-hidden="true"
+      >
+        {@bar.position}
+      </p>
     </div>
     """
   end
@@ -606,6 +643,23 @@ defmodule JosephWeb.WidgetComponents do
     _ -> Calendar.strftime(at, "%-d %b")
   end
 
+  attr :id, :string, required: true
+  attr :mark, :map, required: true
+
+  defp progress_mark(assigns) do
+    ~H"""
+    <span
+      id={"#{@id}-mark-#{@mark.index}"}
+      class="widget-mark"
+      data-align={@mark.align}
+      style={"left: #{@mark.left}%"}
+    >
+      <span :if={@mark.label} class="widget-mark-label">{@mark.label}</span>
+      <span class="widget-mark-value">{@mark.figure}</span>
+    </span>
+    """
+  end
+
   # Values -----------------------------------------------------------------
 
   defp resolve(%{"$value" => name}, data), do: data.values[name]
@@ -731,6 +785,149 @@ defmodule JosephWeb.WidgetComponents do
         format(value, plain) <> " of " <> format(max, node)
     end
   end
+
+  # The bar's geometry: how far it reaches, the filled sections with their
+  # tones, the marks and the words that go with them. The bar runs from 0
+  # to max, or past max to the value or the furthest mark, up to twice max;
+  # a value past that fills the bar and marks it clipped. Past max there is
+  # always a tick at max.
+  defp progress_bar(value, max, node, data) do
+    marks =
+      for {mark, i} <- Enum.with_index(node["marks"] || []),
+          at = resolve(mark["at"], data),
+          is_number(at) and at >= 0,
+          do: %{index: i, at: at, label: mark["label"], figure: format(at, node)}
+
+    top = Enum.max([max, value | Enum.map(marks, & &1.at)])
+    domain = Kernel.min(top, 2 * max)
+
+    marks =
+      if value > max and not Enum.any?(marks, &(&1.at == max)),
+        do: marks ++ [%{index: "max", at: max, label: nil, figure: format(max, node)}],
+        else: marks
+
+    shown =
+      marks
+      |> Enum.filter(&(&1.at <= domain))
+      |> Enum.sort_by(& &1.at)
+      |> Enum.map(
+        &Map.merge(&1, %{left: percent(&1.at, domain), align: align_mark(&1.at, domain)})
+      )
+      |> place_marks()
+
+    %{
+      sections: sections(value, domain, node, data),
+      clipped: value > domain,
+      ticks: shown,
+      above: Enum.filter(shown, &(&1.place == :above)),
+      below: Enum.filter(shown, &(&1.place == :below)),
+      position: if(node["marks"], do: position(value, marks, node)),
+      summary:
+        [
+          marks != [] &&
+            Enum.map_join(marks, ", ", fn mark ->
+              Enum.join(Enum.reject([mark.label || "Max", mark.figure], &is_nil/1), " ")
+            end),
+          node["marks"] && position(value, marks, node)
+        ]
+        |> Enum.filter(&is_binary/1)
+    }
+  end
+
+  defp percent(x, domain),
+    do: (x / domain * 100) |> Kernel.min(100.0) |> Kernel.max(0.0) |> Float.round(1)
+
+  defp align_mark(at, domain) do
+    cond do
+      at / domain < 0.08 -> "start"
+      at / domain > 0.92 -> "end"
+      true -> "centre"
+    end
+  end
+
+  # A label too near the one before it below the bar goes above it.
+  defp place_marks(marks) do
+    {placed, _last} =
+      Enum.map_reduce(marks, nil, fn mark, last_below ->
+        if last_below && mark.left - last_below < 22,
+          do: {Map.put(mark, :place, :above), last_below},
+          else: {Map.put(mark, :place, :below), mark.left}
+      end)
+
+    placed
+  end
+
+  # The filled part: one section in the bar's tone, or with segments one
+  # for each section the value reaches. A boundary not yet known, or below
+  # the one before it, makes an empty section; past the last boundary the
+  # last tone goes on.
+  defp sections(value, domain, %{"segments" => segments}, data) when is_list(segments) do
+    last = length(segments) - 1
+
+    {sections, _from} =
+      segments
+      |> Enum.with_index()
+      |> Enum.flat_map_reduce(0, fn {segment, i}, from ->
+        to =
+          case {i, resolve(segment["to"], data)} do
+            {^last, _} -> :infinity
+            {_, to} when is_number(to) -> Kernel.max(to, from)
+            _ -> from
+          end
+
+        stop = if to == :infinity, do: value, else: Kernel.min(to, value)
+
+        if stop > from,
+          do:
+            {[section(from, stop, domain, segment["tone"])],
+             if(to == :infinity, do: from, else: to)},
+          else: {[], if(to == :infinity, do: from, else: to)}
+      end)
+
+    sections
+    |> Enum.reject(&(&1.width == 0))
+    |> mark_end()
+  end
+
+  defp sections(value, domain, _node, _data),
+    do: if(value > 0, do: mark_end([section(0, value, domain, nil)]), else: [])
+
+  defp section(from, to, domain, tone) do
+    left = percent(from, domain)
+    %{left: left, width: Float.round(percent(to, domain) - left, 1), tone: tone, end: false}
+  end
+
+  defp mark_end([]), do: []
+  defp mark_end(sections), do: List.update_at(sections, -1, &%{&1 | end: true})
+
+  # How far the value is from the marks either side of it, in words.
+  defp position(value, marks, node) do
+    name = fn mark -> mark.label || format(mark.at, node) end
+    sorted = Enum.sort_by(marks, & &1.at)
+    passed = sorted |> Enum.filter(&(&1.at <= value)) |> List.last()
+    next = Enum.find(sorted, &(&1.at > value))
+
+    parts =
+      cond do
+        passed && passed.at == value ->
+          ["at " <> name.(passed)]
+
+        true ->
+          [
+            passed && format(value - passed.at, node) <> " over " <> name.(passed),
+            next && format(next.at - value, node) <> " under " <> name.(next)
+          ]
+      end
+      |> Enum.filter(&is_binary/1)
+
+    case parts do
+      [] -> nil
+      [first | rest] -> Enum.join([upcase_first(first) | rest], ", ")
+    end
+  end
+
+  defp upcase_first(<<c, rest::binary>>) when c in ?a..?z, do: <<c - 32>> <> rest
+  defp upcase_first(text), do: text
 
   # Past max, the tone `over` asks for; otherwise the highest threshold
   # reached.
