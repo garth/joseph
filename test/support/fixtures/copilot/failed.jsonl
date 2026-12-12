@@ -1,0 +1,5 @@
+{"type":"user.message","data":{"content":"Say hello."},"id":"b1","timestamp":"2026-12-12T00:18:30.000Z","parentId":null}
+{"type":"assistant.turn_start","data":{"turnId":"0","agentMode":"interactive"},"id":"b2","timestamp":"2026-12-12T00:18:30.100Z","parentId":"b1"}
+{"type":"hook.start","data":{"hookInvocationId":"h3","hookType":"errorOccurred","input":{"errorContext":"model_call","recoverable":true}},"id":"b3","timestamp":"2026-12-12T00:18:31.000Z","parentId":"b2"}
+{"type":"assistant.turn_end","data":{"turnId":"0"},"id":"b4","timestamp":"2026-12-12T00:18:59.000Z","parentId":"b3"}
+{"type":"session.error","data":{"errorType":"query","message":"Could not connect to local model provider at http://127.0.0.1:9/v1."},"id":"b5","timestamp":"2026-12-12T00:18:59.100Z","parentId":"b4"}

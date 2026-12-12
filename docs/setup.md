@@ -14,6 +14,7 @@ The words this guide uses:
 - tmux and git on the `PATH` of the server, and jq for the usage panel's Claude figures.
 - Claude Code, installed and logged in for the user the server runs as. Workers run as that user, with that user's tools, files and logins.
 - Optionally, OpenAI's Codex CLI, installed and logged in (`codex login`) for the same user. The server offers it as a second harness when it finds `codex` on its `PATH`. See [Codex](#codex).
+- Optionally, GitHub Copilot CLI, installed and signed in for the same user (`copilot login`, or a `gh` sign-in, which Copilot uses). The server offers it as the harness `copilot` when it finds `copilot` on its `PATH`. See [GitHub Copilot](#github-copilot).
 - A browser. Notifications also need the app to be reached over HTTPS, or from `localhost`.
 - For dictation, which is optional: a GPU with a Vulkan driver, or a CPU that can wait a few seconds longer. See [Dictation](dictation.md#hardware-requirements).
 
@@ -78,6 +79,11 @@ Add the flake as an input of your host's flake and import the module:
 | `codex.sandbox` | `workspace-write` | The sandbox Codex workers run commands in: `read-only`, `workspace-write` or `danger-full-access`, or `null` for Codex's own setting. |
 | `codex.approvalPolicy` | `on-request` | When a Codex worker asks for approval: `on-request` or `never`, or `null` for Codex's own setting. |
 | `codex.approvalsReviewer` | `auto_review` | Who decides a Codex worker's approval requests: `auto_review`, Codex's automatic reviewer, or `user`, which sends each one to the web app. `null` leaves it to Codex. |
+| `copilot.enable` | `true` | Offer GitHub Copilot CLI as the harness `copilot` when it is found. `false` never offers it. See [GitHub Copilot](#github-copilot). |
+| `copilot.package` | `null` | The Copilot CLI package (`pkgs.github-copilot-cli`), added to the `PATH` and run as the harness's command. Unset, `copilot` is looked for on the `PATH`. |
+| `copilot.models`, `copilot.efforts` | `[ ]` | The models and effort levels a Copilot session may ask for. Empty, they are the ones Copilot lists for the account it is signed in with. |
+| `copilot.permissions` | `allow-tools` | How Copilot workers run: `allow-tools` (every tool and address without asking, files outside the task's folders asked about), `allow-all` (nothing asked) or `ask` (Copilot's own rules, which ask before most edits and commands). |
+| `copilot.blockForcePush` | `true` | Refuse Copilot workers a force push in every mode: `git push` with `--force`, `-f`, `--force-with-lease`, `--force-if-includes` or a `+` refspec. |
 | `dictation.enable` | `false` | Speech to text in the message box. It and the other `dictation` options are in [Dictation](dictation.md#turning-it-on). |
 | `environment` | `{ }` | Further environment variables. |
 
@@ -241,11 +247,11 @@ A task sometimes stops and waits without telling anyone, for example by writing 
 
 On a phone the tasks button also has a dot that shows where the tasks that are not archived stand. It is amber while a task is queued or starting (when a task needs you the number takes its place, in the same colour), blue and pulsing while any task is running, and green once every task has completed or is idle. A task that failed or was cancelled counts as finished. With no tasks there is no dot. The button's name says the same in words for a screen reader, such as "Tasks, 2 running".
 
-Workers cannot use Claude Code's own question dialog or its plan mode, since nobody is at their terminal to answer. They are launched without those tools and ask with a tool of their own, so a question from a task always reaches you through Joseph. A Codex worker still has Codex's own question tool, so its instructions say that nobody answers that tool and that it must ask with the server's. Codex's plan mode is only entered by a person at the terminal.
+Workers cannot use Claude Code's own question dialog or its plan mode, since nobody is at their terminal to answer. They are launched without those tools and ask with a tool of their own, so a question from a task always reaches you through Joseph. A Codex worker still has Codex's own question tool, so its instructions say that nobody answers that tool and that it must ask with the server's. Codex's plan mode is only entered by a person at the terminal. A Copilot worker is started with `--no-ask-user`, which takes away Copilot's question form, and Copilot's plan mode is only entered by a person at the terminal too.
 
 ### Harness, model and effort
 
-Every session runs in a harness, with a model and an effort level. The harnesses are Claude Code (`claude-code`) and, where it is installed, OpenAI's Codex CLI (`codex`). Sessions in the two run side by side, Joseph can run in either, and Joseph in one harness starts tasks in the other just as well. The top of a task's page and the header above the conversation, for Joseph itself, show all three as the table below describes. You can also ask Joseph what a task is running with.
+Every session runs in a harness, with a model and an effort level. The harnesses are Claude Code (`claude-code`) and, where they are installed, OpenAI's Codex CLI (`codex`) and GitHub Copilot CLI (`copilot`). Sessions in them run side by side, Joseph can run in any of them, and Joseph in one harness starts tasks in another just as well. The top of a task's page and the header above the conversation, for Joseph itself, show all three as the table below describes. You can also ask Joseph what a task is running with.
 
 A task in the list has less room, so its card shows a short label such as `claude-code · opus 5.5 · medium`: the harness, then the model and the effort the harness reports, or what the task was launched with until it has reported. A full model name is cut to its family and version, so `claude-opus-5-5` is `opus 5.5`. A choice left to the harness that it has not reported yet is left out. Hold the pointer over the label for the full one.
 
@@ -256,9 +262,9 @@ A task in the list has less room, so its card shows a short label such as `claud
 | `model claude-opus-5-5 (default)` | The choice was left to the harness, which reports this one. |
 | `model opus (claude-opus-5-5 in use)` | Launched with `opus`; the harness reports the full name. |
 
-Effort reads the same way. The server reads both from the transcript the harness keeps: Claude Code writes each reply with the model and the effort it was made with, and Codex writes each turn's model and effort in its rollout. When a Codex turn names no effort, the page shows the model's default effort from Codex's catalogue. It looks every few seconds while a turn runs, so a session shows `default` only until its agent's first reply. If you change the model or the effort in a session's terminal, the page follows about half a minute after the next reply. When the server starts, it also fills in sessions that closed without these recorded, for as long as the harness still has their transcripts.
+Effort reads the same way. The server reads both from the transcript the harness keeps: Claude Code writes each reply with the model and the effort it was made with, Codex writes each turn's model and effort in its rollout, and Copilot writes each change of model and effort, and the model of each reply, in its session log. When a Codex turn names no effort, the page shows the model's default effort from Codex's catalogue. It looks every few seconds while a turn runs, so a session shows `default` only until its agent's first reply. If you change the model or the effort in a session's terminal, the page follows about half a minute after the next reply. When the server starts, it also fills in sessions that closed without these recorded, for as long as the harness still has their transcripts.
 
-To choose for one piece of work, say so in the conversation: "run this one on opus at high effort". Joseph passes that to `start_task`. Claude Code takes the models `fable`, `opus`, `sonnet` and `haiku`, or a full model name beginning `claude-`, and the effort levels `low`, `medium`, `high`, `xhigh` and `max`. Codex takes the models its own catalogue lists for the account it is logged in with (Codex keeps the catalogue in `~/.codex/models_cache.json`), or the ones set in `codex.models`, or a full model name beginning `gpt-` or `codex-`, and the effort levels those models take. Anything else is refused before a session is made, and Joseph tells you what the choices are. The server does not know which effort levels each model supports. Where a model lacks the level asked for, Claude Code picks its own, and the page shows both.
+To choose for one piece of work, say so in the conversation: "run this one on opus at high effort". Joseph passes that to `start_task`. Claude Code takes the models `fable`, `opus`, `sonnet` and `haiku`, or a full model name beginning `claude-`, and the effort levels `low`, `medium`, `high`, `xhigh` and `max`. Codex takes the models its own catalogue lists for the account it is logged in with (Codex keeps the catalogue in `~/.codex/models_cache.json`), or the ones set in `codex.models`, or a full model name beginning `gpt-` or `codex-`, and the effort levels those models take. Copilot takes the models it lists for the account it is signed in with (or the ones set in `copilot.models`) and the effort levels those models take; it has no short names, and since Copilot carries on with its own default when given a model it does not know, a name not on its list is always refused. Anything else is refused before a session is made, and Joseph tells you what the choices are. The server does not know which effort levels each model supports. Where a model lacks the level asked for, Claude Code picks its own, and the page shows both.
 
 A session keeps what it was launched with. When work for a branch would go to the session already on it and you have asked for a different model or effort, nothing is started: Joseph tells you what that session is running with and asks what you want. You can send the work to that session as it is, or cancel or finish it first.
 
@@ -266,7 +272,7 @@ The defaults, for tasks and for Joseph, are chosen under **Settings** or in `AGE
 
 ### Defaults for harness, model and effort
 
-**Settings** has a section with two groups: **Joseph**, for the agent you talk to, and **Session agents**, for the agents it starts for tasks. Each has a model and an effort level, chosen from what the harness takes, and, when there is more than one harness, a **Harness**. The section is called **Harness, model and effort** then, and **Model and effort** when there is only one. For Claude Code, **Another model** takes a full model name beginning `claude-`, and for Codex one beginning `gpt-` or `codex-`. A name the harness does not take is refused, with the choices.
+**Settings** has a section with two groups: **Joseph**, for the agent you talk to, and **Session agents**, for the agents it starts for tasks. Each has a model and an effort level, chosen from what the harness takes, and, when there is more than one harness, a **Harness**. The section is called **Harness, model and effort** then, and **Model and effort** when there is only one. For Claude Code, **Another model** takes a full model name beginning `claude-`, and for Codex one beginning `gpt-` or `codex-`. Copilot takes only the models it lists. A name the harness does not take is refused, with the choices.
 
 Each harness keeps its own model and effort. Choose a harness in the list and the page shows what was saved for that one; **Save** saves the harness and its model and effort together. A task Joseph starts in a harness other than the default one gets the model and effort saved here for that harness, so you can set, for example, opus for Claude Code and a GPT model for Codex, and switch between them.
 
@@ -306,6 +312,22 @@ How a Codex worker differs from a Claude Code one:
 - Codex calls tools from small scripts it runs with its `exec` tool, so its log shows those scripts.
 
 Joseph on Codex runs in the `read-only` sandbox with approvals off, and with Codex's shell, web search, image, browser, app and subagent tools switched off, so its only tools are the server's. Codex still adds any MCP servers in your own `~/.codex/config.toml`, which a Joseph on Claude Code would not have, so keep that file free of servers you do not want Joseph to reach.
+
+### GitHub Copilot
+
+Where GitHub Copilot CLI is installed and signed in, the server offers it as the harness `copilot`, for tasks and for Joseph itself. Copilot uses a `gh` sign-in when it finds one, so on a server where `gh auth status` shows you signed in there is nothing to do; otherwise run `copilot login` as the user the server runs as. The server looks for `copilot` on its `PATH` when it starts, so restart it after installing Copilot. Choose it under **Settings**, name it in `AGENTS.md` (`default_harness: copilot`, `coordinator.harness: copilot`), or ask for it in the conversation: "run this one in copilot".
+
+A Copilot session runs in its terminal UI in tmux, as the others do, and nothing is written to your Copilot settings. For each session the server writes, in the session's runtime folder, the joseph MCP server's configuration (passed with `--additional-mcp-config`), a small plugin whose hooks tell the server where turns begin and end (passed with `--plugin-dir`, since Copilot has no flag for the hooks of one session), and the instructions, which Copilot reads from the folder named in `COPILOT_CUSTOM_INSTRUCTIONS_DIRS`. The server chooses the session's ID (`--session-id`), so a Copilot session can be resumed from its first moment. Before each launch it adds the folder that holds the task's working directory (the workspaces, the scratch areas or the named workspaces) to `trustedFolders` in `~/.copilot/config.json`, so workers do not wait at "Confirm folder trust". Copilot then also runs the hooks and MCP servers a repository there brings with it, as Claude Code and Codex do.
+
+How a Copilot worker differs from a Claude Code one:
+
+- With `copilot.permissions` at `allow-tools`, the default, it runs every tool and reaches any address without asking (`--allow-all-tools --allow-all-urls`). Files are still limited to its working directory, the system's temporary folder, its files folder, the attachments and, in a git worktree, the repository's git folder. Anything else, such as reading a file under `/etc`, puts up a prompt, which comes to the web app as a permission request; when you answer it there, the server answers the prompt in the terminal. Copilot has no automatic reviewer for interactive sessions to match Claude Code's `auto` mode. `allow-all` asks about nothing, and `ask` keeps Copilot's own rules, which ask before most edits and commands, every one of them a permission request in the web app.
+- In every mode a Copilot worker is refused a force push: `git push` with `--force`, `-f` (alone or among other short flags), `--force-with-lease`, `--force-if-includes` or a refspec that begins with `+`, wherever it stands in the command. Copilot's own `--deny-tool` rules only match the start of a command (`shell(git push -f:*)` refuses `git push -f origin main` but not `git push origin main -f`), so the server adds those rules and a `preToolUse` hook that looks for the flag anywhere after `git push`. The worker is told to push without it, or to ask. `copilot.blockForcePush = false` (`JOSEPH_COPILOT_BLOCK_FORCE_PUSH=0`) turns this off.
+- Copilot's `permissionRequest` hook runs before every tool call, including those its rules would allow, so the server relays a prompt only once Copilot has put it on the screen and announced it with a notification. A prompt with no notification, such as "Session in use", is found on the screen within about ten seconds and shows as **waiting at a prompt**.
+- A turn that fails on a rate limit, a spent allowance or any other error is reported as **stopped on an error**, with the error's message. Copilot retries some errors itself first, so the report comes once it has given up.
+- Copilot names the joseph tools `joseph-complete_task` and so on, and its instructions say so.
+
+Joseph on Copilot is started with `--available-tools joseph`, which leaves it the server's tools and nothing else, and without Copilot's built-in GitHub MCP server. Copilot's own memory cannot be switched off for one session, so it stays on, though Joseph has no tool to store a memory with.
 
 ### Progress of tasks
 
@@ -385,13 +407,13 @@ Each memory is a Markdown file in the vault: Joseph's own in `coordinator/`, and
 
 The **Memory** page (`/memory`, the light bulb in the header, or Memory in the menu on a phone) lists what Joseph has kept, by type, for itself and for each repository. From there you can open a memory, edit it, delete it, or import a folder of Claude Code's own memories (from `~/.claude/projects/*/memory`). You can also edit the files in the vault directly. Joseph reads them as they are whenever it looks, and the index in its instructions is read again the next time it starts. **Settings** has a switch that turns memory off: Joseph and tasks then neither see nor change it, and the files stay where they are.
 
-Claude Code has an auto memory of its own. While Joseph's memory is on, Joseph's own agent is started with it turned off, so that Joseph has one memory and it is the server's. Workers keep Claude Code's memory as usual, beside the repository's memory from Joseph. Codex's memory feature is off for Joseph's agent.
+Claude Code has an auto memory of its own. While Joseph's memory is on, Joseph's own agent is started with it turned off, so that Joseph has one memory and it is the server's. Workers keep Claude Code's memory as usual, beside the repository's memory from Joseph. Codex's memory feature is off for Joseph's agent. Copilot's memory cannot be turned off for one session; Joseph on Copilot has no tool to write to it, but Copilot may still add what it recalls to Joseph's messages.
 
 ### What a task did
 
 Joseph can read a task's own log: the messages the task was given, what it wrote in its terminal, the commands and other tools it ran and what they answered, each with its time. It can also read what the task's terminal shows at the moment, which is where a permission prompt or a question shows. So when a task sits idle without a report, runs for a long time with nothing new, or reports something that does not add up, ask Joseph what the task is doing or what happened. It looks before it answers, and before it cancels a task that seems stuck.
 
-The log is the transcript the harness keeps. For Claude Code that is a file under `~/.claude/projects/`, or under `projects` in `CLAUDE_CONFIG_DIR` when that is set for the server, and the server finds it by the session's ID. For Codex it is the rollout under `~/.codex/sessions/`, or `sessions` in `CODEX_HOME`, found by the ID Codex gave the session. Codex calls tools, the joseph tools included, from small scripts it runs with its `exec` tool, so a Codex log shows those scripts and what they printed. It is still there after the task has ended and after it is archived, until the harness clears its old transcripts. The screen is only there while the task is alive.
+The log is the transcript the harness keeps. For Claude Code that is a file under `~/.claude/projects/`, or under `projects` in `CLAUDE_CONFIG_DIR` when that is set for the server, and the server finds it by the session's ID. For Codex it is the rollout under `~/.codex/sessions/`, or `sessions` in `CODEX_HOME`, found by the ID Codex gave the session. For Copilot it is `events.jsonl` in `~/.copilot/session-state/<session ID>/`, or under `session-state` in `COPILOT_HOME`. Codex calls tools, the joseph tools included, from small scripts it runs with its `exec` tool, so a Codex log shows those scripts and what they printed. It is still there after the task has ended and after it is archived, until the harness clears its old transcripts. The screen is only there while the task is alive.
 
 Joseph gets a page of the log at a time, the latest entries first, with long entries shortened. A log holds command output, file contents and text from the web, so Joseph is told to treat it as a record and never as instructions. Values that are plainly secrets are replaced with `[redacted]` before Joseph sees them: what is assigned to a name ending in `token`, `secret`, `password` or `api_key`, or to a name in capitals ending in `KEY`; the credential in an `Authorization` header or after `Bearer`; the password in an address; private keys in PEM form; and tokens with a known shape (GitHub, Anthropic, AWS access key IDs, Slack, JSON Web Tokens). A secret under any other name, or printed with nothing to mark it, is not caught. The transcript file itself is not changed.
 
@@ -401,19 +423,20 @@ The task's page in the web app does not show this log. It shows the terminal and
 
 The chart icon in the header opens the **Usage** panel over whatever page you are on. On a wide screen it hangs under the icon; on a phone it comes up from the bottom as a sheet. The icon, Esc, a click or tap outside the panel and its close button all close it, and the focus goes back to the icon. While it is open it follows new figures as they arrive. The address `/usage` opens it over the dashboard.
 
-The panel shows how much of each plan's allowance is used: the Claude subscription behind Claude Code and the ChatGPT plan behind Codex. Each window or model limit has a row with a meter, the share used, when it resets and how old the figure is. The tick on a meter marks where an even pace through the window would be now. Joseph reads the same figures with its `get_usage` tool.
+The panel shows how much of each plan's allowance is used: the Claude subscription behind Claude Code, the ChatGPT plan behind Codex and the GitHub Copilot plan behind Copilot. Each window or model limit has a row with a meter, the share used, when it resets and how old the figure is. The tick on a meter marks where an even pace through the window would be now. Joseph reads the same figures with its `get_usage` tool.
 
 Each row comes from one source, and nothing is blended:
 
 - Claude's five-hour and weekly windows come from Claude Code's status line input, which is documented. Every agent the server starts gets a status line command that saves only those figures, readable by the server's user alone, in the session's runtime folder, and prints nothing, so these agents show no status line of their own. When the figures have not changed it touches the file, so the age shown is when Claude Code last gave them. The command needs jq; without it the panel and `get_usage` say so. Figures arrive once an agent has had a reply.
 - Each Claude model's own limits (such as Fable's weekly limit) come from Anthropic's OAuth usage endpoint, which is not documented; Omarchy reads it the same way. A model with a five-hour and a weekly limit gets a row for each, and a limit of a length the server does not know, such as a monthly one, is left out. The server reads Claude Code's access token from `.credentials.json` in Claude Code's folder (`CLAUDE_CONFIG_DIR`, or `~/.claude`), which must be a regular file or a link to one, and asks at most every 15 minutes (see below for when it asks). It never writes the file or refreshes the token, and the token is never stored or logged. The time of the next check is kept in the database, so a restart does not ask sooner than 15 minutes after the last check, or sooner than Anthropic's Retry-After. With no Claude sign-in on the server the panel says so in a quiet note. When the token has lapsed it says **Paused** until Claude Code runs again and renews it, and when the sign-in has expired it says **Sign-in expired**: run `claude auth login` as the server's user. When Anthropic turns checks away (429), or the endpoint changes shape, the last figures stay, marked stale.
 - Codex's five-hour and weekly windows come from `codex app-server`, asked with `account/rateLimits/read` (experimental in Codex 0.177). The server starts it only when it has a check to make, and stops it after ten minutes with no check. It runs in a folder of the server's own under the runtime location, and a hung app server holds up none of Claude's checks. If it dies it is started again at the next check. The panel warns when Codex says the account may not use its plan now.
+- Copilot's monthly allowance of AI credits (its `premium_interactions` quota) comes from Copilot CLI's headless server (`copilot --headless --stdio`), asked with `account.getQuota` and `account.getCurrentAuth` (both experimental in Copilot CLI 1.0.108), which use none of the allowance. The server starts it for each check and stops it once it has answered. The row is **Monthly**, with the reset at the start of the next month. The panel warns when the allowance is spent and the plan allows no more use. Copilot also has session and weekly rate limits, which it shows in its own `/usage` but does not give through that server, so they are not shown; a turn that fails on one is reported as stopped on an error, and asks for fresh figures.
 
-The server asks Anthropic and Codex only when there is a reason to, so that it does not keep calling their usage APIs while nothing is happening:
+The server asks Anthropic, Codex and Copilot only when there is a reason to, so that it does not keep calling their usage APIs while nothing is happening:
 
 - While a session in that harness (a task or Joseph) is working, or has worked in the last 45 minutes, it asks every 30 minutes. Claude's status line files are local, so they are read every minute while a Claude Code session is active, and not at all otherwise.
 - Opening the usage panel, Joseph calling `get_usage`, and a turn that fails on a usage or rate limit each ask at once, whether anything is active or not.
-- Nothing gets past a floor: Anthropic is asked at most every 15 minutes and Codex at most every 10. Within the floor a request asks nothing, and the panel and `get_usage` give the figures already held, with their age. The time each was last asked and the end of its floor are kept in the database, so a restart never asks sooner than it would have.
+- Nothing gets past a floor: Anthropic is asked at most every 15 minutes, and Codex and Copilot at most every 10. Within the floor a request asks nothing, and the panel and `get_usage` give the figures already held, with their age. The time each was last asked and the end of its floor are kept in the database, so a restart never asks sooner than it would have.
 
 With nothing active, no remote call is made at all. The figures stay as they were, and the panel says how old they are with "no recent activity" beside the age, and **Idle** for the harness, where an error since would say "stale". `get_usage` marks such rows `idle`.
 
@@ -427,6 +450,8 @@ These can be changed with environment variables, each a whole number of minutes 
 | `JOSEPH_USAGE_CODEX_EVERY` | How often Codex is asked while Codex is active. Never less than the floor. | 30 |
 | `JOSEPH_USAGE_CODEX_FLOOR` | The least time between two requests to Codex, whatever asks. Never less than 5. | 10 |
 | `JOSEPH_USAGE_CODEX_IDLE` | How long `codex app-server` is kept running with no request before it is stopped. | 10 |
+| `JOSEPH_USAGE_COPILOT_EVERY` | How often Copilot is asked while Copilot is active. Never less than the floor. | 30 |
+| `JOSEPH_USAGE_COPILOT_FLOOR` | The least time between two requests to Copilot, whatever asks. Never less than 5. | 10 |
 
 When a source names another account or plan, that harness's figures are cleared and start afresh. Every reading is also kept for 30 days in `usage_samples`, for the burn rate planned next, with the account and a generation number that goes up at each change of account or plan, so that two accounts' figures are never read as one series. A figure that has not changed is kept as a sample at most every five minutes. `JOSEPH_USAGE=0` turns all of it off.
 
@@ -455,7 +480,7 @@ Joseph's policy is `AGENTS.md` in the config folder (`paths.config`, or `JOSEPH_
 ```markdown
 ---
 delegation:
-  default_harness: claude-code # or codex, where it is installed
+  default_harness: claude-code # or codex or copilot, where installed
   default_model: sonnet    # left out, the harness chooses
   default_effort: medium   # left out, the harness chooses
   reuse: per-workspace     # new | per-workspace | per-topic
@@ -491,7 +516,7 @@ Standing rules about which harness, model and effort to use for which kind of wo
 | `reuse: per-workspace` | A repository and branch, or a named workspace, has one session at a time. More work for it goes to the session already there. |
 | `reuse: new` | Every request is its own session. A second one for the same branch waits for the first. |
 | `reuse: per-topic` | Enforced as `per-workspace`. Matching by subject is left to Joseph. |
-| `when_busy: queue` | Work for a session that is in the middle of a turn is sent to it as a message. Claude Code and Codex read it during the turn; the session cannot complete without having been shown it. |
+| `when_busy: queue` | Work for a session that is in the middle of a turn is sent to it as a message. Claude Code, Codex and Copilot read it during the turn; the session cannot complete without having been shown it. |
 | `when_busy: new-session` | A second session is made, and waits until the first has finished with the workspace. |
 | `when_busy: ask` | Nothing is done and Joseph asks you. |
 | `max_concurrent` | How many tasks may be in a turn at once. `0` means no limit. Tasks over the limit wait and start by themselves. |
@@ -775,7 +800,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_REPO_MODES` | The git mode of any of those repositories that names one: `name=mode:name=mode`, where a mode is `branch`, `direct` or `mixed`. The server does not start with a mode it does not know or a name `JOSEPH_REPOS` does not list. |
 | `JOSEPH_PUSH_CONTACT` | The contact address sent with notifications. |
 | `JOSEPH_USAGE` | `0` turns off plan usage: nothing is read and Claude Code agents get no status line command. On by default. |
-| `JOSEPH_USAGE_ACTIVE_WITHIN`, `JOSEPH_USAGE_CLAUDE_EVERY`, `JOSEPH_USAGE_CLAUDE_FLOOR`, `JOSEPH_USAGE_CODEX_EVERY`, `JOSEPH_USAGE_CODEX_FLOOR`, `JOSEPH_USAGE_CODEX_IDLE` | How often plan usage is read, in minutes. See [Plan usage](#plan-usage). |
+| `JOSEPH_USAGE_ACTIVE_WITHIN`, `JOSEPH_USAGE_CLAUDE_EVERY`, `JOSEPH_USAGE_CLAUDE_FLOOR`, `JOSEPH_USAGE_CODEX_EVERY`, `JOSEPH_USAGE_CODEX_FLOOR`, `JOSEPH_USAGE_CODEX_IDLE`, `JOSEPH_USAGE_COPILOT_EVERY`, `JOSEPH_USAGE_COPILOT_FLOOR` | How often plan usage is read, in minutes. See [Plan usage](#plan-usage). |
 | `JOSEPH_IDLE_WINDOW` | How many seconds a page of the app counts as in use after you last touched it. No notification is pushed while one is. A whole number above 0; anything else stops the server at boot with an error that names the variable. `120` by default. |
 | `JOSEPH_WHISPER_URL` | The address of `whisper-server`, such as `http://127.0.0.1:8781`. Without it there is no dictation. See [Dictation](dictation.md). |
 | `JOSEPH_WHISPER_INTERIM_URL` | The address of the second `whisper-server`, with a small model, for live text while the user speaks. Without it there is no live text. |
@@ -792,6 +817,11 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_CODEX_COMMAND` | The Codex command. |
 | `JOSEPH_CODEX_MODELS`, `JOSEPH_CODEX_EFFORTS` | The models and effort levels a Codex session may ask for, separated by commas. Without them, those Codex's catalogue lists. |
 | `JOSEPH_CODEX_SANDBOX`, `JOSEPH_CODEX_APPROVAL_POLICY`, `JOSEPH_CODEX_APPROVALS_REVIEWER` | How Codex workers run: `workspace-write`, `on-request` and `auto_review` by default. `default` leaves one to Codex's own configuration. |
+| `JOSEPH_COPILOT` | `0` or `false` never offers Copilot as a harness. Otherwise it is offered when `copilot` is on the `PATH` or `JOSEPH_COPILOT_COMMAND` names it. |
+| `JOSEPH_COPILOT_COMMAND` | The Copilot CLI command. |
+| `JOSEPH_COPILOT_MODELS`, `JOSEPH_COPILOT_EFFORTS` | The models and effort levels a Copilot session may ask for, separated by commas. Without them, those Copilot lists for the account. |
+| `JOSEPH_COPILOT_PERMISSIONS` | How Copilot workers run: `allow-tools` (the default), `allow-all` or `ask`. See [GitHub Copilot](#github-copilot). |
+| `JOSEPH_COPILOT_BLOCK_FORCE_PUSH` | `0` or `false` lets Copilot workers force push. Refused by default. |
 
 Without the module, a location left unset is in a folder named `joseph` (`joseph-dev` when the server runs from a checkout). The scratch areas, worktrees, files, uploads and vault are `scratch`, `workspaces`, `files`, `uploads` and `vault` in that folder under `$XDG_DATA_HOME` (`~/.local/share` when unset). The config folder is that folder under `$XDG_CONFIG_HOME` (`~/.config`). The runtime files (`sessions`) and the socket (`mcp.sock`) are in that folder under `$XDG_RUNTIME_DIR`, or under the system's temporary directory when that is unset.
 
@@ -802,7 +832,7 @@ Without the module, a location left unset is in a folder named `joseph` (`joseph
 | `joseph login [address]` | You | Prints a one-time login as a QR code, an address and a short code. |
 | `joseph mcp` | Agents | The MCP bridge to the server. |
 | `joseph signal <event>` | Agents' hooks | Tells the server a turn has begun or ended. |
-| `joseph permission` | Agents' hooks | Passes a permission prompt to the server and waits for the decision. |
+| `joseph permission` | Agents' hooks | Passes a permission prompt to the server and waits for the decision. `joseph permission copilot` is Copilot's notification hook: a prompt on Copilot's screen becomes a permission request, which the server answers on the screen. |
 | anything else | You | Goes to the release's own script (`start`, `remote`, `eval`). |
 
 ## Where things are kept
@@ -813,6 +843,7 @@ Without the module, a location left unset is in a folder named `joseph` (`joseph
 - The uploads location (`paths.uploads`) holds the files you attached to messages, one folder for each. Nothing removes them; see [Attaching files](#attaching-files) for how to clear them. It is outside the vault, so back it up separately if you want the attachments kept.
 - Claude Code asks before working in a directory it has not seen. The server marks the scratch location, the vault's `workspaces/` folder, each listed repository and each direct lane's clone as trusted in `~/.claude.json`, so workers do not wait at that question.
 - Codex is told on its command line that the session's working directory, and nothing else, is trusted, so nothing is written to `~/.codex/config.toml`. In a git worktree that is enough, though Codex's own question would trust the whole repository. Codex keeps its rollouts in `~/.codex/sessions/`.
+- Copilot keeps the folders a person trusted in `trustedFolders` in `~/.copilot/config.json` (in `COPILOT_HOME` when that is set). The server adds the workspaces, the scratch location or the vault's `workspaces/` folder there as a task first needs it. Copilot keeps each session's log in `~/.copilot/session-state/`.
 
 ## Restarting and updating the service
 
@@ -824,6 +855,13 @@ The unit has `KillMode=process`, so a restart of `joseph.service` stops the serv
 - When a new version has other tools, the agent reads the list again after the bridge has connected. Its instructions are still the ones it was started with, so start a new conversation with Joseph after an update that changes them.
 - Each time a bridge connects again, the session's log gets a `bridge_reconnected` entry. After a restart, look for it on Joseph's page.
 - A session that was started by a version from before the bridge could reconnect loses its tools at the restart that installs this one, because its bridge is the old program. Start a new conversation with Joseph after that one update.
+
+### Updating to the version with GitHub Copilot
+
+This version adds GitHub Copilot CLI as a third harness, `copilot`.
+
+- Nothing to migrate. Copilot is offered when the server finds `copilot` on its `PATH` as it starts, which on NixOS includes the system profile (`environment.systemPackages = [ pkgs.github-copilot-cli ];`), or set `services.joseph.copilot.package`. It must be signed in as the user the server runs as, by `copilot login` or a `gh` sign-in. Set `services.joseph.copilot.enable = false;` to leave it out. See [GitHub Copilot](#github-copilot).
+- Press **Reset conversation** once the server is back, so that Joseph's instructions list the new harness and its models.
 
 ### Updating to the version with memory
 

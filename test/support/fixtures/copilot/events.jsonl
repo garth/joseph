@@ -1,0 +1,17 @@
+{"type":"session.start","data":{"sessionId":"0bc88cf8-4093-4b74-a1f3-d7e2844d78d4","version":1,"producer":"copilot-agent","copilotVersion":"1.0.108","startTime":"2026-12-12T00:13:11.380Z","selectedModel":"gpt-5.6-luna","reasoningEffort":"low","context":{"cwd":"/srv/work/task"}},"id":"a1","timestamp":"2026-12-12T00:13:11.400Z","parentId":null}
+{"type":"session.model_change","data":{"source":"startup","newModel":"gpt-5.6-luna","previousModel":"gpt-5.6-luna","previousReasoningEffort":"low","reasoningEffort":"low"},"id":"a2","timestamp":"2026-12-12T00:13:11.500Z","parentId":"a1"}
+{"type":"hook.start","data":{"hookInvocationId":"h1","hookType":"sessionStart","input":{"source":"new"}},"id":"a3","timestamp":"2026-12-12T00:13:12.000Z","parentId":"a2"}
+{"type":"user.message","data":{"content":"","transformedContent":"<memories>\nNo applicable memories for the current context.\n</memories>","source":"memory"},"id":"a4","timestamp":"2026-12-12T00:13:13.000Z","parentId":"a3"}
+{"type":"user.message","data":{"content":"Write the date to now.txt, then report.","transformedContent":"<current_datetime>2026-12-11T19:13:13.037-05:00</current_datetime>\n\nWrite the date to now.txt, then report."},"id":"a5","timestamp":"2026-12-12T00:13:13.037Z","parentId":"a4"}
+{"type":"system.message","data":{"role":"system","content":"You are the GitHub Copilot CLI."},"id":"a6","timestamp":"2026-12-12T00:13:13.100Z","parentId":"a5"}
+{"type":"assistant.turn_start","data":{"turnId":"0","agentMode":"interactive"},"id":"a7","timestamp":"2026-12-12T00:13:13.200Z","parentId":"a6"}
+{"type":"assistant.message","data":{"messageId":"m1","model":"gpt-5.6-luna","content":"","toolRequests":[{"toolCallId":"call_1","name":"bash","arguments":{"command":"date > now.txt","description":"Write the date"}}]},"id":"a8","timestamp":"2026-12-12T00:13:14.000Z","parentId":"a7"}
+{"type":"tool.execution_start","data":{"toolCallId":"call_1","toolName":"bash","arguments":{"command":"date > now.txt","description":"Write the date"},"turnId":"0"},"id":"a9","timestamp":"2026-12-12T00:13:14.100Z","parentId":"a8"}
+{"type":"tool.execution_complete","data":{"toolCallId":"call_1","success":true,"result":{"content":"\n<shellId: 0 completed with exit code 0>"}},"id":"a10","timestamp":"2026-12-12T00:13:14.500Z","parentId":"a9"}
+{"type":"tool.execution_start","data":{"toolCallId":"call_2","toolName":"joseph-complete_task","arguments":{"outcome":"Done."},"mcpServerName":"joseph"},"id":"a11","timestamp":"2026-12-12T00:13:15.000Z","parentId":"a10"}
+{"type":"tool.execution_complete","data":{"toolCallId":"call_2","success":false,"error":{"message":"Permission denied","code":"denied"}},"id":"a12","timestamp":"2026-12-12T00:13:15.100Z","parentId":"a11"}
+{"type":"assistant.turn_end","data":{"turnId":"0"},"id":"a13","timestamp":"2026-12-12T00:13:15.200Z","parentId":"a12"}
+{"type":"session.model_change","data":{"source":"model_command","newModel":"claude-sonnet-5.5","previousModel":"gpt-5.6-luna","reasoningEffort":"high"},"id":"a14","timestamp":"2026-12-12T00:13:15.300Z","parentId":"a13"}
+{"type":"assistant.message","data":{"messageId":"m2","model":"claude-sonnet-5.5","content":"The date is in now.txt.","toolRequests":[]},"id":"a15","timestamp":"2026-12-12T00:13:16.000Z","parentId":"a14"}
+{"type":"assistant.turn_end","data":{"turnId":"1"},"id":"a16","timestamp":"2026-12-12T00:13:16.100Z","parentId":"a15"}
+{"type":"hook.start","data":{"hookInvocationId":"h2","hookType":"agentStop","input":{"stopReason":"end_turn"}},"id":"a17","timestamp":"2026-12-12T00:13:16.200Z","parentId":"a16"}

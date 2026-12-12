@@ -9,9 +9,10 @@ defmodule Joseph.Usage.Collector do
   (`Joseph.Usage.last_active/2`). For an active harness it:
 
     * reads Claude Code's status line files, which are local, every tick;
-    * asks the remote source, Anthropic's usage endpoint or Codex's app
-      server, once `:claude_api_every` or `:codex_every` (30 minutes) has
-      passed since it was last asked.
+    * asks the remote source, Anthropic's usage endpoint, Codex's app
+      server or Copilot's headless server, once `:claude_api_every`,
+      `:codex_every` or `:copilot_every` (30 minutes) has passed since it
+      was last asked.
 
   A harness with no recent activity is not read at all, and its figures
   stay as they are, shown with their age. `Joseph.Usage.refresh/2` (the
@@ -20,7 +21,8 @@ defmodule Joseph.Usage.Collector do
   now, active or not.
 
   Nothing gets past a source's floor, `:claude_api_floor` (15 minutes,
-  never less) or `:codex_floor` (10 minutes, never less than five): within
+  never less), `:codex_floor` or `:copilot_floor` (10 minutes, never less
+  than five): within
   it a request is dropped and the stored figures stand. When a source is
   asked, the time and the end of its floor are written to the harness's
   row first (`Joseph.Usage.put_polled/4`), and a 429 with a longer
@@ -42,7 +44,7 @@ defmodule Joseph.Usage.Collector do
   require Logger
 
   alias Joseph.Usage
-  alias Joseph.Usage.{ClaudeApi, ClaudeCode, Codex}
+  alias Joseph.Usage.{ClaudeApi, ClaudeCode, Codex, Copilot}
   alias Joseph.Usage.Codex.AppServer
 
   @longest_wait :timer.hours(6)
@@ -51,7 +53,8 @@ defmodule Joseph.Usage.Collector do
 
   @doc """
   Options: `:name`, `:app_server` (the Codex app server to ask, or
-  nil/false for none), `:runtime` (where the status line files are),
+  nil/false for none), `:copilot` (whether to ask Copilot, and the options
+  of `Joseph.Usage.Copilot.fetch/1` when a list), `:runtime` (where the status line files are),
   `:claude_api` (options for `ClaudeApi.fetch/1`), and the timings of
   `Joseph.Usage.setting/2`. `interval: nil` starts no timers, for tests,
   which call `tick/2`.
@@ -81,6 +84,8 @@ defmodule Joseph.Usage.Collector do
             :claude_api_floor,
             :codex_every,
             :codex_floor,
+            :copilot_every,
+            :copilot_floor,
             :active_within
           ],
           into: %{},
@@ -92,6 +97,7 @@ defmodule Joseph.Usage.Collector do
        runtime: Keyword.get(opts, :runtime),
        claude_api: Keyword.get(opts, :claude_api, []),
        app_server: Keyword.get(opts, :app_server) || nil,
+       copilot: Keyword.get(opts, :copilot) || nil,
        refresh_wait: Usage.setting(:refresh_wait, opts),
        # Monitor reference => source, for each request out.
        tasks: %{},
@@ -163,7 +169,7 @@ defmodule Joseph.Usage.Collector do
 
   def handle_info(_message, state), do: {:noreply, state}
 
-  defp demanded(:all), do: ["claude-code", "codex"]
+  defp demanded(:all), do: ["claude-code", "codex", "copilot"]
   defp demanded(harnesses), do: Enum.filter(harnesses, &Usage.remote_source/1)
 
   # Reads what is due: the status lines and each remote source whose
@@ -174,9 +180,16 @@ defmodule Joseph.Usage.Collector do
 
     remotes =
       [{"claude-code", "usage_api", claude?}] ++
-        if state.app_server,
+        if(state.app_server,
           do: [{"codex", "app_server", "codex" in demanded or active?("codex", now, state)}],
           else: []
+        ) ++
+        if(state.copilot,
+          do: [
+            {"copilot", "quota_api", "copilot" in demanded or active?("copilot", now, state)}
+          ],
+          else: []
+        )
 
     Enum.reduce(remotes, {[], state}, fn {harness, source, reason?}, {started, state} ->
       if reason? and due?(harness, source, now, harness in demanded, state) do
@@ -198,7 +211,7 @@ defmodule Joseph.Usage.Collector do
   # either it was asked for or its interval has passed since it was last
   # asked. Nothing is due when the times cannot be read.
   defp due?(harness, source, now, demanded?, state) do
-    every = if source == "usage_api", do: state.claude_api_every, else: state.codex_every
+    every = timing(state, source, :every)
 
     with false <- source in Map.values(state.tasks),
          {:ok, {not_before, polled_at}} <-
@@ -215,8 +228,8 @@ defmodule Joseph.Usage.Collector do
   end
 
   defp start_poll(state, source, now) do
-    floor = if source == "usage_api", do: state.claude_api_floor, else: state.codex_floor
-    harness = if source == "usage_api", do: "claude-code", else: "codex"
+    floor = timing(state, source, :floor)
+    harness = harness(source)
 
     case safely(fn ->
            Usage.put_polled(harness, source, now, DateTime.add(now, floor, :millisecond))
@@ -226,6 +239,7 @@ defmodule Joseph.Usage.Collector do
           case source do
             "usage_api" -> fn -> poll_claude_api(floor, state.claude_api) end
             "app_server" -> fn -> collect_codex(state.app_server) end
+            "quota_api" -> fn -> collect_copilot(copilot_options(state.copilot)) end
           end
 
         # The poll's process counts as the collector's, as a Task's would,
@@ -244,6 +258,20 @@ defmodule Joseph.Usage.Collector do
         state
     end
   end
+
+  defp harness("usage_api"), do: "claude-code"
+  defp harness("app_server"), do: "codex"
+  defp harness("quota_api"), do: "copilot"
+
+  defp timing(state, "usage_api", :every), do: state.claude_api_every
+  defp timing(state, "usage_api", :floor), do: state.claude_api_floor
+  defp timing(state, "app_server", :every), do: state.codex_every
+  defp timing(state, "app_server", :floor), do: state.codex_floor
+  defp timing(state, "quota_api", :every), do: state.copilot_every
+  defp timing(state, "quota_api", :floor), do: state.copilot_floor
+
+  defp copilot_options(options) when is_list(options), do: options
+  defp copilot_options(_options), do: []
 
   @doc """
   Asks Anthropic's endpoint once and, when it answers 429 with a
@@ -281,6 +309,11 @@ defmodule Joseph.Usage.Collector do
       with {:ok, answer} <- AppServer.read(server),
            do: Codex.rate_limits(answer, DateTime.utc_now())
     end)
+  end
+
+  @doc "Asks Copilot's headless server. Options as `Joseph.Usage.Copilot.fetch/1`."
+  def collect_copilot(opts \\ []) do
+    collect("copilot", "quota_api", fn -> Copilot.fetch(opts) end)
   end
 
   @doc false

@@ -62,12 +62,16 @@ defmodule Joseph.Sessions.Server do
   someone decides, the agent's turn ends or the request times out. The
   callers that are waiting are held by the process and not by the
   database, so after a restart any request still open in the log is marked
-  as expired.
+  as expired. A request with `"screen" => true` stands for a prompt on the
+  agent's screen (GitHub Copilot's), and once decided its answer is typed
+  there too (`Joseph.Harness.answer_prompt/3`).
   """
 
   use GenServer, restart: :transient
 
   import Ecto.Query
+
+  require Logger
 
   alias Joseph.Harness
   alias Joseph.Preferences
@@ -172,7 +176,8 @@ defmodule Joseph.Sessions.Server do
         end)
 
       timer = Process.send_after(self(), {:permission_timeout, event.seq}, permission_timeout())
-      {:noreply, put_in(state.permissions[event.seq], %{from: from, timer: timer})}
+      waiting = %{from: from, timer: timer, request: request}
+      {:noreply, put_in(state.permissions[event.seq], waiting)}
     end
   end
 
@@ -184,6 +189,8 @@ defmodule Joseph.Sessions.Server do
         device: meta[:device],
         payload: Map.put(decision, :request, request)
       }
+
+      answer_on_screen(state, state.permissions[request], decision)
 
       # The turn carries on, so input that waited for the answer can go in.
       reply(:ok, state |> close_permission(request, event, {:ok, decision}) |> maybe_deliver())
@@ -1810,6 +1817,22 @@ defmodule Joseph.Sessions.Server do
     GenServer.reply(waiting.from, answer)
     state
   end
+
+  # A prompt on the agent's screen that the harness turned into a request
+  # is answered there too; the hook that asked only waits for the answer.
+  defp answer_on_screen(state, %{request: %{"screen" => true} = request}, decision) do
+    decision = for {key, value} <- decision, into: %{}, do: {to_string(key), value}
+
+    case Harness.answer_prompt(state.session, request, decision) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning("A permission prompt could not be answered on screen (#{inspect(reason)})")
+    end
+  end
+
+  defp answer_on_screen(_state, _waiting, _decision), do: :ok
 
   defp expire_permission(state, request, reason) do
     close_permission(state, request, expired_event(request, reason), {:error, :expired})
