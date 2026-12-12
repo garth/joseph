@@ -79,6 +79,7 @@ defmodule JosephWeb.WidgetsComponent do
        marks: nil,
        unseen: false,
        now: DateTime.utc_now(),
+       zone: "Etc/UTC",
        timer: nil
      )}
   end
@@ -139,8 +140,13 @@ defmodule JosephWeb.WidgetsComponent do
     |> put_marks(marks)
   end
 
-  defp load(socket),
-    do: assign(socket, widgets: Widgets.list(), now: DateTime.utc_now())
+  defp load(socket) do
+    assign(socket,
+      widgets: Widgets.list(),
+      now: DateTime.utc_now(),
+      zone: elem(Joseph.Schedules.Zone.of_user(), 0)
+    )
+  end
 
   defp put_marks(socket, nil), do: socket
 
@@ -252,6 +258,7 @@ defmodule JosephWeb.WidgetsComponent do
                 :for={widget <- @widgets}
                 widget={widget}
                 now={@now}
+                zone={@zone}
                 fresh={fresh?(widget, @looked_at)}
               />
             </div>

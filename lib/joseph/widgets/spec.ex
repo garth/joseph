@@ -11,7 +11,9 @@ defmodule Joseph.Widgets.Spec do
   disagree.
 
   Wherever a node takes a value, it takes a literal of the right type or a
-  binding to a declared slot, `{"$value": "eaten"}`. Nothing else is
+  binding to a declared slot, `{"$value": "eaten"}`. A number may also be
+  bound to the latest point of a declared series, `{"$series": "weight"}`,
+  and a chart or sparkline draws series bound so. Nothing else is
   allowed: an unknown key, an unknown type, a binding to a slot that is not
   declared or is of the wrong type, or a string over its length is a
   problem, reported with its JSON path. No field takes HTML, CSS, a class
@@ -53,6 +55,8 @@ defmodule Joseph.Widgets.Spec do
 
   @max_children 20
   @max_slots 50
+  @max_series 20
+  @max_chart_series 6
   @max_string 500
   @max_markdown 8 * 1024
 
@@ -65,6 +69,13 @@ defmodule Joseph.Widgets.Spec do
   #   :currency          an ISO 4217 code
   #   :tones             a map from a value to a tone
   #   :thresholds        [{"at": fraction, "tone": tone}]
+  #   :duration          a length of time such as 30d
+  #   :series            a binding to a declared series, {"$series": name}
+  #   :delta             a number, as {:value, ["number"]}, or the change in a
+  #                      series over a length of time: {"series": name, "over": "7d"}
+  #   :chart_series      [{"series": name, "label": text, "line": solid | dashed}]
+  #   :references        [{"value": number, "label": text}]
+  #   :axis              {"min": number, "max": number, "unit": text}
   @label {:text, 60}
   @unit {:text, 16}
 
@@ -100,7 +111,7 @@ defmodule Joseph.Widgets.Spec do
         "decimals" => {:integer, 0, 6},
         "currency" => :currency,
         "unit" => @unit,
-        "delta" => {:value, ~w(number)},
+        "delta" => :delta,
         "good" => {:enum, ~w(up down)}
       }
     },
@@ -141,6 +152,44 @@ defmodule Joseph.Widgets.Spec do
         "label" => @label,
         "style" => {:enum, ~w(relative absolute countdown)}
       }
+    },
+    "sparkline" => %{
+      required: ["series"],
+      doc:
+        "A small line of a series' recent points, with the latest value beside it when " <>
+          "show_last is true, and a dashed line at target.",
+      fields: %{
+        "series" => :series,
+        "label" => @label,
+        "window" => :duration,
+        "show_last" => {:enum, [true, false]},
+        "target" => {:value, ~w(number)},
+        "format" => {:enum, @formats},
+        "decimals" => {:integer, 0, 6},
+        "currency" => :currency,
+        "unit" => @unit
+      }
+    },
+    "chart" => %{
+      required: ["series"],
+      doc:
+        "A chart of up to #{@max_chart_series} series over time, as lines or bars. window " <>
+          "keeps the points from that long before now (a point either side is kept so a " <>
+          "line runs to the edge). A series drawn dashed suits a target trend: two points, " <>
+          "the start and the goal. reference draws a horizontal line at a value, such as " <>
+          "a daily target.",
+      fields: %{
+        "series" => :chart_series,
+        "kind" => {:enum, ~w(line bar)},
+        "label" => @label,
+        "window" => :duration,
+        "y" => :axis,
+        "reference" => :references,
+        "format" => {:enum, @formats},
+        "decimals" => {:integer, 0, 6},
+        "currency" => :currency,
+        "unit" => @unit
+      }
     }
   }
 
@@ -160,6 +209,7 @@ defmodule Joseph.Widgets.Spec do
   def icons, do: @icons
   def tones, do: @tones
   def max_markdown, do: @max_markdown
+  def max_series, do: @max_series
 
   @doc "Whether `id` may name a widget."
   def id?(id) when is_binary(id), do: Regex.match?(@id, id)
@@ -226,7 +276,7 @@ defmodule Joseph.Widgets.Spec do
          spec
          |> Map.take(Map.keys(@top))
          |> Map.put_new("size", "half")
-         |> Map.put("data", %{"values" => slots})}
+         |> Map.put("data", %{"values" => slots.values, "series" => slots.series})}
       else
         {:error, problems}
       end
@@ -281,6 +331,107 @@ defmodule Joseph.Widgets.Spec do
 
   defp normal(value, _type), do: value
 
+  @max_points 50_000
+
+  @doc """
+  Checks points for the series `declared` (a map from name to its unit and
+  label), as `%{"weight" => [%{"t" => time, "v" => number}]}`. A time is an
+  ISO 8601 instant with an offset, or a date, which is the start of that
+  day in `zone`. Returns `{:ok, %{name => [{%DateTime{}, number}]}}`, each
+  list sorted by time with only the last point given for a time, or
+  `{:error, problems}`.
+  """
+  def validate_points(series, declared, zone) when is_map(series) do
+    {points, problems} =
+      Enum.reduce(series, {%{}, []}, fn {name, list}, {points, problems} ->
+        path = "/series/" <> to_string(name)
+
+        cond do
+          not Map.has_key?(declared, name) ->
+            {points,
+             problems ++
+               [
+                 problem(
+                   path,
+                   "the widget declares no series #{inspect(name)}#{choices(declared)}"
+                 )
+               ]}
+
+          not is_list(list) ->
+            {points, problems ++ [problem(path, ~s(expected a list of {"t": time, "v": number}))]}
+
+          length(list) > @max_points ->
+            {points, problems ++ [problem(path, "at most #{@max_points} points in one call")]}
+
+          true ->
+            {good, bad} =
+              list
+              |> Enum.with_index()
+              |> Enum.map(fn {point, i} -> point(point, "#{path}/#{i}", zone) end)
+              |> Enum.split_with(&match?({:ok, _}, &1))
+
+            {Map.put(points, name, good |> Enum.map(&elem(&1, 1)) |> tidy()),
+             problems ++ Enum.map(bad, &elem(&1, 1))}
+        end
+      end)
+
+    if problems == [], do: {:ok, points}, else: {:error, Enum.take(problems, 20)}
+  end
+
+  def validate_points(_series, _declared, _zone),
+    do: {:error, [problem("/series", "series must be an object of name to points")]}
+
+  defp point(%{"t" => t, "v" => v} = point, path, zone) when is_number(v) do
+    cond do
+      map_size(point) != 2 ->
+        {:error, problem(path, "a point has t and v alone")}
+
+      at = instant(t, zone) ->
+        {:ok, {at, v}}
+
+      true ->
+        {:error,
+         problem(path <> "/t", "expected a date such as 2026-12-11 or an instant with an offset")}
+    end
+  end
+
+  defp point(_point, path, _zone),
+    do: {:error, problem(path, ~s(expected {"t": a date or instant, "v": a number}))}
+
+  @doc """
+  The instant a point's time names: an instant with an offset, in UTC to
+  the second, or a date as the start of that day in `zone`. `nil` for
+  anything else.
+  """
+  def instant(text, zone) when is_binary(text) do
+    case DateTime.from_iso8601(text) do
+      {:ok, at, _offset} ->
+        DateTime.truncate(at, :second)
+
+      _ ->
+        case Date.from_iso8601(text) do
+          {:ok, date} ->
+            date
+            |> NaiveDateTime.new!(~T[00:00:00])
+            |> Joseph.Schedules.Zone.instants(zone)
+            |> hd()
+
+          _ ->
+            nil
+        end
+    end
+  end
+
+  def instant(_text, _zone), do: nil
+
+  @doc "Points sorted by time, with the last one given for each time kept."
+  def tidy(points) do
+    points
+    |> Enum.reverse()
+    |> Enum.uniq_by(fn {at, _v} -> DateTime.to_unix(at) end)
+    |> Enum.sort_by(fn {at, _v} -> DateTime.to_unix(at) end)
+  end
+
   @doc "Whether `value` is a literal of the value type `type`."
   def literal?(value, "number"), do: is_number(value)
 
@@ -297,16 +448,28 @@ defmodule Joseph.Widgets.Spec do
 
   # The slots a spec declares, as far as they are well formed. A bad one
   # is reported by check_top(:data, ...).
-  defp declared(%{"values" => %{} = values}) do
-    for {name, type} <- values,
-        is_binary(name),
-        Regex.match?(@slot, name),
-        type in @value_types,
-        into: %{},
-        do: {name, type}
+  defp declared(%{} = data) do
+    values =
+      for {name, type} <- map_or_empty(data["values"]),
+          Regex.match?(@slot, name),
+          type in @value_types,
+          into: %{},
+          do: {name, type}
+
+    series =
+      for {name, about} <- map_or_empty(data["series"]),
+          Regex.match?(@slot, name),
+          is_map(about),
+          into: %{},
+          do: {name, Map.take(about, ["unit", "label"])}
+
+    %{values: values, series: series}
   end
 
-  defp declared(_data), do: %{}
+  defp declared(_data), do: %{values: %{}, series: %{}}
+
+  defp map_or_empty(%{} = map), do: map
+  defp map_or_empty(_other), do: %{}
 
   defp check_top({:text, max}, value, path, _slots), do: text(value, max, path)
   defp check_top({:enum, choices}, value, path, _slots), do: enum(value, choices, path)
@@ -324,7 +487,8 @@ defmodule Joseph.Widgets.Spec do
   end
 
   defp check_top(:data, %{} = data, path, _slots) do
-    unknown_keys(data, ["values"], path) ++
+    unknown_keys(data, ["values", "series"], path) ++
+      check_series_declared(data["series"], path <> "/series") ++
       case data["values"] do
         nil ->
           []
@@ -399,6 +563,8 @@ defmodule Joseph.Widgets.Spec do
     do: [problem(path, "expected a list of nodes")]
 
   defp check_field({:value, types}, %{"$value" => name} = binding, path, slots) do
+    values = slots.values
+
     cond do
       map_size(binding) != 1 ->
         [problem(path, "a binding has $value alone")]
@@ -406,14 +572,14 @@ defmodule Joseph.Widgets.Spec do
       not is_binary(name) ->
         [problem(path <> "/$value", "expected the name of a declared value")]
 
-      not Map.has_key?(slots, name) ->
-        [problem(path <> "/$value", "unknown value #{inspect(name)}#{choices(slots)}")]
+      not Map.has_key?(values, name) ->
+        [problem(path <> "/$value", "unknown value #{inspect(name)}#{choices(values)}")]
 
-      slots[name] not in types ->
+      values[name] not in types ->
         [
           problem(
             path <> "/$value",
-            "the value #{name} is #{article(slots[name])}, and this takes " <>
+            "the value #{name} is #{article(values[name])}, and this takes " <>
               Enum.map_join(types, " or ", &article/1)
           )
         ]
@@ -421,6 +587,15 @@ defmodule Joseph.Widgets.Spec do
       true ->
         []
     end
+  end
+
+  # A number may be the latest point of a series.
+  defp check_field({:value, types}, %{"$series" => _} = binding, path, slots) do
+    if "number" in types,
+      do: check_field(:series, binding, path, slots),
+      else: [
+        problem(path, "this takes #{Enum.map_join(types, " or ", &article/1)}, not a series")
+      ]
   end
 
   defp check_field({:value, types}, value, path, _slots) do
@@ -437,6 +612,91 @@ defmodule Joseph.Widgets.Spec do
 
   defp check_field({:text, max}, value, path, _slots), do: text(value, max, path)
   defp check_field({:enum, choices}, value, path, _slots), do: enum(value, choices, path)
+  defp check_field(:duration, value, path, slots), do: check_top(:duration, value, path, slots)
+
+  defp check_field(:series, %{"$series" => name} = binding, path, slots)
+       when map_size(binding) == 1 do
+    series_name(name, path <> "/$series", slots)
+  end
+
+  defp check_field(:series, _binding, path, _slots),
+    do: [
+      problem(path, ~s(expected a binding to a declared series, such as {"$series": "weight"}))
+    ]
+
+  defp check_field(:delta, %{"series" => name, "over" => over} = delta, path, slots) do
+    unknown_keys(delta, ["series", "over"], path) ++
+      series_name(name, path <> "/series", slots) ++
+      check_top(:duration, over, path <> "/over", slots)
+  end
+
+  defp check_field(:delta, %{"series" => _} = delta, path, _slots),
+    do: required(delta, ["over"], path)
+
+  defp check_field(:delta, value, path, slots),
+    do: check_field({:value, ~w(number)}, value, path, slots)
+
+  defp check_field(:chart_series, list, path, slots)
+       when is_list(list) and list != [] and length(list) <= @max_chart_series do
+    list
+    |> Enum.with_index()
+    |> Enum.flat_map(fn
+      {%{"series" => name} = item, i} ->
+        item_path = "#{path}/#{i}"
+
+        unknown_keys(item, ["series", "label", "line"], item_path) ++
+          series_name(name, item_path <> "/series", slots) ++
+          if(Map.has_key?(item, "label"),
+            do: text(item["label"], 40, item_path <> "/label"),
+            else: []
+          ) ++
+          if(Map.has_key?(item, "line"),
+            do: enum(item["line"], ~w(solid dashed), item_path <> "/line"),
+            else: []
+          )
+
+      {_item, i} ->
+        [problem("#{path}/#{i}", ~s(expected {"series": a declared series, "label": text}))]
+    end)
+  end
+
+  defp check_field(:chart_series, _list, path, _slots),
+    do: [problem(path, "expected a list of 1 to #{@max_chart_series} series")]
+
+  defp check_field(:references, list, path, slots) when is_list(list) and length(list) <= 4 do
+    list
+    |> Enum.with_index()
+    |> Enum.flat_map(fn
+      {%{"value" => value} = item, i} ->
+        item_path = "#{path}/#{i}"
+
+        unknown_keys(item, ["value", "label"], item_path) ++
+          check_field({:value, ~w(number)}, value, item_path <> "/value", slots) ++
+          if(Map.has_key?(item, "label"),
+            do: text(item["label"], 40, item_path <> "/label"),
+            else: []
+          )
+
+      {_item, i} ->
+        [problem("#{path}/#{i}", ~s(expected {"value": a number, "label": text}))]
+    end)
+  end
+
+  defp check_field(:references, _list, path, _slots),
+    do: [problem(path, "expected a list of at most 4 lines")]
+
+  defp check_field(:axis, %{} = axis, path, slots) do
+    unknown_keys(axis, ["min", "max", "unit"], path) ++
+      Enum.flat_map(["min", "max"], fn key ->
+        if Map.has_key?(axis, key),
+          do: check_field({:value, ~w(number)}, axis[key], path <> "/" <> key, slots),
+          else: []
+      end) ++
+      if(Map.has_key?(axis, "unit"), do: text(axis["unit"], 16, path <> "/unit"), else: [])
+  end
+
+  defp check_field(:axis, _axis, path, _slots),
+    do: [problem(path, ~s(expected {"min": a number, "max": a number, "unit": text}))]
 
   defp check_field({:integer, min, max}, value, path, _slots) do
     if is_integer(value) and value in min..max,
@@ -520,6 +780,58 @@ defmodule Joseph.Widgets.Spec do
     for key <- keys, not Map.has_key?(map, key), do: problem(path <> "/" <> key, "is required")
   end
 
+  defp series_name(name, path, slots) do
+    cond do
+      not is_binary(name) ->
+        [problem(path, "expected the name of a declared series")]
+
+      Map.has_key?(slots.series, name) ->
+        []
+
+      true ->
+        [problem(path, "unknown series #{inspect(name)}#{choices(slots.series)}")]
+    end
+  end
+
+  defp check_series_declared(nil, _path), do: []
+
+  defp check_series_declared(%{} = series, path) when map_size(series) > @max_series,
+    do: [problem(path, "at most #{@max_series} series may be declared")]
+
+  defp check_series_declared(%{} = series, path) do
+    Enum.flat_map(series, fn {name, about} ->
+      item_path = path <> "/" <> name
+
+      cond do
+        not Regex.match?(@slot, name) ->
+          [
+            problem(
+              item_path,
+              "a series' name is a lower-case letter, then letters, digits and _, " <>
+                "at most 32 characters"
+            )
+          ]
+
+        not is_map(about) ->
+          [problem(item_path, ~s(expected an object such as {"unit": "kg"}))]
+
+        true ->
+          unknown_keys(about, ["unit", "label"], item_path) ++
+            if(Map.has_key?(about, "unit"),
+              do: text(about["unit"], 16, item_path <> "/unit"),
+              else: []
+            ) ++
+            if(Map.has_key?(about, "label"),
+              do: text(about["label"], 40, item_path <> "/label"),
+              else: []
+            )
+      end
+    end)
+  end
+
+  defp check_series_declared(_series, path),
+    do: [problem(path, ~s(expected an object of name to {"unit": text, "label": text}))]
+
   defp count_nodes(%{"type" => _} = node) do
     1 + (node |> children() |> Enum.map(&count_nodes/1) |> Enum.sum())
   end
@@ -589,6 +901,23 @@ defmodule Joseph.Widgets.Spec do
               "propertyNames" => %{"pattern" => "^[a-z][a-z0-9_]{0,31}$"},
               "additionalProperties" => %{"enum" => @value_types},
               "description" => "The values the widget holds, by name, with their types."
+            },
+            "series" => %{
+              "type" => "object",
+              "maxProperties" => @max_series,
+              "propertyNames" => %{"pattern" => "^[a-z][a-z0-9_]{0,31}$"},
+              "additionalProperties" => %{
+                "type" => "object",
+                "additionalProperties" => false,
+                "properties" => %{
+                  "unit" => schema({:text, 16}),
+                  "label" => schema({:text, 40})
+                }
+              },
+              "description" =>
+                "The series of points over time the widget holds, by name, such as " <>
+                  ~s({"weight": {"unit": "kg"}}) <>
+                  ". Points are given with set_widget_data or append_widget_data."
             }
           }
         },
@@ -602,9 +931,35 @@ defmodule Joseph.Widgets.Spec do
             "additionalProperties" => false,
             "required" => ["$value"],
             "properties" => %{"$value" => %{"type" => "string"}}
+          },
+          "series_binding" => %{
+            "type" => "object",
+            "additionalProperties" => false,
+            "required" => ["$series"],
+            "properties" => %{"$series" => %{"type" => "string"}}
           }
         }
         |> Map.merge(Map.new(@nodes, fn {type, node} -> {type, node_schema(type, node)} end))
+    }
+  end
+
+  @doc "The JSON Schema of the points given to set_widget_data and append_widget_data."
+  def points_schema do
+    %{
+      "type" => "object",
+      "description" =>
+        "Points by series name, each series one the spec declares. A point's t is a date " <>
+          "(2026-12-11, the start of that day in the widget's time zone) or an instant with " <>
+          "an offset; v is a number. A point at a time the series already has replaces it.",
+      "additionalProperties" => %{
+        "type" => "array",
+        "items" => %{
+          "type" => "object",
+          "additionalProperties" => false,
+          "required" => ["t", "v"],
+          "properties" => %{"t" => %{"type" => "string"}, "v" => %{"type" => "number"}}
+        }
+      }
     }
   end
 
@@ -637,7 +992,74 @@ defmodule Joseph.Widgets.Spec do
     do: %{"type" => "array", "maxItems" => @max_children, "items" => %{"$ref" => "#/$defs/node"}}
 
   defp schema({:value, types}) do
-    %{"anyOf" => Enum.map(types, &literal_schema/1) ++ [%{"$ref" => "#/$defs/binding"}]}
+    series = if "number" in types, do: [%{"$ref" => "#/$defs/series_binding"}], else: []
+
+    %{
+      "anyOf" => Enum.map(types, &literal_schema/1) ++ [%{"$ref" => "#/$defs/binding"} | series]
+    }
+  end
+
+  defp schema(:duration),
+    do: %{"type" => "string", "pattern" => "^[1-9][0-9]{0,3}[smhdw]$"}
+
+  defp schema(:series), do: %{"$ref" => "#/$defs/series_binding"}
+
+  defp schema(:delta) do
+    %{
+      "anyOf" => [
+        schema({:value, ~w(number)}),
+        %{
+          "type" => "object",
+          "additionalProperties" => false,
+          "required" => ["series", "over"],
+          "properties" => %{"series" => %{"type" => "string"}, "over" => schema(:duration)},
+          "description" => "The change in a series since its point nearest that long ago."
+        }
+      ]
+    }
+  end
+
+  defp schema(:chart_series) do
+    %{
+      "type" => "array",
+      "minItems" => 1,
+      "maxItems" => @max_chart_series,
+      "items" => %{
+        "type" => "object",
+        "additionalProperties" => false,
+        "required" => ["series"],
+        "properties" => %{
+          "series" => %{"type" => "string", "description" => "A declared series."},
+          "label" => schema({:text, 40}),
+          "line" => schema({:enum, ~w(solid dashed)})
+        }
+      }
+    }
+  end
+
+  defp schema(:references) do
+    %{
+      "type" => "array",
+      "maxItems" => 4,
+      "items" => %{
+        "type" => "object",
+        "additionalProperties" => false,
+        "required" => ["value"],
+        "properties" => %{"value" => schema({:value, ~w(number)}), "label" => schema({:text, 40})}
+      }
+    }
+  end
+
+  defp schema(:axis) do
+    %{
+      "type" => "object",
+      "additionalProperties" => false,
+      "properties" => %{
+        "min" => schema({:value, ~w(number)}),
+        "max" => schema({:value, ~w(number)}),
+        "unit" => schema({:text, 16})
+      }
+    }
   end
 
   defp schema({:text, max}), do: %{"type" => "string", "maxLength" => max}

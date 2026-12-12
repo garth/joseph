@@ -20,7 +20,7 @@ defmodule Joseph.MCP.WidgetToolsTest do
   }
 
   @names ~w(widget_schema create_widget update_widget delete_widget restore_widget
-            set_widget_data list_widgets get_widget)
+            set_widget_data append_widget_data remove_widget_data list_widgets get_widget)
 
   setup do
     stop_sessions_on_exit()
@@ -161,6 +161,56 @@ defmodule Joseph.MCP.WidgetToolsTest do
     {:ok, _} = call(c, "create_widget", %{"id" => "ci", "spec" => @spec_json})
     assert {:ok, %{"moved_to" => ".deleted/ci-" <> _}} = call(c, "delete_widget", %{"id" => "ci"})
     assert {:ok, %{"version" => 2}} = call(c, "restore_widget", %{"id" => "ci"})
+  end
+
+  test "series are appended, read and removed", %{coordinator: c} do
+    spec = put_in(@spec_json, ["data", "series"], %{"minutes" => %{"unit" => "min"}})
+    {:ok, _} = call(c, "create_widget", %{"id" => "ci", "spec" => spec})
+
+    assert {:ok, %{"series" => %{"minutes" => %{"points" => 2}}, "series_limit" => 1_048_576}} =
+             call(c, "append_widget_data", %{
+               "id" => "ci",
+               "values" => %{"state" => "passing"},
+               "series" => %{
+                 "minutes" => [
+                   %{"t" => "2026-12-10T10:00:00Z", "v" => 7},
+                   %{"t" => "2026-12-11T10:00:00Z", "v" => 9}
+                 ]
+               },
+               "key" => "a1"
+             })
+
+    assert {:ok, %{"series" => %{"minutes" => summary}}} = call(c, "get_widget", %{"id" => "ci"})
+
+    assert summary == %{
+             "count" => 2,
+             "first" => %{"t" => "2026-12-10T10:00:00Z", "v" => 7},
+             "last" => %{"t" => "2026-12-11T10:00:00Z", "v" => 9}
+           }
+
+    assert {:ok, %{"series" => %{"minutes" => %{"points" => [%{"v" => 9}]}}}} =
+             call(c, "get_widget", %{
+               "id" => "ci",
+               "data" => "full",
+               "since" => "2026-12-11T00:00:00Z"
+             })
+
+    assert {:ok, %{"series" => %{"minutes" => %{"points" => 1}}}} =
+             call(c, "remove_widget_data", %{
+               "id" => "ci",
+               "series" => [%{"name" => "minutes", "to" => "2026-12-10T23:00:00Z"}]
+             })
+
+    assert {:error, message} =
+             call(c, "append_widget_data", %{"id" => "ci", "series" => %{"mins" => []}})
+
+    assert message =~ "/series/mins: the widget declares no series \"mins\"; it has: minutes"
+
+    ops =
+      for %{type: "widget_changed", payload: p} <- Sessions.list_events(c.id),
+          do: p["op"] || p[:op]
+
+    assert ops == ["create", "append_data", "remove_data"]
   end
 
   test "the schema tool gives the schema and examples", %{coordinator: c} do

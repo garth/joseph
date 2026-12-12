@@ -34,6 +34,10 @@ The screenshots below come from a development server filled with made-up demo da
 
 *Memory. What Joseph has learnt about you and your repositories is kept in the vault as one Markdown file per fact, and this page lists, edits and deletes them.*
 
+![The widgets overlay over the dashboard: a fitness tracker with today's calories, weight against a dashed target trend and a status, two weeks of calories as bars, the website's CI and a countdown to a holiday](docs/screenshots/widgets.webp)
+
+*Widgets. Ask Joseph for a card that keeps a figure in view, and it builds one from a fixed set of parts: figures, bars, statuses, times, Markdown and charts. Tasks and schedules keep the figures up to date. The button in the header opens them on any page and shows a dot while something has changed since you last looked.*
+
 <table>
   <tr>
     <td width="70%"><img src="docs/screenshots/history-conversation.webp" alt="An earlier conversation on the History page, read-only, with Joseph's question and the answer the user chose"></td>
@@ -81,6 +85,7 @@ The first part of Phase 2 (everyday use) is built too:
 - Schedules: files in the vault that the server reads, checks and fires. Joseph makes them from what you say ("every weekday at 07:30"), in the time zone your browser reports, and a schedule keeps its zone through daylight-saving changes. A page in the app lists them
 - Memory: what Joseph learns about you and about each repository, one Markdown file per fact in the vault, given to Joseph at the start of each conversation and, for a repository, to the tasks that work on it. Workers can suggest entries when they finish. The Memory page lists, edits and deletes them, and imports a Claude Code memory folder
 - A history of every conversation with Joseph. A reset ends the conversation in use and keeps it; the History page lists, searches and shows them, and Joseph is told which conversation came before its own and can read and search them all with its tools
+- Widgets (the first phase of [#104](https://github.com/garth/joseph/issues/104)): cards that Joseph builds from a fixed set of parts and keeps up to date from what tasks report, with figures, bars, statuses, times, Markdown, sparklines and charts. They are files in the vault, shown in an overlay that a header button opens, with a dot on the button while a change has not been seen. Tasks asking for changes themselves, rearranging and input come in later phases ([widgets-plan.md](docs/widgets-plan.md))
 
 Dictation is built too, and is off unless the host turns it on: a microphone in the message box, speech to text on the server with Whisper, best on a GPU, live text while you speak, and a pass that puts misheard names right. [docs/dictation.md](docs/dictation.md) has how it works and the hardware it needs.
 

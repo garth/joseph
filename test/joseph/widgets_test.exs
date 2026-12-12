@@ -36,7 +36,11 @@ defmodule Joseph.WidgetsTest do
     test "a good spec passes, with size filled in" do
       assert {:ok, spec} = Spec.validate(@calories)
       assert spec["size"] == "half"
-      assert spec["data"] == %{"values" => %{"eaten" => "number", "target" => "number"}}
+
+      assert spec["data"] == %{
+               "values" => %{"eaten" => "number", "target" => "number"},
+               "series" => %{}
+             }
     end
 
     test "unknown keys, types and icons are refused with their paths" do
@@ -102,7 +106,9 @@ defmodule Joseph.WidgetsTest do
 
     test "the JSON Schema names every node type and their fields" do
       schema = Spec.json_schema()
-      assert Map.keys(schema["$defs"]) -- ["node", "binding"] == Spec.node_types()
+
+      assert Map.keys(schema["$defs"]) -- ["node", "binding", "series_binding"] ==
+               Spec.node_types()
 
       assert schema["$defs"]["progress"]["properties"]["show"] == %{
                "enum" => ["value", "percent", "remaining"]
