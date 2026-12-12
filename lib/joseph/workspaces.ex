@@ -162,7 +162,7 @@ defmodule Joseph.Workspaces do
         "branch" ->
           with {:ok, branch} <- branch(spec[:branch], opts[:name]) do
             case live_worktree(repo, branch) do
-              %Workspace{} = workspace -> {:ok, workspace}
+              %Workspace{} = workspace -> reuse_worktree(source, workspace)
               nil -> add_worktree(source, repo, branch)
             end
           end
@@ -208,12 +208,26 @@ defmodule Joseph.Workspaces do
   def promote(%Workspace{type: "scratch"} = workspace, name) when is_binary(name) do
     with {:ok, vault_path, path} <- named_path(name) do
       Vault.locked(:workspaces, fn ->
-        cond do
-          active_session(workspace) != nil -> {:error, :workspace_in_use}
-          overlapping(vault_path) != nil -> {:error, {:name_taken, name}}
-          match?({:ok, _}, File.lstat(path)) -> {:error, {:name_taken, name}}
-          true -> move_into_vault(workspace, name, vault_path, path)
-        end
+        # The clean-up may be removing the area at this moment, from a copy
+        # of the row it read before; the row is read again under the lock
+        # that removal takes too, so one of them finds the other's work done.
+        locked(workspace, fn ->
+          case get(workspace.id) do
+            %Workspace{removed_at: nil, type: "scratch"} = workspace ->
+              cond do
+                active_session(workspace) != nil -> {:error, :workspace_in_use}
+                overlapping(vault_path) != nil -> {:error, {:name_taken, name}}
+                match?({:ok, _}, File.lstat(path)) -> {:error, {:name_taken, name}}
+                true -> move_into_vault(workspace, name, vault_path, path)
+              end
+
+            %Workspace{removed_at: nil, type: type} ->
+              {:error, {:not_scratch, type}}
+
+            _removed ->
+              {:error, :workspace_removed}
+          end
+        end)
       end)
     end
   end
@@ -317,23 +331,86 @@ defmodule Joseph.Workspaces do
   is left alone. A worktree with changes that are not committed is kept,
   with git's message as the reason.
   """
-  def release(%Workspace{removed_at: removed_at}) when removed_at != nil,
+  def release(%Workspace{} = workspace) do
+    # `workspace` may be a copy read some time ago: since then the area may
+    # have been promoted to a named workspace, or a new task may have
+    # taken the worktree (`occupy/2`). Under the lock the row and the
+    # sessions that hold it are as they are now, and stay so until the
+    # directory is gone.
+    locked(workspace, fn ->
+      case get(workspace.id) do
+        nil -> {:kept, :already_removed}
+        workspace -> release_now(workspace)
+      end
+    end)
+  end
+
+  defp release_now(%Workspace{removed_at: removed_at}) when removed_at != nil,
     do: {:kept, :already_removed}
 
-  def release(%Workspace{type: "named"}), do: {:kept, :named}
+  defp release_now(%Workspace{type: "named"}), do: {:kept, :named}
 
   # The direct lane's checkout is for the next task too.
-  def release(%Workspace{lane: "direct"}), do: {:kept, :direct}
+  defp release_now(%Workspace{lane: "direct"}), do: {:kept, :direct}
 
-  def release(%Workspace{} = workspace) do
-    in_use? =
-      Repo.exists?(
-        from s in Session,
-          where: s.workspace_id == ^workspace.id,
-          where: s.status != "archived" or is_nil(s.cleaned_up_at)
+  defp release_now(%Workspace{} = workspace) do
+    if in_use?(workspace), do: {:kept, :in_use}, else: remove(workspace)
+  end
+
+  @doc """
+  Whether a session still uses the workspace: one that is not archived, or
+  an archived one whose files are kept for the grace period after its
+  archive (`cleaned_up_at` not yet set).
+  """
+  def in_use?(%Workspace{id: id}) do
+    Repo.exists?(
+      from s in Session,
+        where: s.workspace_id == ^id,
+        where: s.status != "archived" or is_nil(s.cleaned_up_at)
+    )
+  end
+
+  @doc """
+  Runs `fun` with the workspace as it is now, while nothing can remove or
+  promote it, and returns what `fun` returns. A task that is given a
+  workspace that already exists is created in it this way, so that the
+  clean-up, which counts the sessions that hold a workspace before it
+  removes the directory, either sees the new task or has finished first.
+  Returns `{:error, :workspace_removed}`, without calling `fun`, when the
+  workspace has been removed since it was read.
+  """
+  def occupy(%Workspace{} = workspace, fun) when is_function(fun, 1) do
+    locked(workspace, fn ->
+      case get(workspace.id) do
+        %Workspace{removed_at: nil} = workspace -> fun.(workspace)
+        _removed -> {:error, :workspace_removed}
+      end
+    end)
+  end
+
+  # One lock for each workspace, for whatever reads who holds it, takes
+  # it, moves it or removes it. It is taken again freely by the process
+  # that holds it, since `:global` would let it go at the inner exit.
+  defp locked(%Workspace{id: id}, fun) do
+    key = {__MODULE__, :locked, id}
+
+    if Process.get(key) do
+      fun.()
+    else
+      :global.trans(
+        {{__MODULE__, id}, self()},
+        fn ->
+          Process.put(key, true)
+
+          try do
+            fun.()
+          after
+            Process.delete(key)
+          end
+        end,
+        [node()]
       )
-
-    if in_use?, do: {:kept, :in_use}, else: remove(workspace)
+    end
   end
 
   @doc """
@@ -351,7 +428,7 @@ defmodule Joseph.Workspaces do
 
     for workspace <- scratch, expired?(workspace, now), reduce: [] do
       removed ->
-        case remove(workspace) do
+        case remove_expired(workspace, now) do
           {:removed, workspace} ->
             note_removal(workspace, "scratch_ttl")
             [workspace | removed]
@@ -384,6 +461,19 @@ defmodule Joseph.Workspaces do
 
   defp ever_used?(workspace) do
     Repo.exists?(from s in Session, where: s.workspace_id == ^workspace.id)
+  end
+
+  # Looked at again under the lock: the area may have been promoted since.
+  defp remove_expired(workspace, now) do
+    locked(workspace, fn ->
+      case get(workspace.id) do
+        %Workspace{type: "scratch", removed_at: nil} = workspace ->
+          if expired?(workspace, now), do: remove(workspace), else: {:kept, :in_use}
+
+        _other ->
+          {:kept, :already_removed}
+      end
+    end)
   end
 
   defp expired?(%Workspace{ttl: nil}, _now), do: false
@@ -469,6 +559,53 @@ defmodule Joseph.Workspaces do
       })
     end
   end
+
+  # A worktree kept for its branch may have another branch checked out by
+  # now: the task that worked there switched. The row is put right, under
+  # the branch the worktree has, and the branch asked for gets a worktree
+  # of its own. A worktree with no branch checked out cannot be put right
+  # so, and is not used.
+  defp reuse_worktree(source, workspace) do
+    case worktree_branch(workspace) do
+      :ok ->
+        {:ok, workspace}
+
+      {:error, {:worktree_branch, path, branch, nil}} ->
+        {:error, {:worktree_branch, path, branch, nil}}
+
+      {:error, {:worktree_branch, _path, branch, current}} ->
+        relabelled =
+          locked(workspace, fn ->
+            workspace
+            |> Ecto.Changeset.change(branch: current)
+            |> Ecto.Changeset.unique_constraint([:repo, :branch])
+            |> Repo.update()
+          end)
+
+        case relabelled do
+          {:ok, _workspace} -> add_worktree(source, workspace.repo, branch)
+          {:error, _changeset} -> {:error, {:workspace_exists, workspace.repo, current}}
+        end
+    end
+  end
+
+  @doc """
+  Whether a task branch's worktree still has its branch checked out.
+  Returns `:ok`, or `{:error, {:worktree_branch, path, branch, current}}`
+  with the branch the worktree has instead (`nil` for none). Any other
+  workspace, and a worktree whose directory is not there, is `:ok`.
+  """
+  def worktree_branch(%Workspace{type: "repo", removed_at: nil, path: path, branch: branch} = w)
+      when is_binary(branch) and w.lane != "direct" do
+    with true <- File.dir?(path),
+         current when current != branch <- Git.current_branch(path) do
+      {:error, {:worktree_branch, path, branch, current}}
+    else
+      _ -> :ok
+    end
+  end
+
+  def worktree_branch(_workspace), do: :ok
 
   # What a new task branch is cut from: the remote's default branch, as a
   # fetch has just left it, with that branch's name. The listed checkout's
@@ -734,6 +871,17 @@ defmodule Joseph.Workspaces do
     do:
       "#{branch} is the default branch of #{repo}, and a task branch cannot be that. " <>
         "Give another branch, or ask for lane direct to work on #{branch} itself"
+
+  def explain({:worktree_branch, path, branch, nil}),
+    do:
+      "the worktree for #{branch} at #{path} has no branch checked out any more, so the " <>
+        "task was not started there. Ask the user what to do with it, or give the task " <>
+        "another branch"
+
+  def explain({:worktree_branch, path, branch, current}),
+    do:
+      "the worktree for #{branch} at #{path} has #{current} checked out now, so the task " <>
+        "was not started there. Start it again to get a worktree of its own on #{branch}"
 
   def explain({:branch_in_use, repo, branch}),
     do:

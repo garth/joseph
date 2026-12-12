@@ -1051,6 +1051,10 @@ defmodule JosephWeb.DashboardLive do
               <span>Files being removed</span>
             <% :removed -> %>
               <span>Files removed</span>
+            <% :shared -> %>
+              <span>Files kept while another task uses them</span>
+            <% :left -> %>
+              <span>Files not removed yet</span>
           <% end %>
         </p>
         <%!-- What the worker last said of its progress, while the task is open. --%>
@@ -1516,7 +1520,7 @@ defmodule JosephWeb.DashboardLive do
   # The events that change what a task's card shows.
   @task_events ~w(session_created status_changed settings_in_use pr_recorded
                   stopped_without_report stalled stall_over turn_failed blocked progress
-                  files_removed)
+                  files_removed workspace_kept files_kept)
 
   defp task_event(socket, %{type: type} = event) when type in @task_events do
     case Sessions.get_session(event.session_id) do
@@ -1802,10 +1806,16 @@ defmodule JosephWeb.DashboardLive do
   defp files(%Session{status: "archived"}, %Workspace{type: "named"}), do: nil
   defp files(%Session{status: "archived"}, %Workspace{lane: "direct"}), do: nil
 
-  defp files(%Session{status: "archived"} = session, _workspace) do
+  defp files(%Session{status: "archived"} = session, workspace) do
     case Joseph.Sessions.Cleanup.removal_due(session) do
-      nil ->
+      nil when session.files_removed_at != nil ->
         :removed
+
+      # The grace period is over and something is still there: another
+      # task uses the workspace, or the clean-up could not remove it yet
+      # (a worktree with work that is not committed), and tries again.
+      nil ->
+        if workspace && Workspaces.in_use?(workspace), do: :shared, else: :left
 
       due ->
         if DateTime.compare(due, DateTime.utc_now()) == :gt, do: {:kept, due}, else: :removing

@@ -69,6 +69,20 @@ defmodule Joseph.Tasks do
   `policy_decision` event (for `"ask"`, the caller's log).
   """
   def delegate(%Session{} = caller, %{brief: brief} = attrs) when is_binary(brief) do
+    delegate(caller, attrs, 3)
+  end
+
+  # A workspace that is there when it is looked up can be removed by the
+  # clean-up before the task is created in it (`create_in/2`). The next
+  # try makes a new one.
+  defp delegate(caller, attrs, tries) do
+    case delegate_once(caller, attrs) do
+      {:error, :workspace_removed} when tries > 1 -> delegate(caller, attrs, tries - 1)
+      result -> result
+    end
+  end
+
+  defp delegate_once(caller, %{brief: brief} = attrs) do
     with {:ok, attachments} <- Attachments.fetch_for(caller, attrs[:attachments]),
          {:ok, policy} <- Preferences.policy(),
          settings = settings(attrs, policy),
@@ -224,11 +238,25 @@ defmodule Joseph.Tasks do
   end
 
   # A workspace made for a session that was then not created is removed.
+  # The session is created under the workspace's lock, so the clean-up
+  # cannot remove a kept worktree between finding it and the new task
+  # holding it.
   defp create_in(%Workspace{} = workspace, session_attrs) do
-    with {:error, reason} <-
-           Sessions.create_session(Map.put(session_attrs, :workspace_id, workspace.id)) do
-      Workspaces.release(workspace)
-      {:error, reason}
+    result =
+      Workspaces.occupy(workspace, fn workspace ->
+        Sessions.create_session(Map.put(session_attrs, :workspace_id, workspace.id))
+      end)
+
+    case result do
+      {:error, :workspace_removed} ->
+        result
+
+      {:error, reason} ->
+        Workspaces.release(workspace)
+        {:error, reason}
+
+      ok ->
+        ok
     end
   end
 
