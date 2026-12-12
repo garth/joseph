@@ -80,6 +80,11 @@ defmodule Joseph.Sessions.Session do
     # both back to `nil` unless the files are gone; unarchiving leaves them.
     field :cleaned_up_at, :utc_datetime_usec
     field :files_removed_at, :utc_datetime_usec
+    # The number of a conversation of Joseph's (kind `coordinator`), from
+    # 1, given when it is created (`Joseph.Sessions.create_session/1`), so
+    # that the order of the conversations never depends on the clock.
+    # `nil` for every other session.
+    field :conversation, :integer
 
     timestamps(type: :utc_datetime_usec, inserted_at: :created_at)
   end

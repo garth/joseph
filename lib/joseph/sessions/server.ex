@@ -84,6 +84,11 @@ defmodule Joseph.Sessions.Server do
   @ready ~w(idle waiting_input)
 
   @signals ~w(ready turn_started turn_ended turn_failed notification)
+  # Events that speak to the user.
+  @to_user ~w(user_notified reacted_to_user)
+  # The events a conversation of Joseph's takes once it has ended: the
+  # clean-up of its files after an archive, and nothing from its agent.
+  @after_close ~w(files_removed files_kept workspace_removed workspace_kept)
 
   @closed Session.closed_statuses()
 
@@ -216,11 +221,48 @@ defmodule Joseph.Sessions.Server do
   def handle_call({:append_event, attrs}, _from, state) do
     changeset = Event.changeset(state.session.id, state.next_seq, attrs)
 
-    if changeset.valid? do
-      {event, state} = transact(state, &insert_event!(&1, attrs))
-      reply({:ok, event}, state)
+    cond do
+      not changeset.valid? ->
+        reply({:error, changeset}, state)
+
+      # A session that has closed says nothing more to the user. Joseph's
+      # tools check that the caller is the conversation in use, but a reset
+      # may come between that check and this write, and a message here
+      # would reach the user, and their phone, from a conversation that
+      # has ended.
+      Ecto.Changeset.get_field(changeset, :type) in @to_user and Session.closed?(state.session) ->
+        reply({:error, :conversation_ended}, state)
+
+      # Nor does an ended conversation of Joseph's take anything else from
+      # its agent, whose token still works: a memory change or a policy
+      # decision from a call let in before the reset, or its bridge saying
+      # it reconnected. Its log stays as it ended.
+      state.session.kind == "coordinator" and Session.closed?(state.session) and
+          Ecto.Changeset.get_field(changeset, :type) not in @after_close ->
+        reply({:error, :conversation_ended}, state)
+
+      true ->
+        {event, state} = transact(state, &insert_event!(&1, attrs))
+        reply({:ok, event}, state)
+    end
+  end
+
+  # Runs `fun` here, only while the session is open, and writes the event
+  # it returns, so that nothing can close the session between the change
+  # `fun` makes and its record. `fun` returns `{:ok, result, event_attrs}`
+  # or an error, which is passed back as it is.
+  def handle_call({:while_open, fun}, _from, state) do
+    if Session.closed?(state.session) do
+      reply({:error, :closed}, state)
     else
-      reply({:error, changeset}, state)
+      case guarded(fun) do
+        {:ok, result, attrs} ->
+          {_event, state} = transact(state, &insert_event!(&1, attrs))
+          reply({:ok, result}, state)
+
+        other ->
+          reply(other, state)
+      end
     end
   end
 
@@ -496,6 +538,15 @@ defmodule Joseph.Sessions.Server do
   end
 
   # An archived session has nothing left to do, so its process stops.
+  # A function run in this process must not take the session down with it.
+  defp guarded(fun) do
+    fun.()
+  rescue
+    error -> {:error, {:raised, Exception.message(error)}}
+  catch
+    kind, reason -> {:error, {kind, reason}}
+  end
+
   defp reply(reply, %{session: %Session{status: "archived"}} = state) do
     {:stop, :normal, reply, state}
   end
@@ -730,11 +781,15 @@ defmodule Joseph.Sessions.Server do
   # and sometimes answers in its terminal without it. Nobody reads the
   # terminal, so when its turn ends with nothing said to the user, what it
   # wrote last is passed on in the same form. The harness gives that text
-  # with the signal (Claude Code's `last_assistant_message`).
+  # with the signal (Claude Code's `last_assistant_message`). A conversation
+  # that has ended, as a reset ends one, takes nothing more: its agent may
+  # still finish a turn with the old token, and what it wrote would reach
+  # the user as a message from Joseph.
   defp relay_reply(%{session: %Session{kind: "coordinator"}} = state, %{} = data) do
     text = data["last_assistant_message"]
 
-    if is_binary(text) and String.trim(text) != "" and not said_enough?(state) do
+    if is_binary(text) and String.trim(text) != "" and not Session.closed?(state.session) and
+         in_use?(state.session) and not said_enough?(state) do
       tags = Joseph.Projects.tags(state.session, nil)
 
       {_event, state} =
@@ -759,6 +814,10 @@ defmodule Joseph.Sessions.Server do
   end
 
   defp relay_reply(state, _data), do: state
+
+  # Whether `session` is the conversation in use, the one Joseph's tools
+  # answer, so that no other can speak for Joseph.
+  defp in_use?(%Session{id: id}), do: match?(%Session{id: ^id}, Joseph.Sessions.coordinator())
 
   # What the server does with a signal, once the harness has put it in the
   # server's terms.
