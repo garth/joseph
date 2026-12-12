@@ -117,7 +117,10 @@ defmodule Joseph.Sessions.Server do
           # After a restart the count starts again.
           last_event_at: DateTime.utc_now(),
           # What the last check found the agent waiting at on its screen.
-          screen_waiting: nil
+          screen_waiting: nil,
+          # `:pending` from when the session closes in the middle of a
+          # turn until the signal that ends that turn comes, once.
+          final_turn: nil
         }
 
         schedule_agent_check()
@@ -263,14 +266,15 @@ defmodule Joseph.Sessions.Server do
     reply({:ok, state.session}, state)
   end
 
-  def handle_call({:set_pr_url, url, _meta}, _from, %{session: %{pr_url: url}} = state),
-    do: reply({:ok, state.session}, state)
-
-  # Nothing is recorded for a session that has closed: a completion
-  # repeated after the user archived the task must not add a pull request.
+  # Nothing is recorded for a session that has closed, and it says so even
+  # when it has that address already: a completion repeated after the user
+  # archived the task must not add a pull request, nor be told it did.
   def handle_call({:set_pr_url, _url, _meta}, _from, %{session: session} = state)
       when session.status in @closed,
       do: reply({:error, {:closed, session.status}}, state)
+
+  def handle_call({:set_pr_url, url, _meta}, _from, %{session: %{pr_url: url}} = state),
+    do: reply({:ok, state.session}, state)
 
   def handle_call({:set_pr_url, url, meta}, _from, state) do
     {session, state} =
@@ -812,22 +816,33 @@ defmodule Joseph.Sessions.Server do
   # shown, no notification, no change of status. A turn that ends stops
   # the agent. A task done in one turn completes inside it, and its
   # harness may say what it ran with only in the hook that ends that
-  # turn, so a task that completed, failed or was cancelled still records
-  # that. An archived one does not, and nor does a conversation of
-  # Joseph's that has ended, whose agent may still be finishing a turn.
+  # turn, so a task that completed, failed or was cancelled in the middle
+  # of a turn still records that, from the first such signal only. An
+  # archived one does not, and nor does a conversation of Joseph's that
+  # has ended, whose agent may still be finishing a turn.
   defp closed_signal(state, event, data) do
     cond do
       event not in @signals ->
         reply({:error, {:unknown_signal, event}}, state)
 
       event in ["turn_ended", "turn_failed"] ->
-        state = if last_turn?(state.session), do: note_in_use(state, data), else: state
-        reply(:ok, stop_harness(state))
+        reply(:ok, state |> final_turn(data) |> stop_harness())
 
       true ->
         reply(:ok, state)
     end
   end
+
+  # The signal that ends the turn a task closed in says, once, what it ran
+  # with. Its transcript is the one the harness finds by the session's own
+  # ID, never one a hook names.
+  defp final_turn(%{final_turn: :pending} = state, data) do
+    state = %{state | final_turn: :taken}
+    data = if is_map(data), do: Map.delete(data, "transcript_path"), else: %{}
+    if last_turn?(state.session), do: note_in_use(state, data), else: state
+  end
+
+  defp final_turn(state, _data), do: state
 
   defp last_turn?(%Session{kind: "coordinator"}), do: false
   defp last_turn?(%Session{status: status}), do: status in ~w(completed failed cancelled)
@@ -2076,8 +2091,36 @@ defmodule Joseph.Sessions.Server do
         }
       })
 
+    state =
+      if to in ~w(completed failed cancelled),
+        do: state |> settle_reminders!() |> await_final_turn(from),
+        else: state
+
     {session, state}
   end
+
+  # A reminder to write a progress note is not among the inputs a session
+  # has to have read before it closes, so closing settles it: one typed in
+  # has reached the agent, and one still queued never will.
+  defp settle_reminders!(state) do
+    state
+    |> inputs_in(["queued", "sent"])
+    |> Enum.filter(&progress_reminder?/1)
+    |> Enum.reduce(state, fn
+      %Input{state: "sent"} = input, state ->
+        state |> mark_delivered!(input, %{reason: "session_closed"}) |> elem(1)
+
+      input, state ->
+        state |> cancel_input!(input, %{reason: "session_closed"}) |> elem(1)
+    end)
+  end
+
+  # A session that closes in the middle of a turn, as a task that completes
+  # does, has the signal that ends that turn still to come.
+  defp await_final_turn(state, from) when from in ~w(starting running waiting_input),
+    do: %{state | final_turn: :pending}
+
+  defp await_final_turn(state, _from), do: state
 
   defp cancel_input!(state, input, meta) do
     input = input |> Ecto.Changeset.change(state: "cancelled") |> Repo.update!()
