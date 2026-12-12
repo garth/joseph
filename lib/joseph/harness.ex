@@ -223,11 +223,17 @@ defmodule Joseph.Harness do
   What a signal from the harness means to the server. A harness's hooks
   can send signals of its own, and this turns one into a signal the
   server knows (`ready`, `turn_started`, `turn_ended`, `turn_failed` or
-  `notification`) with its data, or drops it with `:ignore`. Without this
-  callback every signal is taken as it comes.
+  `notification`) with its data, or drops it with `:ignore`. `:again`
+  drops it for now and has the server pass the same signal again at each
+  check of the agent (every few seconds) for as long as the turn lasts,
+  for a signal that will mean something once the harness has caught up.
+  Without this callback every signal is taken as it comes.
+
+  The session has `turn_started_at` set to when the turn it is in began
+  (`Joseph.Sessions.turn_started_at/1`).
   """
   @callback signal(Session.t(), event :: String.t(), data :: map() | nil) ::
-              {:ok, String.t(), map() | nil} | :ignore
+              {:ok, String.t(), map() | nil} | :ignore | :again
 
   @doc """
   The harness's own ID for the session, as far as `data` from a signal
@@ -417,8 +423,9 @@ defmodule Joseph.Harness do
   end
 
   @doc """
-  A signal as the server takes it: `{:ok, event, data}`, or `:ignore` for
-  one that means nothing. See the `signal/3` callback.
+  A signal as the server takes it: `{:ok, event, data}`, `:ignore` for
+  one that means nothing, or `:again` for one to pass again later. See the
+  `signal/3` callback.
   """
   def signal(%Session{harness: harness} = session, event, data) do
     with {:ok, adapter} <- fetch(harness),

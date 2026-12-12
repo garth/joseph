@@ -82,23 +82,28 @@ defmodule Joseph.Harness.Copilot.TranscriptTest do
              Transcript.read(session)
   end
 
+  # The time the hook's script sends: seconds since the epoch.
+  defp unix(text), do: text |> DateTime.from_iso8601() |> elem(1) |> DateTime.to_unix()
+
   test "model_failed becomes turn_failed only once the log has the error",
        %{home: home, session: session} do
     running = %{session | status: "running"}
+    # The failed request in the fixture was made at 00:18:31.
+    failed = %{"joseph_at" => unix("2026-12-12T00:18:31Z")}
     log(home, "events.jsonl")
-    assert Copilot.signal(running, "model_failed", %{}) == :ignore
+    assert Copilot.signal(running, "model_failed", failed) == :ignore
 
     log(home, "failed.jsonl")
 
     assert {:ok, "turn_failed",
             %{"error" => "query", "message" => "Could not connect" <> _} = data} =
-             Copilot.signal(running, "model_failed", %{})
+             Copilot.signal(running, "model_failed", failed)
 
     assert data["last_assistant_message"] == data["message"]
     assert Copilot.turn_failure(running, data) == %{error: "query", message: data["message"]}
 
     # A session that is no longer in a turn takes no failure.
-    assert Copilot.signal(%{running | status: "idle"}, "model_failed", %{}) == :ignore
+    assert Copilot.signal(%{running | status: "idle"}, "model_failed", failed) == :ignore
     assert Copilot.signal(running, "turn_ended", %{"a" => 1}) == {:ok, "turn_ended", %{"a" => 1}}
   end
 
@@ -165,6 +170,66 @@ defmodule Joseph.Harness.Copilot.TranscriptTest do
                "joseph_at" => at.("2026-12-12T10:00:31Z"),
                "hook" => %{"errorContext" => "model_call"}
              })
+  end
+
+  test "a failure from the last turn is not given to the input that starts the next",
+       %{home: home, session: session} do
+    # The turn failed at 00:18:59 and the server took it as failed. A new
+    # input started the next turn at 00:19:30, and Copilot has not yet
+    # written that turn's first line, so its log still ends with the error.
+    log(home, "failed.jsonl")
+
+    running = %{
+      session
+      | status: "running",
+        turn_started_at: ~U[2026-12-12 00:19:30.000000Z]
+    }
+
+    # The hook's script for the old request is still looking.
+    assert Copilot.signal(running, "model_failed", %{
+             "joseph_at" => unix("2026-12-12T00:18:31Z")
+           }) == :ignore
+
+    # A signal sent after the turn began still finds only the old error.
+    assert Copilot.signal(running, "model_failed", %{
+             "joseph_at" => unix("2026-12-12T00:19:40Z")
+           }) == :ignore
+
+    # The same log, in the turn that failed, is a failure.
+    in_turn = %{running | turn_started_at: ~U[2026-12-12 00:18:30.000000Z]}
+
+    assert {:ok, "turn_failed", _} =
+             Copilot.signal(in_turn, "model_failed", %{
+               "joseph_at" => unix("2026-12-12T00:18:31Z")
+             })
+  end
+
+  test "a signal or an error without its time is not taken", %{home: home, session: session} do
+    running = %{session | status: "running"}
+    log(home, "failed.jsonl")
+    assert Copilot.signal(running, "model_failed", %{}) == :ignore
+    assert Copilot.signal(running, "model_failed", %{"joseph_at" => "soon"}) == :ignore
+
+    write_log(home, [
+      event("user.message", %{content: "Go."}),
+      Jason.encode!(%{type: "session.error", data: %{errorType: "query", message: "Down."}})
+    ])
+
+    assert Copilot.signal(running, "model_failed", %{"joseph_at" => unix("2026-12-12T10:00:01Z")}) ==
+             :ignore
+  end
+
+  test "while Copilot still retries, the server is asked to look again",
+       %{home: home, session: session} do
+    write_log(home, [
+      event("user.message", %{content: "Go."}),
+      event("hook.start", %{hookType: "errorOccurred", input: %{errorContext: "model_call"}})
+    ])
+
+    running = %{session | status: "running", turn_started_at: ~U[2026-12-12 09:59:59Z]}
+
+    assert Copilot.signal(running, "model_failed", %{"joseph_at" => unix("2026-12-12T10:00:01Z")}) ==
+             :again
   end
 
   test "a failed request is looked at again for long enough for Copilot to give up" do

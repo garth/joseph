@@ -101,10 +101,13 @@ defmodule Joseph.Harness.Copilot do
   it writes a `session.error` to its log and runs no `agentStop`. Copilot
   retries for half a minute or more first. So a failed request runs a
   small script that sends the signal `model_failed` a moment later and
-  then again and again for ten minutes (`failed_checks/0`), with the time
-  it ran; `signal/3` looks in the log and makes it `turn_failed` once the
-  turn has ended in an error, drops it while Copilot is still retrying,
-  and drops one whose request was made before the turn before ended.
+  then again at times over ten minutes (`failed_checks/0`), with the time
+  it ran. `signal/3` looks in the log and makes it `turn_failed` once the
+  turn has ended in an error; while Copilot is still retrying it has the
+  server pass the signal again at each check of the agent for as long as
+  the turn lasts (`:again`). It drops a signal or an error from before
+  the turn the server has the session in began, so a new input never
+  inherits the last turn's failure.
 
   ## Models
 
@@ -549,27 +552,45 @@ defmodule Joseph.Harness.Copilot do
   def last_message(session, _data), do: Transcript.last_message(session)
 
   # A failed request to the model is a failed turn once the log says the
-  # turn ended in an error. While Copilot retries it means nothing, and so
-  # does a signal from a request made before the turn that failed began:
-  # the hook's script sends the time it ran (`joseph_at`), and a signal is
-  # taken only when that is after the end of the turn before.
+  # turn ended in an error. While Copilot retries it means nothing yet, so
+  # the server is asked to look again (`:again`) for as long as the turn
+  # lasts. The failure must belong to the turn the server has the session
+  # in: the hook's script sends the time it ran (`joseph_at`), which must
+  # be after the turn began (`turn_started_at`, which the server sets) and
+  # after the turn before ended in the log, and the error itself must be
+  # written after the turn began. A signal or an error without those times
+  # is not taken: until Copilot writes the next turn's first line, the log
+  # still ends with the last turn's error, which a new input must not
+  # inherit.
   @impl true
   def signal(session, "model_failed", data) do
     data = if is_map(data), do: data, else: %{}
+    at = data["joseph_at"]
+    began = Map.get(session, :turn_started_at)
 
     with true <- session.status in ["starting", "running"],
-         {:failed, failure} <- Transcript.turn_outcome(session),
-         true <- same_turn?(data["joseph_at"], failure[:since]) do
-      hook = if is_map(data["hook"]), do: data["hook"], else: data
-      message = failure.message || get_in(hook, ["error", "message"])
+         true <- is_integer(at) and not before?(at, began),
+         outcome when outcome != :completed <- Transcript.turn_outcome(session) do
+      case outcome do
+        :pending ->
+          :again
 
-      {:ok, "turn_failed",
-       %{
-         "error" => failure.error,
-         "message" => message,
-         # What Joseph's conversation is shown of a turn that failed.
-         "last_assistant_message" => message
-       }}
+        {:failed, failure} ->
+          if not before?(at, failure[:since]) and written_in_turn?(failure[:at], began) do
+            hook = if is_map(data["hook"]), do: data["hook"], else: data
+            message = failure.message || get_in(hook, ["error", "message"])
+
+            {:ok, "turn_failed",
+             %{
+               "error" => failure.error,
+               "message" => message,
+               # What Joseph's conversation is shown of a turn that failed.
+               "last_assistant_message" => message
+             }}
+          else
+            :ignore
+          end
+      end
     else
       _ -> :ignore
     end
@@ -578,12 +599,18 @@ defmodule Joseph.Harness.Copilot do
   def signal(_session, event, data), do: {:ok, event, data}
 
   # Whether a hook that ran at `at` (seconds since the epoch, as `date +%s`
-  # gives it) belongs to the turn that began after `since`, the end of the
-  # turn before. A second is allowed for the clock's rounding down.
-  defp same_turn?(at, %DateTime{} = since) when is_integer(at),
-    do: at + 1 >= DateTime.to_unix(since)
+  # gives it) ran before `time`. A second is allowed for the clock's
+  # rounding down.
+  defp before?(_at, nil), do: false
+  defp before?(at, %DateTime{} = time), do: at + 1 < DateTime.to_unix(time)
 
-  defp same_turn?(_at, _since), do: true
+  # Whether the log wrote the error at `at` in the turn that began at
+  # `began`. An error with no time is not taken.
+  defp written_in_turn?(nil, _began), do: false
+  defp written_in_turn?(%DateTime{}, nil), do: true
+
+  defp written_in_turn?(%DateTime{} = at, %DateTime{} = began),
+    do: DateTime.compare(at, began) != :lt
 
   @impl true
   def turn_failure(_session, data) do

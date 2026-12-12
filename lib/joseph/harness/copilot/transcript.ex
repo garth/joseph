@@ -191,11 +191,12 @@ defmodule Joseph.Harness.Copilot.Transcript do
 
   @doc """
   How the latest turn ended, as far as the log shows:
-  `{:failed, %{error: kind, message: text, since: at}}` when it ended in
-  an error, `:completed` when it ended otherwise, and `:pending` while it
-  runs (or Copilot retries a request). `since` is when the turn before it
-  ended (a `DateTime`), or `nil` when the log shows none: a request made
-  before then was in an earlier turn.
+  `{:failed, %{error: kind, message: text, at: at, since: since}}` when it
+  ended in an error, `:completed` when it ended otherwise, and `:pending`
+  while it runs (or Copilot retries a request). `at` is when the log
+  wrote the error, and `since` when the turn before it ended (each a
+  `DateTime`, or `nil` when the log does not say): a request made before
+  `since` was in an earlier turn.
   """
   def turn_outcome(%Session{} = session) do
     with {:ok, path} <- path(session) do
@@ -204,12 +205,23 @@ defmodule Joseph.Harness.Copilot.Transcript do
       |> Stream.map(&marker/1)
       |> Stream.reject(&is_nil/1)
       |> Enum.reduce_while(:pending, fn
-        {:start, _at}, :pending -> {:halt, :pending}
-        {:stop, _at}, :pending -> {:halt, :completed}
-        {:error, _at, data}, :pending -> {:cont, {:failed, Map.put(failure(data), :since, nil)}}
-        {:start, _at}, failed -> {:cont, failed}
-        {_end, at, _data}, {:failed, failure} -> {:halt, {:failed, %{failure | since: at}}}
-        {:stop, at}, {:failed, failure} -> {:halt, {:failed, %{failure | since: at}}}
+        {:start, _at}, :pending ->
+          {:halt, :pending}
+
+        {:stop, _at}, :pending ->
+          {:halt, :completed}
+
+        {:error, at, data}, :pending ->
+          {:cont, {:failed, failure(data) |> Map.put(:at, at) |> Map.put(:since, nil)}}
+
+        {:start, _at}, failed ->
+          {:cont, failed}
+
+        {_end, at, _data}, {:failed, failure} ->
+          {:halt, {:failed, %{failure | since: at}}}
+
+        {:stop, at}, {:failed, failure} ->
+          {:halt, {:failed, %{failure | since: at}}}
       end)
     else
       _ -> :pending

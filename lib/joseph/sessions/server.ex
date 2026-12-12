@@ -120,7 +120,10 @@ defmodule Joseph.Sessions.Server do
           # After a restart the count starts again.
           last_event_at: DateTime.utc_now(),
           # What the last check found the agent waiting at on its screen.
-          screen_waiting: nil
+          screen_waiting: nil,
+          # A signal the harness asked to be passed again while the turn
+          # lasts, with the status change it came after.
+          recheck: nil
         }
 
         schedule_agent_check()
@@ -156,9 +159,10 @@ defmodule Joseph.Sessions.Server do
     # The harness may have a signal of its own to put into the server's
     # terms, or one that means nothing now, and may name its own ID for
     # the session.
-    case Harness.signal(state.session, event, data) do
+    case harness_signal(state, event, data) do
       {:ok, event, data} -> state |> note_native_id(data) |> signal(event, data)
       :ignore -> reply(:ok, state)
+      :again -> reply(:ok, %{state | recheck: {event, data, state.status_seq}})
     end
   end
 
@@ -441,6 +445,39 @@ defmodule Joseph.Sessions.Server do
   # An agent whose process has gone in the middle of a turn will never
   # report that the turn ended, so the session fails instead of waiting.
   def handle_info(:check_agent, state) do
+    case recheck_signal(state) do
+      {:reply, _reply, state} -> check_agent(state)
+      {:stop, reason, _reply, state} -> {:stop, reason, state}
+    end
+  end
+
+  def handle_info({:workspace_prepared, workspace_id, result}, state) do
+    {:noreply, workspace_prepared(state, workspace_id, result)}
+  end
+
+  def handle_info(_message, state), do: {:noreply, state}
+
+  # A signal is passed to the harness with the session as the server has
+  # it, and when the turn it is in began.
+  defp harness_signal(state, event, data) do
+    began = Joseph.Sessions.turn_started_at(state.session.id)
+    Harness.signal(%{state.session | turn_started_at: began}, event, data)
+  end
+
+  # Passes again a signal the harness could not settle before, while the
+  # session is still in the turn it came in.
+  defp recheck_signal(%{recheck: {event, data, status_seq}, status_seq: status_seq} = state)
+       when state.session.status in ["starting", "running"] do
+    case harness_signal(state, event, data) do
+      {:ok, event, data} -> %{state | recheck: nil} |> note_native_id(data) |> signal(event, data)
+      :ignore -> {:reply, :ok, %{state | recheck: nil}}
+      :again -> {:reply, :ok, state}
+    end
+  end
+
+  defp recheck_signal(state), do: {:reply, :ok, %{state | recheck: nil}}
+
+  defp check_agent(state) do
     session = state.session
     launched? = session.status == "running" or session.native_session_id != nil
 
@@ -465,12 +502,6 @@ defmodule Joseph.Sessions.Server do
     # Input the agent could not take a moment ago is tried again.
     {:noreply, maybe_deliver(state)}
   end
-
-  def handle_info({:workspace_prepared, workspace_id, result}, state) do
-    {:noreply, workspace_prepared(state, workspace_id, result)}
-  end
-
-  def handle_info(_message, state), do: {:noreply, state}
 
   defp schedule_agent_check do
     if interval = Application.get_env(:joseph, :agent_check_interval, 5_000) do
