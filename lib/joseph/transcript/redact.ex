@@ -1,27 +1,52 @@
 defmodule Joseph.Transcript.Redact do
   @moduledoc """
   The work of `Joseph.Transcript.redact/1`: obvious secrets taken out of a
-  text, whether it is prose, a command, a log or JSON.
+  text, whether it is prose, a command, a log or JSON. Where it cannot
+  tell where a secret ends, or which part of a value is secret, it takes
+  out more rather than less.
 
-  A text that is one JSON document, as a task's report is, is decoded and
-  walked. A value under a name that marks a secret is replaced whole, and
-  every other string, keys included, is redacted as a text of its own, so
-  nothing depends on how JSON escaped it. The document is encoded again
-  only when something was taken out, pretty printed if it was before;
-  otherwise the text comes back as it was.
+  JSON is read by a parser of its own that knows where each value begins
+  and ends, so each change is made in place and the rest of the text
+  stays byte for byte as it was, numbers and spacing included. A text
+  that is one JSON document, as a task's report is, is read that way
+  whole. In any other text, each object or array that parses as JSON (a
+  fragment) is read that way too. In JSON:
 
-  Any other text is read by rules. The value after a name that marks a
-  secret is not matched by a pattern: a scanner finds where it ends. A
-  quoted value ends at its closing quote however deep the quotes are
-  escaped (`\\"` once, `\\\\\\"` twice, or `\\u0022`), and escaped quotes
-  inside it do not end it. A value in single quotes ends at a quote that
-  ends a word, so an apostrophe inside it does not. A value with no
-  quotes ends at white space, at punctuation that ends a value, or at an
-  escaped newline or quote. An Authorization header loses every
-  credential its scheme carries, a Digest header's parameters included.
+    * the value under a name that marks a secret is replaced whole: a
+      string, a number, or an object or array with everything in it,
+      member names included. Only an empty string, `null`, `true`,
+      `false`, an empty object or array and a value already taken out
+      stay. An Authorization header keeps its scheme.
+    * every other string, member names included, is redacted as a text
+      of its own, so nothing depends on how JSON escaped it.
+    * a string that cannot be decoded is replaced whole.
+
+  The rest of a text is read by rules. After a name that marks a secret
+  and `=` or `:`, the value is taken out up to:
+
+    * its closing quote, however deep JSON escaped the quotes, over as
+      many lines as it takes, or the end of the text when it never closes
+    * the end of the fragment that begins there, or the end of the line
+      when a `{` or `[` begins no fragment
+    * the end of the lines indented under the name, when nothing or a
+      YAML `|` or `>` ends the line
+    * otherwise white space, punctuation that ends a value, or an escaped
+      newline or quote.
+
+  Nothing after such a name is kept as a reference: `$NAME` is taken out
+  as a literal would be. An Authorization header loses every credential
+  its scheme carries, a Digest header's parameters included. A private
+  key goes from its BEGIN line to its END line, or to the end of the text
+  when there is none. Tokens of a known shape and passwords in addresses
+  go wherever they are.
   """
 
   @marker "[redacted]"
+  @markers [@marker, "[private key redacted]"]
+  @quoted_marker ~s("[redacted]")
+
+  # How deep JSON is read. Anything deeper is read by the text rules.
+  @max_depth 512
 
   # What ends a value with no quotes.
   @stops [?\s, ?\t, ?\n, ?\r, ?\f, ?\v, ?", ?', ?,, ?;, ?&, ?)]
@@ -32,98 +57,307 @@ defmodule Joseph.Transcript.Redact do
               scram-sha-256 dpop gnap privatetoken concealed oauth aws aws4-hmac-sha256
               apikey api-key key sso-key splunk sharedkey sharedkeylite signature hmac)
 
+  # What a text must hold for any rule below to change it: the start of
+  # JSON, a word in a name that marks a secret (`passw` for password and
+  # passwd, `key` for API keys and names in capitals), or a part of a
+  # scheme, an address or a token's shape. A text with none of these is
+  # left as it is without reading it further, which is most of the strings
+  # in a JSON document. A new rule must add what it needs here.
+  @could_change ~r/[{\["]|key|token|secret|passw|authorization|bearer|:\/\/|gh[pousr]_|github_pat_|sk-ant-|akia|xox[abprs]-|eyJ/i
+
   @doc "`text` with obvious secrets replaced. See `Joseph.Transcript.redact/1`."
   def redact(text) when is_binary(text) do
-    case document(text) do
-      {:ok, redacted} -> redacted
-      :error -> text_rules(text)
+    cond do
+      not Regex.match?(@could_change, text) ->
+        text
+
+      true ->
+        case document(text) do
+          {:ok, redacted} -> redacted
+          :error -> text_rules(text)
+        end
     end
   end
 
-  ## JSON documents
+  ## JSON
 
+  # The text as one JSON document with its secrets taken out, or `:error`
+  # when it is not one.
   defp document(text) do
-    case String.trim_leading(text) do
-      <<first, _::binary>> when first in [?{, ?[, ?"] ->
-        case Jason.decode(text, objects: :ordered_objects) do
-          {:ok, value} ->
-            case walk(value) do
-              {_value, false} -> {:ok, text}
-              {value, true} -> {:ok, Jason.encode!(value, pretty: String.contains?(text, "\n"))}
-            end
+    with {:ok, tree, to} <- parse(text, json_blanks_end(text, 0), 0),
+         true <- json_blanks_end(text, to) == byte_size(text) do
+      {:ok, splice(text, edits(text, tree))}
+    else
+      _ -> :error
+    end
+  end
 
-          {:error, _reason} ->
-            :error
+  # The JSON value that begins at `at`, as `{:ok, tree, to}`, where `to` is
+  # where it ends, or `{:error, at}` with where it went wrong. A tree is
+  # `{:string, from, to}`, `{:scalar, from, to}`, `{:array, from, to,
+  # items}` or `{:object, from, to, [{key, value}]}`. Strings are only
+  # checked here, and decoded when they are walked.
+  defp parse(text, at, depth) do
+    case byte(text, at) do
+      ?{ when depth < @max_depth ->
+        members(text, json_blanks_end(text, at + 1), at, depth + 1, [])
+
+      ?[ when depth < @max_depth ->
+        items(text, json_blanks_end(text, at + 1), at, depth + 1, [])
+
+      ?" ->
+        string(text, at)
+
+      ?t ->
+        literal(text, at, "true")
+
+      ?f ->
+        literal(text, at, "false")
+
+      ?n ->
+        literal(text, at, "null")
+
+      byte when byte == ?- or byte in ?0..?9 ->
+        number(text, at)
+
+      _other ->
+        {:error, at}
+    end
+  end
+
+  defp members(text, at, from, depth, acc) do
+    case byte(text, at) do
+      ?} when acc == [] ->
+        {:ok, {:object, from, at + 1, []}, at + 1}
+
+      ?" ->
+        with {:ok, key, key_end} <- string(text, at),
+             {:ok, colon} <- expect(text, json_blanks_end(text, key_end), ?:),
+             {:ok, value, value_end} <- parse(text, json_blanks_end(text, colon + 1), depth) do
+          acc = [{key, value} | acc]
+          next = json_blanks_end(text, value_end)
+
+          case byte(text, next) do
+            ?, -> members(text, json_blanks_end(text, next + 1), from, depth, acc)
+            ?} -> {:ok, {:object, from, next + 1, Enum.reverse(acc)}, next + 1}
+            _other -> {:error, next}
+          end
         end
 
       _other ->
-        :error
+        {:error, at}
     end
   end
 
-  # A JSON value with its secrets taken out, and whether anything was.
-  defp walk(%Jason.OrderedObject{values: pairs} = object) do
-    {pairs, changed?} =
-      Enum.map_reduce(pairs, false, fn {key, value}, changed? ->
-        {new_key, key_changed?} = walk(key)
+  defp items(text, at, from, depth, acc) do
+    if byte(text, at) == ?] and acc == [] do
+      {:ok, {:array, from, at + 1, []}, at + 1}
+    else
+      with {:ok, item, item_end} <- parse(text, at, depth) do
+        acc = [item | acc]
+        next = json_blanks_end(text, item_end)
 
-        {new_value, value_changed?} =
-          if secret_name?(key), do: secret(key, value), else: walk(value)
+        case byte(text, next) do
+          ?, -> items(text, json_blanks_end(text, next + 1), from, depth, acc)
+          ?] -> {:ok, {:array, from, next + 1, Enum.reverse(acc)}, next + 1}
+          _other -> {:error, next}
+        end
+      end
+    end
+  end
 
-        {{new_key, new_value}, changed? or key_changed? or value_changed?}
+  defp expect(text, at, char) do
+    if byte(text, at) == char, do: {:ok, at}, else: {:error, at}
+  end
+
+  defp string(text, at), do: string_end(text, at + 1, at)
+
+  # A string ends at a quote that is not escaped. A raw control character,
+  # a newline among them, means it is not JSON.
+  defp string_end(text, at, from) do
+    case :binary.match(text, string_stops(), scope: {at, byte_size(text) - at}) do
+      :nomatch ->
+        {:error, byte_size(text)}
+
+      {stop, 1} ->
+        case :binary.at(text, stop) do
+          ?" -> {:ok, {:string, from, stop + 1}, stop + 1}
+          ?\\ -> escape(text, stop, from)
+          _control -> {:error, stop}
+        end
+    end
+  end
+
+  defp escape(text, at, from) do
+    case byte(text, at + 1) do
+      byte when byte in [?", ?\\, ?/, ?b, ?f, ?n, ?r, ?t] -> string_end(text, at + 2, from)
+      ?u -> if hex?(text, at + 2, 4), do: string_end(text, at + 6, from), else: {:error, at}
+      _other -> {:error, at}
+    end
+  end
+
+  defp string_stops do
+    case :persistent_term.get({__MODULE__, :string_stops}, nil) do
+      nil ->
+        pattern = :binary.compile_pattern(["\"", "\\" | Enum.map(0..31, &<<&1>>)])
+        :persistent_term.put({__MODULE__, :string_stops}, pattern)
+        pattern
+
+      pattern ->
+        pattern
+    end
+  end
+
+  defp hex?(text, at, count) do
+    at + count <= byte_size(text) and
+      Enum.all?(at..(at + count - 1), fn i ->
+        byte(text, i) in ?0..?9 or byte(text, i) in ?a..?f or byte(text, i) in ?A..?F
       end)
-
-    {%{object | values: pairs}, changed?}
   end
 
-  defp walk(list) when is_list(list), do: walk_all(list, &walk/1)
-
-  defp walk(text) when is_binary(text) do
-    redacted = redact(text)
-    {redacted, redacted != text}
+  defp literal(text, at, word) do
+    if starts?(text, at, word),
+      do: {:ok, {:scalar, at, at + byte_size(word)}, at + byte_size(word)},
+      else: {:error, at}
   end
 
-  defp walk(other), do: {other, false}
+  defp number(text, from) do
+    at = if byte(text, from) == ?-, do: from + 1, else: from
 
-  defp walk_all(list, fun) do
-    Enum.map_reduce(list, false, fn value, changed? ->
-      {value, now?} = fun.(value)
-      {value, changed? or now?}
+    with {:ok, at} <- integer_part(text, at),
+         {:ok, at} <- fraction(text, at),
+         {:ok, at} <- exponent(text, at) do
+      {:ok, {:scalar, from, at}, at}
+    end
+  end
+
+  defp integer_part(text, at) do
+    case byte(text, at) do
+      ?0 -> {:ok, at + 1}
+      byte when byte in ?1..?9 -> {:ok, digits_end(text, at + 1)}
+      _other -> {:error, at}
+    end
+  end
+
+  defp fraction(text, at) do
+    if byte(text, at) == ?., do: some_digits(text, at + 1), else: {:ok, at}
+  end
+
+  defp exponent(text, at) do
+    if byte(text, at) in [?e, ?E] do
+      sign? = byte(text, at + 1) in [?+, ?-]
+      some_digits(text, if(sign?, do: at + 2, else: at + 1))
+    else
+      {:ok, at}
+    end
+  end
+
+  defp some_digits(text, at) do
+    to = digits_end(text, at)
+    if to > at, do: {:ok, to}, else: {:error, at}
+  end
+
+  defp digits_end(text, at) do
+    if byte(text, at) in ?0..?9, do: digits_end(text, at + 1), else: at
+  end
+
+  defp json_blanks_end(text, at) do
+    if byte(text, at) in [?\s, ?\t, ?\n, ?\r], do: json_blanks_end(text, at + 1), else: at
+  end
+
+  # The changes that take the secrets out of a parsed value, as `{from, to,
+  # replacement}`, in order.
+  defp edits(text, {:object, _from, _to, members}) do
+    Enum.flat_map(members, fn {key, value} ->
+      case decode(text, key) do
+        {:ok, name} ->
+          if secret_name?(name),
+            do: secret_edits(text, name, value),
+            else: string_edits(key, name) ++ edits(text, value)
+
+        # A name that cannot be read may be a secret's.
+        :error ->
+          [replace(key) | secret_edits(text, "", value)]
+      end
     end)
   end
 
-  # The value under a name that marks a secret. A reference to one
-  # (`$NAME`), an empty value and a flag stay; whatever a list or an
-  # object under the name holds is taken as secret too; an Authorization
-  # header keeps its scheme.
-  defp secret(_key, "$" <> _ = reference), do: {reference, false}
-  defp secret(_key, value) when value in ["", @marker, nil, true, false], do: {value, false}
+  defp edits(text, {:array, _from, _to, items}), do: Enum.flat_map(items, &edits(text, &1))
 
-  defp secret(key, value) when is_binary(value) do
-    redacted =
-      if authorization?(key) do
-        case credentials(value, 0, byte_size(value)) do
-          nil -> value
-          {from, _to, marker} -> binary_part(value, 0, from) <> marker
-        end
-      else
-        @marker
-      end
-
-    {redacted, redacted != value}
+  defp edits(text, {:string, _from, _to} = node) do
+    case decode(text, node) do
+      {:ok, string} -> string_edits(node, string)
+      :error -> [replace(node)]
+    end
   end
 
-  defp secret(_key, value) when is_number(value), do: {@marker, true}
-  defp secret(key, list) when is_list(list), do: walk_all(list, &secret(key, &1))
+  defp edits(_text, {:scalar, _from, _to}), do: []
 
-  defp secret(key, %Jason.OrderedObject{values: pairs} = object) do
-    {pairs, changed?} =
-      walk_all(pairs, fn {name, value} ->
-        {value, changed?} = secret(key, value)
-        {{name, value}, changed?}
+  defp string_edits({:string, from, to}, string) do
+    redacted = redact(string)
+    if redacted == string, do: [], else: [{from, to, Jason.encode!(redacted)}]
+  end
+
+  # The value under a name that marks a secret goes whole, unless there is
+  # nothing in it. An Authorization header keeps its scheme.
+  defp secret_edits(text, name, {:string, from, to} = node) do
+    case decode(text, node) do
+      {:ok, value} when value == "" or value in @markers ->
+        []
+
+      {:ok, value} ->
+        redacted = if authorization?(name), do: without_credentials(value), else: @marker
+        if redacted == value, do: [], else: [{from, to, Jason.encode!(redacted)}]
+
+      :error ->
+        [replace(node)]
+    end
+  end
+
+  defp secret_edits(text, _name, {:scalar, from, to} = node) do
+    if binary_part(text, from, to - from) in ~w(null true false), do: [], else: [replace(node)]
+  end
+
+  defp secret_edits(_text, _name, {_kind, _from, _to, []}), do: []
+  defp secret_edits(_text, _name, node), do: [replace(node)]
+
+  defp replace(node), do: {elem(node, 1), elem(node, 2), @quoted_marker}
+
+  defp without_credentials(value) do
+    case credentials(value, 0, byte_size(value)) do
+      nil -> value
+      {from, _to, marker} -> binary_part(value, 0, from) <> marker
+    end
+  end
+
+  # A string with no escapes is its bytes, when they are UTF-8.
+  defp decode(text, {:string, from, to}) do
+    inner = binary_part(text, from + 1, to - from - 2)
+
+    cond do
+      not String.contains?(inner, "\\") ->
+        if String.valid?(inner), do: {:ok, inner}, else: :error
+
+      true ->
+        case Jason.decode(binary_part(text, from, to - from)) do
+          {:ok, string} when is_binary(string) -> {:ok, string}
+          _other -> :error
+        end
+    end
+  end
+
+  # `text` with each `{from, to, replacement}` made.
+  defp splice(text, []), do: text
+
+  defp splice(text, edits) do
+    {parts, cursor} =
+      edits
+      |> Enum.sort()
+      |> Enum.reduce({[], 0}, fn {from, to, new}, {parts, cursor} ->
+        {[parts, binary_part(text, cursor, from - cursor), new], to}
       end)
 
-    {%{object | values: pairs}, changed?}
+    IO.iodata_to_binary([parts, binary_part(text, cursor, byte_size(text) - cursor)])
   end
 
   defp secret_name?(key) do
@@ -137,15 +371,15 @@ defmodule Joseph.Transcript.Redact do
 
   defp text_rules(text) do
     text
-    # Private keys in PEM form.
+    # Private keys in PEM form, to the END line or, with none, to the end.
     |> replace(
-      ~r/-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----/s,
+      ~r/-----BEGIN [A-Z ]*PRIVATE KEY-----(?:.*?-----END [A-Z ]*PRIVATE KEY-----|.*)/s,
       "[private key redacted]"
     )
-    |> named_values()
+    |> structured()
     # A scheme and a credential with no header name in front.
     |> replace(
-      ~r/(?:\b|(?<=\\[nrt]))(bearer\s+)(?!\$)[A-Za-z0-9._~+\/=-]{16,}/i,
+      ~r/(?:\b|(?<=\\[nrt]))(bearer\s+)[A-Za-z0-9._~+\/=-]{16,}/i,
       "\\1[redacted]"
     )
     # Credentials in an address.
@@ -166,48 +400,111 @@ defmodule Joseph.Transcript.Redact do
 
   defp replace(text, pattern, replacement), do: Regex.replace(pattern, text, replacement)
 
-  # A name that marks a secret, then `=` or `:`: an Authorization header,
+  # A name that marks a secret, then `=` or `:` (or `==`, `:=`, `=>` and the
+  # like): an Authorization header,
   # a name that ends in token, secret, password or an API key in any case,
   # or a name in capitals that ends in KEY, as environment variables do.
   # The name may close a quote of its own, as a JSON key does, and may
   # follow JSON's escaped newline or tab.
   defp names do
-    ~r/(?:\b|(?<=\\[nrt]))(?:((?i)authorization)|((?i)[A-Za-z0-9_.-]*(?:token|secret|password|passwd|api[_-]?key))|([A-Z0-9_]*KEY))(\\*(?:["']|u0022|u0027))?[ \t]*[=:][ \t]*/
+    ~r/(?:\b|(?<=\\[nrt]))(?:((?i)authorization)|((?i)[A-Za-z0-9_.-]*(?:token|secret|password|passwd|api[_-]?key))|([A-Z0-9_]*KEY))(\\*(?:["']|u0022|u0027))?[ \t]*[=:]{1,3}>?[ \t]*/
   end
 
-  # Replaces the value after each name, left to right. A name found inside
-  # a value already taken out is passed over.
-  defp named_values(text) do
-    {out, cursor} =
+  # The fragments of JSON in the text, then the value after each name that
+  # marks a secret, left to right. A name inside a fragment is the
+  # fragment's, and its walk deals with it. A value that runs into a
+  # fragment takes the whole of it.
+  defp structured(text) do
+    fragments = fragments(text)
+
+    {taken, _cursor, _ahead} =
       names()
       |> Regex.scan(text, return: :index)
-      |> Enum.reduce({[], 0}, fn [{start, length}, auth | rest], {out, cursor} ->
+      |> Enum.reduce({[], 0, fragments}, fn [{start, length}, auth | rest],
+                                            {taken, cursor, ahead} ->
+        ahead = Enum.drop_while(ahead, fn {_from, to, _tree} -> to <= start end)
         close = Enum.at(rest, 2, {-1, 0})
 
         found =
-          if start >= cursor do
+          if start >= cursor and not inside?(ahead, start) do
             if elem(auth, 0) >= 0,
-              do: authorization(text, start, start + length, elem(close, 0) >= 0),
-              else: value(text, start + length)
+              do: authorization(text, start, start + length, elem(close, 0) >= 0, ahead),
+              else: value(text, start, start + length, ahead)
           end
 
         case found do
-          nil -> {out, cursor}
-          {from, to, marker} -> {[out, binary_part(text, cursor, from - cursor), marker], to}
+          nil ->
+            {taken, cursor, ahead}
+
+          {from, to, marker} ->
+            to = through(ahead, to)
+            {[{from, to, marker} | taken], to, ahead}
         end
       end)
 
-    IO.iodata_to_binary([out, binary_part(text, cursor, byte_size(text) - cursor)])
+    taken = Enum.reverse(taken)
+
+    fragment_edits =
+      for {_from, _to, tree} <- untouched(fragments, taken), edit <- edits(text, tree), do: edit
+
+    splice(text, fragment_edits ++ taken)
   end
 
-  # The value that begins at `at`, as `{from, to, marker}`, quotes and
-  # all, or `nil` when there is nothing to take out: no value, a reference
-  # (`$NAME`) or a value already taken out.
-  defp value(text, at) do
+  # The objects and arrays of JSON in a text, left to right, as `{from, to,
+  # tree}`. Where one fails to parse, the search goes on from the place it
+  # failed, so the text is read once; what it passed over is left to the
+  # text rules.
+  defp fragments(text), do: fragments(text, 0, [])
+
+  defp fragments(text, at, found) do
+    case :binary.match(text, ["{", "["], scope: {at, byte_size(text) - at}) do
+      :nomatch ->
+        Enum.reverse(found)
+
+      {from, 1} ->
+        case parse(text, from, 0) do
+          {:ok, tree, to} -> fragments(text, to, [{from, to, tree} | found])
+          {:error, failed} -> fragments(text, max(failed, from + 1), found)
+        end
+    end
+  end
+
+  defp inside?([{from, to, _tree} | _rest], at), do: from <= at and at < to
+  defp inside?([], _at), do: false
+
+  # Where a value that ends at `to` ends once it takes in every fragment
+  # it runs into.
+  defp through([{from, fragment_end, _tree} | rest], to) when from < to,
+    do: through(rest, max(to, fragment_end))
+
+  defp through(_fragments, to), do: to
+
+  defp fragment_at([{at, to, _tree} | _rest], at), do: to
+  defp fragment_at([{from, _to, _tree} | rest], at) when from < at, do: fragment_at(rest, at)
+  defp fragment_at(_fragments, _at), do: nil
+
+  # The fragments that no value taken out overlaps. Both lists are in order.
+  defp untouched([], _taken), do: []
+  defp untouched(fragments, []), do: fragments
+
+  defp untouched(
+         [{from, to, _tree} = fragment | rest] = fragments,
+         [{t_from, t_to, _} | more] = taken
+       ) do
+    cond do
+      t_to <= from -> untouched(fragments, more)
+      to <= t_from -> [fragment | untouched(rest, taken)]
+      true -> untouched(rest, taken)
+    end
+  end
+
+  # The value of the name that runs from `start` to `at`, as `{from, to,
+  # marker}`, quotes and all, or `nil` when there is nothing to take out:
+  # no value, or a value already taken out.
+  defp value(text, start, at, fragments) do
     case opening(text, at) do
       :none ->
-        to = unquoted_end(text, at)
-        if to > at and not kept?(text, at), do: {at, to, @marker}
+        unquoted(text, start, at, fragments)
 
       {_kind, inner} = opener ->
         {content_end, to} = closing(text, opener)
@@ -215,11 +512,93 @@ defmodule Joseph.Transcript.Redact do
     end
   end
 
-  defp kept?(text, at), do: starts?(text, at, "$") or starts?(text, at, @marker)
+  defp unquoted(text, start, at, fragments) do
+    case structure(text, at, fragments) do
+      :none ->
+        to = unquoted_end(text, at)
+
+        cond do
+          line_ends?(text, to) and block_word?(binary_part(text, at, to - at)) ->
+            block(text, start, at)
+
+          to > at ->
+            {at, to, @marker}
+
+          true ->
+            nil
+        end
+
+      found ->
+        found
+    end
+  end
+
+  # A value that is a fragment, or begins as one but does not parse, which
+  # goes to the end of its line; `nil` for a value already taken out, and
+  # `:none` for anything else.
+  defp structure(text, at, fragments) do
+    cond do
+      kept?(text, at) -> nil
+      to = fragment_at(fragments, at) -> {at, to, @marker}
+      byte(text, at) in [?{, ?[] -> {at, line_end(text, at), @marker}
+      true -> :none
+    end
+  end
+
+  defp kept?(text, at), do: Enum.any?(@markers, &starts?(text, at, &1))
 
   defp starts?(text, at, prefix) do
     size = byte_size(prefix)
     at + size <= byte_size(text) and binary_part(text, at, size) == prefix
+  end
+
+  # Nothing, or a YAML block indicator, before the end of a line: the
+  # value is the block of lines under the name.
+  defp block_word?(word), do: word == "" or Regex.match?(~r/\A[|>][-+0-9]*\z/, word)
+
+  defp line_ends?(text, at) do
+    case byte(text, at) do
+      byte when byte in [?\s, ?\t, ?\r] -> line_ends?(text, at + 1)
+      byte -> byte == ?\n
+    end
+  end
+
+  # The lines after the one that holds `at` that are indented further than
+  # the line where the name begins at `start`, as a YAML block is, or
+  # `nil` when there are none.
+  defp block(text, start, at) do
+    base = indent(text, line_start(text, start))
+    last = block_end(text, line_end(text, at), base, nil)
+    if last, do: {at, last, @marker}
+  end
+
+  # `newline` is the end of a line. Blank lines go on with the block.
+  defp block_end(text, newline, base, last) do
+    if newline >= byte_size(text) do
+      last
+    else
+      from = newline + 1
+      to = line_end(text, from)
+
+      cond do
+        String.trim(binary_part(text, from, to - from)) == "" -> block_end(text, to, base, last)
+        indent(text, from) > base -> block_end(text, to, base, to)
+        true -> last
+      end
+    end
+  end
+
+  defp indent(text, at), do: blanks_end(text, at) - at
+
+  defp line_start(text, at) do
+    if at > 0 and byte(text, at - 1) != ?\n, do: line_start(text, at - 1), else: at
+  end
+
+  defp line_end(text, at) do
+    case :binary.match(text, "\n", scope: {at, byte_size(text) - at}) do
+      {newline, 1} -> newline
+      :nomatch -> byte_size(text)
+    end
   end
 
   # The credentials of an Authorization header whose name runs from
@@ -229,7 +608,7 @@ defmodule Joseph.Transcript.Redact do
   # the closing quote, the scheme apart. Otherwise they are read as a
   # header gives them. `key?` says the name closed a quote of its own, so
   # a quote before it opened the name and not the header.
-  defp authorization(text, start, at, key?) do
+  defp authorization(text, start, at, key?, fragments) do
     enclosing = if key?, do: nil, else: opener_before(text, start)
 
     case opening(text, at) do
@@ -241,7 +620,10 @@ defmodule Joseph.Transcript.Redact do
         credentials(text, at, content_end)
 
       :none ->
-        header(text, at)
+        case structure(text, at, fragments) do
+          :none -> header(text, at)
+          found -> found
+        end
     end
   end
 
@@ -276,7 +658,7 @@ defmodule Joseph.Transcript.Redact do
     known? = String.downcase(word) in @schemes
 
     cond do
-      word == "" or kept?(text, at) ->
+      word == "" ->
         nil
 
       spaced? and parameters?(text, next) ->
@@ -382,7 +764,9 @@ defmodule Joseph.Transcript.Redact do
   end
 
   # Where a quoted value's content ends and where the value ends, after
-  # its closing quote. An unclosed one runs to the end of its line.
+  # its closing quote. A quote that never closes runs to the end of the
+  # text, over as many lines as there are: where the value ends is not
+  # known, so all of it goes.
   #
   # Each time text goes into a JSON string, a quote gains a backslash and
   # each backslash becomes two. A quote opened behind `k` backslashes is
@@ -391,13 +775,13 @@ defmodule Joseph.Transcript.Redact do
   # over (an escaped quote inside the value), and a backslash that is part
   # of the value adds `2 * (k + 1)`.
   defp closing(text, {{:double, k}, inner}) do
-    find_close(text, inner, ["\"", "\n"], fn at ->
+    find_close(text, inner, "\"", fn at ->
       if rem(backslashes_before(text, at), 2 * (k + 1)) == k, do: {at - k, at + 1}
     end)
   end
 
   defp closing(text, {{:unicode, k}, inner}) do
-    find_close(text, inner, ["u0022", "\n"], fn at ->
+    find_close(text, inner, "u0022", fn at ->
       m = backslashes_before(text, at)
       if m > 0 and rem(m, 2 * k) == rem(k, 2 * k), do: {at - k, at + 5}
     end)
@@ -406,24 +790,17 @@ defmodule Joseph.Transcript.Redact do
   # In single quotes nothing is escaped, and the closing quote is one
   # that ends a word, so that `'don't'` is one value.
   defp closing(text, {:single, inner}) do
-    find_close(text, inner, ["'", "\n"], fn at ->
+    find_close(text, inner, "'", fn at ->
       unless word_byte?(byte(text, at + 1)), do: {at, at + 1}
     end)
   end
 
-  defp find_close(text, from, patterns, closes) do
+  defp find_close(text, from, pattern, closes) do
     size = byte_size(text)
 
-    case :binary.match(text, patterns, scope: {from, size - from}) do
-      :nomatch ->
-        {size, size}
-
-      {at, _length} ->
-        if byte(text, at) == ?\n do
-          {at, at}
-        else
-          closes.(at) || find_close(text, at + 1, patterns, closes)
-        end
+    case :binary.match(text, pattern, scope: {from, size - from}) do
+      :nomatch -> {size, size}
+      {at, _length} -> closes.(at) || find_close(text, at + 1, pattern, closes)
     end
   end
 
