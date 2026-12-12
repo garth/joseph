@@ -184,19 +184,12 @@ defmodule Joseph.MCP.HistoryTools do
             is_integer(args[name]),
             do: {key, args[name]}
 
-      case History.read(number, [reports: args["reports"] == true, until: caller] ++ opts) do
+      # The budget of the read holds for the whole result.
+      opts = [reports: args["reports"] == true, until: caller, result: &read_result/1] ++ opts
+
+      case History.read(number, opts) do
         {:ok, read} ->
-          {:ok,
-           %{
-             about: @about,
-             conversation: conversation(read.conversation),
-             entries: read.entries,
-             first: read.first,
-             last: read.last,
-             total: read.total,
-             earlier: read.earlier,
-             later: read.later
-           }}
+          {:ok, read_result(read)}
 
         {:error, :not_found} ->
           {:error, no_such(number)}
@@ -241,6 +234,19 @@ defmodule Joseph.MCP.HistoryTools do
              "#{@limits.max_words} most telling"}
       end
     end
+  end
+
+  defp read_result(read) do
+    %{
+      about: @about,
+      conversation: conversation(read.conversation),
+      entries: read.entries,
+      first: read.first,
+      last: read.last,
+      total: read.total,
+      earlier: read.earlier,
+      later: read.later
+    }
   end
 
   # The conversation asked for, or the one before the caller's own.
