@@ -580,9 +580,11 @@ defmodule Joseph.MCP.Tools do
   # The schedule tools are kept in a module of their own.
   @schedule_tools Joseph.MCP.ScheduleTools.names()
   @history_tools Joseph.MCP.HistoryTools.names()
+  @widget_tools Joseph.MCP.WidgetTools.names()
   @tools @tools ++
            Joseph.MCP.ScheduleTools.definitions() ++
-           Joseph.MCP.HistoryTools.definitions() ++ MemoryTools.definitions()
+           Joseph.MCP.HistoryTools.definitions() ++
+           MemoryTools.definitions() ++ Joseph.MCP.WidgetTools.definitions()
 
   @doc "The tool definitions `caller` may use, in the shape `tools/list` returns."
   def list(%Session{} = caller) do
@@ -796,6 +798,11 @@ defmodule Joseph.MCP.Tools do
          do: {:ok, {:history, result}}
   end
 
+  defp run(caller, name, args) when name in @widget_tools do
+    with {:ok, result} <- Joseph.MCP.WidgetTools.run(caller, name, args),
+         do: {:ok, {:widgets, result}}
+  end
+
   defp suggestions(list) when is_list(list),
     do: for(item <- list, text = text(item), do: text)
 
@@ -848,6 +855,7 @@ defmodule Joseph.MCP.Tools do
   # The schedule tools shape their own results.
   defp result({:ok, {:schedules, result}}), do: {:ok, result}
   defp result({:ok, {:history, result}}), do: {:ok, result}
+  defp result({:ok, {:widgets, result}}), do: {:ok, result}
   defp result({:ok, {:memory, text}}), do: {:ok, %{result: text}}
   defp result({:ok, {:repos, repos}}), do: {:ok, %{repos: Enum.map(repos, &repo/1)}}
   defp result({:ok, {:usage, usage}}), do: {:ok, usage}

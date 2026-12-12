@@ -45,6 +45,7 @@ defmodule JosephWeb.Router do
         {JosephWeb.Auth, :require_device},
         JosephWeb.UsageComponent,
         JosephWeb.DictationHook,
+        JosephWeb.WidgetsComponent,
         JosephWeb.NextScheduleComponent,
         JosephWeb.ServerStatusComponent
       ] do
