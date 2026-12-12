@@ -409,6 +409,14 @@ The **Memory** page (`/memory`, the light bulb in the header, or Memory in the m
 
 Claude Code has an auto memory of its own. While Joseph's memory is on, Joseph's own agent is started with it turned off, so that Joseph has one memory and it is the server's. Workers keep Claude Code's memory as usual, beside the repository's memory from Joseph. Codex's memory feature is off for Joseph's agent. Copilot's memory cannot be turned off for one session; Joseph on Copilot has no tool to write to it, but Copilot may still add what it recalls to Joseph's messages.
 
+### Widgets
+
+Ask Joseph for a widget and it builds one: a small card for something you want to keep an eye on, such as today's calories against a target, whether a build is passing, or the days to a holiday. The squares icon in the header opens the widgets over whatever page you are on, and carries a dot while a widget has changed since you last looked. The dot is cleared on every device when you open the widgets on any of them. `?widgets=1` in the address opens them.
+
+Joseph sets a widget's figures from what tasks report, so a schedule can keep one fresh: ask for "a widget with my calories today, updated every half hour from the food log", and Joseph makes the widget and a schedule whose task reads the log. A card whose figures are older than the widget expects fades and says Stale.
+
+Widgets are files in the vault's `widgets/` folder, one folder each, which you can read and edit. A widget that is deleted moves to `widgets/.deleted/` and can be brought back. The limits on their size are set with `config :joseph, :widgets` (`max_widgets`, `max_spec_bytes`, `max_data_bytes`, `max_notes_bytes`, `max_nodes`, `max_depth`); a change that would pass one is refused and Joseph tells you.
+
 ### What a task did
 
 Joseph can read a task's own log: the messages the task was given, what it wrote in its terminal, the commands and other tools it ran and what they answered, each with its time. It can also read what the task's terminal shows at the moment, which is where a permission prompt or a question shows. So when a task sits idle without a report, runs for a long time with nothing new, or reports something that does not add up, ask Joseph what the task is doing or what happened. It looks before it answers, and before it cancels a task that seems stuck.

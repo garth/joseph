@@ -8,6 +8,8 @@
 @source "../css";
 @source "../js";
 @source "../../lib/joseph_web";
+/* The icons a widget may name (Joseph.Widgets.Spec). */
+@source "../../lib/joseph/widgets";
 
 /* A Tailwind plugin that makes "hero-#{ICON}" classes available.
    The heroicons installation itself is managed by your mix.exs */
@@ -1071,6 +1073,132 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
 }
 @media (forced-colors: active) {
   .usage-panel { border: 1px solid CanvasText; }
+}
+
+/* The widgets overlay (JosephWeb.WidgetsComponent): like the usage panel,
+   a sheet of the thickest glass at the end of <body>, but wide. On a wide
+   screen it hangs under the header, centred over the page; on a phone it
+   is a sheet from the bottom over a scrim, with a grip, clear of the home
+   indicator. The cards inside are glass-solid, with no blur of their
+   own, in one column, or two from the md width, where a "full" card takes
+   both. */
+.widgets-panel {
+  position: fixed;
+  z-index: 45;
+  top: var(--app-bar-space);
+  left: 50%;
+  translate: -50% 0;
+  width: min(56rem, calc(100vw - var(--app-gutter-left) - var(--app-gutter-right)));
+  max-height: calc(100dvh - var(--app-bar-space) - 1rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 1.25rem;
+}
+.widgets-scrim, .widgets-grip { display: none; }
+.glass-btn.widgets-open { background-color: var(--glass-fill-hover); }
+@media (width < 40rem) {
+  .widgets-scrim { display: block; position: fixed; inset: 0; z-index: 44; }
+  .widgets-panel {
+    top: auto;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    translate: none;
+    width: auto;
+    max-height: calc(100dvh - var(--app-bar-top) - 1rem);
+    border-radius: var(--glass-radius-l) var(--glass-radius-l) 0 0;
+    padding: 0.625rem max(1rem, env(safe-area-inset-right)) calc(1.25rem + env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+  }
+  .widgets-grip {
+    display: block;
+    width: 2.5rem;
+    height: 0.3125rem;
+    margin: 0 auto 0.75rem;
+    border-radius: 999px;
+    background-color: color-mix(in oklab, var(--glass-ink) 22%, transparent);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .widgets-panel { animation: glass-rise var(--glass-speed) var(--glass-ease); }
+}
+@media (prefers-reduced-motion: no-preference) and (width < 40rem) {
+  .widgets-panel { animation: usage-sheet-rise 240ms var(--glass-ease); }
+}
+@media (forced-colors: active) {
+  .widgets-panel { border: 1px solid CanvasText; }
+}
+
+/* The dot on the widgets button: a widget has changed since the user
+   last looked. The button's label says so too, so the dot is not the only
+   sign. A ring in the bar's own colour keeps it apart from the icon. */
+.widgets-dot {
+  position: absolute;
+  top: 0.4rem;
+  right: 0.4rem;
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 50%;
+  background-color: var(--glass-accent);
+  box-shadow: 0 0 0 2px var(--glass-solid);
+}
+@media (forced-colors: active) {
+  .widgets-dot { background-color: Highlight; box-shadow: none; }
+}
+
+.widgets-grid { display: grid; gap: 0.75rem; grid-template-columns: minmax(0, 1fr); }
+@media (width >= 48rem) {
+  .widgets-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .widgets-grid > [data-size="full"] { grid-column: 1 / -1; }
+}
+.widget-card {
+  min-width: 0;
+  border-radius: var(--glass-radius-m);
+  padding: 1rem;
+  box-shadow: inset 0 0 0 1px var(--glass-line);
+}
+/* A card whose data is older than it should be fades a little; the clock
+   and the word Stale in its footer say why. */
+.widget-card[data-stale] > :not(footer) { opacity: 0.72; }
+.widget-label {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--glass-ink-muted);
+}
+.widget-markdown h1, .widget-markdown h2, .widget-markdown h3,
+.widget-markdown h4, .widget-markdown h5, .widget-markdown h6 { font-size: 0.875rem; }
+.widget-markdown table { font-size: 0.8125rem; }
+.widget-markdown th, .widget-markdown td { padding: 0.125rem 0.5rem 0.125rem 0; text-align: left; }
+
+/* The tones a widget may use, as the status chips' colours. */
+.widget-tone[data-tone="ok"]   { color: var(--glass-success); }
+.widget-tone[data-tone="bad"]  { color: var(--glass-danger); }
+.widget-tone[data-tone="warn"] { color: var(--glass-warning); }
+.widget-tone[data-tone="info"] { color: var(--glass-info); }
+
+.widget-bar {
+  height: 0.5rem;
+  overflow: hidden;
+  border-radius: 999px;
+  background-color: color-mix(in oklab, var(--glass-ink) 14%, transparent);
+}
+.widget-bar > i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background-color: var(--glass-accent);
+}
+.widget-bar[data-tone="ok"] > i   { background-color: var(--glass-success); }
+.widget-bar[data-tone="warn"] > i { background-color: var(--glass-warning); }
+.widget-bar[data-tone="bad"] > i  { background-color: var(--glass-danger); }
+.widget-bar[data-tone="info"] > i { background-color: var(--glass-info); }
+@media (prefers-reduced-motion: no-preference) {
+  .widget-bar > i { transition: width 600ms ease; }
+}
+@media (forced-colors: active) {
+  .widget-bar { border: 1px solid CanvasText; }
+  .widget-bar > i { background-color: Highlight; }
 }
 
 /* The schedules link in the header with the next firing beside the clock

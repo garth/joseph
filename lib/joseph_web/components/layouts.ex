@@ -119,6 +119,9 @@ defmodule JosephWeb.Layouts do
             <.icon name="hero-light-bulb" class="size-5" />
             <span class="sr-only">Memory</span>
           </.link>
+          <%!-- The widgets button, which opens the widgets over the page and
+          carries a dot while one has changed since the user last looked. --%>
+          <.live_component module={JosephWeb.WidgetsComponent} id="widgets-menu" />
           <%!-- The usage button, which opens its panel over the page. --%>
           <.live_component module={JosephWeb.UsageComponent} id="usage-menu" />
           <.link
