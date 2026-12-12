@@ -238,6 +238,89 @@ defmodule JosephWeb.DashboardLiveTest do
     refute has_element?(view, "#task-#{task.id}")
   end
 
+  test "a finished task's card archives it, and an archived one's unarchives it",
+       %{conn: conn} do
+    session = coordinator()
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    {:ok, task} = Tasks.start_task(session, %{brief: "a", name: "fix-login"})
+    card = "#task-#{task.id}"
+
+    # A task still at work has no such button, only the session link.
+    assert has_element?(view, "#{card}-session")
+    refute has_element?(view, "#{card}-archive")
+    refute has_element?(view, "#{card}-unarchive")
+
+    {:ok, _} = Tasks.complete_task(task, %{outcome: "done"})
+
+    assert has_element?(
+             view,
+             "#{card}-archive[aria-label='Archive task fix-login'][title='Archive task']"
+           )
+
+    # The session link is still there, above it.
+    assert has_element?(view, "#{card}-session[href='/sessions/#{task.id}']")
+
+    view |> element("#{card}-archive") |> render_click()
+    assert %{status: "archived"} = Sessions.get_session(task.id)
+    refute has_element?(view, card)
+    assert has_element?(view, "#task-count", "0")
+
+    view |> element("#toggle-archived") |> render_click()
+    assert has_element?(view, card, "archived")
+    refute has_element?(view, "#{card}-archive")
+
+    assert has_element?(
+             view,
+             "#{card}-unarchive[aria-label='Unarchive task fix-login'][title='Unarchive task']"
+           )
+
+    view |> element("#{card}-unarchive") |> render_click()
+    assert %{status: "completed", archived_at: nil} = Sessions.get_session(task.id)
+    assert has_element?(view, card, "completed")
+    assert has_element?(view, "#{card}-archive")
+
+    # With archived tasks hidden again, the task is still listed.
+    view |> element("#toggle-archived") |> render_click()
+    assert has_element?(view, "#{card}-archive")
+  end
+
+  test "failed and cancelled tasks can be archived from the card", %{conn: conn} do
+    session = coordinator()
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    {:ok, failed} = Tasks.start_task(session, %{brief: "a", name: "one"})
+    {:ok, cancelled} = Tasks.start_task(session, %{brief: "b", name: "two"})
+    {:ok, _} = Tasks.fail_task(failed, "broke")
+    {:ok, _} = Tasks.cancel_task(session, cancelled.id)
+
+    for task <- [failed, cancelled] do
+      view |> element("#task-#{task.id}-archive") |> render_click()
+      refute has_element?(view, "#task-#{task.id}")
+    end
+
+    # Unarchived, each goes back to how it ended.
+    view |> element("#toggle-archived") |> render_click()
+    view |> element("#task-#{failed.id}-unarchive") |> render_click()
+    view |> element("#task-#{cancelled.id}-unarchive") |> render_click()
+    assert %{status: "failed"} = Sessions.get_session(failed.id)
+    assert %{status: "cancelled"} = Sessions.get_session(cancelled.id)
+  end
+
+  test "a task unarchived elsewhere comes back to the list", %{conn: conn} do
+    session = coordinator()
+    {:ok, task} = Tasks.start_task(session, %{brief: "a", name: "fix-login"})
+    {:ok, _} = Tasks.complete_task(task, %{outcome: "done"})
+    {:ok, _} = Tasks.archive_task(session, task.id)
+
+    {:ok, view, _html} = live(conn, ~p"/")
+    refute has_element?(view, "#task-#{task.id}")
+
+    {:ok, _} = Tasks.unarchive_task(session, task.id)
+    assert has_element?(view, "#task-#{task.id}-archive")
+    assert has_element?(view, "#task-count", "1")
+  end
+
   test "on a narrow screen the tasks are in a panel with a button to open it", %{conn: conn} do
     session = coordinator()
     {:ok, view, _html} = live(conn, ~p"/")

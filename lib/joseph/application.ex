@@ -28,6 +28,8 @@ defmodule Joseph.Application do
       # see `Joseph.Sessions.Tree`.
       Joseph.Sessions.Tree,
       Joseph.Sessions.Boot,
+      # Removes an archived session's files away from whoever archived it.
+      {Task.Supervisor, name: Joseph.Sessions.CleanupSupervisor},
       {Joseph.Schedules.Store, schedules()},
       {Joseph.MCP.Server, socket: Joseph.MCP.socket_path()}
     ]

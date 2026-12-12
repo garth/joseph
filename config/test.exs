@@ -64,6 +64,16 @@ config :joseph, :push_req_options, plug: {Req.Test, Joseph.Push}
 config :joseph, :password_iterations, 1_000
 config :joseph, :workspaces, sweep_interval: nil
 
+# Most tests expect an archive to remove the files at once, as it did
+# before the grace period, and to have done so when archive/2 returns. The
+# tests of the grace period choose their own number of days, and nothing
+# looks at the disk's free space unless a test asks.
+config :joseph, :archive, keep_days: 0, clean_up: :inline, low_disk_percent: nil
+
+# A test clicks archive and unarchive on one card in quick succession,
+# which the dashboard otherwise takes as a double tap.
+config :joseph, :card_action_bounce_ms, 0
+
 # Tests read the schedule files when they choose to, and fire the
 # schedules themselves.
 config :joseph, :schedules, poll_interval: nil, tick: nil

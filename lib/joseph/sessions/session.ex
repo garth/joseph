@@ -67,6 +67,10 @@ defmodule Joseph.Sessions.Session do
     field :started_at, :utc_datetime_usec
     field :ended_at, :utc_datetime_usec
     field :archived_at, :utc_datetime_usec
+    # When the files an archived session left on disk were removed, after
+    # the grace period (`Joseph.Sessions.Cleanup`). `nil` while they are
+    # kept. Archiving sets it back to `nil`; unarchiving leaves it alone.
+    field :cleaned_up_at, :utc_datetime_usec
 
     timestamps(type: :utc_datetime_usec, inserted_at: :created_at)
   end

@@ -591,6 +591,34 @@ defmodule JosephWeb.JosephComponents do
     do: Application.get_env(:joseph, :progress_reminder_after, :timer.minutes(15))
 
   @doc """
+  Why an archive, unarchive or cancel did not work, in words for the
+  user. `action` is `"archive"`, `"unarchive"` or `"cancel"`.
+  """
+  def archive_failure(action, {:invalid_transition, status, _to}) do
+    case action do
+      "unarchive" -> "That task is not archived, so there is nothing to unarchive."
+      "archive" -> "A task that is #{status_words(status)} cannot be archived. Cancel it first."
+      _ -> "A task that is #{status_words(status)} cannot be #{past(action)}."
+    end
+  end
+
+  def archive_failure(_action, :not_found), do: "That task no longer exists."
+
+  def archive_failure(_action, :unavailable),
+    do: "The task did not answer in time. Try again in a moment."
+
+  def archive_failure(action, _reason),
+    do: "The task could not be #{past(action)}. Try again in a moment."
+
+  defp past("archive"), do: "archived"
+  defp past("unarchive"), do: "unarchived"
+  defp past("cancel"), do: "cancelled"
+  defp past(action), do: action
+
+  defp status_words("waiting_input"), do: "waiting for input"
+  defp status_words(status), do: String.replace(status, "_", " ")
+
+  @doc """
   Whether a session's latest progress note is still news: it is while the
   session is open. A closed one has its report, which says more.
   """

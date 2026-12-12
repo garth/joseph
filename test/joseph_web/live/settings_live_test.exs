@@ -23,6 +23,25 @@ defmodule JosephWeb.SettingsLiveTest do
     assert has_element?(view, "#progress-off input[checked]")
   end
 
+  test "the days an archived task's files are kept are shown and saved", %{conn: conn} do
+    # Tests configure 0 days when nothing is chosen.
+    {:ok, view, _html} = live(conn, ~p"/settings")
+    assert has_element?(view, "#archive-days[value='0'][min='0'][max='365']")
+
+    view |> form("#archive-form", archive: %{days: "14"}) |> render_submit()
+    assert Joseph.Preferences.archive_days() == 14
+    assert has_element?(view, "#archive-days[value='14']")
+
+    for bad <- ["366", "-1", "1.5", "soon"] do
+      html = view |> form("#archive-form", archive: %{days: bad}) |> render_submit()
+      assert html =~ "Give a whole number of days from 0 to 365."
+      assert Joseph.Preferences.archive_days() == 14
+    end
+
+    view |> form("#archive-form", archive: %{days: "0"}) |> render_submit()
+    assert Joseph.Preferences.archive_days() == 0
+  end
+
   test "a browser that logged in with a link sets a password without giving one",
        %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/settings")

@@ -216,7 +216,9 @@ defmodule JosephWeb.DashboardTogetherTest do
     # No part of the card moves on hover, and the card marks the filter.
     refute view |> element(card) |> render() =~ "translate"
     assert has_element?(view, ~s|#{card} #{card}-link[aria-current="true"]|)
-    assert has_element?(view, "#{card} > #{card}-session[aria-label='Open session']")
+    # The session link is in the card's right-hand column, outside the card's own link.
+    assert has_element?(view, "#{card} > div > #{card}-session[aria-label='Open session']")
+    refute has_element?(view, "#{card}-link #{card}-session")
     assert has_element?(view, "#{card}-link #{card}-times #{card}-elapsed")
     assert has_element?(view, "#{card}-link #{card}-settings", "claude-code")
     assert has_element?(view, "#{card}-link #{card}-note", "Half of the tests pass.")
