@@ -4,7 +4,10 @@ defmodule Joseph.Harness.Permission do
   prompt to the server and waits for the decision.
 
   Claude Code runs it as its `PermissionRequest` hook, with a description
-  of the tool call on standard input. The request travels over the MCP
+  of the tool call on standard input. GitHub Copilot runs it as its
+  `notification` hook (`joseph permission copilot`), and a notification
+  that it waits at a permission prompt is sent as a request with
+  `"screen" => true`. The request travels over the MCP
   socket as a `joseph/permission` request, like a signal does.
   """
 
@@ -17,6 +20,20 @@ defmodule Joseph.Harness.Permission do
   """
   def request(input, opts \\ []) when is_map(input) do
     Signal.request("joseph/permission", input, opts)
+  end
+
+  @doc """
+  The request for a GitHub Copilot notification that it waits at a
+  permission prompt: its title as the tool, its message (such as "Path
+  permission needed: /etc/hostname") as the input, and `"screen" => true`,
+  which tells the server to answer the prompt on the screen.
+  """
+  def copilot_request(%{} = notification) do
+    %{
+      "tool_name" => notification["title"] || "Permission needed",
+      "tool_input" => %{"message" => notification["message"]},
+      "screen" => true
+    }
   end
 
   @doc "What a Claude Code `PermissionRequest` hook prints for `decision`."

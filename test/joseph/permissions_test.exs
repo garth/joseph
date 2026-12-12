@@ -89,6 +89,25 @@ defmodule Joseph.PermissionsTest do
     assert Task.await(task) == {:ok, %{behavior: "deny", message: "Not on main."}}
   end
 
+  test "a prompt on the screen is answered there once decided, and no other request is" do
+    session = working_session()
+    on_screen = %{"tool_name" => "Permission needed", "screen" => true}
+    {task, request} = ask(session, on_screen)
+
+    assert :ok = Sessions.answer_permission(session.id, request, {:deny, "No."})
+    assert Task.await(task) == {:ok, %{behavior: "deny", message: "No."}}
+
+    session_id = session.id
+
+    assert_received {:harness, :answer_prompt, ^session_id,
+                     {^on_screen, %{"behavior" => "deny", "message" => "No."}}}
+
+    {task, request} = ask(session)
+    :ok = Sessions.answer_permission(session.id, request, :allow)
+    assert Task.await(task) == {:ok, %{behavior: "allow"}}
+    refute_received {:harness, :answer_prompt, _, _}
+  end
+
   test "a request can only be answered once" do
     session = working_session()
     {task, request} = ask(session)
@@ -222,6 +241,39 @@ defmodule Joseph.PermissionsTest do
                decision: %{"behavior" => "deny", "message" => "No."}
              }
            }
+  end
+
+  test "a Copilot notification of a permission prompt arrives as a request for the screen" do
+    session = working_session()
+
+    notification = %{
+      "notification_type" => "permission_prompt",
+      "title" => "Permission needed",
+      "message" => "Path permission needed: /etc/hostname",
+      "sessionId" => "not passed on"
+    }
+
+    params = Permission.copilot_request(notification)
+    line = Jason.encode!(%{jsonrpc: "2.0", id: 3, method: "joseph/permission", params: params})
+
+    task =
+      Task.async(fn ->
+        line |> Protocol.handle_line(session) |> IO.iodata_to_binary() |> Jason.decode!()
+      end)
+
+    [event] = wait_for(fn -> Sessions.pending_permissions(session.id) end)
+
+    assert event.payload == %{
+             "tool_name" => "Permission needed",
+             "tool_input" => %{"message" => "Path permission needed: /etc/hostname"},
+             "screen" => true
+           }
+
+    :ok = Sessions.answer_permission(session.id, event.seq, :allow)
+    assert %{"id" => 3, "result" => %{"behavior" => "allow"}} = Task.await(task)
+
+    session_id = session.id
+    assert_received {:harness, :answer_prompt, ^session_id, {_request, %{"behavior" => "allow"}}}
   end
 
   test "an expired request is an error over MCP" do
