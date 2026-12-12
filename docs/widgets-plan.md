@@ -21,6 +21,7 @@ Garth approved the plan on 12 December 2026 with changes, which this version inc
 - Rate limits come with task requests (phase 2). In phase 1 only Joseph writes, one turn at a time, and the size limits already bound the disk.
 - The overlay is a header button on every page, as the usage panel is, not only on the conversation page. It opens over whatever page is showing, so there is no `widgets=1` for `tasks_path/4` to keep; `?widgets=1` opens it on any page.
 - A chart series can be drawn dashed (`"line": "dashed"`), so that a target trend is a second series of two points, start and goal, drawn as a dashed line. Horizontal `reference` lines stay for a fixed target.
+- A chart series can ask for a dot at each reading (`"points": true`, line charts only), drawn in the series colour and left out of a series with more than 60 points showing.
 
 ## Security, in every phase
 

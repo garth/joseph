@@ -433,6 +433,7 @@ defmodule JosephWeb.WidgetComponents do
           name: name,
           index: i,
           line: item["line"] || "solid",
+          markers: item["points"] == true,
           label: item["label"] || data.declared[name]["label"] || name,
           unit: data.declared[name]["unit"],
           points: data.series[name] || []
@@ -506,6 +507,14 @@ defmodule JosephWeb.WidgetComponents do
               data-line={line.line}
               vector-effect="non-scaling-stroke"
             />
+            <path
+              :for={line <- @chart.lines}
+              :if={line.dots}
+              d={line.dots}
+              class="widget-chart-dots"
+              data-series={line.index}
+              vector-effect="non-scaling-stroke"
+            />
             <line
               :for={{_ref, pos} <- @refs}
               x1="0"
@@ -541,23 +550,29 @@ defmodule JosephWeb.WidgetComponents do
           <i></i><span>{s.label}</span>
         </li>
       </ul>
-      <table :if={!@chart.empty} class="sr-only">
-        <caption>{@node["label"] || "Chart"}, the points</caption>
-        <thead>
-          <tr>
-            <th scope="col">Series</th><th scope="col">Time</th><th scope="col">Value</th>
-          </tr>
-        </thead>
-        <tbody>
-          <%= for s <- @series, {at, v} <- Enum.take(s.points, -100) do %>
+      <%!-- The wrapper is the one that is clipped to a pixel. A table is not
+           clipped by overflow, so with sr-only on the table itself its rows
+           took their full height over the card's footer and made the
+           scrolling area thousands of pixels too long. --%>
+      <div :if={!@chart.empty} class="sr-only">
+        <table>
+          <caption>{@node["label"] || "Chart"}, the points</caption>
+          <thead>
             <tr>
-              <td>{s.label}</td>
-              <td>{day(at, @zone, :full)}</td>
-              <td>{format(v, Map.put(@unit_node, "unit", s.unit || @unit_node["unit"]))}</td>
+              <th scope="col">Series</th><th scope="col">Time</th><th scope="col">Value</th>
             </tr>
-          <% end %>
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            <%= for s <- @series, {at, v} <- Enum.take(s.points, -100) do %>
+              <tr>
+                <td>{s.label}</td>
+                <td>{day(at, @zone, :full)}</td>
+                <td>{format(v, Map.put(@unit_node, "unit", s.unit || @unit_node["unit"]))}</td>
+              </tr>
+            <% end %>
+          </tbody>
+        </table>
+      </div>
     </figure>
     """
   end

@@ -1090,9 +1090,23 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
   translate: -50% 0;
   width: min(56rem, calc(100vw - var(--app-gutter-left) - var(--app-gutter-right)));
   max-height: calc(100dvh - var(--app-bar-space) - 1rem);
+  /* The panel itself never scrolls: the header (.widgets-head) stays put
+     and only the cards (.widgets-body) scroll under it. */
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.widgets-head {
+  flex: none;
+  padding: 1.25rem 1.25rem 0.875rem;
+  border-bottom: 1px solid var(--glass-line);
+}
+.widgets-body {
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 1.25rem;
+  padding: 1rem 1.25rem 1.25rem;
 }
 .widgets-scrim, .widgets-grip { display: none; }
 .glass-btn.widgets-open { background-color: var(--glass-fill-hover); }
@@ -1107,7 +1121,12 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
     width: auto;
     max-height: calc(100dvh - var(--app-bar-top) - 1rem);
     border-radius: var(--glass-radius-l) var(--glass-radius-l) 0 0;
-    padding: 0.625rem max(1rem, env(safe-area-inset-right)) calc(1.25rem + env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
+  }
+  .widgets-head {
+    padding: 0.625rem max(1rem, env(safe-area-inset-right)) 0.75rem max(1rem, env(safe-area-inset-left));
+  }
+  .widgets-body {
+    padding: 0.875rem max(1rem, env(safe-area-inset-right)) calc(1.25rem + env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left));
   }
   .widgets-grip {
     display: block;
@@ -1312,6 +1331,14 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
   stroke-linejoin: round;
 }
 .widget-chart-line[data-line="dashed"] { stroke-width: 2; stroke-dasharray: 7 6; }
+/* A dot for each point: a zero-length subpath with a round cap, so that it
+   stays round in the stretched plot. Same colour as its line. */
+.widget-chart-dots {
+  fill: none;
+  stroke: var(--series);
+  stroke-width: 7;
+  stroke-linecap: round;
+}
 .widget-chart-bar { fill: var(--series); }
 .widget-spark { height: 2rem; }
 .widget-legend {
@@ -1326,7 +1353,7 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
 .widget-legend i { width: 1rem; border-top: 2.5px solid var(--series); }
 .widget-legend [data-line="dashed"] i { border-top-style: dashed; border-top-width: 2px; }
 @media (forced-colors: active) {
-  .widget-chart-line, .widget-chart-ref { stroke: CanvasText; }
+  .widget-chart-line, .widget-chart-dots, .widget-chart-ref { stroke: CanvasText; }
   .widget-chart-bar { fill: CanvasText; }
   .widget-legend i { border-top-color: CanvasText; }
 }
