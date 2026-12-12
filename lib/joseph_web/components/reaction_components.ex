@@ -92,11 +92,15 @@ defmodule JosephWeb.ReactionComponents do
   button is marked as pressed and filled with the primary colour, the
   others go flat and grey, none can be pressed, and a line for screen
   readers says what the answer was.
+
+  `readonly` shows the options of a conversation that has ended (the
+  History page): none can be pressed, whether or not one was chosen.
   """
   attr :id, :string, required: true
   attr :message, :integer, required: true
   attr :options, :list, required: true
   attr :chosen, :string, default: nil
+  attr :readonly, :boolean, default: false
 
   def reaction_options(assigns) do
     assigns = assign(assigns, :labelled, labelled?(assigns.options))
@@ -105,7 +109,13 @@ defmodule JosephWeb.ReactionComponents do
     <div
       id={@id}
       role="group"
-      aria-label={if(@chosen, do: "Your answer", else: "Answer with a reaction")}
+      aria-label={
+        cond do
+          @chosen -> "Your answer"
+          @readonly -> "Answers offered"
+          true -> "Answer with a reaction"
+        end
+      }
       data-labelled={to_string(@labelled)}
       class={
         if(@labelled,
@@ -118,13 +128,13 @@ defmodule JosephWeb.ReactionComponents do
         :for={{option, index} <- Enum.with_index(@options)}
         type="button"
         id={"#{@id}-#{index}"}
-        phx-click="react"
+        phx-click={!@readonly && "react"}
         phx-value-message={@message}
         phx-value-emoji={option.emoji}
-        disabled={@chosen != nil}
+        disabled={@chosen != nil or @readonly}
         aria-pressed={to_string(@chosen == option.emoji)}
         aria-label={name(option)}
-        title={if(!@labelled, do: "Answer with #{option.emoji}")}
+        title={if(!@labelled and !@readonly, do: "Answer with #{option.emoji}")}
         data-state={state(@chosen, option.emoji)}
         class={[
           "reaction-option group inline-flex cursor-pointer items-center rounded-full outline-none disabled:cursor-default phx-click-loading:opacity-60",

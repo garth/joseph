@@ -34,6 +34,15 @@ The screenshots below come from a development server filled with made-up demo da
 
 *Memory. What Joseph has learnt about you and your repositories is kept in the vault as one Markdown file per fact, and this page lists, edits and deletes them.*
 
+<table>
+  <tr>
+    <td width="70%"><img src="docs/screenshots/history-conversation.webp" alt="An earlier conversation on the History page, read-only, with Joseph's question and the answer the user chose"></td>
+    <td width="30%"><img src="docs/screenshots/phone-history.webp" alt="The History page on a phone, in the dark theme, listing three conversations with how each ended"></td>
+  </tr>
+</table>
+
+*History. Resetting the conversation starts a new one and keeps the old one. The History page lists them all, searches their messages and shows each one as it was, and Joseph can read them with its own tools after a reset.*
+
 ## Status
 
 Pre-MVP, and in daily use on its own development: Joseph is now developed in Joseph. Work on this repository is done by tasks that Joseph starts from a brief and reports on, each on a task branch with a pull request that is then merged, as pull requests #8 to #17 were on 2026-12-09.
@@ -48,6 +57,7 @@ Phase 1 (the core loop) is built:
 - LiveView dashboard and session page. The dashboard has the conversation with Joseph, shown as Markdown, and a paged task list that can be searched; tasks and messages are coloured by project, a click on a task shows only Joseph's messages about it, and a message you are half way through can be stashed as a draft. The app follows the device's light or dark setting
 - Files attached to a message, by a button, a drop or a paste, which Joseph passes on to the task that does the work
 - Emoji reactions both ways: Joseph can answer with an emoji, and offer a few for you to answer a question with one tap
+- A history of every conversation with Joseph. A reset ends the conversation in use and keeps it; the History page lists, searches and shows them, and Joseph is told which conversation came before its own and can read and search them all with its tools
 - Progress notes from tasks on their cards, with the important ones passed on by Joseph, and how long each task has run
 - A terminal for each session, shared by every browser that has it open, with copy and paste through the browser's clipboard
 - The harness, model and effort of every session, shown in the app and in the task tools as launched and as the harness reports them. You can choose them for one task in conversation, set defaults in the app's settings or in the policy, and write standing rules for Joseph in AGENTS.md
