@@ -75,7 +75,6 @@ defmodule Joseph.Sessions.Server do
   alias Joseph.Sessions
   alias Joseph.Sessions.{Event, Input, Session}
   alias Joseph.Workspaces
-  alias Joseph.Workspaces.Workspace
 
   # Statuses in which the agent is waiting and the next input can be delivered.
   @ready ~w(idle waiting_input)
@@ -365,7 +364,7 @@ defmodule Joseph.Sessions.Server do
 
       true ->
         {session, state} = transact(state, &change_status!(&1, "archived", meta))
-        reply({:ok, session}, state |> stop_harness() |> clean_up())
+        reply({:ok, session}, state |> stop_harness() |> remove_runtime())
     end
   end
 
@@ -1890,60 +1889,12 @@ defmodule Joseph.Sessions.Server do
     state
   end
 
-  # Removes what an archived session leaves on disk: the files written for
-  # its harness, and its workspace unless another session still uses it.
-  # A named workspace is the user's to remove, so it stays and nothing is
-  # logged. A session with no directory of its own to work in was given
-  # one to start in, and that goes.
-  # Its files area stays, since the conversation may still show what is in
-  # it; the user deletes that from the session's page.
-  defp clean_up(state) do
+  # The files written for the harness go when a session is archived. What
+  # it worked in is kept for the grace period: see `Joseph.Sessions.Cleanup`.
+  defp remove_runtime(state) do
     File.rm_rf(Path.join(Joseph.Paths.get(:runtime), state.session.id))
-
-    case Workspaces.get(state.session.workspace_id) do
-      nil ->
-        remove_private_dir(state)
-
-      %Workspace{type: "none"} = workspace ->
-        Workspaces.release(workspace)
-        remove_private_dir(state)
-
-      # The direct lane's checkout is kept for the next task.
-      %Workspace{lane: "direct"} ->
-        state
-
-      %Workspace{type: "named"} ->
-        state
-
-      workspace ->
-        release_workspace(state, workspace)
-    end
-  end
-
-  defp remove_private_dir(state) do
-    File.rm_rf(Workspaces.private_dir(state.session.id))
     state
   end
-
-  defp release_workspace(state, workspace) do
-    payload = %{workspace_id: workspace.id, path: workspace.path}
-
-    event =
-      case Workspaces.release(workspace) do
-        {:removed, _workspace} ->
-          %{type: "workspace_removed", payload: payload}
-
-        {:kept, reason} ->
-          %{type: "workspace_kept", payload: Map.put(payload, :reason, kept(reason))}
-      end
-
-    {_event, state} = transact(state, &insert_event!(&1, event))
-    state
-  end
-
-  defp kept({:git, output}), do: output
-  defp kept(reason) when is_atom(reason), do: Atom.to_string(reason)
-  defp kept(reason), do: inspect(reason)
 
   # Runs `fun` in a transaction. `fun` takes the state and returns
   # `{result, state}`. Events inserted on the way are broadcast, in order,
@@ -1987,10 +1938,17 @@ defmodule Joseph.Sessions.Server do
         true -> %{}
       end
 
-    session =
-      state.session
-      |> Ecto.Changeset.change(Map.merge(changes, %{status: to, attention: nil}))
-      |> Repo.update!()
+    changeset =
+      Ecto.Changeset.change(state.session, Map.merge(changes, %{status: to, attention: nil}))
+
+    # A new archive starts a new grace period for the files, whatever the
+    # process last read of the row.
+    changeset =
+      if to == "archived",
+        do: Ecto.Changeset.force_change(changeset, :cleaned_up_at, nil),
+        else: changeset
+
+    session = Repo.update!(changeset)
 
     state = %{state | status_seq: state.next_seq}
 

@@ -294,7 +294,9 @@ defmodule Joseph.MCP.Tools do
     %{
       name: "archive_task",
       roles: [:coordinator, :ops],
-      description: "Archive a completed, failed or cancelled task.",
+      description:
+        "Archive a completed, failed or cancelled task. Its agent stops at once; " <>
+          "its workspace is kept for some days (the user sets how many) and then removed.",
       inputSchema: %{
         type: "object",
         properties: %{task_id: @string, idempotency_key: @key},
@@ -380,7 +382,8 @@ defmodule Joseph.MCP.Tools do
       description:
         "Keep the scratch directory of a finished task as a named workspace, so that " <>
           "later tasks can work in it. The task must have completed, failed or been " <>
-          "cancelled, and must not be archived yet.",
+          "cancelled. An archived task's directory is kept for some days after the " <>
+          "archive (the user sets how many) and can be kept this way until it is removed.",
       inputSchema: %{
         type: "object",
         properties: %{
