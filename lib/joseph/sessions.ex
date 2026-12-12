@@ -424,9 +424,11 @@ defmodule Joseph.Sessions do
 
   @doc """
   When the turn the session is in, or was last in, began: when it last
-  went to `running` from anything but `waiting_input`, since a permission
-  prompt is part of the turn it came in. `nil` for a session that has
-  never been in a turn.
+  went to `running`, except where it went back to `running` because a
+  permission request was answered or expired, since a permission prompt is
+  part of the turn it came in. An answer to the session's own question
+  (`request_input`) begins a new turn. `nil` for a session that has never
+  been in a turn.
   """
   def turn_started_at(session_id) do
     Repo.one(
@@ -434,7 +436,12 @@ defmodule Joseph.Sessions do
         where:
           e.session_id == ^session_id and e.type == "status_changed" and
             fragment("json_extract(?, '$.to')", e.payload) == "running" and
-            fragment("coalesce(json_extract(?, '$.from'), '')", e.payload) != "waiting_input",
+            not (fragment("coalesce(json_extract(?, '$.from'), '')", e.payload) ==
+                   "waiting_input" and
+                   fragment("coalesce(json_extract(?, '$.reason'), '')", e.payload) in [
+                     "permission_answered",
+                     "permission_expired"
+                   ]),
         order_by: [desc: e.seq],
         limit: 1,
         select: e.inserted_at

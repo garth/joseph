@@ -373,13 +373,59 @@ defmodule Joseph.PermissionsTest do
       assert %{payload: %{"reason" => "timeout", "screen" => "refused"}} = expiry(session)
     end
 
-    test "that nobody decides is closed without a key when another dialog shows" do
+    test "that nobody decides is closed without a key when another dialog keeps showing" do
       Application.put_env(:joseph, :permission_timeout, 50)
+      Application.put_env(:joseph, :permission_refuse_retry, 5)
       session = working_session()
+      session_id = session.id
       Fake.prompt_error(:other_dialog)
 
       assert Sessions.request_permission(session.id, @screen) == {:error, :expired}
       assert %{payload: %{"reason" => "timeout", "screen" => "not_refused"}} = expiry(session)
+
+      # Looked at again before giving up: a dialog caught while it was
+      # drawn can be read a moment later.
+      tries =
+        for {:harness, :answer_prompt, ^session_id, {_, %{"behavior" => "deny"}}} <-
+              Process.info(self(), :messages) |> elem(1),
+            do: 1
+
+      assert length(tries) == 11
+    end
+
+    test "that nobody decides is refused once a dialog caught half drawn can be read" do
+      Application.put_env(:joseph, :permission_timeout, 50)
+      Application.put_env(:joseph, :permission_refuse_retry, 20)
+      session = working_session()
+      session_id = session.id
+      Fake.prompt_error(:other_dialog)
+
+      task = Task.async(fn -> Sessions.request_permission(session.id, @screen) end)
+      assert_receive {:harness, :answer_prompt, ^session_id, {_, %{"behavior" => "deny"}}}, 500
+      assert [_] = Sessions.pending_permissions(session.id)
+
+      Fake.prompt_error(nil)
+      assert Task.await(task) == {:error, :expired}
+      assert %{payload: %{"reason" => "timeout", "screen" => "refused"}} = expiry(session)
+    end
+
+    test "that nobody decides is not closed as gone when its agent cannot be checked" do
+      Application.put_env(:joseph, :permission_timeout, 50)
+      Application.put_env(:joseph, :permission_refuse_retry, 20)
+      session = working_session()
+      session_id = session.id
+      Fake.prompt_error(:tmux_failed)
+      Fake.exited(:unknown)
+
+      task = Task.async(fn -> Sessions.request_permission(session.id, @screen) end)
+      assert_receive {:harness, :answer_prompt, ^session_id, {_, %{"behavior" => "deny"}}}, 500
+      assert_receive {:harness, :answer_prompt, ^session_id, {_, %{"behavior" => "deny"}}}, 500
+      assert [_] = Sessions.pending_permissions(session.id)
+
+      Fake.prompt_error(nil)
+      Fake.exited(false)
+      assert Task.await(task) == {:error, :expired}
+      assert %{payload: %{"reason" => "timeout", "screen" => "refused"}} = expiry(session)
     end
 
     test "that nobody decides is closed when its agent has gone" do
@@ -420,6 +466,18 @@ defmodule Joseph.PermissionsTest do
 
       # Its agent has gone, so it waits to be started again.
       assert status(session) == "idle"
+    end
+
+    test "stays open across a restart when its agent cannot be checked" do
+      session = working_session()
+      {_task, request} = ask(session, @screen)
+
+      Fake.exited(:unknown)
+      restart(session)
+
+      assert [%{seq: ^request}] = Sessions.pending_permissions(session.id)
+      refute "permission_expired" in types(session)
+      assert status(session) == "waiting_input"
     end
 
     test "stays open across a restart, and is answered on the screen after it" do

@@ -85,9 +85,46 @@ defmodule Joseph.Harness.Tmux do
 
   defp shell_quote(text), do: "'" <> String.replace(text, "'", "'\\''") <> "'"
 
-  def alive?(%Session{} = session) do
-    match?({:ok, _}, tmux(["has-session", "-t", target(session)]))
+  @doc "Whether the session's tmux session is there for certain (see `presence/1`)."
+  def alive?(%Session{} = session), do: presence(session) == :alive
+
+  @doc """
+  Whether the session's tmux session is there: `:alive`, `:gone` when
+  tmux says it has no such session or its server is not running, or
+  `{:error, reason}` when tmux could not be asked (the command failed in
+  another way, or could not be run). A check that failed says nothing
+  about the agent.
+  """
+  def presence(%Session{} = session) do
+    probe_result(tmux(["has-session", "-t", target(session)]))
   end
+
+  @doc """
+  The session's agent as a harness's `status/1` gives it: `:running`,
+  `:exited`, or `:unknown` when tmux could not be asked.
+  """
+  def status(%Session{} = session) do
+    case presence(session) do
+      :alive -> :running
+      :gone -> :exited
+      {:error, _reason} -> :unknown
+    end
+  end
+
+  # What tmux says when the session is not there: it has no such session,
+  # or no server answers at the socket (no socket file, or one left by a
+  # server that has gone).
+  @gone ~r/can't find session|session not found|no server running|error connecting to .*\((No such file or directory|Connection refused)\)/
+
+  @doc false
+  # What tmux's answer to `has-session` says about the session.
+  def probe_result({:ok, _output}), do: :alive
+
+  def probe_result({:error, {:tmux, output}}) when is_binary(output) do
+    if output =~ @gone, do: :gone, else: {:error, {:tmux, output}}
+  end
+
+  def probe_result({:error, reason}), do: {:error, reason}
 
   @doc """
   Types `text` into the session and presses Enter. The text goes in as one
