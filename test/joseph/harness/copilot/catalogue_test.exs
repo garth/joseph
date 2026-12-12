@@ -76,6 +76,23 @@ defmodule Joseph.Harness.Copilot.CatalogueTest do
     assert [%{id: "gpt-5.6-luna"}] = Catalogue.models()
   end
 
+  test "a caller that found the list stale fetches nothing once it has been fetched again",
+       %{dir: dir} do
+    key = {Catalogue, :models}
+    stale = System.monotonic_time(:millisecond) - :timer.hours(7)
+    :persistent_term.put(key, {stale, [%{id: "old", name: nil, efforts: []}], 1})
+
+    # The first caller's refresh fetches the list and stores it.
+    assert :ok = Catalogue.refresh(stale)
+    assert calls(dir) == 1
+    assert [%{id: "gpt-5.6-luna"}] = Catalogue.models()
+
+    # A second caller saw the stale list before that store, and its
+    # refresh starts only now, once the first has let go of the lock.
+    assert :ok = Catalogue.refresh(stale)
+    assert calls(dir) == 1
+  end
+
   test "the server's error is masked and cut short in the log" do
     secret = "ghp_" <> String.duplicate("A", 36)
 

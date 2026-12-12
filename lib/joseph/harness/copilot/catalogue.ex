@@ -35,8 +35,8 @@ defmodule Joseph.Harness.Copilot.Catalogue do
       {at, models, ttl} when now - at < ttl ->
         models
 
-      {_at, models, _ttl} ->
-        refresh_later(key)
+      {at, models, _ttl} ->
+        refresh_later(key, at)
         models
 
       nil ->
@@ -65,18 +65,28 @@ defmodule Joseph.Harness.Copilot.Catalogue do
   # A stale list is fetched again in the background, by one process at a
   # time: the lock is taken by the process that fetches, so a second
   # caller meanwhile finds it held and leaves it.
-  defp refresh_later(key) do
-    Task.start(fn ->
-      lock = {{__MODULE__, :refreshing}, self()}
+  defp refresh_later(key, seen), do: Task.start(fn -> refresh(key, seen) end)
 
-      if :global.set_lock(lock, [node()], 0) do
-        try do
-          store(key, fetch())
-        after
-          :global.del_lock(lock, [node()])
+  @doc false
+  # Fetches the list again for a caller that found the one stored at
+  # `seen` stale, unless another process is fetching it, or has stored a
+  # newer one (or forgotten it) since: a caller that looked just before
+  # that store would otherwise fetch it all over again.
+  def refresh(key \\ {__MODULE__, :models}, seen) do
+    lock = {{__MODULE__, :refreshing}, self()}
+
+    if :global.set_lock(lock, [node()], 0) do
+      try do
+        case :persistent_term.get(key, nil) do
+          {^seen, _models, _ttl} -> store(key, fetch())
+          _newer_or_none -> :ok
         end
+      after
+        :global.del_lock(lock, [node()])
       end
-    end)
+    end
+
+    :ok
   end
 
   defp store(key, {:ok, models}) do
