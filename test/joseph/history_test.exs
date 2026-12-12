@@ -860,6 +860,18 @@ defmodule Joseph.HistoryTest do
       text = "Straße " <> String.duplicate("p", 150) <> " " <> word <> " and the rest"
       assert {word, true} in History.snippet(text, [word], 300)
     end
+
+    test "snippet/3 fits the longer of two words found at the same place" do
+      text = String.duplicate("a ", 100) <> "needlework" <> String.duplicate(" b", 100)
+
+      for words <- [["needle", "needlework"], ["needlework", "needle"]] do
+        parts = History.snippet(text, words, 12)
+        assert {"needlework", true} in parts, inspect(parts)
+      end
+
+      text = "Straße " <> text
+      assert {"needlework", true} in History.snippet(text, ["needle", "needlework"], 12)
+    end
   end
 
   describe "Joseph's instructions" do
