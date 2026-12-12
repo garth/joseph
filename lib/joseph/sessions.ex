@@ -305,6 +305,17 @@ defmodule Joseph.Sessions do
   @doc "Archives a completed, failed or cancelled session."
   def archive(session_id, meta \\ %{}), do: call(session_id, {:archive, meta})
 
+  @doc """
+  Takes a session out of the archive, back to the status it was archived
+  from: `completed`, `failed` or `cancelled`. Its log and its files area
+  were kept and are there as before, but what archiving removed from disk
+  is not put back: the workspace, unless another session still used it or
+  it was a named workspace or the direct lane's checkout, and the harness's
+  runtime files. A session that is not archived but closed is left as it
+  is; any other is refused.
+  """
+  def unarchive(session_id, meta \\ %{}), do: call(session_id, {:unarchive, meta})
+
   ## Events
 
   @doc """

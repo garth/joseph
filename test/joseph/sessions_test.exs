@@ -294,6 +294,51 @@ defmodule Joseph.SessionsTest do
       assert Enum.count(types(session.id), &(&1 == "status_changed")) == 4
     end
 
+    test "unarchiving puts a session back to the status it was archived from" do
+      session = idle_session()
+      {:ok, failed} = Sessions.set_status(session.id, "failed")
+      {:ok, _} = Sessions.archive(session.id)
+
+      meta = %{sender: "user", device: "laptop", idempotency_key: "u1"}
+
+      assert {:ok, %Session{status: "failed", archived_at: nil} = back} =
+               Sessions.unarchive(session.id, meta)
+
+      assert back.ended_at == failed.ended_at
+
+      assert %Event{
+               type: "status_changed",
+               sender: "user",
+               payload: %{"from" => "archived", "to" => "failed", "idempotency_key" => "u1"}
+             } = List.last(Sessions.list_events(session.id))
+
+      # Again changes nothing, and the session can be archived once more.
+      before = types(session.id)
+      assert {:ok, %Session{status: "failed"}} = Sessions.unarchive(session.id)
+      assert types(session.id) == before
+      assert {:ok, %Session{status: "archived"}} = Sessions.archive(session.id)
+
+      cancelled = create_session()
+      {:ok, _} = Sessions.cancel(cancelled.id)
+      {:ok, _} = Sessions.archive(cancelled.id)
+      assert {:ok, %Session{status: "cancelled"}} = Sessions.unarchive(cancelled.id)
+    end
+
+    test "only an archived or finished session can be unarchived" do
+      session = idle_session()
+
+      assert {:error, {:invalid_transition, "idle", "unarchived"}} =
+               Sessions.unarchive(session.id)
+
+      # Nor can an unarchived session be sent back to work through set_status.
+      {:ok, _} = Sessions.set_status(session.id, "completed")
+      {:ok, _} = Sessions.archive(session.id)
+      {:ok, _} = Sessions.unarchive(session.id)
+
+      assert {:error, {:invalid_transition, "completed", "running"}} =
+               Sessions.set_status(session.id, "running")
+    end
+
     test "cancel and archive are not reachable through set_status" do
       session = create_session()
 

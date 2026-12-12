@@ -458,6 +458,12 @@ defmodule Joseph.Tasks do
     end
   end
 
+  def unarchive_task(%Session{} = caller, id, opts \\ %{}) do
+    with {:ok, task} <- fetch_task(id) do
+      Sessions.unarchive(task.id, meta(caller, opts))
+    end
+  end
+
   ## Used by Joseph alone
 
   @doc """

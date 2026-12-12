@@ -121,8 +121,10 @@ defmodule Joseph.TasksTest do
 
       assert {:ok, %Session{status: "cancelled"}} = Tasks.cancel_task(coordinator, task.id)
       assert {:ok, %Session{status: "archived"}} = Tasks.archive_task(coordinator, task.id)
+      assert {:ok, %Session{status: "cancelled"}} = Tasks.unarchive_task(coordinator, task.id)
 
       assert {:error, :not_found} = Tasks.cancel_task(coordinator, coordinator.id)
+      assert {:error, :not_found} = Tasks.unarchive_task(coordinator, coordinator.id)
       assert {:error, :not_found} = Tasks.send_to_task(coordinator, coordinator.id, "hi")
     end
   end
