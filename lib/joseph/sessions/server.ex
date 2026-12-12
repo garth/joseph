@@ -290,14 +290,17 @@ defmodule Joseph.Sessions.Server do
     reply({:ok, session}, state)
   end
 
-  def handle_call({:files_removed, event?}, _from, state) do
+  def handle_call({:files_removed, archived_at, event?}, _from, state) do
     now = DateTime.utc_now()
 
     {marked?, state} =
       transact(state, fn state ->
         {count, _} =
           Repo.update_all(
-            from(s in Session, where: s.id == ^state.session.id and is_nil(s.files_removed_at)),
+            from(s in Session,
+              where: s.id == ^state.session.id and is_nil(s.files_removed_at),
+              where: s.status == "archived" and s.archived_at == ^archived_at
+            ),
             set: [files_removed_at: now]
           )
 

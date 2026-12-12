@@ -440,6 +440,15 @@ defmodule Joseph.Workspaces do
     workspace
   end
 
+  @doc """
+  Runs `fun` under the workspace's lock and returns what it returns. The
+  lock is the one every removal, promotion and new task in the workspace
+  takes (`release/1`, `promote/2`, `occupy/2`), and archiving or
+  unarchiving one of its sessions too (`Joseph.Sessions.Cleanup.holding/2`).
+  A process that holds it can take it again.
+  """
+  def lock(%Workspace{} = workspace, fun) when is_function(fun, 0), do: locked(workspace, fun)
+
   # One lock for each workspace, for whatever reads who holds it, takes
   # it, moves it or removes it. It is taken again freely by the process
   # that holds it, since `:global` would let it go at the inner exit.
