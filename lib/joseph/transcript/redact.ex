@@ -16,7 +16,11 @@ defmodule Joseph.Transcript.Redact do
       string, a number, or an object or array with everything in it,
       member names included. Only an empty string, `null`, `true`,
       `false`, an empty object or array and a value already taken out
-      stay. An Authorization header keeps its scheme.
+      stay. An Authorization header keeps its scheme. A name may also
+      stand beside its value: in an array the item after a string that
+      is a secret's name is its value (`["Authorization", "..."]`), and
+      in an object whose `name` or `key` is a secret's name, so is the
+      member `value` (`{"name": "DB_PASSWORD", "value": "..."}`).
     * every other string, member names included, is redacted as a text
       of its own, so nothing depends on how JSON escaped it.
     * a string that cannot be decoded is replaced whole.
@@ -272,12 +276,18 @@ defmodule Joseph.Transcript.Redact do
   # The changes that take the secrets out of a parsed value, as `{from, to,
   # replacement}`, in order.
   defp edits(text, {:object, _from, _to, members}) do
+    # A secret may be named beside its value, as an environment variable
+    # is in `{"name": "DB_PASSWORD", "value": "..."}`.
+    named = named_secret(text, members)
+
     Enum.flat_map(members, fn {key, value} ->
       case decode(text, key) do
         {:ok, name} ->
-          if secret_name?(name),
-            do: secret_edits(text, name, value),
-            else: string_edits(key, name) ++ edits(text, value)
+          cond do
+            secret_name?(name) -> secret_edits(text, name, value)
+            named && String.downcase(name) == "value" -> secret_edits(text, named, value)
+            true -> string_edits(key, name) ++ edits(text, value)
+          end
 
         # A name that cannot be read may be a secret's.
         :error ->
@@ -286,7 +296,7 @@ defmodule Joseph.Transcript.Redact do
     end)
   end
 
-  defp edits(text, {:array, _from, _to, items}), do: Enum.flat_map(items, &edits(text, &1))
+  defp edits(text, {:array, _from, _to, items}), do: item_edits(text, items)
 
   defp edits(text, {:string, _from, _to} = node) do
     case decode(text, node) do
@@ -296,6 +306,41 @@ defmodule Joseph.Transcript.Redact do
   end
 
   defp edits(_text, {:scalar, _from, _to}), do: []
+
+  # In an array, a string that is a secret's name makes the item after it
+  # its value, as in a list of header pairs, `[["Authorization", "..."]]`.
+  defp item_edits(text, [{:string, _, _} = item, value | rest]) do
+    case decode(text, item) do
+      {:ok, name} ->
+        if secret_name?(name),
+          do: secret_edits(text, name, value) ++ item_edits(text, rest),
+          else: string_edits(item, name) ++ item_edits(text, [value | rest])
+
+      :error ->
+        [replace(item) | item_edits(text, [value | rest])]
+    end
+  end
+
+  defp item_edits(text, [item | rest]), do: edits(text, item) ++ item_edits(text, rest)
+  defp item_edits(_text, []), do: []
+
+  # The name of a secret that a `name` or `key` member names, if one does.
+  defp named_secret(text, members) do
+    Enum.find_value(members, fn
+      {key, {:string, _, _} = value} ->
+        with {:ok, label} <- decode(text, key),
+             true <- String.downcase(label) in ["name", "key"],
+             {:ok, name} <- decode(text, value),
+             true <- secret_name?(name) do
+          name
+        else
+          _ -> nil
+        end
+
+      _other ->
+        nil
+    end)
+  end
 
   defp string_edits({:string, from, to}, string) do
     redacted = redact(string)
@@ -411,7 +456,7 @@ defmodule Joseph.Transcript.Redact do
   # The name may close a quote of its own, as a JSON key does, and may
   # follow JSON's escaped newline or tab.
   defp names do
-    ~r/(?:\b|(?<=\\[nrt]))(?:((?i)authorization)|((?i)[A-Za-z0-9_.-]*(?:token|secret|password|passwd|api[_-]?key))|([A-Z0-9_]*KEY))(\\*(?:["']|u0022|u0027))?([ \t]*[=:]{1,3}>?[ \t]*)/
+    ~r/(?:\b|(?<=\\[nrt]))(?:((?i)[A-Za-z0-9_.-]*authorization)|((?i)[A-Za-z0-9_.-]*(?:token|secret|password|passwd|api[_-]?key))|([A-Z0-9_]*KEY))(\\*(?:["']|u0022|u0027))?([ \t]*[=:]{1,3}>?[ \t]*)/
   end
 
   # The fragments of JSON in the text, then the value after each name that
@@ -516,7 +561,11 @@ defmodule Joseph.Transcript.Redact do
 
       {_kind, inner} = opener ->
         {content_end, to} = closing(text, opener)
-        if content_end > inner and not kept?(text, inner), do: {at, to, @marker}
+
+        # What follows the closing quote with no break, as `"abc"def` in a
+        # shell, is the same value.
+        if content_end > inner and not kept?(text, inner),
+          do: {at, unquoted_end(text, to), @marker}
     end
   end
 
@@ -734,14 +783,15 @@ defmodule Joseph.Transcript.Redact do
   end
 
   # Where a list of parameters that begins at `at` ends: after the last
-  # value, each quoted or not, with commas between them.
+  # value, each quoted or not, with commas between them. A header may go
+  # on over more lines after a comma.
   defp parameters_end(text, at) do
     equals = text |> blanks_end(parameter_name_end(text, at))
     value_end = token_end(text, blanks_end(text, equals + 1), [?\s, ?\t, ?\n, ?\r, ?", ?', ?,])
     comma = blanks_end(text, value_end)
 
     with ?, <- byte(text, comma),
-         next = blanks_end(text, comma + 1),
+         next = json_blanks_end(text, comma + 1),
          true <- parameters?(text, next) do
       parameters_end(text, next)
     else

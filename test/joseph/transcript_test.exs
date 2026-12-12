@@ -292,6 +292,22 @@ defmodule Joseph.TranscriptTest do
                ~s({"token": {}, "password": [], "secret": null})
     end
 
+    test "takes out a secret whose name is in the field beside it" do
+      assert Transcript.redact(~s(["password", "hunter2", "user", "bob"])) ==
+               ~s(["password", "[redacted]", "user", "bob"])
+
+      assert Transcript.redact(~s({"headers": [["Authorization", "Basic dXNlcjpwYXNz"]]})) ==
+               ~s({"headers": [["Authorization", "Basic [redacted]"]]})
+
+      env =
+        ~s({"env": [{"name": "DB_PASSWORD", "value": "hunter2"}, {"name": "PORT", "value": "80"}]})
+
+      assert Transcript.redact(env) ==
+               ~s({"env": [{"name": "DB_PASSWORD", "value": "[redacted]"}, {"name": "PORT", "value": "80"}]})
+
+      refute Transcript.redact("log " <> env) =~ "hunter2"
+    end
+
     test "takes out a value that begins with $: a password or a hash, not only a reference" do
       for value <- [
             "$2b$12$R9h/cIPz0gi.URNNX3kh2O",
@@ -391,6 +407,20 @@ defmodule Joseph.TranscriptTest do
                "https://x.test/?token=[redacted]&page=2"
     end
 
+    test "takes out a Digest header's parameters on the lines that carry it on" do
+      header = ~s(Authorization: Digest username="bob",\n response="6629fae49393", nc=1\nnext)
+      assert Transcript.redact(header) == "Authorization: Digest [redacted]\nnext"
+      refute Transcript.redact(Jason.encode!(%{outcome: header})) =~ "6629fae49393"
+    end
+
+    test "takes out what runs on from a quoted value with no break" do
+      # Six backslashes close the quote, and the word after it is part of
+      # the value, as a shell would read it.
+      assert Transcript.redact(~S(token="\\\\\\"abc123" end)) == ~S(token=[redacted]" end)
+      assert Transcript.redact(~s(password="abc"def ok)) == "password=[redacted] ok"
+      assert Transcript.redact(~s(password: "abc", next)) == "password: [redacted], next"
+    end
+
     test "takes out the next line when a secret's name ends its line" do
       assert Transcript.redact("Login\npassword:\nhunter2\nThanks") ==
                "Login\npassword:[redacted]\nThanks"
@@ -443,6 +473,9 @@ defmodule Joseph.TranscriptTest do
                ~s("Authorization": "Basic [redacted]")
 
       assert Transcript.redact("Authorization: abc123") == "Authorization: [redacted]"
+
+      assert Transcript.redact("PROXY_AUTHORIZATION: Basic dXNlcjpwYXNz") ==
+               "PROXY_AUTHORIZATION: Basic [redacted]"
     end
 
     test "takes out the password in an address" do
