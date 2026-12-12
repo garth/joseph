@@ -3,7 +3,7 @@ defmodule Joseph.Transcript.Redact do
   The work of `Joseph.Transcript.redact/1`: obvious secrets taken out of a
   text, whether it is prose, a command, a log or JSON. Where it cannot
   tell where a secret ends, or which part of a value is secret, it takes
-  out more rather than less.
+  out all of what might be.
 
   JSON is read by a parser of its own that knows where each value begins
   and ends, so each change is made in place and the rest of the text
