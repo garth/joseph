@@ -424,6 +424,9 @@ defmodule Joseph.Sessions do
   """
   def subscribe_all, do: Phoenix.PubSub.subscribe(@pubsub, "sessions")
 
+  @doc "Undoes `subscribe_all/0`."
+  def unsubscribe_all, do: Phoenix.PubSub.unsubscribe(@pubsub, "sessions")
+
   @doc false
   def broadcast(%Event{} = event) do
     Phoenix.PubSub.broadcast(@pubsub, topic(event.session_id), {:session_event, event})

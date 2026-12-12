@@ -1035,3 +1035,9 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
 @media (width < 64rem) {
   html:has(#tasks-panel[data-open]) { overflow: hidden; }
 }
+
+/* The History page marks the message a search hit led to. */
+#history-messages > [data-target="true"] > :not(.glass-chip) {
+  outline: 2px solid var(--glass-accent);
+  outline-offset: 3px;
+}

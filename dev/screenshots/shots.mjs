@@ -106,6 +106,16 @@ await shot('usage-dark', '/', { scheme: 'dark' }, openUsage);
 await shot('phone-usage', '/', phone, openUsage);
 await shot('phone-usage-light', '/', { ...phone, scheme: 'light' }, openUsage);
 
+// The History page: the list of conversations and an earlier one, in both
+// themes on a desktop and a phone.
+await shot('history', '/history');
+await shot('history-dark', '/history', { scheme: 'dark' });
+await shot('history-conversation', '/history/1');
+await shot('history-conversation-dark', '/history/1', { scheme: 'dark' });
+await shot('phone-history', '/history', phone);
+await shot('phone-history-light', '/history', { ...phone, scheme: 'light' });
+await shot('phone-history-conversation', '/history/1', phone);
+await shot('phone-history-conversation-light', '/history/1', { ...phone, scheme: 'light' });
 
 // `shots.mjs bubbles` photographs the conversation with the user's bubbles
 // before and after a change to the accent gradient: "before" puts the old
