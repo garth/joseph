@@ -25,13 +25,20 @@ defmodule Joseph.Sessions do
   @doc """
   Creates a session in status `queued`, writes its `session_created` event
   and starts its process.
+
+  There is one conversation of Joseph's in use at a time: a session of
+  kind `coordinator` is refused with `{:error, {:coordinator_in_use,
+  session}}` while another is open. The check and the insert are one
+  immediate transaction, so two callers that both found none in use
+  cannot both create one.
   """
   def create_session(attrs) do
     changeset = Session.create_changeset(%Session{}, attrs)
 
     result =
       Repo.transaction(fn ->
-        with {:ok, session} <- changeset |> after_last_conversation() |> Repo.insert() do
+        with :ok <- none_in_use(changeset),
+             {:ok, session} <- changeset |> after_last_conversation() |> Repo.insert() do
           event =
             session.id
             |> Event.changeset(1, %{
@@ -55,7 +62,7 @@ defmodule Joseph.Sessions do
 
           {session, event}
         else
-          {:error, changeset} -> Repo.rollback(changeset)
+          {:error, reason} -> Repo.rollback(reason)
         end
       end)
 
@@ -63,6 +70,15 @@ defmodule Joseph.Sessions do
       broadcast(event)
       {:ok, _pid} = ensure_started(session.id)
       {:ok, session}
+    end
+  end
+
+  defp none_in_use(changeset) do
+    with "coordinator" <- Ecto.Changeset.get_field(changeset, :kind),
+         %Session{} = open <- coordinator() do
+      {:error, {:coordinator_in_use, open}}
+    else
+      _ -> :ok
     end
   end
 

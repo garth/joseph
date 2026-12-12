@@ -1112,6 +1112,9 @@ defmodule Joseph.MCP.Tools do
   defp message({:not_accepting_input, status}),
     do: "the task is #{status} and takes no more input"
 
+  defp message(:conversation_ended),
+    do: "this conversation has ended, so nothing more from it reaches the user"
+
   # Read by the worker, and the only place it is sure to see these
   # messages, so they are given in full.
   defp message({:unread_input, inputs}) do
