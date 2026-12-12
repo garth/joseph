@@ -91,6 +91,18 @@ defmodule Joseph.MCP.EndedSessionTest do
     assert %Session{status: "archived", pr_url: nil} = Sessions.get_session(worker.id)
   end
 
+  test "a closed task is not told its pull request was recorded, even the same one",
+       %{coordinator: coordinator} do
+    worker = running_session(%{parent_id: coordinator.id})
+    url = "https://example.com/pr/1"
+    {:ok, _} = Tasks.complete_task(worker, %{outcome: "done", pr_url: url})
+    assert %Session{pr_url: ^url} = Sessions.get_session(worker.id)
+
+    assert {:error, {:closed, "completed"}} = Sessions.set_pr_url(worker.id, url)
+    {:ok, _} = Tasks.archive_task(coordinator, worker.id)
+    assert {:error, {:closed, "archived"}} = Sessions.set_pr_url(worker.id, url)
+  end
+
   describe "the hooks of a task that has ended" do
     defp started(coordinator) do
       worker = create_session(%{parent_id: coordinator.id, harness: "claude-code"})
@@ -117,6 +129,26 @@ defmodule Joseph.MCP.EndedSessionTest do
       # The hook that ends the turn it completed in says what it ran with.
       :ok = Sessions.signal(worker.id, "turn_ended", %{"model" => "claude-opus-5-5"})
       assert %Session{model_in_use: "claude-opus-5-5"} = Sessions.get_session(worker.id)
+      recorded = types(worker)
+
+      # Once: any later hook changes nothing.
+      :ok = Sessions.signal(worker.id, "turn_ended", %{"model" => "claude-haiku-5-5"})
+      :ok = Sessions.signal(worker.id, "turn_failed", %{"effort" => "max"})
+      assert types(worker) == recorded
+
+      assert %Session{model_in_use: "claude-opus-5-5", effort_in_use: nil} =
+               Sessions.get_session(worker.id)
+    end
+
+    test "of a task closed between turns change nothing", %{coordinator: coordinator} do
+      worker = started(coordinator)
+      :ok = Sessions.signal(worker.id, "turn_ended", %{})
+      {:ok, _} = Sessions.cancel(worker.id)
+      before = types(worker)
+
+      :ok = Sessions.signal(worker.id, "turn_ended", %{"model" => "claude-opus-5-5"})
+      assert types(worker) == before
+      assert %Session{model_in_use: nil, status: "cancelled"} = Sessions.get_session(worker.id)
     end
 
     test "of an archived task change nothing", %{coordinator: coordinator} do
