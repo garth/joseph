@@ -603,7 +603,10 @@ defmodule Joseph.History do
   at most: the oldest are left out until they fit, and an entry that
   would not fit on its own has its text cut shorter than `:max_chars`.
   The file names, options, reaction and projects of an entry are cut and
-  counted too (`size/1`), so no entry can pass the budget.
+  counted too (`size/1`), so no entry can pass the budget. With
+  `:result`, a function that makes what the agent is given from the map
+  this returns (as `Joseph.MCP.HistoryTools` does), the budget holds for
+  that as JSON, the fields beside the entries included.
 
   With `:seq`, the window is that one entry, and its text from `:offset`
   (in characters of the masked text, default 0) for `:max_chars`, or
@@ -623,13 +626,37 @@ defmodule Joseph.History do
         {:error, :not_found}
 
       conversation ->
+        budget = @budget - overhead(conversation, opts[:result])
+
         if is_integer(opts[:seq]),
-          do: read_entry(conversation, opts),
-          else: read_window(conversation, opts)
+          do: read_entry(conversation, budget, opts),
+          else: read_window(conversation, budget, opts)
     end
   end
 
-  defp read_window(conversation, opts) do
+  # What the result takes as JSON besides its entries, at most: the
+  # numbers as long as any can be and each flag as `false`.
+  defp overhead(_conversation, nil), do: 0
+
+  defp overhead(conversation, result) when is_function(result, 1) do
+    largest = 999_999_999_999
+
+    empty =
+      result.(%{
+        conversation: conversation,
+        entries: [],
+        first: largest,
+        last: largest,
+        total: largest,
+        earlier: false,
+        later: false
+      })
+
+    # The empty list's brackets are counted with the entries.
+    size(empty) - 2
+  end
+
+  defp read_window(conversation, budget, opts) do
     reports? = opts[:reports] == true
     limit = opts[:limit] |> bounded(@default_limit, 0, @max_limit)
     max_chars = opts[:max_chars] |> bounded(@default_chars, 1, @max_chars)
@@ -647,9 +674,9 @@ defmodule Joseph.History do
     presented =
       window.events
       |> entries(reports: reports?, reactions: window.reactions)
-      |> Enum.map(&fitted(&1, max_chars))
+      |> Enum.map(&fitted(&1, max_chars, budget))
 
-    kept = within_budget(presented, forwards?)
+    kept = within_budget(presented, forwards?, budget)
     dropped? = length(kept) < length(presented)
     first = List.first(kept)
     last = List.last(kept)
@@ -666,7 +693,7 @@ defmodule Joseph.History do
      }}
   end
 
-  defp read_entry(conversation, opts) do
+  defp read_entry(conversation, budget, opts) do
     reports? = opts[:reports] == true
     seq = opts[:seq]
     max_chars = opts[:max_chars] |> bounded(@default_chars, 1, @max_chars)
@@ -684,7 +711,7 @@ defmodule Joseph.History do
       {:ok,
        %{
          conversation: conversation,
-         entries: [part(entry, text, offset, max_chars)],
+         entries: [part(entry, text, offset, max_chars, budget)],
          first: seq,
          last: seq,
          total: Repo.aggregate(base, :count),
@@ -698,7 +725,7 @@ defmodule Joseph.History do
 
   # `count` characters of an entry's masked text from `offset`, or fewer
   # when they would not fit the budget as JSON.
-  defp part(entry, text, offset, count) do
+  defp part(entry, text, offset, count, budget) do
     chars = String.length(text)
 
     presented =
@@ -712,8 +739,8 @@ defmodule Joseph.History do
         do: Map.put(presented, :next_offset, offset + count),
         else: presented
 
-    if count > @min_chars and size(presented) + 2 > @budget,
-      do: part(entry, text, offset, max(div(count, 2), @min_chars)),
+    if count > @min_chars and size(presented) + 2 > budget,
+      do: part(entry, text, offset, max(div(count, 2), @min_chars), budget),
       else: presented
   end
 
@@ -727,22 +754,22 @@ defmodule Joseph.History do
   # Leaves out entries until the window fits the budget as a JSON list:
   # the oldest, or the newest when the window was asked for forwards from
   # `after`. One entry is always kept, and `fitted/2` has made each fit.
-  defp within_budget(window, forwards?) do
+  defp within_budget(window, forwards?, budget) do
     ordered = if forwards?, do: Enum.reverse(window), else: window
     sized = Enum.map(ordered, &{&1, size(&1)})
     # The brackets and the commas between the entries count too.
     total = Enum.sum_by(sized, &elem(&1, 1)) + max(length(sized) - 1, 0) + 2
-    kept = sized |> drop_until_fits(total) |> Enum.map(&elem(&1, 0))
+    kept = sized |> drop_until_fits(total, budget) |> Enum.map(&elem(&1, 0))
     if forwards?, do: Enum.reverse(kept), else: kept
   end
 
-  defp drop_until_fits([_one] = window, _size), do: window
-  defp drop_until_fits(window, size) when size <= @budget, do: window
+  defp drop_until_fits([_one] = window, _size, _budget), do: window
+  defp drop_until_fits(window, size, budget) when size <= budget, do: window
 
-  defp drop_until_fits([{_entry, entry_size} | rest], size),
-    do: drop_until_fits(rest, size - entry_size - 1)
+  defp drop_until_fits([{_entry, entry_size} | rest], size, budget),
+    do: drop_until_fits(rest, size - entry_size - 1, budget)
 
-  defp drop_until_fits([], _size), do: []
+  defp drop_until_fits([], _size, _budget), do: []
 
   @doc """
   How many characters `entry` (or a list of them) takes as JSON, which is
@@ -754,11 +781,11 @@ defmodule Joseph.History do
 
   # An entry as an agent gets it, cut further than `max_chars` if it would
   # not otherwise fit the budget on its own.
-  defp fitted(entry, max_chars) do
+  defp fitted(entry, max_chars, budget) do
     presented = for_agent(entry, max_chars)
 
-    if max_chars > @min_chars and size(presented) + 2 > @budget,
-      do: fitted(entry, max(div(max_chars, 2), @min_chars)),
+    if max_chars > @min_chars and size(presented) + 2 > budget,
+      do: fitted(entry, max(div(max_chars, 2), @min_chars), budget),
       else: presented
   end
 
