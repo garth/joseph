@@ -129,6 +129,10 @@ defmodule JosephWeb.HistoryLiveTest do
     assert has_element?(view, "#history-previous[aria-disabled]")
     assert has_element?(view, "#history-next[href='/history/2']")
     refute has_element?(view, "#message-form")
+
+    # Pictures and documents open over the page here too.
+    assert has_element?(view, "#image-viewer[phx-hook=ImageViewer]")
+    assert has_element?(view, "#markdown-viewer[phx-hook=MarkdownViewer][phx-update=ignore]")
   end
 
   test "follows the conversation in use as messages arrive", %{conn: conn, session: session} do
