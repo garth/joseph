@@ -867,7 +867,8 @@ defmodule Joseph.History do
   by place in it. A conversation ends before the next begins and takes no
   message once it has ended (`Joseph.Sessions.Server` refuses them), so
   that order is the true one, and no clock is read for it: a clock set
-  back cannot reorder the hits.
+  back cannot reorder the hits. An older release did let a message into
+  a conversation that had ended; see `complete` below.
 
   Options: `:limit` (default 20, at most 50), `:conversation`, a number,
   to search that one alone, `:until`, as `list/1` takes it,
@@ -884,9 +885,15 @@ defmodule Joseph.History do
   does not grow with the archive. `complete: false` says it stopped there
   first, so that a conversation it had not finished could still hold a
   hit the answer would show or count, and `unsearched` gives the
-  numbers of those conversations, newest first.
+  numbers of those conversations, newest first. It also says that a
+  conversation older than one with a hit holds a hit written after it
+  ended, whose place among the later hits is not known; that
+  conversation is in `unsearched` too, and in `misplaced`, and searched
+  alone (`:conversation`) it gives its hits in the order they were
+  written.
 
-  Returns `{:ok, %{hits:, more:, complete:, unsearched:, scanned:}}`,
+  Returns `{:ok, %{hits:, more:, complete:, unsearched:, misplaced:,
+  scanned:}}`,
   where `scanned` is how many events it read, or `{:error, :not_found}`
   when `:conversation` names no conversation. Each hit is a map with
   `:conversation` (its number), `:seq`, `:at`, `:from`, `:text` (the
@@ -905,7 +912,7 @@ defmodule Joseph.History do
         {:error, :too_many_words}
 
       words == [] ->
-        {:ok, %{hits: [], more: false, complete: true, unsearched: [], scanned: 0}}
+        {:ok, %{hits: [], more: false, complete: true, unsearched: [], misplaced: [], scanned: 0}}
 
       true ->
         with {:ok, conversations} <- to_search(opts) do
@@ -923,14 +930,22 @@ defmodule Joseph.History do
                 Application.get_env(:joseph, :history_scan_events, @scan_events)
           }
 
-          {hits, unsearched, scanned} = scan(conversations, scan, [], 0)
+          {hits, unfinished, scanned} = scan(conversations, scan, [], 0)
+          misplaced = misplaced(conversations, hits, scan)
+
+          unsearched =
+            (unfinished ++ misplaced)
+            |> Enum.map(& &1.number)
+            |> Enum.uniq()
+            |> Enum.sort(:desc)
 
           {:ok,
            %{
              hits: Enum.take(hits, limit),
              more: length(hits) > limit,
              complete: unsearched == [],
-             unsearched: Enum.map(unsearched, & &1.number),
+             unsearched: unsearched,
+             misplaced: misplaced |> Enum.map(& &1.number) |> Enum.uniq() |> Enum.sort(:desc),
              scanned: scanned
            }}
         end
@@ -967,6 +982,46 @@ defmodule Joseph.History do
       {:ok, for(%{top: top} = c <- found, is_integer(top) and top > 0, do: c)}
     else
       _ -> {:error, :not_found}
+    end
+  end
+
+  # The conversations older than the newest one with a hit that hold a hit
+  # written after they ended. The server refuses such a write now (see
+  # `Joseph.Sessions.Server`), but an older release let one in, even after
+  # a later conversation had begun. Where it falls among the later
+  # conversations' messages could only be told by the clock, so the
+  # search cannot vouch for its order, or for an answer that stopped
+  # before reaching it, and names the conversation as one it did not
+  # finish. Searched alone, its hits are in the order they were written.
+  #
+  # Such writes come after the event that closed the conversation, at the
+  # end of its log, so each conversation's are found by reading its log
+  # back from the end to that event.
+  defp misplaced(conversations, hits, scan) do
+    newest = hits |> Enum.map(& &1.conversation) |> Enum.max(fn -> 0 end)
+    older = for c <- conversations, c.number < newest, do: c
+
+    if older == [] do
+      []
+    else
+      numbers = Map.new(older, &{&1.id, &1.number})
+      ids = Map.keys(numbers)
+
+      from(e in Event,
+        join: s in Session,
+        on: s.id == e.session_id,
+        where: s.id in ^ids and s.status in ^Session.closed_statuses(),
+        where:
+          e.seq >
+            fragment(
+              "(SELECT c.seq FROM events AS c WHERE c.session_id = ? AND c.type = 'status_changed' AND json_extract(c.payload, '$.to') IN ('completed', 'failed', 'cancelled') AND coalesce(json_extract(c.payload, '$.from'), '') NOT IN ('completed', 'failed', 'cancelled', 'archived') ORDER BY c.seq DESC LIMIT 1)",
+              s.id
+            )
+      )
+      |> conversation_messages()
+      |> Repo.all()
+      |> Enum.filter(&(hit(&1, numbers[&1.session_id], scan) != []))
+      |> Enum.map(&%{number: numbers[&1.session_id]})
     end
   end
 
