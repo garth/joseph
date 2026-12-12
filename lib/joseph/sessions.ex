@@ -195,13 +195,19 @@ defmodule Joseph.Sessions do
   defp escape_like(text), do: String.replace(text, ["\\", "%", "_"], &("\\" <> &1))
 
   @doc "Joseph's session that is in use, or `nil` if there is none."
-  def coordinator do
-    Repo.one(
-      from s in Session,
-        where: s.kind == "coordinator" and s.status not in ^Session.closed_statuses(),
-        order_by: [asc: s.created_at, asc: s.id],
-        limit: 1
-    )
+  def coordinator, do: open_coordinators_query() |> limit(1) |> Repo.one()
+
+  @doc """
+  Joseph's open sessions, oldest first. The first is the one in use. There
+  is one at most, since `create_session/1` refuses a second, unless an
+  older release left more: two starts at once could make two.
+  """
+  def open_coordinators, do: Repo.all(open_coordinators_query())
+
+  defp open_coordinators_query do
+    from s in Session,
+      where: s.kind == "coordinator" and s.status not in ^Session.closed_statuses(),
+      order_by: [asc: s.created_at, asc: s.id]
   end
 
   @doc """

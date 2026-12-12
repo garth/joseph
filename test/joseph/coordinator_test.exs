@@ -379,6 +379,57 @@ defmodule Joseph.CoordinatorTest do
     assert body =~ "task_completed"
   end
 
+  # A second open conversation, as two starts at once could leave before
+  # the server refused one, numbered as the migration numbered it.
+  defp leftover_conversation do
+    Repo.insert!(%Session{
+      kind: "coordinator",
+      name: "coordinator",
+      origin: "server",
+      harness: "claude-code",
+      status: "idle",
+      conversation: Repo.one(from s in Session, select: max(s.conversation)) + 1,
+      native_session_id: "native-leftover"
+    })
+  end
+
+  test "restart ends every open conversation, one left from an older release too" do
+    {:ok, first} = Coordinator.ensure_started()
+    leftover = leftover_conversation()
+
+    assert {:ok, %Session{} = next} = Coordinator.restart()
+    refute next.id in [first.id, leftover.id]
+    assert Sessions.get_session(first.id).status == "cancelled"
+    assert Sessions.get_session(leftover.id).status == "cancelled"
+    assert Sessions.coordinator().id == next.id
+  end
+
+  test "ensure_started ends the open conversations beside the one in use" do
+    {:ok, first} = Coordinator.ensure_started()
+    leftover = leftover_conversation()
+
+    assert {:ok, %Session{id: id}} = Coordinator.ensure_started()
+    assert id == first.id
+    assert Sessions.get_session(leftover.id).status == "cancelled"
+    assert Sessions.coordinator().id == first.id
+  end
+
+  test "restart says so when it cannot end the conversation, and starts none" do
+    {:ok, first} = Coordinator.ensure_started()
+    :ok = GenServer.stop(Sessions.Server.via(first.id), :shutdown)
+
+    # The crash budget is giving the session up, so it cannot be started
+    # to be cancelled.
+    holder = spawn(fn -> receive do: (:done -> :ok) end)
+    on_exit(fn -> send(holder, :done) end)
+    :ets.insert(Joseph.Sessions.CrashBudget, {{:giving_up, first.id}, holder})
+
+    assert {:error, :crash_loop} = Coordinator.restart()
+    assert Sessions.coordinator().id == first.id
+    assert Repo.aggregate(from(s in Session, where: s.kind == "coordinator"), :count) == 1
+    :ets.delete(Joseph.Sessions.CrashBudget, {:giving_up, first.id})
+  end
+
   test "only Joseph can notify the user, and has no worker tools" do
     {:ok, coordinator} = Coordinator.ensure_started()
 
