@@ -277,6 +277,34 @@ defmodule Joseph.Sessions.Server do
     reply({:ok, session}, state)
   end
 
+  def handle_call({:files_removed, event?}, _from, state) do
+    now = DateTime.utc_now()
+
+    {marked?, state} =
+      transact(state, fn state ->
+        {count, _} =
+          Repo.update_all(
+            from(s in Session, where: s.id == ^state.session.id and is_nil(s.files_removed_at)),
+            set: [files_removed_at: now]
+          )
+
+        cond do
+          count == 0 ->
+            {false, state}
+
+          event? ->
+            state = put_in(state.session.files_removed_at, now)
+            {_event, state} = insert_event!(state, %{type: "files_removed", sender: "server"})
+            {true, state}
+
+          true ->
+            {true, put_in(state.session.files_removed_at, now)}
+        end
+      end)
+
+    reply(marked?, state)
+  end
+
   def handle_call({:send_input, attrs}, _from, state) do
     session = state.session
     changeset = Input.changeset(session.id, state.next_input_seq, attrs)
@@ -1971,20 +1999,9 @@ defmodule Joseph.Sessions.Server do
 
     session = Repo.update!(changeset)
 
-    # A new archive starts a new grace period for the files, whatever the
-    # process last read of the row, unless they are gone already: then
-    # there is nothing to keep, and the card must not say there is.
-    session =
-      if to == "archived" do
-        Repo.update_all(
-          from(s in Session, where: s.id == ^session.id and is_nil(s.files_removed_at)),
-          set: [cleaned_up_at: nil]
-        )
-
-        Repo.get!(Session, session.id)
-      else
-        session
-      end
+    # A new archive starts a new grace period for the files, unless they
+    # are gone already.
+    session = if to == "archived", do: Joseph.Sessions.Cleanup.on_archive(session), else: session
 
     state = %{state | status_seq: state.next_seq}
 

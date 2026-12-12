@@ -1047,6 +1047,11 @@ defmodule JosephWeb.DashboardLive do
           <%= case @task.files do %>
             <% {:kept, due} -> %>
               <span>Files kept until <.clock id={"#{@id}-files-due"} at={due} /></span>
+            <% {:kept_unless_low, due} -> %>
+              <span>
+                Files kept until <.clock id={"#{@id}-files-due"} at={due} />
+                unless disk space runs low
+              </span>
             <% :removing -> %>
               <span>Files being removed</span>
             <% :removed -> %>
@@ -1819,18 +1824,33 @@ defmodule JosephWeb.DashboardLive do
   defp files(%Session{status: "archived"}, %Workspace{lane: "direct"}), do: nil
 
   defp files(%Session{status: "archived"} = session, workspace) do
-    case Joseph.Sessions.Cleanup.removal_due(session) do
-      nil when session.files_removed_at != nil ->
+    cond do
+      session.files_removed_at != nil ->
         :removed
+
+      # Gone before the task was archived, as a scratch area goes once its
+      # own time is over: there is nothing an unarchive could bring back.
+      match?(
+        %Workspace{type: type, removed_at: %DateTime{}} when type in ~w(scratch repo),
+        workspace
+      ) ->
+        :removed
+
+      due = Joseph.Sessions.Cleanup.removal_due(session) ->
+        cond do
+          DateTime.compare(due, DateTime.utc_now()) != :gt -> :removing
+          Joseph.Sessions.Cleanup.early?() -> {:kept_unless_low, due}
+          true -> {:kept, due}
+        end
 
       # The grace period is over and something is still there: another
       # task uses the workspace, or the clean-up could not remove it yet
       # (a worktree with work that is not committed), and tries again.
-      nil ->
-        if workspace && Workspaces.in_use?(workspace), do: :shared, else: :left
+      workspace && Workspaces.in_use?(workspace) ->
+        :shared
 
-      due ->
-        if DateTime.compare(due, DateTime.utc_now()) == :gt, do: {:kept, due}, else: :removing
+      true ->
+        :left
     end
   end
 

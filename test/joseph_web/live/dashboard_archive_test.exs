@@ -127,6 +127,21 @@ defmodule JosephWeb.DashboardArchiveTest do
     refute has_element?(view, "#{card}-files")
   end
 
+  test "an archived card does not promise a date the low-disk clean-up can cut short",
+       %{conn: conn} do
+    {:ok, 7} = Preferences.put_archive_days(7)
+    before = Application.get_env(:joseph, :archive)
+    Application.put_env(:joseph, :archive, Keyword.put(before, :low_disk_percent, 10))
+    on_exit(fn -> Application.put_env(:joseph, :archive, before) end)
+
+    task = finished("fix-login")
+    {:ok, _} = Sessions.archive(task.id)
+
+    {:ok, view, _html} = live(conn, ~p"/?archived=1")
+    assert has_element?(view, "#task-#{task.id}-files", "unless disk space runs low")
+    assert has_element?(view, "#task-#{task.id}-files-due")
+  end
+
   test "an archived card does not say its files are gone while another task uses them",
        %{conn: conn} do
     {:ok, 7} = Preferences.put_archive_days(7)
