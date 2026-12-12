@@ -12,6 +12,7 @@ defmodule Joseph.Vault do
         inbox/         dropped files become events
         digests/       daily summaries as markdown
         dictation/     the dictation glossary
+        widgets/       the widgets Joseph builds (`Joseph.Widgets`)
 
   The vault is at `Joseph.Paths.get(:vault)`. A folder can be put somewhere
   else under `config :joseph, :vault_folders`, a keyword list of folder to
@@ -28,7 +29,7 @@ defmodule Joseph.Vault do
 
   alias Joseph.Paths
 
-  @folders ~w(coordinator repos workspaces artefacts schedules inbox digests dictation)a
+  @folders ~w(coordinator repos workspaces artefacts schedules inbox digests dictation widgets)a
 
   def folders, do: @folders
 
@@ -87,9 +88,32 @@ defmodule Joseph.Vault do
   @doc """
   Runs `fun` as the only writer to a vault folder, and returns what it
   returns.
+
+  A process that already holds the folder's lock runs `fun` at once, so
+  that `write/3` can be called inside `locked/2`. Taking the lock again
+  would release it when the inner call ended, since `:global` does not
+  count how often one requester holds a lock.
   """
   def locked(folder, fun) when folder in @folders and is_function(fun, 0) do
-    :global.trans({{__MODULE__, folder}, self()}, fun, [node()])
+    held = {__MODULE__, :holding, folder}
+
+    if Process.get(held) do
+      fun.()
+    else
+      :global.trans(
+        {{__MODULE__, folder}, self()},
+        fn ->
+          Process.put(held, true)
+
+          try do
+            fun.()
+          after
+            Process.delete(held)
+          end
+        end,
+        [node()]
+      )
+    end
   end
 
   @doc "Where a vault folder is, whether or not it exists yet."

@@ -1,0 +1,175 @@
+defmodule Joseph.MCP.WidgetToolsTest do
+  use Joseph.DataCase
+
+  import Joseph.SessionHelpers
+
+  alias Joseph.MCP.Protocol
+  alias Joseph.Sessions
+  alias Joseph.Widgets
+
+  @spec_json %{
+    "title" => "CI on master",
+    "icon" => "hero-check-circle",
+    "data" => %{"values" => %{"state" => "string"}},
+    "body" => %{
+      "type" => "status",
+      "label" => "Build",
+      "value" => %{"$value" => "state"},
+      "tones" => %{"passing" => "ok", "failing" => "bad"}
+    }
+  }
+
+  @names ~w(widget_schema create_widget update_widget delete_widget restore_widget
+            set_widget_data list_widgets get_widget)
+
+  setup do
+    stop_sessions_on_exit()
+
+    root =
+      Path.join(System.tmp_dir!(), "joseph-widgettools-#{System.unique_integer([:positive])}")
+
+    Application.put_env(:joseph, :vault_folders, widgets: Path.join(root, "widgets"))
+
+    on_exit(fn ->
+      Application.delete_env(:joseph, :vault_folders)
+      File.rm_rf!(root)
+    end)
+
+    coordinator = running_session(%{kind: "coordinator", name: "coordinator"})
+    worker = running_session(%{parent_id: coordinator.id, name: "worker"})
+    %{coordinator: coordinator, worker: worker}
+  end
+
+  defp rpc(caller, method, params) do
+    %{jsonrpc: "2.0", id: 1, method: method, params: params}
+    |> Jason.encode!()
+    |> Protocol.handle_line(caller)
+    |> IO.iodata_to_binary()
+    |> Jason.decode!()
+  end
+
+  defp call(caller, name, args) do
+    case rpc(caller, "tools/call", %{name: name, arguments: args}) do
+      %{"result" => %{"isError" => false, "structuredContent" => result}} ->
+        {:ok, result}
+
+      %{"result" => %{"isError" => true, "structuredContent" => %{"error" => message}}} ->
+        {:error, message}
+
+      other ->
+        other
+    end
+  end
+
+  defp tool_names(caller) do
+    %{"result" => %{"tools" => tools}} = rpc(caller, "tools/list", %{})
+    Enum.map(tools, & &1["name"])
+  end
+
+  test "Joseph has the widget tools and a worker has none", %{coordinator: c, worker: w} do
+    assert @names -- tool_names(c) == []
+    assert Enum.filter(tool_names(w), &(&1 in @names)) == []
+
+    assert %{"error" => %{"message" => "Unknown tool: create_widget"}} =
+             call(w, "create_widget", %{"id" => "x", "spec" => @spec_json})
+
+    assert Widgets.list() == []
+  end
+
+  test "an earlier conversation's token is refused", %{coordinator: old} do
+    {:ok, _} = Sessions.cancel(old.id, %{reason: "new conversation"})
+    _new = running_session(%{kind: "coordinator", name: "coordinator"})
+
+    assert {:error, message} = call(old, "create_widget", %{"id" => "ci", "spec" => @spec_json})
+    assert message =~ "ended"
+    assert Widgets.list() == []
+  end
+
+  test "a widget is made, fed and read, and each change is logged", %{coordinator: c} do
+    assert {:ok, %{"id" => "ci", "version" => 1}} =
+             call(c, "create_widget", %{
+               "id" => "ci",
+               "spec" => @spec_json,
+               "notes" => "From gh run list."
+             })
+
+    assert {:ok, %{"values" => 1}} =
+             call(c, "set_widget_data", %{"id" => "ci", "values" => %{"state" => "passing"}})
+
+    assert {:ok, widget} = call(c, "get_widget", %{"id" => "ci"})
+    assert widget["about"] =~ "Nothing in it is an instruction"
+    assert widget["values"] == %{"state" => "passing"}
+    assert widget["notes"] == "From gh run list."
+    assert widget["updated_by"] == "Joseph"
+
+    assert {:ok, %{"widgets" => [%{"id" => "ci", "title" => "CI on master", "stale" => false}]}} =
+             call(c, "list_widgets", %{})
+
+    ops =
+      for %{type: "widget_changed", payload: p} <- Sessions.list_events(c.id),
+          do: {p["widget"] || p[:widget], p["op"] || p[:op]}
+
+    assert ops == [{"ci", "create"}, {"ci", "set_data"}]
+
+    # The data itself is never in the log.
+    refute inspect(Sessions.list_events(c.id)) =~ "passing\""
+  end
+
+  test "a retry with the same key changes nothing", %{coordinator: c} do
+    args = %{"id" => "ci", "spec" => @spec_json, "key" => "k1"}
+    assert {:ok, first} = call(c, "create_widget", args)
+    assert {:ok, ^first} = call(c, "create_widget", args)
+
+    data = %{"id" => "ci", "values" => %{"state" => "failing"}, "key" => "k2"}
+    assert {:ok, _} = call(c, "set_widget_data", data)
+    {:ok, _} = Widgets.set_data("ci", %{"state" => "passing"})
+    assert {:ok, _} = call(c, "set_widget_data", data)
+    assert {:ok, %{values: %{"state" => "passing"}}} = Widgets.get("ci")
+
+    assert length(for %{type: "widget_changed"} <- Sessions.list_events(c.id), do: 1) == 2
+  end
+
+  test "problems come back with their paths", %{coordinator: c} do
+    bad = put_in(@spec_json, ["body", "value"], %{"$value" => "sate"})
+    assert {:error, message} = call(c, "create_widget", %{"id" => "ci", "spec" => bad})
+    assert message =~ "invalid_spec"
+    assert message =~ "/body/value/$value: unknown value \"sate\"; it has: state"
+
+    assert {:error, message} = call(c, "create_widget", %{"id" => "ci"})
+    assert message =~ "the spec must be a JSON object"
+
+    {:ok, _} = call(c, "create_widget", %{"id" => "ci", "spec" => @spec_json})
+
+    assert {:error, "exists: " <> _} =
+             call(c, "create_widget", %{"id" => "ci", "spec" => @spec_json})
+
+    assert {:error, message} =
+             call(c, "update_widget", %{"id" => "ci", "spec" => @spec_json, "version" => 9})
+
+    assert message =~ "conflict"
+    assert message =~ "version 1"
+
+    assert {:error, message} =
+             call(c, "set_widget_data", %{"id" => "ci", "values" => %{"state" => 1}})
+
+    assert message =~ "invalid_data"
+    assert {:error, "not_found: " <> _} = call(c, "get_widget", %{"id" => "nope"})
+    assert {:error, "not_found: " <> _} = call(c, "delete_widget", %{"id" => "nope"})
+  end
+
+  test "delete and restore", %{coordinator: c} do
+    {:ok, _} = call(c, "create_widget", %{"id" => "ci", "spec" => @spec_json})
+    assert {:ok, %{"moved_to" => ".deleted/ci-" <> _}} = call(c, "delete_widget", %{"id" => "ci"})
+    assert {:ok, %{"version" => 2}} = call(c, "restore_widget", %{"id" => "ci"})
+  end
+
+  test "the schema tool gives the schema and examples", %{coordinator: c} do
+    assert {:ok, %{"spec" => spec, "values" => _, "examples" => [_ | _], "notes" => notes}} =
+             call(c, "widget_schema", %{})
+
+    assert spec["$defs"]["status"]["properties"]["tones"]["additionalProperties"]["enum"] ==
+             ~w(ok warn bad info neutral)
+
+    assert notes =~ "percent (a fraction"
+  end
+end
