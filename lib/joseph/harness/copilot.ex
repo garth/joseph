@@ -47,6 +47,13 @@ defmodule Joseph.Harness.Copilot do
     * `"ask"`: Copilot's own rules (its "manual approval"); only the
       joseph tools are allowed outright
 
+  Workers are also refused a force push, in every mode, unless
+  `:block_force_push` is `false`: `--deny-tool` rules for a force flag
+  written straight after `git push`, and a `preToolUse` hook that refuses
+  a shell command with `git push` and `--force`, `-f`,
+  `--force-with-lease`, `--force-if-includes` or a `+` refspec anywhere
+  after it (Copilot's rules only match the start of a command).
+
   Whatever does reach a prompt on the screen sends a `notification` of
   type `permission_prompt`, whose hook runs `joseph permission copilot`.
   That opens a permission request on the server and waits for a person's
@@ -87,6 +94,7 @@ defmodule Joseph.Harness.Copilot do
     * `:models` and `:efforts` are the models and effort levels a session
       may ask for, in place of Copilot's own list
     * `:permissions` is how workers run (above)
+    * `:block_force_push`, set to `false`, lets workers force push
     * `:trust`, set to `false`, leaves Copilot's trust prompt alone
     * `:args` are extra arguments added to every launch
   """
@@ -113,6 +121,31 @@ defmodule Joseph.Harness.Copilot do
   @screen_lines 40
 
   @permissions ~w(allow-tools allow-all ask)
+
+  # Copilot's own rules for a force push. A rule ending `:*` matches a
+  # command that begins with what comes before it (checked with Copilot
+  # CLI 1.0.108: `shell(git push -f:*)` refused `git push -f origin main`,
+  # and `shell(git push --force)` without `:*` refused nothing), so they
+  # catch only a force flag written straight after `push`. The
+  # `preToolUse` hook (`force_push_hook/1`) catches the rest.
+  @force_push_rules [
+    "shell(git push --force:*)",
+    "shell(git push --force-with-lease:*)",
+    "shell(git push --force-if-includes:*)",
+    "shell(git push -f:*)"
+  ]
+
+  # A shell command that runs `git push` with a force flag anywhere after
+  # it (`--force`, `--force-with-lease`, `--force-if-includes`, `-f` alone
+  # or among other short flags), or with a refspec that begins `+`, which
+  # forces that one ref. It is matched with GNU grep -E against the hook's
+  # input, which is JSON, so a token also ends at a quote or a backslash.
+  @force_push ~S'(^|[^[:alnum:]_.-])git([[:space:]]+[^[:space:];&|"\]+)*[[:space:]]+push([[:space:]]+[^[:space:];&|"\]+)*[[:space:]]+(--force([=[:space:]"\]|-with-lease|-if-includes|$)|-[[:alnum:]]*f[[:alnum:]]*([[:space:]"\]|$)|\+[^[:space:]"\])'
+
+  @force_push_refusal "Force pushes are switched off for Joseph's workers. Push without " <>
+                        "--force, -f, --force-with-lease or a + refspec; if the push is " <>
+                        "rejected, pull and rebase or merge, then push again. If the work " <>
+                        "really needs a force push, ask with joseph-request_input."
 
   @worker_opening """
   Nobody reads this terminal: not the user and not Joseph. A reply you write here is seen \
@@ -409,11 +442,21 @@ defmodule Joseph.Harness.Copilot do
   defp role_args(_role, config, context) do
     dirs = Enum.flat_map(readable(context), &["--add-dir", &1])
 
+    deny =
+      if block_force_push?(config),
+        do: Enum.flat_map(@force_push_rules, &["--deny-tool", &1]),
+        else: []
+
     case permissions(config) do
-      "allow-all" -> ["--allow-all"]
-      "ask" -> ["--allow-tool", "joseph"] ++ dirs
-      "allow-tools" -> ["--allow-all-tools", "--allow-all-urls"] ++ dirs
+      "allow-all" -> ["--allow-all"] ++ deny
+      "ask" -> ["--allow-tool", "joseph"] ++ deny ++ dirs
+      "allow-tools" -> ["--allow-all-tools", "--allow-all-urls"] ++ deny ++ dirs
     end
+  end
+
+  @doc "Whether workers are kept from force pushes (`:block_force_push`, on by default)."
+  def block_force_push?(config \\ Application.get_env(:joseph, __MODULE__, [])) do
+    Keyword.get(config, :block_force_push, true) != false
   end
 
   @doc "How workers run: one of #{Enum.join(@permissions, ", ")}."
@@ -552,6 +595,14 @@ defmodule Joseph.Harness.Copilot do
   end
 
   defp hooks(context) do
+    config = Application.get_env(:joseph, __MODULE__, [])
+
+    if context[:role] != :coordinator and block_force_push?(config),
+      do: Map.put(base_hooks(context), "preToolUse", [force_push_hook(context)]),
+      else: base_hooks(context)
+  end
+
+  defp base_hooks(context) do
     cli = shell_quote(context.cli)
     allowed = Application.get_env(:joseph, :permission_timeout, :timer.hours(24))
     failed_hook = write_failed_hook(context)
@@ -572,6 +623,41 @@ defmodule Joseph.Harness.Copilot do
         %{type: "command", bash: "sh #{shell_quote(failed_hook)}", timeoutSec: 30}
       ]
     })
+  end
+
+  # Copilot runs `preToolUse` before every tool call and refuses the call
+  # when the hook fails, so the script always exits 0, says nothing about
+  # a call it lets through, and is plain sh and grep so as to be quick.
+  defp force_push_hook(context) do
+    path = Path.join(context.runtime_dir, "force-push.sh")
+    File.write!(path, force_push_script())
+    File.chmod!(path, 0o600)
+    %{type: "command", bash: "sh #{shell_quote(path)}", timeoutSec: 30}
+  end
+
+  @doc """
+  The `preToolUse` script that refuses a force push, for a shell tool
+  call (`bash`, `write_bash`, `shell` or `powershell`) whose input matches
+  the pattern above.
+  """
+  def force_push_script do
+    refusal =
+      Jason.encode!(%{
+        permissionDecision: "deny",
+        permissionDecisionReason: @force_push_refusal
+      })
+
+    """
+    input=$(cat)
+    case "$input" in
+      *'"toolName":"bash"'* | *'"toolName":"write_bash"'* | *'"toolName":"shell"'* | *'"toolName":"powershell"'*)
+        if printf '%s' "$input" | grep -Eq #{shell_quote(@force_push)}; then
+          printf '%s\\n' #{shell_quote(refusal)}
+        fi
+        ;;
+    esac
+    exit 0
+    """
   end
 
   # Copilot runs `errorOccurred` after each failed try of a request, so

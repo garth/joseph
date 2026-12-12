@@ -42,7 +42,8 @@ end
 # JOSEPH_CODEX_SANDBOX, JOSEPH_CODEX_APPROVAL_POLICY and
 # JOSEPH_CODEX_APPROVALS_REVIEWER set how Codex workers run (see
 # Joseph.Harness.Codex), and JOSEPH_COPILOT_PERMISSIONS (allow-tools,
-# allow-all or ask) how Copilot workers run (see Joseph.Harness.Copilot).
+# allow-all or ask) how Copilot workers run, with force pushes refused unless
+# JOSEPH_COPILOT_BLOCK_FORCE_PUSH=0 (see Joseph.Harness.Copilot).
 # Tests register their harnesses themselves.
 if config_env() != :test do
   list = fn name ->
@@ -92,7 +93,8 @@ if config_env() != :test do
            command: copilot,
            models: list.("JOSEPH_COPILOT_MODELS"),
            efforts: list.("JOSEPH_COPILOT_EFFORTS"),
-           permissions: setting.("JOSEPH_COPILOT_PERMISSIONS", "allow-tools")
+           permissions: setting.("JOSEPH_COPILOT_PERMISSIONS", "allow-tools"),
+           block_force_push: System.get_env("JOSEPH_COPILOT_BLOCK_FORCE_PUSH") not in ~w(0 false)
   end
 
   if codex || copilot do
