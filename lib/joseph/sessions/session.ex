@@ -44,6 +44,10 @@ defmodule Joseph.Sessions.Session do
     field :native_session_id, :string
     field :container_id, :string
     field :workspace_id, :binary_id
+    # The task branch the session asked for, when its workspace is a
+    # worktree on one (`Joseph.Workspaces.task_branch/1`). The worktree's
+    # row can come to name another branch while the session waits to start.
+    field :branch, :string
     field :parent_id, :binary_id
     field :origin, :string, default: "user"
     field :priority, :integer, default: 0
@@ -67,10 +71,15 @@ defmodule Joseph.Sessions.Session do
     field :started_at, :utc_datetime_usec
     field :ended_at, :utc_datetime_usec
     field :archived_at, :utc_datetime_usec
-    # When the files an archived session left on disk were removed, after
-    # the grace period (`Joseph.Sessions.Cleanup`). `nil` while they are
-    # kept. Archiving sets it back to `nil`; unarchiving leaves it alone.
+    # When the grace period of an archived session's files ended and the
+    # clean-up took them over (`Joseph.Sessions.Cleanup`). `nil` while they
+    # are kept, after which an unarchive no longer brings them back.
+    # `files_removed_at` is when they were found gone; until then the sweep
+    # tries again, as it does while another task still uses the workspace
+    # or a worktree holds work that is not committed. Archiving again sets
+    # both back to `nil` unless the files are gone; unarchiving leaves them.
     field :cleaned_up_at, :utc_datetime_usec
+    field :files_removed_at, :utc_datetime_usec
     # The number of a conversation of Joseph's (kind `coordinator`), from
     # 1, given when it is created (`Joseph.Sessions.create_session/1`), so
     # that the order of the conversations never depends on the clock.
@@ -124,6 +133,7 @@ defmodule Joseph.Sessions.Session do
       :model,
       :effort,
       :workspace_id,
+      :branch,
       :parent_id,
       :origin,
       :priority,

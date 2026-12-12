@@ -224,6 +224,12 @@ defmodule Joseph.Harness.ClaudeCodeTest do
     assert ClaudeCode.in_use(session, %{"transcript_path" => Path.join(dir, "none.jsonl")}) == %{}
     assert ClaudeCode.in_use(session, %{"transcript_path" => Path.join(dir, "claude")}) == %{}
     assert ClaudeCode.in_use(session, %{"effort" => "high"}) == %{}
+
+    # A session that has closed reads no transcript a hook names.
+    for status <- ~w(completed failed cancelled archived) do
+      assert ClaudeCode.in_use(%{session | status: status}, %{"transcript_path" => transcript}) ==
+               %{}
+    end
   end
 
   test "in_use finds the transcript by the session's ID and reads the effort of the last reply",
