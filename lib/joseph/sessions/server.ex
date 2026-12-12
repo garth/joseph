@@ -1697,7 +1697,7 @@ defmodule Joseph.Sessions.Server do
     # With no brief, a session may have something to be told first.
     prompt = (brief && brief.body) || Harness.opening(state.session)
 
-    case adapter.start(state.session, prompt, Harness.context(state.session)) do
+    case adapter.start(state.session, prompt, Harness.context(state.session, delivering: brief)) do
       {:ok, native_id} ->
         {_result, state} =
           transact(state, fn state ->
@@ -1738,8 +1738,11 @@ defmodule Joseph.Sessions.Server do
     case Harness.fetch(session.harness) do
       {:ok, adapter} ->
         case adapter.status(session) do
-          :exited -> adapter.resume(session, input.body, Harness.context(session))
-          _alive -> adapter.send(session, input.body)
+          :exited ->
+            adapter.resume(session, input.body, Harness.context(session, delivering: input))
+
+          _alive ->
+            adapter.send(session, input.body)
         end
 
       :error ->

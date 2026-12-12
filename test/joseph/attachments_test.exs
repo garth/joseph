@@ -457,25 +457,34 @@ defmodule Joseph.AttachmentsTest do
     end
   end
 
-  describe "folders_for/1" do
-    test "gives the folders of files on messages the agent has or may yet get", %{
+  describe "folders_for/2" do
+    test "gives the folders of files on messages the agent has, or is being given", %{
       session: session
     } do
       kept = attach(session.id, "kept.txt", "a")
       dropped = attach(session.id, "dropped.txt", "b")
+      folder = &Path.dirname(Attachments.path(&1))
 
-      {:ok, _} =
+      {:ok, one} =
         Sessions.send_input(session.id, %{body: "One.", sender: "user", attachments: [kept]})
 
-      {:ok, input} =
+      {:ok, two} =
         Sessions.send_input(session.id, %{body: "Two.", sender: "user", attachments: [dropped]})
 
-      assert Attachments.folders_for(session.id) ==
-               Enum.map([kept, dropped], &Path.dirname(Attachments.path(&1)))
+      # Both wait in the queue while the agent works: either may be
+      # cancelled before it gets there, so neither gives access yet,
+      # except the one a launch hands over.
+      assert Attachments.folders_for(session.id) == []
+      assert Attachments.folders_for(session.id, delivering: one.seq) == [folder.(kept)]
 
-      # A message cancelled before the agent had it gives its files no access.
-      assert {:ok, _} = Sessions.cancel_input(session.id, input.seq)
-      assert Attachments.folders_for(session.id) == [Path.dirname(Attachments.path(kept))]
+      # The turn ends and the agent is given the first.
+      :ok = Sessions.signal(session.id, "turn_ended")
+      assert Attachments.folders_for(session.id) == [folder.(kept)]
+
+      # A message cancelled before the agent had it gives its files no
+      # access, even named as the one being handed over.
+      assert {:ok, _} = Sessions.cancel_input(session.id, two.seq)
+      assert Attachments.folders_for(session.id, delivering: two.seq) == [folder.(kept)]
     end
   end
 

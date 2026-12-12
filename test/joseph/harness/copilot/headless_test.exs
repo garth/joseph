@@ -240,4 +240,35 @@ defmodule Joseph.Harness.Copilot.HeadlessTest do
              ]
     end
   end
+
+  test "does not run the server without a dd that can cap its output",
+       %{dir: dir, command: command} do
+    env = answers(dir, [%{jsonrpc: "2.0", id: 1, result: %{}}])
+
+    # No dd at all.
+    assert {:error, {:dd, :not_found}} =
+             Headless.call([{"ping", %{}}],
+               command: command,
+               cd: dir,
+               env: env,
+               dd: Path.join(dir, "no-such-dd")
+             )
+
+    # A dd that does not take the options the cap needs, as BSD's.
+    bsd = Path.join(dir, "dd")
+
+    File.write!(bsd, """
+    #!/bin/sh
+    case "$*" in *iflag=count_bytes*) echo "dd: unknown iflag count_bytes" >&2; exit 1;; esac
+    exec cat
+    """)
+
+    File.chmod!(bsd, 0o755)
+
+    assert {:error, {:dd, {1, "dd: unknown iflag count_bytes"}}} =
+             Headless.call([{"ping", %{}}], command: command, cd: dir, env: env, dd: bsd)
+
+    # The server was never started.
+    refute File.exists?(Path.join(dir, "args"))
+  end
 end

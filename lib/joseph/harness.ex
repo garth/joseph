@@ -37,9 +37,11 @@ defmodule Joseph.Harness do
     * `:memory` is whether Joseph's memory (`Joseph.Memory`) is on. While
       it is, an adapter turns off its harness's own memory for a
       `:coordinator`, so that Joseph has one memory, the server's
-    * `:attachments` are the folders of the files attached to messages
-      sent to the session so far (`Joseph.Attachments.folders_for/1`), for
-      an adapter that limits the folders its agent may reach
+    * `:attachments` are the folders of the files attached to the
+      messages the agent has been given and to the one this launch hands
+      it, if any (`Joseph.Attachments.folders_for/2`), for an adapter that
+      limits the folders its agent may reach. A message still queued is
+      left out: it may be cancelled before the agent gets it
   """
   @type context :: %{
           cwd: String.t(),
@@ -606,9 +608,19 @@ defmodule Joseph.Harness do
   def opening(%Session{kind: "coordinator"}), do: Joseph.Coordinator.opening()
   def opening(%Session{}), do: nil
 
-  @doc "Builds the launch context for a session."
-  @spec context(Session.t()) :: context()
-  def context(%Session{} = session) do
+  @doc """
+  Builds the launch context for a session. `delivering:` is the input
+  the launch hands the agent (its brief, or the message it is resumed
+  with), whose files it may reach.
+  """
+  @spec context(Session.t(), keyword()) :: context()
+  def context(%Session{} = session, opts \\ []) do
+    delivering =
+      case Keyword.get(opts, :delivering) do
+        %{seq: seq} -> seq
+        _ -> nil
+      end
+
     env =
       for {key, value} <-
             [
@@ -630,7 +642,7 @@ defmodule Joseph.Harness do
       instructions: instructions(session),
       role: MCP.role(session),
       memory: Joseph.Memory.enabled?(),
-      attachments: Joseph.Attachments.folders_for(session.id)
+      attachments: Joseph.Attachments.folders_for(session.id, delivering: delivering)
     }
   end
 

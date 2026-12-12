@@ -213,6 +213,34 @@ defmodule Joseph.Harness.Copilot.ForcePushTest do
       end
     end
 
+    test "refuse a forced update dressed as a fast-forward by a local replace ref or graft",
+         %{git: git, remote: remote, work: work} do
+      before = remote_head(remote)
+
+      # A commit that does not come after the remote's, which a replace
+      # ref here makes look as if it did.
+      {_, 0} = git.(["checkout", "-q", "--orphan", "other"])
+      {_, 0} = git.(["commit", "-q", "--allow-empty", "-m", "unrelated"])
+      {other, 0} = git.(["rev-parse", "HEAD"])
+      other = String.trim(other)
+      {_, 0} = git.(["replace", "--graft", other, before])
+      assert {_, 0} = git.(["merge-base", "--is-ancestor", before, other])
+
+      assert {output, status} = git.(["push", "--force", "origin", "other:main"])
+      assert status != 0
+      assert output =~ "force pushes are switched off"
+      assert remote_head(remote) == before
+
+      # The same with the old graft file.
+      {_, 0} = git.(["replace", "-d", other])
+      File.mkdir_p!(Path.join([work, ".git", "info"]))
+      File.write!(Path.join([work, ".git", "info", "grafts"]), "#{other} #{before}\n")
+      assert {output, status} = git.(["push", "--force", "origin", "other:main"])
+      assert status != 0
+      assert output =~ "force pushes are switched off"
+      assert remote_head(remote) == before
+    end
+
     test "refuse replacing a tag or another ref that is not a branch, even with a descendant",
          %{git: git, remote: remote} do
       {_, 0} = git.(["tag", "v1"])
