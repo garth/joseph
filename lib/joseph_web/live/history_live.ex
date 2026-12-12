@@ -755,6 +755,7 @@ defmodule JosephWeb.HistoryLive do
         <span id="history-end-mark" class="block scroll-mt-24"></span>
       </div>
       <.image_viewer />
+      <.markdown_viewer />
     </Layouts.app>
     """
   end
