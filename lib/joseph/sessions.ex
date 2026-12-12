@@ -31,7 +31,7 @@ defmodule Joseph.Sessions do
 
     result =
       Repo.transaction(fn ->
-        with {:ok, session} <- Repo.insert(changeset) do
+        with {:ok, session} <- changeset |> after_last_conversation() |> Repo.insert() do
           event =
             session.id
             |> Event.changeset(1, %{
@@ -63,6 +63,34 @@ defmodule Joseph.Sessions do
       broadcast(event)
       {:ok, _pid} = ensure_started(session.id)
       {:ok, session}
+    end
+  end
+
+  # Joseph's conversations are numbered, and a caller's reach in the
+  # history is cut off, by `created_at` (`Joseph.History`), so a new one
+  # must come after every one before it even if the clock has gone back.
+  # The transaction is immediate, so no other session is created between
+  # the read and the insert.
+  defp after_last_conversation(changeset) do
+    if Ecto.Changeset.get_field(changeset, :kind) == "coordinator" do
+      now = DateTime.utc_now()
+
+      last =
+        Repo.one(
+          from s in Session,
+            where: s.kind == "coordinator",
+            select: max(s.created_at)
+        )
+
+      at =
+        case last do
+          nil -> now
+          last -> Enum.max([now, DateTime.add(last, 1, :microsecond)], DateTime)
+        end
+
+      Ecto.Changeset.put_change(changeset, :created_at, at)
+    else
+      changeset
     end
   end
 

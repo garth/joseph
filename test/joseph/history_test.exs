@@ -98,6 +98,25 @@ defmodule Joseph.HistoryTest do
       assert History.get("1") == nil
     end
 
+    test "the next conversation follows the last even when the clock has gone back", %{
+      session: first
+    } do
+      tell("Is the backup done?")
+
+      # The clock was an hour ahead when the first conversation began.
+      ahead = DateTime.add(DateTime.utc_now(), 3_600, :second)
+      first = first |> joseph() |> Ecto.Changeset.change(created_at: ahead) |> Repo.update!()
+
+      second = reset()
+      assert DateTime.compare(second.created_at, first.created_at) == :gt
+      assert History.number(second) == 2
+
+      # A call the first conversation made before the reset sees nothing
+      # of the second.
+      assert {[%{number: 1}], 1} = History.list(until: first)
+      assert {:ok, %{hits: [%{conversation: 1}]}} = History.search("backup", until: first)
+    end
+
     test "pages the list, newest first" do
       for _ <- 1..3, do: reset()
 
