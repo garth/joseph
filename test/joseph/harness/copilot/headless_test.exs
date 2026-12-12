@@ -59,6 +59,63 @@ defmodule Joseph.Harness.Copilot.HeadlessTest do
              )
   end
 
+  test "says how the server ended when it ends before answering", %{dir: dir} do
+    command = Path.join(dir, "failing")
+    File.write!(command, "#!/bin/sh\nexit 3\n")
+    File.chmod!(command, 0o755)
+
+    assert {:error, {:exited, 3}} = Headless.call([{"ping", %{}}], command: command, cd: dir)
+  end
+
+  test "no more than the limit of what a server writes ever reaches the mailbox", %{dir: dir} do
+    # A server gone wrong, writing 100 MiB at once and not reading.
+    command = Path.join(dir, "flood")
+    File.write!(command, "#!/bin/sh\nhead -c 104857600 /dev/zero\nexec cat > /dev/null\n")
+    File.chmod!(command, 0o755)
+
+    port = Headless.spawn_server(command, cd: dir, timeout: 10_000)
+    Process.sleep(1_500)
+    Port.close(port)
+
+    received =
+      Stream.repeatedly(fn ->
+        receive do
+          {^port, {:data, data}} -> byte_size(data)
+        after
+          0 -> nil
+        end
+      end)
+      |> Enum.take_while(&is_integer/1)
+      |> Enum.sum()
+
+    assert received <= 32 * 1024 * 1024 + 1
+    assert received > 0
+  end
+
+  test "leaves nothing from the server in the caller's mailbox", %{dir: dir, command: command} do
+    # A server gone wrong, sending notification after notification, more
+    # than the limit on the whole, faster than they are read.
+    note =
+      Headless.frame(%{
+        jsonrpc: "2.0",
+        method: "x",
+        params: %{"p" => String.duplicate("a", 4000)}
+      })
+
+    path = Path.join(dir, "answers")
+    File.write!(path, List.duplicate(note, div(40 * 1024 * 1024, IO.iodata_length(note))))
+
+    assert {:error, :too_large} =
+             Headless.call([{"ping", %{}}],
+               command: command,
+               cd: dir,
+               env: [{"ANSWERS", path}, {"OUT", dir}]
+             )
+
+    refute_received {_port, {:data, _}}
+    refute_received {_port, {:exit_status, _}}
+  end
+
   test "says so when there is no copilot command", %{dir: dir} do
     assert {:error, :no_command} =
              Headless.call([{"ping", %{}}], command: Path.join(dir, "missing"), cd: dir)
