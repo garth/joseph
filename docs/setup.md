@@ -13,7 +13,7 @@ The words this guide uses:
 
 - tmux and git on the `PATH` of the server, and jq for the usage panel's Claude figures.
 - Claude Code, installed and logged in for the user the server runs as. Workers run as that user, with that user's tools, files and logins.
-- Optionally, OpenAI's Codex CLI, installed and logged in (`codex login`) for the same user. The server offers it as a second harness when it finds `codex` on its `PATH`. See [Codex](#codex).
+- Optionally, OpenAI's Codex CLI, installed and logged in (`codex login`) for the same user. The server offers it as the harness `codex` when it finds `codex` on its `PATH`. See [Codex](#codex).
 - Optionally, GitHub Copilot CLI, installed and signed in for the same user (`copilot login`, or a `gh` sign-in, which Copilot uses). The server offers it as the harness `copilot` when it finds `copilot` on its `PATH`. See [GitHub Copilot](#github-copilot).
 - A browser. Notifications also need the app to be reached over HTTPS, or from `localhost`.
 - For dictation, which is optional: a GPU with a Vulkan driver, or a CPU that can wait a few seconds longer. See [Dictation](dictation.md#hardware-requirements).
@@ -134,7 +134,7 @@ Once logged in, open **Settings** and set a password of at least 10 characters. 
 
 ### Logging out
 
-**Settings** (the cog in the page header) lists every logged-in browser and can log any of them out, the one you are using included.
+**Settings** (the cog in the page header, or Settings in the menu on a phone) lists every logged-in browser and can log any of them out, the one you are using included.
 
 ## Notifications and installing the app
 
@@ -152,7 +152,7 @@ Any browser that supports it offers to install Joseph as an app.
 
 On a phone Joseph uses the whole screen: the conversation and the task list scroll right up under the status bar and down to the bottom edge, under the glass of the header and the message box. On an iPhone this needs the app to be added to the Home Screen after the change that brought it (December 2026). iOS reads how the app treats the status bar only when it is added, so an app added before then has to be removed from the Home Screen and added again. In the light theme the status bar's white text sits on a dark strip. The Android app (below) does the same under clear status and navigation bars, whose icons turn dark in the light theme. In the web app installed from Chrome on Android the page stops below the status bar, which is painted the page's own lavender or dark purple to look like the iPhone's; it takes the colour from the page each time it loads.
 
-On a phone the header holds only the menu button and the Joseph icon on the left (the icon goes to the conversation from every page), the server's CPU and memory, the usage button and, on the main page, the tasks button. The menu button opens a menu that slides in from the left with a link to every page: Home, Schedules (with the schedule that runs next), Memory, Settings and Server status. A tap outside it, Esc, its close button or a link closes it.
+On a phone the header holds only the menu button and the Joseph icon on the left (the icon goes to the conversation from every page), the server's CPU and memory, the usage button and, on the main page, the tasks button. The menu button opens a menu that slides in from the left with a link to every page: Home, History, Schedules (with the schedule that runs next), Memory, Settings and Server status. A tap outside it, Esc, its close button or a link closes it.
 
 ## The Android app
 
@@ -403,7 +403,7 @@ Joseph can list what is in the store and tell a later task where to find it. The
 
 Joseph remembers things across conversations: your preferences and corrections, facts about you and your projects, and lessons from how earlier conversations went. It saves, changes and deletes these on its own judgement and tells you in a line each time ("Saved to memory: …"). Ask it what it remembers, or tell it to forget something. A new conversation (**Reset conversation**) keeps the memory, and so does a change of Joseph's harness.
 
-Each memory is a Markdown file in the vault: Joseph's own in `coordinator/`, and what it has learnt about a repository in `repos/<name>/`. Each folder has an index, `MEMORY.md`, which goes into the instructions at launch. A repository's memory is given to every task on that repository, Claude Code or Codex, and tasks can read it but not change it. A task can suggest something for it when it finishes, and Joseph decides whether to keep it. Passwords, tokens and keys are refused.
+Each memory is a Markdown file in the vault: Joseph's own in `coordinator/`, and what it has learnt about a repository in `repos/<name>/`. Each folder has an index, `MEMORY.md`, which goes into the instructions at launch. A repository's memory is given to every task on that repository, whatever its harness, and tasks can read it but not change it. A task can suggest something for it when it finishes, and Joseph decides whether to keep it. Passwords, tokens and keys are refused.
 
 The **Memory** page (`/memory`, the light bulb in the header, or Memory in the menu on a phone) lists what Joseph has kept, by type, for itself and for each repository. From there you can open a memory, edit it, delete it, or import a folder of Claude Code's own memories (from `~/.claude/projects/*/memory`). You can also edit the files in the vault directly. Joseph reads them as they are whenever it looks, and the index in its instructions is read again the next time it starts. **Settings** has a switch that turns memory off: Joseph and tasks then neither see nor change it, and the files stay where they are.
 
@@ -668,7 +668,7 @@ Add, edit or delete a file at any time. The server reads the folder again every 
 
 A file that cannot be read as a schedule is left out, and the server's log says why, with every problem found in the file (`journalctl -u joseph` on NixOS). The Schedules page lists such files too. The other schedules are not affected, and the file is taken up again once it is mended. Any other key in the front matter counts as a problem, so a misspelt one is caught. Every `.md` file in the folder is taken for a schedule; files of other kinds, and names that begin with a dot, are ignored.
 
-You do not have to write the files yourself. Ask Joseph: "run the dependency check every weekday at 07:30", "remind me at nine tonight to call the vet", "in two hours, look at the build again". Joseph makes the schedule with its `create_schedule` tool and tells you when it will next run. It can also list, pause, resume and delete schedules. The Schedules page (the clock in the header) shows them all, with a button to pause each. It says when each one runs in words, such as "Every Monday at 07:30" or "Every 6 hours", with the expression from the file in small type below; one it cannot put in words is shown as the expression.
+You do not have to write the files yourself. Ask Joseph: "run the dependency check every weekday at 07:30", "remind me at nine tonight to call the vet", "in two hours, look at the build again". Joseph makes the schedule with its `create_schedule` tool and tells you when it will next run. It can also list, pause, resume and delete schedules. The Schedules page (the clock in the header, or Schedules in the menu on a phone) shows them all, with a button to pause each. It says when each one runs in words, such as "Every Monday at 07:30" or "Every 6 hours", with the expression from the file in small type below; one it cannot put in words is shown as the expression.
 
 ### Time zones
 
@@ -739,7 +739,7 @@ In each case the run is in the log and on the Schedules page, and the next run c
 | `/schedules` | The schedules. |
 | `/usage` | Opens the usage panel over the dashboard (see [Plan usage](#plan-usage)). |
 | `/memory` | What Joseph remembers, for itself and for each repository. |
-| `/settings` | Notifications, the password, harness, model and effort, how much you hear of tasks' progress, the memory switch, logged-in browsers, and a link to the server status page. |
+| `/settings` | Notifications, the password, harness, model and effort, how much you hear of tasks' progress, how long archived tasks' files are kept, the memory switch, logged-in browsers, and a link to the server status page. |
 | `/login` | The login page. |
 | `/files/<session id>/<file>` | A file a task put out. |
 | `/uploads/<id>/<file>` | A file you attached to a message. |
@@ -764,7 +764,7 @@ OS Data shows the host's CPU load and use, its memory and its disks, which Erlan
 
 Ecto Stats shows Joseph's SQLite database through `ecto_sqlite3_extras`: the total size, the size of each table and index, the autoincrement counters, the PRAGMA values, SQLite's compile options and an integrity check. Each of these is a fixed `SELECT`, and nothing typed on the page goes into the SQL: its search box and sorting work on the rows after they come back.
 
-The settings page ends with a link to `/dashboard/live`, and the header shows the host's CPU and memory as two small meters, labelled CPU and Mem, at every width. They are sampled once every five seconds for the whole server, however many pages are open, and clicking them opens the OS Data page. Each shows a dash when `os_mon` gives no figure.
+The settings page ends with a link to `/dashboard/live`, and the header shows the host's CPU and memory as two small meters, labelled CPU and Mem, at every width (on the narrowest phones the labels are left out and the meters are shorter). They are sampled once every five seconds for the whole server, however many pages are open, and clicking them opens the OS Data page. Each shows a dash when `os_mon` gives no figure.
 
 It can look but not act: the button that kills a process is turned off, the request logger page is left out, and no environment variables are shown. Anyone with a logged-in device can open it, so treat a device login as giving that much as well.
 
@@ -837,7 +837,7 @@ Without the module, a location left unset is in a folder named `joseph` (`joseph
 
 ## Where things are kept
 
-- The database holds sessions, their logs, devices and push subscriptions, stashed drafts, a record of each attached file (the file itself is in the uploads location), the harness, model, effort and progress level chosen under **Settings**, and each schedule's last and next run. Back it up with whatever you use.
+- The database holds sessions, their logs, devices and push subscriptions, stashed drafts, a record of each attached file (the file itself is in the uploads location), what you chose under **Settings** (the harness, model, effort and progress level, how many days archived tasks' files are kept and the memory switch), and each schedule's last and next run. Back it up with whatever you use.
 - Agents run in a tmux server kept for them. `tmux -L joseph attach` shows them from a terminal (`tmux -L joseph-dev attach` for a server started from a checkout).
 - The vault (`paths.vault`) holds what is worth keeping, each kind in a folder of its own. So far that is `workspaces/`, the named workspaces, `artefacts/`, what tasks handed over when they completed, `schedules/`, the schedule files, `coordinator/` and `repos/`, Joseph's memory (see [Memory](#memory)), and `dictation/`, the dictation glossary and what dictation has learned. Sync it or back it up with whatever you use; see [Restoring a server](#restoring-a-server).
 - The uploads location (`paths.uploads`) holds the files you attached to messages, one folder for each. Nothing removes them; see [Attaching files](#attaching-files) for how to clear them. It is outside the vault, so back it up separately if you want the attachments kept.
@@ -862,6 +862,15 @@ This version adds GitHub Copilot CLI as a third harness, `copilot`.
 
 - Nothing to migrate. Copilot is offered when the server finds `copilot` on its `PATH` as it starts, which on NixOS includes the system profile (`environment.systemPackages = [ pkgs.github-copilot-cli ];`), or set `services.joseph.copilot.package`. It must be signed in as the user the server runs as, by `copilot login` or a `gh` sign-in. Set `services.joseph.copilot.enable = false;` to leave it out. See [GitHub Copilot](#github-copilot).
 - Press **Reset conversation** once the server is back, so that Joseph's instructions list the new harness and its models.
+
+### Updating to the version with the history of conversations
+
+This version adds the **History** page and Joseph's tools for reading earlier conversations, and keeps an archived task's files for a while (see [Archived tasks](#archived-tasks)).
+
+- A database migration runs by itself when the server starts. It adds `cleaned_up_at` to sessions and marks every task archived before the update as cleaned up, since their files were removed when they were archived.
+- From now on an archived task's scratch area or worktree is kept for 7 days, so the workspaces take more room than before. Set **Archived tasks** under **Settings** to 0 to have them removed at archive, as before.
+- Conversations from before the update are on the **History** page too, since the server never deleted them.
+- Press **Reset conversation** once the server is back, so that Joseph's instructions say how to read earlier conversations. Its new tools appear when its bridge reconnects, but without those instructions.
 
 ### Updating to the version with memory
 
@@ -901,6 +910,6 @@ The server makes no backups of its own, so a rebuilt server has what you bring b
 | Schedules, named workspaces, artefacts, dictation's word lists, memory | The vault (`paths.vault`) | From the tool you sync or back the vault up with. Restore the directory before starting the service, or while it runs: schedule files are picked up as they arrive. |
 | `AGENTS.md` | The config folder (`paths.config`) | From your own copy. Keeping the folder in a git repository with a remote is the simplest. Without the file, the starter policy applies. |
 | Files attached to messages | The uploads location (`paths.uploads`) | From a backup of the directory, if you make one. Without it, restored conversations name their attachments and show them as deleted. |
-| Sessions, logs, logged-in devices, stashed drafts, the choices under **Settings** | The database (`paths.database`) | From a backup of the file. Without one the server starts empty, and you log in again with `joseph login`. |
+| Sessions, logs (and with them the history of conversations with Joseph), logged-in devices, stashed drafts, the choices under **Settings** | The database (`paths.database`) | From a backup of the file. Without one the server starts empty, and you log in again with `joseph login`. |
 
 Schedules need only the vault. Each file is the whole of its schedule, so they are back as soon as the files are, whether or not the database was restored. If nothing syncs or backs up the vault, the schedules are lost with the machine.
