@@ -83,6 +83,7 @@ Add the flake as an input of your host's flake and import the module:
 | `copilot.package` | `null` | The Copilot CLI package (`pkgs.github-copilot-cli`), added to the `PATH` and run as the harness's command. Unset, `copilot` is looked for on the `PATH`. |
 | `copilot.models`, `copilot.efforts` | `[ ]` | The models and effort levels a Copilot session may ask for. Empty, they are the ones Copilot lists for the account it is signed in with. |
 | `copilot.permissions` | `allow-tools` | How Copilot workers run: `allow-tools` (every tool and address without asking, files outside the task's folders asked about), `allow-all` (nothing asked) or `ask` (Copilot's own rules, which ask before most edits and commands). |
+| `copilot.blockForcePush` | `true` | Refuse Copilot workers a force push in every mode: `git push` with `--force`, `-f`, `--force-with-lease`, `--force-if-includes` or a `+` refspec. |
 | `dictation.enable` | `false` | Speech to text in the message box. It and the other `dictation` options are in [Dictation](dictation.md#turning-it-on). |
 | `environment` | `{ }` | Further environment variables. |
 
@@ -319,6 +320,7 @@ A Copilot session runs in its terminal UI in tmux, as the others do, and nothing
 How a Copilot worker differs from a Claude Code one:
 
 - With `copilot.permissions` at `allow-tools`, the default, it runs every tool and reaches any address without asking (`--allow-all-tools --allow-all-urls`). Files are still limited to its working directory, the system's temporary folder, its files folder, the attachments and, in a git worktree, the repository's git folder. Anything else, such as reading a file under `/etc`, puts up a prompt, which comes to the web app as a permission request; when you answer it there, the server answers the prompt in the terminal. Copilot has no automatic reviewer for interactive sessions to match Claude Code's `auto` mode. `allow-all` asks about nothing, and `ask` keeps Copilot's own rules, which ask before most edits and commands, every one of them a permission request in the web app.
+- In every mode a Copilot worker is refused a force push: `git push` with `--force`, `-f` (alone or among other short flags), `--force-with-lease`, `--force-if-includes` or a refspec that begins with `+`, wherever it stands in the command. Copilot's own `--deny-tool` rules only match the start of a command (`shell(git push -f:*)` refuses `git push -f origin main` but not `git push origin main -f`), so the server adds those rules and a `preToolUse` hook that looks for the flag anywhere after `git push`. The worker is told to push without it, or to ask. `copilot.blockForcePush = false` (`JOSEPH_COPILOT_BLOCK_FORCE_PUSH=0`) turns this off.
 - Copilot's `permissionRequest` hook runs before every tool call, including those its rules would allow, so the server relays a prompt only once Copilot has put it on the screen and announced it with a notification. A prompt with no notification, such as "Session in use", is found on the screen within about ten seconds and shows as **waiting at a prompt**.
 - A turn that fails on a rate limit, a spent allowance or any other error is reported as **stopped on an error**, with the error's message. Copilot retries some errors itself first, so the report comes once it has given up.
 - Copilot names the joseph tools `joseph-complete_task` and so on, and its instructions say so.
@@ -810,6 +812,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_COPILOT_COMMAND` | The Copilot CLI command. |
 | `JOSEPH_COPILOT_MODELS`, `JOSEPH_COPILOT_EFFORTS` | The models and effort levels a Copilot session may ask for, separated by commas. Without them, those Copilot lists for the account. |
 | `JOSEPH_COPILOT_PERMISSIONS` | How Copilot workers run: `allow-tools` (the default), `allow-all` or `ask`. See [GitHub Copilot](#github-copilot). |
+| `JOSEPH_COPILOT_BLOCK_FORCE_PUSH` | `0` or `false` lets Copilot workers force push. Refused by default. |
 
 Without the module, a location left unset is in a folder named `joseph` (`joseph-dev` when the server runs from a checkout). The scratch areas, worktrees, files, uploads and vault are `scratch`, `workspaces`, `files`, `uploads` and `vault` in that folder under `$XDG_DATA_HOME` (`~/.local/share` when unset). The config folder is that folder under `$XDG_CONFIG_HOME` (`~/.config`). The runtime files (`sessions`) and the socket (`mcp.sock`) are in that folder under `$XDG_RUNTIME_DIR`, or under the system's temporary directory when that is unset.
 

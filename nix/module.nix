@@ -561,6 +561,18 @@ in
           permission request. Joseph's own agent has only the server's tools.
         '';
       };
+
+      blockForcePush = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Whether Copilot workers are refused a force push, in every
+          permission mode: `git push` with `--force`, `-f`,
+          `--force-with-lease`, `--force-if-includes` or a refspec that
+          begins with `+`, wherever the flag stands in the command. The
+          worker is told to push without it, or to ask.
+        '';
+      };
     };
 
     dictation = {
@@ -862,6 +874,7 @@ in
             if cfg.copilot.enable then
               {
                 JOSEPH_COPILOT_PERMISSIONS = cfg.copilot.permissions;
+                JOSEPH_COPILOT_BLOCK_FORCE_PUSH = if cfg.copilot.blockForcePush then "1" else "0";
               }
               // lib.optionalAttrs (cfg.copilot.package != null) {
                 JOSEPH_COPILOT_COMMAND = lib.getExe cfg.copilot.package;

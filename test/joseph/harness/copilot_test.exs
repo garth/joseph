@@ -149,6 +149,13 @@ defmodule Joseph.Harness.CopilotTest do
     assert script =~ ~s(*'"errorContext":"model_call"'*)
     assert script =~ "'/opt/joseph/bin/joseph' signal model_failed"
 
+    # Force pushes are refused: by Copilot's own rules for a flag straight
+    # after `git push`, and by a hook for one anywhere after it.
+    assert args =~ "--deny-tool\nshell(git push --force:*)\n"
+    assert args =~ "--deny-tool\nshell(git push -f:*)\n"
+    assert [%{"bash" => "sh '" <> _}] = hooks["preToolUse"]
+    assert File.read!(Path.join(runtime, "force-push.sh")) == Copilot.force_push_script()
+
     # The working directory, which is in none of the server's locations
     # here, is trusted in Copilot's state file.
     assert json(Path.join(dir, "config.json"))["trustedFolders"] == [context.cwd]
@@ -160,6 +167,10 @@ defmodule Joseph.Harness.CopilotTest do
 
     args = read(dir, "args")
     assert args =~ "--available-tools\njoseph\n--allow-all-tools\n--disable-builtin-mcps\n"
+    # Joseph has no shell to push with.
+    refute args =~ "--deny-tool"
+    hooks = json(Path.join([context.runtime_dir, "plugin", "hooks", "hooks.json"]))["hooks"]
+    refute Map.has_key?(hooks, "preToolUse")
     assert String.ends_with?(args, "--interactive=Hello.\n")
     refute args =~ "--add-dir"
     refute args =~ "From the Joseph server"
@@ -179,9 +190,23 @@ defmodule Joseph.Harness.CopilotTest do
       args = read(dir, "args")
       assert args =~ expected
       refute args =~ unexpected
+      # Force pushes are refused whatever the mode.
+      assert args =~ "--deny-tool\nshell(git push -f:*)\n"
       :ok = Copilot.stop(session)
       wait_for(fn -> not Tmux.alive?(session) end)
     end
+  end
+
+  test "the block on force pushes can be turned off",
+       %{dir: dir, session: session, context: context} do
+    config = Application.get_env(:joseph, Copilot)
+    Application.put_env(:joseph, Copilot, Keyword.put(config, :block_force_push, false))
+
+    assert {:ok, _} = Copilot.start(session, nil, context)
+    args = read(dir, "args")
+    refute args =~ "--deny-tool"
+    hooks = json(Path.join([context.runtime_dir, "plugin", "hooks", "hooks.json"]))["hooks"]
+    refute Map.has_key?(hooks, "preToolUse")
   end
 
   test "start and resume pass the model and effort; resume takes the session ID",
