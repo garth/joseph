@@ -242,6 +242,16 @@ defmodule Joseph.CoordinatorTest do
       assert notes(session) == []
     end
 
+    test "is not passed on once the conversation has ended", %{session: session} do
+      {:ok, _} = Coordinator.send_message("Hi")
+      {:ok, _next} = Coordinator.restart()
+      assert Sessions.get_session(session.id).status == "cancelled"
+
+      # The old agent's last turn ends after the reset, with its token.
+      _ = Sessions.signal(session.id, "turn_ended", %{"last_assistant_message" => "Hello!"})
+      assert notes(session) == []
+    end
+
     test "a worker's reply is not passed on", %{session: session} do
       {:ok, task} = Joseph.Tasks.start_task(session, %{brief: "a"})
       :ok = Sessions.signal(task.id, "turn_ended", %{"last_assistant_message" => "Done."})
