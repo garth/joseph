@@ -188,6 +188,26 @@ defmodule Joseph.ProgressWatchTest do
 
       assert {:ok, %Session{status: "completed"}} =
                Tasks.complete_task(Sessions.get_session(task.id), %{outcome: "done"})
+
+      # Nor is it left in hand for ever: it reached the agent, and it is
+      # settled when the task closes.
+      assert [%{state: "delivered"}] =
+               for(i <- Sessions.list_inputs(task.id), i.sender == "server", do: i)
+    end
+
+    test "still queued when the task closes is called off", %{coordinator: coordinator} do
+      Fake.hold("prompt not empty")
+      task = start(coordinator)
+      Process.sleep(60)
+      check(task)
+
+      assert [%{state: "queued"}] =
+               for(i <- Sessions.list_inputs(task.id), i.sender == "server", do: i)
+
+      {:ok, _} = Tasks.fail_task(Sessions.get_session(task.id), "could not")
+
+      assert [%{state: "cancelled"}] =
+               for(i <- Sessions.list_inputs(task.id), i.sender == "server", do: i)
     end
   end
 
