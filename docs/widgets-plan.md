@@ -38,6 +38,9 @@ Garth approved the plan on 12 December 2026 with changes, which this version inc
 
 ### Phase 1a: widgets with values, written by Joseph, in an overlay
 
+Built.
+
+
 - `Joseph.Vault` gets the `widgets/` folder. `Joseph.Widgets` reads and writes `<id>/widget.md` (front matter, one fenced `json` block holding `data` and `body`, then notes) and `<id>/data.json`, and keeps `WIDGETS.md`. All writes go through `Joseph.Vault`, so they are atomic and one at a time. The server sets `version`, `created`, `modified` and `requested_by`.
 - `Joseph.Widgets.Spec`: the table of node types, the checks, and the generated JSON Schema. Value types: `number`, `string`, `boolean`, `instant` and `markdown`.
 - Primitives: `stack`, `row`, `markdown`, `stat` (a delta from a value binding), `progress` (bar), `status` and `timestamp` (relative, absolute, countdown).
@@ -51,6 +54,9 @@ Garth approved the plan on 12 December 2026 with changes, which this version inc
 Acceptance: Joseph can create a widget, give it values and see a validation error that it can act on. Garth sees the widget in the overlay at once, and again after a restart, and the header button shows that it changed until he opens the overlay. A secret, a bad binding, an unknown key, a raw HTML string in a label and an oversized file are each refused, with a test for each. A repeated call with the same `key` changes nothing. A worker sees none of the tools.
 
 ### Phase 1b: series and charts (stacked on 1a)
+
+Built. The README's screenshots show the overlay as `widgets`, `widgets-dark`, `phone-widgets` and `phone-widgets-light` (`dev/screenshots`).
+
 
 - `series/<name>.csv` (`t,v`, UTC, sorted, with a point at the same time replaced), dates read as the start of the day in the widget's `tz` (by default `Zone.of_user/1`), and a bad line reported with its number and skipped.
 - `append_widget_data`, `remove_widget_data` (by name, or a range of times), and `series` in `set_widget_data`.

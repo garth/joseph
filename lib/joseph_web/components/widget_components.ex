@@ -15,12 +15,18 @@ defmodule JosephWeb.WidgetComponents do
 
   import JosephWeb.JosephComponents, only: [duration_label: 1, elapsed: 1]
 
+  alias Joseph.Schedules.Zone
   alias Joseph.Widgets.{Spec, Widget}
+  alias JosephWeb.WidgetChart
 
   @doc "A widget's card."
   attr :widget, Widget, required: true
   attr :now, :any, required: true
   attr :fresh, :boolean, default: false, doc: "changed since the user last looked"
+
+  attr :zone, :string,
+    default: "Etc/UTC",
+    doc: "the zone for dates on charts, unless the spec has tz"
 
   def card(%{widget: %Widget{spec: nil}} = assigns) do
     ~H"""
@@ -57,7 +63,14 @@ defmodule JosephWeb.WidgetComponents do
         spec: widget.spec,
         stale: stale?,
         stale_text: stale? && stale_text(widget, assigns.now),
-        base: "widget-#{widget.id}"
+        base: "widget-#{widget.id}",
+        data: %{
+          values: widget.values,
+          series: widget.series,
+          declared: widget.spec["data"]["series"],
+          now: assigns.now,
+          zone: widget.spec["tz"] || assigns.zone
+        }
       )
 
     ~H"""
@@ -100,7 +113,7 @@ defmodule JosephWeb.WidgetComponents do
       </p>
 
       <div class="mt-3">
-        <.widget_node node={@spec["body"]} values={@widget.values} id={"#{@base}-body"} />
+        <.widget_node node={@spec["body"]} data={@data} id={"#{@base}-body"} />
       </div>
 
       <footer id={"#{@base}-footer"} class="mt-3 flex items-center gap-1.5 text-xs text-ink-muted">
@@ -137,7 +150,7 @@ defmodule JosephWeb.WidgetComponents do
   # Nodes ------------------------------------------------------------------
 
   attr :node, :map, required: true
-  attr :values, :map, required: true
+  attr :data, :map, required: true, doc: "values, series, declared, now and zone"
   attr :id, :string, required: true
 
   def widget_node(%{node: %{"type" => type}} = assigns) when type in ["stack", "row"] do
@@ -159,13 +172,13 @@ defmodule JosephWeb.WidgetComponents do
         )
       ]}
     >
-      <.widget_node :for={{child, i} <- @children} node={child} values={@values} id={"#{@id}-#{i}"} />
+      <.widget_node :for={{child, i} <- @children} node={child} data={@data} id={"#{@id}-#{i}"} />
     </div>
     """
   end
 
   def widget_node(%{node: %{"type" => "markdown"}} = assigns) do
-    assigns = assign(assigns, :text, resolve(assigns.node["text"], assigns.values))
+    assigns = assign(assigns, :text, resolve(assigns.node["text"], assigns.data))
 
     ~H"""
     <div id={@id} class="markdown widget-markdown break-words text-sm">
@@ -175,8 +188,8 @@ defmodule JosephWeb.WidgetComponents do
   end
 
   def widget_node(%{node: %{"type" => "stat"} = node} = assigns) do
-    value = resolve(node["value"], assigns.values)
-    delta = resolve(node["delta"], assigns.values)
+    value = resolve(node["value"], assigns.data)
+    delta = resolve(node["delta"], assigns.data)
 
     assigns =
       assign(assigns,
@@ -215,8 +228,8 @@ defmodule JosephWeb.WidgetComponents do
   end
 
   def widget_node(%{node: %{"type" => "progress"} = node} = assigns) do
-    value = resolve(node["value"], assigns.values)
-    max = resolve(node["max"], assigns.values)
+    value = resolve(node["value"], assigns.data)
+    max = resolve(node["max"], assigns.data)
     measurable? = is_number(value) and is_number(max) and max > 0
     words = if measurable?, do: progress_words(value, max, node), else: "No figure yet"
 
@@ -254,7 +267,7 @@ defmodule JosephWeb.WidgetComponents do
   end
 
   def widget_node(%{node: %{"type" => "status"} = node} = assigns) do
-    value = resolve(node["value"], assigns.values)
+    value = resolve(node["value"], assigns.data)
     tone = (node["tones"] || %{})[status_key(value)] || "unknown"
 
     assigns = assign(assigns, text: status_text(value), tone: tone)
@@ -272,7 +285,7 @@ defmodule JosephWeb.WidgetComponents do
   end
 
   def widget_node(%{node: %{"type" => "timestamp"} = node} = assigns) do
-    value = resolve(node["value"], assigns.values)
+    value = resolve(node["value"], assigns.data)
 
     at =
       case is_binary(value) && DateTime.from_iso8601(value) do
@@ -313,10 +326,313 @@ defmodule JosephWeb.WidgetComponents do
     """
   end
 
+  def widget_node(%{node: %{"type" => "sparkline"} = node} = assigns) do
+    data = assigns.data
+    name = node["series"]["$series"]
+    points = data.series[name] || []
+    target = resolve(node["target"], data)
+    line = WidgetChart.sparkline(points, Spec.seconds(node["window"]), data.now, target)
+    unit_node = Map.put_new(node, "unit", data.declared[name]["unit"])
+    last = resolve(node["series"], data)
+    label = node["label"] || data.declared[name]["label"] || name
+
+    assigns =
+      assign(assigns,
+        line: line,
+        last: last && format(last, unit_node),
+        summary:
+          spark_summary(label, node["window"], last && format(last, unit_node), target, unit_node)
+      )
+
+    ~H"""
+    <div id={@id} class="flex min-w-0 items-center gap-3">
+      <div class="min-w-0 flex-1">
+        <p :if={@node["label"]} class="widget-label">{@node["label"]}</p>
+        <div class="widget-spark" role="img" aria-label={@summary}>
+          <svg
+            :if={@line}
+            viewBox="0 0 1000 1000"
+            preserveAspectRatio="none"
+            aria-hidden="true"
+            focusable="false"
+          >
+            <line
+              :if={@line.target}
+              x1="0"
+              x2="1000"
+              y1={WidgetChart.num(@line.target)}
+              y2={WidgetChart.num(@line.target)}
+              class="widget-chart-ref"
+              vector-effect="non-scaling-stroke"
+            />
+            <path
+              d={@line.d}
+              class="widget-chart-line"
+              data-series="1"
+              vector-effect="non-scaling-stroke"
+            />
+          </svg>
+          <span :if={!@line} class="text-xs text-ink-muted">No points yet</span>
+        </div>
+      </div>
+      <span :if={@node["show_last"] && @last} class="shrink-0 text-sm font-semibold tabular-nums">
+        {@last}
+      </span>
+    </div>
+    """
+  end
+
+  def widget_node(%{node: %{"type" => "chart"} = node} = assigns) do
+    data = assigns.data
+    axis = node["y"] || %{}
+
+    series =
+      node["series"]
+      |> Enum.with_index(1)
+      |> Enum.map(fn {item, i} ->
+        name = item["series"]
+
+        %{
+          name: name,
+          index: i,
+          line: item["line"] || "solid",
+          label: item["label"] || data.declared[name]["label"] || name,
+          unit: data.declared[name]["unit"],
+          points: data.series[name] || []
+        }
+      end)
+
+    refs =
+      for ref <- node["reference"] || [],
+          value = resolve(ref["value"], data),
+          is_number(value),
+          do: %{value: value, label: ref["label"]}
+
+    chart =
+      WidgetChart.build(series,
+        kind: node["kind"] || "line",
+        window: Spec.seconds(node["window"]),
+        now: data.now,
+        y_min: number_or_nil(resolve(axis["min"], data)),
+        y_max: number_or_nil(resolve(axis["max"], data)),
+        refs: Enum.map(refs, & &1.value)
+      )
+
+    unit_node = Map.put_new(node, "unit", axis["unit"] || hd(series).unit)
+
+    assigns =
+      assign(assigns,
+        chart: chart,
+        series: series,
+        refs: Enum.zip(refs, chart.refs),
+        unit_node: unit_node,
+        summary: chart_summary(node, series, unit_node, data),
+        zone: data.zone,
+        dashed: Enum.any?(series, &(&1.line == "dashed"))
+      )
+
+    ~H"""
+    <figure id={@id} class="widget-chart min-w-0">
+      <figcaption :if={@node["label"]} class="widget-label">{@node["label"]}</figcaption>
+      <p :if={@chart.empty} class="py-6 text-center text-sm text-ink-muted">No points yet</p>
+      <div :if={!@chart.empty} class="widget-chart-frame" role="img" aria-label={@summary}>
+        <div class="widget-chart-y" aria-hidden="true">
+          <span :for={{pos, v} <- @chart.y_ticks} style={"top: #{WidgetChart.num(pos / 10)}%"}>
+            {format(v, Map.delete(@unit_node, "unit"))}
+          </span>
+        </div>
+        <div class="widget-chart-plot">
+          <svg viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+            <line
+              :for={{pos, _v} <- @chart.y_ticks}
+              x1="0"
+              x2="1000"
+              y1={WidgetChart.num(pos)}
+              y2={WidgetChart.num(pos)}
+              class="widget-chart-grid"
+              vector-effect="non-scaling-stroke"
+            />
+            <rect
+              :for={bar <- @chart.bars}
+              x={WidgetChart.num(bar.x)}
+              y={WidgetChart.num(bar.y)}
+              width={WidgetChart.num(bar.width)}
+              height={WidgetChart.num(bar.height)}
+              class="widget-chart-bar"
+              data-series={bar.index}
+            />
+            <path
+              :for={line <- @chart.lines}
+              d={line.d}
+              class="widget-chart-line"
+              data-series={line.index}
+              data-line={line.line}
+              vector-effect="non-scaling-stroke"
+            />
+            <line
+              :for={{_ref, pos} <- @refs}
+              x1="0"
+              x2="1000"
+              y1={WidgetChart.num(pos)}
+              y2={WidgetChart.num(pos)}
+              class="widget-chart-ref"
+              vector-effect="non-scaling-stroke"
+            />
+          </svg>
+          <span
+            :for={{ref, pos} <- @refs}
+            :if={ref.label}
+            class="widget-chart-ref-label"
+            style={"top: #{WidgetChart.num(pos / 10)}%"}
+            aria-hidden="true"
+          >
+            {ref.label}
+          </span>
+        </div>
+        <div class="widget-chart-x" aria-hidden="true">
+          <span :for={{pos, at} <- @chart.x_ticks} style={"left: #{WidgetChart.num(pos / 10)}%"}>
+            {day(at, @zone)}
+          </span>
+        </div>
+      </div>
+      <ul
+        :if={!@chart.empty and (length(@series) > 1 or @dashed)}
+        class="widget-legend"
+        aria-hidden="true"
+      >
+        <li :for={s <- @series} data-series={s.index} data-line={s.line}>
+          <i></i><span>{s.label}</span>
+        </li>
+      </ul>
+      <table :if={!@chart.empty} class="sr-only">
+        <caption>{@node["label"] || "Chart"}, the points</caption>
+        <thead>
+          <tr>
+            <th scope="col">Series</th><th scope="col">Time</th><th scope="col">Value</th>
+          </tr>
+        </thead>
+        <tbody>
+          <%= for s <- @series, {at, v} <- Enum.take(s.points, -100) do %>
+            <tr>
+              <td>{s.label}</td>
+              <td>{day(at, @zone, :full)}</td>
+              <td>{format(v, Map.put(@unit_node, "unit", s.unit || @unit_node["unit"]))}</td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </figure>
+    """
+  end
+
+  defp number_or_nil(n) when is_number(n), do: n
+  defp number_or_nil(_n), do: nil
+
+  # What a screen reader hears for a chart: each series, over its window,
+  # from its first figure to its last.
+  defp chart_summary(node, series, unit_node, data) do
+    window = node["window"] && " over #{window_words(node["window"])}"
+
+    parts =
+      for s <- series do
+        node_for = Map.put(unit_node, "unit", s.unit || unit_node["unit"])
+        window = Spec.seconds(node["window"])
+
+        # The points the chart shows: those in the window, with the one
+        # before it for a line, which runs in from the edge.
+        points =
+          if window do
+            start = DateTime.add(data.now, -window)
+
+            {before, inside} =
+              Enum.split_while(s.points, &(DateTime.compare(elem(&1, 0), start) == :lt))
+
+            if node["kind"] == "bar" or before == [],
+              do: inside,
+              else: [List.last(before) | inside]
+          else
+            s.points
+          end
+
+        case points do
+          [] ->
+            "#{s.label}: no points"
+
+          [{_, v}] ->
+            "#{s.label}: #{format(v, node_for)}"
+
+          [{_, a} | _] ->
+            "#{s.label}: from #{format(a, node_for)} to #{format(elem(List.last(points), 1), node_for)}"
+        end
+      end
+
+    "#{node["label"] || "Chart"}#{window}. " <> Enum.join(parts, "; ") <> "."
+  end
+
+  defp spark_summary(label, window, last, target, node) do
+    [
+      label,
+      window && "over #{window_words(window)}",
+      last && "latest #{last}",
+      target && "target #{format(target, node)}"
+    ]
+    |> Enum.reject(&(&1 in [nil, false]))
+    |> Enum.join(", ")
+  end
+
+  defp window_words(window) do
+    case Regex.run(~r/\A(\d+)([smhdw])\z/, window) do
+      [_, "1", unit] -> "1 #{unit_word(unit)}"
+      [_, n, unit] -> "#{n} #{unit_word(unit)}s"
+      _ -> window
+    end
+  end
+
+  defp unit_word("s"), do: "second"
+  defp unit_word("m"), do: "minute"
+  defp unit_word("h"), do: "hour"
+  defp unit_word("d"), do: "day"
+  defp unit_word("w"), do: "week"
+
+  # A date on a chart's axis, in the widget's zone.
+  defp day(at, zone, style \\ :short) do
+    local = Zone.local(at, zone)
+
+    case style do
+      :short -> Calendar.strftime(local, "%-d %b")
+      :full -> Calendar.strftime(local, "%-d %b %Y %H:%M")
+    end
+  rescue
+    _ -> Calendar.strftime(at, "%-d %b")
+  end
+
   # Values -----------------------------------------------------------------
 
-  defp resolve(%{"$value" => name}, values), do: values[name]
-  defp resolve(literal, _values), do: literal
+  defp resolve(%{"$value" => name}, data), do: data.values[name]
+
+  defp resolve(%{"$series" => name}, data) do
+    case List.last(data.series[name] || []) do
+      {_at, v} -> v
+      nil -> nil
+    end
+  end
+
+  # The change in a series since its point nearest `over` before its last.
+  defp resolve(%{"series" => name, "over" => over}, data) do
+    points = data.series[name] || []
+
+    with {last_at, last} <- List.last(points),
+         seconds when is_integer(seconds) <- Spec.seconds(over),
+         then = DateTime.add(last_at, -seconds),
+         {at, v} when at != last_at <-
+           Enum.min_by(points, fn {at, _} -> abs(DateTime.diff(at, then)) end) do
+      last - v
+    else
+      _ -> nil
+    end
+  end
+
+  defp resolve(literal, _data), do: literal
 
   @doc """
   A value as the node's `format` writes it, with its unit, in British

@@ -9,7 +9,7 @@ them again.
 From the repository root:
 
 ```sh
-dev/screenshots/run.sh              # all nineteen
+dev/screenshots/run.sh              # all twenty-three
 dev/screenshots/run.sh session      # one, by name
 ```
 
@@ -64,6 +64,10 @@ with the server's log and the raw PNGs, for a look afterwards.
 | `usage-dark` | `/` with the usage panel open | 1440 × 1000, dark |
 | `phone-usage` | `/` with the usage sheet open | as `phone` |
 | `phone-usage-light` | `/` with the usage sheet open | as `phone`, light |
+| `widgets` | `/` with the widgets overlay open | 1440 × 1000, light |
+| `widgets-dark` | `/` with the widgets overlay open | 1440 × 1000, dark |
+| `phone-widgets` | `/` with the widgets sheet open | as `phone` |
+| `phone-widgets-light` | `/` with the widgets sheet open | as `phone`, light |
 | `history` | `/history` | 1440 × 1000, light |
 | `history-dark` | `/history` | 1440 × 1000, dark |
 | `history-conversation` | `/history/1`, an earlier conversation | 1440 × 1000, light |
@@ -74,7 +78,10 @@ with the server's log and the raw PNGs, for a look afterwards.
 | `phone-history-conversation-light` | `/history/1` | as `phone`, light |
 
 The README shows `history-conversation` and `phone-history`; the other
-history pictures are there to check both themes at both sizes.
+history pictures are there to check both themes at both sizes. The same goes
+for `widgets`, which the README shows, and the other widgets pictures. The
+seed marks the widgets as seen, so the widgets button has no dot in any
+picture; `WIDGETS_UNSEEN=1 dev/screenshots/run.sh` leaves them unseen.
 
 Desktop pictures are saved at quality 88 and phone pictures at 85.
 

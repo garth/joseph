@@ -106,6 +106,18 @@ await shot('usage-dark', '/', { scheme: 'dark' }, openUsage);
 await shot('phone-usage', '/', phone, openUsage);
 await shot('phone-usage-light', '/', { ...phone, scheme: 'light' }, openUsage);
 
+// The widgets overlay, opened from the header over the dashboard.
+const openWidgets = async page => {
+  await page.locator('#widgets-toggle').click();
+  await page.locator('#widgets-panel').waitFor();
+  await page.waitForTimeout(700);
+};
+
+await shot('widgets', '/', {}, openWidgets);
+await shot('widgets-dark', '/', { scheme: 'dark' }, openWidgets);
+await shot('phone-widgets', '/', phone, openWidgets);
+await shot('phone-widgets-light', '/', { ...phone, scheme: 'light' }, openWidgets);
+
 // The History page: the list of conversations and an earlier one, in both
 // themes on a desktop and a phone.
 await shot('history', '/history');

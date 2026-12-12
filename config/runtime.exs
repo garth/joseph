@@ -207,6 +207,27 @@ if config_env() != :test do
   uploads = if types == [], do: uploads, else: [{:accept, types} | uploads]
   if uploads != [], do: config(:joseph, :uploads, uploads)
 
+  # The limits on widgets (Joseph.Widgets), where the defaults are not
+  # enough: JOSEPH_WIDGETS_MAX_COUNT widgets, JOSEPH_WIDGETS_MAX_SERIES_MB
+  # in one series, JOSEPH_WIDGETS_MAX_WIDGET_MB in one widget and
+  # JOSEPH_WIDGETS_MAX_TOTAL_MB in them all.
+  widgets =
+    for {key, variable, scale} <- [
+          {:max_widgets, "JOSEPH_WIDGETS_MAX_COUNT", 1},
+          {:max_series_bytes, "JOSEPH_WIDGETS_MAX_SERIES_MB", 1024 * 1024},
+          {:max_widget_bytes, "JOSEPH_WIDGETS_MAX_WIDGET_MB", 1024 * 1024},
+          {:max_total_bytes, "JOSEPH_WIDGETS_MAX_TOTAL_MB", 1024 * 1024}
+        ],
+        value = System.get_env(variable),
+        value != "" do
+      case Integer.parse(value) do
+        {number, ""} when number > 0 -> {key, number * scale}
+        _ -> raise "#{variable}: #{inspect(value)} is not a whole number above 0"
+      end
+    end
+
+  if widgets != [], do: config(:joseph, :widgets, widgets)
+
   if cli = System.get_env("JOSEPH_CLI"), do: config(:joseph, :cli, cli)
 
   # The address push services may use to reach whoever runs this server:
