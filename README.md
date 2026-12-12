@@ -43,7 +43,7 @@ Phase 1 (the core loop) is built:
 - Session processes with an append-only event log and input queue in SQLite
 - MCP server over stdio (task and worker-reporting tools)
 - Claude Code adapter running workers in tmux on the host, in `scratch` areas or git worktrees, with permission prompts passed to the web app to allow or deny
-- A second adapter for OpenAI's Codex CLI, so that tasks, and Joseph itself, can run in either harness. With more than one harness, the settings page has a harness for Joseph and one for tasks, and each harness keeps its own model and effort
+- A second adapter for OpenAI's Codex CLI and a third for GitHub Copilot CLI, so that tasks, and Joseph itself, can run in any of the three harnesses. With more than one harness, the settings page has a harness for Joseph and one for tasks, and each harness keeps its own model and effort
 - Joseph's own session, with the AGENTS.md delegation policy enforced by the server
 - LiveView dashboard and session page. The dashboard has the conversation with Joseph, shown as Markdown, and a paged task list that can be searched; tasks and messages are coloured by project, a click on a task shows only Joseph's messages about it, and a message you are half way through can be stashed as a draft. The app follows the device's light or dark setting
 - Files attached to a message, by a button, a drop or a paste, which Joseph passes on to the task that does the work
@@ -87,7 +87,7 @@ Elixir/OTP and Phoenix: one GenServer per session, Phoenix.PubSub for fan-out, E
 
 ## Development
 
-Requirements: Elixir 1.15 or later with Erlang/OTP, SQLite, tmux and git. Running real workers also needs Claude Code, logged in, or Codex for tasks in the `codex` harness.
+Requirements: Elixir 1.15 or later with Erlang/OTP, SQLite, tmux and git. Running real workers also needs Claude Code, logged in, or Codex for tasks in the `codex` harness, or GitHub Copilot CLI, signed in, for tasks in the `copilot` harness.
 
 ```sh
 mix setup          # fetch deps, create and migrate the database, build assets
@@ -98,7 +98,7 @@ mix precommit      # compile with warnings as errors, unlock unused deps, format
 nix build .#joseph # build the release with Nix
 ```
 
-The development database is `joseph_dev.db` in the project root and is ignored by git. `mix phx.server` starts Joseph's agent, which is a real Claude Code session unless the settings or the policy choose Codex; `JOSEPH_COORDINATOR=0` turns that off. After changing dependencies, update the `hash` in `nix/package.nix`.
+The development database is `joseph_dev.db` in the project root and is ignored by git. `mix phx.server` starts Joseph's agent, which is a real Claude Code session unless the settings or the policy choose Codex or Copilot; `JOSEPH_COORDINATOR=0` turns that off. After changing dependencies, update the `hash` in `nix/package.nix`.
 
 ## Licence and contributions
 

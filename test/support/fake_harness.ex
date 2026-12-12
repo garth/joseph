@@ -166,6 +166,10 @@ defmodule Joseph.Harness.Fake do
   @impl true
   def screen_tail(_session), do: config()[:screen_tail]
 
+  @impl true
+  def answer_prompt(session, request, decision),
+    do: record(:answer_prompt, session, {request, decision})
+
   defp record(operation, session, argument) do
     if observer = config()[:observer] do
       Kernel.send(observer, {:harness, operation, session.id, argument})

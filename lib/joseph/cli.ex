@@ -1,7 +1,8 @@
 defmodule Joseph.CLI do
   @moduledoc """
   The `joseph` command. Agents and their hooks run `joseph mcp`,
-  `joseph signal <event>` and `joseph permission`. A person runs
+  `joseph signal <event>` and `joseph permission` (`joseph permission
+  copilot` for GitHub Copilot's notifications). A person runs
   `joseph login` to get a login link for a browser.
 
   Each talks to the running server over its Unix socket, as the session
@@ -14,7 +15,7 @@ defmodule Joseph.CLI do
   alias Joseph.Harness.{Permission, Signal}
   alias Joseph.MCP.Bridge
 
-  @usage "usage: joseph mcp | joseph signal <event> | joseph permission | joseph login [address]"
+  @usage "usage: joseph mcp | joseph signal <event> | joseph permission [copilot] | joseph login [address]"
 
   @doc """
   Runs the command named by the `JOSEPH_CLI_COMMAND` environment variable,
@@ -56,6 +57,30 @@ defmodule Joseph.CLI do
       0
     else
       other -> report("permission", {:error, other})
+    end
+  end
+
+  # GitHub Copilot's `notification` hook. A notification that Copilot waits
+  # at a permission prompt becomes a permission request, and the server
+  # answers the prompt on the screen once someone decides; nothing is
+  # printed, as Copilot reads nothing back from this hook. Any other
+  # notification, or one that could not become a request, is passed on as
+  # the signal `notification`.
+  def run(["permission", "copilot"]) do
+    case read_json() do
+      {:ok, %{"notification_type" => "permission_prompt"} = data} ->
+        case Permission.request(Permission.copilot_request(data)) do
+          {:ok, _decision} -> 0
+          # Expired or refused by the server: the turn has moved on.
+          {:error, "No decision" <> _} -> 0
+          _other -> report("signal", Signal.send_signal("notification", data))
+        end
+
+      {:ok, data} ->
+        report("signal", Signal.send_signal("notification", data))
+
+      other ->
+        report("permission", {:error, other})
     end
   end
 
