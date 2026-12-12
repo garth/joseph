@@ -95,7 +95,7 @@ defmodule JosephWeb.SessionLive do
                 :if={@session.status in ~w(completed failed cancelled)}
                 id="archive-session"
                 phx-click="archive"
-                data-confirm="Archive this session? Its workspace is removed if nothing else uses it. The files it put out are kept."
+                data-confirm={archive_confirm()}
               >
                 <.icon name="hero-archive-box-mini" class="size-4" /> Archive
               </.action>
@@ -459,12 +459,16 @@ defmodule JosephWeb.SessionLive do
     meta = %{sender: "user", device: device, idempotency_key: "#{action}:#{id}"}
 
     result =
-      if action == "cancel", do: Sessions.cancel(id, meta), else: Sessions.archive(id, meta)
+      try do
+        if action == "cancel", do: Sessions.cancel(id, meta), else: Sessions.archive(id, meta)
+      catch
+        :exit, _reason -> {:error, :unavailable}
+      end
 
     socket =
       case result do
         {:ok, session} -> load(socket, session)
-        {:error, reason} -> put_flash(socket, :error, "That did not work: #{inspect(reason)}")
+        {:error, reason} -> put_flash(socket, :error, archive_failure(action, reason))
       end
 
     {:noreply, socket}
@@ -794,5 +798,20 @@ defmodule JosephWeb.SessionLive do
     end
   rescue
     ArgumentError -> nil
+  end
+
+  # What archiving does with the workspace, as the settings have it now.
+  defp archive_confirm do
+    workspace =
+      case Joseph.Preferences.archive_days() do
+        0 ->
+          "Its workspace is removed if nothing else uses it."
+
+        days ->
+          "Its workspace is kept for #{days} #{if days == 1, do: "day", else: "days"} and then " <>
+            "removed if nothing else uses it. Unarchive it before then to get it back as it was."
+      end
+
+    "Archive this session? #{workspace} The files it put out are kept."
   end
 end

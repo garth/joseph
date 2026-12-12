@@ -90,8 +90,19 @@ defmodule Joseph.WorkspacesTest do
       refute File.exists?(workspace.path)
       refute File.exists?(runtime)
       assert Workspaces.get(workspace.id).removed_at
-      assert List.last(types(task)) == "workspace_removed"
+      assert Enum.take(types(task), -2) == ["workspace_removed", "files_removed"]
       assert last_event(task, "workspace_removed").payload["path"] == workspace.path
+    end
+
+    test "unarchiving the task does not bring the area back", %{coordinator: coordinator} do
+      {:ok, task} = Tasks.start_task(coordinator, %{brief: "a"})
+      workspace = Workspaces.get(task.workspace_id)
+
+      finish_and_archive(coordinator, task)
+      {:ok, %Session{status: "completed"}} = Tasks.unarchive_task(coordinator, task.id)
+
+      refute File.exists?(workspace.path)
+      assert {:error, :workspace_removed} = Tasks.promote_workspace(coordinator, task.id, "kept")
     end
 
     test "sweep removes an area once its sessions have been finished for its ttl",
@@ -171,7 +182,7 @@ defmodule Joseph.WorkspacesTest do
 
       finish_and_archive(coordinator, second)
       refute File.exists?(path)
-      assert List.last(types(second)) == "workspace_removed"
+      assert Enum.take(types(second), -2) == ["workspace_removed", "files_removed"]
       assert git!(source, ["branch", "--list", "one"]) =~ "one"
 
       # The branch can be worked on again, in a new worktree.
