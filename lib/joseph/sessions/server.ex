@@ -86,6 +86,9 @@ defmodule Joseph.Sessions.Server do
   @signals ~w(ready turn_started turn_ended turn_failed notification)
   # Events that speak to the user.
   @to_user ~w(user_notified reacted_to_user)
+  # The events a conversation of Joseph's takes once it has ended: the
+  # clean-up of its files after an archive, and nothing from its agent.
+  @after_close ~w(files_removed workspace_removed workspace_kept)
 
   def start_link(session_id) do
     GenServer.start_link(__MODULE__, session_id, name: via(session_id))
@@ -225,9 +228,36 @@ defmodule Joseph.Sessions.Server do
       Ecto.Changeset.get_field(changeset, :type) in @to_user and Session.closed?(state.session) ->
         reply({:error, :conversation_ended}, state)
 
+      # Nor does an ended conversation of Joseph's take anything else from
+      # its agent, whose token still works: a memory change or a policy
+      # decision from a call let in before the reset, or its bridge saying
+      # it reconnected. Its log stays as it ended.
+      state.session.kind == "coordinator" and Session.closed?(state.session) and
+          Ecto.Changeset.get_field(changeset, :type) not in @after_close ->
+        reply({:error, :conversation_ended}, state)
+
       true ->
         {event, state} = transact(state, &insert_event!(&1, attrs))
         reply({:ok, event}, state)
+    end
+  end
+
+  # Runs `fun` here, only while the session is open, and writes the event
+  # it returns, so that nothing can close the session between the change
+  # `fun` makes and its record. `fun` returns `{:ok, result, event_attrs}`
+  # or an error, which is passed back as it is.
+  def handle_call({:while_open, fun}, _from, state) do
+    if Session.closed?(state.session) do
+      reply({:error, :closed}, state)
+    else
+      case guarded(fun) do
+        {:ok, result, attrs} ->
+          {_event, state} = transact(state, &insert_event!(&1, attrs))
+          reply({:ok, result}, state)
+
+        other ->
+          reply(other, state)
+      end
     end
   end
 
@@ -465,6 +495,15 @@ defmodule Joseph.Sessions.Server do
   end
 
   # An archived session has nothing left to do, so its process stops.
+  # A function run in this process must not take the session down with it.
+  defp guarded(fun) do
+    fun.()
+  rescue
+    error -> {:error, {:raised, Exception.message(error)}}
+  catch
+    kind, reason -> {:error, {kind, reason}}
+  end
+
   defp reply(reply, %{session: %Session{status: "archived"}} = state) do
     {:stop, :normal, reply, state}
   end
