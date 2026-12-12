@@ -9,16 +9,7 @@ defmodule Joseph.Repo.Migrations.SessionsConversation do
       add :conversation, :integer
     end
 
-    # The conversations so far, in the order they began.
-    execute """
-    UPDATE sessions SET conversation = (
-      SELECT count(*) FROM sessions AS earlier
-      WHERE earlier.kind = 'coordinator'
-        AND (earlier.created_at < sessions.created_at
-             OR (earlier.created_at = sessions.created_at AND earlier.id <= sessions.id))
-    )
-    WHERE kind = 'coordinator'
-    """
+    execute number()
 
     create unique_index(:sessions, [:conversation])
   end
@@ -29,5 +20,22 @@ defmodule Joseph.Repo.Migrations.SessionsConversation do
     alter table(:sessions) do
       remove :conversation
     end
+  end
+
+  @doc false
+  # The conversations so far, in the order they began, numbered in one
+  # pass over Joseph's sessions by a window function, rather than by
+  # counting the earlier ones for each, which read the table once a
+  # conversation while the migration held the writer.
+  def number do
+    """
+    UPDATE sessions SET conversation = numbered.number
+    FROM (
+      SELECT id, row_number() OVER (ORDER BY created_at, id) AS number
+      FROM sessions
+      WHERE kind = 'coordinator'
+    ) AS numbered
+    WHERE sessions.id = numbered.id
+    """
   end
 end
