@@ -1256,7 +1256,9 @@ defmodule Joseph.History do
           0
 
         ranges ->
-          {first, last} = Enum.min(ranges)
+          # The first word found, and of two that begin at the same place,
+          # the longer, so that it is the one fitted in whole.
+          {first, last} = Enum.min_by(ranges, fn {first, last} -> {first, -last} end)
 
           # A third of the room before the word, less if the word would
           # not fit after it.
