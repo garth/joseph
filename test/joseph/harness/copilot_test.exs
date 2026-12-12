@@ -267,6 +267,18 @@ defmodule Joseph.Harness.CopilotTest do
     common = Path.join(repo, ".git")
     assert args =~ "--add-dir\n#{Path.join([common, "worktrees", "task"])}\n"
     refute args =~ "--add-dir\n#{common}\n"
+    :ok = Copilot.stop(session)
+    wait_for(fn -> not Tmux.alive?(session) end)
+
+    # A .git file copied from that worktree into another folder leads to
+    # the worktree's git folder, whose link back names the worktree: the
+    # other folder gets no git folder, so not the worktree's HEAD and index.
+    copy = Path.join(dir, "copy")
+    File.mkdir_p!(copy)
+    File.cp!(Path.join(worktree, ".git"), Path.join(copy, ".git"))
+    File.rm(Path.join(dir, "args"))
+    assert {:ok, _} = Copilot.start(session, nil, %{context | cwd: copy})
+    refute read(dir, "args") =~ Path.join(common, "worktrees")
   end
 
   test "a .git file that leads to a repository's shared git folder adds no git folder",

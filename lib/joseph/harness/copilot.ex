@@ -812,15 +812,16 @@ defmodule Joseph.Harness.Copilot do
   end
 
   # Besides the working directory and the temporary folder, a worker
-  # reaches its files folder, the folders of the files the user attached
-  # to messages sent to this task (`:attachments` in the launch context;
-  # never the whole uploads location, which holds every task's files and
-  # those still being uploaded) and, in a linked git worktree, the
-  # worktree's own git folder. The repository's shared git folder (its
-  # objects, refs, config and hooks) is not added. A file attached to a
-  # later message is outside these until the agent is started again, so
-  # reading it brings up Copilot's path prompt, which is passed on to the
-  # user like any other.
+  # reaches its files folder, the folders of the files attached to the
+  # messages it has been given and to the one this launch hands it
+  # (`:attachments` in the launch context; never one still queued, which
+  # may be cancelled, and never the whole uploads location, which holds
+  # every task's files and those still being uploaded) and, in a linked
+  # git worktree, the worktree's own git folder. The repository's shared
+  # git folder (its objects, refs, config and hooks) is not added. A file
+  # attached to a later message is outside these until the agent is
+  # started again, so reading it brings up Copilot's path prompt, which is
+  # passed on to the user like any other.
   defp readable(context) do
     files = context.env["JOSEPH_FILES_DIR"]
     if files, do: File.mkdir_p(files)
@@ -834,23 +835,40 @@ defmodule Joseph.Harness.Copilot do
   # which holds its HEAD and index. A clone's is inside the working
   # directory already. A `.git` file is not enough to tell: a checkout
   # made with `--separate-git-dir`, or a `.git` file written by hand, also
-  # has one, and its git folder is the repository's whole shared one. So
-  # the folder is added only when it is a folder of its own below the
-  # shared one's `worktrees`.
+  # has one, and its git folder is the repository's whole shared one; and
+  # a `.git` file copied from another worktree leads to that worktree's
+  # folder. So the folder is added only when it is a folder of its own
+  # below the shared one's `worktrees` and its `gitdir` file, git's link
+  # back to the worktree it belongs to, names this directory's `.git`
+  # (see git-worktree(1), "Details").
   defp git_dir(cwd) do
     args = ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]
+    dot_git = Path.join(cwd, ".git")
 
-    with true <- File.regular?(Path.join(cwd, ".git")),
+    with true <- File.regular?(dot_git),
          {out, 0} <-
            Joseph.Command.run("git", args, cd: cwd, stderr_to_stdout: true, timeout: 10_000),
          [dir, common] <- String.split(out, "\n", trim: true),
-         true <- Path.dirname(Path.expand(dir)) == Path.join(Path.expand(common), "worktrees") do
+         true <- Path.dirname(Path.expand(dir)) == Path.join(Path.expand(common), "worktrees"),
+         {:ok, back} <- File.read(Path.join(dir, "gitdir")),
+         true <- same_file?(String.trim_trailing(back, "\n"), dot_git) do
       dir
     else
       _ -> nil
     end
   rescue
     _ -> nil
+  end
+
+  # Whether two paths name the same file, links followed.
+  defp same_file?(a, b) do
+    with {:ok, %File.Stat{} = one} <- File.stat(a),
+         {:ok, %File.Stat{} = two} <- File.stat(b) do
+      one.inode == two.inode and one.major_device == two.major_device and
+        one.minor_device == two.minor_device
+    else
+      _ -> false
+    end
   end
 
   # The instructions are read from the folder this names, ahead of any the
@@ -1149,8 +1167,10 @@ defmodule Joseph.Harness.Copilot do
   not a branch (a tag, say: git itself only replaces a tag when forced),
   or not fast-forward a branch: a remote commit that is not an ancestor
   of what is pushed (or is not known here, which a push that is not
-  forced would not get past the remote either) means a forced update. A
-  new ref of any kind may be pushed. Then, as every other hook does, it
+  forced would not get past the remote either) means a forced update.
+  Ancestry is read from the commits as they are, without the repository's
+  replace refs or grafts, which only change history here and not on the
+  remote. A new ref of any kind may be pushed. Then, as every other hook does, it
   runs the repository's own hook of that name, if it has one, found as
   git would find it without the setting that points git here: that one
   setting among `GIT_CONFIG_*` is renamed for the one git command that
@@ -1204,7 +1224,8 @@ defmodule Joseph.Harness.Copilot do
           refs/heads/*) ;;
           *) echo "#{@git_refusal} (it would replace $rref on the remote)" >&2; exit 1 ;;
         esac
-        if ! git merge-base --is-ancestor "$rsha" "$lsha" 2>/dev/null; then
+        if ! GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null \\
+            git merge-base --is-ancestor "$rsha" "$lsha" 2>/dev/null; then
           echo "#{@git_refusal} (it would not fast-forward $rref)" >&2
           exit 1
         fi

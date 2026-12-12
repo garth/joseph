@@ -25,6 +25,8 @@ defmodule Joseph.Harness.Copilot.Headless do
   server's output passes through GNU `dd`, which passes on each piece as
   it reads it and stops past the limit, because a port sends what it
   reads as messages faster than they may be taken out of the mailbox.
+  Without a `dd` that takes the options this needs, the server is not run
+  at all (`{:error, {:dd, reason}}`), rather than run without the limit.
   Whatever is still in the mailbox when the port is closed is thrown
   away.
   """
@@ -45,7 +47,8 @@ defmodule Joseph.Harness.Copilot.Headless do
   started or did not answer them all within `:timeout` milliseconds.
 
   Options: `:command` (default the configured Copilot command),
-  `:timeout`, `:cd` (the folder to run in) and `:env`.
+  `:timeout`, `:cd` (the folder to run in), `:env` and `:dd` (the `dd`
+  command, by default the one on the `PATH`).
   """
   def call(requests, opts \\ []) when is_list(requests) do
     config = Application.get_env(:joseph, Joseph.Harness.Copilot, [])
@@ -53,8 +56,9 @@ defmodule Joseph.Harness.Copilot.Headless do
     timeout = Keyword.get(opts, :timeout, @default_timeout)
 
     with {:ok, executable} <- executable(command),
+         {:ok, dd} <- capper(Keyword.get(opts, :dd, "dd")),
          {:ok, dir} <- dir(opts) do
-      port = open(executable, timeout, dir, env(Keyword.get(opts, :env, []), config))
+      port = open(executable, timeout, dir, env(Keyword.get(opts, :env, []), config), dd)
 
       try do
         ids = Enum.to_list(1..length(requests)//1)
@@ -103,7 +107,28 @@ defmodule Joseph.Harness.Copilot.Headless do
     end
   end
 
-  defp open(executable, timeout, dir, env) do
+  @doc false
+  # The `dd` that caps the server's output, once it has shown that it
+  # takes the options the cap needs (GNU's `iflag=count_bytes` and
+  # `status=none`), or why there is none: the server is then not run.
+  def capper(command) do
+    args = ~w(if=/dev/null of=/dev/null bs=65536 count=1 iflag=count_bytes status=none)
+
+    case System.find_executable(command) do
+      nil ->
+        {:error, {:dd, :not_found}}
+
+      dd ->
+        case System.cmd(dd, args, stderr_to_stdout: true) do
+          {_output, 0} -> {:ok, dd}
+          {output, status} -> {:error, {:dd, {status, String.slice(String.trim(output), 0, 200)}}}
+        end
+    end
+  rescue
+    error in ErlangError -> {:error, {:dd, error.original}}
+  end
+
+  defp open(executable, timeout, dir, env, dd) do
     seconds = div(timeout, 1000) + 5
     args = [executable, "--headless", "--stdio", "--no-auto-update"]
 
@@ -120,7 +145,7 @@ defmodule Joseph.Harness.Copilot.Headless do
       :hide,
       cd: dir,
       env: Enum.map(env, fn {key, value} -> {to_charlist(key), to_charlist(value)} end),
-      args: ["-c" | shell(System.find_executable("dd"), args)]
+      args: ["-c" | shell(dd, args)]
     ])
   end
 
@@ -129,22 +154,21 @@ defmodule Joseph.Harness.Copilot.Headless do
   def spawn_server(command, opts) do
     config = Application.get_env(:joseph, Joseph.Harness.Copilot, [])
     {:ok, dir} = dir(opts)
+    {:ok, dd} = capper(Keyword.get(opts, :dd, "dd"))
 
     open(
       command,
       Keyword.get(opts, :timeout, @default_timeout),
       dir,
-      env(opts[:env] || [], config)
+      env(opts[:env] || [], config),
+      dd
     )
   end
 
   # The script that runs the server: its output passes through `dd`, a
   # piece at a time as it comes (`head` would hold it back in a buffer),
   # so no more than one byte past the limit on the whole ever reaches the
-  # port, and the script ends with the server's own status. Without `dd`,
-  # the server is run as it is.
-  defp shell(nil, args), do: [~s(exec "$@" 2>/dev/null), "sh" | args]
-
+  # port, and the script ends with the server's own status.
   defp shell(dd, args) do
     script = """
     dd=$1 limit=$2
