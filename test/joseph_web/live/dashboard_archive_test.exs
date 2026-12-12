@@ -14,8 +14,11 @@ defmodule JosephWeb.DashboardArchiveTest do
     stop_sessions_on_exit()
   end
 
+  # A task with no workspace starts in a directory of its own, which its
+  # card is about once it is archived.
   defp finished(name, workspace_id \\ nil) do
     session = create_session(%{name: name, workspace_id: workspace_id})
+    if workspace_id == nil, do: File.mkdir_p!(Joseph.Workspaces.private_dir(session.id))
     {:ok, _} = Sessions.set_status(session.id, "starting")
     {:ok, _} = Sessions.set_status(session.id, "running")
     {:ok, session} = Sessions.set_status(session.id, "completed")

@@ -74,6 +74,8 @@ defmodule Joseph.ArchiveGraceTest do
 
   defp days_later(days), do: DateTime.add(DateTime.utc_now(), days * 86_400 + 60, :second)
 
+  defp at_archive(session), do: Sessions.get_session(session.id).archived_at
+
   # Moves the session's archive back past its grace period, for a sweep
   # that runs at the time it is.
   defp over(session) do
@@ -322,7 +324,7 @@ defmodule Joseph.ArchiveGraceTest do
       refute File.exists?(dir)
     end
 
-    test "a removal that waited for the workspace leaves a new archive's directory alone",
+    test "an unarchive waits for a removal under way, and the new archive says what is left",
          %{coordinator: coordinator} do
       {:ok, task} = Tasks.start_task(coordinator, %{brief: "a", workspace: %{type: "none"}})
       dir = Workspaces.private_dir(task.id)
@@ -330,26 +332,80 @@ defmodule Joseph.ArchiveGraceTest do
       File.write!(Path.join(dir, "notes.txt"), "x")
       first = finish_and_archive(coordinator, task)
       workspace = Workspaces.get(task.workspace_id)
+      parent = self()
 
-      # The clean-up has taken the first archive over and waits for the
-      # workspace's lock while the user unarchives and archives again.
-      {cleanup, second} =
-        Workspaces.occupy(workspace, fn _workspace ->
-          cleanup = Task.async(fn -> Cleanup.clean_up(task.id, first.archived_at) end)
-          wait_until(fn -> Sessions.get_session(task.id).cleaned_up_at != nil end)
-          {:ok, _} = Tasks.unarchive_task(coordinator, task.id)
-          {:ok, second} = Tasks.archive_task(coordinator, task.id)
-          {cleanup, second}
+      # Something holds the workspace's lock, so the removal, which has the
+      # session's own lock by then, waits inside its last check.
+      holder =
+        spawn(fn ->
+          Workspaces.lock(workspace, fn ->
+            send(parent, :holding)
+
+            receive do
+              :go -> :ok
+            end
+          end)
         end)
 
-      assert Task.await(cleanup) == :ok
-      assert File.read!(Path.join(dir, "notes.txt")) == "x"
+      assert_receive :holding
+      cleanup = Task.async(fn -> Cleanup.clean_up(task.id, first.archived_at, days_later(8)) end)
+      Process.sleep(50)
 
-      assert %Session{cleaned_up_at: nil, files_removed_at: nil} =
+      # The user unarchives and archives again meanwhile. Neither can come
+      # between the removal's check and its delete.
+      cycle =
+        Task.async(fn ->
+          {:ok, _} = Tasks.unarchive_task(coordinator, task.id)
+          Tasks.archive_task(coordinator, task.id)
+        end)
+
+      assert Task.yield(cycle, 200) == nil
+      assert Sessions.get_session(task.id).archived_at == first.archived_at
+
+      send(holder, :go)
+      assert Task.await(cleanup) == :ok
+      assert {:ok, second} = Task.await(cycle)
+      refute second.archived_at == first.archived_at
+
+      # The files went in the first archive, and the second one says so: it
+      # promises nothing it cannot keep.
+      refute File.exists?(dir)
+
+      assert %Session{cleaned_up_at: %DateTime{}, files_removed_at: %DateTime{}} =
                now = Sessions.get_session(task.id)
 
-      assert Cleanup.removal_due(now) == DateTime.add(second.archived_at, 7 * 86_400)
+      assert Cleanup.removal_due(now) == nil
+    end
+
+    test "a mark that the files are gone is for the archive it names",
+         %{coordinator: coordinator} do
+      {:ok, task} = Tasks.start_task(coordinator, %{brief: "a", workspace: %{type: "none"}})
+      File.mkdir_p!(Workspaces.private_dir(task.id))
+      first = finish_and_archive(coordinator, task)
+      {:ok, _} = Tasks.unarchive_task(coordinator, task.id)
+      {:ok, second} = Tasks.archive_task(coordinator, task.id)
+
+      refute Sessions.files_removed(task.id, first.archived_at, true)
+      assert %Session{files_removed_at: nil} = Sessions.get_session(task.id)
       refute "files_removed" in types(task)
+      assert Sessions.files_removed(task.id, second.archived_at, true)
+    end
+
+    test "archived again once its directory is gone is not said to be kept",
+         %{coordinator: coordinator} do
+      {:ok, task} = Tasks.start_task(coordinator, %{brief: "a", workspace: %{type: "none"}})
+      dir = Workspaces.private_dir(task.id)
+      File.mkdir_p!(dir)
+      finish_and_archive(coordinator, task)
+      {:ok, _} = Tasks.unarchive_task(coordinator, task.id)
+
+      # As a clean-up from before `files_removed_at` left it: the directory
+      # gone, and nothing on the session to say so.
+      File.rm_rf!(dir)
+      {:ok, again} = Tasks.archive_task(coordinator, task.id)
+
+      assert %Session{files_removed_at: %DateTime{}, cleaned_up_at: %DateTime{}} = again
+      assert Cleanup.removal_due(again) == nil
     end
   end
 
@@ -564,8 +620,9 @@ defmodule Joseph.ArchiveGraceTest do
       # when the first task's grace period ends.
       {cleanup, second} =
         Workspaces.occupy(workspace, fn workspace ->
-          cleanup = Task.async(fn -> Cleanup.clean_up(first.id, archived.archived_at) end)
-          wait_until(fn -> Sessions.get_session(first.id).cleaned_up_at != nil end)
+          cleanup =
+            Task.async(fn -> Cleanup.clean_up(first.id, archived.archived_at, days_later(8)) end)
+
           Process.sleep(50)
           assert Task.yield(cleanup, 0) == nil
 
@@ -699,6 +756,43 @@ defmodule Joseph.ArchiveGraceTest do
       assert "files_removed" in types(task)
     end
 
+    test "waits again when the grace period has been made longer",
+         %{coordinator: coordinator} do
+      {:ok, task} =
+        Tasks.start_task(coordinator, %{brief: "a", workspace: %{type: "repo", repo: "app"}})
+
+      workspace = Workspaces.get(task.workspace_id)
+      File.write!(Path.join(workspace.path, "README.md"), "changed\n")
+      archived = finish_and_archive(coordinator, task)
+
+      assert Cleanup.sweep(days_later(8)) == [task.id]
+      assert last_event(task, "workspace_kept")
+
+      # The user keeps archived files longer now, and the work is committed.
+      {:ok, 30} = Preferences.put_archive_days(30)
+      commit!(workspace.path, "second")
+
+      assert Cleanup.sweep(days_later(9)) == []
+      assert File.dir?(workspace.path)
+      assert %Session{cleaned_up_at: nil} = session = Sessions.get_session(task.id)
+      assert Cleanup.removal_due(session) == DateTime.add(archived.archived_at, 30 * 86_400)
+    end
+
+    test "a named workspace's task is not logged as having its files removed",
+         %{coordinator: coordinator} do
+      {:ok, task} = Tasks.start_task(coordinator, %{brief: "a"})
+      finish_and_archive(coordinator, task)
+      {:ok, _} = Tasks.promote_workspace(coordinator, task.id, "kept-#{task.id}")
+
+      level = Logger.level()
+      Logger.configure(level: :info)
+      on_exit(fn -> Logger.configure(level: level) end)
+
+      log = capture_log(fn -> assert Cleanup.sweep(days_later(8)) == [task.id] end)
+      refute log =~ "Removed the files of archived session #{task.id}"
+      refute "files_removed" in types(task)
+    end
+
     test "the hourly sweep logs as removed only files that are gone",
          %{coordinator: coordinator} do
       spec = %{type: "repo", repo: "app", branch: "logged"}
@@ -739,7 +833,7 @@ defmodule Joseph.ArchiveGraceTest do
       assert abs(DateTime.diff(event.inserted_at, at, :millisecond)) < 1_000
 
       # Asked again, it marks nothing and writes nothing.
-      refute Sessions.files_removed(task.id, true)
+      refute Sessions.files_removed(task.id, at_archive(task), true)
       assert Enum.count(types(task), &(&1 == "files_removed")) == 1
     end
   end
@@ -899,6 +993,113 @@ defmodule Joseph.ArchiveGraceTest do
       assert %Session{cleaned_up_at: nil} = Sessions.get_session(task.id)
     end
 
+    # A `df` that reports every path on one disk, short of space or not as
+    # the file it returns says at the time.
+    defp switchable_df(state) do
+      dir = Path.join(System.tmp_dir!(), "joseph-test/df-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(dir)
+      file = Path.join(dir, "state")
+      File.write!(file, Atom.to_string(state))
+      script = Path.join(dir, "df")
+
+      File.write!(script, """
+      #!/bin/sh
+      echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+      case "$(cat #{file})" in
+        low) echo "/dev/sda1 1000 980 20 98% /" ;;
+        *) echo "/dev/sda1 1000 100 900 10% /" ;;
+      esac
+      """)
+
+      File.chmod!(script, 0o755)
+      on_exit(fn -> File.rm_rf(dir) end)
+      with_archive_config(df: script, low_disk_percent: 10)
+      file
+    end
+
+    test "a removal is called off when the disk has room by the time it holds the locks",
+         %{coordinator: coordinator} do
+      {:ok, task} = Tasks.start_task(coordinator, %{brief: "a"})
+      workspace = Workspaces.get(task.workspace_id)
+      finish_and_archive(coordinator, task)
+      state = switchable_df(:low)
+      parent = self()
+
+      # The sweep finds the disk short of space and waits for the area's
+      # lock, and the disk has room again before it gets it.
+      holder =
+        spawn(fn ->
+          Workspaces.lock(workspace, fn ->
+            send(parent, :holding)
+
+            receive do
+              :go -> :ok
+            end
+          end)
+        end)
+
+      assert_receive :holding
+      sweep = Task.async(fn -> Cleanup.sweep() end)
+      Process.sleep(100)
+      assert Task.yield(sweep, 0) == nil
+      File.write!(state, "fine")
+      send(holder, :go)
+
+      assert Task.await(sweep) == []
+      assert File.dir?(workspace.path)
+      assert %Session{cleaned_up_at: nil, files_removed_at: nil} = Sessions.get_session(task.id)
+    end
+
+    test "a removal the low disk allowed and that could not finish is not finished later",
+         %{coordinator: coordinator} do
+      {:ok, task} =
+        Tasks.start_task(coordinator, %{brief: "a", workspace: %{type: "repo", repo: "app"}})
+
+      workspace = Workspaces.get(task.workspace_id)
+      File.write!(Path.join(workspace.path, "README.md"), "changed\n")
+      finish_and_archive(coordinator, task)
+      state = switchable_df(:low)
+
+      # Kept for its work that is not committed, and the task keeps its
+      # files until its own time.
+      assert Cleanup.sweep() == []
+      assert File.dir?(workspace.path)
+      assert %Session{cleaned_up_at: nil} = session = Sessions.get_session(task.id)
+      assert %DateTime{} = Cleanup.removal_due(session)
+
+      # The work is committed and the disk has room again: nothing goes.
+      commit!(workspace.path, "second")
+      File.write!(state, "fine")
+      assert Cleanup.sweep() == []
+      assert Workspaces.sweep() == []
+      assert File.dir?(workspace.path)
+
+      # Short of space again, it goes.
+      File.write!(state, "low")
+      assert Cleanup.sweep() == [task.id]
+      refute File.exists?(workspace.path)
+    end
+
+    test "the notice counts only the archives whose files went",
+         %{coordinator: coordinator} do
+      {:ok, scratch} = Tasks.start_task(coordinator, %{brief: "a"})
+
+      {:ok, dirty} =
+        Tasks.start_task(coordinator, %{brief: "b", workspace: %{type: "repo", repo: "app"}})
+
+      File.write!(Path.join(Workspaces.get(dirty.workspace_id).path, "README.md"), "changed\n")
+      finish_and_archive(coordinator, scratch)
+      finish_and_archive(coordinator, dirty)
+      switchable_df(:low)
+
+      level = Logger.level()
+      Logger.configure(level: :notice)
+      on_exit(fn -> Logger.configure(level: level) end)
+
+      log = capture_log(fn -> assert Cleanup.sweep() == [scratch.id] end)
+      assert log =~ "removed early the files of 1 archived tasks"
+    end
+
     test "a df that does not answer is logged, and nothing goes early" do
       dir = Path.join(System.tmp_dir!(), "joseph-test/df-#{System.unique_integer([:positive])}")
       File.mkdir_p!(dir)
@@ -940,23 +1141,53 @@ defmodule Joseph.ArchiveGraceTest do
                Sessions.unarchive(session.id)
     end
 
-    test "queued behind an archive is answered by the archived session" do
+    test "a call queued behind an archive is answered by the archived session" do
       session = running_session()
       {:ok, _} = Sessions.set_status(session.id, "completed")
       [{pid, _}] = Registry.lookup(Joseph.Sessions.Registry, session.id)
 
-      # The archive is handled, the process stops, and the unarchive that
-      # waited in its mailbox goes to a new one.
+      # The archive is handled, the process stops, and the call that waited
+      # in its mailbox goes to a new one.
       :ok = :sys.suspend(pid)
       archive = Task.async(fn -> Sessions.archive(session.id) end)
       wait_for_queue(pid, 1)
-      unarchive = Task.async(fn -> Sessions.unarchive(session.id) end)
+
+      append =
+        Task.async(fn ->
+          Sessions.append_event(session.id, %{type: "note", sender: "server", payload: %{}})
+        end)
+
       wait_for_queue(pid, 2)
       :ok = :sys.resume(pid)
 
       assert {:ok, %Session{status: "archived"}} = Task.await(archive)
+      assert {:ok, %{type: "note"}} = Task.await(append)
+      assert %Session{status: "archived"} = Sessions.get_session(session.id)
+    end
+
+    test "waits for a removal of the session's files to finish" do
+      session = running_session()
+      {:ok, _} = Sessions.set_status(session.id, "completed")
+      {:ok, _} = Sessions.archive(session.id)
+      parent = self()
+
+      holder =
+        spawn(fn ->
+          Cleanup.holding(session.id, fn ->
+            send(parent, :holding)
+
+            receive do
+              :go -> :ok
+            end
+          end)
+        end)
+
+      assert_receive :holding
+      unarchive = Task.async(fn -> Sessions.unarchive(session.id) end)
+      assert Task.yield(unarchive, 200) == nil
+
+      send(holder, :go)
       assert {:ok, %Session{status: "completed"}} = Task.await(unarchive)
-      assert %Session{status: "completed"} = Sessions.get_session(session.id)
     end
   end
 

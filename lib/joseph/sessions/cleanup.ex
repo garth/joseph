@@ -22,12 +22,32 @@ defmodule Joseph.Sessions.Cleanup do
   checkout. The session's files area is kept too: the conversation may
   still show what is in it.
 
-  Each removal is for one archive of the session, the one whose
-  `archived_at` the clean-up read, and checks again, just before it
-  deletes anything, that the session is still in that archive: an
-  unarchive, or an unarchive and a new archive, that comes first keeps the
-  files for the session as it is now. Two removals of one session take
-  turns.
+  ## What may delete
+
+  Deletion fails safe. Files go only on a check made just before they go,
+  under two locks: one of the session's own and the lock of its workspace
+  (`Joseph.Workspaces.lock/2`). `Joseph.Sessions.archive/2` and
+  `Joseph.Sessions.unarchive/2` take both (`holding/2`), and so do
+  `Joseph.Workspaces.occupy/2` and the workspace sweep the second, so no
+  archive, unarchive, new task or other removal can come between that
+  check and the delete. The check passes only when all of these hold:
+
+    * the session is still archived, in the archive the removal is for
+      (the same `archived_at`), and its files are not marked gone;
+    * its grace period is over at that moment, as the setting stands
+      then, or the disk that holds the files is short of space at that
+      moment (a fresh `df`, read under the locks);
+    * for a workspace, no other session holds it (`release/1`, read
+      under the same lock).
+
+  Anything else keeps the files: a lock that is not free after a few
+  tries, a `df` that gives no answer, an archive that has changed, a
+  grace period that the setting has made longer. A removal that only the
+  low disk allowed and that did not finish (work not committed, another
+  task in the workspace) gives its claim back, so the session holds its
+  files again until its own time, and no later sweep finishes it unless
+  the disk is short of space again then. `cleaned_up_at` stays set only
+  for a session whose grace period is over.
 
   With `0` days the files go when the session is archived, in a process of
   their own (`after_archive/1`), so that a slow removal of a worktree holds
@@ -49,6 +69,9 @@ defmodule Joseph.Sessions.Cleanup do
     * `:low_disk_percent`, as above.
     * `:df` is the `df` command (default `"df"`), and `:df_timeout` how
       long it may take, in milliseconds (default 10 000).
+    * `:lock_tries` is how many more times a removal asks for a session's
+      lock before it leaves the files for the next sweep (default 5, a
+      few seconds in all).
   """
 
   import Ecto.Query
@@ -86,21 +109,44 @@ defmodule Joseph.Sessions.Cleanup do
   def early?, do: is_number(config(:low_disk_percent, 10))
 
   @doc """
+  Runs `fun` while no removal of the session's files can run: under the
+  session's own lock and its workspace's. `Joseph.Sessions.archive/2` and
+  `Joseph.Sessions.unarchive/2` change the session's status this way, so
+  that a removal's last check before it deletes still holds when it does.
+  It waits for a removal under way to finish. Returns what `fun` returns.
+  """
+  def holding(session_id, fun) when is_function(fun, 0) do
+    locked(session_id, :infinity, fn ->
+      case Workspaces.get(workspace_id(session_id)) do
+        %Workspace{} = workspace -> Workspaces.lock(workspace, fun)
+        nil -> fun.()
+      end
+    end)
+  end
+
+  defp workspace_id(session_id) do
+    Repo.one(from s in Session, where: s.id == ^session_id, select: s.workspace_id)
+  rescue
+    Ecto.Query.CastError -> nil
+  end
+
+  @doc """
   Puts right, in the transaction that archives `session`, what the clean-up
   holds about its files, and returns the session as it is then. The
   session server calls it, whatever it last read of the row.
 
   A new archive starts a new grace period for the files, unless they are
   gone already: then there is nothing to keep, and the card must not say
-  there is. They are gone when an earlier clean-up found them so, and when
-  the workspace was removed while the task was not archived, as a scratch
-  area is once its own time is over.
+  there is. They are gone when an earlier clean-up found them so, when the
+  workspace was removed while the task was not archived, as a scratch area
+  is once its own time is over, and when a task with no workspace of its
+  own has no directory left to start in.
   """
   def on_archive(%Session{id: id} = session) do
     now = DateTime.utc_now()
     row = from(s in Session, where: s.id == ^id)
 
-    if workspace_gone?(session) do
+    if files_gone?(session) do
       Repo.update_all(where(row, [s], is_nil(s.files_removed_at)), set: [files_removed_at: now])
     end
 
@@ -114,12 +160,16 @@ defmodule Joseph.Sessions.Cleanup do
     Repo.get!(Session, id)
   end
 
-  # A scratch area or a task branch's worktree that is no longer there.
-  defp workspace_gone?(session) do
+  # A scratch area or a task branch's worktree that is no longer there, or
+  # the directory a task with no workspace started in. A named workspace
+  # and the direct lane's checkout are never the clean-up's to remove.
+  defp files_gone?(session) do
     case Workspaces.get(session.workspace_id) do
       %Workspace{lane: "direct"} -> false
+      %Workspace{type: "named"} -> false
       %Workspace{type: type, removed_at: %DateTime{}} when type in ~w(scratch repo) -> true
-      _other -> false
+      %Workspace{type: type} when type in ~w(scratch repo) -> false
+      _none -> not File.exists?(Workspaces.private_dir(session.id))
     end
   end
 
@@ -140,10 +190,11 @@ defmodule Joseph.Sessions.Cleanup do
   end
 
   @doc """
-  Removes the files of every archived session whose grace period is over,
-  and earlier ones too while a disk is short of space. Tries again for
-  each session whose files were not all removed last time. Returns the IDs
-  of the sessions whose grace period this sweep ended.
+  Removes the files of every archived session whose grace period is over
+  at `now`, and earlier ones too while a disk is short of space. Tries
+  again for each session whose files were not all removed last time.
+  Returns the IDs of the sessions whose grace period this sweep ended, and
+  of those whose files it removed early.
   """
   def sweep(now \\ DateTime.utc_now()) do
     cutoff = DateTime.add(now, -Joseph.Preferences.archive_days() * 86_400, :second)
@@ -157,14 +208,16 @@ defmodule Joseph.Sessions.Cleanup do
           select: {s.id, s.archived_at}
       )
 
-    cleaned = for {id, archived_at} <- due, clean_up(id, archived_at) == :ok, do: id
-    retry()
-    cleaned ++ sweep_for_space()
+    ended = for {id, archived_at} <- due, match?({:claimed, _}, run(id, archived_at, now)), do: id
+    retry(now)
+    ended ++ sweep_for_space(now)
   end
 
   # The sessions whose files were taken over and are not yet all gone, each
-  # with the archive it was taken over in.
-  defp retry do
+  # with the archive it was taken over in. Each is checked again as if for
+  # the first time, so one whose grace period the setting has since made
+  # longer keeps its files.
+  defp retry(now) do
     unfinished =
       Repo.all(
         from s in Session,
@@ -174,15 +227,16 @@ defmodule Joseph.Sessions.Cleanup do
           select: {s.id, s.archived_at}
       )
 
-    for {id, archived_at} <- unfinished, do: finish(id, archived_at, :retry)
+    for {id, archived_at} <- unfinished, do: run(id, archived_at, now)
     :ok
   end
 
   # While a disk is short of space, the oldest archives on it go first.
   # Archives whose files are on another disk are left alone. Each one's
-  # disk is measured just before it goes, and once that disk has room
-  # again nothing more goes from it, whatever an earlier measure said.
-  defp sweep_for_space do
+  # disk is measured before it is tried, and once that disk has room
+  # again nothing more goes from it; the removal measures it once more
+  # under its locks, just before it deletes anything.
+  defp sweep_for_space(now) do
     case low_disks() do
       [] ->
         []
@@ -195,39 +249,34 @@ defmodule Joseph.Sessions.Cleanup do
               order_by: [s.archived_at, s.id]
           )
 
-        cleaned =
-          pending
-          |> Enum.reduce_while({MapSet.new(low), []}, &early(&1, &2))
-          |> elem(1)
-          |> Enum.reverse()
+        {_low, ended, removed} =
+          Enum.reduce_while(pending, {MapSet.new(low), [], 0}, &early(&1, &2, now))
 
-        if cleaned != [] do
-          Logger.notice(
-            "Disk space is low: removed early the files of #{length(cleaned)} archived tasks"
-          )
+        if removed > 0 do
+          Logger.notice("Disk space is low: removed early the files of #{removed} archived tasks")
         end
 
-        cleaned
+        Enum.reverse(ended)
     end
   end
 
-  defp early(session, {low, cleaned}) do
+  defp early(session, {low, ended, removed} = acc, now) do
     with path when is_binary(path) <- files_path(session),
          {:ok, %{mount: mount} = disk} <- disk(path),
          true <- MapSet.member?(low, mount) do
-      cond do
-        not low?(disk) ->
-          low = MapSet.delete(low, mount)
-          if MapSet.size(low) == 0, do: {:halt, {low, cleaned}}, else: {:cont, {low, cleaned}}
-
-        clean_up(session.id, session.archived_at) == :ok ->
-          {:cont, {low, [session.id | cleaned]}}
-
-        true ->
-          {:cont, {low, cleaned}}
+      if low?(disk) do
+        case run(session.id, session.archived_at, now) do
+          {:claimed, :removed} -> {:cont, {low, [session.id | ended], removed + 1}}
+          {:claimed, _gone_or_kept} -> {:cont, {low, [session.id | ended], removed}}
+          :skipped -> {:cont, acc}
+        end
+      else
+        low = MapSet.delete(low, mount)
+        acc = {low, ended, removed}
+        if MapSet.size(low) == 0, do: {:halt, acc}, else: {:cont, acc}
       end
     else
-      _ -> {:cont, {low, cleaned}}
+      _ -> {:cont, acc}
     end
   end
 
@@ -248,16 +297,14 @@ defmodule Joseph.Sessions.Cleanup do
 
   # Where on disk the session's files are, or `nil` when it has none the
   # clean-up would remove.
-  defp files_path(session) do
-    case Workspaces.get(session.workspace_id) do
-      nil -> Workspaces.private_dir(session.id)
-      %Workspace{type: "none"} -> Workspaces.private_dir(session.id)
-      %Workspace{type: "named"} -> nil
-      %Workspace{lane: "direct"} -> nil
-      %Workspace{removed_at: nil, path: path} -> path
-      _removed -> nil
-    end
-  end
+  defp files_path(session), do: files_path(session, Workspaces.get(session.workspace_id))
+
+  defp files_path(session, nil), do: Workspaces.private_dir(session.id)
+  defp files_path(session, %Workspace{type: "none"}), do: Workspaces.private_dir(session.id)
+  defp files_path(_session, %Workspace{type: "named"}), do: nil
+  defp files_path(_session, %Workspace{lane: "direct"}), do: nil
+  defp files_path(_session, %Workspace{removed_at: nil, path: path}), do: path
+  defp files_path(_session, _removed), do: nil
 
   @doc """
   Whether the disk that holds `path` (the workspaces, unless given) has
@@ -333,163 +380,252 @@ defmodule Joseph.Sessions.Cleanup do
   end
 
   @doc """
-  Ends the grace period of the archived session `session_id` now and
-  removes its files. `archived_at` is the archive this is for: the
-  session is marked in one update that only passes while it is still in
-  that archive and not yet cleaned up, so an unarchive that comes first
-  leaves its files alone, so does an unarchive and a new archive (whose
-  grace period has only begun), and two removals at once do the work
-  once. Returns `:ok`, or `:skipped` when there was nothing to do.
+  Removes the files of the archived session `session_id`, if they may go
+  at `now`: see "What may delete" above. `archived_at` is the archive this
+  is for, so an unarchive that comes first leaves the files alone, and so
+  does an unarchive and a new archive, whose grace period has only begun.
+  Returns `:ok` when the session's grace period is over (or its files went
+  early), whether or not every file could go yet, and `:skipped` when
+  nothing was done.
   """
-  def clean_up(session_id, archived_at) do
-    {count, _} =
-      Repo.update_all(
-        from(s in Session,
-          where: s.id == ^session_id and s.status == "archived" and is_nil(s.cleaned_up_at),
-          where: s.archived_at == ^archived_at
-        ),
-        set: [cleaned_up_at: DateTime.utc_now()]
-      )
-
-    if count == 1 do
-      finish(session_id, archived_at, :first)
-      :ok
-    else
-      :skipped
+  def clean_up(session_id, archived_at, now \\ DateTime.utc_now()) do
+    case run(session_id, archived_at, now) do
+      {:claimed, _result} -> :ok
+      :skipped -> :skipped
     end
   end
 
-  # Removes what can go of the files the clean-up took over in the archive
-  # `archived_at`. Only when nothing is left is the session marked with
-  # `files_removed_at` and a `files_removed` event, which the card of an
-  # archived task shows, both in one transaction. A workspace kept for
-  # another task, or for work that is not committed, is said so in the log
-  # the first time only; the next sweeps try again quietly.
-  #
-  # A sweep and a removal at archive can come for the same session at
-  # once, so the work is done under a lock of the session's own, and only
-  # while the session is still in that archive.
-  defp finish(session_id, archived_at, attempt) do
-    locked(session_id, fn ->
-      with %Session{} = session <- claimed(session_id, archived_at),
-           :done <- remove_files(session, attempt) do
-        if Sessions.files_removed(session_id, removes_anything?(session)) do
-          Logger.info("Removed the files of archived session #{session_id}")
-        end
-      end
-    end)
+  # `{:claimed, result}` when the clean-up holds the session's files at the
+  # end, or gave them up because they are gone: `:removed`, `:gone`
+  # (removed by someone else, or never there), `:nothing` (a named
+  # workspace or the direct lane's checkout, which stay) or `:kept`.
+  # `:skipped` otherwise, the files left as they were and the session
+  # holding them.
+  defp run(session_id, archived_at, now) do
+    case locked(session_id, config(:lock_tries, 5), fn ->
+           attempt(session_id, archived_at, now)
+         end) do
+      :aborted ->
+        Logger.info("Left the files of archived session #{session_id}: it was busy")
+        :skipped
+
+      result ->
+        result
+    end
   end
 
-  defp locked(session_id, fun),
-    do: :global.trans({{__MODULE__, session_id}, self()}, fun, [node()])
+  defp attempt(session_id, archived_at, now) do
+    with %Session{} = session <- current(session_id, archived_at) do
+      case Workspaces.get(session.workspace_id) do
+        nil ->
+          private_dir(session, nil, now)
 
-  # The session as it is now, if it is still in the archive `archived_at`,
-  # the clean-up has its files and they are not all gone. `nil` once it has
-  # been unarchived, or archived again with a new grace period.
-  defp claimed(session_id, archived_at) do
+        %Workspace{type: "none"} = workspace ->
+          Workspaces.lock(workspace, fn -> private_dir(session, workspace, now) end)
+
+        %Workspace{} = workspace ->
+          Workspaces.lock(workspace, fn -> workspace(session, workspace, now) end)
+      end
+    else
+      nil -> :skipped
+    end
+  end
+
+  # The session as it is now, if it is still archived in the archive
+  # `archived_at` and its files are not marked gone. Read under the
+  # session's lock, which every change to those takes.
+  defp current(session_id, archived_at) do
     Repo.one(
       from s in Session,
         where: s.id == ^session_id and s.status == "archived" and s.archived_at == ^archived_at,
-        where: not is_nil(s.cleaned_up_at) and is_nil(s.files_removed_at)
+        where: is_nil(s.files_removed_at)
     )
   end
 
-  # A named workspace is the user's to remove, and the direct lane's
-  # checkout is for the next task, so for those there is nothing to do and
-  # nothing to say. A session with no directory of its own to work in was
-  # given one to start in, and that goes.
-  defp remove_files(session, attempt) do
-    case Workspaces.get(session.workspace_id) do
-      nil ->
-        remove_private_dir(session, attempt)
+  # Why the files may go now: `:due` once the grace period is over, as the
+  # setting stands now, or `:early` while the disk that holds `path` is
+  # short of space, measured now. `nil` when neither holds.
+  defp allowed(session, path, now) do
+    due = DateTime.add(session.archived_at, Joseph.Preferences.archive_days() * 86_400, :second)
 
-      # The workspace has nothing on disk, so whether another session
-      # holds it does not matter here: the directory is this session's.
-      %Workspace{type: "none"} = workspace ->
-        Workspaces.release(workspace)
-        remove_private_dir(session, attempt)
-
-      %Workspace{lane: "direct"} ->
-        :done
-
-      %Workspace{type: "named"} ->
-        :done
-
-      workspace ->
-        release_workspace(session, workspace, attempt)
+    cond do
+      DateTime.compare(due, now) != :gt -> :due
+      is_binary(path) and early?() and low_disk?(path) -> :early
+      true -> nil
     end
   end
 
-  defp removes_anything?(session) do
-    case Workspaces.get(session.workspace_id) do
-      %Workspace{lane: "direct"} -> false
-      %Workspace{type: "named"} -> false
-      _other -> true
-    end
-  end
+  # The directory a session with no workspace of its own started in.
+  defp private_dir(session, workspace, now) do
+    dir = Workspaces.private_dir(session.id)
 
-  # The release before it may have waited a long time for the workspace's
-  # lock, so the archive is looked at again just before the directory goes.
-  defp remove_private_dir(session, attempt) do
-    if claimed(session.id, session.archived_at) do
-      case File.rm_rf(Workspaces.private_dir(session.id)) do
+    with %Session{} = session <- current(session.id, session.archived_at),
+         why when why != nil <- allowed(session, dir, now) do
+      first? = claim(session)
+
+      case File.rm_rf(dir) do
         {:ok, _} ->
-          :done
+          # A workspace of type `none` has nothing on disk, and is only
+          # marked removed.
+          if workspace, do: Workspaces.release(workspace)
+          files_removed(session, true)
+          {:claimed, :removed}
 
         {:error, reason, file} ->
-          if attempt == :first do
-            Sessions.append_event(session.id, %{
-              type: "files_kept",
-              sender: "server",
-              payload: %{path: file, reason: inspect(reason)}
-            })
+          if first? and why == :due do
+            append(session, %{type: "files_kept", payload: %{path: file, reason: inspect(reason)}})
           end
 
-          :kept
+          kept(session, why)
       end
     else
-      :superseded
+      nil -> give_back(session)
     end
   end
 
-  # `Workspaces.release/1` counts, under the workspace's lock, the sessions
-  # that hold the workspace. A session unarchived or archived again since
-  # it was claimed is one of them, so its files stay, and nothing is said
-  # in a log that is no longer about this archive.
-  defp release_workspace(session, workspace, attempt) do
+  # A scratch area or a worktree, read again under its lock, which is
+  # held until the directory is gone or kept. A named workspace (one
+  # promoted since the clean-up looked) and the direct lane's checkout are
+  # not removed, and there is nothing to do for them but to mark the
+  # session's part done once its grace period is over.
+  defp workspace(session, workspace, now) do
+    workspace = Workspaces.get(workspace.id) || workspace
+    path = files_path(session, workspace)
+
+    with %Session{} = session <- current(session.id, session.archived_at),
+         why when why != nil <- allowed(session, path, now) do
+      if path == nil do
+        if why == :due, do: nothing_left(session, workspace), else: give_back(session)
+      else
+        first? = claim(session)
+        release(session, workspace, why, first?)
+      end
+    else
+      nil -> give_back(session)
+    end
+  end
+
+  defp nothing_left(session, %Workspace{removed_at: %DateTime{}, type: type})
+       when type in ~w(scratch repo) do
+    claim(session)
+    files_removed(session, true)
+    {:claimed, :gone}
+  end
+
+  defp nothing_left(session, _named_or_direct) do
+    claim(session)
+    files_removed(session, false)
+    {:claimed, :nothing}
+  end
+
+  # `Workspaces.release/1` counts, under the lock held here, the sessions
+  # that hold the workspace, this one no longer among them.
+  defp release(session, workspace, why, first?) do
     payload = %{workspace_id: workspace.id, path: workspace.path}
 
     case Workspaces.release(workspace) do
       {:removed, _workspace} ->
         append(session, %{type: "workspace_removed", payload: payload})
-        :done
+        files_removed(session, true)
+        {:claimed, :removed}
 
-      # Removed by another session's clean-up, or by the workspace sweep.
       {:kept, :already_removed} ->
-        :done
+        files_removed(session, true)
+        {:claimed, :gone}
 
-      # Promoted to a named workspace while this was under way.
-      {:kept, :named} ->
-        :done
+      {:kept, reason} when reason in [:named, :direct] ->
+        files_removed(session, false)
+        {:claimed, :nothing}
 
       {:kept, reason} ->
-        if attempt == :first and claimed(session.id, session.archived_at) do
+        if first? and why == :due do
           append(session, %{
             type: "workspace_kept",
-            payload: Map.put(payload, :reason, kept(reason))
+            payload: Map.put(payload, :reason, reason_text(reason))
           })
         end
 
-        :kept
+        kept(session, why)
+    end
+  end
+
+  # Files that could not all go. Once the grace period is over the
+  # clean-up keeps them and tries again; a removal only the low disk
+  # allowed gives them back to the session until its own time.
+  defp kept(_session, :due), do: {:claimed, :kept}
+  defp kept(session, :early), do: give_back(session)
+
+  # Takes the files over in the archive the session is in: from now on it
+  # no longer holds its workspace. Returns whether this is the first time.
+  defp claim(session) do
+    {count, _} =
+      Repo.update_all(
+        from(s in Session,
+          where: s.id == ^session.id and s.status == "archived",
+          where: s.archived_at == ^session.archived_at and is_nil(s.files_removed_at),
+          where: is_nil(s.cleaned_up_at)
+        ),
+        set: [cleaned_up_at: DateTime.utc_now()]
+      )
+
+    count == 1
+  end
+
+  # The session holds its files again, as before any claim.
+  defp give_back(session) do
+    Repo.update_all(
+      from(s in Session,
+        where: s.id == ^session.id and s.status == "archived",
+        where: s.archived_at == ^session.archived_at and is_nil(s.files_removed_at),
+        where: not is_nil(s.cleaned_up_at)
+      ),
+      set: [cleaned_up_at: nil]
+    )
+
+    :skipped
+  end
+
+  # Marks the files gone, for the archive the removal is for, with a
+  # `files_removed` event when something was there to remove.
+  defp files_removed(session, event?) do
+    if Sessions.files_removed(session.id, session.archived_at, event?) and event? do
+      Logger.info("Removed the files of archived session #{session.id}")
     end
   end
 
   defp append(session, event),
     do: Sessions.append_event(session.id, Map.put(event, :sender, "server"))
 
-  defp kept({:git, output}), do: output
-  defp kept(reason) when is_atom(reason), do: Atom.to_string(reason)
-  defp kept(reason), do: inspect(reason)
+  # A lock of the session's own, which a process that holds it can take
+  # again, as `:global` would let it go at the inner exit. `tries` is how
+  # many more times to ask when it is taken, or `:infinity`; `:aborted`
+  # when it never came free.
+  defp locked(session_id, tries, fun) do
+    key = {__MODULE__, :locked, session_id}
+
+    if Process.get(key) do
+      fun.()
+    else
+      :global.trans(
+        {{__MODULE__, session_id}, self()},
+        fn ->
+          Process.put(key, true)
+
+          try do
+            fun.()
+          after
+            Process.delete(key)
+          end
+        end,
+        [node()],
+        tries
+      )
+    end
+  end
+
+  defp reason_text({:git, output}), do: output
+  defp reason_text(reason) when is_atom(reason), do: Atom.to_string(reason)
+  defp reason_text(reason), do: inspect(reason)
 
   defp config(key, default),
     do: :joseph |> Application.get_env(:archive, []) |> Keyword.get(key, default)
