@@ -775,6 +775,25 @@ defmodule Joseph.GitModesTest do
       {:ok, _} = Tasks.archive_task(coordinator, task.id)
       refute File.dir?(workspace.path)
     end
+
+    test "a kept worktree with the default branch checked out is not taken as that branch's",
+         %{coordinator: coordinator} do
+      {:ok, %{task: first}} = start(coordinator, %{branch: "feature"}, "first")
+      workspace = Workspaces.get(first.workspace_id)
+      git!(workspace.path, ["switch", "--quiet", "--ignore-other-worktrees", "main"])
+      {:ok, _} = Tasks.complete_task(first, %{outcome: "done", unpushed_reason: "a test"})
+
+      # Its row keeps the branch it was made for, and the default branch
+      # stays the direct lane's.
+      assert {:error, {:worktree_default, _path, "feature", "main"}} =
+               start(coordinator, %{branch: "feature"}, "second")
+
+      assert %Workspace{branch: "feature"} = Workspaces.get(workspace.id)
+      assert {:error, {:default_branch, "app", "main"}} = start(coordinator, %{branch: "main"})
+
+      assert Workspaces.explain({:worktree_default, workspace.path, "feature", "main"}) =~
+               "default"
+    end
   end
 
   describe "instructions" do

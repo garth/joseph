@@ -1571,9 +1571,9 @@ defmodule Joseph.Sessions.Server do
   # the remote before the agent starts in it. That talks to the network,
   # so it runs in a process of its own while the session stays `starting`,
   # and the answer comes back as a `:workspace_prepared` message. A task
-  # branch's worktree must still have its branch checked out, which a task
-  # that worked there before may have changed while this one waited. Any
-  # other session is launched at once.
+  # branch's worktree must still be there with the branch this task asked
+  # for checked out, which a task that worked there before may have
+  # changed while this one waited. Any other session is launched at once.
   defp prepare_and_launch(state) do
     workspace = Workspaces.get(state.session.workspace_id)
 
@@ -1593,7 +1593,7 @@ defmodule Joseph.Sessions.Server do
 
       state
     else
-      case Workspaces.worktree_branch(workspace) do
+      case Workspaces.worktree_branch(workspace, state.session.branch) do
         :ok -> launch(state)
         {:error, reason} -> workspace_failed(state, reason)
       end

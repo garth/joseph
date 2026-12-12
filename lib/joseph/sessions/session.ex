@@ -44,6 +44,10 @@ defmodule Joseph.Sessions.Session do
     field :native_session_id, :string
     field :container_id, :string
     field :workspace_id, :binary_id
+    # The task branch the session asked for, when its workspace is a
+    # worktree on one (`Joseph.Workspaces.task_branch/1`). The worktree's
+    # row can come to name another branch while the session waits to start.
+    field :branch, :string
     field :parent_id, :binary_id
     field :origin, :string, default: "user"
     field :priority, :integer, default: 0
@@ -124,6 +128,7 @@ defmodule Joseph.Sessions.Session do
       :model,
       :effort,
       :workspace_id,
+      :branch,
       :parent_id,
       :origin,
       :priority,
