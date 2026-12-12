@@ -4,6 +4,7 @@ defmodule Joseph.ArchiveGraceTest do
   use Joseph.DataCase
 
   import Ecto.Query
+  import ExUnit.CaptureLog
   import Joseph.SessionHelpers
 
   alias Joseph.Paths
@@ -71,6 +72,14 @@ defmodule Joseph.ArchiveGraceTest do
   end
 
   defp days_later(days), do: DateTime.add(DateTime.utc_now(), days * 86_400 + 60, :second)
+
+  # Moves the session's archive back past its grace period, for a sweep
+  # that runs at the time it is.
+  defp over(session) do
+    Repo.update_all(from(s in Session, where: s.id == ^session.id),
+      set: [archived_at: DateTime.add(DateTime.utc_now(), -8 * 86_400, :second)]
+    )
+  end
 
   defp with_archive_config(config) do
     before = Application.get_env(:joseph, :archive)
@@ -279,6 +288,23 @@ defmodule Joseph.ArchiveGraceTest do
       assert Workspaces.sweep(days_later(8)) == []
       assert File.dir?(workspace.path)
     end
+
+    test "removed by its own time before the archive is not said to be kept",
+         %{coordinator: coordinator} do
+      {:ok, task} = Tasks.start_task(coordinator, %{brief: "a"})
+      {:ok, _} = Tasks.complete_task(task, %{outcome: "done"})
+      workspace = Workspaces.get(task.workspace_id)
+
+      # The task is finished and not archived when the area's time runs out.
+      expired = DateTime.add(DateTime.utc_now(), workspace.ttl + 60, :second)
+      assert workspace.id in Enum.map(Workspaces.sweep(expired), & &1.id)
+      refute File.exists?(workspace.path)
+
+      {:ok, archived} = Tasks.archive_task(coordinator, task.id)
+      assert %Session{cleaned_up_at: %DateTime{}, files_removed_at: %DateTime{}} = archived
+      assert Cleanup.removal_due(archived) == nil
+      assert Cleanup.sweep(days_later(8)) == []
+    end
   end
 
   describe "a task with no workspace" do
@@ -293,6 +319,36 @@ defmodule Joseph.ArchiveGraceTest do
 
       assert Cleanup.sweep(days_later(8)) == [task.id]
       refute File.exists?(dir)
+    end
+
+    test "a removal that waited for the workspace leaves a new archive's directory alone",
+         %{coordinator: coordinator} do
+      {:ok, task} = Tasks.start_task(coordinator, %{brief: "a", workspace: %{type: "none"}})
+      dir = Workspaces.private_dir(task.id)
+      File.mkdir_p!(dir)
+      File.write!(Path.join(dir, "notes.txt"), "x")
+      first = finish_and_archive(coordinator, task)
+      workspace = Workspaces.get(task.workspace_id)
+
+      # The clean-up has taken the first archive over and waits for the
+      # workspace's lock while the user unarchives and archives again.
+      {cleanup, second} =
+        Workspaces.occupy(workspace, fn _workspace ->
+          cleanup = Task.async(fn -> Cleanup.clean_up(task.id, first.archived_at) end)
+          wait_until(fn -> Sessions.get_session(task.id).cleaned_up_at != nil end)
+          {:ok, _} = Tasks.unarchive_task(coordinator, task.id)
+          {:ok, second} = Tasks.archive_task(coordinator, task.id)
+          {cleanup, second}
+        end)
+
+      assert Task.await(cleanup) == :ok
+      assert File.read!(Path.join(dir, "notes.txt")) == "x"
+
+      assert %Session{cleaned_up_at: nil, files_removed_at: nil} =
+               now = Sessions.get_session(task.id)
+
+      assert Cleanup.removal_due(now) == DateTime.add(second.archived_at, 7 * 86_400)
+      refute "files_removed" in types(task)
     end
   end
 
@@ -542,6 +598,92 @@ defmodule Joseph.ArchiveGraceTest do
       refute File.exists?(dir)
       assert "files_removed" in types(task)
     end
+
+    test "the hourly sweep logs as removed only files that are gone",
+         %{coordinator: coordinator} do
+      spec = %{type: "repo", repo: "app", branch: "logged"}
+      {:ok, a} = Tasks.start_task(coordinator, %{brief: "a", workspace: spec})
+      {:ok, _} = Tasks.complete_task(a, %{outcome: "done", unpushed_reason: "a test"})
+      {:ok, b} = Tasks.start_task(coordinator, %{brief: "b", workspace: spec})
+      {:ok, _} = Tasks.archive_task(coordinator, a.id)
+      over(a)
+
+      level = Logger.level()
+      Logger.configure(level: :info)
+      on_exit(fn -> Logger.configure(level: level) end)
+
+      # The first task's grace period is over, and its worktree is kept
+      # while the second works there.
+      log = capture_log(fn -> Joseph.Workspaces.Sweeper.handle_info(:sweep, :timer.hours(1)) end)
+      refute log =~ "Removed the files of archived session #{a.id}"
+
+      assert %Session{cleaned_up_at: %DateTime{}, files_removed_at: nil} =
+               Sessions.get_session(a.id)
+
+      finish_and_archive(coordinator, b)
+      over(b)
+      log = capture_log(fn -> Joseph.Workspaces.Sweeper.handle_info(:sweep, :timer.hours(1)) end)
+      assert log =~ "Removed the files of archived session #{a.id}"
+      assert log =~ "Removed the files of archived session #{b.id}"
+    end
+
+    test "writes the mark and the event that the files are gone together",
+         %{coordinator: coordinator} do
+      {:ok, task} = Tasks.start_task(coordinator, %{brief: "a"})
+      finish_and_archive(coordinator, task)
+      assert Cleanup.sweep(days_later(8)) == [task.id]
+
+      %Session{files_removed_at: at} = Sessions.get_session(task.id)
+      event = last_event(task, "files_removed")
+      assert %DateTime{} = at
+      assert abs(DateTime.diff(event.inserted_at, at, :millisecond)) < 1_000
+
+      # Asked again, it marks nothing and writes nothing.
+      refute Sessions.files_removed(task.id, true)
+      assert Enum.count(types(task), &(&1 == "files_removed")) == 1
+    end
+  end
+
+  describe "the migrations' backfills" do
+    alias Joseph.Repo.Migrations.SessionsFilesRemovedAt
+
+    # `mix test` migrates first, which may have loaded the migrations
+    # already. They are loaded when the tests run, not when they compile.
+    defp backfill(module, file) do
+      unless Code.ensure_loaded?(module) do
+        Code.require_file("priv/repo/migrations/#{file}", File.cwd!())
+      end
+
+      Repo.query!(apply(module, :backfill, []))
+    end
+
+    test "leave a directory a task with no workspace started in to the sweep",
+         %{coordinator: coordinator} do
+      {:ok, none} = Tasks.start_task(coordinator, %{brief: "a", workspace: %{type: "none"}})
+      dir = Workspaces.private_dir(none.id)
+      File.mkdir_p!(dir)
+      {:ok, scratch} = Tasks.start_task(coordinator, %{brief: "b"})
+      finish_and_archive(coordinator, none)
+      finish_and_archive(coordinator, scratch)
+      assert Cleanup.sweep(days_later(8)) |> Enum.sort() == Enum.sort([none.id, scratch.id])
+
+      # As the clean-up before `files_removed_at` left them: the workspace
+      # of type none marked removed, and the directory still there.
+      File.mkdir_p!(dir)
+
+      Repo.update_all(from(s in Session, where: s.id in ^[none.id, scratch.id]),
+        set: [files_removed_at: nil]
+      )
+
+      backfill(SessionsFilesRemovedAt, "20261217090000_sessions_files_removed_at.exs")
+      assert %Workspace{removed_at: %DateTime{}} = Workspaces.get(none.workspace_id)
+      assert %Session{files_removed_at: nil} = Sessions.get_session(none.id)
+      assert %Session{files_removed_at: %DateTime{}} = Sessions.get_session(scratch.id)
+
+      Cleanup.sweep(days_later(9))
+      refute File.exists?(dir)
+      assert %Session{files_removed_at: %DateTime{}} = Sessions.get_session(none.id)
+    end
   end
 
   describe "low disk space" do
@@ -603,6 +745,59 @@ defmodule Joseph.ArchiveGraceTest do
       assert [_] = Cleanup.sweep()
       assert File.dir?(scratch.path)
       refute File.exists?(worktree.path)
+    end
+
+    test "an archive is left alone once its disk has room again",
+         %{coordinator: coordinator} do
+      {:ok, task} = Tasks.start_task(coordinator, %{brief: "a"})
+      workspace = Workspaces.get(task.workspace_id)
+      finish_and_archive(coordinator, task)
+
+      # Short of space when the sweep first looks, and not when it looks
+      # again before it removes anything.
+      dir = Path.join(System.tmp_dir!(), "joseph-test/df-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(dir)
+      count = Path.join(dir, "count")
+      File.write!(count, "0")
+      script = Path.join(dir, "df")
+
+      File.write!(script, """
+      #!/bin/sh
+      for last; do :; done
+      echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+      case "$last" in
+        #{Paths.get(:scratch)}*)
+          n=$(cat #{count}); echo $((n + 1)) > #{count}
+          if [ "$n" = 0 ]; then
+            echo "scratch 1000 980 20 98% /mnt/scratch"
+          else
+            echo "scratch 1000 100 900 10% /mnt/scratch"
+          fi ;;
+        *) echo "/dev/sda1 1000 100 900 10% /" ;;
+      esac
+      """)
+
+      File.chmod!(script, 0o755)
+      on_exit(fn -> File.rm_rf(dir) end)
+      with_archive_config(df: script, low_disk_percent: 10)
+
+      assert Cleanup.sweep() == []
+      assert File.dir?(workspace.path)
+      assert %Session{cleaned_up_at: nil} = Sessions.get_session(task.id)
+    end
+
+    test "a df that does not answer is logged, and nothing goes early" do
+      dir = Path.join(System.tmp_dir!(), "joseph-test/df-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(dir)
+      script = Path.join(dir, "df")
+      File.write!(script, "#!/bin/sh\nsleep 30\n")
+      File.chmod!(script, 0o755)
+      on_exit(fn -> File.rm_rf(dir) end)
+      with_archive_config(df: script, low_disk_percent: 10, df_timeout: 200)
+
+      log = capture_log(fn -> refute Cleanup.low_disk?() end)
+      assert log =~ "Could not read the free space"
+      assert log =~ "no answer within 200 ms"
     end
 
     test "df's line is read from its numbers, whatever the names hold" do

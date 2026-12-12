@@ -266,6 +266,14 @@ defmodule Joseph.Sessions do
   end
 
   @doc """
+  Marks the archived session's files as gone (`files_removed_at`), with a
+  `files_removed` event when `event?`, both in one transaction, so that a
+  stop between the two cannot leave one without the other. Returns whether
+  this call marked them; `false` when they were marked already.
+  """
+  def files_removed(session_id, event?), do: call(session_id, {:files_removed, event?})
+
+  @doc """
   Asks the session's harness what its agent runs with and records what has
   changed, with a `settings_in_use` event. Returns `{:ok, session}`.
   """
