@@ -266,6 +266,26 @@ defmodule Joseph.Workspaces.Git do
     end
   end
 
+  @doc """
+  Whether git still has a worktree at `path` on its list for the
+  repository in `dir`, which holds its branch: as after a prune when the
+  worktree is locked (`git worktree lock`). `true` when the list cannot be
+  read, since then nothing says the branch is free.
+  """
+  def worktree_registered?(dir, path) do
+    case output(dir, ["worktree", "list", "--porcelain"]) do
+      {:ok, listing} ->
+        path = Path.expand(path)
+
+        listing
+        |> String.split("\n")
+        |> Enum.any?(&(&1 == "worktree " <> path))
+
+      {:error, _} ->
+        true
+    end
+  end
+
   # Git must not stop to ask for anything.
   defp env, do: [{"GIT_TERMINAL_PROMPT", "0"}]
 end
