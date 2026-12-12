@@ -259,7 +259,8 @@ defmodule Joseph.Sessions do
 
   @doc """
   Records `url` as the session's pull request, with a `pr_recorded` event.
-  Nothing is written when the session already has that address.
+  Nothing is written when the session already has that address, and
+  nothing at all once it has closed: `{:error, {:closed, status}}`.
   """
   def set_pr_url(session_id, url, meta \\ %{}) when is_binary(url) do
     call(session_id, {:set_pr_url, url, meta})

@@ -26,6 +26,7 @@ defmodule Joseph.Tasks do
   alias Joseph.Workspaces.Workspace
 
   @task_kinds ~w(worker long-running)
+  @closed Session.closed_statuses()
 
   @recent_events 20
 
@@ -647,6 +648,12 @@ defmodule Joseph.Tasks do
       # A repeated call after the session has finished writes nothing.
       %Session{status: "completed"} = session ->
         {:ok, session}
+
+      # Nor does one that comes after it closed some other way, or after
+      # the user archived it: the tools let a repeat through when they
+      # read the task as completed, and the archive can come between.
+      %Session{status: status} when status in @closed ->
+        {:error, {:closed, status}}
 
       _ ->
         workspace = Workspaces.get(caller.workspace_id)
