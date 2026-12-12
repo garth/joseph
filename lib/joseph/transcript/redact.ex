@@ -32,8 +32,10 @@ defmodule Joseph.Transcript.Redact do
       YAML `|` or `>` ends the line, or with nothing indented under it,
       the end of the next line that is not blank, unless that line names
       something of its own (`PORT=4000`, `port: 1`)
-    * otherwise white space, punctuation that ends a value, or an escaped
-      newline or quote.
+    * otherwise, after `:` or an `=` with space round it, as prose, YAML
+      and code write them, the end of the line or a quote; after a bare
+      `=`, as a shell or an address writes it, white space, punctuation
+      that ends a value, or an escaped newline or quote.
 
   Nothing after such a name is kept as a reference: `$NAME` is taken out
   as a literal would be. An Authorization header loses every credential
@@ -409,7 +411,7 @@ defmodule Joseph.Transcript.Redact do
   # The name may close a quote of its own, as a JSON key does, and may
   # follow JSON's escaped newline or tab.
   defp names do
-    ~r/(?:\b|(?<=\\[nrt]))(?:((?i)authorization)|((?i)[A-Za-z0-9_.-]*(?:token|secret|password|passwd|api[_-]?key))|([A-Z0-9_]*KEY))(\\*(?:["']|u0022|u0027))?[ \t]*[=:]{1,3}>?[ \t]*/
+    ~r/(?:\b|(?<=\\[nrt]))(?:((?i)authorization)|((?i)[A-Za-z0-9_.-]*(?:token|secret|password|passwd|api[_-]?key))|([A-Z0-9_]*KEY))(\\*(?:["']|u0022|u0027))?([ \t]*[=:]{1,3}>?[ \t]*)/
   end
 
   # The fragments of JSON in the text, then the value after each name that
@@ -425,13 +427,17 @@ defmodule Joseph.Transcript.Redact do
       |> Enum.reduce({[], 0, fragments}, fn [{start, length}, auth | rest],
                                             {taken, cursor, ahead} ->
         ahead = Enum.drop_while(ahead, fn {_from, to, _tree} -> to <= start end)
-        close = Enum.at(rest, 2, {-1, 0})
+        [_name, _key_name, close, separator] = rest
+        # After a colon or an equals sign with space round it, as prose,
+        # YAML and code write them, a value may hold spaces.
+        spaced? =
+          String.match?(binary_part(text, elem(separator, 0), elem(separator, 1)), ~r/[: \t]/)
 
         found =
           if start >= cursor and not inside?(ahead, start) do
             if elem(auth, 0) >= 0,
               do: authorization(text, start, start + length, elem(close, 0) >= 0, ahead),
-              else: value(text, start, start + length, ahead)
+              else: value(text, start, start + length, spaced?, ahead)
           end
 
         case found do
@@ -503,10 +509,10 @@ defmodule Joseph.Transcript.Redact do
   # The value of the name that runs from `start` to `at`, as `{from, to,
   # marker}`, quotes and all, or `nil` when there is nothing to take out:
   # no value, or a value already taken out.
-  defp value(text, start, at, fragments) do
+  defp value(text, start, at, spaced?, fragments) do
     case opening(text, at) do
       :none ->
-        unquoted(text, start, at, fragments)
+        unquoted(text, start, at, spaced?, fragments)
 
       {_kind, inner} = opener ->
         {content_end, to} = closing(text, opener)
@@ -514,10 +520,14 @@ defmodule Joseph.Transcript.Redact do
     end
   end
 
-  defp unquoted(text, start, at, fragments) do
+  # After a separator with space or a colon in it, a value with no quotes
+  # runs to the end of its line, or to a quote, which in JSON closes the
+  # string it is in; where its words end is not known. After a bare `=`,
+  # as a shell or an address writes it, it ends at white space.
+  defp unquoted(text, start, at, spaced?, fragments) do
     case structure(text, at, fragments) do
       :none ->
-        to = unquoted_end(text, at)
+        to = if spaced?, do: unquoted_end(text, at, [?\n, ?\r, ?"]), else: unquoted_end(text, at)
 
         cond do
           line_ends?(text, to) and to == at ->
