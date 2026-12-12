@@ -73,12 +73,15 @@ defmodule Joseph.Tasks do
   end
 
   # A workspace that is there when it is looked up can be removed by the
-  # clean-up before the task is created in it (`create_in/2`). The next
-  # try makes a new one.
+  # clean-up, or relabelled by another request, before the task is created
+  # in it (`create_in/2`). The next try looks again.
   defp delegate(caller, attrs, tries) do
     case delegate_once(caller, attrs) do
-      {:error, :workspace_removed} when tries > 1 -> delegate(caller, attrs, tries - 1)
-      result -> result
+      {:error, reason} when reason in [:workspace_removed, :workspace_changed] and tries > 1 ->
+        delegate(caller, attrs, tries - 1)
+
+      result ->
+        result
     end
   end
 
@@ -240,15 +243,18 @@ defmodule Joseph.Tasks do
   # A workspace made for a session that was then not created is removed.
   # The session is created under the workspace's lock, so the clean-up
   # cannot remove a kept worktree between finding it and the new task
-  # holding it.
+  # holding it, and with the branch it asked for, which the worktree's row
+  # may not name by the time the task starts.
   defp create_in(%Workspace{} = workspace, session_attrs) do
     result =
       Workspaces.occupy(workspace, fn workspace ->
-        Sessions.create_session(Map.put(session_attrs, :workspace_id, workspace.id))
+        session_attrs
+        |> Map.merge(%{workspace_id: workspace.id, branch: Workspaces.task_branch(workspace)})
+        |> Sessions.create_session()
       end)
 
     case result do
-      {:error, :workspace_removed} ->
+      {:error, reason} when reason in [:workspace_removed, :workspace_changed] ->
         result
 
       {:error, reason} ->

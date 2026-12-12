@@ -8,6 +8,7 @@ defmodule Joseph.ArchiveGraceTest do
   import Joseph.SessionHelpers
 
   alias Joseph.Paths
+  alias Joseph.Policy
   alias Joseph.Preferences
   alias Joseph.Repo
   alias Joseph.Sessions
@@ -446,6 +447,70 @@ defmodule Joseph.ArchiveGraceTest do
       assert last_event(waiting, "workspace_not_ready").payload["reason"] =~ "elsewhere"
     end
 
+    test "relabelled for another request still fails a task that waited for the old branch",
+         %{coordinator: coordinator} do
+      File.mkdir_p!(Paths.get(:config))
+      File.write!(Policy.path(), "---\ndelegation:\n  reuse: new\n---\n")
+      on_exit(fn -> File.rm_rf!(Paths.get(:config)) end)
+
+      spec = %{type: "repo", repo: "app", branch: "original"}
+      {:ok, first} = Tasks.start_task(coordinator, %{brief: "a", workspace: spec})
+
+      assert {:ok, %{task: waiting, decision: "queued"}} =
+               Tasks.delegate(coordinator, %{brief: "b", workspace: spec})
+
+      assert waiting.workspace_id == first.workspace_id
+      path = Workspaces.get(first.workspace_id).path
+
+      # The first task switches the worktree to another branch, and a new
+      # request for the old one gets a worktree of its own.
+      git!(path, ["switch", "--quiet", "--create", "different"])
+      {:ok, third} = Tasks.start_task(coordinator, %{brief: "c", workspace: spec})
+      refute third.workspace_id == first.workspace_id
+      assert %Workspace{branch: "different"} = Workspaces.get(first.workspace_id)
+
+      # The waiting task asked for the old branch, which its worktree no
+      # longer has, whatever the row says now.
+      {:ok, _} = Tasks.complete_task(first, %{outcome: "done", unpushed_reason: "a test"})
+      wait_until(fn -> Sessions.get_session(waiting.id).status == "failed" end)
+      assert last_event(waiting, "workspace_not_ready").payload["reason"] =~ "different"
+    end
+
+    test "whose directory went without its row saying so is replaced",
+         %{source: source, coordinator: coordinator} do
+      spec = %{type: "repo", repo: "app", branch: "vanished"}
+      {:ok, first} = Tasks.start_task(coordinator, %{brief: "a", workspace: spec})
+      workspace = Workspaces.get(first.workspace_id)
+
+      {:ok, waiting} =
+        Sessions.create_session(%{
+          kind: "worker",
+          name: "b",
+          harness: first.harness,
+          workspace_id: workspace.id,
+          branch: "vanished"
+        })
+
+      finish_and_archive(coordinator, first)
+
+      # The server stopped after git removed the worktree and before the
+      # row was marked.
+      git!(source, ["worktree", "remove", workspace.path])
+      assert %Workspace{removed_at: nil} = Workspaces.get(workspace.id)
+
+      # A task that was waiting there is not started in nothing.
+      assert {:ok, %Session{status: "failed"}} = Sessions.start(waiting.id)
+      assert last_event(waiting, "workspace_not_ready").payload["reason"] =~ "no longer there"
+
+      # A new task on the branch gets a new worktree, and the row is put
+      # right.
+      {:ok, second} = Tasks.start_task(coordinator, %{brief: "c", workspace: spec})
+      refute second.workspace_id == workspace.id
+      path = Workspaces.get(second.workspace_id).path
+      assert git!(path, ["branch", "--show-current"]) == "vanished"
+      assert %Workspace{removed_at: %DateTime{}} = Workspaces.get(workspace.id)
+    end
+
     test "kept for uncommitted work is in use again after an unarchive",
          %{coordinator: coordinator} do
       {:ok, 0} = Preferences.put_archive_days(0)
@@ -556,6 +621,41 @@ defmodule Joseph.ArchiveGraceTest do
     end
   end
 
+  describe "locks" do
+    test "promoting waits for a removal without holding up other named workspaces",
+         %{coordinator: coordinator} do
+      {:ok, task} = Tasks.start_task(coordinator, %{brief: "a"})
+      {:ok, _} = Tasks.complete_task(task, %{outcome: "done"})
+      workspace = Workspaces.get(task.workspace_id)
+      name = "promoted-#{System.unique_integer([:positive])}"
+      parent = self()
+
+      # Something slow, such as the clean-up removing a big area, holds the
+      # area's lock.
+      holder =
+        spawn(fn ->
+          Workspaces.occupy(workspace, fn _workspace ->
+            send(parent, :holding)
+
+            receive do
+              :go -> :ok
+            end
+          end)
+        end)
+
+      assert_receive :holding
+      promote = Task.async(fn -> Workspaces.promote(workspace, name) end)
+      Process.sleep(100)
+
+      other = Task.async(fn -> Workspaces.create(%{type: "named", name: "other-#{name}"}) end)
+      result = Task.yield(other, 2_000)
+      send(holder, :go)
+
+      assert {:ok, {:ok, %Workspace{type: "named"}}} = result
+      assert {:ok, %Workspace{type: "named"}} = Task.await(promote)
+    end
+  end
+
   describe "a clean-up that did not finish" do
     test "is finished by the next sweep after a restart", %{coordinator: coordinator} do
       {:ok, task} = Tasks.start_task(coordinator, %{brief: "a", workspace: %{type: "none"}})
@@ -645,7 +745,7 @@ defmodule Joseph.ArchiveGraceTest do
   end
 
   describe "the migrations' backfills" do
-    alias Joseph.Repo.Migrations.SessionsFilesRemovedAt
+    alias Joseph.Repo.Migrations.{SessionsBranch, SessionsFilesRemovedAt}
 
     # `mix test` migrates first, which may have loaded the migrations
     # already. They are loaded when the tests run, not when they compile.
@@ -683,6 +783,19 @@ defmodule Joseph.ArchiveGraceTest do
       Cleanup.sweep(days_later(9))
       refute File.exists?(dir)
       assert %Session{files_removed_at: %DateTime{}} = Sessions.get_session(none.id)
+    end
+
+    test "gives a task the branch its worktree names", %{coordinator: coordinator} do
+      spec = %{type: "repo", repo: "app", branch: "named-branch"}
+      {:ok, task} = Tasks.start_task(coordinator, %{brief: "a", workspace: spec})
+      {:ok, plain} = Tasks.start_task(coordinator, %{brief: "b"})
+      assert %Session{branch: "named-branch"} = Sessions.get_session(task.id)
+
+      Repo.update_all(from(s in Session, where: s.id == ^task.id), set: [branch: nil])
+      backfill(SessionsBranch, "20261219090000_sessions_branch.exs")
+
+      assert %Session{branch: "named-branch"} = Sessions.get_session(task.id)
+      assert %Session{branch: nil} = Sessions.get_session(plain.id)
     end
   end
 

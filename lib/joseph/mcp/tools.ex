@@ -1102,6 +1102,9 @@ defmodule Joseph.MCP.Tools do
   defp message(:no_workspace), do: "the task has no workspace"
   defp message(:workspace_removed), do: "the task's workspace has been removed"
 
+  defp message(:workspace_changed),
+    do: "the workspace changed while the task was being created in it; try again"
+
   defp message(:workspace_in_use),
     do: "a task is still at work in that workspace; wait for it to finish, or cancel it"
 
