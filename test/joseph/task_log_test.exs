@@ -249,9 +249,11 @@ defmodule Joseph.TaskLogTest do
       successor = running_session(%{kind: "coordinator", name: "coordinator"})
 
       assert {:ok, %{total: 4}} = read(successor, task_id: task.id)
-      # The one that was replaced is no longer Joseph's session in use, but
-      # the task is still its own.
-      assert {:ok, %{total: 4}} = read(Sessions.get_session(coordinator.id), task_id: task.id)
+      # The one that was replaced has ended, and Joseph's tools answer only
+      # the session in use, so its token reads nothing, its own task
+      # included.
+      assert {:error, "this conversation has ended" <> _} =
+               read(Sessions.get_session(coordinator.id), task_id: task.id)
     end
   end
 

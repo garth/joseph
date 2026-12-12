@@ -131,6 +131,28 @@ export const ScrollBottom = {
 }
 
 // Shows a time in the reader's own time zone. The server renders UTC.
+// The History page scrolls to the message a search hit leads to
+// (`data-target` names its element) and marks it until the reader moves
+// on. The header floats over the page, so the message keeps clear of it
+// (`scroll-mt-24`).
+export const ScrollTarget = {
+  mounted() {
+    this.go()
+  },
+  updated() {
+    this.go()
+  },
+  go() {
+    const id = this.el.dataset.target
+    if (!id || id === this.done) return
+    const target = document.getElementById(id)
+    if (!target) return
+    this.done = id
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    target.scrollIntoView({block: "center", behavior: reduce ? "auto" : "smooth"})
+  },
+}
+
 export const LocalTime = {
   mounted() {
     this.show()
