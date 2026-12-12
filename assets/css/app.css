@@ -1145,7 +1145,7 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
   .widgets-dot { background-color: Highlight; box-shadow: none; }
 }
 
-.widgets-grid { display: grid; gap: 0.75rem; grid-template-columns: minmax(0, 1fr); }
+.widgets-grid { display: grid; gap: 0.75rem; grid-template-columns: minmax(0, 1fr); grid-auto-flow: row dense; }
 @media (width >= 48rem) {
   .widgets-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .widgets-grid > [data-size="full"] { grid-column: 1 / -1; }
@@ -1199,6 +1199,79 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
 @media (forced-colors: active) {
   .widget-bar { border: 1px solid CanvasText; }
   .widget-bar > i { background-color: Highlight; }
+}
+
+/* Widget charts (JosephWeb.WidgetComponents, JosephWeb.WidgetChart). The
+   series take --chart-1 to --chart-6, Catppuccin's blue, peach, green,
+   mauve, teal and red, darkened in Latte where needed so that each reaches
+   3 to 1 against a card (glass-solid) in both themes. The plot is an SVG
+   stretched to its box, with strokes that do not stretch; its labels are
+   HTML placed by percentage, so they keep the page's text size. */
+:root {
+  --chart-1: light-dark(#1e66f5, #89b4fa);
+  --chart-2: light-dark(#c2500a, #fab387);
+  --chart-3: light-dark(#2e7d1f, #a6e3a1);
+  --chart-4: light-dark(#8839ef, #cba6f7);
+  --chart-5: light-dark(#127a80, #94e2d5);
+  --chart-6: light-dark(#d20f39, #f38ba8);
+}
+.widget-chart [data-series="1"], .widget-spark [data-series="1"] { --series: var(--chart-1); }
+.widget-chart [data-series="2"] { --series: var(--chart-2); }
+.widget-chart [data-series="3"] { --series: var(--chart-3); }
+.widget-chart [data-series="4"] { --series: var(--chart-4); }
+.widget-chart [data-series="5"] { --series: var(--chart-5); }
+.widget-chart [data-series="6"] { --series: var(--chart-6); }
+.widget-chart-frame {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: 9rem auto;
+  column-gap: 0.5rem;
+  margin-top: 0.375rem;
+}
+.widget-chart-y { position: relative; min-width: 2.25rem; }
+.widget-chart-y > span, .widget-chart-x > span, .widget-chart-ref-label {
+  position: absolute;
+  font-size: 0.6875rem;
+  line-height: 1rem;
+  color: var(--glass-ink-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.widget-chart-y > span { right: 0; translate: 0 -50%; }
+.widget-chart-plot { position: relative; min-width: 0; }
+.widget-chart-plot > svg, .widget-spark > svg { display: block; width: 100%; height: 100%; overflow: hidden; }
+.widget-chart-x { grid-column: 2; position: relative; height: 1.25rem; }
+.widget-chart-x > span { top: 0.25rem; translate: -50% 0; }
+.widget-chart-x > span:first-child { translate: 0 0; }
+.widget-chart-x > span:last-child:not(:first-child) { translate: -100% 0; }
+.widget-chart-ref-label { right: 0.25rem; translate: 0 -110%; font-weight: 600; }
+.widget-chart-grid { stroke: color-mix(in oklab, var(--glass-ink) 12%, transparent); stroke-width: 1; }
+.widget-chart-ref { stroke: var(--glass-ink-muted); stroke-width: 1.5; stroke-dasharray: 2 4; }
+.widget-chart-line {
+  fill: none;
+  stroke: var(--series);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.widget-chart-line[data-line="dashed"] { stroke-width: 2; stroke-dasharray: 7 6; }
+.widget-chart-bar { fill: var(--series); }
+.widget-spark { height: 2rem; }
+.widget-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+  margin-top: 0.25rem;
+  font-size: 0.75rem;
+  color: var(--glass-ink-muted);
+}
+.widget-legend > li { display: inline-flex; align-items: center; gap: 0.375rem; }
+.widget-legend i { width: 1rem; border-top: 2.5px solid var(--series); }
+.widget-legend [data-line="dashed"] i { border-top-style: dashed; border-top-width: 2px; }
+@media (forced-colors: active) {
+  .widget-chart-line, .widget-chart-ref { stroke: CanvasText; }
+  .widget-chart-bar { fill: CanvasText; }
+  .widget-legend i { border-top-color: CanvasText; }
 }
 
 /* The schedules link in the header with the next firing beside the clock

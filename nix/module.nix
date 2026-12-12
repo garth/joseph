@@ -790,7 +790,10 @@ in
         notification is pushed; and `JOSEPH_UPLOAD_MAX_MB` (25),
         `JOSEPH_UPLOAD_MAX_FILES` (10) and `JOSEPH_UPLOAD_TYPES` (any
         type; extensions such as `.png,.pdf`), the limits on files
-        attached to a message.
+        attached to a message; and `JOSEPH_WIDGETS_MAX_COUNT` (100),
+        `JOSEPH_WIDGETS_MAX_SERIES_MB` (1), `JOSEPH_WIDGETS_MAX_WIDGET_MB`
+        (8) and `JOSEPH_WIDGETS_MAX_TOTAL_MB` (200), the limits on
+        widgets.
       '';
     };
   };

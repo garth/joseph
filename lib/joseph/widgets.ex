@@ -16,6 +16,12 @@ defmodule Joseph.Widgets do
   at a time. A deleted widget moves to `.deleted/<id>-<time>/`, from
   where `restore/2` brings back the latest. Nothing is ever pruned.
 
+  A series is `<id>/series/<name>.csv`, one point to a line. Points are
+  added with `append_data/4`, replaced whole with `set_data/3`'s `:series`
+  and taken away with `remove_data/4`; a point at a time the series already
+  has replaces it. A date is the start of that day in the widget's `tz`,
+  or the user's zone (`Joseph.Schedules.Zone.of_user/1`).
+
   The folder is read when asked; nothing polls it yet. A widget whose
   files fail the checks is listed with its problems and no spec.
 
@@ -47,7 +53,10 @@ defmodule Joseph.Widgets do
     max_data_bytes: 64 * 1024,
     max_notes_bytes: 8 * 1024,
     max_nodes: 60,
-    max_depth: 6
+    max_depth: 6,
+    max_series_bytes: 1024 * 1024,
+    max_widget_bytes: 8 * 1024 * 1024,
+    max_total_bytes: 200 * 1024 * 1024
   ]
 
   @doc "The limits in force: `config :joseph, :widgets` over the defaults."
@@ -102,7 +111,9 @@ defmodule Joseph.Widgets do
                   {:error, _} -> nil
                 end
 
-              Widget.put_data(widget, data)
+              widget
+              |> Widget.put_data(data)
+              |> read_series(folder)
 
             {:error, problems} ->
               %Widget{id: id, problems: problems}
@@ -117,6 +128,27 @@ defmodule Joseph.Widgets do
     else
       _ -> nil
     end
+  end
+
+  defp read_series(widget, folder) do
+    Enum.reduce(widget.spec["data"]["series"], widget, fn {name, _about}, widget ->
+      path = Path.join([folder, "series", name <> ".csv"])
+
+      case read_text(path, limit(:max_series_bytes)) do
+        {:ok, text} ->
+          Widget.put_series(widget, name, text)
+
+        {:error, :enoent} ->
+          Widget.put_series(widget, name, "")
+
+        {:error, reason} ->
+          %{
+            widget
+            | series: Map.put(widget.series, name, []),
+              problems: widget.problems ++ [%{path: "series/#{name}.csv", message: reason}]
+          }
+      end
+    end)
   end
 
   # A link is refused, as everywhere in the vault.
@@ -210,7 +242,7 @@ defmodule Joseph.Widgets do
       locked(fn ->
         with {:ok, widget} <- get_good(id),
              :ok <- check_version(widget, opts[:version]),
-             {:ok, values} <- keep_values(widget, spec, opts[:drop_data] == true) do
+             {:ok, values, gone} <- keep_data(widget, spec, opts[:drop_data] == true) do
           widget = %{
             widget
             | spec: spec,
@@ -221,6 +253,8 @@ defmodule Joseph.Widgets do
           }
 
           dropped? = values != widget.values
+          Enum.each(gone, &remove_series_file(widget.id, &1))
+          widget = %{widget | series: Map.drop(widget.series, gone)}
 
           with {:ok, widget} <- write_spec(widget),
                {:ok, widget} <-
@@ -234,36 +268,241 @@ defmodule Joseph.Widgets do
 
   @doc """
   Sets values: each one given replaces the one held, `nil` removes it, and
-  the rest stay. `:error` is a short message shown on the card; any write
-  without one clears it. `opts`: `:by` and `:now`.
+  the rest stay. Each series in `:series` (a map of name to points, as
+  `Joseph.Widgets.Spec.validate_points/3` takes them) is replaced whole.
+  `:error` is a short message shown on the card; any write without one
+  clears it. `opts`: also `:by` and `:now`.
   """
-  def set_data(id, values, opts \\ []) do
+  def set_data(id, values, opts \\ []),
+    do: write_points(id, values, opts[:series] || %{}, :replace, opts)
+
+  @doc """
+  Sets values as `set_data/3` does and adds points to series. A point at a
+  time a series already has replaces it.
+  """
+  def append_data(id, values, series, opts \\ []),
+    do: write_points(id, values, series || %{}, :append, opts)
+
+  defp write_points(id, values, series, mode, opts) do
     now = now(opts)
     error = opts[:error]
 
     with :ok <- check_error(error) do
       locked(fn ->
         with {:ok, widget} <- get_good(id),
-             {:ok, values} <- check_values(values, widget),
+             {:ok, values} <- check_values(values || %{}, widget),
+             {:ok, points} <- check_points(series, widget),
              :ok <- check_secret(Map.values(values) ++ [error]) do
           merged =
             widget.values
             |> Map.merge(values)
             |> Map.reject(fn {_name, value} -> is_nil(value) end)
 
+          changed_series =
+            Map.new(points, fn {name, new} ->
+              {name, if(mode == :append, do: Spec.tidy(widget.series[name] ++ new), else: new)}
+            end)
+
           widget = %{
             widget
             | values: merged,
+              series: Map.merge(widget.series, changed_series),
               updated_at: now,
               updated_by: opts[:by],
               error: error
           }
 
-          with {:ok, widget} <- write_data(widget) do
+          with :ok <- check_sizes(widget, Map.keys(changed_series)),
+               :ok <- write_series(widget, Map.keys(changed_series)),
+               {:ok, widget} <- write_data(widget) do
             changed(widget, now)
           end
         end
       end)
+    end
+  end
+
+  @doc """
+  Removes values, by name, and points: each item of `series` is a series'
+  name, which empties it, or `%{"name" => name, "from" => time, "to" =>
+  time}`, which takes away the points from `from` to `to`, both included
+  and either left out for no bound. `opts`: `:by` and `:now`.
+  """
+  def remove_data(id, names, series, opts \\ []) do
+    now = now(opts)
+
+    locked(fn ->
+      with {:ok, widget} <- get_good(id),
+           {:ok, values} <- check_values(Map.new(names || [], &{&1, nil}), widget),
+           {:ok, cuts} <- check_cuts(series || [], widget) do
+        changed_series =
+          Map.new(cuts, fn {name, from, to} ->
+            {name, Enum.reject(widget.series[name], &inside?(&1, from, to))}
+          end)
+
+        widget = %{
+          widget
+          | values: Map.drop(widget.values, Map.keys(values)),
+            series: Map.merge(widget.series, changed_series),
+            updated_at: now,
+            updated_by: opts[:by]
+        }
+
+        with :ok <- write_series(widget, Map.keys(changed_series)),
+             {:ok, widget} <- write_data(widget) do
+          changed(widget, now)
+        end
+      end
+    end)
+  end
+
+  defp inside?({at, _v}, from, to) do
+    (from == nil or DateTime.compare(at, from) != :lt) and
+      (to == nil or DateTime.compare(at, to) != :gt)
+  end
+
+  defp check_cuts(list, widget) when is_list(list) do
+    declared = widget.spec["data"]["series"]
+    zone = zone(widget)
+
+    {cuts, problems} =
+      list
+      |> Enum.with_index()
+      |> Enum.reduce({[], []}, fn {item, i}, {cuts, problems} ->
+        path = "/series/#{i}"
+
+        case item do
+          name when is_binary(name) and is_map_key(declared, name) ->
+            {[{name, nil, nil} | cuts], problems}
+
+          %{"name" => name} = cut when is_map_key(declared, name) ->
+            from = cut["from"] && Spec.instant(cut["from"], zone)
+            to = cut["to"] && Spec.instant(cut["to"], zone)
+
+            if (cut["from"] && !from) || (cut["to"] && !to),
+              do:
+                {cuts, [%{path: path, message: "from and to are dates or instants"} | problems]},
+              else: {[{name, from, to} | cuts], problems}
+
+          _other ->
+            {cuts,
+             [
+               %{
+                 path: path,
+                 message:
+                   "expected the name of a declared series, or " <>
+                     ~s({"name": name, "from": time, "to": time})
+               }
+               | problems
+             ]}
+        end
+      end)
+
+    if problems == [],
+      do: {:ok, Enum.reverse(cuts)},
+      else: {:error, {:invalid_data, Enum.reverse(problems)}}
+  end
+
+  defp check_cuts(_list, _widget),
+    do: {:error, {:invalid_data, [%{path: "/series", message: "expected a list"}]}}
+
+  defp check_points(series, widget) do
+    case Spec.validate_points(series, widget.spec["data"]["series"], zone(widget)) do
+      {:ok, points} -> {:ok, points}
+      {:error, problems} -> {:error, {:invalid_data, problems}}
+    end
+  end
+
+  @doc "The time zone a widget counts its days in."
+  def zone(%Widget{spec: spec}) do
+    spec["tz"] || elem(Joseph.Schedules.Zone.of_user(), 0)
+  end
+
+  # Each series changed must fit its own limit, the widget its limit, and
+  # every widget together theirs. The sizes are those the files will have.
+  defp check_sizes(widget, names) do
+    series_max = limit(:max_series_bytes)
+
+    too_big =
+      Enum.find_value(names, fn name ->
+        size = byte_size(Widget.series_file(widget.series[name]))
+
+        if size > series_max,
+          do:
+            "series #{inspect(name)} of #{widget.id} would be #{bytes(size)} of #{bytes(series_max)}; " <>
+              "remove old points or replace it with fewer"
+      end)
+
+    size =
+      byte_size(Widget.to_file(widget)) + byte_size(Widget.data_file(widget)) +
+        Enum.sum(
+          Enum.map(widget.series, fn {_name, points} -> byte_size(Widget.series_file(points)) end)
+        )
+
+    total = du(dir()) - du(Path.join(dir(), widget.id)) + size
+
+    cond do
+      too_big ->
+        {:error, {:limit, too_big}}
+
+      size > limit(:max_widget_bytes) ->
+        {:error,
+         {:limit, "#{widget.id} would be #{bytes(size)} of #{bytes(limit(:max_widget_bytes))}"}}
+
+      total > limit(:max_total_bytes) ->
+        {:error,
+         {:limit, "the widgets would take #{bytes(total)} of #{bytes(limit(:max_total_bytes))}"}}
+
+      true ->
+        :ok
+    end
+  end
+
+  # The bytes in the files under `path`, without following links.
+  defp du(path) do
+    case File.lstat(path) do
+      {:ok, %File.Stat{type: :regular, size: size}} ->
+        size
+
+      {:ok, %File.Stat{type: :directory}} ->
+        case File.ls(path) do
+          {:ok, names} -> names |> Enum.map(&du(Path.join(path, &1))) |> Enum.sum()
+          _ -> 0
+        end
+
+      _ ->
+        0
+    end
+  end
+
+  defp bytes(n) when n < 1024, do: "#{n} bytes"
+  defp bytes(n) when n < 1024 * 1024, do: "#{Float.round(n / 1024, 1)} KB"
+  defp bytes(n), do: "#{Float.round(n / 1024 / 1024, 1)} MB"
+
+  defp write_series(widget, names) do
+    Enum.reduce_while(names, :ok, fn name, :ok ->
+      result =
+        case widget.series[name] do
+          [] ->
+            remove_series_file(widget.id, name)
+
+          points ->
+            Vault.write(:widgets, "#{widget.id}/series/#{name}.csv", Widget.series_file(points))
+        end
+
+      case result do
+        {:error, _} = error -> {:halt, error}
+        _ -> {:cont, :ok}
+      end
+    end)
+  end
+
+  defp remove_series_file(id, name) do
+    with {:ok, path} <- Vault.resolve(:widgets, "#{id}/series/#{name}.csv") do
+      case File.rm(path) do
+        {:error, :enoent} -> :ok
+        other -> other
+      end
     end
   end
 
@@ -466,9 +705,10 @@ defmodule Joseph.Widgets do
   defp check_version(%Widget{version: version}, version), do: :ok
   defp check_version(%Widget{version: version}, _given), do: {:error, {:conflict, version}}
 
-  # The values a new spec still declares with the same type. Losing any
-  # other needs drop_data.
-  defp keep_values(widget, spec, drop?) do
+  # The values a new spec still declares with the same type, and the
+  # series with points that it no longer declares. Losing any needs
+  # drop_data.
+  defp keep_data(widget, spec, drop?) do
     declared = spec["data"]["values"]
 
     {kept, lost} =
@@ -476,9 +716,14 @@ defmodule Joseph.Widgets do
         declared[name] == widget.spec["data"]["values"][name]
       end)
 
+    gone =
+      for {name, _} <- widget.series, not Map.has_key?(spec["data"]["series"], name), do: name
+
+    lost_names = Enum.map(lost, &elem(&1, 0)) ++ Enum.reject(gone, &(widget.series[&1] == []))
+
     cond do
-      lost == [] or drop? -> {:ok, Map.new(kept)}
-      true -> {:error, {:drops_data, lost |> Enum.map(&elem(&1, 0)) |> Enum.sort()}}
+      lost_names == [] or drop? -> {:ok, Map.new(kept), gone}
+      true -> {:error, {:drops_data, Enum.sort(lost_names)}}
     end
   end
 

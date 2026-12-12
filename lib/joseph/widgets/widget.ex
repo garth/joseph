@@ -30,6 +30,11 @@ defmodule Joseph.Widgets.Widget do
   JSON string otherwise, which YAML reads the same.
 
   `data.json` holds `values`, `updated_at`, `updated_by` and `error`.
+
+  Each series is `series/<name>.csv`: the header `t,v`, then one point to a
+  line, sorted by time, with `t` in UTC (`2026-12-11T00:00:00Z,1840`). A
+  line that cannot be read is skipped and named, with its number, among the
+  widget's problems; the other points are kept.
   """
 
   alias Joseph.Widgets.Spec
@@ -46,6 +51,7 @@ defmodule Joseph.Widgets.Widget do
     :requested_by,
     notes: "",
     values: %{},
+    series: %{},
     updated_at: nil,
     updated_by: nil,
     error: nil,
@@ -265,6 +271,76 @@ defmodule Joseph.Widgets.Widget do
 
   defp text_or_nil(value) when is_binary(value), do: value
   defp text_or_nil(_value), do: nil
+
+  @doc "The text of a series' CSV file."
+  def series_file(points) do
+    IO.iodata_to_binary([
+      "t,v\n"
+      | Enum.map(points, fn {at, v} -> [DateTime.to_iso8601(at), ",", number(v), "\n"] end)
+    ])
+  end
+
+  defp number(v) when is_integer(v), do: Integer.to_string(v)
+  defp number(v) when is_float(v), do: Float.to_string(v)
+
+  @doc """
+  Puts the points from the text of a series' CSV file into a widget. A
+  line that cannot be read is skipped and named among its problems.
+  """
+  def put_series(%__MODULE__{} = widget, _name, nil), do: widget
+
+  def put_series(%__MODULE__{} = widget, name, text) do
+    {points, problems} =
+      text
+      |> String.split(~r/\r?\n/)
+      |> Enum.with_index(1)
+      |> Enum.reduce({[], []}, fn
+        {"", _n}, acc ->
+          acc
+
+        {"t,v", 1}, acc ->
+          acc
+
+        {line, n}, {points, problems} ->
+          case parse_point(line) do
+            {:ok, point} ->
+              {[point | points], problems}
+
+            :error ->
+              {points,
+               [
+                 %{
+                   path: "series/#{name}.csv",
+                   message: "line #{n} cannot be read: #{String.slice(line, 0, 60)}"
+                 }
+                 | problems
+               ]}
+          end
+      end)
+
+    %{
+      widget
+      | series: Map.put(widget.series, name, points |> Enum.reverse() |> Spec.tidy()),
+        problems: (widget.problems ++ Enum.reverse(problems)) |> Enum.take(20)
+    }
+  end
+
+  defp parse_point(line) do
+    with [t, v] <- String.split(line, ","),
+         {:ok, at, _offset} <- DateTime.from_iso8601(String.trim(t)),
+         {v, ""} <- Float.parse(String.trim(v)) do
+      {:ok, {DateTime.truncate(at, :second), whole(v, String.trim(line))}}
+    else
+      _ -> :error
+    end
+  end
+
+  # A value written without a point is kept as a whole number.
+  defp whole(v, line) do
+    if String.contains?(line |> String.split(",") |> List.last(), [".", "e", "E"]),
+      do: v,
+      else: trunc(v)
+  end
 
   @doc "When the widget last changed: its layout or its data, whichever is later."
   def changed_at(%__MODULE__{modified: modified, updated_at: updated}) do
