@@ -558,6 +558,37 @@ defmodule Joseph.HistoryTest do
       assert {:ok, %{hits: []}} = History.search("hunter2", masked: true)
     end
 
+    test "masked, finds a word that masking decoded from JSON's escapes", %{session: session} do
+      # Both are plain ASCII as stored. Masking decodes the string it
+      # changes, so `é` and `c` become the letters they stand for,
+      # and the masked text, which read_conversation shows, holds the words.
+      u = "\\" <> "u"
+      say(session, ~s({"note": "caf#{u}00e9 password=hunter2"}))
+      say(session, ~s({"note": "#{u}0063afe and password=hunter2"}))
+
+      assert {:ok, %{entries: entries}} = History.read(1)
+      assert Enum.any?(entries, &(&1.text =~ "café password=[redacted]"))
+      assert Enum.any?(entries, &(&1.text =~ "cafe and password=[redacted]"))
+
+      assert {:ok, %{hits: [%{text: text}], complete: true}} =
+               History.search("café", masked: true)
+
+      assert text =~ "café"
+
+      assert {:ok, %{hits: [%{text: text}], complete: true}} =
+               History.search("cafe", masked: true)
+
+      assert text =~ "cafe and"
+      assert {:ok, %{hits: [_, _]}} = History.search("note\":", masked: true)
+    end
+
+    test "masked, finds a word that runs into the quotes round a marker", %{session: session} do
+      # A number or array under a secret's name becomes "[redacted]", quotes
+      # and all, so `":"` is in the masked text and not in the stored one.
+      say(session, ~s({"token":["a"],"x":1}))
+      assert {:ok, %{hits: [_]}} = History.search(~s(":"), masked: true)
+    end
+
     test "orders hits by conversation and place, whatever the clock said", %{session: first} do
       # The first conversation's messages were written at 20 and 30, then
       # the second's at 40, and the clock was then set back to 15.
