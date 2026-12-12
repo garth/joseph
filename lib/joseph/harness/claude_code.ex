@@ -95,6 +95,7 @@ defmodule Joseph.Harness.ClaudeCode do
   alias Joseph.Harness.ClaudeCode.{Screen, Transcript, Trust}
   alias Joseph.Harness.Tmux
   alias Joseph.Paths
+  alias Joseph.Sessions.Session
 
   # Claude Code hook events and the signal each one sends.
   @hooks %{
@@ -228,11 +229,12 @@ defmodule Joseph.Harness.ClaudeCode do
   defp text?(value), do: is_binary(value) and value != ""
 
   # The transcript is looked for by the session's ID. The path a hook
-  # gives is used only when that finds nothing.
+  # gives is used only when that finds nothing, and never for a session
+  # that has closed, whose hooks anyone holding its token can send.
   defp transcript_path(session, data) do
     case Transcript.path(session) do
       {:ok, path} -> path
-      _ -> data["transcript_path"]
+      _ -> unless Session.closed?(session), do: data["transcript_path"]
     end
   end
 

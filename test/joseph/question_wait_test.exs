@@ -26,9 +26,10 @@ defmodule Joseph.QuestionWaitTest do
     :ok
   end
 
-  # A task in the middle of a turn, in `harness`.
-  defp working_task(harness) do
-    coordinator = running_session(%{kind: "coordinator", name: "coordinator"})
+  # A task in the middle of a turn, in `harness`, started by Joseph's
+  # session `coordinator` (a new one by default; only one may be open).
+  defp working_task(harness, coordinator \\ nil) do
+    coordinator = coordinator || running_session(%{kind: "coordinator", name: "coordinator"})
     {:ok, task} = Tasks.start_task(coordinator, %{brief: "Fix it", name: "fix", harness: harness})
     assert_receive {:harness, :start, _, "Fix it"}
     :ok = Sessions.signal(task.id, "turn_started")
@@ -88,7 +89,7 @@ defmodule Joseph.QuestionWaitTest do
       assert status(task) == "waiting_input"
 
       # And after a restart with the permission request left open.
-      task2 = working_task(unquote(harness))
+      task2 = working_task(unquote(harness), Sessions.get_session(task.parent_id))
       _ = Task.async(fn -> Sessions.request_permission(task2.id, %{"tool_name" => "Bash"}) end)
       [_] = wait_for(fn -> Sessions.pending_permissions(task2.id) end)
       {:ok, _} = Tasks.request_input(Sessions.get_session(task2.id), "Which branch?")
