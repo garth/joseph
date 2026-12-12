@@ -1,0 +1,130 @@
+defmodule JosephWeb.DashboardArchiveTest do
+  # The archive and unarchive buttons on the task cards, past the plain
+  # round trip that dashboard_live_test.exs covers.
+  use JosephWeb.ConnCase
+
+  import Phoenix.LiveViewTest
+  import Joseph.SessionHelpers
+
+  alias Joseph.Preferences
+  alias Joseph.Sessions
+  alias Joseph.Sessions.Cleanup
+
+  setup do
+    stop_sessions_on_exit()
+  end
+
+  defp finished(name) do
+    session = create_session(%{name: name})
+    {:ok, _} = Sessions.set_status(session.id, "starting")
+    {:ok, _} = Sessions.set_status(session.id, "running")
+    {:ok, session} = Sessions.set_status(session.id, "completed")
+    session
+  end
+
+  defp flash_error(view), do: view |> element("#flash-error") |> render()
+
+  test "a crafted archive or unarchive is refused in words", %{conn: conn} do
+    running = running_session(%{name: "busy"})
+    {:ok, joseph} = Sessions.create_session(%{kind: "coordinator", name: "coordinator"})
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    render_hook(view, "archive", %{"id" => running.id})
+    assert flash_error(view) =~ "A task that is running cannot be archived"
+    refute flash_error(view) =~ "invalid_transition"
+    assert %{status: "running"} = Sessions.get_session(running.id)
+
+    render_hook(view, "unarchive", %{"id" => running.id})
+    assert flash_error(view) =~ "That task is not archived"
+
+    render_hook(view, "archive", %{"id" => Ecto.UUID.generate()})
+    assert flash_error(view) =~ "That task no longer exists."
+
+    render_hook(view, "archive", %{"id" => joseph.id})
+    assert flash_error(view) =~ "That task no longer exists."
+    refute Sessions.get_session(joseph.id).status == "archived"
+
+    # With no ID, or not a string, nothing breaks.
+    render_hook(view, "archive", %{})
+    render_hook(view, "unarchive", %{"id" => 12})
+    assert flash_error(view) =~ "That task no longer exists."
+    assert Process.alive?(view.pid)
+  end
+
+  test "an archive says what it did and where the focus goes", %{conn: conn} do
+    Application.put_env(:joseph, :card_action_bounce_ms, 0)
+    task = finished("fix-login")
+    {:ok, view, _html} = live(conn, ~p"/?archived=1")
+    card = "task-#{task.id}"
+
+    view |> element("##{card}-archive") |> render_click()
+    assert_push_event(view, "tasks:acted", %{card: ^card, button: "unarchive"})
+    assert has_element?(view, "#tasks-action-status", "Archived fix-login.")
+    assert has_element?(view, "##{card}-unarchive")
+
+    view |> element("##{card}-unarchive") |> render_click()
+    assert_push_event(view, "tasks:acted", %{card: ^card, button: "archive"})
+    assert has_element?(view, "#tasks-action-status", "Unarchived fix-login.")
+  end
+
+  test "a second tap on the swapped button is ignored for a moment", %{conn: conn} do
+    Application.put_env(:joseph, :card_action_bounce_ms, 60_000)
+    on_exit(fn -> Application.put_env(:joseph, :card_action_bounce_ms, 0) end)
+
+    task = finished("fix-login")
+    other = finished("other")
+    {:ok, view, _html} = live(conn, ~p"/?archived=1")
+
+    view |> element("#task-#{task.id}-archive") |> render_click()
+    view |> element("#task-#{task.id}-unarchive") |> render_click()
+    assert %{status: "archived"} = Sessions.get_session(task.id)
+
+    # Another card's button is not held up.
+    view |> element("#task-#{other.id}-archive") |> render_click()
+    assert %{status: "archived"} = Sessions.get_session(other.id)
+  end
+
+  test "an archived card says when its files go, and when they have gone", %{conn: conn} do
+    {:ok, 7} = Preferences.put_archive_days(7)
+    task = finished("fix-login")
+    {:ok, _} = Sessions.archive(task.id)
+
+    {:ok, view, _html} = live(conn, ~p"/?archived=1")
+    card = "#task-#{task.id}"
+    assert has_element?(view, "#{card}-files", "Files kept until")
+    assert has_element?(view, "#{card}-files-due")
+
+    later = DateTime.add(DateTime.utc_now(), 8, :day)
+    assert Cleanup.sweep(later) == [task.id]
+    assert has_element?(view, "#{card}-files", "Files removed")
+
+    # Back out of the archive, the line goes.
+    view |> element("#{card}-unarchive") |> render_click()
+    refute has_element?(view, "#{card}-files")
+  end
+
+  test "a task unarchived elsewhere is put right on a later page of archived tasks",
+       %{conn: conn} do
+    oldest = finished("oldest")
+    for n <- 1..21, do: finished("filler #{n}")
+    {:ok, _} = Sessions.archive(oldest.id)
+
+    {:ok, view, _html} = live(conn, ~p"/?page=2&archived=1")
+    assert has_element?(view, "#task-#{oldest.id}-unarchive")
+
+    {:ok, _} = Sessions.unarchive(oldest.id)
+    assert has_element?(view, "#task-#{oldest.id}", "completed")
+    assert has_element?(view, "#task-#{oldest.id}-archive")
+    refute has_element?(view, "#task-#{oldest.id}-unarchive")
+    assert has_element?(view, "#tasks-range", "Page 2 of 2")
+  end
+
+  test "the session page refuses in words too", %{conn: conn} do
+    task = finished("fix-login")
+    {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
+
+    render_hook(view, "cancel", %{})
+    assert flash_error(view) =~ "A task that is completed cannot be cancelled."
+    refute flash_error(view) =~ "invalid_transition"
+  end
+end

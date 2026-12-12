@@ -302,17 +302,28 @@ defmodule Joseph.Sessions do
   @doc "Cancels a session and every input still in its queue."
   def cancel(session_id, meta \\ %{}), do: call(session_id, {:cancel, meta})
 
-  @doc "Archives a completed, failed or cancelled session."
-  def archive(session_id, meta \\ %{}), do: call(session_id, {:archive, meta})
+  @doc """
+  Archives a completed, failed or cancelled session. Its agent is stopped
+  and the files written for its harness go at once. What it worked in is
+  kept for the grace period and then removed: see
+  `Joseph.Sessions.Cleanup`.
+  """
+  def archive(session_id, meta \\ %{}) do
+    with {:ok, session} <- call(session_id, {:archive, meta}) do
+      Joseph.Sessions.Cleanup.after_archive(session.id)
+      {:ok, session}
+    end
+  end
 
   @doc """
   Takes a session out of the archive, back to the status it was archived
   from: `completed`, `failed` or `cancelled`. Its log and its files area
-  were kept and are there as before, but what archiving removed from disk
-  is not put back: the workspace, unless another session still used it or
-  it was a named workspace or the direct lane's checkout, and the harness's
-  runtime files. A session that is not archived but closed is left as it
-  is; any other is refused.
+  are there as before. Within the grace period after the archive its
+  workspace is too, and nothing of it is removed later. After that what
+  was removed stays removed: the workspace, unless another session still
+  used it or it was a named workspace or the direct lane's checkout. The
+  files written for its harness are always gone. A session that is not
+  archived but closed is left as it is; any other is refused.
   """
   def unarchive(session_id, meta \\ %{}), do: call(session_id, {:unarchive, meta})
 
@@ -556,17 +567,36 @@ defmodule Joseph.Sessions do
 
   # A process that has just died can still be in the registry for a moment.
   # `:noproc` means the message was never delivered, so trying again is safe.
+  # So does a `:normal` stop while the message waited in the mailbox: the
+  # process only stops so after answering the call it handled, as an
+  # archived session's does, so a call that saw it stop unanswered was
+  # never handled. It is sent again to a new process, which reads the
+  # session as it is now. Any other exit, a crash or a time-out, is not
+  # caught, since the call may have been handled.
   defp call(session_id, message, timeout \\ 5_000, attempts \\ 5) do
     with {:ok, _pid} <- ensure_started(session_id) do
       try do
         GenServer.call(Server.via(session_id), message, timeout)
       catch
-        :exit, {:noproc, _} when attempts > 1 ->
-          Process.sleep(10)
-          call(session_id, message, timeout, attempts - 1)
+        :exit, {reason, {GenServer, :call, _}} = exit ->
+          cond do
+            not stopped_unanswered?(reason) ->
+              :erlang.raise(:exit, exit, __STACKTRACE__)
+
+            attempts > 1 ->
+              Process.sleep(10)
+              call(session_id, message, timeout, attempts - 1)
+
+            true ->
+              {:error, :unavailable}
+          end
       end
     end
   end
+
+  defp stopped_unanswered?(:noproc), do: true
+  defp stopped_unanswered?(:normal), do: true
+  defp stopped_unanswered?(_reason), do: false
 
   defp topic(session_id), do: "session:" <> session_id
 end

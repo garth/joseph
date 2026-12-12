@@ -40,6 +40,7 @@ defmodule JosephWeb.DashboardLive do
   alias Joseph.Sessions.Session
   alias Joseph.Tasks
   alias Joseph.Workspaces
+  alias Joseph.Workspaces.Workspace
   alias JosephWeb.AttachmentUploads
 
   @impl true
@@ -58,6 +59,8 @@ defmodule JosephWeb.DashboardLive do
       |> assign(:filter, nil)
       |> assign(:hidden_count, 0)
       |> assign(:filter_status, "")
+      |> assign(:task_action_status, "")
+      |> assign(:last_card_action, nil)
       |> stream_configure(:tasks, dom_id: &("task-" <> &1.session.id))
       |> stream_configure(:waiting, dom_id: &("waiting-" <> &1.session.id))
       |> stream(:messages, [])
@@ -585,7 +588,11 @@ defmodule JosephWeb.DashboardLive do
                 data-open={@search_open? && "true"}
                 class="group/search glass flex min-h-13 items-center gap-0.5 rounded-2xl py-1 pl-4 pr-1.5 data-[open]:pl-1.5"
               >
-                <h2 class="flex flex-1 items-center gap-2 text-xs font-bold uppercase tracking-wider text-ink-muted group-data-[open]/search:hidden">
+                <h2
+                  id="tasks-heading"
+                  tabindex="-1"
+                  class="flex flex-1 items-center gap-2 text-xs font-bold uppercase tracking-wider text-ink-muted outline-none group-data-[open]/search:hidden"
+                >
                   Tasks <span id="task-count" class="tabular-nums">{@task_count}</span>
                 </h2>
                 <button
@@ -707,6 +714,10 @@ defmodule JosephWeb.DashboardLive do
                 <.icon name="hero-arrow-up-mini" class="size-4" />
                 {new_tasks_label(@new_count)}
               </.link>
+              <%!-- What an archive or unarchive from a card did, read out. --%>
+              <p id="tasks-action-status" role="status" class="sr-only">
+                {@task_action_status}
+              </p>
               <%!-- What a search found, read out as it changes. --%>
               <p id="tasks-search-status" role="status" class="sr-only">
                 {search_status(@search, @listed_count)}
@@ -1002,6 +1013,7 @@ defmodule JosephWeb.DashboardLive do
     ~H"""
     <div
       id={@id}
+      data-task-card
       data-project={@task.project}
       title={project_title(@task.project)}
       style={project_bar_style(@task.project)}
@@ -1087,6 +1099,22 @@ defmodule JosephWeb.DashboardLive do
           <.icon name="hero-cpu-chip-mini" class="mt-px size-3.5 shrink-0" />
           <span class="min-w-0 break-words">{short_settings_label(@task.session)}</span>
         </p>
+        <%!-- An archived task's files are kept for a while, and then go. --%>
+        <p
+          :if={@task.files}
+          id={"#{@id}-files"}
+          class="mt-1 flex items-center gap-1.5 text-xs text-ink-muted"
+        >
+          <.icon name="hero-trash-mini" class="size-3.5 shrink-0" />
+          <%= case @task.files do %>
+            <% {:kept, due} -> %>
+              <span>Files kept until <.clock id={"#{@id}-files-due"} at={due} /></span>
+            <% :removing -> %>
+              <span>Files being removed</span>
+            <% :removed -> %>
+              <span>Files removed</span>
+          <% end %>
+        </p>
         <%!-- What the worker last said of its progress, while the task is open. --%>
         <.progress_note :if={@task.note} id={"#{@id}-note"} note={@task.note} clamp class="mt-1" />
         <%!-- A task in a turn that has said nothing of its progress for a while. --%>
@@ -1120,8 +1148,10 @@ defmodule JosephWeb.DashboardLive do
           :if={@action}
           id={"#{@id}-#{@action}"}
           type="button"
-          phx-click={@action}
-          phx-value-id={@task.session.id}
+          phx-click={
+            JS.dispatch("joseph:card-action")
+            |> JS.push(@action, value: %{id: @task.session.id})
+          }
           aria-label={archive_label(@action, @task.session)}
           title={if @action == "archive", do: "Archive task", else: "Unarchive task"}
           class={[
@@ -1145,6 +1175,53 @@ defmodule JosephWeb.DashboardLive do
       </p>
     </div>
     """
+  end
+
+  # How long a tap on the button that just took the place of the one
+  # pressed is ignored. Tests set it to 0 unless they test it.
+  defp bounced?({id, done, at}, id, action) when done != action,
+    do:
+      System.monotonic_time(:millisecond) - at <
+        Application.get_env(:joseph, :card_action_bounce_ms, 1_000)
+
+  defp bounced?(_last, _id, _action), do: false
+
+  defp card_action(socket, action, id, meta) do
+    result =
+      case Sessions.get_session(id) do
+        %Session{kind: kind} when kind != "coordinator" ->
+          try do
+            if action == "archive",
+              do: Sessions.archive(id, meta),
+              else: Sessions.unarchive(id, meta)
+          catch
+            :exit, _reason -> {:error, :unavailable}
+          end
+
+        _ ->
+          {:error, :not_found}
+      end
+
+    case result do
+      {:ok, session} ->
+        name = session.name || "Untitled task"
+        done = if action == "archive", do: "Archived", else: "Unarchived"
+
+        socket
+        |> task_event(%{
+          type: "status_changed",
+          session_id: id,
+          payload: %{from: if(action == "unarchive", do: "archived"), to: session.status}
+        })
+        |> assign(:task_action_status, "#{done} #{name}.")
+        |> push_event("tasks:acted", %{
+          card: "task-" <> id,
+          button: archive_action(session)
+        })
+
+      {:error, reason} ->
+        put_flash(socket, :error, archive_failure(action, reason))
+    end
   end
 
   # What the button under a card's session link does: a finished task can
@@ -1309,35 +1386,34 @@ defmodule JosephWeb.DashboardLive do
     end
   end
 
+  # The buttons on a finished or archived task's card. The card is put
+  # right here, with what the session broadcasts doing the same again
+  # later, so that the focus can move once the page shows the change. A
+  # second tap that lands on the button that took the first one's place
+  # within a moment is taken as part of the first, not as an undo.
+  def handle_event(action, %{"id" => id}, socket)
+      when action in ["archive", "unarchive"] and is_binary(id) do
+    if bounced?(socket.assigns.last_card_action, id, action) do
+      {:noreply, socket}
+    else
+      device = socket.assigns.current_device.id
+      meta = %{sender: "user", device: device, idempotency_key: "#{action}:#{id}"}
+
+      socket =
+        socket
+        |> assign(:last_card_action, {id, action, System.monotonic_time(:millisecond)})
+        |> card_action(action, id, meta)
+
+      {:noreply, socket}
+    end
+  end
+
+  def handle_event(action, _params, socket) when action in ["archive", "unarchive"],
+    do: {:noreply, put_flash(socket, :error, archive_failure(action, :not_found))}
+
   # The search box sends its text a moment after the typing stops. A new
   # search starts at the first page, and replaces the address rather than
   # adding to the history, so the back button does not step through it.
-  # The buttons on a finished or archived task's card. The card is put
-  # right by the status change the session broadcasts.
-  def handle_event(action, %{"id" => id}, socket) when action in ["archive", "unarchive"] do
-    device = socket.assigns.current_device.id
-    meta = %{sender: "user", device: device, idempotency_key: "#{action}:#{id}"}
-
-    result =
-      case Sessions.get_session(id) do
-        %Session{kind: kind} when kind != "coordinator" ->
-          if action == "archive",
-            do: Sessions.archive(id, meta),
-            else: Sessions.unarchive(id, meta)
-
-        _ ->
-          {:error, :not_found}
-      end
-
-    socket =
-      case result do
-        {:ok, _session} -> socket
-        {:error, reason} -> put_flash(socket, :error, "That did not work: #{inspect(reason)}")
-      end
-
-    {:noreply, socket}
-  end
-
   def handle_event("search", %{"search" => %{"text" => text}}, socket) do
     search = search_text(text)
     socket = assign(socket, :search_open?, true)
@@ -1501,7 +1577,8 @@ defmodule JosephWeb.DashboardLive do
 
   # The events that change what a task's card shows.
   @task_events ~w(session_created status_changed settings_in_use pr_recorded
-                  stopped_without_report stalled stall_over turn_failed blocked progress)
+                  stopped_without_report stalled stall_over turn_failed blocked progress
+                  files_removed)
 
   defp task_event(socket, %{type: type} = event) when type in @task_events do
     case Sessions.get_session(event.session_id) do
@@ -1839,9 +1916,29 @@ defmodule JosephWeb.DashboardLive do
       note: if(progress_note?(session, note), do: note),
       quiet_since: quiet_since(session, note, turn_began),
       active?: active?,
+      files: files(session, workspace),
       filter_path: tasks_path(page, archived?, search, if(active?, do: nil, else: session.id))
     }
   end
+
+  # What has become of an archived task's files: kept until a time, on
+  # their way, or gone. Nothing is said of a named workspace or the direct
+  # lane's checkout, which an archive never removes, nor of a task that is
+  # not archived.
+  defp files(%Session{status: "archived"}, %Workspace{type: "named"}), do: nil
+  defp files(%Session{status: "archived"}, %Workspace{lane: "direct"}), do: nil
+
+  defp files(%Session{status: "archived"} = session, _workspace) do
+    case Joseph.Sessions.Cleanup.removal_due(session) do
+      nil ->
+        :removed
+
+      due ->
+        if DateTime.compare(due, DateTime.utc_now()) == :gt, do: {:kept, due}, else: :removing
+    end
+  end
+
+  defp files(_session, _workspace), do: nil
 
   defp message_form, do: to_form(%{"body" => ""}, as: :message)
 

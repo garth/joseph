@@ -90,7 +90,7 @@ defmodule Joseph.WorkspacesTest do
       refute File.exists?(workspace.path)
       refute File.exists?(runtime)
       assert Workspaces.get(workspace.id).removed_at
-      assert List.last(types(task)) == "workspace_removed"
+      assert Enum.take(types(task), -2) == ["workspace_removed", "files_removed"]
       assert last_event(task, "workspace_removed").payload["path"] == workspace.path
     end
 
@@ -182,7 +182,7 @@ defmodule Joseph.WorkspacesTest do
 
       finish_and_archive(coordinator, second)
       refute File.exists?(path)
-      assert List.last(types(second)) == "workspace_removed"
+      assert Enum.take(types(second), -2) == ["workspace_removed", "files_removed"]
       assert git!(source, ["branch", "--list", "one"]) =~ "one"
 
       # The branch can be worked on again, in a new worktree.

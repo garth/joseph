@@ -6,8 +6,10 @@ defmodule Joseph.Workspaces do
   There are four types:
 
     * `scratch` is an empty directory under the scratch location. It is
-      removed when the last session that used it is archived, or once
-      every session that used it has been finished for `ttl` seconds.
+      removed when the last session that used it has been archived for
+      the grace period (`Joseph.Sessions.Cleanup`), or once every session
+      that used it has been finished for `ttl` seconds and none is in
+      that grace period.
     * `repo` is a place to work on a repository listed under
       `config :joseph, :repos`: a map of name to the path of a checkout,
       or to a map with `:path` and `:mode`. Listing a repository also lets
@@ -16,7 +18,9 @@ defmodule Joseph.Workspaces do
 
         * the branch lane is a git worktree of the listed checkout, on a
           branch of its own. It is removed when the last session that
-          used it is archived. The branch stays.
+          used it has been archived for the grace period. The branch
+          stays. A new task on the same branch while the worktree is still
+          there works in that worktree.
         * the direct lane is the repository's default branch, in a clone
           that Joseph makes and keeps at `<workspaces>/<name>/direct`.
           There is one for each repository and it is never removed, so
@@ -34,7 +38,8 @@ defmodule Joseph.Workspaces do
       area into one.
     * `none` is no directory at all, for a task that only uses tools. Its
       agent still has to start somewhere, so it gets an empty directory
-      that is removed when the task is archived.
+      that is removed when the task has been archived for the grace
+      period.
 
   A repository's branch has one live worktree at a time, and a name has
   one named workspace, so asking for a `repo` or `named` workspace that
@@ -303,8 +308,10 @@ defmodule Joseph.Workspaces do
   def web_address(_url), do: nil
 
   @doc """
-  Removes the workspace's directory unless a session that is not archived
-  still refers to it.
+  Removes the workspace's directory unless a session still uses it: one
+  that is not archived, or an archived one whose files are kept for the
+  grace period after its archive (`cleaned_up_at` not yet set; see
+  `Joseph.Sessions.Cleanup`).
 
   Returns `{:removed, workspace}`, or `{:kept, reason}` when the directory
   is left alone. A worktree with changes that are not committed is kept,
@@ -321,7 +328,9 @@ defmodule Joseph.Workspaces do
   def release(%Workspace{} = workspace) do
     in_use? =
       Repo.exists?(
-        from s in Session, where: s.workspace_id == ^workspace.id and s.status != "archived"
+        from s in Session,
+          where: s.workspace_id == ^workspace.id,
+          where: s.status != "archived" or is_nil(s.cleaned_up_at)
       )
 
     if in_use?, do: {:kept, :in_use}, else: remove(workspace)
@@ -382,7 +391,9 @@ defmodule Joseph.Workspaces do
   defp expired?(%Workspace{} = workspace, now) do
     sessions = Repo.all(from s in Session, where: s.workspace_id == ^workspace.id)
 
-    if Enum.all?(sessions, &Session.closed?/1) do
+    # An archived session keeps its files for the grace period, which the
+    # scratch area's own time does not cut short.
+    if Enum.all?(sessions, &(Session.closed?(&1) and not keeping?(&1))) do
       last_used =
         sessions
         |> Enum.map(& &1.updated_at)
@@ -393,6 +404,9 @@ defmodule Joseph.Workspaces do
       false
     end
   end
+
+  defp keeping?(%Session{status: "archived", cleaned_up_at: nil}), do: true
+  defp keeping?(_session), do: false
 
   defp note_removal(workspace, reason),
     do: note(workspace, "workspace_removed", %{reason: reason})

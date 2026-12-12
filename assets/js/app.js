@@ -69,6 +69,41 @@ window.addEventListener("joseph:task-filtered", () => {
   frame(() => frame(() => frame(() => document.getElementById("messages")?.focus())))
 })
 
+// A task's card was archived or unarchived from its own button. Its
+// neighbours are noted at the click, since the card may leave the list.
+// Once the page shows the change, the focus goes to the button that took
+// the pressed one's place, or the card's session link, or failing those
+// the card that came after it (or before it), or the list's heading.
+let cardAction = null
+window.addEventListener("joseph:card-action", (event) => {
+  const card = event.target.closest("[data-task-card]")
+  if (!card) return
+  const sibling = (el, step) => {
+    let next = el[step]
+    while (next && !next.hasAttribute("data-task-card")) next = next[step]
+    return next?.id
+  }
+  cardAction = {
+    id: card.id,
+    next: sibling(card, "nextElementSibling"),
+    previous: sibling(card, "previousElementSibling"),
+  }
+})
+window.addEventListener("phx:tasks:acted", ({detail}) => {
+  const noted = cardAction?.id === detail.card ? cardAction : {id: detail.card}
+  cardAction = null
+  const byId = (id) => id && document.getElementById(id)
+  window.requestAnimationFrame(() => {
+    const target =
+      (detail.button && byId(`${detail.card}-${detail.button}`)) ||
+      byId(`${detail.card}-session`) ||
+      byId(noted.next && `${noted.next}-link`) ||
+      byId(noted.previous && `${noted.previous}-link`) ||
+      byId("tasks-heading")
+    target?.focus()
+  })
+})
+
 // Keep every page above the on-screen keyboard.
 watchViewport()
 watchAndroid()
