@@ -22,7 +22,7 @@ defmodule Joseph.Harness.Copilot.TrustTest do
     }
     """)
 
-    assert :ok = Trust.ensure("/var/lib/joseph/workspaces", file)
+    assert :ok = Trust.ensure("/var/lib/joseph/workspaces/task", file)
     text = File.read!(file)
 
     assert text =~
@@ -30,13 +30,17 @@ defmodule Joseph.Harness.Copilot.TrustTest do
 
     config = text |> String.split("\n") |> Enum.drop(2) |> Enum.join("\n") |> Jason.decode!()
     assert config["firstLaunchAt"] == "2026-12-12T00:01:58.602Z"
-    assert config["trustedFolders"] == ["/home/someone/project", "/var/lib/joseph/workspaces"]
+
+    assert config["trustedFolders"] == [
+             "/home/someone/project",
+             "/var/lib/joseph/workspaces/task"
+           ]
 
     # The owner alone may read it.
     assert Bitwise.band(File.stat!(file).mode, 0o077) == 0
   end
 
-  test "writes nothing when the folder or a parent is trusted already", %{config: file} do
+  test "writes nothing when a person trusted the folder or a parent already", %{config: file} do
     File.write!(file, ~s({"trustedFolders": ["/var/lib/joseph"]}))
     before = File.stat!(file, time: :posix)
 
@@ -57,6 +61,56 @@ defmodule Joseph.Harness.Copilot.TrustTest do
   test "makes the file when there is none", %{config: file} do
     assert :ok = Trust.ensure("/srv/scratch", file)
     assert Jason.decode!(File.read!(file)) == %{"trustedFolders" => ["/srv/scratch"]}
+  end
+
+  test "takes out the folders an earlier version trusted, and trusts the task's own", %{
+    config: file
+  } do
+    File.write!(file, ~s({"trustedFolders": ["/home/someone", "/var/lib/joseph/workspaces/"]}))
+
+    assert :ok =
+             Trust.ensure("/var/lib/joseph/workspaces/repo/task", file,
+               revoke: ["/var/lib/joseph/workspaces", "/var/lib/joseph/scratch"]
+             )
+
+    assert Jason.decode!(File.read!(file))["trustedFolders"] == [
+             "/home/someone",
+             "/var/lib/joseph/workspaces/repo/task"
+           ]
+  end
+
+  test "release takes the task's own folder out and leaves the rest", %{config: file} do
+    File.write!(file, ~s({"trustedFolders": ["/home/someone", "/srv/task", "/srv/task-2"]}))
+
+    assert :ok = Trust.release("/srv/task/", file)
+    assert Jason.decode!(File.read!(file))["trustedFolders"] == ["/home/someone", "/srv/task-2"]
+
+    # Nothing to take out: the file is not written.
+    before = File.read!(file)
+    assert :ok = Trust.release("/srv/other", file)
+    assert File.read!(file) == before
+
+    # A folder above it, which a person trusted, stays.
+    assert :ok = Trust.release("/home/someone/project", file)
+    assert File.read!(file) == before
+  end
+
+  test "changes made at the same time are all kept", %{config: file} do
+    File.write!(file, ~s({"firstLaunchAt": "x", "trustedFolders": []}))
+
+    1..12
+    |> Enum.map(fn n -> Task.async(fn -> Trust.ensure("/srv/task-#{n}", file) end) end)
+    |> Enum.each(&assert(Task.await(&1) == :ok))
+
+    config = Jason.decode!(File.read!(file))
+    assert config["firstLaunchAt"] == "x"
+    assert Enum.sort(config["trustedFolders"]) == Enum.sort(for n <- 1..12, do: "/srv/task-#{n}")
+
+    1..12
+    |> Enum.map(fn n -> Task.async(fn -> Trust.release("/srv/task-#{n}", file) end) end)
+    |> Enum.each(&assert(Task.await(&1) == :ok))
+
+    assert Jason.decode!(File.read!(file))["trustedFolders"] == []
   end
 
   test "leaves a file it cannot read alone", %{config: file} do

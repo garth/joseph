@@ -276,6 +276,101 @@ defmodule Joseph.PermissionsTest do
     assert_received {:harness, :answer_prompt, ^session_id, {_request, %{"behavior" => "allow"}}}
   end
 
+  describe "a prompt on the screen" do
+    @screen %{
+      "tool_name" => "Permission needed",
+      "tool_input" => %{"message" => "Path permission needed: /etc/hostname"},
+      "screen" => true
+    }
+
+    setup do
+      on_exit(fn -> Fake.prompt_error(nil) end)
+    end
+
+    test "is answered only once the answer is typed there" do
+      session = working_session()
+      {task, request} = ask(session, @screen)
+
+      Fake.prompt_error(:tmux_failed)
+
+      assert {:error, {:not_delivered, :tmux_failed}} =
+               Sessions.answer_permission(session.id, request, :allow)
+
+      # Still open, and nothing recorded as answered.
+      assert [%{seq: ^request}] = Sessions.pending_permissions(session.id)
+      refute "permission_answered" in types(session)
+      assert status(session) == "waiting_input"
+      assert Task.yield(task, 20) == nil
+
+      Fake.prompt_error(nil)
+      assert :ok = Sessions.answer_permission(session.id, request, :allow)
+      assert Task.await(task) == {:ok, %{behavior: "allow"}}
+      assert "permission_answered" in types(session)
+    end
+
+    test "that has gone from the screen is closed, not answered" do
+      session = working_session()
+      {task, request} = ask(session, @screen)
+
+      Fake.prompt_error(:no_prompt)
+
+      assert {:error, :prompt_gone} = Sessions.answer_permission(session.id, request, :allow)
+      assert Task.await(task) == {:error, :expired}
+      assert Sessions.pending_permissions(session.id) == []
+      refute "permission_answered" in types(session)
+      assert status(session) == "running"
+
+      assert %{payload: %{"request" => ^request, "reason" => "prompt_gone"}} =
+               Enum.find(Sessions.list_events(session.id), &(&1.type == "permission_expired"))
+    end
+
+    test "nobody decides in time is refused on the screen" do
+      Application.put_env(:joseph, :permission_timeout, 50)
+      session = working_session()
+      session_id = session.id
+
+      assert Sessions.request_permission(session.id, @screen) == {:error, :expired}
+
+      assert_received {:harness, :answer_prompt, ^session_id,
+                       {%{"screen" => true}, %{"behavior" => "deny"}}}
+
+      assert %{payload: %{"reason" => "timeout", "screen" => "refused"}} =
+               Enum.find(Sessions.list_events(session.id), &(&1.type == "permission_expired"))
+    end
+
+    test "stays open across a restart, and is answered on the screen after it" do
+      session = working_session()
+      {task, request} = ask(session, @screen)
+      {_other_task, other} = ask(session)
+
+      pid = GenServer.whereis(Server.via(session.id))
+      ref = Process.monitor(pid)
+      Process.exit(pid, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
+      assert Task.await(task) == {:error, :expired}
+
+      # The request for the screen is open again; the other has expired.
+      assert [%{seq: ^request}] =
+               wait_for(fn ->
+                 pending = Sessions.pending_permissions(session.id)
+                 if "permission_expired" in types(session), do: pending
+               end)
+
+      assert status(session) == "waiting_input"
+
+      assert %{payload: %{"request" => ^other, "reason" => "server_restarted"}} =
+               Enum.find(Sessions.list_events(session.id), &(&1.type == "permission_expired"))
+
+      assert :ok = Sessions.answer_permission(session.id, request, :allow)
+      session_id = session.id
+
+      assert_received {:harness, :answer_prompt, ^session_id,
+                       {_request, %{"behavior" => "allow"}}}
+
+      assert status(session) == "running"
+    end
+  end
+
   test "an expired request is an error over MCP" do
     Application.put_env(:joseph, :permission_timeout, 50)
     session = working_session()

@@ -736,9 +736,21 @@ defmodule JosephWeb.JosephComponents do
     meta = %{sender: "user", device: device.id}
 
     case Joseph.Sessions.answer_permission(session_id, String.to_integer(request), answer, meta) do
-      :ok -> :ok
-      {:error, :not_pending} -> {:error, "That request has already been settled."}
-      {:error, _} -> {:error, "The request could not be answered."}
+      :ok ->
+        :ok
+
+      {:error, :not_pending} ->
+        {:error, "That request has already been settled."}
+
+      {:error, :prompt_gone} ->
+        {:error, "The prompt is no longer on the agent's screen."}
+
+      {:error, {:not_delivered, _}} ->
+        {:error,
+         "The answer could not be typed into the agent's terminal. Try again, or answer it there."}
+
+      {:error, _} ->
+        {:error, "The request could not be answered."}
     end
   end
 end

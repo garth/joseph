@@ -84,6 +84,94 @@ defmodule Joseph.Harness.Copilot.Screen do
     end
   end
 
+  @option ~r/^(❯\s*)?(\d+)\.\s+(.*\S)\s*$/u
+
+  @doc """
+  The approval dialog at the bottom of the screen, read from the dialog's
+  own box and nothing else on the screen, or `nil` when there is none:
+
+    * `:title`, its first line, such as "Allow path access"
+    * `:subject`, the text of the one box inside the dialog, which holds
+      what it asks about (a path, with `->` and where it leads for a
+      link), its lines joined as they wrap. `nil` when the dialog has no
+      box inside it, or more than one
+    * `:options`, its numbered answers as `{number, label}`
+    * `:chosen`, the answer that is marked, as `{number, label}`
+  """
+  def approval(screen) when is_binary(screen) do
+    lines = screen |> String.split("\n") |> Enum.map(&(&1 |> plain() |> String.trim()))
+
+    with :dialog <- state(screen),
+         chosen when is_integer(chosen) <- Enum.find_index(lines, &(&1 =~ @chosen)),
+         top when is_integer(top) <- border_above(lines, chosen),
+         bottom when is_integer(bottom) <- border_below(lines, chosen) do
+      body = lines |> Enum.slice((top + 1)..(bottom - 1)//1) |> Enum.map(&strip_border/1)
+
+      options =
+        for line <- body, [_, mark, n, label] <- [Regex.run(@option, line)], do: {mark, n, label}
+
+      %{
+        title: body |> Enum.reject(&(&1 == "")) |> List.first(),
+        subject: inner_box(body),
+        options: for({_mark, n, label} <- options, do: {String.to_integer(n), label}),
+        chosen:
+          Enum.find_value(options, fn {mark, n, label} ->
+            if mark != "", do: {String.to_integer(n), label}
+          end)
+      }
+    else
+      _ -> nil
+    end
+  end
+
+  # The dialog's own borders: the nearest line above (or below) the marked
+  # answer that begins a box, and not one drawn inside the dialog.
+  defp border_above(lines, index) do
+    lines
+    |> Enum.take(index)
+    |> Enum.with_index()
+    |> Enum.reverse()
+    |> Enum.find_value(fn {line, i} -> if String.starts_with?(line, "╭"), do: i end)
+  end
+
+  defp border_below(lines, index) do
+    lines
+    |> Enum.with_index()
+    |> Enum.drop(index + 1)
+    |> Enum.find_value(fn {line, i} -> if String.starts_with?(line, "╰"), do: i end)
+  end
+
+  # A line of the dialog without the dialog's own border on either side.
+  defp strip_border(line) do
+    line
+    |> String.replace(~r/^│/u, "")
+    |> String.replace(~r/│$/u, "")
+    |> String.trim()
+  end
+
+  # The text of the one box inside the dialog, its lines joined.
+  defp inner_box(body) do
+    boxes =
+      body
+      |> Enum.chunk_while(
+        nil,
+        fn line, box ->
+          cond do
+            is_nil(box) and String.starts_with?(line, "╭") -> {:cont, []}
+            is_nil(box) -> {:cont, nil}
+            String.starts_with?(line, "╰") -> {:cont, Enum.reverse(box), nil}
+            true -> {:cont, [strip_border(line) | box]}
+          end
+        end,
+        fn _box -> {:cont, nil} end
+      )
+
+    case boxes do
+      [box] -> Enum.join(box)
+      _ -> nil
+    end
+  end
+
   defp first_option(lines, chosen) do
     lines
     |> Enum.take(chosen + 1)

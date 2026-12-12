@@ -102,6 +102,138 @@ defmodule Joseph.Harness.Copilot.TranscriptTest do
     assert Copilot.signal(running, "turn_ended", %{"a" => 1}) == {:ok, "turn_ended", %{"a" => 1}}
   end
 
+  defp write_log(home, lines) do
+    dir = Path.join([home, "session-state", @id])
+    File.mkdir_p!(dir)
+    File.write!(Path.join(dir, "events.jsonl"), Enum.map(lines, &[&1, "\n"]))
+  end
+
+  defp event(type, data, at \\ "2026-12-12T10:00:00.000Z"),
+    do: Jason.encode!(%{type: type, data: data, id: "x", timestamp: at})
+
+  test "the last reply is found however much the turn wrote after it",
+       %{home: home, session: session} do
+    write_log(home, [
+      event("user.message", %{content: "Go."}),
+      event("assistant.message", %{content: "Here is the answer."}),
+      # A tool's result far longer than the part of the log read before.
+      event("tool.execution_complete", %{toolCallId: "c", result: String.duplicate("x", 800_000)}),
+      event("assistant.message", %{content: nil, model: "m"})
+    ])
+
+    assert Transcript.last_message(session) == "Here is the answer."
+  end
+
+  test "a line that starts exactly where the part read begins is kept",
+       %{home: home, session: session} do
+    reply = event("assistant.message", %{content: "Hi.", model: "model-at-the-edge"})
+    filler = event("tool.execution_complete", %{toolCallId: "c", result: ""})
+    # The reply and what follows it fill the last 512 KiB exactly.
+    pad = 512 * 1024 - byte_size(reply) - 2 - byte_size(filler)
+
+    filler =
+      event("tool.execution_complete", %{toolCallId: "c", result: String.duplicate("y", pad)})
+
+    assert byte_size(reply) + byte_size(filler) + 2 == 512 * 1024
+
+    write_log(home, [event("user.message", %{content: "Go."}), reply, filler])
+    assert Transcript.in_use(session) == %{model: "model-at-the-edge"}
+  end
+
+  test "a failed turn says when the turn before it ended", %{home: home, session: session} do
+    write_log(home, [
+      event("user.message", %{content: "One."}, "2026-12-12T10:00:00.000Z"),
+      event("hook.start", %{hookType: "agentStop"}, "2026-12-12T10:00:10.000Z"),
+      event("user.message", %{content: "Two."}, "2026-12-12T10:00:20.000Z"),
+      event("session.error", %{errorType: "query", message: "Down."}, "2026-12-12T10:00:59.000Z")
+    ])
+
+    assert {:failed, %{error: "query", message: "Down.", since: since}} =
+             Transcript.turn_outcome(session)
+
+    assert since == ~U[2026-12-12 10:00:10.000Z]
+
+    running = %{session | status: "running"}
+    at = fn text -> text |> DateTime.from_iso8601() |> elem(1) |> DateTime.to_unix() end
+
+    # A request that failed in the first turn, whose signal comes late.
+    assert Copilot.signal(running, "model_failed", %{"joseph_at" => at.("2026-12-12T10:00:05Z")}) ==
+             :ignore
+
+    assert {:ok, "turn_failed", %{"message" => "Down."}} =
+             Copilot.signal(running, "model_failed", %{
+               "joseph_at" => at.("2026-12-12T10:00:31Z"),
+               "hook" => %{"errorContext" => "model_call"}
+             })
+  end
+
+  test "a failed request is looked at again for long enough for Copilot to give up" do
+    # In the fixture Copilot gave up 28 seconds after the first failed try.
+    [hook, error] =
+      "test/support/fixtures/copilot/failed.jsonl"
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> Enum.map(&Jason.decode!/1)
+      |> Enum.filter(&(&1["type"] in ["hook.start", "session.error"]))
+      |> Enum.map(fn %{"timestamp" => at} -> at |> DateTime.from_iso8601() |> elem(1) end)
+
+    gap = DateTime.diff(error, hook)
+    assert gap == 28
+    checks = Copilot.failed_checks()
+    assert Enum.any?(checks, &(&1 > gap + 5))
+    assert List.last(checks) >= 600
+  end
+
+  test "the script for a failed request sends the time it ran with the hook's input" do
+    dir = Path.join(System.tmp_dir!(), "joseph-failed-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+
+    cli = Path.join(dir, "joseph")
+    File.write!(cli, "#!/bin/sh\ncat >> '#{dir}/signals'\necho >> '#{dir}/signals'\n")
+    File.chmod!(cli, 0o755)
+
+    script = Path.join(dir, "model-failed.sh")
+
+    File.write!(
+      script,
+      cli |> Copilot.failed_hook_script() |> String.replace(~r/sleep \d+/, "sleep 0")
+    )
+
+    input = ~s({"errorContext":"model_call","error":{"message":"Down."}})
+    before = System.os_time(:second)
+    {_, 0} = System.cmd("sh", ["-c", "printf '%s' \"$1\" | sh \"$2\"", "sh", input, script])
+
+    lines =
+      Enum.find_value(1..100, fn _ ->
+        Process.sleep(20)
+
+        case File.read(Path.join(dir, "signals")) do
+          {:ok, text} -> if length(String.split(text, "\n", trim: true)) == 7, do: text
+          _ -> nil
+        end
+      end)
+
+    assert [first | _] = lines |> String.split("\n", trim: true) |> Enum.map(&Jason.decode!/1)
+    assert first["hook"] == Jason.decode!(input)
+    assert first["joseph_at"] >= before
+
+    # Another kind of error sends nothing.
+    File.rm!(Path.join(dir, "signals"))
+
+    {_, 0} =
+      System.cmd("sh", [
+        "-c",
+        "printf '%s' \"$1\" | sh \"$2\"",
+        "sh",
+        ~s({"errorContext":"tool"}),
+        script
+      ])
+
+    Process.sleep(100)
+    refute File.exists?(Path.join(dir, "signals"))
+  end
+
   test "a limit is named as Joseph.Usage knows limits" do
     assert Transcript.failure(%{"errorType" => "rate_limit", "message" => "x"}).error ==
              "rate_limit"

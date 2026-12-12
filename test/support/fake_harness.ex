@@ -167,8 +167,13 @@ defmodule Joseph.Harness.Fake do
   def screen_tail(_session), do: config()[:screen_tail]
 
   @impl true
-  def answer_prompt(session, request, decision),
-    do: record(:answer_prompt, session, {request, decision})
+  def answer_prompt(session, request, decision) do
+    result = record(:answer_prompt, session, {request, decision})
+    if error = config()[:answer_prompt_error], do: {:error, error}, else: result
+  end
+
+  @doc "Makes `answer_prompt/3` fail with `reason` (`nil` to stop)."
+  def prompt_error(reason), do: put(:answer_prompt_error, reason)
 
   defp record(operation, session, argument) do
     if observer = config()[:observer] do

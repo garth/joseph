@@ -386,6 +386,29 @@ defmodule Joseph.Attachments do
   end
 
   @doc """
+  The folders of the files attached to the messages sent to the session
+  `session_id`, whether the user attached them there or Joseph passed
+  them on, oldest first. A harness that limits what its agent may reach
+  lets it reach these and no other uploads.
+  """
+  def folders_for(session_id) do
+    Repo.all(
+      from e in Joseph.Sessions.Event,
+        where:
+          e.session_id == ^session_id and e.type == "input_queued" and
+            fragment("json_extract(?, '$.attachments') IS NOT NULL", e.payload),
+        order_by: e.seq,
+        select: e.payload
+    )
+    |> Enum.flat_map(fn payload ->
+      for %{"id" => id} <- List.wrap(payload["attachments"]),
+          {:ok, id} <- [Ecto.UUID.cast(id)],
+          do: Path.join(root(), id)
+    end)
+    |> Enum.uniq()
+  end
+
+  @doc """
   The attachment a request for `/uploads/<id>/<name>` may be given, with
   the path of its file: `{:ok, attachment, path}` or `:error`.
 

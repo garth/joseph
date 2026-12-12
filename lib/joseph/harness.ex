@@ -37,6 +37,9 @@ defmodule Joseph.Harness do
     * `:memory` is whether Joseph's memory (`Joseph.Memory`) is on. While
       it is, an adapter turns off its harness's own memory for a
       `:coordinator`, so that Joseph has one memory, the server's
+    * `:attachments` are the folders of the files attached to messages
+      sent to the session so far (`Joseph.Attachments.folders_for/1`), for
+      an adapter that limits the folders its agent may reach
   """
   @type context :: %{
           cwd: String.t(),
@@ -46,7 +49,8 @@ defmodule Joseph.Harness do
           cli: String.t(),
           instructions: String.t(),
           role: :coordinator | :worker | :ops,
-          memory: boolean()
+          memory: boolean(),
+          attachments: [String.t()]
         }
 
   @doc "Launches the agent, with `brief` as its first message if given."
@@ -590,7 +594,8 @@ defmodule Joseph.Harness do
       cli: Application.fetch_env!(:joseph, :cli),
       instructions: instructions(session),
       role: MCP.role(session),
-      memory: Joseph.Memory.enabled?()
+      memory: Joseph.Memory.enabled?(),
+      attachments: Joseph.Attachments.folders_for(session.id)
     }
   end
 

@@ -40,25 +40,43 @@ defmodule Joseph.Harness.Copilot.Catalogue do
         models
 
       nil ->
-        store(key, fetch())
+        fetch_once(key)
     end
   end
 
   @doc "Forgets the list, so that the next call fetches it again."
   def forget, do: :persistent_term.erase({__MODULE__, :models})
 
-  defp refresh_later(key) do
-    lock = {__MODULE__, :refreshing}
+  # The first callers wait for one fetch: whoever takes the lock first
+  # fetches, and the others find the list it stored.
+  defp fetch_once(key) do
+    :global.trans(
+      {{__MODULE__, :fetch}, self()},
+      fn ->
+        case :persistent_term.get(key, nil) do
+          {_at, models, _ttl} -> models
+          nil -> store(key, fetch())
+        end
+      end,
+      [node()]
+    )
+  end
 
-    if :global.set_lock(lock, [node()], 0) do
-      Task.start(fn ->
+  # A stale list is fetched again in the background, by one process at a
+  # time: the lock is taken by the process that fetches, so a second
+  # caller meanwhile finds it held and leaves it.
+  defp refresh_later(key) do
+    Task.start(fn ->
+      lock = {{__MODULE__, :refreshing}, self()}
+
+      if :global.set_lock(lock, [node()], 0) do
         try do
           store(key, fetch())
         after
           :global.del_lock(lock, [node()])
         end
-      end)
-    end
+      end
+    end)
   end
 
   defp store(key, {:ok, models}) do
@@ -77,7 +95,7 @@ defmodule Joseph.Harness.Copilot.Catalogue do
         {:ok, parse(models)}
 
       other ->
-        Logger.warning("Copilot's model list could not be read (#{inspect(reason(other))})")
+        Logger.warning("Copilot's model list could not be read (#{reason(other)})")
         {:fallback, help_models()}
     end
   rescue
@@ -86,9 +104,19 @@ defmodule Joseph.Harness.Copilot.Catalogue do
       {:fallback, []}
   end
 
-  defp reason({:error, reason}), do: reason
-  defp reason({:ok, [{:error, message}]}), do: message
-  defp reason(_other), do: :unexpected_shape
+  # Why the list could not be read, for the log. Copilot's own message
+  # could hold anything, a token included, so it is masked and cut short.
+  @doc false
+  def reason({:error, reason}) when is_atom(reason), do: inspect(reason)
+  def reason({:error, {:exited, status}}), do: "exited with #{inspect(status)}"
+  def reason({:error, {kind, _detail}}) when is_atom(kind), do: inspect(kind)
+
+  def reason({:ok, [{:error, message}]}) when is_binary(message) do
+    masked = message |> Joseph.Transcript.redact() |> String.slice(0, 200)
+    "the server said: " <> inspect(masked)
+  end
+
+  def reason(_other), do: "unexpected answer"
 
   @doc "The models in a `models.list` answer's `models`."
   def parse(models) when is_list(models) do
