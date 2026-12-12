@@ -617,6 +617,46 @@ defmodule Joseph.HistoryTest do
              ]
     end
 
+    test "cannot vouch for a hit written after its conversation ended", %{session: first} do
+      say(first, "needle in the first")
+      second = reset()
+      say(second, "needle in the second")
+
+      # An older release let the first conversation's agent write after the
+      # reset, here after the second conversation's needle.
+      later = DateTime.add(DateTime.utc_now(), 5, :second)
+
+      late_event(
+        first,
+        "user_notified",
+        %{"message" => "needle written late to the first"},
+        later
+      )
+
+      for masked <- [false, true] do
+        assert {:ok,
+                %{hits: [%{conversation: 2}], complete: false, unsearched: [1], misplaced: [1]}} =
+                 History.search("needle", limit: 1, masked: masked)
+
+        assert {:ok, %{complete: false, unsearched: [1]}} =
+                 History.search("needle", masked: masked)
+      end
+
+      # Alone, a conversation's hits are in the order they were written.
+      assert {:ok, %{hits: hits, complete: true}} = History.search("needle", conversation: 1)
+
+      assert Enum.map(hits, & &1.text) == [
+               "needle written late to the first",
+               "needle in the first"
+             ]
+
+      # A late message that is no hit, or no hit in a later conversation,
+      # changes nothing.
+      assert {:ok, %{hits: [_], complete: true}} = History.search("second")
+      assert {:ok, %{hits: [_, _], complete: true}} = History.search("first")
+      assert {:ok, %{hits: [_], complete: true}} = History.search("written")
+    end
+
     test "stops as soon as it has the hits it wants", %{session: session} do
       for n <- 1..300, do: say(session, "needle #{n}")
 
