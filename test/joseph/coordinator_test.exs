@@ -257,6 +257,111 @@ defmodule Joseph.CoordinatorTest do
       :ok = Sessions.signal(task.id, "turn_ended", %{"last_assistant_message" => "Done."})
       assert notes(task) == []
     end
+
+    test "is passed on only from the conversation in use", %{session: session} do
+      {:ok, _} = Coordinator.send_message("Hi")
+
+      # A second open conversation, as two starts at once could once make.
+      {:ok, other} =
+        Repo.insert(%Session{
+          kind: "coordinator",
+          name: "coordinator",
+          origin: "server",
+          harness: "claude-code",
+          status: "idle",
+          native_session_id: "native-other"
+        })
+
+      {:ok, _} = Sessions.send_input(other.id, %{body: "Hi", sender: "user"})
+      assert Sessions.coordinator().id == session.id
+
+      :ok = Sessions.signal(other.id, "turn_started")
+      :ok = Sessions.signal(other.id, "turn_ended", %{"last_assistant_message" => "Hello!"})
+      assert notes(other) == []
+
+      # The same from the conversation in use is passed on.
+      :ok = Sessions.signal(session.id, "turn_ended", %{"last_assistant_message" => "Hello!"})
+      assert notes(session) == [{"Hello!", "reply"}]
+    end
+  end
+
+  describe "a conversation that has ended" do
+    setup do
+      {:ok, session} = Coordinator.ensure_started()
+      :ok = Sessions.signal(session.id, "ready")
+      {:ok, _} = Coordinator.send_message("Hi")
+      {:ok, _next} = Coordinator.restart()
+      %{session: Sessions.get_session(session.id)}
+    end
+
+    test "records nothing its agent's signals carry", %{session: session} do
+      assert session.status == "cancelled"
+      events = Sessions.list_events(session.id)
+      id = session.id
+      assert_received {:harness, :stop, ^id, nil}
+
+      # The old agent goes on with the old token: a notification, a turn,
+      # an ID of its own, a model and effort, and a reply.
+      _ = Sessions.signal(id, "notification", %{"message" => "Anything", "waiting" => "prompt"})
+
+      _ =
+        Sessions.signal(id, "turn_started", %{"native_session_id" => "other", "model" => "haiku"})
+
+      :ok =
+        Sessions.signal(id, "turn_ended", %{
+          "native_session_id" => "other",
+          "model" => "haiku",
+          "effort" => "max",
+          "last_assistant_message" => "Hello!"
+        })
+
+      assert Sessions.list_events(id) == events
+      assert Sessions.get_session(id) == session
+
+      # Its turn is over, so its agent is stopped again, in case it was not.
+      assert_received {:harness, :stop, ^id, nil}
+      assert {:error, {:unknown_signal, "nonsense"}} = Sessions.signal(id, "nonsense")
+    end
+
+    test "says nothing more to the user, though a call let in before the reset is still on",
+         %{session: session} do
+      events = Sessions.list_events(session.id)
+
+      # notify_user and react_to_user, past the check that the caller is
+      # the conversation in use, as a reset comes.
+      assert {:error, :conversation_ended} = Joseph.Tasks.notify_user(session, "Late", [])
+      assert {:error, :conversation_ended} = Joseph.Reactions.react_to_user(session, "👍")
+
+      assert Sessions.list_events(session.id) == events
+
+      assert {:error, "this conversation has ended" <> _} =
+               Tools.call(session, "notify_user", %{"message" => "Late"})
+    end
+  end
+
+  test "two starts at once make one conversation" do
+    {:ok, first} = Coordinator.ensure_started()
+
+    # A caller that found none in use before the first was created.
+    attrs = %{kind: "coordinator", name: "coordinator", harness: "claude-code", origin: "server"}
+    assert {:error, {:coordinator_in_use, %Session{id: id}}} = Sessions.create_session(attrs)
+    assert id == first.id
+
+    {:ok, _} = Sessions.set_status(first.id, "failed")
+
+    started =
+      1..4
+      |> Enum.map(fn _ -> Task.async(&Coordinator.ensure_started/0) end)
+      |> Enum.map(&Task.await/1)
+
+    assert [{:ok, %Session{id: second}}] = Enum.uniq_by(started, fn {:ok, s} -> s.id end)
+    assert second != first.id
+    assert Sessions.coordinator().id == second
+
+    assert Repo.aggregate(
+             from(s in Session, where: s.kind == "coordinator" and s.status != "failed"),
+             :count
+           ) == 1
   end
 
   test "restart ends the conversation and starts another" do

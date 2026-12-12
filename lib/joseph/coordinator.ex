@@ -32,18 +32,23 @@ defmodule Joseph.Coordinator do
   end
 
   defp create do
-    with {:ok, policy} <- Preferences.policy(),
-         {:ok, session} <-
-           Sessions.create_session(%{
-             kind: "coordinator",
-             name: "coordinator",
-             harness: policy.coordinator_harness,
-             model: policy.coordinator_model,
-             effort: policy.coordinator_effort,
-             origin: "server",
-             config_version: policy.version
-           }) do
-      Sessions.start(session.id)
+    with {:ok, policy} <- Preferences.policy() do
+      %{
+        kind: "coordinator",
+        name: "coordinator",
+        harness: policy.coordinator_harness,
+        model: policy.coordinator_model,
+        effort: policy.coordinator_effort,
+        origin: "server",
+        config_version: policy.version
+      }
+      |> Sessions.create_session()
+      |> case do
+        {:ok, session} -> Sessions.start(session.id)
+        # Another caller created one since this one looked: that one is used.
+        {:error, {:coordinator_in_use, _session}} -> ensure_started()
+        {:error, reason} -> {:error, reason}
+      end
     end
   end
 

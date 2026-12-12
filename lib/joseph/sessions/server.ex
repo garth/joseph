@@ -84,6 +84,8 @@ defmodule Joseph.Sessions.Server do
   @ready ~w(idle waiting_input)
 
   @signals ~w(ready turn_started turn_ended turn_failed notification)
+  # Events that speak to the user.
+  @to_user ~w(user_notified reacted_to_user)
 
   def start_link(session_id) do
     GenServer.start_link(__MODULE__, session_id, name: via(session_id))
@@ -152,8 +154,13 @@ defmodule Joseph.Sessions.Server do
     # terms, or one that means nothing now, and may name its own ID for
     # the session.
     case Harness.signal(state.session, event, data) do
-      {:ok, event, data} -> state |> note_native_id(data) |> signal(event, data)
-      :ignore -> reply(:ok, state)
+      {:ok, event, data} ->
+        if ended_conversation?(state.session),
+          do: ended_signal(state, event),
+          else: state |> note_native_id(data) |> signal(event, data)
+
+      :ignore ->
+        reply(:ok, state)
     end
   end
 
@@ -206,11 +213,21 @@ defmodule Joseph.Sessions.Server do
   def handle_call({:append_event, attrs}, _from, state) do
     changeset = Event.changeset(state.session.id, state.next_seq, attrs)
 
-    if changeset.valid? do
-      {event, state} = transact(state, &insert_event!(&1, attrs))
-      reply({:ok, event}, state)
-    else
-      reply({:error, changeset}, state)
+    cond do
+      not changeset.valid? ->
+        reply({:error, changeset}, state)
+
+      # A session that has closed says nothing more to the user. Joseph's
+      # tools check that the caller is the conversation in use, but a reset
+      # may come between that check and this write, and a message here
+      # would reach the user, and their phone, from a conversation that
+      # has ended.
+      Ecto.Changeset.get_field(changeset, :type) in @to_user and Session.closed?(state.session) ->
+        reply({:error, :conversation_ended}, state)
+
+      true ->
+        {event, state} = transact(state, &insert_event!(&1, attrs))
+        reply({:ok, event}, state)
     end
   end
 
@@ -687,7 +704,7 @@ defmodule Joseph.Sessions.Server do
     text = data["last_assistant_message"]
 
     if is_binary(text) and String.trim(text) != "" and not Session.closed?(state.session) and
-         not said_enough?(state) do
+         in_use?(state.session) and not said_enough?(state) do
       tags = Joseph.Projects.tags(state.session, nil)
 
       {_event, state} =
@@ -712,6 +729,10 @@ defmodule Joseph.Sessions.Server do
   end
 
   defp relay_reply(state, _data), do: state
+
+  # Whether `session` is the conversation in use, the one Joseph's tools
+  # answer, so that no other can speak for Joseph.
+  defp in_use?(%Session{id: id}), do: match?(%Session{id: ^id}, Joseph.Sessions.coordinator())
 
   # What the server does with a signal, once the harness has put it in the
   # server's terms.
@@ -760,6 +781,23 @@ defmodule Joseph.Sessions.Server do
 
       true ->
         reply(:ok, state)
+    end
+  end
+
+  # A conversation of Joseph's that has ended, as a reset ends one, takes
+  # nothing more from its agent, which may still be finishing a turn with
+  # the old token: no ID of its own, no model or effort, no notification
+  # and no reply. A signal can only stop the agent once its turn is over.
+  # A worker's session goes on taking them after it closes, since a task
+  # done in one turn completes before its harness says what it ran with.
+  defp ended_conversation?(%Session{kind: "coordinator"} = session), do: Session.closed?(session)
+  defp ended_conversation?(_session), do: false
+
+  defp ended_signal(state, event) do
+    cond do
+      event not in @signals -> reply({:error, {:unknown_signal, event}}, state)
+      event in ["turn_ended", "turn_failed"] -> reply(:ok, stop_harness(state))
+      true -> reply(:ok, state)
     end
   end
 
