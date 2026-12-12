@@ -701,7 +701,7 @@ defmodule JosephWeb.SessionLive do
   defp event_detail(%{type: "policy_decision"} = event), do: get(event, "rule")
 
   defp event_detail(%{type: type} = event)
-       when type in ~w(task_failed harness_error crash_loop workspace_kept workspace_not_ready permission_expired),
+       when type in ~w(task_failed harness_error crash_loop workspace_kept files_kept workspace_not_ready permission_expired),
        do: get(event, "reason")
 
   defp event_detail(%{type: type} = event) when type in ~w(workspace_removed workspace_prepared),

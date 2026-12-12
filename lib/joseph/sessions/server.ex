@@ -1542,7 +1542,9 @@ defmodule Joseph.Sessions.Server do
   # A workspace on a repository's direct lane is brought up to date with
   # the remote before the agent starts in it. That talks to the network,
   # so it runs in a process of its own while the session stays `starting`,
-  # and the answer comes back as a `:workspace_prepared` message. Any
+  # and the answer comes back as a `:workspace_prepared` message. A task
+  # branch's worktree must still have its branch checked out, which a task
+  # that worked there before may have changed while this one waited. Any
   # other session is launched at once.
   defp prepare_and_launch(state) do
     workspace = Workspaces.get(state.session.workspace_id)
@@ -1563,7 +1565,10 @@ defmodule Joseph.Sessions.Server do
 
       state
     else
-      launch(state)
+      case Workspaces.worktree_branch(workspace) do
+        :ok -> launch(state)
+        {:error, reason} -> workspace_failed(state, reason)
+      end
     end
   end
 
@@ -1964,14 +1969,22 @@ defmodule Joseph.Sessions.Server do
     changeset =
       Ecto.Changeset.change(state.session, Map.merge(changes, %{status: to, attention: nil}))
 
-    # A new archive starts a new grace period for the files, whatever the
-    # process last read of the row.
-    changeset =
-      if to == "archived",
-        do: Ecto.Changeset.force_change(changeset, :cleaned_up_at, nil),
-        else: changeset
-
     session = Repo.update!(changeset)
+
+    # A new archive starts a new grace period for the files, whatever the
+    # process last read of the row, unless they are gone already: then
+    # there is nothing to keep, and the card must not say there is.
+    session =
+      if to == "archived" do
+        Repo.update_all(
+          from(s in Session, where: s.id == ^session.id and is_nil(s.files_removed_at)),
+          set: [cleaned_up_at: nil]
+        )
+
+        Repo.get!(Session, session.id)
+      else
+        session
+      end
 
     state = %{state | status_seq: state.next_seq}
 

@@ -310,7 +310,7 @@ defmodule Joseph.Sessions do
   """
   def archive(session_id, meta \\ %{}) do
     with {:ok, session} <- call(session_id, {:archive, meta}) do
-      Joseph.Sessions.Cleanup.after_archive(session.id)
+      Joseph.Sessions.Cleanup.after_archive(session)
       {:ok, session}
     end
   end
