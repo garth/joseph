@@ -127,8 +127,63 @@ defmodule JosephWeb.WidgetChartsTest do
     assert text(view, "#widget-empty-body") == "No points yet"
   end
 
+  test "dots are drawn for a series that asks for them, and only then", %{conn: conn} do
+    spec = fn points ->
+      %{
+        "title" => "Weight",
+        "data" => %{"series" => %{"w" => %{"unit" => "kg"}}},
+        "body" => %{
+          "type" => "chart",
+          "window" => "30d",
+          "series" => [%{"series" => "w", "points" => points}]
+        }
+      }
+    end
+
+    {:ok, _} = Widgets.create("dots", spec.(true))
+    {:ok, _} = Widgets.create("plain", put_in(spec.(false), ["title"], "Plain"))
+
+    for id <- ["dots", "plain"] do
+      {:ok, _} =
+        Widgets.set_data(id, %{},
+          series: %{"w" => for(d <- 0..2, do: %{"t" => day(d), "v" => 80 + d})}
+        )
+    end
+
+    {:ok, view, _html} = live(conn, ~p"/")
+    view |> element("#widgets-toggle") |> render_click()
+
+    assert found?(view, "#widget-dots-body svg path.widget-chart-dots[data-series=\"1\"]")
+    [d] = attr(view, "#widget-dots-body path.widget-chart-dots", "d")
+    assert length(String.split(d, "M", trim: true)) == 3
+    refute found?(view, "#widget-plain-body path.widget-chart-dots")
+
+    # The hidden table and the summary are as they are without dots.
+    assert view |> panel() |> LazyHTML.query("#widget-dots-body table tbody tr") |> Enum.count() ==
+             3
+
+    assert attr(view, "#widget-dots-body [role=img]", "aria-label") ==
+             attr(view, "#widget-plain-body [role=img]", "aria-label")
+  end
+
   describe "the geometry" do
     @now ~U[2026-12-12 12:00:00Z]
+
+    test "dots go out as plain decimals, and are left out of a long series" do
+      series = fn n ->
+        points = for i <- 0..(n - 1), do: {DateTime.add(@now, -i * 3600), 1.0e5 + i}
+        [%{points: Enum.reverse(points), index: 1, line: "solid", markers: true}]
+      end
+
+      %{lines: [%{dots: dots}]} = WidgetChart.build(series.(5), now: @now)
+      refute dots =~ "e"
+      assert dots =~ ~r/^M\d+\.\d \d+\.\d l0\.01 0/
+      assert dots |> String.split("M", trim: true) |> length() == 5
+
+      assert %{lines: [%{dots: nil}]} = WidgetChart.build(series.(61), now: @now)
+      assert %{lines: [%{dots: d}]} = WidgetChart.build(series.(60), now: @now)
+      assert d
+    end
 
     test "a line spans the window, keeping the point before it so it runs to the edge" do
       points = [{~U[2026-11-01 00:00:00Z], 90}, {~U[2026-12-05 12:00:00Z], 80}, {@now, 70}]
