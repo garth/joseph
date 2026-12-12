@@ -21,7 +21,12 @@ defmodule Joseph.Harness.Copilot.Headless do
 
   What the server writes is read as it comes, with limits on a header, a
   message and the whole, and only the first answer to each request sent
-  is kept.
+  is kept. The limit on the whole is also kept outside this process: the
+  server's output passes through GNU `dd`, which passes on each piece as
+  it reads it and stops past the limit, because a port sends what it
+  reads as messages faster than they may be taken out of the mailbox.
+  Whatever is still in the mailbox when the port is closed is thrown
+  away.
   """
 
   @default_timeout 30_000
@@ -115,14 +120,59 @@ defmodule Joseph.Harness.Copilot.Headless do
       :hide,
       cd: dir,
       env: Enum.map(env, fn {key, value} -> {to_charlist(key), to_charlist(value)} end),
-      args: ["-c", ~s(exec "$@" 2>/dev/null), "sh" | args]
+      args: ["-c" | shell(System.find_executable("dd"), args)]
     ])
+  end
+
+  @doc false
+  # Starts the server for a test, as `call/2` does, and returns the port.
+  def spawn_server(command, opts) do
+    config = Application.get_env(:joseph, Joseph.Harness.Copilot, [])
+    {:ok, dir} = dir(opts)
+
+    open(
+      command,
+      Keyword.get(opts, :timeout, @default_timeout),
+      dir,
+      env(opts[:env] || [], config)
+    )
+  end
+
+  # The script that runs the server: its output passes through `dd`, a
+  # piece at a time as it comes (`head` would hold it back in a buffer),
+  # so no more than one byte past the limit on the whole ever reaches the
+  # port, and the script ends with the server's own status. Without `dd`,
+  # the server is run as it is.
+  defp shell(nil, args), do: [~s(exec "$@" 2>/dev/null), "sh" | args]
+
+  defp shell(dd, args) do
+    script = """
+    dd=$1 limit=$2
+    shift 2
+    exec 3>&1
+    status=$( { { "$@" 2>/dev/null 4>&-; echo $? >&4; } |
+      "$dd" bs=65536 count="$limit" iflag=count_bytes status=none 2>/dev/null >&3; } 4>&1 )
+    exit "$status"
+    """
+
+    [script, "sh", dd, Integer.to_string(@max_total + 1) | args]
   end
 
   defp close(port) do
     Port.close(port)
+    drain(port)
   rescue
-    ArgumentError -> :ok
+    ArgumentError -> drain(port)
+  end
+
+  # What the port sent that was not read is dropped, so that it does not
+  # stay in the caller's mailbox.
+  defp drain(port) do
+    receive do
+      {^port, _message} -> drain(port)
+    after
+      0 -> :ok
+    end
   end
 
   @doc false
