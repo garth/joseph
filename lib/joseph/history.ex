@@ -68,9 +68,12 @@ defmodule Joseph.History do
   # The most words a search takes, and the most events one search reads.
   @max_words 8
   @scan_events 50_000
-  # How many messages one round of a search decodes, at least and at most.
+  # How many messages the first round of a search in a conversation spans,
+  # at least and at most, and the most any later round does: each spans
+  # twice as many as the one before.
   @min_batch 20
   @max_batch 100
+  @max_round 2_000
 
   @doc "The limits of `read/2` and `search/2`, for the tools' descriptions."
   def limits do
@@ -844,12 +847,13 @@ defmodule Joseph.History do
   At most #{@max_words} words are taken; a query with more is
   `{:error, :too_many_words}`. A search reads the conversations from
   their newest events back, always next in the one whose unread events
-  may be the newest, a few messages at a time, and stops as soon as it
-  has the hits it wants and nothing unread can be newer than them, or
-  after #{@scan_events} events, so its cost does not grow with the
-  archive. `complete: false` says it stopped there before it had found
-  what it wanted, and `unsearched` then gives the numbers of the
-  conversations it did not finish, newest first.
+  may be the newest, a few messages at a time and twice as many in each
+  later round of a conversation, and stops as soon as it has the hits it
+  wants and nothing unread can be newer than them, or after
+  #{@scan_events} events, so its cost does not grow with the archive.
+  `complete: false` says it stopped there while a conversation it had not
+  finished could still hold a hit newer than those it has, and
+  `unsearched` gives the numbers of those conversations, newest first.
 
   Returns `{:ok, %{hits:, more:, complete:, unsearched:, scanned:}}`,
   where `scanned` is how many events it read, or `{:error, :not_found}`
@@ -888,16 +892,23 @@ defmodule Joseph.History do
                 Application.get_env(:joseph, :history_scan_events, @scan_events)
           }
 
+          cursors = Enum.map(cursors, &Map.put(&1, :batch, scan.batch))
           {hits, left, scanned} = scan(cursors, scan, [], 0)
-          complete? = left == [] or length(hits) >= wanted
+
+          # A conversation left unread is unsearched unless all it has
+          # left is older than the last hit wanted.
+          unsearched =
+            case Enum.at(hits, wanted - 1) do
+              nil -> left
+              last -> Enum.filter(left, &(&1.bound >= hit_key(last)))
+            end
 
           {:ok,
            %{
              hits: Enum.take(hits, limit),
              more: length(hits) > limit,
-             complete: complete?,
-             unsearched:
-               if(complete?, do: [], else: left |> Enum.map(& &1.number) |> Enum.sort(:desc)),
+             complete: unsearched == [],
+             unsearched: unsearched |> Enum.map(& &1.number) |> Enum.sort(:desc),
              scanned: scanned
            }}
         end
@@ -948,6 +959,14 @@ defmodule Joseph.History do
   # and the search stops once it has the hits it wants and no unread event
   # anywhere can come before the last of them. Returns the hits, newest
   # first, the conversations it did not finish and how many events it read.
+  #
+  # Where a round ends is found from the messages alone, before the words
+  # narrow them in SQL, and the rounds grow by themselves. The narrowing
+  # looks at the raw text, which in a masked search may hold a word the
+  # masked text does not, so it may choose which rows are decoded and
+  # nothing else: were it to end a round, the order of the reading, and
+  # with it what a search that runs out of events finds, would depend on
+  # what the secrets hold.
   defp scan([], _scan, hits, scanned), do: {hits, [], scanned}
 
   defp scan(cursors, scan, hits, scanned) do
@@ -965,37 +984,46 @@ defmodule Joseph.History do
         rest = List.delete(cursors, newest)
         low = max(newest.top - scan.budget, 0)
 
-        rows =
+        marks =
           from(e in Event,
             where: e.session_id == ^newest.id and e.seq > ^low and e.seq <= ^newest.top,
             order_by: [desc: e.seq],
-            limit: ^scan.batch
+            limit: ^newest.batch,
+            select: {e.seq, e.inserted_at}
           )
           |> conversation_messages()
-          |> prefilter(scan.filters)
           |> Repo.all()
 
-        # Either a full batch, read down to its last row, or everything
-        # down to `low`.
+        # Either a full batch of messages, read down to the last, or
+        # everything down to `low`.
         {bottom, bound} =
-          case List.last(rows) do
-            %Event{seq: seq, inserted_at: at} when length(rows) == scan.batch ->
+          case List.last(marks) do
+            {seq, at} when length(marks) == newest.batch ->
               {seq - 1, key(at, newest.number, seq - 1)}
 
-            %Event{inserted_at: at} ->
+            {_seq, at} ->
               {low, key(at, newest.number, low)}
 
             nil ->
               {low, newest.bound}
           end
 
+        rows =
+          from(e in Event,
+            where: e.session_id == ^newest.id and e.seq > ^bottom and e.seq <= ^newest.top,
+            order_by: [desc: e.seq]
+          )
+          |> conversation_messages()
+          |> prefilter(scan.filters)
+          |> Repo.all()
+
         found = Enum.flat_map(rows, &hit(&1, newest.number, scan))
         hits = Enum.sort_by(hits ++ found, &hit_key/1, :desc)
         read = newest.top - bottom
         scan = %{scan | budget: scan.budget - read}
 
-        cursors =
-          if bottom <= 0, do: rest, else: [%{newest | top: bottom, bound: bound} | rest]
+        next = %{newest | top: bottom, bound: bound, batch: min(newest.batch * 2, @max_round)}
+        cursors = if bottom <= 0, do: rest, else: [next | rest]
 
         scan(cursors, scan, hits, scanned + read)
     end
