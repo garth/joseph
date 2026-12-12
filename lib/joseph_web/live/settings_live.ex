@@ -103,8 +103,10 @@ defmodule JosephWeb.SettingsLive do
           <p class="mt-1 text-sm text-ink-muted">
             How many days an archived task's workspace is kept: its scratch area or worktree.
             Unarchive the task within that time and it is back as it was. After it the files are
-            removed, within the hour. 0 removes them when the task is archived. A named
-            workspace is never removed, and the files a task put out are kept either way.
+            removed, within the hour. When the disk that holds them runs short of space, the
+            oldest archived tasks' files are removed sooner. 0 removes them when the task is
+            archived. A named workspace is never removed, and the files a task put out are kept
+            either way.
           </p>
           <.form
             for={@archive_form}

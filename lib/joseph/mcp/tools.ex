@@ -386,7 +386,8 @@ defmodule Joseph.MCP.Tools do
         "Keep the scratch directory of a finished task as a named workspace, so that " <>
           "later tasks can work in it. The task must have completed, failed or been " <>
           "cancelled. An archived task's directory is kept for some days after the " <>
-          "archive (the user sets how many) and can be kept this way until it is removed.",
+          "archive (the user sets how many), or less if the disk runs short of space, and " <>
+          "can be kept this way until it is removed.",
       inputSchema: %{
         type: "object",
         properties: %{
