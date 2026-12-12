@@ -62,12 +62,16 @@ defmodule Joseph.Sessions.Server do
   someone decides, the agent's turn ends or the request times out. The
   callers that are waiting are held by the process and not by the
   database, so after a restart any request still open in the log is marked
-  as expired.
+  as expired. A request with `"screen" => true` stands for a prompt on the
+  agent's screen (GitHub Copilot's), and once decided its answer is typed
+  there too (`Joseph.Harness.answer_prompt/3`).
   """
 
   use GenServer, restart: :transient
 
   import Ecto.Query
+
+  require Logger
 
   alias Joseph.Harness
   alias Joseph.Preferences
@@ -75,7 +79,6 @@ defmodule Joseph.Sessions.Server do
   alias Joseph.Sessions
   alias Joseph.Sessions.{Event, Input, Session}
   alias Joseph.Workspaces
-  alias Joseph.Workspaces.Workspace
 
   # Statuses in which the agent is waiting and the next input can be delivered.
   @ready ~w(idle waiting_input)
@@ -173,7 +176,8 @@ defmodule Joseph.Sessions.Server do
         end)
 
       timer = Process.send_after(self(), {:permission_timeout, event.seq}, permission_timeout())
-      {:noreply, put_in(state.permissions[event.seq], %{from: from, timer: timer})}
+      waiting = %{from: from, timer: timer, request: request}
+      {:noreply, put_in(state.permissions[event.seq], waiting)}
     end
   end
 
@@ -185,6 +189,8 @@ defmodule Joseph.Sessions.Server do
         device: meta[:device],
         payload: Map.put(decision, :request, request)
       }
+
+      answer_on_screen(state, state.permissions[request], decision)
 
       # The turn carries on, so input that waited for the answer can go in.
       reply(:ok, state |> close_permission(request, event, {:ok, decision}) |> maybe_deliver())
@@ -365,7 +371,26 @@ defmodule Joseph.Sessions.Server do
 
       true ->
         {session, state} = transact(state, &change_status!(&1, "archived", meta))
-        reply({:ok, session}, state |> stop_harness() |> clean_up())
+        reply({:ok, session}, state |> stop_harness() |> remove_runtime())
+    end
+  end
+
+  # Undoes an archive: the session goes back to the status it was archived
+  # from. What archiving removed from disk stays removed.
+  def handle_call({:unarchive, meta}, _from, state) do
+    status = state.session.status
+
+    cond do
+      status in ~w(completed failed cancelled) ->
+        reply({:ok, state.session}, state)
+
+      status != "archived" ->
+        reply({:error, {:invalid_transition, status, "unarchived"}}, state)
+
+      true ->
+        to = archived_from(state.session.id)
+        {session, state} = transact(state, &change_status!(&1, to, meta))
+        reply({:ok, session}, state)
     end
   end
 
@@ -1725,6 +1750,22 @@ defmodule Joseph.Sessions.Server do
 
   defp recover(state), do: state
 
+  # The status a session had before it was last archived. A session archived
+  # before the log said so is taken to have completed.
+  defp archived_from(session_id) do
+    from =
+      Repo.one(
+        from e in Event,
+          where: e.session_id == ^session_id and e.type == "status_changed",
+          where: fragment("json_extract(?, '$.to')", e.payload) == "archived",
+          order_by: [desc: e.seq],
+          limit: 1,
+          select: fragment("json_extract(?, '$.from')", e.payload)
+      )
+
+    if from in ~w(completed failed cancelled), do: from, else: "completed"
+  end
+
   defp last_status_seq(session_id) do
     Repo.one(
       from e in Event,
@@ -1780,6 +1821,22 @@ defmodule Joseph.Sessions.Server do
     GenServer.reply(waiting.from, answer)
     state
   end
+
+  # A prompt on the agent's screen that the harness turned into a request
+  # is answered there too; the hook that asked only waits for the answer.
+  defp answer_on_screen(state, %{request: %{"screen" => true} = request}, decision) do
+    decision = for {key, value} <- decision, into: %{}, do: {to_string(key), value}
+
+    case Harness.answer_prompt(state.session, request, decision) do
+      :ok ->
+        :ok
+
+      {:error, reason} ->
+        Logger.warning("A permission prompt could not be answered on screen (#{inspect(reason)})")
+    end
+  end
+
+  defp answer_on_screen(_state, _waiting, _decision), do: :ok
 
   defp expire_permission(state, request, reason) do
     close_permission(state, request, expired_event(request, reason), {:error, :expired})
@@ -1859,60 +1916,12 @@ defmodule Joseph.Sessions.Server do
     state
   end
 
-  # Removes what an archived session leaves on disk: the files written for
-  # its harness, and its workspace unless another session still uses it.
-  # A named workspace is the user's to remove, so it stays and nothing is
-  # logged. A session with no directory of its own to work in was given
-  # one to start in, and that goes.
-  # Its files area stays, since the conversation may still show what is in
-  # it; the user deletes that from the session's page.
-  defp clean_up(state) do
+  # The files written for the harness go when a session is archived. What
+  # it worked in is kept for the grace period: see `Joseph.Sessions.Cleanup`.
+  defp remove_runtime(state) do
     File.rm_rf(Path.join(Joseph.Paths.get(:runtime), state.session.id))
-
-    case Workspaces.get(state.session.workspace_id) do
-      nil ->
-        remove_private_dir(state)
-
-      %Workspace{type: "none"} = workspace ->
-        Workspaces.release(workspace)
-        remove_private_dir(state)
-
-      # The direct lane's checkout is kept for the next task.
-      %Workspace{lane: "direct"} ->
-        state
-
-      %Workspace{type: "named"} ->
-        state
-
-      workspace ->
-        release_workspace(state, workspace)
-    end
-  end
-
-  defp remove_private_dir(state) do
-    File.rm_rf(Workspaces.private_dir(state.session.id))
     state
   end
-
-  defp release_workspace(state, workspace) do
-    payload = %{workspace_id: workspace.id, path: workspace.path}
-
-    event =
-      case Workspaces.release(workspace) do
-        {:removed, _workspace} ->
-          %{type: "workspace_removed", payload: payload}
-
-        {:kept, reason} ->
-          %{type: "workspace_kept", payload: Map.put(payload, :reason, kept(reason))}
-      end
-
-    {_event, state} = transact(state, &insert_event!(&1, event))
-    state
-  end
-
-  defp kept({:git, output}), do: output
-  defp kept(reason) when is_atom(reason), do: Atom.to_string(reason)
-  defp kept(reason), do: inspect(reason)
 
   # Runs `fun` in a transaction. `fun` takes the state and returns
   # `{result, state}`. Events inserted on the way are broadcast, in order,
@@ -1945,19 +1954,28 @@ defmodule Joseph.Sessions.Server do
     now = DateTime.utc_now()
 
     # The start and the end are each written once: `starting` is only
-    # reached from `queued`, and a closed session only goes on to `archived`.
+    # reached from `queued`, and a closed session only goes on to `archived`
+    # and back. An unarchived session keeps its end and loses its archive time.
     changes =
       cond do
         to == "archived" -> %{archived_at: now}
+        from == "archived" -> %{archived_at: nil}
         to == "starting" -> %{started_at: state.session.started_at || now}
         to in ~w(completed failed cancelled) -> %{ended_at: state.session.ended_at || now}
         true -> %{}
       end
 
-    session =
-      state.session
-      |> Ecto.Changeset.change(Map.merge(changes, %{status: to, attention: nil}))
-      |> Repo.update!()
+    changeset =
+      Ecto.Changeset.change(state.session, Map.merge(changes, %{status: to, attention: nil}))
+
+    # A new archive starts a new grace period for the files, whatever the
+    # process last read of the row.
+    changeset =
+      if to == "archived",
+        do: Ecto.Changeset.force_change(changeset, :cleaned_up_at, nil),
+        else: changeset
+
+    session = Repo.update!(changeset)
 
     state = %{state | status_seq: state.next_seq}
 

@@ -1,6 +1,6 @@
 # Joseph
 
-Joseph is a self-hosted system with one agent you talk to, which is called Joseph too. Joseph delegates all real work to separate worker sessions, tracks them, and reports back with summaries. The design is agent-agnostic: any MCP-capable agent can be Joseph, and any supported harness can run a worker. Two harnesses are built: Claude Code and OpenAI's Codex CLI.
+Joseph is a self-hosted system with one agent you talk to, which is called Joseph too. Joseph delegates all real work to separate worker sessions, tracks them, and reports back with summaries. The design is agent-agnostic: any MCP-capable agent can be Joseph, and any supported harness can run a worker. Three harnesses are built: Claude Code, OpenAI's Codex CLI and GitHub Copilot CLI.
 
 The full design is in [docs/design-spec.md](docs/design-spec.md). Installing, logging in and configuring are covered in [docs/setup.md](docs/setup.md).
 
@@ -10,7 +10,7 @@ The screenshots below come from a development server filled with made-up demo da
 
 ![The dashboard: the conversation with Joseph on the left and the task list on the right](docs/screenshots/dashboard.webp)
 
-*The dashboard. On the left is the conversation with Joseph: a picture a task put in its files area shows in place, a question comes with buttons to answer it in one tap, and Joseph's thumbs-up says it has taken a request on. Each message has the colour of its project. On the right are the tasks, newest first, each with its status, repository and branch, harness and model, how long it ran, its latest progress note and a link to its pull request.*
+*The dashboard. On the left is the conversation with Joseph: a picture a task put in its files area shows in place, a question comes with buttons to answer it in one tap, and Joseph's thumbs-up says it has taken a request on. Each message has the colour of its project. On the right are the tasks, newest first, each with its status, repository and branch, harness and model, how long it ran, its latest progress note and a link to its pull request. A finished task has a button to archive it, and an archived one a button to bring it back.*
 
 ![A running task's page with its live terminal, files and event log](docs/screenshots/session.webp)
 
@@ -20,7 +20,7 @@ The screenshots below come from a development server filled with made-up demo da
   <tr>
     <td width="33%"><img src="docs/screenshots/phone.webp" alt="The conversation with Joseph on a phone, in the dark theme, with answer buttons under a question"></td>
     <td width="33%"><img src="docs/screenshots/phone-tasks.webp" alt="The task list on a phone, opened as a sheet over the conversation"></td>
-    <td width="33%"><img src="docs/screenshots/phone-menu.webp" alt="The menu on a phone, slid in from the left, with links to Home, Schedules with the next schedule, Memory, Settings and Server status"></td>
+    <td width="33%"><img src="docs/screenshots/phone-menu.webp" alt="The menu on a phone, slid in from the left, with links to Home, History, Schedules with the next schedule, Memory, Settings and Server status"></td>
   </tr>
 </table>
 
@@ -52,13 +52,14 @@ Phase 1 (the core loop) is built:
 - Session processes with an append-only event log and input queue in SQLite
 - MCP server over stdio (task and worker-reporting tools)
 - Claude Code adapter running workers in tmux on the host, in `scratch` areas or git worktrees, with permission prompts passed to the web app to allow or deny
-- A second adapter for OpenAI's Codex CLI, so that tasks, and Joseph itself, can run in either harness. With more than one harness, the settings page has a harness for Joseph and one for tasks, and each harness keeps its own model and effort
+- A second adapter for OpenAI's Codex CLI and a third for GitHub Copilot CLI, so that tasks, and Joseph itself, can run in any of the three harnesses. With more than one harness, the settings page has a harness for Joseph and one for tasks, and each harness keeps its own model and effort
 - Joseph's own session, with the AGENTS.md delegation policy enforced by the server
 - LiveView dashboard and session page. The dashboard has the conversation with Joseph, shown as Markdown, and a paged task list that can be searched; tasks and messages are coloured by project, a click on a task shows only Joseph's messages about it, and a message you are half way through can be stashed as a draft. The app follows the device's light or dark setting
 - Files attached to a message, by a button, a drop or a paste, which Joseph passes on to the task that does the work
 - Emoji reactions both ways: Joseph can answer with an emoji, and offer a few for you to answer a question with one tap
-- A history of every conversation with Joseph. A reset ends the conversation in use and keeps it; the History page lists, searches and shows them, and Joseph is told which conversation came before its own and can read and search them all with its tools
 - Progress notes from tasks on their cards, with the important ones passed on by Joseph, and how long each task has run
+- Archiving and unarchiving from a task's card. An archived task's agent stops at once, and its scratch area or worktree is kept for a number of days you set on the settings page (7 unless you change it), so that unarchiving within that time brings the task back as it was. An hourly sweep removes them after that, or sooner when the disk runs low
+- How much of each plan's allowance is used (the Claude subscription, the ChatGPT plan behind Codex and Copilot's monthly credits), in a panel in the header and for Joseph through `get_usage`. The figures are read only while a harness is in use or has been in the last 45 minutes
 - A terminal for each session, shared by every browser that has it open, with copy and paste through the browser's clipboard
 - The harness, model and effort of every session, shown in the app and in the task tools as launched and as the harness reports them. You can choose them for one task in conversation, set defaults in the app's settings or in the policy, and write standing rules for Joseph in AGENTS.md
 - A standing rule for tasks in a repository: commit on the task's branch, push it, open a pull request and leave the merging to you. The server does not complete a task whose work is not committed and pushed, and each task's pull request is a link in the app. `workspaces.repo_finish` in AGENTS.md changes the rule
@@ -78,6 +79,8 @@ The first part of Phase 2 (everyday use) is built too:
 - `named` workspaces, which live in the vault so that a later task finds the files an earlier one left, and `none` workspaces for tasks that keep no files. `promote_workspace` turns a finished task's scratch area into a named workspace
 - An artefact store in the vault: what a task names as artefacts when it completes is copied there, and `list_artefacts` shows it
 - Schedules: files in the vault that the server reads, checks and fires. Joseph makes them from what you say ("every weekday at 07:30"), in the time zone your browser reports, and a schedule keeps its zone through daylight-saving changes. A page in the app lists them
+- Memory: what Joseph learns about you and about each repository, one Markdown file per fact in the vault, given to Joseph at the start of each conversation and, for a repository, to the tasks that work on it. Workers can suggest entries when they finish. The Memory page lists, edits and deletes them, and imports a Claude Code memory folder
+- A history of every conversation with Joseph. A reset ends the conversation in use and keeps it; the History page lists, searches and shows them, and Joseph is told which conversation came before its own and can read and search them all with its tools
 
 Dictation is built too, and is off unless the host turns it on: a microphone in the message box, speech to text on the server with Whisper, best on a GPU, live text while you speak, and a pass that puts misheard names right. [docs/dictation.md](docs/dictation.md) has how it works and the hardware it needs.
 
@@ -97,7 +100,7 @@ Elixir/OTP and Phoenix: one GenServer per session, Phoenix.PubSub for fan-out, E
 
 ## Development
 
-Requirements: Elixir 1.15 or later with Erlang/OTP, SQLite, tmux and git. Running real workers also needs Claude Code, logged in, or Codex for tasks in the `codex` harness.
+Requirements: Elixir 1.15 or later with Erlang/OTP, SQLite, tmux and git. Running real workers also needs Claude Code, logged in, or Codex for tasks in the `codex` harness, or GitHub Copilot CLI, signed in, for tasks in the `copilot` harness.
 
 ```sh
 mix setup          # fetch deps, create and migrate the database, build assets
@@ -108,7 +111,7 @@ mix precommit      # compile with warnings as errors, unlock unused deps, format
 nix build .#joseph # build the release with Nix
 ```
 
-The development database is `joseph_dev.db` in the project root and is ignored by git. `mix phx.server` starts Joseph's agent, which is a real Claude Code session unless the settings or the policy choose Codex; `JOSEPH_COORDINATOR=0` turns that off. After changing dependencies, update the `hash` in `nix/package.nix`.
+The development database is `joseph_dev.db` in the project root and is ignored by git. `mix phx.server` starts Joseph's agent, which is a real Claude Code session unless the settings or the policy choose Codex or Copilot; `JOSEPH_COORDINATOR=0` turns that off. After changing dependencies, update the `hash` in `nix/package.nix`.
 
 ## Licence and contributions
 

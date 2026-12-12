@@ -345,6 +345,7 @@ defmodule JosephWeb.UsageComponent do
 
   defp harness_icon("claude-code"), do: "hero-sparkles"
   defp harness_icon("codex"), do: "hero-command-line"
+  defp harness_icon("copilot"), do: "hero-code-bracket"
   defp harness_icon(_harness), do: "hero-cpu-chip"
 
   defp fill(p) when p >= 90, do: "bg-[var(--glass-danger)]"

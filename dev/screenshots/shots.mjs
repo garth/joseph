@@ -117,6 +117,29 @@ await shot('phone-history-light', '/history', { ...phone, scheme: 'light' });
 await shot('phone-history-conversation', '/history/1', phone);
 await shot('phone-history-conversation-light', '/history/1', { ...phone, scheme: 'light' });
 
+// `shots.mjs bubbles` photographs the conversation with the user's bubbles
+// before and after a change to the accent gradient: "before" puts the old
+// top-left stop back with a style tag. Not part of the README.
+if (only === 'bubbles') {
+  const old = ':root{--glass-accent-from:light-dark(#7048d6,#cdbcfd) !important}';
+  for (const [label, css] of [['before', old], ['after', '']]) {
+    for (const scheme of ['light', 'dark']) {
+      for (const [dev, o] of [['desktop', { viewport: { width: 1000, height: 700 } }], ['phone', { ...phone }]]) {
+        const context = await browser.newContext({
+          storageState, timezoneId: 'Europe/London', locale: 'en-GB', colorScheme: scheme,
+          viewport: o.viewport, deviceScaleFactor: o.dpr || 1, isMobile: !!o.mobile, hasTouch: !!o.mobile,
+        });
+        const page = await context.newPage();
+        await page.goto(BASE_URL + '/');
+        if (css) await page.addStyleTag({ content: css });
+        await page.waitForTimeout(2500);
+        await page.screenshot({ path: join(RAW_DIR, `bubbles-${label}-${dev}-${scheme}.png`) });
+        await context.close();
+      }
+    }
+  }
+}
+
 // `shots.mjs headers` photographs the phone header alone, at the widths it
 // has to fit, in both themes, for a check after a change to the header. The
 // pictures are not part of the README: take them with SCREENSHOTS_KEEP=1 and
