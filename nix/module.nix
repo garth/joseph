@@ -555,8 +555,11 @@ in
           How Copilot workers run. `allow-tools` lets them use every tool and
           address without asking, and asks before they reach a file outside
           their working directory, the system's temporary folder, their
-          files folder, the attachments and, in a git worktree, the
-          repository's git folder. `allow-all` asks about
+          files folder, the folders of the files attached to their messages
+          and, in a linked git worktree, the worktree's own git folder. These
+          are Copilot's checks of the paths a tool names, not a sandbox: a
+          shell command can still reach what the server's user can.
+          `allow-all` asks about
           nothing. `ask` keeps Copilot's own rules, which ask before most
           edits and commands. Whatever Copilot asks goes to the web app as a
           permission request. Joseph's own agent has only the server's tools.
@@ -569,9 +572,14 @@ in
         description = ''
           Whether Copilot workers are refused a force push, in every
           permission mode: `git push` with `--force`, `-f`,
-          `--force-with-lease`, `--force-if-includes` or a refspec that
-          begins with `+`, wherever the flag stands in the command. The
-          worker is told to push without it, or to ask.
+          `--force-with-lease`, `--force-if-includes`, a refspec that
+          begins with `+` or `--no-verify`, wherever the flag stands in the
+          command, and, through git hooks set in the worker's environment,
+          any push that would not fast-forward a remote branch, would
+          change a remote tag or other ref that is not a branch, or would
+          delete one. A worker set on getting round it can; protect the
+          branches on the remote as well. The worker is told to push
+          without force, or to ask.
         '';
       };
     };

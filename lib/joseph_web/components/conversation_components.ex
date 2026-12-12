@@ -112,16 +112,23 @@ defmodule JosephWeb.ConversationComponents do
   # The tasks or projects a message from Joseph is about. A message from
   # before messages carried them has none.
   defp strings(event, key) do
-    case event.payload[key] || event.payload[String.to_existing_atom(key)] do
+    case field(event.payload, key) do
       list when is_list(list) -> Enum.filter(list, &is_binary/1)
       _ -> []
     end
   end
 
+  defp payload(event, key), do: field(event.payload, key) || ""
+
   # A payload has string keys when read from the database and atom keys
-  # when the event has just been written.
-  defp payload(event, key) do
-    event.payload[key] || event.payload[String.to_existing_atom(key)] || ""
+  # when the event has just been written. The key is not made an atom: one
+  # that no loaded module has named yet would raise.
+  defp field(payload, key) do
+    Map.get(payload, key) ||
+      Enum.find_value(payload, fn
+        {name, value} when is_atom(name) -> if Atom.to_string(name) == key, do: value
+        _other -> nil
+      end)
   end
 
   @doc """
