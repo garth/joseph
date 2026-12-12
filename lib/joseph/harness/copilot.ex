@@ -715,7 +715,8 @@ defmodule Joseph.Harness.Copilot do
     args = ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]
 
     with true <- File.regular?(Path.join(cwd, ".git")),
-         {out, 0} <- Joseph.Command.run("git", args, cd: cwd, timeout: 10_000),
+         {out, 0} <-
+           Joseph.Command.run("git", args, cd: cwd, stderr_to_stdout: true, timeout: 10_000),
          [dir, common] <- String.split(out, "\n", trim: true),
          true <- Path.dirname(Path.expand(dir)) == Path.join(Path.expand(common), "worktrees") do
       dir

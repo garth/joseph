@@ -150,7 +150,7 @@ defmodule Joseph.Harness.Copilot.Headless do
     dd=$1 limit=$2
     shift 2
     exec 3>&1
-    status=$( { { "$@" 2>/dev/null 4>&-; echo $? >&4; } |
+    status=$( { { "$@" 2>/dev/null 3>&- 4>&-; echo $? >&4; } |
       "$dd" bs=65536 count="$limit" iflag=count_bytes status=none 2>/dev/null >&3; } 4>&1 )
     exit "$status"
     """
