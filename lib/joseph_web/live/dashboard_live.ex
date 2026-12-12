@@ -1120,13 +1120,18 @@ defmodule JosephWeb.DashboardLive do
   end
 
   # How long a tap on the button that just took the place of the one
-  # pressed is ignored. Tests set it to 0 unless they test it.
-  defp bounced?({id, done, at}, id, action) when done != action,
+  # pressed is ignored. Tests set it to 0 unless they test it. When the
+  # card left the list, as an archived one does unless archived tasks are
+  # shown, the next card moves up under the finger, and a tap on its
+  # archive button is ignored for as long.
+  defp bounced?({id, done, at, _left?}, id, action) when done != action, do: recent?(at)
+  defp bounced?({_id, "archive", at, true}, _other, "archive"), do: recent?(at)
+  defp bounced?(_last, _id, _action), do: false
+
+  defp recent?(at),
     do:
       System.monotonic_time(:millisecond) - at <
         Application.get_env(:joseph, :card_action_bounce_ms, 1_000)
-
-  defp bounced?(_last, _id, _action), do: false
 
   defp card_action(socket, action, id, meta) do
     result =
@@ -1155,6 +1160,7 @@ defmodule JosephWeb.DashboardLive do
           session_id: id,
           payload: %{from: if(action == "unarchive", do: "archived"), to: session.status}
         })
+        |> note_card_left(session)
         |> assign(:task_action_status, "#{done} #{name}.")
         |> push_event("tasks:acted", %{
           card: "task-" <> id,
@@ -1165,6 +1171,12 @@ defmodule JosephWeb.DashboardLive do
         put_flash(socket, :error, archive_failure(action, reason))
     end
   end
+
+  defp note_card_left(%{assigns: %{last_card_action: {id, action, at, _}}} = socket, session) do
+    assign(socket, :last_card_action, {id, action, at, not listed?(socket, session)})
+  end
+
+  defp note_card_left(socket, _session), do: socket
 
   # What the button under a card's session link does: a finished task can
   # be archived, and an archived one taken back out. Others have none.
@@ -1343,7 +1355,7 @@ defmodule JosephWeb.DashboardLive do
 
       socket =
         socket
-        |> assign(:last_card_action, {id, action, System.monotonic_time(:millisecond)})
+        |> assign(:last_card_action, {id, action, System.monotonic_time(:millisecond), false})
         |> card_action(action, id, meta)
 
       {:noreply, socket}
