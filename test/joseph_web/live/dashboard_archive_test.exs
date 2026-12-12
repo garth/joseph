@@ -191,6 +191,52 @@ defmodule JosephWeb.DashboardArchiveTest do
     assert has_element?(view, "#archive-session[data-confirm*='sooner if the disk runs short']")
   end
 
+  test "the session page's archive says what becomes of the files the task has",
+       %{conn: conn} do
+    {:ok, 7} = Preferences.put_archive_days(7)
+
+    # A scratch area its own time removed before the archive.
+    {:ok, scratch} = Joseph.Workspaces.create(%{type: "scratch"})
+    removed = finished("removed", scratch.id)
+    expired = DateTime.add(DateTime.utc_now(), scratch.ttl + 60, :second)
+    assert scratch.id in Enum.map(Joseph.Workspaces.sweep(expired), & &1.id)
+
+    {:ok, view, _html} = live(conn, ~p"/sessions/#{removed.id}")
+    assert has_element?(view, "#archive-session[data-confirm*='removed already']")
+    refute has_element?(view, "#archive-session[data-confirm*='Unarchive it before then']")
+
+    # A named workspace, which is never removed.
+    {:ok, named} =
+      Joseph.Workspaces.create(%{
+        type: "named",
+        name: "kept-#{System.unique_integer([:positive])}"
+      })
+
+    on_exit(fn -> File.rm_rf(named.path) end)
+    owner = finished("named", named.id)
+
+    {:ok, view, _html} = live(conn, ~p"/sessions/#{owner.id}")
+    assert has_element?(view, "#archive-session[data-confirm*='named workspace stays']")
+    refute has_element?(view, "#archive-session[data-confirm*='removed']")
+  end
+
+  test "an archived card says nothing of removal once its area is promoted",
+       %{conn: conn} do
+    {:ok, 7} = Preferences.put_archive_days(7)
+    {:ok, workspace} = Joseph.Workspaces.create(%{type: "scratch"})
+    task = finished("promoted", workspace.id)
+    {:ok, _} = Sessions.archive(task.id)
+
+    {:ok, view, _html} = live(conn, ~p"/?archived=1")
+    assert has_element?(view, "#task-#{task.id}-files", "Files kept until")
+
+    {:ok, named} =
+      Joseph.Workspaces.promote(workspace, "kept-#{System.unique_integer([:positive])}")
+
+    on_exit(fn -> File.rm_rf(named.path) end)
+    refute has_element?(view, "#task-#{task.id}-files")
+  end
+
   test "the session page refuses in words too", %{conn: conn} do
     task = finished("fix-login")
     {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
