@@ -1015,7 +1015,7 @@ defmodule Joseph.History do
         limit: ^page
       )
       |> conversation_messages()
-      |> prefilter(scan.filters)
+      |> prefilter(scan.filters, scan.masked?)
       |> Repo.all()
 
     case take_hits(rows, conversation.number, scan, hits) do
@@ -1074,17 +1074,27 @@ defmodule Joseph.History do
   # turn other letters into ASCII (the Kelvin sign into k, ß into ss), so
   # a word's LIKE is only trusted on a text of ASCII alone: a text with
   # anything else in it is always matched in Elixir. A folded word that is
-  # not ASCII can only be in such a text. A masked search matches the text
-  # with secrets replaced, and a word that the replacement could have
-  # made, or that runs into it, is not narrowed at all, since the raw text
-  # does not hold it. So the SQL keeps every message the match would.
+  # not ASCII can only be in such a text.
+  #
+  # A masked search matches the text with secrets replaced. A word that a
+  # marker could have made, or that runs into one or the quotes round it,
+  # is not narrowed at all, since the raw text does not hold it. Masking
+  # also decodes each JSON string it changes, so an escape such as
+  # `\u00e9` or `\u0063` can become a letter the raw text does not have:
+  # a text that holds a backslash is always matched in Elixir. With no
+  # backslash, the masked text is the raw text with parts replaced by
+  # markers, so nothing else can appear in it. So the SQL keeps every
+  # message the match would.
   defp filters(folded, masked?) do
     for word <- folded, not (masked? and marker_overlap?(word)) do
       if ascii?(word), do: {:like, "%" <> escape_like(word) <> "%"}, else: :not_ascii
     end
   end
 
-  @markers Enum.map(["[redacted]", "[private key redacted]"], &String.downcase/1)
+  @markers Enum.map(
+             ["[redacted]", ~s("[redacted]"), "[private key redacted]"],
+             &String.downcase/1
+           )
 
   # Whether `word` could be found in a masked text only because of what
   # `Joseph.Transcript.redact/1` put there: it is in a marker, holds one,
@@ -1111,42 +1121,64 @@ defmodule Joseph.History do
   # coalesce(json_extract(payload, '$.message'), '$.text', '$.body'),
   # written out each time, since a fragment must be one literal string. A
   # text is all ASCII when it is as long in bytes as in characters.
-  defp prefilter(query, filters) do
-    Enum.reduce(filters, query, fn
-      {:like, pattern}, query ->
-        where(
-          query,
+  defp prefilter(query, [], _masked?), do: query
+
+  defp prefilter(query, filters, masked?) do
+    narrowed =
+      Enum.reduce(filters, dynamic(true), fn filter, narrowed ->
+        dynamic(^narrowed and ^narrowing(filter))
+      end)
+
+    if masked? do
+      escaped =
+        dynamic(
           [e],
           fragment(
-            "(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body')) LIKE ? ESCAPE '\\' OR length(CAST(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body')) AS BLOB)) != length(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body'))))",
-            e.payload,
-            e.payload,
-            e.payload,
-            ^pattern,
-            e.payload,
-            e.payload,
-            e.payload,
+            "instr(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body')), char(92)) > 0",
             e.payload,
             e.payload,
             e.payload
           )
         )
 
-      :not_ascii, query ->
-        where(
-          query,
-          [e],
-          fragment(
-            "length(CAST(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body')) AS BLOB)) != length(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body')))",
-            e.payload,
-            e.payload,
-            e.payload,
-            e.payload,
-            e.payload,
-            e.payload
-          )
-        )
-    end)
+      where(query, ^dynamic(^escaped or ^narrowed))
+    else
+      where(query, ^narrowed)
+    end
+  end
+
+  defp narrowing({:like, pattern}) do
+    dynamic(
+      [e],
+      fragment(
+        "(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body')) LIKE ? ESCAPE '\\' OR length(CAST(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body')) AS BLOB)) != length(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body'))))",
+        e.payload,
+        e.payload,
+        e.payload,
+        ^pattern,
+        e.payload,
+        e.payload,
+        e.payload,
+        e.payload,
+        e.payload,
+        e.payload
+      )
+    )
+  end
+
+  defp narrowing(:not_ascii) do
+    dynamic(
+      [e],
+      fragment(
+        "length(CAST(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body')) AS BLOB)) != length(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body')))",
+        e.payload,
+        e.payload,
+        e.payload,
+        e.payload,
+        e.payload,
+        e.payload
+      )
+    )
   end
 
   defp escape_like(text), do: String.replace(text, ["\\", "%", "_"], &("\\" <> &1))
