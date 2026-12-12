@@ -575,8 +575,9 @@ in
           `--force-with-lease`, `--force-if-includes`, a refspec that
           begins with `+` or `--no-verify`, wherever the flag stands in the
           command, and, through git hooks set in the worker's environment,
-          any push that would not fast-forward or would delete a remote
-          branch or tag. A worker set on getting round it can; protect the
+          any push that would not fast-forward a remote branch, would
+          change a remote tag or other ref that is not a branch, or would
+          delete one. A worker set on getting round it can; protect the
           branches on the remote as well. The worker is told to push
           without force, or to ask.
         '';
