@@ -236,6 +236,34 @@ defmodule Joseph.Harness.CopilotTest do
     refute args =~ "--add-dir\n#{common}\n"
   end
 
+  test "a .git file that leads to a repository's shared git folder adds no git folder",
+       %{dir: dir, session: session, context: context} do
+    git = fn args, cd -> {_, 0} = System.cmd("git", args, cd: cd, stderr_to_stdout: true) end
+    checkout = Path.join(dir, "checkout")
+    separate = Path.join(dir, "separate.git")
+    File.mkdir_p!(checkout)
+    git.(["init", "-q", "-b", "main", "--separate-git-dir", separate, checkout], dir)
+    assert File.regular?(Path.join(checkout, ".git"))
+
+    # And a .git file written by hand, naming another repository's folder.
+    other = Path.join(dir, "other")
+    File.mkdir_p!(other)
+    git.(["init", "-q", "-b", "main", other], dir)
+    by_hand = Path.join(dir, "by-hand")
+    File.mkdir_p!(by_hand)
+    File.write!(Path.join(by_hand, ".git"), "gitdir: #{Path.join(other, ".git")}\n")
+
+    for cwd <- [checkout, by_hand] do
+      File.rm(Path.join(dir, "args"))
+      assert {:ok, _} = Copilot.start(session, nil, %{context | cwd: cwd})
+      args = read(dir, "args")
+      refute args =~ separate
+      refute args =~ Path.join(other, ".git")
+      :ok = Copilot.stop(session)
+      wait_for(fn -> not Tmux.alive?(session) end)
+    end
+  end
+
   test "the trust given at launch is taken back when the agent stops, unless another runs there",
        %{dir: dir, session: session, context: context} do
     config = Path.join(dir, "config.json")
