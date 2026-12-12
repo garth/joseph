@@ -161,8 +161,9 @@ defmodule Joseph.Harness.ClaudeCode do
   @impl true
   def interrupt(session), do: Tmux.send_key(session, "Escape")
 
+  # The MCP file holds the session's token, and is written again at resume.
   @impl true
-  def stop(session), do: Tmux.kill(session)
+  def stop(session), do: Tmux.stop(session, ["mcp.json"])
 
   @impl true
   def status(session), do: if(Tmux.alive?(session), do: :running, else: :exited)
@@ -357,7 +358,11 @@ defmodule Joseph.Harness.ClaudeCode do
         if(prompt, do: ["--", prompt], else: [])
 
     with :ok <- trust(config, context) do
-      Tmux.start(session, launcher(context, argv), context.cwd, launch_env(context))
+      Tmux.start(
+        session,
+        Tmux.launcher(context.runtime_dir, argv, launch_env(context)),
+        context.cwd
+      )
     end
   end
 
@@ -369,17 +374,6 @@ defmodule Joseph.Harness.ClaudeCode do
     do: Map.put(context.env, "CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
 
   defp launch_env(context), do: context.env
-
-  # tmux refuses a command longer than about 16 kB ("command too long"),
-  # and the instructions with a long AGENTS.md or a long brief are more
-  # than that. So the command goes in a file, and tmux is given only the
-  # file's name.
-  defp launcher(context, argv) do
-    path = Path.join(context.runtime_dir, "launch.sh")
-    File.write!(path, "exec " <> Enum.map_join(argv, " ", &shell_quote/1) <> "\n")
-    File.chmod!(path, 0o600)
-    [System.find_executable("sh") || "/bin/sh", path]
-  end
 
   defp trust(config, context) do
     if Keyword.get(config, :trust, true) do
@@ -479,8 +473,7 @@ defmodule Joseph.Harness.ClaudeCode do
   # The files hold the session's token, so only the owner may read them.
   defp write_json(context, name, data) do
     path = Path.join(context.runtime_dir, name)
-    File.write!(path, Jason.encode!(data, pretty: true))
-    File.chmod!(path, 0o600)
+    Joseph.PrivateFile.write!(path, Jason.encode!(data, pretty: true))
     path
   end
 

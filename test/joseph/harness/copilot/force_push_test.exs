@@ -65,6 +65,22 @@ defmodule Joseph.Harness.Copilot.ForcePushTest do
     end
   end
 
+  test "a push that would skip git's hooks, or a change to where git finds them, is refused",
+       context do
+    for command <- [
+          "git push --no-verify origin main",
+          "git -c core.hooksPath=/dev/null push origin main",
+          "git config core.hooksPath .githooks",
+          "GIT_CONFIG_COUNT=0 git push origin main",
+          "unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0",
+          "export GIT_CONFIG_PARAMETERS=x"
+        ] do
+      assert refused?(context, command), command
+    end
+
+    refute refused?(context, "git commit --no-verify -m wip")
+  end
+
   test "an ordinary push and other commands go through", context do
     for command <- [
           "git push origin main",
@@ -86,9 +102,194 @@ defmodule Joseph.Harness.Copilot.ForcePushTest do
     refute refused?(context, "git push -f", "joseph-complete_task")
   end
 
+  test "the hooks' setting comes after the server's own, all of them written out" do
+    server = %{
+      "GIT_CONFIG_COUNT" => "2",
+      "GIT_CONFIG_KEY_0" => "user.name",
+      "GIT_CONFIG_VALUE_0" => "Server",
+      "GIT_CONFIG_KEY_1" => "core.hooksPath",
+      "GIT_CONFIG_VALUE_1" => "/srv/hooks"
+    }
+
+    assert Copilot.git_hooks_env("/run/joseph/x/git-hooks", server) ==
+             Map.merge(server, %{
+               "GIT_CONFIG_COUNT" => "3",
+               "GIT_CONFIG_KEY_2" => "core.hooksPath",
+               "GIT_CONFIG_VALUE_2" => "/run/joseph/x/git-hooks"
+             })
+
+    # A count with a slot missing keeps only the slots before the gap.
+    assert Copilot.git_hooks_env("/h", %{
+             "GIT_CONFIG_COUNT" => "2",
+             "GIT_CONFIG_KEY_1" => "a.b",
+             "GIT_CONFIG_VALUE_1" => "c"
+           }) == %{
+             "GIT_CONFIG_COUNT" => "1",
+             "GIT_CONFIG_KEY_0" => "core.hooksPath",
+             "GIT_CONFIG_VALUE_0" => "/h"
+           }
+  end
+
   test "input that is not what Copilot sends lets the call through", %{dir: dir, script: script} do
     file = Path.join(dir, "input.json")
     File.write!(file, "not json")
     assert {"", 0} = System.cmd("sh", ["-c", "sh \"$1\" < \"$2\"", "sh", script, file])
+  end
+
+  describe "the git hooks" do
+    # A repository with a remote, whose git runs with the hooks a worker
+    # gets, through the same environment.
+    setup %{dir: dir} do
+      hooks = Path.join(dir, "git-hooks")
+      File.mkdir_p!(hooks)
+
+      for name <- ~w(pre-push pre-commit) do
+        File.write!(Path.join(hooks, name), Copilot.git_hook_script())
+        File.chmod!(Path.join(hooks, name), 0o700)
+      end
+
+      remote = Path.join(dir, "remote.git")
+      work = Path.join(dir, "work")
+
+      env =
+        Map.merge(
+          %{
+            "GIT_AUTHOR_NAME" => "T",
+            "GIT_AUTHOR_EMAIL" => "t@example.com",
+            "GIT_COMMITTER_NAME" => "T",
+            "GIT_COMMITTER_EMAIL" => "t@example.com"
+          },
+          Copilot.git_hooks_env(hooks, %{})
+        )
+
+      git = fn args ->
+        System.cmd("git", args, cd: work, env: Enum.to_list(env), stderr_to_stdout: true)
+      end
+
+      {_, 0} = System.cmd("git", ["init", "-q", "--bare", "-b", "main", remote])
+      {_, 0} = System.cmd("git", ["init", "-q", "-b", "main", work])
+      {_, 0} = git.(["remote", "add", "origin", remote])
+      {_, 0} = git.(["commit", "-q", "--allow-empty", "-m", "one"])
+      {_, 0} = git.(["push", "-q", "origin", "main"])
+
+      %{git: git, work: work, remote: remote}
+    end
+
+    defp remote_head(remote) do
+      {sha, 0} = System.cmd("git", ["rev-parse", "main"], cd: remote)
+      String.trim(sha)
+    end
+
+    test "let an ordinary push and a new branch through", %{git: git, remote: remote} do
+      {_, 0} = git.(["commit", "-q", "--allow-empty", "-m", "two"])
+      assert {_, 0} = git.(["push", "-q", "origin", "main"])
+      assert {_, 0} = git.(["push", "-q", "origin", "main:feature"])
+      {local, 0} = git.(["rev-parse", "HEAD"])
+      assert remote_head(remote) == String.trim(local)
+    end
+
+    test "refuse a forced update however it is asked for", %{git: git, remote: remote} do
+      {_, 0} = git.(["commit", "-q", "--allow-empty", "-m", "two"])
+      {_, 0} = git.(["push", "-q", "origin", "main"])
+      before = remote_head(remote)
+      {_, 0} = git.(["reset", "-q", "--hard", "HEAD~1"])
+      {_, 0} = git.(["commit", "-q", "--allow-empty", "-m", "rewritten"])
+      {_, 0} = git.(["config", "alias.shove", "push --force"])
+      {_, 0} = git.(["config", "remote.origin.push", "+refs/heads/main:refs/heads/main"])
+
+      for args <- [
+            ["push", "--force", "origin", "main"],
+            ["push", "origin", "+main"],
+            ["push", "--force-with-lease", "origin", "main"],
+            ["shove", "origin", "main"],
+            ["push", "origin"],
+            # Deleting the branch on the remote.
+            ["push", "origin", ":main"]
+          ] do
+        assert {output, status} = git.(args)
+        assert status != 0, Enum.join(args, " ")
+        assert output =~ "force pushes are switched off", Enum.join(args, " ")
+        assert remote_head(remote) == before
+      end
+    end
+
+    test "refuse replacing a tag or another ref that is not a branch, even with a descendant",
+         %{git: git, remote: remote} do
+      {_, 0} = git.(["tag", "v1"])
+      {_, 0} = git.(["push", "-q", "origin", "v1"])
+      {before, 0} = System.cmd("git", ["rev-parse", "refs/tags/v1"], cd: remote)
+
+      # The tag moved to a commit after it, which is a fast-forward of
+      # sorts, but git replaces a tag only when forced.
+      {_, 0} = git.(["commit", "-q", "--allow-empty", "-m", "two"])
+      {_, 0} = git.(["tag", "-f", "v1"])
+
+      for args <- [
+            ["push", "--force", "origin", "v1"],
+            ["push", "origin", "+refs/tags/v1:refs/tags/v1"]
+          ] do
+        assert {output, status} = git.(args)
+        assert status != 0, Enum.join(args, " ")
+        assert output =~ "it would replace refs/tags/v1", Enum.join(args, " ")
+        assert System.cmd("git", ["rev-parse", "refs/tags/v1"], cd: remote) == {before, 0}
+      end
+
+      # Notes are not a branch either.
+      {_, 0} = git.(["notes", "add", "-m", "one", "HEAD~1"])
+      {_, 0} = git.(["push", "-q", "origin", "refs/notes/commits"])
+      {_, 0} = git.(["notes", "add", "-m", "two", "HEAD"])
+      assert {output, status} = git.(["push", "origin", "refs/notes/commits"])
+      assert status != 0
+      assert output =~ "it would replace refs/notes/commits"
+
+      # A new tag goes through.
+      {_, 0} = git.(["tag", "v2"])
+      assert {_, 0} = git.(["push", "-q", "origin", "v2"])
+    end
+
+    test "run the hooks git finds through an earlier GIT_CONFIG_* setting",
+         %{dir: dir, work: work} do
+      # The server itself runs with core.hooksPath set this way, ahead of
+      # the setting that points git at Joseph's hooks.
+      user_hooks = Path.join(dir, "user-hooks")
+      File.mkdir_p!(user_hooks)
+      File.write!(Path.join(user_hooks, "pre-commit"), "#!/bin/sh\necho user hook ran >&2\n")
+      File.chmod!(Path.join(user_hooks, "pre-commit"), 0o755)
+
+      server = %{
+        "GIT_CONFIG_COUNT" => "1",
+        "GIT_CONFIG_KEY_0" => "core.hooksPath",
+        "GIT_CONFIG_VALUE_0" => user_hooks
+      }
+
+      env =
+        Map.merge(
+          %{"GIT_AUTHOR_NAME" => "T", "GIT_AUTHOR_EMAIL" => "t@example.com"},
+          Copilot.git_hooks_env(Path.join(dir, "git-hooks"), server)
+        )
+        |> Map.merge(%{"GIT_COMMITTER_NAME" => "T", "GIT_COMMITTER_EMAIL" => "t@example.com"})
+
+      assert {output, 0} =
+               System.cmd("git", ["commit", "--allow-empty", "-m", "three"],
+                 cd: work,
+                 env: Enum.to_list(env),
+                 stderr_to_stdout: true
+               )
+
+      assert output =~ "user hook ran"
+    end
+
+    test "run the repository's own hook as well", %{git: git, work: work} do
+      own = Path.join([work, ".git", "hooks", "pre-commit"])
+      File.write!(own, "#!/bin/sh\necho own hook ran >&2\nexit 1\n")
+      File.chmod!(own, 0o755)
+
+      assert {output, status} = git.(["commit", "--allow-empty", "-m", "three"])
+      assert status != 0
+      assert output =~ "own hook ran"
+
+      File.write!(own, "#!/bin/sh\nexit 0\n")
+      assert {_, 0} = git.(["commit", "-q", "--allow-empty", "-m", "three"])
+    end
   end
 end

@@ -14,7 +14,7 @@ defmodule JosephWeb.TerminalChannelTest do
 
   setup do
     session = create_session()
-    :ok = Tmux.start(session, ["env", "PS1=$ ", "sh"], System.tmp_dir!(), %{})
+    :ok = Tmux.start(session, ["env", "PS1=$ ", "sh"], System.tmp_dir!())
     wait_for_prompt(session)
     on_exit(fn -> Tmux.kill(session) end)
 

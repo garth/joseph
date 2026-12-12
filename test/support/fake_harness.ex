@@ -105,8 +105,25 @@ defmodule Joseph.Harness.Fake do
   def signal(_session, "model_failed", %{"final" => true} = data),
     do: {:ok, "turn_failed", data}
 
+  # One whose outcome is not known yet is passed again (`:again`) until
+  # `settles/1` says how it ends.
+  def signal(session, "model_failed", %{"pending" => true} = data) do
+    if observer = config()[:observer] do
+      Kernel.send(observer, {:harness, :signal, session.id, session.turn_started_at})
+    end
+
+    case config()[:settles] do
+      nil -> :again
+      :failed -> {:ok, "turn_failed", data}
+      :ignore -> :ignore
+    end
+  end
+
   def signal(_session, "model_failed", _data), do: :ignore
   def signal(_session, event, data), do: {:ok, event, data}
+
+  @doc "How a pending `model_failed` turns out: `:failed`, `:ignore` or `nil` (not yet)."
+  def settles(outcome), do: put(:settles, outcome)
 
   # A harness that names its own ID for a session in a signal, as Codex does.
   @impl true
@@ -167,8 +184,13 @@ defmodule Joseph.Harness.Fake do
   def screen_tail(_session), do: config()[:screen_tail]
 
   @impl true
-  def answer_prompt(session, request, decision),
-    do: record(:answer_prompt, session, {request, decision})
+  def answer_prompt(session, request, decision) do
+    result = record(:answer_prompt, session, {request, decision})
+    if error = config()[:answer_prompt_error], do: {:error, error}, else: result
+  end
+
+  @doc "Makes `answer_prompt/3` fail with `reason` (`nil` to stop)."
+  def prompt_error(reason), do: put(:answer_prompt_error, reason)
 
   defp record(operation, session, argument) do
     if observer = config()[:observer] do

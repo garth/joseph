@@ -64,7 +64,12 @@ defmodule Joseph.Sessions.Server do
   database, so after a restart any request still open in the log is marked
   as expired. A request with `"screen" => true` stands for a prompt on the
   agent's screen (GitHub Copilot's), and once decided its answer is typed
-  there too (`Joseph.Harness.answer_prompt/3`).
+  there too (`Joseph.Harness.answer_prompt/3`). It counts as answered only
+  when that worked: one whose prompt has gone from the screen is closed as
+  expired (`prompt_gone`), and one that could not be typed for another
+  reason stays open. Nobody waits for its answer but the screen, so it
+  stays open across a restart, and when its time runs out it is refused
+  on the screen, so that the agent is not left at the prompt.
   """
 
   use GenServer, restart: :transient
@@ -115,7 +120,10 @@ defmodule Joseph.Sessions.Server do
           # After a restart the count starts again.
           last_event_at: DateTime.utc_now(),
           # What the last check found the agent waiting at on its screen.
-          screen_waiting: nil
+          screen_waiting: nil,
+          # A signal the harness asked to be passed again while the turn
+          # lasts, with the status change it came after.
+          recheck: nil
         }
 
         schedule_agent_check()
@@ -151,9 +159,10 @@ defmodule Joseph.Sessions.Server do
     # The harness may have a signal of its own to put into the server's
     # terms, or one that means nothing now, and may name its own ID for
     # the session.
-    case Harness.signal(state.session, event, data) do
+    case harness_signal(state, event, data) do
       {:ok, event, data} -> state |> note_native_id(data) |> signal(event, data)
       :ignore -> reply(:ok, state)
+      :again -> reply(:ok, %{state | recheck: {event, data, state.status_seq}})
     end
   end
 
@@ -161,6 +170,13 @@ defmodule Joseph.Sessions.Server do
     if Session.closed?(state.session) do
       reply({:error, {:closed, state.session.status}}, state)
     else
+      # A prompt on the screen is pinned to what it is about as it opens,
+      # so that the answer reaches only the prompt the person was shown.
+      request =
+        if request["screen"] == true,
+          do: Harness.pin_prompt(state.session, request),
+          else: request
+
       {event, state} =
         transact(state, fn state ->
           {event, state} = insert_event!(state, %{type: "permission_requested", payload: request})
@@ -190,10 +206,24 @@ defmodule Joseph.Sessions.Server do
         payload: Map.put(decision, :request, request)
       }
 
-      answer_on_screen(state, state.permissions[request], decision)
+      # A prompt on the screen counts as answered only once the answer is
+      # typed there. One that has gone from the screen is closed; one that
+      # could not be answered for another reason stays open.
+      case answer_on_screen(state, state.permissions[request], decision) do
+        :ok ->
+          # The turn carries on, so input that waited for the answer can go in.
+          reply(
+            :ok,
+            state |> close_permission(request, event, {:ok, decision}) |> maybe_deliver()
+          )
 
-      # The turn carries on, so input that waited for the answer can go in.
-      reply(:ok, state |> close_permission(request, event, {:ok, decision}) |> maybe_deliver())
+        {:error, :no_prompt} ->
+          state = expire_permission(state, request, "prompt_gone")
+          reply({:error, :prompt_gone}, maybe_deliver(state))
+
+        {:error, reason} ->
+          reply({:error, {:not_delivered, reason}}, state)
+      end
     else
       reply({:error, :not_pending}, state)
     end
@@ -396,9 +426,25 @@ defmodule Joseph.Sessions.Server do
 
   @impl true
   def handle_info({:permission_timeout, request}, state) do
-    if Map.has_key?(state.permissions, request),
-      do: {:noreply, state |> expire_permission(request, "timeout") |> maybe_deliver()},
-      else: {:noreply, state}
+    case Map.fetch(state.permissions, request) do
+      {:ok, waiting} ->
+        # Nobody decided in time. A prompt on the screen would otherwise
+        # hold the agent for good, so it is refused there; if the refusal
+        # could not be typed for a reason that may pass, it is tried again
+        # a little later, and the request stays open until then.
+        case refuse_on_screen(state, waiting) do
+          :retry ->
+            timer = Process.send_after(self(), {:permission_timeout, request}, refuse_retry())
+            waiting = %{waiting | timer: timer} |> Map.update(:tries, 1, &(&1 + 1))
+            {:noreply, put_in(state.permissions[request], waiting)}
+
+          refused ->
+            {:noreply, state |> expire_permission(request, "timeout", refused) |> maybe_deliver()}
+        end
+
+      :error ->
+        {:noreply, state}
+    end
   end
 
   # The moment allowed after a turn ended is over. If the session has not
@@ -410,6 +456,39 @@ defmodule Joseph.Sessions.Server do
   # An agent whose process has gone in the middle of a turn will never
   # report that the turn ended, so the session fails instead of waiting.
   def handle_info(:check_agent, state) do
+    case recheck_signal(state) do
+      {:reply, _reply, state} -> check_agent(state)
+      {:stop, reason, _reply, state} -> {:stop, reason, state}
+    end
+  end
+
+  def handle_info({:workspace_prepared, workspace_id, result}, state) do
+    {:noreply, workspace_prepared(state, workspace_id, result)}
+  end
+
+  def handle_info(_message, state), do: {:noreply, state}
+
+  # A signal is passed to the harness with the session as the server has
+  # it, and when the turn it is in began.
+  defp harness_signal(state, event, data) do
+    began = Joseph.Sessions.turn_started_at(state.session.id)
+    Harness.signal(%{state.session | turn_started_at: began}, event, data)
+  end
+
+  # Passes again a signal the harness could not settle before, while the
+  # session is still in the turn it came in.
+  defp recheck_signal(%{recheck: {event, data, status_seq}, status_seq: status_seq} = state)
+       when state.session.status in ["starting", "running"] do
+    case harness_signal(state, event, data) do
+      {:ok, event, data} -> %{state | recheck: nil} |> note_native_id(data) |> signal(event, data)
+      :ignore -> {:reply, :ok, %{state | recheck: nil}}
+      :again -> {:reply, :ok, state}
+    end
+  end
+
+  defp recheck_signal(state), do: {:reply, :ok, %{state | recheck: nil}}
+
+  defp check_agent(state) do
     session = state.session
     launched? = session.status == "running" or session.native_session_id != nil
 
@@ -434,12 +513,6 @@ defmodule Joseph.Sessions.Server do
     # Input the agent could not take a moment ago is tried again.
     {:noreply, maybe_deliver(state)}
   end
-
-  def handle_info({:workspace_prepared, workspace_id, result}, state) do
-    {:noreply, workspace_prepared(state, workspace_id, result)}
-  end
-
-  def handle_info(_message, state), do: {:noreply, state}
 
   defp schedule_agent_check do
     if interval = Application.get_env(:joseph, :agent_check_interval, 5_000) do
@@ -1674,10 +1747,51 @@ defmodule Joseph.Sessions.Server do
     end
   end
 
-  # After a restart: finishes a launch that was cut short, and notes when
-  # an agent that should be working has gone. It is resumed when the next
-  # input is delivered.
-  defp recover(%{session: %Session{status: status} = session} = state)
+  # After a restart: settles the permission requests that were open, then
+  # does what the session's status needs.
+  defp recover(state), do: state |> recover_permissions() |> recover_status()
+
+  # The permission requests open when the server stopped, in a session in
+  # any status that is not closed (one may be asked for while the session
+  # is starting or idle). Whoever asked has gone, so the request cannot be
+  # answered any more, except a prompt on the agent's screen (a request
+  # with `"screen" => true`): the answer is typed there and nobody waits
+  # for it, so it stays open, with the time it had left, as long as the
+  # agent is still there. A session that was waiting for a decision and
+  # has none left carries on.
+  defp recover_permissions(%{session: session} = state) do
+    requests = if Session.closed?(session), do: [], else: open_permission_requests(session.id)
+    screen? = &match?(%{payload: %{"screen" => true}}, &1)
+    alive? = requests != [] and agent_alive?(session)
+    {reopen, expire} = Enum.split_with(requests, &(alive? and screen?.(&1)))
+    state = Enum.reduce(reopen, state, &reopen_permission(&2, &1))
+    carry_on? = state.session.status == "waiting_input" and reopen == []
+
+    if expire == [] and not carry_on? do
+      state
+    else
+      {_result, state} =
+        transact(state, fn state ->
+          state =
+            Enum.reduce(expire, state, fn request, state ->
+              reason = if screen?.(request), do: "harness_exited", else: "server_restarted"
+              {_event, state} = insert_event!(state, expired_event(request.seq, reason))
+              state
+            end)
+
+          if carry_on?,
+            do: change_status!(state, "running", %{reason: "permission_expired"}),
+            else: {nil, state}
+        end)
+
+      state
+    end
+  end
+
+  # Finishes a launch that was cut short, and notes when an agent that
+  # should be working has gone. It is resumed when the next input is
+  # delivered.
+  defp recover_status(%{session: %Session{status: status} = session} = state)
        when status in ["starting", "running"] do
     case Harness.fetch(session.harness) do
       {:ok, adapter} ->
@@ -1699,34 +1813,10 @@ defmodule Joseph.Sessions.Server do
     end
   end
 
-  # A session that was waiting for a permission decision when the server
-  # stopped: the caller that asked has gone, so the request cannot be
-  # answered any more.
-  defp recover(%{session: %Session{status: "waiting_input"}} = state) do
-    case open_permission_requests(state.session.id) do
-      [] ->
-        state
-
-      requests ->
-        {_result, state} =
-          transact(state, fn state ->
-            state =
-              Enum.reduce(requests, state, fn request, state ->
-                {_event, state} = insert_event!(state, expired_event(request, "server_restarted"))
-                state
-              end)
-
-            change_status!(state, "running", %{reason: "permission_expired"})
-          end)
-
-        recover(state)
-    end
-  end
-
   # A worker whose turn ended just before the server stopped: the check on
   # a stop without a report was lost with the process, so it is made
   # again. What the worker wrote last came with the signal and is gone.
-  defp recover(%{session: %Session{status: "idle", kind: "worker"}} = state) do
+  defp recover_status(%{session: %Session{status: "idle", kind: "worker"}} = state) do
     last =
       Repo.one(
         from e in Event,
@@ -1744,7 +1834,7 @@ defmodule Joseph.Sessions.Server do
     end
   end
 
-  defp recover(state), do: state
+  defp recover_status(state), do: state
 
   # The status a session had before it was last archived. A session archived
   # before the log said so is taken to have completed.
@@ -1814,7 +1904,7 @@ defmodule Joseph.Sessions.Server do
         end
       end)
 
-    GenServer.reply(waiting.from, answer)
+    if waiting.from, do: GenServer.reply(waiting.from, answer)
     state
   end
 
@@ -1827,15 +1917,71 @@ defmodule Joseph.Sessions.Server do
       :ok ->
         :ok
 
-      {:error, reason} ->
+      {:error, reason} = error ->
         Logger.warning("A permission prompt could not be answered on screen (#{inspect(reason)})")
+        error
     end
   end
 
   defp answer_on_screen(_state, _waiting, _decision), do: :ok
 
-  defp expire_permission(state, request, reason) do
-    close_permission(state, request, expired_event(request, reason), {:error, :expired})
+  # Refuses a prompt on the screen that nobody answered: `"refused"`;
+  # `"not_found"` when the agent's own prompt shows, so the dialog has
+  # gone; `"not_refused"` when a dialog shows that is not this request's,
+  # or cannot be checked, which the check of the screen then reports;
+  # `"gone"` when the agent has gone; `:retry` for another error, such as
+  # one of tmux's, while the agent runs (`@refuse_tries` times at most);
+  # or `nil` for a request that is not for the screen.
+  @refuse_tries 10
+
+  defp refuse_on_screen(state, %{request: %{"screen" => true}} = waiting) do
+    case answer_on_screen(state, waiting, %{behavior: "deny"}) do
+      :ok ->
+        "refused"
+
+      {:error, :no_prompt} ->
+        "not_found"
+
+      {:error, reason} when reason in [:other_dialog, :unverifiable, :not_once] ->
+        "not_refused"
+
+      {:error, _reason} ->
+        cond do
+          not agent_alive?(state.session) -> "gone"
+          Map.get(waiting, :tries, 0) < @refuse_tries -> :retry
+          true -> "not_refused"
+        end
+    end
+  end
+
+  defp refuse_on_screen(_state, _waiting), do: nil
+
+  defp refuse_retry, do: Application.get_env(:joseph, :permission_refuse_retry, 30_000)
+
+  # Whether the session's agent is still there to answer a prompt.
+  defp agent_alive?(session) do
+    case Harness.fetch(session.harness) do
+      {:ok, adapter} -> adapter.status(session) == :running
+      :error -> false
+    end
+  end
+
+  # Opens again, after a restart, a request for the screen that was open
+  # when the server stopped, for the time it had left. Nobody waits for
+  # its answer.
+  defp reopen_permission(state, %{seq: seq, payload: payload, inserted_at: at}) do
+    age = DateTime.diff(DateTime.utc_now(), at, :millisecond)
+
+    timer =
+      Process.send_after(self(), {:permission_timeout, seq}, max(permission_timeout() - age, 0))
+
+    put_in(state.permissions[seq], %{from: nil, timer: timer, request: payload})
+  end
+
+  defp expire_permission(state, request, reason, screen \\ nil) do
+    event = expired_event(request, reason)
+    event = if screen, do: put_in(event.payload[:screen], screen), else: event
+    close_permission(state, request, event, {:error, :expired})
   end
 
   defp expire_permissions(state, reason) do
@@ -1865,7 +2011,7 @@ defmodule Joseph.Sessions.Server do
           type != "permission_requested",
           do: payload["request"]
 
-    for %{type: "permission_requested", seq: seq} <- events, seq not in closed, do: seq
+    for %{type: "permission_requested", seq: seq} = event <- events, seq not in closed, do: event
   end
 
   defp permission_timeout do

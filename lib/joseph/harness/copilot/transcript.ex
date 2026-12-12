@@ -93,8 +93,13 @@ defmodule Joseph.Harness.Copilot.Transcript do
     end)
   end
 
-  # How much of the end of a log is searched for the state of a turn.
+  # How much of the end of a log is read for the model in use.
   @tail 512 * 1024
+
+  # How much of a log is read back, at most, for the last reply of a turn
+  # or the state of one, and how much at a time.
+  @scan_limit 64 * 1024 * 1024
+  @chunk 256 * 1024
 
   @doc """
   The model and effort in use, as a map with `:model` and `:effort` where
@@ -148,24 +153,37 @@ defmodule Joseph.Harness.Copilot.Transcript do
   @doc """
   The text of the agent's last reply in the turn the user (or Joseph)
   began last, or `nil` when it wrote none.
+
+  The log is read backwards from its end until that turn's first message,
+  so a reply is found however much the turn wrote after it, up to
+  `@scan_limit` bytes of log.
   """
   def last_message(%Session{} = session) do
     with {:ok, path} <- path(session) do
       path
-      |> tail_lines()
-      |> Enum.reduce(nil, fn line, acc ->
+      |> reverse_lines(@scan_limit)
+      |> Enum.find_value(fn line ->
         with true <-
                String.contains?(line, [~s("type":"user.message"), ~s("type":"assistant.message")]),
              {:ok, %{"type" => type, "data" => %{} = data}} <- Jason.decode(line) do
           case {type, data["content"]} do
-            {"user.message", content} when is_binary(content) and content != "" -> nil
-            {"assistant.message", content} when is_binary(content) and content != "" -> content
-            _ -> acc
+            {"user.message", content} when is_binary(content) and content != "" ->
+              {:found, nil}
+
+            {"assistant.message", content} when is_binary(content) and content != "" ->
+              {:found, content}
+
+            _ ->
+              nil
           end
         else
-          _ -> acc
+          _ -> nil
         end
       end)
+      |> case do
+        {:found, content} -> content
+        nil -> nil
+      end
     else
       _ -> nil
     end
@@ -173,21 +191,45 @@ defmodule Joseph.Harness.Copilot.Transcript do
 
   @doc """
   How the latest turn ended, as far as the log shows:
-  `{:failed, %{error: kind, message: text}}` when it ended in an error,
-  `:completed` when it ended otherwise, and `:pending` while it runs (or
-  Copilot retries a request).
+  `{:failed, %{error: kind, message: text, at: at, since: since}}` when it
+  ended in an error, `:completed` when it ended otherwise, and `:pending`
+  while it runs (or Copilot retries a request). `at` is when the log
+  wrote the error, and `since` when the turn before it ended (each a
+  `DateTime`, or `nil` when the log does not say): a request made before
+  `since` was in an earlier turn.
   """
   def turn_outcome(%Session{} = session) do
     with {:ok, path} <- path(session) do
       path
-      |> tail_lines()
-      |> Enum.reduce(:pending, &outcome/2)
+      |> reverse_lines(@scan_limit)
+      |> Stream.map(&marker/1)
+      |> Stream.reject(&is_nil/1)
+      |> Enum.reduce_while(:pending, fn
+        {:start, _at}, :pending ->
+          {:halt, :pending}
+
+        {:stop, _at}, :pending ->
+          {:halt, :completed}
+
+        {:error, at, data}, :pending ->
+          {:cont, {:failed, failure(data) |> Map.put(:at, at) |> Map.put(:since, nil)}}
+
+        {:start, _at}, failed ->
+          {:cont, failed}
+
+        {_end, at, _data}, {:failed, failure} ->
+          {:halt, {:failed, %{failure | since: at}}}
+
+        {:stop, at}, {:failed, failure} ->
+          {:halt, {:failed, %{failure | since: at}}}
+      end)
     else
       _ -> :pending
     end
   end
 
-  defp outcome(line, acc) do
+  # What a line of the log says about where a turn begins or ends.
+  defp marker(line) do
     with true <-
            String.contains?(line, [
              ~s("type":"user.message"),
@@ -195,18 +237,29 @@ defmodule Joseph.Harness.Copilot.Transcript do
              ~s("type":"session.error"),
              ~s("hookType":"agentStop")
            ]),
-         {:ok, %{"type" => type, "data" => %{} = data}} <- Jason.decode(line) do
+         {:ok, %{"type" => type, "data" => %{} = data} = entry} <- Jason.decode(line) do
+      at = timestamp(entry["timestamp"])
+
       case type do
-        "user.message" -> if data["content"] in [nil, ""], do: acc, else: :pending
-        "assistant.turn_start" -> :pending
-        "session.error" -> {:failed, failure(data)}
-        "hook.start" -> if data["hookType"] == "agentStop", do: :completed, else: acc
-        _ -> acc
+        "user.message" -> if data["content"] in [nil, ""], do: nil, else: {:start, at}
+        "assistant.turn_start" -> {:start, at}
+        "session.error" -> {:error, at, data}
+        "hook.start" -> if data["hookType"] == "agentStop", do: {:stop, at}
+        _ -> nil
       end
     else
-      _ -> acc
+      _ -> nil
     end
   end
+
+  defp timestamp(text) when is_binary(text) do
+    case DateTime.from_iso8601(text) do
+      {:ok, at, _offset} -> at
+      _ -> nil
+    end
+  end
+
+  defp timestamp(_text), do: nil
 
   @doc """
   The kind of error a `session.error` says, in the words `Joseph.Usage`
@@ -241,26 +294,103 @@ defmodule Joseph.Harness.Copilot.Transcript do
     end
   end
 
-  defp tail_lines(path) do
-    with {:ok, %File.Stat{size: size}} <- File.stat(path),
-         {:ok, file} <- File.open(path, [:read, :binary]) do
-      try do
-        case :file.pread(file, max(size - @tail, 0), @tail) do
-          {:ok, tail} when is_binary(tail) ->
-            lines = String.split(tail, "\n", trim: true)
-            # The first line of a tail that starts mid-file is cut.
-            if size > @tail, do: Enum.drop(lines, 1), else: lines
+  defp tail_lines(path), do: path |> reverse_lines(@tail) |> Enum.reverse()
 
-          _ ->
-            []
+  @doc """
+  The whole lines of the file at `path`, last first, read backwards from
+  its end in chunks, until `limit` bytes have been read. A line cut by
+  the limit is left out.
+  """
+  def reverse_lines(path, limit) do
+    # The part of a line already read, which began before what was read,
+    # is kept as its pieces in the file's order and joined once the line
+    # is whole, so a long line is copied once, not again at each chunk.
+    Stream.resource(
+      fn ->
+        case File.open(path, [:read, :binary]) do
+          {:ok, file} ->
+            {:ok, %File.Stat{size: size}} = File.stat(path)
+            {file, size, [], limit}
+
+          {:error, _reason} ->
+            nil
         end
-      after
-        File.close(file)
+      end,
+      fn
+        nil ->
+          {:halt, nil}
+
+        {_file, _pos, _carry, :done} = state ->
+          {:halt, state}
+
+        {file, 0, carry, _left} ->
+          {lines(carry), {file, 0, [], :done}}
+
+        {file, pos, carry, left} = state ->
+          size = Enum.min([@chunk, pos, left])
+          start = pos - size
+
+          case :file.pread(file, start, size) do
+            {:ok, data} when is_binary(data) ->
+              {first, emit} = split_chunk(data, carry)
+
+              cond do
+                start == 0 ->
+                  {emit ++ lines(first), {file, 0, [], :done}}
+
+                # The limit is reached: the first piece is a whole line only
+                # when a line ended just before it.
+                left - size <= 0 ->
+                  whole =
+                    if :file.pread(file, start - 1, 1) == {:ok, "\n"}, do: lines(first), else: []
+
+                  {emit ++ whole, {file, start, [], :done}}
+
+                true ->
+                  {emit, {file, start, first, left - size}}
+              end
+
+            _ ->
+              {:halt, state}
+          end
+      end,
+      fn
+        {file, _pos, _carry, _left} -> File.close(file)
+        nil -> :ok
       end
-    else
-      _ -> []
+    )
+  end
+
+  # Splits a chunk read before `carry` (the pieces of the line it ends):
+  # `{first, lines}`, where `first` is the pieces of the line the chunk
+  # begins in the middle of, and `lines` the whole lines it holds, last
+  # first, without empty ones. Only the chunk is searched.
+  defp split_chunk(data, carry) do
+    case :binary.matches(data, "\n") do
+      [] ->
+        {[data | carry], []}
+
+      newlines ->
+        {first_at, _} = hd(newlines)
+        {last_at, _} = List.last(newlines)
+        last = binary_part(data, last_at + 1, byte_size(data) - last_at - 1)
+        ended = IO.iodata_to_binary([last | carry])
+
+        middle =
+          data
+          |> binary_part(first_at + 1, max(last_at - first_at - 1, 0))
+          |> String.split("\n")
+
+        middle = if last_at == first_at, do: [], else: middle
+
+        lines = [ended | Enum.reverse(middle)] |> Enum.reject(&(&1 == ""))
+        {[binary_part(data, 0, first_at)], lines}
     end
   end
+
+  defp lines(pieces) when is_list(pieces), do: pieces |> IO.iodata_to_binary() |> lines()
+  defp lines(""), do: []
+  defp lines(line), do: [line]
 
   defp line(line, state) do
     if String.contains?(line, @markers) do

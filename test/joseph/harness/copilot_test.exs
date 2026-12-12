@@ -10,7 +10,7 @@ defmodule Joseph.Harness.CopilotTest do
   @stand_in """
   #!/bin/sh
   printf '%s\\n' "$@" > "$OUT/args.part" && mv "$OUT/args.part" "$OUT/args"
-  env | grep -E '^(JOSEPH_|COPILOT_)' > "$OUT/env.part" && mv "$OUT/env.part" "$OUT/env"
+  env | grep -E '^(JOSEPH_|COPILOT_|GIT_CONFIG_)' > "$OUT/env.part" && mv "$OUT/env.part" "$OUT/env"
   [ -f "$OUT/screen" ] && cat "$OUT/screen"
   exec cat > "$OUT/input"
   """
@@ -105,7 +105,32 @@ defmodule Joseph.Harness.CopilotTest do
     env = read(dir, "env")
     assert env =~ "JOSEPH_MCP_TOKEN=the-token"
     assert env =~ "COPILOT_CUSTOM_INSTRUCTIONS_DIRS=#{runtime}/instructions"
+    # The configured folder is the one Copilot uses.
+    assert env =~ "COPILOT_HOME=#{dir}\n"
     refute args =~ "the-token"
+
+    # Nor is it in tmux's options for the session, which anyone who can
+    # reach the tmux server could read: it is in the launcher, which only
+    # the owner may read.
+    {tmux_env, 0} =
+      System.cmd(Tmux.executable(), [
+        "-L",
+        Application.get_env(:joseph, Tmux)[:socket],
+        "show-environment",
+        "-t",
+        "=" <> Tmux.name(session)
+      ])
+
+    refute tmux_env =~ "the-token"
+
+    # Nor is it left on disk in the launcher, which removed itself as it
+    # started.
+    refute File.exists?(Path.join(runtime, "launch.sh"))
+
+    # The worker's git uses Joseph's hooks, which refuse forced updates.
+    assert env =~ ~r/^GIT_CONFIG_KEY_\d+=core.hooksPath$/m
+    assert env =~ "#{runtime}/git-hooks"
+    assert File.read!(Path.join([runtime, "git-hooks", "pre-push"])) == Copilot.git_hook_script()
 
     mcp = json(Path.join(runtime, "mcp.json"))
 
@@ -156,9 +181,151 @@ defmodule Joseph.Harness.CopilotTest do
     assert [%{"bash" => "sh '" <> _}] = hooks["preToolUse"]
     assert File.read!(Path.join(runtime, "force-push.sh")) == Copilot.force_push_script()
 
-    # The working directory, which is in none of the server's locations
-    # here, is trusted in Copilot's state file.
+    # The working directory, and nothing above it, is trusted in Copilot's
+    # state file while the agent runs.
     assert json(Path.join(dir, "config.json"))["trustedFolders"] == [context.cwd]
+  end
+
+  test "the launcher is private, replaces a link at its name and holds the token only until it runs",
+       %{dir: dir, session: session, context: context} do
+    # The session's own runtime folder, where stop/1 looks.
+    runtime = Joseph.Paths.session_dir(:runtime, session.id)
+    on_exit(fn -> File.rm_rf!(runtime) end)
+    context = %{context | runtime_dir: runtime}
+    elsewhere = Path.join(dir, "elsewhere")
+    File.write!(elsewhere, "")
+    File.chmod!(elsewhere, 0o644)
+    File.ln_s!(elsewhere, Path.join(runtime, "launch.sh"))
+
+    [_sh, path] = Tmux.launcher(runtime, ["true"], %{"JOSEPH_MCP_TOKEN" => "the-token"})
+    assert File.read!(elsewhere) == ""
+    assert {:ok, %File.Stat{type: :regular}} = File.lstat(path)
+    assert File.read!(path) =~ "export JOSEPH_MCP_TOKEN='the-token'\n"
+    assert Bitwise.band(File.stat!(path).mode, 0o077) == 0
+    File.rm!(path)
+
+    assert {:ok, _} = Copilot.start(session, nil, context)
+    read(dir, "env")
+    refute File.exists?(Path.join(runtime, "launch.sh"))
+    assert File.exists?(Path.join(runtime, "mcp.json"))
+
+    # Stopping takes the token's other file away too.
+    :ok = Copilot.stop(session)
+    refute File.exists?(Path.join(runtime, "mcp.json"))
+  end
+
+  test "a worker reaches its own attachments and files, not every upload",
+       %{dir: dir, session: session, context: context} do
+    uploads = Joseph.Paths.get(:uploads)
+    own = Path.join(uploads, Ecto.UUID.generate())
+    other = Path.join(uploads, Ecto.UUID.generate())
+    for folder <- [own, other, Path.join(uploads, ".staging")], do: File.mkdir_p!(folder)
+    on_exit(fn -> Enum.each([own, other], &File.rm_rf!/1) end)
+
+    assert {:ok, _} = Copilot.start(session, nil, Map.put(context, :attachments, [own]))
+    args = read(dir, "args")
+
+    assert args =~ "--add-dir\n#{own}\n"
+    assert args =~ "--add-dir\n#{Path.join(dir, "files")}\n"
+    refute args =~ "--add-dir\n#{uploads}\n"
+    refute args =~ other
+    refute args =~ ".staging"
+  end
+
+  test "in a linked worktree a worker reaches the worktree's git folder, not the repository's",
+       %{dir: dir, session: session, context: context} do
+    repo = Path.join(dir, "repo")
+    worktree = Path.join(dir, "task")
+    git = fn args, cd -> {_, 0} = System.cmd("git", args, cd: cd, stderr_to_stdout: true) end
+    File.mkdir_p!(repo)
+    git.(["init", "-q", "-b", "main"], repo)
+
+    git.(
+      [
+        "-c",
+        "user.name=T",
+        "-c",
+        "user.email=t@example.com",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "x"
+      ],
+      repo
+    )
+
+    git.(["worktree", "add", "-q", "-b", "task", worktree], repo)
+
+    assert {:ok, _} = Copilot.start(session, nil, %{context | cwd: worktree})
+    args = read(dir, "args")
+
+    common = Path.join(repo, ".git")
+    assert args =~ "--add-dir\n#{Path.join([common, "worktrees", "task"])}\n"
+    refute args =~ "--add-dir\n#{common}\n"
+  end
+
+  test "a .git file that leads to a repository's shared git folder adds no git folder",
+       %{dir: dir, session: session, context: context} do
+    git = fn args, cd -> {_, 0} = System.cmd("git", args, cd: cd, stderr_to_stdout: true) end
+    checkout = Path.join(dir, "checkout")
+    separate = Path.join(dir, "separate.git")
+    File.mkdir_p!(checkout)
+    git.(["init", "-q", "-b", "main", "--separate-git-dir", separate, checkout], dir)
+    assert File.regular?(Path.join(checkout, ".git"))
+
+    # And a .git file written by hand, naming another repository's folder.
+    other = Path.join(dir, "other")
+    File.mkdir_p!(other)
+    git.(["init", "-q", "-b", "main", other], dir)
+    by_hand = Path.join(dir, "by-hand")
+    File.mkdir_p!(by_hand)
+    File.write!(Path.join(by_hand, ".git"), "gitdir: #{Path.join(other, ".git")}\n")
+
+    for cwd <- [checkout, by_hand] do
+      File.rm(Path.join(dir, "args"))
+      assert {:ok, _} = Copilot.start(session, nil, %{context | cwd: cwd})
+      args = read(dir, "args")
+      refute args =~ separate
+      refute args =~ Path.join(other, ".git")
+      :ok = Copilot.stop(session)
+      wait_for(fn -> not Tmux.alive?(session) end)
+    end
+  end
+
+  test "the trust given at launch is taken back when the agent stops, unless another runs there",
+       %{dir: dir, session: session, context: context} do
+    config = Path.join(dir, "config.json")
+    runtime_root = Joseph.Paths.get(:runtime)
+    # An earlier version trusted the folder that holds every task.
+    File.write!(
+      config,
+      Jason.encode!(%{"trustedFolders" => ["/home/someone", Joseph.Paths.get(:scratch)]})
+    )
+
+    runtime = fn s -> s.id |> then(&Path.join(runtime_root, &1)) |> tap(&File.mkdir_p!/1) end
+    other = %Session{id: Ecto.UUID.generate(), status: "starting"}
+
+    on_exit(fn ->
+      Tmux.kill(other)
+      File.rm_rf!(Path.join(runtime_root, session.id))
+      File.rm_rf!(Path.join(runtime_root, other.id))
+    end)
+
+    assert {:ok, _} = Copilot.start(session, nil, %{context | runtime_dir: runtime.(session)})
+    read(dir, "args")
+    File.rm!(Path.join(dir, "args"))
+    assert {:ok, _} = Copilot.start(other, nil, %{context | runtime_dir: runtime.(other)})
+    read(dir, "args")
+
+    assert json(config)["trustedFolders"] == ["/home/someone", context.cwd]
+
+    # The other agent still runs in the same folder, so it stays trusted.
+    :ok = Copilot.stop(session)
+    assert json(config)["trustedFolders"] == ["/home/someone", context.cwd]
+
+    :ok = Copilot.stop(other)
+    assert json(config)["trustedFolders"] == ["/home/someone"]
   end
 
   test "Joseph's own agent has only the server's tools",
@@ -174,6 +341,7 @@ defmodule Joseph.Harness.CopilotTest do
     assert String.ends_with?(args, "--interactive=Hello.\n")
     refute args =~ "--add-dir"
     refute args =~ "From the Joseph server"
+    refute read(dir, "env") =~ "GIT_CONFIG_"
   end
 
   test "the permissions setting decides how a worker runs",
@@ -252,21 +420,136 @@ defmodule Joseph.Harness.CopilotTest do
     assert {:hold, :dialog} = Copilot.interject(session, "Also this.")
   end
 
-  test "an approved permission prompt is answered with Enter, only while it is on the screen",
-       %{dir: dir, session: session, context: context} do
-    File.cp!("test/support/fixtures/copilot/path.screen", Path.join(dir, "screen"))
+  # The path prompt of the fixture, asking about `shown` (what its box
+  # holds) and with answer `marked` chosen.
+  defp path_screen(dir, shown, marked \\ 1) do
+    original = "/etc/hostname -> /nix/store/w1739y17vwffy0q3c916dwlpl62zdsmd-etc-hostname"
+    width = String.length(original)
+    assert String.length(shown) <= width
+
+    screen =
+      "test/support/fixtures/copilot/path.screen"
+      |> File.read!()
+      |> String.replace(original, String.pad_trailing(shown, width))
+
+    screen =
+      if marked == 2,
+        do:
+          screen
+          |> String.replace("❯ 1. Yes", "  1. Yes")
+          |> String.replace("  2. Yes, and remember", "❯ 2. Yes, and remember"),
+        else: screen
+
+    File.write!(Path.join(dir, "screen"), screen)
+  end
+
+  # A request for a path prompt, as the server pins it when it opens.
+  defp prompt_for(path) do
+    Copilot.pin_prompt(nil, %{
+      "tool_input" => %{"message" => "Path permission needed: " <> path},
+      "screen" => true
+    })
+  end
+
+  defp on_screen(session, context, dir) do
+    File.rm(Path.join(dir, "input"))
     assert {:ok, _} = Copilot.start(session, nil, context)
     read(dir, "args")
     wait_for(fn -> Copilot.screen_waiting(session) end)
+  end
 
-    other = %{"tool_input" => %{"message" => "Path permission needed: /etc/passwd"}}
+  defp typed(dir) do
+    case File.read(Path.join(dir, "input")) do
+      {:ok, text} -> text
+      _ -> ""
+    end
+  end
 
-    assert {:error, :no_prompt} =
-             Copilot.answer_prompt(session, other, %{"behavior" => "allow"})
+  test "an approved permission prompt is answered with Enter, only while its own box names it",
+       %{dir: dir, session: session, context: context} do
+    # A short folder, so that the paths fit the fixture's box.
+    short = Path.join("/tmp", "jc#{System.unique_integer([:positive])}")
+    File.mkdir_p!(short)
+    on_exit(fn -> File.rm_rf!(short) end)
+    File.write!(Path.join(short, "target"), "")
+    File.ln_s!(Path.join(short, "target"), Path.join(short, "link"))
+    link = Path.join(short, "link")
 
-    request = %{"tool_input" => %{"message" => "Path permission needed: /etc/hostname"}}
-    assert :ok = Copilot.answer_prompt(session, request, %{"behavior" => "allow"})
-    assert wait_for(fn -> File.read(Path.join(dir, "input")) == {:ok, "\n"} end)
+    path_screen(dir, "#{link} -> #{short}/target")
+    on_screen(session, context, dir)
+
+    # Text above the dialog names /etc/hostname, but the dialog does not.
+    assert {:error, :other_dialog} =
+             Copilot.answer_prompt(session, prompt_for("/etc/hostname"), %{"behavior" => "allow"})
+
+    # A path that only begins what the box holds is not it.
+    assert {:error, :other_dialog} =
+             Copilot.answer_prompt(session, prompt_for(Path.join(short, "lin")), %{
+               "behavior" => "allow"
+             })
+
+    assert {:error, :other_dialog} =
+             Copilot.answer_prompt(session, prompt_for(short), %{"behavior" => "allow"})
+
+    Process.sleep(200)
+    assert typed(dir) == ""
+
+    assert :ok = Copilot.answer_prompt(session, prompt_for(link), %{"behavior" => "allow"})
+    assert wait_for(fn -> typed(dir) == "\n" end)
+  end
+
+  test "a box drawn like a dialog above the real one supplies neither the path nor the answer",
+       %{dir: dir, session: session, context: context} do
+    fixture = File.read!("test/support/fixtures/copilot/path.screen")
+    original = "/etc/hostname -> /nix/store/w1739y17vwffy0q3c916dwlpl62zdsmd-etc-hostname"
+    [_above, box] = String.split(fixture, "\e[90m╭", parts: 2)
+    box = "\e[90m╭" <> box
+    width = String.length(original)
+
+    # Above: one with /tmp/fake in its box and the one-time Yes chosen.
+    fake = String.replace(box, original, String.pad_trailing("/tmp/fake", width))
+
+    # At the bottom, the real one, about another path, with "remember" chosen.
+    real =
+      box
+      |> String.replace(original, String.pad_trailing("/tmp/real", width))
+      |> String.replace("❯ 1. Yes", "  1. Yes")
+      |> String.replace("  2. Yes, and remember", "❯ 2. Yes, and remember")
+
+    File.write!(Path.join(dir, "screen"), fake <> "\n" <> real)
+    on_screen(session, context, dir)
+
+    assert {:error, :other_dialog} =
+             Copilot.answer_prompt(session, prompt_for("/tmp/fake"), %{"behavior" => "allow"})
+
+    assert {:error, :not_once} =
+             Copilot.answer_prompt(session, prompt_for("/tmp/real"), %{"behavior" => "allow"})
+
+    Process.sleep(200)
+    assert typed(dir) == ""
+  end
+
+  test "an approval is typed only while the one-time Yes is chosen; a refusal is Escape",
+       %{dir: dir, session: session, context: context} do
+    short = Path.join("/tmp", "jc#{System.unique_integer([:positive])}")
+    File.mkdir_p!(short)
+    on_exit(fn -> File.rm_rf!(short) end)
+    path = Path.join(short, "file")
+
+    # The answer marked is the one that remembers the path for the session.
+    path_screen(dir, path, 2)
+    on_screen(session, context, dir)
+
+    assert {:error, :not_once} =
+             Copilot.answer_prompt(session, prompt_for(path), %{"behavior" => "allow"})
+
+    Process.sleep(200)
+    assert typed(dir) == ""
+
+    assert :ok = Copilot.answer_prompt(session, prompt_for(path), %{"behavior" => "deny"})
+    # cat sees the Escape once a line ends.
+    :ok = Tmux.send_key(session, "Enter")
+    assert wait_for(fn -> typed(dir) == "\e\n" end)
   end
 
   test "an agent whose terminal has gone waits at nothing and answers nothing",

@@ -210,7 +210,8 @@ defmodule Joseph.Sessions do
     call(session_id, {:request_permission, request}, :infinity)
   catch
     # The session's process went away while the request was open. When it
-    # starts again it marks the request as expired.
+    # starts again it marks the request as expired, unless it was for the
+    # screen.
     :exit, _reason -> {:error, :expired}
   end
 
@@ -219,6 +220,14 @@ defmodule Joseph.Sessions do
   `{:deny, message}`. `meta` may carry the `:sender` and `:device` that
   decided. Returns `{:error, :not_pending}` for a request that is unknown
   or already closed, so a repeated answer changes nothing.
+
+  A request for a prompt on the agent's screen (`"screen" => true`) is
+  answered only once the answer has been typed there. When the prompt is
+  no longer on the screen the request is closed as expired and
+  `{:error, :prompt_gone}` comes back; when it could not be typed for
+  another reason the request stays open and `{:error, {:not_delivered,
+  reason}}` comes back. Such a request also stays open across a restart
+  of the server, and one nobody decides in time is refused on the screen.
   """
   def answer_permission(session_id, request, decision, meta \\ %{})
 
@@ -411,6 +420,25 @@ defmodule Joseph.Sessions do
         select: {e.session_id, e.inserted_at}
     )
     |> Map.new()
+  end
+
+  @doc """
+  When the turn the session is in, or was last in, began: when it last
+  went to `running` from anything but `waiting_input`, since a permission
+  prompt is part of the turn it came in. `nil` for a session that has
+  never been in a turn.
+  """
+  def turn_started_at(session_id) do
+    Repo.one(
+      from e in Event,
+        where:
+          e.session_id == ^session_id and e.type == "status_changed" and
+            fragment("json_extract(?, '$.to')", e.payload) == "running" and
+            fragment("coalesce(json_extract(?, '$.from'), '')", e.payload) != "waiting_input",
+        order_by: [desc: e.seq],
+        limit: 1,
+        select: e.inserted_at
+    )
   end
 
   @doc "When the session's last event was written, or `nil` for a session with none."
