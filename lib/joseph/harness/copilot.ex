@@ -67,8 +67,9 @@ defmodule Joseph.Harness.Copilot do
       `core.hooksPath` or git's `GIT_CONFIG_*` variables
     * git hooks of Joseph's (`git_hook_script/0`), which the worker's git
       uses through `GIT_CONFIG_*` in its environment and which refuse, at
-      `pre-push`, any update that would not fast-forward a ref on the
-      remote or would delete one, however the push was asked for
+      `pre-push`, any update that would not fast-forward a branch on the
+      remote, change a tag or another ref there that is not a branch, or
+      delete one, however the push was asked for
 
   None of them is a boundary: a worker that sets out to can clear its
   environment, pass `--no-verify` by a name the hook does not see, or
@@ -941,7 +942,10 @@ defmodule Joseph.Harness.Copilot do
   The environment that makes git use the hooks in `dir`: the variables
   `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`,
   which git (2.31 and later) reads as configuration given on its command
-  line. Any the server's own environment gives are kept, ahead of it.
+  line. The settings the server's own environment gives that way are
+  kept, ahead of it, and all of them are written out: the agent's tmux
+  server may have been started with another environment, which would
+  otherwise supply (or lack) the earlier ones.
   """
   def git_hooks_env(dir, env \\ System.get_env()) do
     count =
@@ -950,24 +954,44 @@ defmodule Joseph.Harness.Copilot do
         _ -> 0
       end
 
-    %{
-      "GIT_CONFIG_COUNT" => Integer.to_string(count + 1),
-      "GIT_CONFIG_KEY_#{count}" => "core.hooksPath",
-      "GIT_CONFIG_VALUE_#{count}" => dir
-    }
+    # Git refuses a count with a slot missing, so only the slots up to the
+    # first gap are kept.
+    kept =
+      0
+      |> Stream.iterate(&(&1 + 1))
+      |> Stream.take(count)
+      |> Stream.map(&{&1, env["GIT_CONFIG_KEY_#{&1}"], env["GIT_CONFIG_VALUE_#{&1}"]})
+      |> Enum.take_while(fn {_n, key, value} -> is_binary(key) and is_binary(value) end)
+
+    n = length(kept)
+
+    kept
+    |> Enum.flat_map(fn {i, key, value} ->
+      [{"GIT_CONFIG_KEY_#{i}", key}, {"GIT_CONFIG_VALUE_#{i}", value}]
+    end)
+    |> Map.new()
+    |> Map.merge(%{
+      "GIT_CONFIG_COUNT" => Integer.to_string(n + 1),
+      "GIT_CONFIG_KEY_#{n}" => "core.hooksPath",
+      "GIT_CONFIG_VALUE_#{n}" => dir
+    })
   end
 
   @doc """
   The git hook a worker kept from force pushes runs, under every hook's
   name.
 
-  As `pre-push` it refuses a push that would not fast-forward a branch or
-  tag on the remote, or would delete one, whatever command or alias asked
-  for it: a remote commit that is not an ancestor of what is pushed (or
-  is not known here, which a push that is not forced would not get past
-  the remote either) means a forced update. Then, as every other hook
-  does, it runs the repository's own hook of that name, if it has one,
-  found as git would without the setting that points git here.
+  As `pre-push` it refuses, whatever command or alias asked for it, a
+  push that would delete a ref on the remote, change a ref there that is
+  not a branch (a tag, say: git itself only replaces a tag when forced),
+  or not fast-forward a branch: a remote commit that is not an ancestor
+  of what is pushed (or is not known here, which a push that is not
+  forced would not get past the remote either) means a forced update. A
+  new ref of any kind may be pushed. Then, as every other hook does, it
+  runs the repository's own hook of that name, if it has one, found as
+  git would find it without the setting that points git here: that one
+  setting among `GIT_CONFIG_*` is renamed for the one git command that
+  looks, and any other, `core.hooksPath` among them, still counts.
 
   `git push --no-verify` skips it, and so does a command that sets
   `core.hooksPath` itself or clears the environment; the `preToolUse`
@@ -979,9 +1003,27 @@ defmodule Joseph.Harness.Copilot do
     # Written by the Joseph server: refuses forced pushes, then runs the
     # repository's own hook.
     name=$(basename "$0")
-    own=$(GIT_CONFIG_COUNT=0 git rev-parse --git-path hooks 2>/dev/null)
-    here=$(cd "$(dirname "$0")" && pwd)
-    case "$own" in "$here" | "") own= ;; esac
+    folder=$(dirname "$0")
+    here=$(cd "$folder" && pwd)
+
+    # The setting among GIT_CONFIG_* that points git here.
+    mine=
+    i=0
+    while [ "$i" -lt "${GIT_CONFIG_COUNT:-0}" ] 2>/dev/null; do
+      eval "key=\\${GIT_CONFIG_KEY_$i-} value=\\${GIT_CONFIG_VALUE_$i-}"
+      case "$key" in
+        [cC][oO][rR][eE].[hH][oO][oO][kK][sS][pP][aA][tT][hH])
+          if [ "$value" = "$folder" ] || [ "$value" = "$here" ]; then mine=$i; fi ;;
+      esac
+      i=$((i + 1))
+    done
+
+    if [ -n "$mine" ]; then
+      own=$(env "GIT_CONFIG_KEY_$mine=joseph.hookspath" git rev-parse --git-path hooks 2>/dev/null)
+    else
+      own=$(git rev-parse --git-path hooks 2>/dev/null)
+    fi
+    case "$own" in "$here" | "$folder" | "") own= ;; esac
 
     if [ "$name" = pre-push ]; then
       input=$(cat)
@@ -994,6 +1036,10 @@ defmodule Joseph.Harness.Copilot do
         case "$rsha" in
           *[!0]*) ;;
           *) continue ;;
+        esac
+        case "$rref" in
+          refs/heads/*) ;;
+          *) echo "#{@git_refusal} (it would replace $rref on the remote)" >&2; exit 1 ;;
         esac
         if ! git merge-base --is-ancestor "$rsha" "$lsha" 2>/dev/null; then
           echo "#{@git_refusal} (it would not fast-forward $rref)" >&2
