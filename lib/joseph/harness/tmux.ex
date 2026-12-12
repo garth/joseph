@@ -18,18 +18,45 @@ defmodule Joseph.Harness.Tmux do
   def name(%Session{id: id}), do: "joseph-" <> id
 
   @doc """
-  Starts `argv` in a new detached tmux session, in directory `cwd` and with
-  `env` added to its environment.
-  """
-  def start(%Session{} = session, argv, cwd, env) do
-    env_args = Enum.flat_map(env, fn {key, value} -> ["-e", "#{key}=#{value}"] end)
+  Starts `argv` in a new detached tmux session, in directory `cwd`.
 
+  Nothing is passed in tmux's own environment options: what goes on
+  tmux's command line can be read by anyone on the machine while it runs,
+  and tmux keeps a session's variables for anyone who can reach its
+  server. An agent's environment goes in its launcher (`launcher/3`).
+  """
+  def start(%Session{} = session, argv, cwd) do
     args =
-      ["new-session", "-d", "-s", name(session), "-x", "200", "-y", "50", "-c", cwd] ++
-        env_args ++ argv
+      ["new-session", "-d", "-s", name(session), "-x", "200", "-y", "50", "-c", cwd] ++ argv
 
     with {:ok, _} <- tmux(args), do: :ok
   end
+
+  @doc """
+  Writes `launch.sh` in `runtime_dir`, which exports `env` and runs
+  `argv`, and returns the command that runs it.
+
+  The command goes in a file because tmux refuses one longer than about
+  16 kB ("command too long"), and the environment goes there so that the
+  session's token is on no command line. The file can be read by its
+  owner alone, in a folder only the owner may enter.
+  """
+  def launcher(runtime_dir, argv, env) do
+    path = Path.join(runtime_dir, "launch.sh")
+
+    exports =
+      for {key, value} <- Enum.sort(env), value != nil do
+        unless key =~ ~r/\A[A-Za-z_][A-Za-z0-9_]*\z/, do: raise(ArgumentError, "bad name #{key}")
+        ["export ", key, "=", shell_quote(to_string(value)), "\n"]
+      end
+
+    File.write!(path, "")
+    File.chmod!(path, 0o600)
+    File.write!(path, [exports, "exec ", Enum.map_join(argv, " ", &shell_quote/1), "\n"])
+    [System.find_executable("sh") || "/bin/sh", path]
+  end
+
+  defp shell_quote(text), do: "'" <> String.replace(text, "'", "'\\''") <> "'"
 
   def alive?(%Session{} = session) do
     match?({:ok, _}, tmux(["has-session", "-t", target(session)]))

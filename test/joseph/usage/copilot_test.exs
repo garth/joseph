@@ -101,4 +101,23 @@ defmodule Joseph.Usage.CopilotTest do
     assert {:error, :not_signed_in} =
              Copilot.reading(quota(snapshot()), {:ok, %{"authInfo" => %{}}}, @observed)
   end
+
+  test "a token's sign-in, which has no login, is signed in with no account named" do
+    # The kinds of authInfo in Copilot CLI 1.0.108's schema that have no
+    # login: a token, a token provider, a Copilot API token, HMAC.
+    for type <- ~w(token token-provider copilot-api-token hmac) do
+      auth = {:ok, %{"authInfo" => %{"type" => type, "host" => "https://github.com"}}}
+
+      assert {:ok, %{account: nil, plan: nil, windows: [%{window: "monthly"}]}} =
+               Copilot.reading(quota(snapshot()), auth, @observed),
+             type
+    end
+  end
+
+  test "an answer with only sign-in errors is not signed in" do
+    auth = {:ok, %{"authErrors" => ["No authentication information found."]}}
+
+    assert {:error, :not_signed_in} = Copilot.reading(quota(snapshot()), auth, @observed)
+    assert {:error, :not_signed_in} = Copilot.reading(quota(snapshot()), {:ok, %{}}, @observed)
+  end
 end

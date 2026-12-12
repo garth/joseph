@@ -1,19 +1,30 @@
 defmodule Joseph.Harness.Copilot.Trust do
   @moduledoc """
-  Marks a folder as trusted in GitHub Copilot CLI's state file, so that an
-  agent launched in it or below it does not wait at "Confirm folder
-  trust".
+  Marks a task's working directory as trusted in GitHub Copilot CLI's
+  state file while the task runs, so that an agent launched there does
+  not wait at "Confirm folder trust", and takes the mark away when the
+  task ends.
 
   Copilot has `--trust-folder` only for a non-interactive run. For an
   interactive one, `copilot help config` says the folders a person
   trusted are kept in `trustedFolders` in `config.json` in Copilot's
   folder (`COPILOT_HOME`, or `.copilot` in the home directory), and that
-  a folder below a trusted one is trusted too.
+  a folder below a trusted one is trusted too. Trust lets Copilot load a
+  folder's repository hooks and MCP servers, so only the task's own
+  directory is put there, never a folder above it: a later checkout under
+  a trusted parent would be trusted with nobody asked, by Joseph's agents
+  and by a person running Copilot there too.
+
+  Earlier versions trusted the folders that hold every task (the
+  workspaces, the scratch areas, the named workspaces). `ensure/3` takes
+  such an entry out when it is given it in `:revoke`.
 
   Copilot manages that file itself and begins it with lines of `//`
-  comments, which are kept. It is written only when the folder is not yet
-  trusted, which for the folder that holds every task's working
-  directory is once.
+  comments, which are kept, as are every other key and the order of the
+  keys. Changes are made one at a time (a lock for each file), and each is
+  written beside the file and renamed over it. Copilot itself writes the
+  file too, without that lock, so a change Copilot makes at the same
+  moment as one of these can still be lost.
   """
 
   alias Jason.OrderedObject
@@ -22,28 +33,64 @@ defmodule Joseph.Harness.Copilot.Trust do
   def config_file, do: Path.join(Joseph.Harness.Copilot.Transcript.home(), "config.json")
 
   @doc """
-  Makes sure `dir` is trusted. Nothing is written when it or one of its
-  parents already is. A state file that cannot be read as JSON is left
-  untouched and is an error.
+  Makes sure `dir` is trusted: an entry of its own is added unless a
+  person has trusted it or a folder above it already. Entries in
+  `:revoke` (folders an earlier version trusted) are taken out first.
+  Nothing is written when nothing changes. A state file that cannot be
+  read as JSON is left untouched and is an error.
   """
-  def ensure(dir, file \\ config_file()) do
+  def ensure(dir, file \\ config_file(), opts \\ []) do
     dir = Path.expand(dir)
+    revoke = opts |> Keyword.get(:revoke, []) |> Enum.map(&Path.expand/1)
 
-    with {:ok, comments, config} <- read(file) do
-      folders = List.wrap(config["trustedFolders"])
-
-      if Enum.any?(folders, &within?(dir, &1)),
-        do: :ok,
-        else: write(file, comments, put_in(config, ["trustedFolders"], folders ++ [dir]))
-    end
+    update(file, fn folders ->
+      folders = Enum.reject(folders, &(is_binary(&1) and normal(&1) in revoke))
+      if Enum.any?(folders, &within?(dir, &1)), do: folders, else: folders ++ [dir]
+    end)
   end
 
+  # Whether `folder` trusts `dir`: it is `dir` or a folder above it, which
+  # a person put there, since `:revoke` has taken out the ones Joseph did.
   defp within?(dir, folder) when is_binary(folder) do
-    folder = String.trim_trailing(folder, "/")
-    dir == folder or String.starts_with?(dir, folder <> "/") or folder == ""
+    folder = normal(folder)
+    dir == folder or String.starts_with?(dir, String.trim_trailing(folder, "/") <> "/")
   end
 
   defp within?(_dir, _folder), do: false
+
+  @doc """
+  Takes `dir` out of the trusted folders, if it is there as an entry of
+  its own. Folders above it are left alone.
+  """
+  def release(dir, file \\ config_file()) do
+    dir = Path.expand(dir)
+    update(file, fn folders -> Enum.reject(folders, &(is_binary(&1) and normal(&1) == dir)) end)
+  end
+
+  defp normal(folder), do: folder |> String.trim_trailing("/") |> Path.expand()
+
+  # Reads the file, changes its folders and writes it back, one change to
+  # a file at a time, and only when the folders changed.
+  defp update(file, change) do
+    lock = {{__MODULE__, Path.expand(file)}, self()}
+
+    :global.trans(
+      lock,
+      fn ->
+        with {:ok, comments, config} <- read(file) do
+          folders = List.wrap(config["trustedFolders"])
+          changed = change.(folders)
+
+          cond do
+            changed == folders -> :ok
+            config["trustedFolders"] == nil and changed == [] -> :ok
+            true -> write(file, comments, put_in(config, ["trustedFolders"], changed))
+          end
+        end
+      end,
+      [node()]
+    )
+  end
 
   # Key order is kept, so the only change to the file is the new entry.
   defp read(file) do

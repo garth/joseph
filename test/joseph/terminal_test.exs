@@ -13,7 +13,7 @@ defmodule Joseph.TerminalTest do
     session = create_session()
     dir = Path.join(System.tmp_dir!(), "joseph-term-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
-    :ok = Tmux.start(session, ["env", "PS1=$ ", "sh"], dir, %{})
+    :ok = Tmux.start(session, ["env", "PS1=$ ", "sh"], dir)
     wait_for_prompt(session)
 
     on_exit(fn ->

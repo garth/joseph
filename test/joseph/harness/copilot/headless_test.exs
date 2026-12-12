@@ -1,5 +1,5 @@
 defmodule Joseph.Harness.Copilot.HeadlessTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias Joseph.Harness.Copilot.{Catalogue, Headless}
 
@@ -71,9 +71,73 @@ defmodule Joseph.Harness.Copilot.HeadlessTest do
         &IO.iodata_to_binary(Headless.frame(&1))
       )
 
-    {first, rest} = String.split_at(one <> two, 30)
-    assert {[], ^first} = Headless.parse(first)
-    assert {[%{"id" => 1}, %{"id" => 2}], ""} = Headless.parse(first <> rest)
+    data = one <> two
+    # Fed a byte at a time, and in two pieces cut inside the header.
+    bytes = for <<byte <- data>>, do: <<byte>>
+
+    {messages, _reader} =
+      Enum.reduce(bytes, {[], Headless.reader()}, fn byte, {messages, reader} ->
+        {:ok, new, reader} = Headless.feed(reader, byte)
+        {messages ++ new, reader}
+      end)
+
+    assert [%{"id" => 1}, %{"id" => 2}] = messages
+
+    {first, rest} = String.split_at(data, 10)
+    assert {:ok, [], reader} = Headless.feed(Headless.reader(), first)
+    assert {:ok, [%{"id" => 1}, %{"id" => 2}], _} = Headless.feed(reader, rest)
+  end
+
+  test "refuses a header, a message or an answer that is too large" do
+    assert {:error, :too_large} =
+             Headless.feed(Headless.reader(), "Content-Length: 5" <> String.duplicate(" ", 9000))
+
+    assert {:error, :too_large} =
+             Headless.feed(Headless.reader(), "Content-Length: 999999999\r\n\r\n{")
+
+    assert {:error, :bad_header} = Headless.feed(Headless.reader(), "Nothing: 1\r\n\r\n{}")
+
+    # Many small messages that add up to too much.
+    frame =
+      IO.iodata_to_binary(
+        Headless.frame(%{method: "x", params: String.duplicate("a", 4_000_000)})
+      )
+
+    assert {:error, :too_large} =
+             Enum.reduce_while(1..10, {:ok, [], Headless.reader()}, fn _, {:ok, _, reader} ->
+               case Headless.feed(reader, frame) do
+                 {:ok, _messages, _reader} = ok -> {:cont, ok}
+                 error -> {:halt, error}
+               end
+             end)
+  end
+
+  test "keeps only the first answer to a request it sent", %{dir: dir, command: command} do
+    env =
+      answers(dir, [
+        %{jsonrpc: "2.0", id: 7, result: %{"not" => "asked"}},
+        %{jsonrpc: "2.0", id: 1, result: %{"first" => true}},
+        %{jsonrpc: "2.0", id: 1, result: %{"first" => false}}
+      ])
+
+    assert {:ok, [{:ok, %{"first" => true}}]} =
+             Headless.call([{"ping", %{}}], command: command, cd: dir, env: env)
+  end
+
+  test "passes the configured Copilot folder on", %{dir: dir, command: command} do
+    File.write!(command, """
+    #!/bin/sh
+    printf '%s' "$COPILOT_HOME" > "$OUT/home"
+    cat "$ANSWERS"
+    exec cat > /dev/null
+    """)
+
+    Application.put_env(:joseph, Joseph.Harness.Copilot, home: Path.join(dir, "home"))
+    on_exit(fn -> Application.delete_env(:joseph, Joseph.Harness.Copilot) end)
+    env = answers(dir, [%{jsonrpc: "2.0", id: 1, result: %{}}])
+
+    assert {:ok, _} = Headless.call([{"ping", %{}}], command: command, cd: dir, env: env)
+    assert File.read!(Path.join(dir, "home")) == Path.join(dir, "home")
   end
 
   describe "the catalogue" do

@@ -431,7 +431,7 @@ defmodule Joseph.Harness.Codex do
         Keyword.get(config, :args, []) ++
         if(prompt, do: ["--", prompt], else: [])
 
-    Tmux.start(session, launcher(context, argv), context.cwd, context.env)
+    Tmux.start(session, Tmux.launcher(context.runtime_dir, argv, context.env), context.cwd)
   end
 
   defp effort(nil), do: []
@@ -576,15 +576,6 @@ defmodule Joseph.Harness.Codex do
   # does not read quotes in a `-c` key (see `Joseph.Harness.Codex.Config`).
   defp trust(context) do
     [{[:projects], %{context.cwd => %{trust_level: "trusted"}}}]
-  end
-
-  # The command goes in a file, as Claude Code's does, because tmux
-  # refuses a long one.
-  defp launcher(context, argv) do
-    path = Path.join(context.runtime_dir, "launch.sh")
-    File.write!(path, "exec " <> Enum.map_join(argv, " ", &shell_quote/1) <> "\n")
-    File.chmod!(path, 0o600)
-    [System.find_executable("sh") || "/bin/sh", path]
   end
 
   defp shell_quote(text), do: "'" <> String.replace(text, "'", "'\\''") <> "'"

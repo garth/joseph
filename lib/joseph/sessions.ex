@@ -210,7 +210,8 @@ defmodule Joseph.Sessions do
     call(session_id, {:request_permission, request}, :infinity)
   catch
     # The session's process went away while the request was open. When it
-    # starts again it marks the request as expired.
+    # starts again it marks the request as expired, unless it was for the
+    # screen.
     :exit, _reason -> {:error, :expired}
   end
 
@@ -219,6 +220,14 @@ defmodule Joseph.Sessions do
   `{:deny, message}`. `meta` may carry the `:sender` and `:device` that
   decided. Returns `{:error, :not_pending}` for a request that is unknown
   or already closed, so a repeated answer changes nothing.
+
+  A request for a prompt on the agent's screen (`"screen" => true`) is
+  answered only once the answer has been typed there. When the prompt is
+  no longer on the screen the request is closed as expired and
+  `{:error, :prompt_gone}` comes back; when it could not be typed for
+  another reason the request stays open and `{:error, {:not_delivered,
+  reason}}` comes back. Such a request also stays open across a restart
+  of the server, and one nobody decides in time is refused on the screen.
   """
   def answer_permission(session_id, request, decision, meta \\ %{})
 

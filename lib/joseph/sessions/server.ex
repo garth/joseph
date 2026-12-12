@@ -64,7 +64,12 @@ defmodule Joseph.Sessions.Server do
   database, so after a restart any request still open in the log is marked
   as expired. A request with `"screen" => true` stands for a prompt on the
   agent's screen (GitHub Copilot's), and once decided its answer is typed
-  there too (`Joseph.Harness.answer_prompt/3`).
+  there too (`Joseph.Harness.answer_prompt/3`). It counts as answered only
+  when that worked: one whose prompt has gone from the screen is closed as
+  expired (`prompt_gone`), and one that could not be typed for another
+  reason stays open. Nobody waits for its answer but the screen, so it
+  stays open across a restart, and when its time runs out it is refused
+  on the screen, so that the agent is not left at the prompt.
   """
 
   use GenServer, restart: :transient
@@ -190,10 +195,24 @@ defmodule Joseph.Sessions.Server do
         payload: Map.put(decision, :request, request)
       }
 
-      answer_on_screen(state, state.permissions[request], decision)
+      # A prompt on the screen counts as answered only once the answer is
+      # typed there. One that has gone from the screen is closed; one that
+      # could not be answered for another reason stays open.
+      case answer_on_screen(state, state.permissions[request], decision) do
+        :ok ->
+          # The turn carries on, so input that waited for the answer can go in.
+          reply(
+            :ok,
+            state |> close_permission(request, event, {:ok, decision}) |> maybe_deliver()
+          )
 
-      # The turn carries on, so input that waited for the answer can go in.
-      reply(:ok, state |> close_permission(request, event, {:ok, decision}) |> maybe_deliver())
+        {:error, :no_prompt} ->
+          state = expire_permission(state, request, "prompt_gone")
+          reply({:error, :prompt_gone}, maybe_deliver(state))
+
+        {:error, reason} ->
+          reply({:error, {:not_delivered, reason}}, state)
+      end
     else
       reply({:error, :not_pending}, state)
     end
@@ -396,9 +415,14 @@ defmodule Joseph.Sessions.Server do
 
   @impl true
   def handle_info({:permission_timeout, request}, state) do
-    if Map.has_key?(state.permissions, request),
-      do: {:noreply, state |> expire_permission(request, "timeout") |> maybe_deliver()},
-      else: {:noreply, state}
+    if Map.has_key?(state.permissions, request) do
+      # Nobody decided in time. A prompt on the screen would otherwise
+      # hold the agent for good, so it is refused there.
+      refused = refuse_on_screen(state, state.permissions[request])
+      {:noreply, state |> expire_permission(request, "timeout", refused) |> maybe_deliver()}
+    else
+      {:noreply, state}
+    end
   end
 
   # The moment allowed after a turn ended is over. If the session has not
@@ -1701,9 +1725,18 @@ defmodule Joseph.Sessions.Server do
 
   # A session that was waiting for a permission decision when the server
   # stopped: the caller that asked has gone, so the request cannot be
-  # answered any more.
+  # answered any more. A prompt on the agent's screen (a request with
+  # `"screen" => true`) is the exception: the answer is typed there and
+  # nobody waits for it, so it stays open, with the time it had left.
   defp recover(%{session: %Session{status: "waiting_input"}} = state) do
-    case open_permission_requests(state.session.id) do
+    {screen, others} =
+      state.session.id
+      |> open_permission_requests()
+      |> Enum.split_with(&match?(%{payload: %{"screen" => true}}, &1))
+
+    state = Enum.reduce(screen, state, &reopen_permission(&2, &1))
+
+    case others do
       [] ->
         state
 
@@ -1712,14 +1745,18 @@ defmodule Joseph.Sessions.Server do
           transact(state, fn state ->
             state =
               Enum.reduce(requests, state, fn request, state ->
-                {_event, state} = insert_event!(state, expired_event(request, "server_restarted"))
+                {_event, state} =
+                  insert_event!(state, expired_event(request.seq, "server_restarted"))
+
                 state
               end)
 
-            change_status!(state, "running", %{reason: "permission_expired"})
+            if screen == [],
+              do: change_status!(state, "running", %{reason: "permission_expired"}),
+              else: {nil, state}
           end)
 
-        recover(state)
+        if screen == [], do: recover(state), else: state
     end
   end
 
@@ -1814,7 +1851,7 @@ defmodule Joseph.Sessions.Server do
         end
       end)
 
-    GenServer.reply(waiting.from, answer)
+    if waiting.from, do: GenServer.reply(waiting.from, answer)
     state
   end
 
@@ -1827,15 +1864,42 @@ defmodule Joseph.Sessions.Server do
       :ok ->
         :ok
 
-      {:error, reason} ->
+      {:error, reason} = error ->
         Logger.warning("A permission prompt could not be answered on screen (#{inspect(reason)})")
+        error
     end
   end
 
   defp answer_on_screen(_state, _waiting, _decision), do: :ok
 
-  defp expire_permission(state, request, reason) do
-    close_permission(state, request, expired_event(request, reason), {:error, :expired})
+  # Refuses a prompt on the screen that nobody answered: `"refused"`,
+  # `"not_found"` when it is not there any more, or `nil` for a request
+  # that is not for the screen.
+  defp refuse_on_screen(state, %{request: %{"screen" => true}} = waiting) do
+    case answer_on_screen(state, waiting, %{behavior: "deny"}) do
+      :ok -> "refused"
+      {:error, _reason} -> "not_found"
+    end
+  end
+
+  defp refuse_on_screen(_state, _waiting), do: nil
+
+  # Opens again, after a restart, a request for the screen that was open
+  # when the server stopped, for the time it had left. Nobody waits for
+  # its answer.
+  defp reopen_permission(state, %{seq: seq, payload: payload, inserted_at: at}) do
+    age = DateTime.diff(DateTime.utc_now(), at, :millisecond)
+
+    timer =
+      Process.send_after(self(), {:permission_timeout, seq}, max(permission_timeout() - age, 0))
+
+    put_in(state.permissions[seq], %{from: nil, timer: timer, request: payload})
+  end
+
+  defp expire_permission(state, request, reason, screen \\ nil) do
+    event = expired_event(request, reason)
+    event = if screen, do: put_in(event.payload[:screen], screen), else: event
+    close_permission(state, request, event, {:error, :expired})
   end
 
   defp expire_permissions(state, reason) do
@@ -1865,7 +1929,7 @@ defmodule Joseph.Sessions.Server do
           type != "permission_requested",
           do: payload["request"]
 
-    for %{type: "permission_requested", seq: seq} <- events, seq not in closed, do: seq
+    for %{type: "permission_requested", seq: seq} = event <- events, seq not in closed, do: event
   end
 
   defp permission_timeout do
