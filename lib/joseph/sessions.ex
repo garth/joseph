@@ -259,11 +259,23 @@ defmodule Joseph.Sessions do
 
   @doc """
   Records `url` as the session's pull request, with a `pr_recorded` event.
-  Nothing is written when the session already has that address.
+  Nothing is written when the session already has that address, and
+  nothing at all once it has closed: `{:error, {:closed, status}}`.
   """
   def set_pr_url(session_id, url, meta \\ %{}) when is_binary(url) do
     call(session_id, {:set_pr_url, url, meta})
   end
+
+  @doc """
+  Marks the archived session's files as gone (`files_removed_at`), with a
+  `files_removed` event when `event?`, both in one transaction, so that a
+  stop between the two cannot leave one without the other. Only the
+  archive whose `archived_at` is given is marked: a session unarchived, or
+  archived again, since is left as it is. Returns whether this call marked
+  them; `false` when they were marked already or the archive has changed.
+  """
+  def files_removed(session_id, archived_at, event?),
+    do: call(session_id, {:files_removed, archived_at, event?})
 
   @doc """
   Asks the session's harness what its agent runs with and records what has
@@ -308,9 +320,15 @@ defmodule Joseph.Sessions do
   kept for the grace period and then removed: see
   `Joseph.Sessions.Cleanup`.
   """
+  #
+  # Archiving and unarchiving hold the locks a removal of the session's
+  # files takes (`Joseph.Sessions.Cleanup.holding/2`), so neither can come
+  # between a removal's last check and its delete.
   def archive(session_id, meta \\ %{}) do
-    with {:ok, session} <- call(session_id, {:archive, meta}) do
-      Joseph.Sessions.Cleanup.after_archive(session.id)
+    archive = fn -> call(session_id, {:archive, meta}) end
+
+    with {:ok, session} <- Joseph.Sessions.Cleanup.holding(session_id, archive) do
+      Joseph.Sessions.Cleanup.after_archive(session)
       {:ok, session}
     end
   end
@@ -325,7 +343,9 @@ defmodule Joseph.Sessions do
   files written for its harness are always gone. A session that is not
   archived but closed is left as it is; any other is refused.
   """
-  def unarchive(session_id, meta \\ %{}), do: call(session_id, {:unarchive, meta})
+  def unarchive(session_id, meta \\ %{}) do
+    Joseph.Sessions.Cleanup.holding(session_id, fn -> call(session_id, {:unarchive, meta}) end)
+  end
 
   ## Events
 
