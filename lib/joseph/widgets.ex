@@ -164,6 +164,7 @@ defmodule Joseph.Widgets do
 
     with :ok <- check_id(id),
          {:ok, spec} <- check_spec(spec),
+         :ok <- check_notes(opts[:notes]),
          :ok <- check_secret(spec, opts[:notes]) do
       locked(fn ->
         cond do
@@ -204,6 +205,7 @@ defmodule Joseph.Widgets do
     now = now(opts)
 
     with {:ok, spec} <- check_spec(spec),
+         :ok <- check_notes(opts[:notes]),
          :ok <- check_secret(spec, opts[:notes]) do
       locked(fn ->
         with {:ok, widget} <- get_good(id),
@@ -428,6 +430,16 @@ defmodule Joseph.Widgets do
       {:ok, spec} -> {:ok, spec}
       {:error, problems} -> {:error, {:invalid_spec, problems}}
     end
+  end
+
+  defp check_notes(nil), do: :ok
+
+  defp check_notes(notes) do
+    max = limit(:max_notes_bytes)
+
+    if byte_size(notes) <= max,
+      do: :ok,
+      else: {:error, {:limit, "the notes are #{byte_size(notes)} bytes of #{max} allowed"}}
   end
 
   defp check_values(values, widget) do

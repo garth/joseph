@@ -319,6 +319,13 @@ defmodule Joseph.WidgetsTest do
       assert text =~ "of 200 allowed"
     end
 
+    test "notes over their limit are refused" do
+      Application.put_env(:joseph, :widgets, max_notes_bytes: 10)
+
+      assert {:error, {:limit, "the notes are 11 bytes of 10 allowed"}} =
+               Widgets.create("calories-today", @calories, notes: "eleven char")
+    end
+
     test "each change is broadcast, with the marks" do
       {:ok, _} = Widgets.create("calories-today", @calories)
       assert_receive {:widget_changed, "calories-today"}
