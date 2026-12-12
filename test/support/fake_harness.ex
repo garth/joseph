@@ -4,7 +4,8 @@ defmodule Joseph.Harness.Fake do
 
   `observe/0` makes the adapter send each call to the test process as
   `{:harness, operation, session_id, argument}`. `fail/1` makes the named
-  operations return an error, and `exited/1` sets what `status/1` reports.
+  operations return an error, and `exited/1` sets what `status/1` reports
+  (`true` for `:exited`, `:unknown` for a check that failed).
   """
 
   @behaviour Joseph.Harness
@@ -63,7 +64,13 @@ defmodule Joseph.Harness.Fake do
   end
 
   @impl true
-  def status(_session), do: if(config()[:exited], do: :exited, else: :running)
+  def status(_session) do
+    case config()[:exited] do
+      true -> :exited
+      :unknown -> :unknown
+      _ -> :running
+    end
+  end
 
   @impl true
   def capabilities do

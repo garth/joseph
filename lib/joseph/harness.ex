@@ -88,7 +88,12 @@ defmodule Joseph.Harness do
   @doc "Ends the agent's process. Stopping one that has gone is not an error."
   @callback stop(Session.t()) :: :ok
 
-  @callback status(Session.t()) :: :running | :idle | :waiting_input | :exited
+  @doc """
+  Whether the agent's process is there: `:exited` only when it has gone
+  for certain, and `:unknown` when the check itself failed (tmux could not
+  be reached, say), which callers must not take as gone.
+  """
+  @callback status(Session.t()) :: :running | :idle | :waiting_input | :exited | :unknown
 
   @callback capabilities() :: %{
               required(:mcp) => boolean(),

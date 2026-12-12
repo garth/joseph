@@ -213,7 +213,7 @@ defmodule Joseph.Harness.Codex do
   def stop(session), do: Tmux.stop(session)
 
   @impl true
-  def status(session), do: if(Tmux.alive?(session), do: :running, else: :exited)
+  def status(session), do: Tmux.status(session)
 
   @impl true
   def capabilities,

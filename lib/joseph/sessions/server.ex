@@ -1756,16 +1756,21 @@ defmodule Joseph.Sessions.Server do
   # is starting or idle). Whoever asked has gone, so the request cannot be
   # answered any more, except a prompt on the agent's screen (a request
   # with `"screen" => true`): the answer is typed there and nobody waits
-  # for it, so it stays open, with the time it had left, as long as the
-  # agent is still there. A session that was waiting for a decision and
-  # has none left carries on.
+  # for it, so it stays open, with the time it had left, unless the agent
+  # has gone for certain (a check of it that failed does not count). A
+  # session that was waiting only for those decisions, and has none left,
+  # carries on; one that also waits for an answer to its own question
+  # (`request_input`) keeps waiting.
   defp recover_permissions(%{session: session} = state) do
     requests = if Session.closed?(session), do: [], else: open_permission_requests(session.id)
     screen? = &match?(%{payload: %{"screen" => true}}, &1)
-    alive? = requests != [] and agent_alive?(session)
-    {reopen, expire} = Enum.split_with(requests, &(alive? and screen?.(&1)))
+    gone? = requests != [] and agent_presence(session) == :gone
+    {reopen, expire} = Enum.split_with(requests, &(not gone? and screen?.(&1)))
     state = Enum.reduce(reopen, state, &reopen_permission(&2, &1))
-    carry_on? = state.session.status == "waiting_input" and reopen == []
+
+    carry_on? =
+      state.session.status == "waiting_input" and expire != [] and reopen == [] and
+        not question_open?(state)
 
     if expire == [] and not carry_on? do
       state
@@ -1896,7 +1901,8 @@ defmodule Joseph.Sessions.Server do
       transact(%{state | permissions: permissions}, fn state ->
         {event, state} = insert_event!(state, event)
 
-        if permissions == %{} and state.session.status == "waiting_input" do
+        if permissions == %{} and state.session.status == "waiting_input" and
+             not question_open?(state) do
           {_session, state} = change_status!(state, "running", %{reason: event.type})
           {event, state}
         else
@@ -1927,11 +1933,13 @@ defmodule Joseph.Sessions.Server do
 
   # Refuses a prompt on the screen that nobody answered: `"refused"`;
   # `"not_found"` when the agent's own prompt shows, so the dialog has
-  # gone; `"not_refused"` when a dialog shows that is not this request's,
-  # or cannot be checked, which the check of the screen then reports;
-  # `"gone"` when the agent has gone; `:retry` for another error, such as
-  # one of tmux's, while the agent runs (`@refuse_tries` times at most);
-  # or `nil` for a request that is not for the screen.
+  # gone; `"not_refused"` when the dialog cannot be told for certain to be
+  # this request's, which the check of the screen then reports; `"gone"`
+  # when the agent has gone for certain; `:retry` for a dialog that could
+  # not be read (it may have been caught while it was drawn) or another
+  # error, such as one of tmux's, while the agent may still be there
+  # (`@refuse_tries` times at most, then `"not_refused"`); or `nil` for a
+  # request that is not for the screen.
   @refuse_tries 10
 
   defp refuse_on_screen(state, %{request: %{"screen" => true}} = waiting) do
@@ -1942,12 +1950,15 @@ defmodule Joseph.Sessions.Server do
       {:error, :no_prompt} ->
         "not_found"
 
-      {:error, reason} when reason in [:other_dialog, :unverifiable, :not_once] ->
+      {:error, reason} when reason in [:unverifiable, :not_once] ->
         "not_refused"
 
-      {:error, _reason} ->
+      # A dialog that could not be read, which may be one caught while it
+      # was drawn, or an error such as one of tmux's: tried again later,
+      # unless the agent has gone for certain.
+      {:error, reason} ->
         cond do
-          not agent_alive?(state.session) -> "gone"
+          reason != :other_dialog and agent_presence(state.session) == :gone -> "gone"
           Map.get(waiting, :tries, 0) < @refuse_tries -> :retry
           true -> "not_refused"
         end
@@ -1958,13 +1969,47 @@ defmodule Joseph.Sessions.Server do
 
   defp refuse_retry, do: Application.get_env(:joseph, :permission_refuse_retry, 30_000)
 
-  # Whether the session's agent is still there to answer a prompt.
-  defp agent_alive?(session) do
+  # Whether the session's agent is still there to answer a prompt:
+  # `:alive`, `:gone`, or `:unknown` when the harness could not tell, as
+  # when a check of its terminal failed.
+  defp agent_presence(session) do
     case Harness.fetch(session.harness) do
-      {:ok, adapter} -> adapter.status(session) == :running
-      :error -> false
+      {:ok, adapter} ->
+        case adapter.status(session) do
+          :exited -> :gone
+          :unknown -> :unknown
+          _running -> :alive
+        end
+
+      :error ->
+        :gone
     end
   end
+
+  # Whether the session waits for an answer to a question it asked
+  # (`request_input`): it asked one after it last went to `running`.
+  # Closing a permission request, or a restart, must not end that wait.
+  defp question_open?(%{session: %Session{id: id, status: "waiting_input"}}) do
+    asked =
+      Repo.one(
+        from e in Event,
+          where: e.session_id == ^id and e.type == "input_requested",
+          select: max(e.seq)
+      )
+
+    resumed =
+      Repo.one(
+        from e in Event,
+          where:
+            e.session_id == ^id and e.type == "status_changed" and
+              fragment("json_extract(?, '$.to')", e.payload) == "running",
+          select: max(e.seq)
+      )
+
+    is_integer(asked) and (is_nil(resumed) or asked > resumed)
+  end
+
+  defp question_open?(_state), do: false
 
   # Opens again, after a restart, a request for the screen that was open
   # when the server stopped, for the time it had left. Nobody waits for
