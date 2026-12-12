@@ -85,6 +85,8 @@ defmodule Joseph.Sessions.Server do
 
   @signals ~w(ready turn_started turn_ended turn_failed notification)
 
+  @closed Session.closed_statuses()
+
   def start_link(session_id) do
     GenServer.start_link(__MODULE__, session_id, name: via(session_id))
   end
@@ -152,8 +154,13 @@ defmodule Joseph.Sessions.Server do
     # terms, or one that means nothing now, and may name its own ID for
     # the session.
     case Harness.signal(state.session, event, data) do
-      {:ok, event, data} -> state |> note_native_id(data) |> signal(event, data)
-      :ignore -> reply(:ok, state)
+      {:ok, event, data} ->
+        if Session.closed?(state.session),
+          do: closed_signal(state, event, data),
+          else: state |> note_native_id(data) |> signal(event, data)
+
+      :ignore ->
+        reply(:ok, state)
     end
   end
 
@@ -258,6 +265,12 @@ defmodule Joseph.Sessions.Server do
 
   def handle_call({:set_pr_url, url, _meta}, _from, %{session: %{pr_url: url}} = state),
     do: reply({:ok, state.session}, state)
+
+  # Nothing is recorded for a session that has closed: a completion
+  # repeated after the user archived the task must not add a pull request.
+  def handle_call({:set_pr_url, _url, _meta}, _from, %{session: session} = state)
+      when session.status in @closed,
+      do: reply({:error, {:closed, session.status}}, state)
 
   def handle_call({:set_pr_url, url, meta}, _from, state) do
     {session, state} =
@@ -786,6 +799,32 @@ defmodule Joseph.Sessions.Server do
         reply(:ok, state)
     end
   end
+
+  # A session that has closed takes almost nothing more from its agent's
+  # hooks, which anyone holding its token can still send: no ID of its
+  # own, which picks the transcript that readers of the task's log are
+  # shown, no notification, no change of status. A turn that ends stops
+  # the agent. A task done in one turn completes inside it, and its
+  # harness may say what it ran with only in the hook that ends that
+  # turn, so a task that completed, failed or was cancelled still records
+  # that. An archived one does not, and nor does a conversation of
+  # Joseph's that has ended, whose agent may still be finishing a turn.
+  defp closed_signal(state, event, data) do
+    cond do
+      event not in @signals ->
+        reply({:error, {:unknown_signal, event}}, state)
+
+      event in ["turn_ended", "turn_failed"] ->
+        state = if last_turn?(state.session), do: note_in_use(state, data), else: state
+        reply(:ok, stop_harness(state))
+
+      true ->
+        reply(:ok, state)
+    end
+  end
+
+  defp last_turn?(%Session{kind: "coordinator"}), do: false
+  defp last_turn?(%Session{status: status}), do: status in ~w(completed failed cancelled)
 
   # A harness that could not be told its own ID for the session at launch
   # reports it in a signal, and that is the one a resume needs.

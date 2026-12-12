@@ -6,6 +6,7 @@ defmodule Joseph.MCP.EndedSessionTest do
 
   import Joseph.SessionHelpers
 
+  alias Joseph.Harness.Fake
   alias Joseph.MCP.Tools
   alias Joseph.Sessions
   alias Joseph.Sessions.Session
@@ -13,6 +14,7 @@ defmodule Joseph.MCP.EndedSessionTest do
 
   setup do
     stop_sessions_on_exit()
+    Fake.observe()
     coordinator = running_session(%{kind: "coordinator", name: "coordinator"})
     %{coordinator: coordinator}
   end
@@ -68,5 +70,69 @@ defmodule Joseph.MCP.EndedSessionTest do
 
     assert {:error, "this task has ended" <> _} = Tools.call(ops, "list_tasks", %{})
     assert Tasks.list_tasks() |> Enum.filter(&(&1.parent_id == ops.id)) == []
+  end
+
+  test "a completion repeated after the task was archived writes nothing",
+       %{coordinator: coordinator} do
+    worker = running_session(%{parent_id: coordinator.id})
+    {:ok, _} = Tasks.complete_task(worker, %{outcome: "done"})
+    {:ok, _} = Tasks.archive_task(coordinator, worker.id)
+    before = Sessions.list_events(worker.id)
+
+    # The tools let the repeat through while they read the task as
+    # completed, and the archive came between.
+    assert {:error, {:closed, "archived"}} =
+             Tasks.complete_task(worker, %{outcome: "done", pr_url: "https://example.com/pr/1"})
+
+    assert {:error, {:closed, "archived"}} =
+             Sessions.set_pr_url(worker.id, "https://example.com/pr/2")
+
+    assert Sessions.list_events(worker.id) == before
+    assert %Session{status: "archived", pr_url: nil} = Sessions.get_session(worker.id)
+  end
+
+  describe "the hooks of a task that has ended" do
+    defp started(coordinator) do
+      worker = create_session(%{parent_id: coordinator.id, harness: "claude-code"})
+      {:ok, _} = Sessions.start(worker.id)
+      :ok = Sessions.signal(worker.id, "ready", %{"native_session_id" => "its-own"})
+      :ok = Sessions.signal(worker.id, "turn_started", %{})
+      worker
+    end
+
+    defp types(session), do: session.id |> Sessions.list_events() |> Enum.map(& &1.type)
+
+    test "record what a one-turn task ran with, and nothing else", %{coordinator: coordinator} do
+      worker = started(coordinator)
+      {:ok, _} = Tasks.complete_task(worker, %{outcome: "done"})
+      before = types(worker)
+
+      :ok = Sessions.signal(worker.id, "notification", %{"message" => "waiting for you"})
+      :ok = Sessions.signal(worker.id, "turn_started", %{"native_session_id" => "another"})
+      assert types(worker) == before
+
+      assert %Session{native_session_id: "its-own", status: "completed"} =
+               Sessions.get_session(worker.id)
+
+      # The hook that ends the turn it completed in says what it ran with.
+      :ok = Sessions.signal(worker.id, "turn_ended", %{"model" => "claude-opus-5-5"})
+      assert %Session{model_in_use: "claude-opus-5-5"} = Sessions.get_session(worker.id)
+    end
+
+    test "of an archived task change nothing", %{coordinator: coordinator} do
+      worker = started(coordinator)
+      {:ok, _} = Tasks.complete_task(worker, %{outcome: "done"})
+      {:ok, _} = Tasks.archive_task(coordinator, worker.id)
+      before = types(worker)
+
+      :ok = Sessions.signal(worker.id, "notification", %{"message" => "waiting for you"})
+      :ok = Sessions.signal(worker.id, "turn_started", %{"native_session_id" => "another"})
+      :ok = Sessions.signal(worker.id, "turn_ended", %{"model" => "claude-opus-5-5"})
+
+      assert types(worker) == before
+
+      assert %Session{native_session_id: "its-own", model_in_use: nil, status: "archived"} =
+               Sessions.get_session(worker.id)
+    end
   end
 end

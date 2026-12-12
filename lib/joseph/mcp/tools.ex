@@ -683,8 +683,7 @@ defmodule Joseph.MCP.Tools do
     end
   end
 
-  defp ended(%Session{status: status}),
-    do: {:error, "this task has ended (#{status}), so its tools no longer answer it"}
+  defp ended(%Session{status: status}), do: {:error, message({:closed, status})}
 
   defp check_required(tool, args) do
     missing =
@@ -1130,6 +1129,9 @@ defmodule Joseph.MCP.Tools do
 
   defp message({:invalid_transition, from, to}),
     do: "a session that is #{from} cannot become #{to}"
+
+  defp message({:closed, status}),
+    do: "this task has ended (#{status}), so its tools no longer answer it"
 
   defp message({:not_accepting_input, status}),
     do: "the task is #{status} and takes no more input"
