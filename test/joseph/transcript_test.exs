@@ -135,9 +135,18 @@ defmodule Joseph.TranscriptTest do
                "DB_PASSWORD=[redacted]\nPORT=4000"
 
       assert Transcript.redact(~s({"api_key": "abc123", "name": "x"})) ==
-               ~s({"api_key":"[redacted]","name":"x"})
+               ~s({"api_key": "[redacted]", "name": "x"})
 
       assert Transcript.redact("password: hunter2") == "password: [redacted]"
+
+      # The value after `=>`, `:=` or `==`, not only after `=` or `:`.
+      assert Transcript.redact(~s(:password => "hunter2", :user => "bob")) ==
+               ~s(:password => [redacted], :user => "bob")
+
+      assert Transcript.redact(~s(password := "hunter2")) == "password := [redacted]"
+
+      assert Transcript.redact(~s(if password == "hunter2" then)) ==
+               "if password == [redacted] then"
     end
 
     test "takes out a quoted value whose quotes JSON escaped, once or more" do
@@ -189,7 +198,7 @@ defmodule Joseph.TranscriptTest do
 
       # As a whole document it is decoded first.
       assert Transcript.redact(~s({"password": "correct#{"\\"}u0020horse"})) ==
-               ~s({"password":"[redacted]"})
+               ~s({"password": "[redacted]"})
     end
 
     test "takes out a value in single quotes up to the quote that ends it" do
@@ -248,7 +257,7 @@ defmodule Joseph.TranscriptTest do
                ~S({\"note\": \"Authorization: Bearer [redacted]\", \"ok\": true})
     end
 
-    test "re-encodes a document only when it took something out, as it was printed" do
+    test "leaves a document as it was printed, but for what it took out" do
       clean = Jason.encode!(%{type: "task_completed", outcome: "All done"}, pretty: true)
       assert Transcript.redact(clean) == clean
 
@@ -256,10 +265,143 @@ defmodule Joseph.TranscriptTest do
       assert Transcript.redact(report) == String.replace(report, "abc123", "[redacted]")
 
       assert Transcript.redact(~s({"token": 12345, "user": {"password": ["a", "b"]}})) ==
-               ~s({"token":"[redacted]","user":{"password":["[redacted]","[redacted]"]}})
+               ~s({"token": "[redacted]", "user": {"password": "[redacted]"}})
 
       assert Transcript.redact(~s({"Authorization": "Bearer abc", "x": "$TOKEN"})) ==
-               ~s({"Authorization":"Bearer [redacted]","x":"$TOKEN"})
+               ~s({"Authorization": "Bearer [redacted]", "x": "$TOKEN"})
+    end
+
+    test "takes out the whole of what a secret's name holds, member names included" do
+      github = "ghp_" <> String.duplicate("a1B2", 9)
+
+      for text <- [
+            ~s({"token": {"#{github}": true}}),
+            ~s({"password": {"hunter2": "x"}}),
+            ~s({"auth": {"secret": [{"hunter2": 1}]}})
+          ] do
+        redacted = Transcript.redact(text)
+        refute redacted =~ github, text
+        refute redacted =~ "hunter2", text
+      end
+
+      assert Transcript.redact(~s({"token": {"#{github}": true}, "n": 1})) ==
+               ~s({"token": "[redacted]", "n": 1})
+
+      # Nothing to take out stays as it is.
+      assert Transcript.redact(~s({"token": {}, "password": [], "secret": null})) ==
+               ~s({"token": {}, "password": [], "secret": null})
+    end
+
+    test "takes out a value that begins with $: a password or a hash, not only a reference" do
+      for value <- [
+            "$2b$12$R9h/cIPz0gi.URNNX3kh2O",
+            "$argon2id$v=19$m=65536$c2FsdA",
+            "$6$salt$hash",
+            "$ecret"
+          ] do
+        for text <- [
+              ~s({"password": "#{value}"}),
+              "password=#{value} ok",
+              ~s(password: "#{value}"),
+              "Authorization: Bearer #{value}"
+            ] do
+          refute Transcript.redact(text) =~ value, text
+        end
+      end
+    end
+
+    test "takes out a JSON fragment's secrets, with text before or after it" do
+      fragment = ~s({"password": ["alpha", "beta"], "user": "bob"})
+
+      for text <- [
+            "log: " <> fragment,
+            fragment <> " -- sent",
+            "Sent " <> fragment <> " to the server",
+            Jason.encode!(%{outcome: "Sent #{fragment} to the server"}),
+            Jason.encode!(%{a: Jason.encode!(%{outcome: "log: " <> fragment})})
+          ] do
+        redacted = Transcript.redact(text)
+        refute redacted =~ "alpha", text
+        refute redacted =~ "beta", text
+        assert redacted =~ "bob", text
+      end
+
+      assert Transcript.redact("log: " <> fragment <> " -- sent") ==
+               ~s(log: {"password": "[redacted]", "user": "bob"} -- sent)
+
+      # A number at the end of a fragment leaves its brace and what follows.
+      assert Transcript.redact(~s(note {"token": 1234} and more)) ==
+               ~s(note {"token": "[redacted]"} and more)
+
+      # A secret's value that is an array in prose goes whole.
+      assert Transcript.redact(~s(password = ["alpha", "beta"] then)) ==
+               "password = [redacted] then"
+    end
+
+    test "takes out a structure it cannot read to the end of its line" do
+      # Escaped JSON is no fragment, so where its array ends is not known.
+      text = ~S(log {\"password\": [\"alpha\", \"beta\"]} end) <> "\nnext line"
+      redacted = Transcript.redact(text)
+      refute redacted =~ "alpha"
+      refute redacted =~ "beta"
+      assert redacted =~ "next line"
+
+      assert Transcript.redact("password: [alpha, beta]\nnext") == "password: [redacted]\nnext"
+    end
+
+    test "takes out a quoted value that runs over lines, or never closes" do
+      assert Transcript.redact(~s(password = "first line\nsecond line" done)) ==
+               "password = [redacted] done"
+
+      report = Jason.encode!(%{outcome: ~s(password = "first line\nsecond line" done)})
+      refute Transcript.redact(report) =~ "second line"
+
+      assert Transcript.redact(~s(password = 'first\nsecond' ok)) == "password = [redacted] ok"
+      assert Transcript.redact(~s(password = "never closed\nat all)) == "password = [redacted]"
+    end
+
+    test "takes out a YAML block under a secret's name" do
+      assert Transcript.redact("db:\n  password: |\n    first\n    second\n  port: 5432") ==
+               "db:\n  password: [redacted]\n  port: 5432"
+
+      assert Transcript.redact("password:\n  hunter2\nport: 1") == "password:[redacted]\nport: 1"
+
+      # A name with nothing after it and nothing under it has nothing to take.
+      assert Transcript.redact("PASSWORD=\nPORT=4000") == "PASSWORD=\nPORT=4000"
+    end
+
+    test "takes out a private key whose END line is missing" do
+      text = "before\n-----BEGIN RSA PRIVATE KEY-----\nMIIEow\nIBAAKC"
+      assert Transcript.redact(text) == "before\n[private key redacted]"
+    end
+
+    test "changes a JSON document in place, numbers and spacing kept" do
+      text = ~s({"token": "x", "n": 1.0000000000000001, "big": 1e400})
+
+      assert Transcript.redact(text) ==
+               ~s({"token": "[redacted]", "n": 1.0000000000000001, "big": 1e400})
+
+      pretty = ~s({\n  "a": [\n    1.50,\n    {"password": "x"}\n  ]\n}\n)
+      assert Transcript.redact(pretty) == String.replace(pretty, ~s("x"), ~s("[redacted]"))
+    end
+
+    test "grows a deep document by no more than what it puts in" do
+      for depth <- [32, 600] do
+        text =
+          String.duplicate("[", depth) <>
+            ~s({"token": "x"}) <> String.duplicate("]", depth) <> "\n"
+
+        redacted = Transcript.redact(text)
+        refute redacted =~ ~s("x")
+        assert byte_size(redacted) <= byte_size(text) + byte_size("[redacted]")
+      end
+    end
+
+    test "reads a text of brackets that never close in one pass" do
+      text = String.duplicate("[{", 50_000) <> ~s("password": "hunter2")
+      {micros, redacted} = :timer.tc(fn -> Transcript.redact(text) end)
+      refute redacted =~ "hunter2"
+      assert micros < 2_000_000
     end
 
     test "takes out the credential of an Authorization header" do
@@ -290,10 +432,15 @@ defmodule Joseph.TranscriptTest do
       assert Transcript.redact("before\n#{pem}\nafter") == "before\n[private key redacted]\nafter"
     end
 
-    test "leaves a reference to a secret, and ordinary text, alone" do
+    test "takes out a reference to a secret as it would the secret" do
+      assert Transcript.redact(~s|curl -H "Authorization: token $(gh auth token)"|) ==
+               ~s|curl -H "Authorization: token [redacted]"|
+
+      assert Transcript.redact("GH_TOKEN=$OTHER make") == "GH_TOKEN=[redacted] make"
+    end
+
+    test "leaves ordinary text alone" do
       for text <- [
-            ~s|curl -H "Authorization: token $(gh auth token)"|,
-            "GH_TOKEN=$OTHER make",
             "Token scopes: 'gist', 'repo'",
             "the key to this is patience",
             ~s({"key": "value", "tokens": 512}),
