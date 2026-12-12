@@ -255,7 +255,11 @@ defmodule Joseph.Tasks do
       end)
 
     case result do
+      # The workspace was not taken, so it is not this request's to release.
       {:error, reason} when reason in [:workspace_removed, :workspace_changed] ->
+        result
+
+      {:error, {:worktree_held, _path, _branch}} ->
         result
 
       {:error, reason} ->
