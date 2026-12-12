@@ -242,11 +242,143 @@ defmodule Joseph.CoordinatorTest do
       assert notes(session) == []
     end
 
+    test "is not passed on once the conversation has ended", %{session: session} do
+      {:ok, _} = Coordinator.send_message("Hi")
+      {:ok, _next} = Coordinator.restart()
+      assert Sessions.get_session(session.id).status == "cancelled"
+
+      # The old agent's last turn ends after the reset, with its token.
+      _ = Sessions.signal(session.id, "turn_ended", %{"last_assistant_message" => "Hello!"})
+      assert notes(session) == []
+    end
+
     test "a worker's reply is not passed on", %{session: session} do
       {:ok, task} = Joseph.Tasks.start_task(session, %{brief: "a"})
       :ok = Sessions.signal(task.id, "turn_ended", %{"last_assistant_message" => "Done."})
       assert notes(task) == []
     end
+
+    test "is passed on only from the conversation in use", %{session: session} do
+      {:ok, _} = Coordinator.send_message("Hi")
+
+      # A second open conversation, as two starts at once could once make.
+      {:ok, other} =
+        Repo.insert(%Session{
+          kind: "coordinator",
+          name: "coordinator",
+          origin: "server",
+          harness: "claude-code",
+          status: "idle",
+          native_session_id: "native-other"
+        })
+
+      {:ok, _} = Sessions.send_input(other.id, %{body: "Hi", sender: "user"})
+      assert Sessions.coordinator().id == session.id
+
+      :ok = Sessions.signal(other.id, "turn_started")
+      :ok = Sessions.signal(other.id, "turn_ended", %{"last_assistant_message" => "Hello!"})
+      assert notes(other) == []
+
+      # The same from the conversation in use is passed on.
+      :ok = Sessions.signal(session.id, "turn_ended", %{"last_assistant_message" => "Hello!"})
+      assert notes(session) == [{"Hello!", "reply"}]
+    end
+  end
+
+  describe "a conversation that has ended" do
+    setup do
+      {:ok, session} = Coordinator.ensure_started()
+      :ok = Sessions.signal(session.id, "ready")
+      {:ok, _} = Coordinator.send_message("Hi")
+      {:ok, _next} = Coordinator.restart()
+      %{session: Sessions.get_session(session.id)}
+    end
+
+    test "records nothing its agent's signals carry", %{session: session} do
+      assert session.status == "cancelled"
+      events = Sessions.list_events(session.id)
+      id = session.id
+      assert_received {:harness, :stop, ^id, nil}
+
+      # The old agent goes on with the old token: a notification, a turn,
+      # an ID of its own, a model and effort, and a reply.
+      _ = Sessions.signal(id, "notification", %{"message" => "Anything", "waiting" => "prompt"})
+
+      _ =
+        Sessions.signal(id, "turn_started", %{"native_session_id" => "other", "model" => "haiku"})
+
+      :ok =
+        Sessions.signal(id, "turn_ended", %{
+          "native_session_id" => "other",
+          "model" => "haiku",
+          "effort" => "max",
+          "last_assistant_message" => "Hello!"
+        })
+
+      assert Sessions.list_events(id) == events
+      assert Sessions.get_session(id) == session
+
+      # Its turn is over, so its agent is stopped again, in case it was not.
+      assert_received {:harness, :stop, ^id, nil}
+      assert {:error, {:unknown_signal, "nonsense"}} = Sessions.signal(id, "nonsense")
+    end
+
+    test "says nothing more to the user, though a call let in before the reset is still on",
+         %{session: session} do
+      events = Sessions.list_events(session.id)
+
+      # notify_user and react_to_user, past the check that the caller is
+      # the conversation in use, as a reset comes.
+      assert {:error, :conversation_ended} = Joseph.Tasks.notify_user(session, "Late", [])
+      assert {:error, :conversation_ended} = Joseph.Reactions.react_to_user(session, "👍")
+
+      assert Sessions.list_events(session.id) == events
+
+      assert {:error, "this conversation has ended" <> _} =
+               Tools.call(session, "notify_user", %{"message" => "Late"})
+    end
+
+    test "takes no event into its log but the clean-up after an archive", %{session: session} do
+      events = Sessions.list_events(session.id)
+
+      # What a call let in before the reset, or the bridge of its old
+      # agent, could still write.
+      for type <- ~w(bridge_reconnected memory_changed policy_decision progress) do
+        assert {:error, :conversation_ended} =
+                 Sessions.append_event(session.id, %{type: type, sender: "server", payload: %{}}),
+               type
+      end
+
+      assert Sessions.list_events(session.id) == events
+
+      assert {:ok, %{type: "files_removed"}} =
+               Sessions.append_event(session.id, %{type: "files_removed", sender: "server"})
+    end
+  end
+
+  test "two starts at once make one conversation" do
+    {:ok, first} = Coordinator.ensure_started()
+
+    # A caller that found none in use before the first was created.
+    attrs = %{kind: "coordinator", name: "coordinator", harness: "claude-code", origin: "server"}
+    assert {:error, {:coordinator_in_use, %Session{id: id}}} = Sessions.create_session(attrs)
+    assert id == first.id
+
+    {:ok, _} = Sessions.set_status(first.id, "failed")
+
+    started =
+      1..4
+      |> Enum.map(fn _ -> Task.async(&Coordinator.ensure_started/0) end)
+      |> Enum.map(&Task.await/1)
+
+    assert [{:ok, %Session{id: second}}] = Enum.uniq_by(started, fn {:ok, s} -> s.id end)
+    assert second != first.id
+    assert Sessions.coordinator().id == second
+
+    assert Repo.aggregate(
+             from(s in Session, where: s.kind == "coordinator" and s.status != "failed"),
+             :count
+           ) == 1
   end
 
   test "restart ends the conversation and starts another" do
@@ -262,6 +394,57 @@ defmodule Joseph.CoordinatorTest do
     {:ok, _} = Joseph.Tasks.complete_task(task, %{outcome: "done"})
     assert [%Input{body: body}] = Sessions.list_inputs(second.id)
     assert body =~ "task_completed"
+  end
+
+  # A second open conversation, as two starts at once could leave before
+  # the server refused one, numbered as the migration numbered it.
+  defp leftover_conversation do
+    Repo.insert!(%Session{
+      kind: "coordinator",
+      name: "coordinator",
+      origin: "server",
+      harness: "claude-code",
+      status: "idle",
+      conversation: Repo.one(from s in Session, select: max(s.conversation)) + 1,
+      native_session_id: "native-leftover"
+    })
+  end
+
+  test "restart ends every open conversation, one left from an older release too" do
+    {:ok, first} = Coordinator.ensure_started()
+    leftover = leftover_conversation()
+
+    assert {:ok, %Session{} = next} = Coordinator.restart()
+    refute next.id in [first.id, leftover.id]
+    assert Sessions.get_session(first.id).status == "cancelled"
+    assert Sessions.get_session(leftover.id).status == "cancelled"
+    assert Sessions.coordinator().id == next.id
+  end
+
+  test "ensure_started ends the open conversations beside the one in use" do
+    {:ok, first} = Coordinator.ensure_started()
+    leftover = leftover_conversation()
+
+    assert {:ok, %Session{id: id}} = Coordinator.ensure_started()
+    assert id == first.id
+    assert Sessions.get_session(leftover.id).status == "cancelled"
+    assert Sessions.coordinator().id == first.id
+  end
+
+  test "restart says so when it cannot end the conversation, and starts none" do
+    {:ok, first} = Coordinator.ensure_started()
+    :ok = GenServer.stop(Sessions.Server.via(first.id), :shutdown)
+
+    # The crash budget is giving the session up, so it cannot be started
+    # to be cancelled.
+    holder = spawn(fn -> receive do: (:done -> :ok) end)
+    on_exit(fn -> send(holder, :done) end)
+    :ets.insert(Joseph.Sessions.CrashBudget, {{:giving_up, first.id}, holder})
+
+    assert {:error, :crash_loop} = Coordinator.restart()
+    assert Sessions.coordinator().id == first.id
+    assert Repo.aggregate(from(s in Session, where: s.kind == "coordinator"), :count) == 1
+    :ets.delete(Joseph.Sessions.CrashBudget, {:giving_up, first.id})
   end
 
   test "only Joseph can notify the user, and has no worker tools" do

@@ -15,9 +15,9 @@ defmodule Joseph.History do
   conversation: it shows in it as a `compacted` entry where it happened,
   and `compactions` counts them.
 
-  Nothing here is a table of its own. The numbers are worked out from the
-  sessions' creation times each time, which is stable because no session
-  is ever removed.
+  Nothing here is a table of its own. Each of Joseph's sessions carries
+  its conversation's number (`conversation`), given when it is created,
+  so the numbers never depend on the clock and never change.
 
   What a conversation holds:
 
@@ -37,9 +37,9 @@ defmodule Joseph.History do
   cut to size, and a search for an agent matches the masked text.
 
   Nothing here reads a whole log or every conversation: a conversation is
-  found by its place in the order (`get/2`), a window is read by `seq`
-  with a limit (`window/2`), and a search reads the logs newest first, a
-  few messages at a time, up to a fixed number of events.
+  found by its number (`get/2`), a window is read by `seq` with a limit
+  (`window/2`), and a search reads the logs newest first, a few messages
+  at a time, up to a fixed number of events.
   """
 
   import Ecto.Query
@@ -68,9 +68,12 @@ defmodule Joseph.History do
   # The most words a search takes, and the most events one search reads.
   @max_words 8
   @scan_events 50_000
-  # How many messages one round of a search decodes, at least and at most.
-  @min_batch 20
-  @max_batch 100
+  # How many messages a search's first page of a conversation holds, at
+  # least and at most, and the most any later page does: each holds twice
+  # as many as the one before.
+  @min_page 20
+  @max_page 100
+  @max_later_page 2_000
 
   @doc "The limits of `read/2` and `search/2`, for the tools' descriptions."
   def limits do
@@ -116,12 +119,11 @@ defmodule Joseph.History do
 
     pairs =
       scoped
-      |> order_by([s], desc: s.created_at, desc: s.id)
+      |> order_by([s], desc: s.conversation)
       |> limit(^limit)
       |> offset(^offset)
       |> Repo.all()
-      |> Enum.with_index()
-      |> Enum.map(fn {session, index} -> {session, total - offset - index} end)
+      |> Enum.map(&{&1, &1.conversation})
 
     {describe(pairs), total}
   end
@@ -150,8 +152,11 @@ defmodule Joseph.History do
   @doc "The conversation that is Joseph's session `session_id`, or `nil`."
   def for_session(session_id) do
     case Repo.get(Session, session_id) do
-      %Session{kind: "coordinator"} = session -> describe_one(session, number(session))
-      _ -> nil
+      %Session{kind: "coordinator", conversation: number} = session when is_integer(number) ->
+        describe_one(session, number)
+
+      _ ->
+        nil
     end
   end
 
@@ -159,22 +164,22 @@ defmodule Joseph.History do
   The conversation before `session`, Joseph's session, or `nil` when
   `session` is the first.
   """
-  def previous(%Session{} = session) do
+  def previous(%Session{conversation: number}) when is_integer(number) do
     coordinators()
-    |> before_session(session)
-    |> order_by([s], desc: s.created_at, desc: s.id)
+    |> where([s], s.conversation < ^number)
+    |> order_by([s], desc: s.conversation)
     |> limit(1)
     |> Repo.one()
     |> case do
       nil -> nil
-      previous -> describe_one(previous, number(session) - 1)
+      previous -> describe_one(previous, previous.conversation)
     end
   end
 
-  @doc "The number conversation `session` has, or `nil` if it is not one."
-  def number(%Session{kind: "coordinator"} = session),
-    do: coordinators() |> through_session(session) |> Repo.aggregate(:count)
+  def previous(%Session{}), do: nil
 
+  @doc "The number conversation `session` has, or `nil` if it is not one."
+  def number(%Session{kind: "coordinator", conversation: number}), do: number
   def number(_session), do: nil
 
   @doc """
@@ -207,29 +212,27 @@ defmodule Joseph.History do
     }
   end
 
-  defp coordinators, do: from(s in Session, where: s.kind == "coordinator")
+  defp coordinators,
+    do: from(s in Session, where: s.kind == "coordinator" and not is_nil(s.conversation))
 
+  # The conversations up to and including `:until`, when it is given.
   defp scoped(opts) do
     case opts[:until] do
-      %Session{} = session -> coordinators() |> through_session(session)
-      nil -> coordinators()
+      %Session{conversation: number} when is_integer(number) ->
+        where(coordinators(), [s], s.conversation <= ^number)
+
+      %Session{} ->
+        where(coordinators(), false)
+
+      nil ->
+        coordinators()
     end
   end
-
-  # The conversations up to and including `session`, and those before it,
-  # in the order they are numbered.
-  defp through_session(query, %Session{id: id, created_at: at}),
-    do: where(query, [s], s.created_at < ^at or (s.created_at == ^at and s.id <= ^id))
-
-  defp before_session(query, %Session{id: id, created_at: at}),
-    do: where(query, [s], s.created_at < ^at or (s.created_at == ^at and s.id < ^id))
 
   # The session that is conversation `number`, read on its own.
   defp numbered(number, opts) when is_integer(number) and number >= 1 do
     scoped(opts)
-    |> order_by([s], asc: s.created_at, asc: s.id)
-    |> offset(^(number - 1))
-    |> limit(1)
+    |> where([s], s.conversation == ^number)
     |> Repo.one()
   end
 
@@ -600,7 +603,10 @@ defmodule Joseph.History do
   at most: the oldest are left out until they fit, and an entry that
   would not fit on its own has its text cut shorter than `:max_chars`.
   The file names, options, reaction and projects of an entry are cut and
-  counted too (`size/1`), so no entry can pass the budget.
+  counted too (`size/1`), so no entry can pass the budget. With
+  `:result`, a function that makes what the agent is given from the map
+  this returns (as `Joseph.MCP.HistoryTools` does), the budget holds for
+  that as JSON, the fields beside the entries included.
 
   With `:seq`, the window is that one entry, and its text from `:offset`
   (in characters of the masked text, default 0) for `:max_chars`, or
@@ -620,13 +626,37 @@ defmodule Joseph.History do
         {:error, :not_found}
 
       conversation ->
+        budget = @budget - overhead(conversation, opts[:result])
+
         if is_integer(opts[:seq]),
-          do: read_entry(conversation, opts),
-          else: read_window(conversation, opts)
+          do: read_entry(conversation, budget, opts),
+          else: read_window(conversation, budget, opts)
     end
   end
 
-  defp read_window(conversation, opts) do
+  # What the result takes as JSON besides its entries, at most: the
+  # numbers as long as any can be and each flag as `false`.
+  defp overhead(_conversation, nil), do: 0
+
+  defp overhead(conversation, result) when is_function(result, 1) do
+    largest = 999_999_999_999
+
+    empty =
+      result.(%{
+        conversation: conversation,
+        entries: [],
+        first: largest,
+        last: largest,
+        total: largest,
+        earlier: false,
+        later: false
+      })
+
+    # The empty list's brackets are counted with the entries.
+    size(empty) - 2
+  end
+
+  defp read_window(conversation, budget, opts) do
     reports? = opts[:reports] == true
     limit = opts[:limit] |> bounded(@default_limit, 0, @max_limit)
     max_chars = opts[:max_chars] |> bounded(@default_chars, 1, @max_chars)
@@ -644,9 +674,9 @@ defmodule Joseph.History do
     presented =
       window.events
       |> entries(reports: reports?, reactions: window.reactions)
-      |> Enum.map(&fitted(&1, max_chars))
+      |> Enum.map(&fitted(&1, max_chars, budget))
 
-    kept = within_budget(presented, forwards?)
+    kept = within_budget(presented, forwards?, budget)
     dropped? = length(kept) < length(presented)
     first = List.first(kept)
     last = List.last(kept)
@@ -663,7 +693,7 @@ defmodule Joseph.History do
      }}
   end
 
-  defp read_entry(conversation, opts) do
+  defp read_entry(conversation, budget, opts) do
     reports? = opts[:reports] == true
     seq = opts[:seq]
     max_chars = opts[:max_chars] |> bounded(@default_chars, 1, @max_chars)
@@ -681,7 +711,7 @@ defmodule Joseph.History do
       {:ok,
        %{
          conversation: conversation,
-         entries: [part(entry, text, offset, max_chars)],
+         entries: [part(entry, text, offset, max_chars, budget)],
          first: seq,
          last: seq,
          total: Repo.aggregate(base, :count),
@@ -695,7 +725,7 @@ defmodule Joseph.History do
 
   # `count` characters of an entry's masked text from `offset`, or fewer
   # when they would not fit the budget as JSON.
-  defp part(entry, text, offset, count) do
+  defp part(entry, text, offset, count, budget) do
     chars = String.length(text)
 
     presented =
@@ -709,8 +739,8 @@ defmodule Joseph.History do
         do: Map.put(presented, :next_offset, offset + count),
         else: presented
 
-    if count > @min_chars and size(presented) + 2 > @budget,
-      do: part(entry, text, offset, max(div(count, 2), @min_chars)),
+    if count > @min_chars and size(presented) + 2 > budget,
+      do: part(entry, text, offset, max(div(count, 2), @min_chars), budget),
       else: presented
   end
 
@@ -724,22 +754,22 @@ defmodule Joseph.History do
   # Leaves out entries until the window fits the budget as a JSON list:
   # the oldest, or the newest when the window was asked for forwards from
   # `after`. One entry is always kept, and `fitted/2` has made each fit.
-  defp within_budget(window, forwards?) do
+  defp within_budget(window, forwards?, budget) do
     ordered = if forwards?, do: Enum.reverse(window), else: window
     sized = Enum.map(ordered, &{&1, size(&1)})
     # The brackets and the commas between the entries count too.
     total = Enum.sum_by(sized, &elem(&1, 1)) + max(length(sized) - 1, 0) + 2
-    kept = sized |> drop_until_fits(total) |> Enum.map(&elem(&1, 0))
+    kept = sized |> drop_until_fits(total, budget) |> Enum.map(&elem(&1, 0))
     if forwards?, do: Enum.reverse(kept), else: kept
   end
 
-  defp drop_until_fits([_one] = window, _size), do: window
-  defp drop_until_fits(window, size) when size <= @budget, do: window
+  defp drop_until_fits([_one] = window, _size, _budget), do: window
+  defp drop_until_fits(window, size, budget) when size <= budget, do: window
 
-  defp drop_until_fits([{_entry, entry_size} | rest], size),
-    do: drop_until_fits(rest, size - entry_size - 1)
+  defp drop_until_fits([{_entry, entry_size} | rest], size, budget),
+    do: drop_until_fits(rest, size - entry_size - 1, budget)
 
-  defp drop_until_fits([], _size), do: []
+  defp drop_until_fits([], _size, _budget), do: []
 
   @doc """
   How many characters `entry` (or a list of them) takes as JSON, which is
@@ -751,11 +781,11 @@ defmodule Joseph.History do
 
   # An entry as an agent gets it, cut further than `max_chars` if it would
   # not otherwise fit the budget on its own.
-  defp fitted(entry, max_chars) do
+  defp fitted(entry, max_chars, budget) do
     presented = for_agent(entry, max_chars)
 
-    if max_chars > @min_chars and size(presented) + 2 > @budget,
-      do: fitted(entry, max(div(max_chars, 2), @min_chars)),
+    if max_chars > @min_chars and size(presented) + 2 > budget,
+      do: fitted(entry, max(div(max_chars, 2), @min_chars), budget),
       else: presented
   end
 
@@ -831,8 +861,14 @@ defmodule Joseph.History do
   @doc """
   The messages of every conversation that hold each word of `query`,
   whatever the case (compared after full Unicode case folding, so
-  `STRASSE` finds `Straße`), newest first by when they were written,
-  across every conversation.
+  `STRASSE` finds `Straße`), newest first.
+
+  Newest first is the order they were written in: by conversation, then
+  by place in it. A conversation ends before the next begins and takes no
+  message once it has ended (`Joseph.Sessions.Server` refuses them), so
+  that order is the true one, and no clock is read for it: a clock set
+  back cannot reorder the hits. An older release did let a message into
+  a conversation that had ended; see `complete` below.
 
   Options: `:limit` (default 20, at most 50), `:conversation`, a number,
   to search that one alone, `:until`, as `list/1` takes it,
@@ -842,16 +878,22 @@ defmodule Joseph.History do
   must have it: a word that is only inside a secret finds nothing.
 
   At most #{@max_words} words are taken; a query with more is
-  `{:error, :too_many_words}`. A search reads the conversations from
-  their newest events back, always next in the one whose unread events
-  may be the newest, a few messages at a time, and stops as soon as it
-  has the hits it wants and nothing unread can be newer than them, or
-  after #{@scan_events} events, so its cost does not grow with the
-  archive. `complete: false` says it stopped there before it had found
-  what it wanted, and `unsearched` then gives the numbers of the
-  conversations it did not finish, newest first.
+  `{:error, :too_many_words}`. A search reads the conversations newest
+  first, each from its newest event back, a page of messages at a time,
+  and stops at the last hit it wants (one more than `:limit`, to know
+  whether there are more), or after #{@scan_events} events, so its cost
+  does not grow with the archive. `complete: false` says it stopped there
+  first, so that a conversation it had not finished could still hold a
+  hit the answer would show or count, and `unsearched` gives the
+  numbers of those conversations, newest first. It also says that a
+  conversation older than one with a hit holds a hit written after it
+  ended, whose place among the later hits is not known; that
+  conversation is in `unsearched` too, and in `misplaced`, and searched
+  alone (`:conversation`) it gives its hits in the order they were
+  written.
 
-  Returns `{:ok, %{hits:, more:, complete:, unsearched:, scanned:}}`,
+  Returns `{:ok, %{hits:, more:, complete:, unsearched:, misplaced:,
+  scanned:}}`,
   where `scanned` is how many events it read, or `{:error, :not_found}`
   when `:conversation` names no conversation. Each hit is a map with
   `:conversation` (its number), `:seq`, `:at`, `:from`, `:text` (the
@@ -870,10 +912,10 @@ defmodule Joseph.History do
         {:error, :too_many_words}
 
       words == [] ->
-        {:ok, %{hits: [], more: false, complete: true, unsearched: [], scanned: 0}}
+        {:ok, %{hits: [], more: false, complete: true, unsearched: [], misplaced: [], scanned: 0}}
 
       true ->
-        with {:ok, cursors} <- cursors(opts) do
+        with {:ok, conversations} <- to_search(opts) do
           scan = %{
             words: words,
             folded: folded,
@@ -882,130 +924,177 @@ defmodule Joseph.History do
             wanted: wanted,
             # Few rows at a time, so a search that wants one hit decodes
             # few messages; more when it wants more.
-            batch: wanted |> max(@min_batch) |> min(@max_batch),
+            page: wanted |> max(@min_page) |> min(@max_page),
             budget:
               opts[:scan_events] ||
                 Application.get_env(:joseph, :history_scan_events, @scan_events)
           }
 
-          {hits, left, scanned} = scan(cursors, scan, [], 0)
-          complete? = left == [] or length(hits) >= wanted
+          {hits, unfinished, scanned} = scan(conversations, scan, [], 0)
+          misplaced = misplaced(conversations, hits, scan)
+
+          unsearched =
+            (unfinished ++ misplaced)
+            |> Enum.map(& &1.number)
+            |> Enum.uniq()
+            |> Enum.sort(:desc)
 
           {:ok,
            %{
              hits: Enum.take(hits, limit),
              more: length(hits) > limit,
-             complete: complete?,
-             unsearched:
-               if(complete?, do: [], else: left |> Enum.map(& &1.number) |> Enum.sort(:desc)),
+             complete: unsearched == [],
+             unsearched: unsearched,
+             misplaced: misplaced |> Enum.map(& &1.number) |> Enum.uniq() |> Enum.sort(:desc),
              scanned: scanned
            }}
         end
     end
   end
 
-  # Where to start reading each conversation: its newest event, and when
-  # that was written, which no unread event of it can be newer than. One
-  # query reads them with the numbers, the sessions' IDs and times alone.
-  defp cursors(opts) do
-    numbered =
-      scoped(opts)
-      |> order_by([s], asc: s.created_at, asc: s.id)
-      |> select([s], %{
-        id: s.id,
-        top: fragment("(SELECT max(seq) FROM events WHERE session_id = ?)", s.id),
-        at:
-          type(
-            fragment(
-              "(SELECT inserted_at FROM events WHERE session_id = ? ORDER BY seq DESC LIMIT 1)",
-              s.id
-            ),
-            :utc_datetime_usec
-          )
-      })
-      |> Repo.all()
-      |> Enum.with_index(1)
-      |> Enum.map(fn {cursor, number} -> Map.put(cursor, :number, number) end)
-
-    chosen =
+  # The conversations to search, newest first, each with its number and
+  # its newest event, where the reading of it starts. One query reads
+  # them, with the numbers and the sessions' IDs alone.
+  defp to_search(opts) do
+    query =
       case opts[:conversation] do
-        nil -> numbered
-        number -> Enum.filter(numbered, &(&1.number == number))
+        nil ->
+          {:ok, scoped(opts)}
+
+        number when is_integer(number) ->
+          {:ok, where(scoped(opts), [s], s.conversation == ^number)}
+
+        _other ->
+          :error
       end
 
-    if opts[:conversation] != nil and chosen == [] do
-      {:error, :not_found}
+    with {:ok, query} <- query,
+         found =
+           query
+           |> order_by([s], desc: s.conversation)
+           |> select([s], %{
+             id: s.id,
+             number: s.conversation,
+             top: fragment("(SELECT max(seq) FROM events WHERE session_id = ?)", s.id)
+           })
+           |> Repo.all(),
+         false <- opts[:conversation] != nil and found == [] do
+      {:ok, for(%{top: top} = c <- found, is_integer(top) and top > 0, do: c)}
     else
-      {:ok,
-       for %{top: top, at: %DateTime{} = at} = cursor <- chosen, is_integer(top) and top > 0 do
-         Map.put(cursor, :bound, key(at, cursor.number, top))
-       end}
+      _ -> {:error, :not_found}
     end
   end
 
-  # Merges the conversations newest first. Each round reads the next few
-  # messages of the conversation whose unread events may be the newest,
-  # and the search stops once it has the hits it wants and no unread event
-  # anywhere can come before the last of them. Returns the hits, newest
-  # first, the conversations it did not finish and how many events it read.
+  # The conversations older than the newest one with a hit that hold a hit
+  # written after they ended. The server refuses such a write now (see
+  # `Joseph.Sessions.Server`), but an older release let one in, even after
+  # a later conversation had begun. Where it falls among the later
+  # conversations' messages could only be told by the clock, so the
+  # search cannot vouch for its order, or for an answer that stopped
+  # before reaching it, and names the conversation as one it did not
+  # finish. Searched alone, its hits are in the order they were written.
+  #
+  # Such writes come after the event that closed the conversation, at the
+  # end of its log, so each conversation's are found by reading its log
+  # back from the end to that event.
+  defp misplaced(conversations, hits, scan) do
+    newest = hits |> Enum.map(& &1.conversation) |> Enum.max(fn -> 0 end)
+    older = for c <- conversations, c.number < newest, do: c
+
+    if older == [] do
+      []
+    else
+      numbers = Map.new(older, &{&1.id, &1.number})
+      ids = Map.keys(numbers)
+
+      from(e in Event,
+        join: s in Session,
+        on: s.id == e.session_id,
+        where: s.id in ^ids and s.status in ^Session.closed_statuses(),
+        where:
+          e.seq >
+            fragment(
+              "(SELECT c.seq FROM events AS c WHERE c.session_id = ? AND c.type = 'status_changed' AND json_extract(c.payload, '$.to') IN ('completed', 'failed', 'cancelled') AND coalesce(json_extract(c.payload, '$.from'), '') NOT IN ('completed', 'failed', 'cancelled', 'archived') ORDER BY c.seq DESC LIMIT 1)",
+              s.id
+            )
+      )
+      |> conversation_messages()
+      |> Repo.all()
+      |> Enum.filter(&(hit(&1, numbers[&1.session_id], scan) != []))
+      |> Enum.map(&%{number: numbers[&1.session_id]})
+    end
+  end
+
+  # Reads the conversations in order, each from its newest event down, so
+  # the hits come newest first and the search ends at the last one it
+  # wants: nothing it has not read can come before that. It reads the
+  # newest `budget` events at most. Returns the hits, the conversations it
+  # did not finish before the budget ran out (none once it has every hit
+  # it wants) and how many events it read.
+  #
+  # Where it stops depends on the messages alone: on the number of events
+  # read and on the hits, which a masked search finds in the masked text.
+  # The words also narrow the rows in SQL on the raw text, which may hold
+  # a word the masked text does not, so that narrowing chooses which rows
+  # are decoded and nothing else.
   defp scan([], _scan, hits, scanned), do: {hits, [], scanned}
 
-  defp scan(cursors, scan, hits, scanned) do
-    newest = Enum.max_by(cursors, & &1.bound)
+  defp scan(conversations, %{budget: budget}, hits, scanned) when budget <= 0,
+    do: {hits, conversations, scanned}
 
-    cond do
-      length(hits) >= scan.wanted and
-          newest.bound < hits |> Enum.at(scan.wanted - 1) |> hit_key() ->
-        {hits, cursors, scanned}
+  defp scan([conversation | rest], scan, hits, scanned) do
+    low = max(conversation.top - scan.budget, 0)
 
-      scan.budget <= 0 ->
-        {hits, cursors, scanned}
+    case read_down(conversation, low, conversation.top, scan, hits, scan.page) do
+      {:done, hits, at} ->
+        {hits, [], scanned + conversation.top - at + 1}
 
-      true ->
-        rest = List.delete(cursors, newest)
-        low = max(newest.top - scan.budget, 0)
-
-        rows =
-          from(e in Event,
-            where: e.session_id == ^newest.id and e.seq > ^low and e.seq <= ^newest.top,
-            order_by: [desc: e.seq],
-            limit: ^scan.batch
-          )
-          |> conversation_messages()
-          |> prefilter(scan.filters)
-          |> Repo.all()
-
-        # Either a full batch, read down to its last row, or everything
-        # down to `low`.
-        {bottom, bound} =
-          case List.last(rows) do
-            %Event{seq: seq, inserted_at: at} when length(rows) == scan.batch ->
-              {seq - 1, key(at, newest.number, seq - 1)}
-
-            %Event{inserted_at: at} ->
-              {low, key(at, newest.number, low)}
-
-            nil ->
-              {low, newest.bound}
-          end
-
-        found = Enum.flat_map(rows, &hit(&1, newest.number, scan))
-        hits = Enum.sort_by(hits ++ found, &hit_key/1, :desc)
-        read = newest.top - bottom
+      {:read, hits} ->
+        read = conversation.top - low
         scan = %{scan | budget: scan.budget - read}
-
-        cursors =
-          if bottom <= 0, do: rest, else: [%{newest | top: bottom, bound: bound} | rest]
-
-        scan(cursors, scan, hits, scanned + read)
+        rest = if low > 0, do: [%{conversation | top: low} | rest], else: rest
+        scan(rest, scan, hits, scanned + read)
     end
   end
 
-  # The order of the search: when an event was written, then the later
-  # conversation, then the later event.
-  defp key(%DateTime{} = at, number, seq), do: {DateTime.to_unix(at, :microsecond), number, seq}
+  # The messages of `conversation` above `low` and up to `top`, newest
+  # first, a page at a time, each page twice the one before. A page holds
+  # only the rows the SQL lets through, and the reading ends at the last
+  # hit wanted, so a search that finds it among the first few messages
+  # decodes only those, wherever the rest of the matches lie.
+  defp read_down(conversation, low, top, scan, hits, page) do
+    rows =
+      from(e in Event,
+        where: e.session_id == ^conversation.id and e.seq > ^low and e.seq <= ^top,
+        order_by: [desc: e.seq],
+        limit: ^page
+      )
+      |> conversation_messages()
+      |> prefilter(scan.filters, scan.masked?)
+      |> Repo.all()
 
-  defp hit_key(hit), do: key(hit.at, hit.conversation, hit.seq)
+    case take_hits(rows, conversation.number, scan, hits) do
+      {:done, hits, at} ->
+        {:done, hits, at}
+
+      {:more, hits} when length(rows) < page ->
+        {:read, hits}
+
+      {:more, hits} ->
+        next = List.last(rows).seq - 1
+        read_down(conversation, low, next, scan, hits, min(page * 2, @max_later_page))
+    end
+  end
+
+  defp take_hits([], _number, _scan, hits), do: {:more, hits}
+
+  defp take_hits([row | rows], number, scan, hits) do
+    hits = hits ++ hit(row, number, scan)
+
+    if length(hits) >= scan.wanted,
+      do: {:done, hits, row.seq},
+      else: take_hits(rows, number, scan, hits)
+  end
 
   defp hit(event, number, scan) do
     {from, text} =
@@ -1040,17 +1129,27 @@ defmodule Joseph.History do
   # turn other letters into ASCII (the Kelvin sign into k, ß into ss), so
   # a word's LIKE is only trusted on a text of ASCII alone: a text with
   # anything else in it is always matched in Elixir. A folded word that is
-  # not ASCII can only be in such a text. A masked search matches the text
-  # with secrets replaced, and a word that the replacement could have
-  # made, or that runs into it, is not narrowed at all, since the raw text
-  # does not hold it. So the SQL keeps every message the match would.
+  # not ASCII can only be in such a text.
+  #
+  # A masked search matches the text with secrets replaced. A word that a
+  # marker could have made, or that runs into one or the quotes round it,
+  # is not narrowed at all, since the raw text does not hold it. Masking
+  # also decodes each JSON string it changes, so an escape such as
+  # `\u00e9` or `\u0063` can become a letter the raw text does not have:
+  # a text that holds a backslash is always matched in Elixir. With no
+  # backslash, the masked text is the raw text with parts replaced by
+  # markers, so nothing else can appear in it. So the SQL keeps every
+  # message the match would.
   defp filters(folded, masked?) do
     for word <- folded, not (masked? and marker_overlap?(word)) do
       if ascii?(word), do: {:like, "%" <> escape_like(word) <> "%"}, else: :not_ascii
     end
   end
 
-  @markers Enum.map(["[redacted]", "[private key redacted]"], &String.downcase/1)
+  @markers Enum.map(
+             ["[redacted]", ~s("[redacted]"), "[private key redacted]"],
+             &String.downcase/1
+           )
 
   # Whether `word` could be found in a masked text only because of what
   # `Joseph.Transcript.redact/1` put there: it is in a marker, holds one,
@@ -1071,48 +1170,70 @@ defmodule Joseph.History do
     end)
   end
 
-  defp ascii?(word), do: word |> String.to_charlist() |> Enum.all?(&(&1 < 128))
+  defp ascii?(text), do: not Regex.match?(~r/[^\x00-\x7F]/, text)
 
   # The text of a message in SQL is
   # coalesce(json_extract(payload, '$.message'), '$.text', '$.body'),
   # written out each time, since a fragment must be one literal string. A
   # text is all ASCII when it is as long in bytes as in characters.
-  defp prefilter(query, filters) do
-    Enum.reduce(filters, query, fn
-      {:like, pattern}, query ->
-        where(
-          query,
+  defp prefilter(query, [], _masked?), do: query
+
+  defp prefilter(query, filters, masked?) do
+    narrowed =
+      Enum.reduce(filters, dynamic(true), fn filter, narrowed ->
+        dynamic(^narrowed and ^narrowing(filter))
+      end)
+
+    if masked? do
+      escaped =
+        dynamic(
           [e],
           fragment(
-            "(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body')) LIKE ? ESCAPE '\\' OR length(CAST(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body')) AS BLOB)) != length(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body'))))",
-            e.payload,
-            e.payload,
-            e.payload,
-            ^pattern,
-            e.payload,
-            e.payload,
-            e.payload,
+            "instr(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body')), char(92)) > 0",
             e.payload,
             e.payload,
             e.payload
           )
         )
 
-      :not_ascii, query ->
-        where(
-          query,
-          [e],
-          fragment(
-            "length(CAST(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body')) AS BLOB)) != length(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body')))",
-            e.payload,
-            e.payload,
-            e.payload,
-            e.payload,
-            e.payload,
-            e.payload
-          )
-        )
-    end)
+      where(query, ^dynamic(^escaped or ^narrowed))
+    else
+      where(query, ^narrowed)
+    end
+  end
+
+  defp narrowing({:like, pattern}) do
+    dynamic(
+      [e],
+      fragment(
+        "(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body')) LIKE ? ESCAPE '\\' OR length(CAST(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body')) AS BLOB)) != length(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body'))))",
+        e.payload,
+        e.payload,
+        e.payload,
+        ^pattern,
+        e.payload,
+        e.payload,
+        e.payload,
+        e.payload,
+        e.payload,
+        e.payload
+      )
+    )
+  end
+
+  defp narrowing(:not_ascii) do
+    dynamic(
+      [e],
+      fragment(
+        "length(CAST(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body')) AS BLOB)) != length(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body')))",
+        e.payload,
+        e.payload,
+        e.payload,
+        e.payload,
+        e.payload,
+        e.payload
+      )
+    )
   end
 
   defp escape_like(text), do: String.replace(text, ["\\", "%", "_"], &("\\" <> &1))
@@ -1120,42 +1241,107 @@ defmodule Joseph.History do
   @doc """
   The part of `text` round the first of `words` it holds, about `max`
   characters, as a list of `{part, matched?}`, so that a page can mark the
-  words. Ellipses mark text left out at either end.
+  words. Ellipses mark text left out at either end. Words are found as
+  `search/2` finds them, after case folding, so `STRASSE` marks `Straße`.
+  The first word found is shown whole when it fits in `max`, and from its
+  start when it does not.
   """
   def snippet(text, words, max \\ 200) do
     line = text |> String.split() |> Enum.join(" ")
-    lower = String.downcase(line)
+    {count, slice, ranges} = locate(line, words)
 
-    start =
-      words
-      |> Enum.map(&:binary.match(lower, String.downcase(&1)))
-      |> Enum.flat_map(fn
-        {at, _length} -> [at]
-        :nomatch -> []
-      end)
-      |> Enum.min(fn -> 0 end)
+    from =
+      case ranges do
+        [] ->
+          0
 
-    # Back to the start of a character, then a third of the room before it.
-    start = lower |> binary_part(0, start) |> String.length()
-    from = max(start - div(max, 3), 0)
-    part = String.slice(line, from, max)
+        ranges ->
+          # The first word found, and of two that begin at the same place,
+          # the longer, so that it is the one fitted in whole.
+          {first, last} = Enum.min_by(ranges, fn {first, last} -> {first, -last} end)
 
-    part =
-      (if(from > 0, do: "…", else: "") <> part) <>
-        if from + max < String.length(line), do: "…", else: ""
+          # A third of the room before the word, less if the word would
+          # not fit after it.
+          if last - first + 1 >= max,
+            do: first,
+            else: (first - div(max, 3)) |> max(last - max + 1) |> max(0)
+      end
 
-    mark(part, words)
+    upto = min(from + max, count)
+    part = slice.(from, upto - from) |> mark(from, ranges)
+
+    part = if from > 0, do: [{"…", false} | part], else: part
+    if upto < count, do: part ++ [{"…", false}], else: part
   end
 
-  defp mark(text, words) do
-    pattern =
-      words
-      |> Enum.map(&Regex.escape/1)
-      |> Enum.join("|")
-      |> then(&Regex.compile!("(" <> &1 <> ")", "iu"))
+  # The window's graphemes, joined, each marked as within a word found or
+  # not, with neighbours of the same kind put together. `ranges` are the
+  # words found in the whole line, so a word cut by the window's edge is
+  # still marked.
+  defp mark(graphemes, from, ranges) do
+    upto = from + length(graphemes)
+    within = for {first, last} <- ranges, last >= from and first < upto, do: {first, last}
+    marked? = fn index -> Enum.any?(within, fn {first, last} -> index in first..last//1 end) end
 
-    pattern
-    |> Regex.split(text, include_captures: true, trim: true)
-    |> Enum.map(&{&1, Regex.match?(pattern, &1)})
+    graphemes
+    |> Enum.with_index(from)
+    |> Enum.chunk_by(fn {_grapheme, index} -> marked?.(index) end)
+    |> Enum.map(fn [{_, index} | _] = chunk ->
+      {Enum.map_join(chunk, &elem(&1, 0)), marked?.(index)}
+    end)
+  end
+
+  # Where `words` are in `line` after case folding, as ranges of grapheme
+  # indexes, first and last, with how many graphemes the line has and a
+  # function that slices them.
+  #
+  # A line of ASCII alone folds byte for byte, so a byte is a grapheme and
+  # nothing else is needed. Otherwise the line is folded whole, which
+  # gives the same text as folding it a grapheme at a time, and each
+  # grapheme's folded length leads a place in the folded text back to a
+  # grapheme; a match that begins or ends inside one (`s` in `ß`) takes in
+  # the whole of it. Only graphemes beyond ASCII are folded one by one.
+  defp locate(line, words) do
+    needles = for word <- words, needle = fold(word), needle != "", do: needle
+
+    if ascii?(line) do
+      haystack = String.downcase(line, :ascii)
+
+      ranges =
+        for needle <- needles,
+            {at, length} <- :binary.matches(haystack, needle),
+            do: {at, at + length - 1}
+
+      {byte_size(line), &(line |> binary_part(&1, &2) |> String.graphemes()), ranges}
+    else
+      graphemes = String.graphemes(line)
+      haystack = fold(line)
+      # The byte at which each grapheme's folding ends, in order.
+      ends = graphemes |> Enum.scan(0, &(folded_size(&1) + &2)) |> List.to_tuple()
+
+      ranges =
+        for needle <- needles,
+            {at, length} <- :binary.matches(haystack, needle),
+            do: {grapheme_at(ends, at), grapheme_at(ends, at + length - 1)}
+
+      {tuple_size(ends), &Enum.slice(graphemes, &1, &2), ranges}
+    end
+  end
+
+  defp folded_size(<<byte>>) when byte < 128, do: 1
+  defp folded_size(grapheme), do: grapheme |> fold() |> byte_size()
+
+  # The index of the grapheme whose folding holds byte `at`: the first
+  # whose end is past it.
+  defp grapheme_at(ends, at), do: grapheme_at(ends, at, 0, tuple_size(ends) - 1)
+
+  defp grapheme_at(_ends, _at, low, high) when low >= high, do: low
+
+  defp grapheme_at(ends, at, low, high) do
+    middle = div(low + high, 2)
+
+    if elem(ends, middle) > at,
+      do: grapheme_at(ends, at, low, middle),
+      else: grapheme_at(ends, at, middle + 1, high)
   end
 end

@@ -846,9 +846,37 @@ defmodule JosephWeb.JosephComponents do
     meta = %{sender: "user", device: device.id}
 
     case Joseph.Sessions.answer_permission(session_id, String.to_integer(request), answer, meta) do
-      :ok -> :ok
-      {:error, :not_pending} -> {:error, "That request has already been settled."}
-      {:error, _} -> {:error, "The request could not be answered."}
+      :ok ->
+        :ok
+
+      {:error, :not_pending} ->
+        {:error, "That request has already been settled."}
+
+      {:error, :prompt_gone} ->
+        {:error, "The prompt is no longer on the agent's screen."}
+
+      {:error, {:not_delivered, :unverifiable}} ->
+        {:error,
+         "This prompt can't be checked exactly against the agent's screen and log, so answer it in the agent's terminal."}
+
+      {:error, {:not_delivered, :target_changed}} ->
+        {:error,
+         "The link in this prompt now points somewhere else than when it was asked. Answer it in the agent's terminal."}
+
+      {:error, {:not_delivered, :not_once}} ->
+        {:error,
+         "The prompt in the agent's terminal has an answer other than \"Yes\" (once) selected. Answer it there."}
+
+      {:error, {:not_delivered, :other_dialog}} ->
+        {:error,
+         "The agent's terminal is showing a different prompt. Answer it there, or try again."}
+
+      {:error, {:not_delivered, _}} ->
+        {:error,
+         "The answer could not be typed into the agent's terminal. Try again, or answer it there."}
+
+      {:error, _} ->
+        {:error, "The request could not be answered."}
     end
   end
 end

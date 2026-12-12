@@ -48,6 +48,49 @@ defmodule Joseph.HarnessSignalTest do
     assert report["type"] == "turn_failed"
   end
 
+  defp check_agent(task) do
+    pid = GenServer.whereis(Joseph.Sessions.Server.via(task.id))
+    Kernel.send(pid, :check_agent)
+    # A call is answered after the message above has been handled.
+    Sessions.pending_permissions(task.id)
+  end
+
+  test "a signal the harness cannot settle yet is passed again while the turn lasts",
+       %{task: task} do
+    began = Sessions.turn_started_at(task.id)
+    assert %DateTime{} = began
+
+    assert :ok = Sessions.signal(task.id, "model_failed", %{"pending" => true})
+    # The harness is told when the turn began.
+    assert_receive {:harness, :signal, _, ^began}
+    assert Sessions.get_session(task.id).status == "running"
+
+    check_agent(task)
+    assert_receive {:harness, :signal, _, ^began}
+    assert Sessions.get_session(task.id).status == "running"
+
+    Fake.settles(:failed)
+    check_agent(task)
+    assert_receive {:harness, :signal, _, ^began}
+    assert Sessions.get_session(task.id).status == "idle"
+    assert [_failed] = events(task, "turn_failed")
+
+    # Settled: not passed again.
+    check_agent(task)
+    refute_receive {:harness, :signal, _, _}
+  end
+
+  test "a signal passed again is dropped once the turn has moved on", %{task: task} do
+    assert :ok = Sessions.signal(task.id, "model_failed", %{"pending" => true})
+    assert_receive {:harness, :signal, _, _}
+
+    :ok = Sessions.signal(task.id, "turn_ended")
+    Fake.settles(:failed)
+    check_agent(task)
+    refute_receive {:harness, :signal, _, _}
+    assert events(task, "turn_failed") == []
+  end
+
   test "the harness's own ID for the session replaces the provisional one", %{task: task} do
     assert Sessions.get_session(task.id).native_session_id == "native-" <> task.id
 
