@@ -161,8 +161,9 @@ defmodule Joseph.Harness.ClaudeCode do
   @impl true
   def interrupt(session), do: Tmux.send_key(session, "Escape")
 
+  # The MCP file holds the session's token, and is written again at resume.
   @impl true
-  def stop(session), do: Tmux.kill(session)
+  def stop(session), do: Tmux.stop(session, ["mcp.json"])
 
   @impl true
   def status(session), do: if(Tmux.alive?(session), do: :running, else: :exited)
@@ -472,8 +473,7 @@ defmodule Joseph.Harness.ClaudeCode do
   # The files hold the session's token, so only the owner may read them.
   defp write_json(context, name, data) do
     path = Path.join(context.runtime_dir, name)
-    File.write!(path, Jason.encode!(data, pretty: true))
-    File.chmod!(path, 0o600)
+    Joseph.PrivateFile.write!(path, Jason.encode!(data, pretty: true))
     path
   end
 

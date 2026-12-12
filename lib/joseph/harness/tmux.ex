@@ -14,6 +14,8 @@ defmodule Joseph.Harness.Tmux do
   # before the Enter that submits it.
   @paste_settle_ms 300
 
+  @launcher "launch.sh"
+
   @doc "The tmux session name for a Joseph session."
   def name(%Session{id: id}), do: "joseph-" <> id
 
@@ -29,7 +31,15 @@ defmodule Joseph.Harness.Tmux do
     args =
       ["new-session", "-d", "-s", name(session), "-x", "200", "-y", "50", "-c", cwd] ++ argv
 
-    with {:ok, _} <- tmux(args), do: :ok
+    case tmux(args) do
+      {:ok, _} ->
+        :ok
+
+      error ->
+        # A launcher that never ran still holds the environment.
+        with [_sh, path] <- argv, @launcher <- Path.basename(path), do: File.rm(path)
+        error
+    end
   end
 
   @doc """
@@ -39,10 +49,16 @@ defmodule Joseph.Harness.Tmux do
   The command goes in a file because tmux refuses one longer than about
   16 kB ("command too long"), and the environment goes there so that the
   session's token is on no command line. The file can be read by its
-  owner alone, in a folder only the owner may enter.
+  owner alone from the moment it is made, in a folder only the owner may
+  enter, and is written beside itself and renamed into place, so a link
+  left at its name is replaced, not written through
+  (`Joseph.PrivateFile`). The script removes itself as it starts (the
+  shell goes on reading the file it has open), so the token is not left
+  on disk for the agent's life or after it; `remove_launcher/1` removes
+  one that never ran.
   """
   def launcher(runtime_dir, argv, env) do
-    path = Path.join(runtime_dir, "launch.sh")
+    path = Path.join(runtime_dir, @launcher)
 
     exports =
       for {key, value} <- Enum.sort(env), value != nil do
@@ -50,10 +66,21 @@ defmodule Joseph.Harness.Tmux do
         ["export ", key, "=", shell_quote(to_string(value)), "\n"]
       end
 
-    File.write!(path, "")
-    File.chmod!(path, 0o600)
-    File.write!(path, [exports, "exec ", Enum.map_join(argv, " ", &shell_quote/1), "\n"])
+    Joseph.PrivateFile.write!(path, [
+      ~s(rm -f -- "$0"\n),
+      exports,
+      "exec ",
+      Enum.map_join(argv, " ", &shell_quote/1),
+      "\n"
+    ])
+
     [System.find_executable("sh") || "/bin/sh", path]
+  end
+
+  @doc "Removes the launcher in `runtime_dir` if it is still there."
+  def remove_launcher(runtime_dir) do
+    File.rm(Path.join(runtime_dir, @launcher))
+    :ok
   end
 
   defp shell_quote(text), do: "'" <> String.replace(text, "'", "'\\''") <> "'"
@@ -87,6 +114,24 @@ defmodule Joseph.Harness.Tmux do
 
   def kill(%Session{} = session) do
     tmux(["kill-session", "-t", target(session)])
+    :ok
+  end
+
+  @doc """
+  Ends the session's agent, as `kill/1` does, and removes the files in
+  its runtime folder that hold its token, `names` besides the launcher:
+  they are written again when it is resumed.
+  """
+  def stop(%Session{id: id} = session, names \\ []) do
+    kill(session)
+
+    try do
+      runtime = Path.join(Joseph.Paths.get(:runtime), id)
+      Enum.each([@launcher | names], &File.rm(Path.join(runtime, &1)))
+    rescue
+      _ -> :ok
+    end
+
     :ok
   end
 

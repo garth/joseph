@@ -269,7 +269,8 @@ defmodule Joseph.Harness.Copilot do
 
   @impl true
   def stop(session) do
-    Tmux.kill(session)
+    # The MCP file holds the session's token, and is written again at resume.
+    Tmux.stop(session, ["mcp.json"])
     release_trust(session)
   end
 
@@ -1142,8 +1143,7 @@ defmodule Joseph.Harness.Copilot do
   # The files hold the session's token, so only the owner may read them.
   defp write_json(context, name, data) do
     path = Path.join(context.runtime_dir, name)
-    File.write!(path, Jason.encode!(data, pretty: true))
-    File.chmod!(path, 0o600)
+    Joseph.PrivateFile.write!(path, Jason.encode!(data, pretty: true))
     path
   end
 
