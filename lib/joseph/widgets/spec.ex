@@ -59,6 +59,8 @@ defmodule Joseph.Widgets.Spec do
   @max_chart_series 6
   @max_marker_points 60
   @max_string 500
+  @max_marks 6
+  @max_segments 6
   @max_markdown 8 * 1024
 
   # Field kinds:
@@ -70,6 +72,9 @@ defmodule Joseph.Widgets.Spec do
   #   :currency          an ISO 4217 code
   #   :tones             a map from a value to a tone
   #   :thresholds        [{"at": fraction, "tone": tone}]
+  #   :marks             [{"at": number, "label": text}], a number or a binding
+  #   :segments          [{"to": number, "tone": tone}], a number or a binding;
+  #                      the last may leave out to
   #   :duration          a length of time such as 30d
   #   :series            a binding to a declared series, {"$series": name}
   #   :delta             a number, as {:value, ["number"]}, or the change in a
@@ -119,7 +124,19 @@ defmodule Joseph.Widgets.Spec do
     },
     "progress" => %{
       required: ["value", "max"],
-      doc: "A figure against a target, as a bar.",
+      doc:
+        "A figure against a target, as a bar. marks draw labelled ticks at values, such " <>
+          "as a target. segments colour the filled part by section: from 0 to the first " <>
+          "segment's to in its tone, then to the next to in the next tone, and past the " <>
+          "last to in the last tone, which may leave to out. Without segments the whole " <>
+          "filled part takes the tone of the highest threshold reached, or over past max. " <>
+          "A value past max stretches the bar, up to twice max, with a tick at max, so " <>
+          "that how far over it is shows.",
+      # Fields that cannot be given together, with the reason.
+      conflicts: [
+        {"segments", "thresholds", "segments colour the bar by section, so thresholds go"},
+        {"segments", "over", "past max the last segment's tone applies, so over goes"}
+      ],
       fields: %{
         "value" => {:value, ~w(number)},
         "max" => {:value, ~w(number)},
@@ -130,7 +147,9 @@ defmodule Joseph.Widgets.Spec do
         "unit" => @unit,
         "show" => {:enum, ~w(value percent remaining)},
         "over" => {:enum, @tones},
-        "thresholds" => :thresholds
+        "thresholds" => :thresholds,
+        "marks" => :marks,
+        "segments" => :segments
       }
     },
     "status" => %{
@@ -534,10 +553,11 @@ defmodule Joseph.Widgets.Spec do
   defp check_top(:node, node, path, slots), do: check_node(node, path, slots)
 
   defp check_node(%{"type" => type} = node, path, slots) when is_map_key(@nodes, type) do
-    %{fields: fields, required: required} = @nodes[type]
+    %{fields: fields, required: required} = spec = @nodes[type]
 
     unknown_keys(node, ["type" | Map.keys(fields)], path) ++
       required(node, required, path) ++
+      conflicts(node, Map.get(spec, :conflicts, []), path) ++
       Enum.flat_map(fields, fn {key, kind} ->
         if Map.has_key?(node, key),
           do: check_field(kind, node[key], path <> "/" <> key, slots),
@@ -755,6 +775,80 @@ defmodule Joseph.Widgets.Spec do
   defp check_field(:thresholds, _list, path, _slots),
     do: [problem(path, "expected a list of at most 5 thresholds")]
 
+  defp check_field(:marks, list, path, slots) when is_list(list) and length(list) <= @max_marks do
+    list
+    |> Enum.with_index()
+    |> Enum.flat_map(fn
+      {%{"at" => at} = item, i} ->
+        item_path = "#{path}/#{i}"
+
+        unknown_keys(item, ["at", "label"], item_path) ++
+          check_field({:value, ~w(number)}, at, item_path <> "/at", slots) ++
+          if(Map.has_key?(item, "label"),
+            do: text(item["label"], 24, item_path <> "/label"),
+            else: []
+          )
+
+      {_item, i} ->
+        [problem("#{path}/#{i}", ~s(expected {"at": a number or a binding, "label": text}))]
+    end)
+  end
+
+  defp check_field(:marks, _list, path, _slots),
+    do: [problem(path, "expected a list of at most #{@max_marks} marks")]
+
+  defp check_field(:segments, list, path, slots)
+       when is_list(list) and list != [] and length(list) <= @max_segments do
+    last = length(list) - 1
+
+    items =
+      list
+      |> Enum.with_index()
+      |> Enum.flat_map(fn
+        {%{"tone" => tone} = item, i} ->
+          item_path = "#{path}/#{i}"
+
+          unknown_keys(item, ["to", "tone"], item_path) ++
+            enum(tone, @tones, item_path <> "/tone") ++
+            cond do
+              Map.has_key?(item, "to") ->
+                check_field({:value, ~w(number)}, item["to"], item_path <> "/to", slots)
+
+              i == last ->
+                []
+
+              true ->
+                [problem(item_path <> "/to", "is required on every segment but the last")]
+            end
+
+        {_item, i} ->
+          [
+            problem(
+              "#{path}/#{i}",
+              ~s(expected {"to": a number or a binding, "tone": a tone})
+            )
+          ]
+      end)
+
+    # Literal boundaries must rise. Bound ones are only known when drawn,
+    # and a boundary below the one before it then makes an empty section.
+    rising =
+      list
+      |> Enum.with_index()
+      |> Enum.filter(fn {item, _i} -> is_map(item) and is_number(item["to"]) end)
+      |> Enum.chunk_every(2, 1, :discard)
+      |> Enum.flat_map(fn [{a, _}, {b, j}] ->
+        if b["to"] > a["to"],
+          do: [],
+          else: [problem("#{path}/#{j}/to", "each to must be greater than the one before it")]
+      end)
+
+    items ++ rising
+  end
+
+  defp check_field(:segments, _list, path, _slots),
+    do: [problem(path, "expected a list of 1 to #{@max_segments} segments")]
+
   # A line of text: no control characters, at most `max` characters.
   defp text(value, max, path) do
     cond do
@@ -784,6 +878,12 @@ defmodule Joseph.Widgets.Spec do
         path <> "/" <> to_string(key),
         "unknown key #{inspect(key)}; allowed here: " <> Enum.join(Enum.sort(allowed), ", ")
       )
+    end
+  end
+
+  defp conflicts(node, pairs, path) do
+    for {a, b, why} <- pairs, Map.has_key?(node, a), Map.has_key?(node, b) do
+      problem(path <> "/" <> b, "#{b} cannot be given with #{a}: #{why}")
     end
   end
 
@@ -986,8 +1086,8 @@ defmodule Joseph.Widgets.Spec do
     }
   end
 
-  defp node_schema(type, %{fields: fields, required: required, doc: doc}) do
-    %{
+  defp node_schema(type, %{fields: fields, required: required, doc: doc} = node) do
+    schema = %{
       "type" => "object",
       "description" => doc,
       "additionalProperties" => false,
@@ -997,6 +1097,18 @@ defmodule Joseph.Widgets.Spec do
         |> Map.new(fn {key, kind} -> {key, schema(kind)} end)
         |> Map.put("type", %{"const" => type})
     }
+
+    case Map.get(node, :conflicts, []) do
+      [] ->
+        schema
+
+      pairs ->
+        Map.put(
+          schema,
+          "allOf",
+          Enum.map(pairs, fn {a, b, _why} -> %{"not" => %{"required" => [a, b]}} end)
+        )
+    end
   end
 
   defp schema(:nodes),
@@ -1107,6 +1219,43 @@ defmodule Joseph.Widgets.Spec do
           "at" => %{"type" => "number", "minimum" => 0, "maximum" => 10},
           "tone" => %{"enum" => @tones}
         }
+      }
+    }
+  end
+
+  defp schema(:marks) do
+    %{
+      "type" => "array",
+      "maxItems" => @max_marks,
+      "description" =>
+        "Ticks on the bar at values, each with a short label, such as " <>
+          ~s([{"at": {"$value": "target"}, "label": "Target"}]) <>
+          ". They follow the data, so a mark bound to a value moves with it.",
+      "items" => %{
+        "type" => "object",
+        "additionalProperties" => false,
+        "required" => ["at"],
+        "properties" => %{"at" => schema({:value, ~w(number)}), "label" => schema({:text, 24})}
+      }
+    }
+  end
+
+  defp schema(:segments) do
+    %{
+      "type" => "array",
+      "minItems" => 1,
+      "maxItems" => @max_segments,
+      "description" =>
+        "The filled part coloured by section, in order: 0 to the first to in the first " <>
+          "tone, on to the next to in the next, and past the last to in the last tone. " <>
+          "Every segment but the last needs to, and literal values must rise. Such as " <>
+          ~s([{"to": {"$value": "target"}, "tone": "ok"}, {"to": {"$value": "standard"}, ) <>
+          ~s("tone": "warn"}, {"tone": "bad"}]) <> ".",
+      "items" => %{
+        "type" => "object",
+        "additionalProperties" => false,
+        "required" => ["tone"],
+        "properties" => %{"to" => schema({:value, ~w(number)}), "tone" => %{"enum" => @tones}}
       }
     }
   end

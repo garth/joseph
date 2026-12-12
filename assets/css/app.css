@@ -1196,28 +1196,85 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
 .widget-tone[data-tone="warn"] { color: var(--glass-warning); }
 .widget-tone[data-tone="info"] { color: var(--glass-info); }
 
+/* A progress bar (JosephWeb.WidgetComponents): a track, the filled part as
+   one or more sections, each in a tone, and ticks at its marks with their
+   labels below (or above, when two would meet). The fills use the --bar-*
+   tokens, brighter than the text tones, each checked at 3 to 1 against the
+   track and a card in both themes. Sections after the first start 2px in,
+   so the track shows between two tones; the ticks are ink, ringed in the
+   card's colour where they cross the fill. */
+:root {
+  --bar-ok:   light-dark(#2a7219, #a6e3a1);
+  --bar-warn: light-dark(#b34a06, #fab387);
+  --bar-bad:  light-dark(#a00a2c, #f38ba8);
+  --bar-info: light-dark(#1e66f5, #89b4fa);
+}
+.widget-meter { position: relative; margin-top: 0.375rem; }
 .widget-bar {
+  position: relative;
   height: 0.5rem;
   overflow: hidden;
   border-radius: 999px;
   background-color: color-mix(in oklab, var(--glass-ink) 14%, transparent);
 }
+.widget-meter[data-detailed] .widget-bar { height: 0.75rem; }
 .widget-bar > i {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
+  position: absolute;
+  inset-block: 0;
+  left: 0;
   background-color: var(--glass-accent);
 }
-.widget-bar[data-tone="ok"] > i   { background-color: var(--glass-success); }
-.widget-bar[data-tone="warn"] > i { background-color: var(--glass-warning); }
-.widget-bar[data-tone="bad"] > i  { background-color: var(--glass-danger); }
-.widget-bar[data-tone="info"] > i { background-color: var(--glass-info); }
+.widget-bar > i[data-end] { border-radius: 0 999px 999px 0; }
+.widget-bar > i + i { clip-path: inset(0 0 0 2px); }
+.widget-bar > i[data-tone="ok"]   { background-color: var(--bar-ok); }
+.widget-bar > i[data-tone="warn"] { background-color: var(--bar-warn); }
+.widget-bar > i[data-tone="bad"]  { background-color: var(--bar-bad); }
+.widget-bar > i[data-tone="info"] { background-color: var(--bar-info); }
+/* A value past what the bar can show: the end of the fill is cut into
+   stripes, and the words beside it say how far over it is. */
+.widget-bar[data-clipped] > i[data-end] {
+  border-radius: 0;
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 0.875rem), transparent calc(100% - 0.875rem)),
+    repeating-linear-gradient(-60deg, #000 0 3px, transparent 3px 6px);
+  mask-image: linear-gradient(to right, #000 calc(100% - 0.875rem), transparent calc(100% - 0.875rem)),
+    repeating-linear-gradient(-60deg, #000 0 3px, transparent 3px 6px);
+}
+.widget-tick {
+  position: absolute;
+  width: 2px;
+  height: calc(0.75rem + 8px);
+  translate: -50% 0;
+  border-radius: 1px;
+  background-color: var(--glass-ink);
+  box-shadow: 0 0 0 1.5px var(--glass-solid);
+}
+.widget-meter .widget-tick { top: -4px; }
+.widget-meter.has-above .widget-tick { top: calc(2.25rem - 4px); }
+.widget-meter:not([data-detailed]) .widget-tick { height: calc(0.5rem + 8px); }
+.widget-marks { position: relative; height: 2.25rem; }
+.widget-mark {
+  position: absolute;
+  top: 0.375rem;
+  display: flex;
+  flex-direction: column;
+  translate: -50% 0;
+  white-space: nowrap;
+  font-size: 0.6875rem;
+  line-height: 1rem;
+  text-align: center;
+}
+.widget-marks-above .widget-mark { top: auto; bottom: 0.375rem; }
+.widget-mark[data-align="start"] { translate: 0 0; text-align: left; }
+.widget-mark[data-align="end"] { translate: -100% 0; text-align: right; }
+.widget-mark-label { font-weight: 600; color: var(--glass-ink); }
+.widget-mark-value { color: var(--glass-ink-muted); font-variant-numeric: tabular-nums; }
 @media (prefers-reduced-motion: no-preference) {
-  .widget-bar > i { transition: width 600ms ease; }
+  .widget-bar > i { transition: width 600ms ease, left 600ms ease; }
 }
 @media (forced-colors: active) {
   .widget-bar { border: 1px solid CanvasText; }
   .widget-bar > i { background-color: Highlight; }
+  .widget-tick { background-color: CanvasText; box-shadow: none; }
 }
 
 /* Widget charts (JosephWeb.WidgetComponents, JosephWeb.WidgetChart). The
