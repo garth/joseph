@@ -122,9 +122,10 @@ defmodule Joseph.Harness.CopilotTest do
       ])
 
     refute tmux_env =~ "the-token"
-    launcher = Path.join(runtime, "launch.sh")
-    assert File.read!(launcher) =~ "export JOSEPH_MCP_TOKEN='the-token'\n"
-    assert Bitwise.band(File.stat!(launcher).mode, 0o077) == 0
+
+    # Nor is it left on disk in the launcher, which removed itself as it
+    # started.
+    refute File.exists?(Path.join(runtime, "launch.sh"))
 
     # The worker's git uses Joseph's hooks, which refuse forced updates.
     assert env =~ ~r/^GIT_CONFIG_KEY_\d+=core.hooksPath$/m
@@ -183,6 +184,34 @@ defmodule Joseph.Harness.CopilotTest do
     # The working directory, and nothing above it, is trusted in Copilot's
     # state file while the agent runs.
     assert json(Path.join(dir, "config.json"))["trustedFolders"] == [context.cwd]
+  end
+
+  test "the launcher is private, replaces a link at its name and holds the token only until it runs",
+       %{dir: dir, session: session, context: context} do
+    # The session's own runtime folder, where stop/1 looks.
+    runtime = Joseph.Paths.session_dir(:runtime, session.id)
+    on_exit(fn -> File.rm_rf!(runtime) end)
+    context = %{context | runtime_dir: runtime}
+    elsewhere = Path.join(dir, "elsewhere")
+    File.write!(elsewhere, "")
+    File.chmod!(elsewhere, 0o644)
+    File.ln_s!(elsewhere, Path.join(runtime, "launch.sh"))
+
+    [_sh, path] = Tmux.launcher(runtime, ["true"], %{"JOSEPH_MCP_TOKEN" => "the-token"})
+    assert File.read!(elsewhere) == ""
+    assert {:ok, %File.Stat{type: :regular}} = File.lstat(path)
+    assert File.read!(path) =~ "export JOSEPH_MCP_TOKEN='the-token'\n"
+    assert Bitwise.band(File.stat!(path).mode, 0o077) == 0
+    File.rm!(path)
+
+    assert {:ok, _} = Copilot.start(session, nil, context)
+    read(dir, "env")
+    refute File.exists?(Path.join(runtime, "launch.sh"))
+    assert File.exists?(Path.join(runtime, "mcp.json"))
+
+    # Stopping takes the token's other file away too.
+    :ok = Copilot.stop(session)
+    refute File.exists?(Path.join(runtime, "mcp.json"))
   end
 
   test "a worker reaches its own attachments and files, not every upload",

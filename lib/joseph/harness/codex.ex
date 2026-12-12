@@ -210,7 +210,7 @@ defmodule Joseph.Harness.Codex do
   def interrupt(session), do: Tmux.send_key(session, "Escape")
 
   @impl true
-  def stop(session), do: Tmux.kill(session)
+  def stop(session), do: Tmux.stop(session)
 
   @impl true
   def status(session), do: if(Tmux.alive?(session), do: :running, else: :exited)
