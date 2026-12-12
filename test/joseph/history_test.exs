@@ -573,6 +573,53 @@ defmodule Joseph.HistoryTest do
       assert {:error, :not_found} = History.search("needle", conversation: 3)
     end
 
+    test "masked, a word hidden in secrets changes nothing a search gives", %{
+      session: first
+    } do
+      secrets = for n <- 1..20, do: say(first, "Use password=needle#{n} here")
+      second = reset()
+      say(second, "A needle in plain sight")
+
+      # The newest event of all, in the first conversation, after the second
+      # conversation's messages.
+      later = DateTime.add(DateTime.utc_now(), 5, :second)
+      late = late_event(first, "user_notified", %{"message" => "Hay"}, later)
+      budget = late.seq - hd(secrets).seq + 3
+
+      hidden = History.search("needle", masked: true, limit: 1, scan_events: budget)
+
+      # The same messages as an agent sees them, with other secrets.
+      for event <- secrets do
+        message = String.replace(event.payload["message"], "needle", "other")
+        event |> Ecto.Changeset.change(payload: %{"message" => message}) |> Repo.update!()
+      end
+
+      assert History.search("needle", masked: true, limit: 1, scan_events: budget) == hidden
+    end
+
+    test "is complete only when nothing unread could come before its hits", %{session: first} do
+      a = say(first, "needle a")
+      say(first, "needle b")
+      for n <- 1..17, do: say(first, "Hay #{n}")
+      second = reset()
+      say(second, "needle c")
+
+      later = DateTime.add(DateTime.utc_now(), 5, :second)
+      late = late_event(first, "user_notified", %{"message" => "Hay"}, later)
+
+      # Enough to read the first conversation down to its first needle,
+      # past the time of the second conversation's needle, and no more.
+      budget = late.seq - a.seq + 1
+
+      assert {:ok, %{hits: [hit], complete: false, unsearched: [2]}} =
+               History.search("needle", limit: 1, scan_events: budget)
+
+      assert hit.text == "needle b"
+
+      assert {:ok, %{hits: [%{text: "needle c"}], complete: true}} =
+               History.search("needle", limit: 1)
+    end
+
     test "refuses more words than it takes" do
       assert {:error, :too_many_words} = History.search("a b c d e f g h i")
       assert {:ok, _} = History.search("a b c d e f g h")
