@@ -1,0 +1,144 @@
+defmodule JosephWeb.DocumentControllerTest do
+  use JosephWeb.ConnCase
+
+  import Joseph.SessionHelpers
+  import Phoenix.LiveViewTest
+
+  alias Joseph.Files
+
+  setup do
+    session = create_session(%{harness: "claude-code", name: "writer"})
+    dir = Files.dir(session.id)
+    File.mkdir_p!(Path.join(dir, "plans"))
+
+    File.write!(
+      Path.join(dir, "plans/the plan.md"),
+      "# The plan\n\nSee [the notes](../notes.md) and ![a chart](chart.png).\n\n<script>alert(1)</script>"
+    )
+
+    File.write!(Path.join(dir, "notes.md"), "Notes, with no heading.")
+    File.write!(Path.join(dir, "report.html"), "<h1>Report</h1>")
+    on_exit(fn -> Files.remove(session.id) end)
+    %{session: session, dir: dir}
+  end
+
+  test "renders a task's Markdown document for the viewer", %{conn: conn, session: session} do
+    conn = get(conn, "/documents/#{session.id}/plans/the%20plan.md")
+    body = json_response(conn, 200)
+
+    assert body["name"] == "the plan.md"
+    assert body["title"] == "The plan"
+    assert body["raw"] == "/files/#{session.id}/plans/the%20plan.md"
+    assert body["download"] == "/files/#{session.id}/plans/the%20plan.md?download=1"
+    assert body["size"] > 0
+
+    assert body["html"] =~ ~s(<h1 id="md-the-plan">The plan</h1>)
+    assert body["html"] =~ ~s(<a class="file-markdown" href="/files/#{session.id}/notes.md")
+    assert body["html"] =~ ~s(<img src="/files/#{session.id}/plans/chart.png")
+    refute body["html"] =~ "<script"
+
+    assert get_resp_header(conn, "cache-control") == ["private, no-cache"]
+    assert get_resp_header(conn, "x-content-type-options") == ["nosniff"]
+
+    notes = conn |> recycle() |> get("/documents/#{session.id}/notes.md") |> json_response(200)
+    assert notes["title"] == nil
+    assert notes["html"] =~ "Notes, with no heading."
+  end
+
+  test "reaches only Markdown files in the files area", %{conn: conn, session: session, dir: dir} do
+    File.ln_s!(Path.join(dir, "notes.md"), Path.join(dir, "link.md"))
+
+    for path <- [
+          "report.html",
+          "nope.md",
+          "plans",
+          "link.md",
+          "..%2f..%2fjoseph_test.md",
+          "plans/../../x.md",
+          "plans/%2e%2e/%2e%2e/x.md"
+        ] do
+      assert json_response(get(conn, "/documents/#{session.id}/#{path}"), 404) == %{
+               "error" => "not_found"
+             },
+             path
+    end
+
+    assert conn |> get("/documents/#{Ecto.UUID.generate()}/notes.md") |> json_response(404)
+    assert conn |> get("/documents/not-a-session/notes.md") |> json_response(404)
+  end
+
+  test "a document over the limit is offered as it is", %{conn: conn, session: session, dir: dir} do
+    previous = Application.get_env(:joseph, :documents)
+    Application.put_env(:joseph, :documents, max_bytes: 100)
+    on_exit(fn -> Application.put_env(:joseph, :documents, previous) end)
+
+    File.write!(Path.join(dir, "big.md"), String.duplicate("word ", 40))
+    body = conn |> get("/documents/#{session.id}/big.md") |> json_response(413)
+
+    assert body["error"] == "too_large"
+    assert body["size"] == 200
+    assert body["limit"] == 100
+    assert body["raw"] == "/files/#{session.id}/big.md"
+    assert body["download"] == "/files/#{session.id}/big.md?download=1"
+    refute Map.has_key?(body, "html")
+  end
+
+  test "a file that is not text says so", %{conn: conn, session: session, dir: dir} do
+    File.write!(Path.join(dir, "binary.md"), <<0xFF, 0xFE, 0x00, 0x01>>)
+    body = conn |> get("/documents/#{session.id}/binary.md") |> json_response(422)
+
+    assert body["error"] == "not_text"
+    assert body["raw"] == "/files/#{session.id}/binary.md"
+  end
+
+  @tag :logged_out
+  test "needs a logged-in browser", %{conn: conn, session: session} do
+    assert redirected_to(get(conn, "/documents/#{session.id}/notes.md")) == "/login"
+  end
+
+  test "the session page opens a document in the viewer", %{conn: conn, session: session} do
+    {:ok, view, _html} = live(conn, ~p"/sessions/#{session.id}")
+
+    assert has_element?(view, "#markdown-viewer[phx-hook=MarkdownViewer][phx-update=ignore]")
+    assert has_element?(view, "#image-viewer[phx-hook=ImageViewer]")
+
+    assert has_element?(
+             view,
+             ~s(#files a.file-markdown[href="/files/#{session.id}/notes.md"][aria-haspopup=dialog][target=_blank]),
+             "notes.md"
+           )
+
+    assert has_element?(
+             view,
+             ~s(#files a.file-markdown[href="/files/#{session.id}/plans/the%20plan.md"])
+           )
+
+    # Anything else still opens in a new tab.
+    assert has_element?(
+             view,
+             ~s|#files a[href="/files/#{session.id}/report.html"][target=_blank]:not(.file-markdown):not([aria-haspopup])|
+           )
+  end
+
+  test "Joseph's message opens a task's document in the viewer", %{
+    conn: conn,
+    session: session
+  } do
+    {:ok, coordinator} = Joseph.Coordinator.ensure_started()
+    address = Files.url(session.id, "notes.md")
+    {:ok, _} = Joseph.Tasks.notify_user(coordinator, "The notes: [notes.md](#{address})")
+
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    assert has_element?(view, "#markdown-viewer[phx-hook=MarkdownViewer][phx-update=ignore]")
+    assert has_element?(view, "#markdown-viewer-dialog[aria-labelledby=markdown-viewer-title]")
+    assert has_element?(view, "#markdown-viewer-close[aria-label]")
+    assert has_element?(view, "#markdown-viewer-scroll[role=region][tabindex='0']")
+
+    assert has_element?(
+             view,
+             ~s(#messages a.file-markdown[href="/files/#{session.id}/notes.md"][aria-haspopup=dialog]),
+             "notes.md"
+           )
+  end
+end

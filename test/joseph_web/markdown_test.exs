@@ -93,6 +93,22 @@ defmodule JosephWeb.MarkdownTest do
       end
     end
 
+    test "a Markdown document opens in the document viewer" do
+      for name <- ["notes.md", "plans/Plan.MD", "readme.markdown"] do
+        out = html("[The plan](http://localhost:4002/files/#{@id}/#{name})")
+
+        # The hook takes a plain click. The target is for a click it leaves
+        # alone, and for a page without the hook.
+        assert out =~
+                 ~s(<a class="file-markdown" href="/files/#{@id}/#{name}" target="_blank" rel="noopener" aria-haspopup="dialog">The plan</a>)
+
+        refute out =~ "file-open"
+      end
+
+      assert Markdown.document?("a/b.md")
+      refute Markdown.document?("a/b.txt")
+    end
+
     test "audio and video still open in a new tab" do
       for name <- ["demo.mp4", "demo.webm", "note.mp3", "note.wav"] do
         assert html("[Play it](/files/#{@id}/#{name})") =~
@@ -146,6 +162,125 @@ defmodule JosephWeb.MarkdownTest do
       out = html("[x](https://evil.example/files/#{@id}/build.zip)")
       refute out =~ "file-download"
       assert out =~ ~s(href="https://evil.example/files/#{@id}/build.zip")
+    end
+  end
+
+  test "a task list shows boxes that cannot be changed" do
+    out = html("- [x] done\n- [ ] to do\n- [not a box]")
+
+    assert out =~
+             ~s(<li class="task"><input type="checkbox" disabled checked aria-label="Done"> done</li>)
+
+    assert out =~
+             ~s(<li class="task"><input type="checkbox" disabled aria-label="Not done"> to do</li>)
+
+    assert out =~ "<li>[not a box]</li>"
+
+    assert html("1. [X] loose\n\n2. [ ] items") =~
+             ~s(<li class="task"><input type="checkbox" disabled checked aria-label="Done"> <p>loose</p></li>)
+  end
+
+  test "a table keeps its columns' alignment, as a class" do
+    out = html("| a | b | c |\n|:-|:-:|-:|\n| 1 | 2 | 3 |")
+
+    assert out =~ "<td>1</td>"
+    assert out =~ ~s(<td class="align-center">2</td>)
+    assert out =~ ~s(<td class="align-right">3</td>)
+    refute out =~ "style"
+  end
+
+  describe "a document from a task's files" do
+    @id "0b0c4f0e-6a56-4f0e-9d0c-3d1f8a1b2c3d"
+    @path "/files/#{@id}/plans/plan.md"
+
+    defp doc(text), do: Markdown.document(text, @path)
+
+    test "is rendered with its first heading as the title" do
+      %{html: html, title: title} =
+        doc("Intro\nline two\n\n# The *big* plan\n\n## Steps\n\n```elixir\nx = 1\n```")
+
+      assert title == "The big plan"
+      # A line break in a paragraph is not kept, as in any Markdown file.
+      assert html =~ "<p>Intro\nline two</p>"
+      assert html =~ ~s(<h1 id="md-the-big-plan">The <em>big</em> plan</h1>)
+      assert html =~ ~s(<h2 id="md-steps">Steps</h2>)
+      # A code block or a table may scroll sideways, so the keyboard can reach it.
+      assert html =~ ~s(<pre tabindex="0"><code>x = 1</code></pre>)
+
+      assert doc("No heading at all").title == nil
+    end
+
+    test "headings get anchors as GitHub makes them, each one once" do
+      %{html: html} = doc("# Hello, World!\n\n## Hello World\n\n## Hello world")
+
+      assert html =~ ~s(<h1 id="md-hello-world">)
+      assert html =~ ~s(<h2 id="md-hello-world-1">)
+      assert html =~ ~s(<h2 id="md-hello-world-2">)
+    end
+
+    test "links to its own headings go to their anchors" do
+      %{html: html} = doc("[down](#Next-Step) [self](plan.md#next-step)\n\n## Next step")
+
+      assert html =~ ~s(<a class="doc-anchor" href="#md-next-step">down</a>)
+      assert html =~ ~s(<a class="doc-anchor" href="#md-next-step">self</a>)
+    end
+
+    test "relative links and pictures come from the document's folder" do
+      %{html: html} =
+        doc(
+          "[next](next.md) [up](../notes.md#Part-2) [page](out/report.html) [zip](../build.zip)\n\n" <>
+            "![A chart](shots/chart.png)"
+        )
+
+      assert html =~
+               ~s(<a class="file-markdown" href="/files/#{@id}/plans/next.md" target="_blank" rel="noopener" aria-haspopup="dialog">next</a>)
+
+      assert html =~
+               ~s(<a class="file-markdown" href="/files/#{@id}/notes.md#md-part-2" target="_blank" rel="noopener" aria-haspopup="dialog">up</a>)
+
+      assert html =~ ~s(<a class="file-open" href="/files/#{@id}/plans/out/report.html")
+
+      assert html =~
+               ~s(<a class="file-download" href="/files/#{@id}/build.zip?download=1" download>)
+
+      assert html =~
+               ~s(<img src="/files/#{@id}/plans/shots/chart.png" alt="A chart" loading="lazy">)
+
+      assert html =~ ~s(<a class="file-image" href="/files/#{@id}/plans/shots/chart.png")
+    end
+
+    test "a relative address that leaves the task's files goes nowhere" do
+      other = Ecto.UUID.generate()
+
+      for target <- [
+            "../../#{other}/secret.md",
+            "../../../../etc/passwd",
+            "../..",
+            "/settings",
+            "javascript:alert(1)",
+            "data:text/html,x",
+            "//evil.example/x.md"
+          ] do
+        %{html: html} = doc("[go](#{target}) ![pic](#{target})")
+        refute html =~ "<a ", target
+        refute html =~ "<img", target
+      end
+
+      # A path from the top of the server is judged as in a message.
+      assert doc("[other](/files/#{other}/a.md)").html =~
+               ~s(<a class="file-markdown" href="/files/#{other}/a.md")
+    end
+
+    test "external links open in a new tab, and HTML in the text stays text" do
+      %{html: html} =
+        doc(~S|[site](https://example.com) <script>alert(1)</script> <img src=x onerror="x">|)
+
+      assert html =~
+               ~s(<a href="https://example.com" target="_blank" rel="noopener noreferrer nofollow">site</a>)
+
+      refute html =~ "<script"
+      refute html =~ "<img"
+      refute html =~ ~s(onerror=")
     end
   end
 
