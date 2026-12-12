@@ -445,3 +445,203 @@ usage.("codex", "app_server", 3, [
   {"five_hour", "5-hour", 300, 12.0, 241},
   {"seven_day", "Weekly", 10_080, 47.0, 97 * 60}
 ], %{account: "demo-codex", plan: "Plus", allowed: true})
+
+# Widgets, as Joseph would have made them: a fitness tracker, a fortnight of
+# calories, the website's CI and a countdown. The figures are invented.
+alias Joseph.Widgets
+
+day_start = fn days_ago ->
+  now |> DateTime.to_date() |> Date.add(-days_ago) |> Date.to_iso8601()
+end
+
+{:ok, _} =
+  Widgets.create(
+    "fitness",
+    %{
+      "title" => "Fitness",
+      "description" => "Calories today and weight against the goal of 78 kg by March",
+      "icon" => "hero-heart",
+      "size" => "full",
+      "stale_after" => "1d",
+      "tz" => "Europe/London",
+      "data" => %{
+        "values" => %{"eaten" => "number", "aim" => "number", "state" => "string"},
+        "series" => %{
+          "weight" => %{"unit" => "kg", "label" => "Weight"},
+          "target" => %{"unit" => "kg", "label" => "Target trend"}
+        }
+      },
+      "body" => %{
+        "type" => "stack",
+        "children" => [
+          %{
+            "type" => "progress",
+            "label" => "Calories today",
+            "value" => %{"$value" => "eaten"},
+            "max" => %{"$value" => "aim"},
+            "format" => "integer",
+            "unit" => "kcal",
+            "show" => "remaining",
+            "over" => "bad"
+          },
+          %{
+            "type" => "row",
+            "children" => [
+              %{
+                "type" => "stat",
+                "label" => "Weight",
+                "value" => %{"$series" => "weight"},
+                "decimals" => 1,
+                "unit" => "kg",
+                "delta" => %{"series" => "weight", "over" => "7d"},
+                "good" => "down"
+              },
+              %{
+                "type" => "status",
+                "label" => "Against the trend",
+                "value" => %{"$value" => "state"},
+                "tones" => %{"on target" => "ok", "off target" => "warn"}
+              }
+            ]
+          },
+          %{
+            "type" => "chart",
+            "label" => "Weight, 90 days",
+            "kind" => "line",
+            "window" => "90d",
+            "decimals" => 1,
+            "unit" => "kg",
+            "series" => [
+              %{"series" => "weight", "label" => "Weight"},
+              %{"series" => "target", "label" => "Target trend", "line" => "dashed"}
+            ]
+          }
+        ]
+      }
+    },
+    notes: "Fed by the schedule fitness-refresh every 30 minutes, from the fitness repository.",
+    by: "joseph"
+  )
+
+weights =
+  for d <- 90..0//-1 do
+    wobble = :math.sin(d / 3) * 0.35 + :math.cos(d / 7) * 0.2
+    %{"t" => day_start.(d), "v" => Float.round(85.6 - (90 - d) * 0.045 + wobble, 1)}
+  end
+
+{:ok, _} =
+  Widgets.set_data("fitness", %{"eaten" => 1840, "aim" => 2300, "state" => "on target"},
+    series: %{
+      "weight" => weights,
+      "target" => [%{"t" => day_start.(95), "v" => 86}, %{"t" => "2027-03-01", "v" => 78}]
+    },
+    by: "schedule fitness-refresh"
+  )
+
+{:ok, _} =
+  Widgets.create(
+    "calories-fortnight",
+    %{
+      "title" => "Calories, two weeks",
+      "icon" => "hero-fire",
+      "stale_after" => "1d",
+      "tz" => "Europe/London",
+      "data" => %{
+        "values" => %{"aim" => "number"},
+        "series" => %{"daily" => %{"unit" => "kcal", "label" => "Eaten"}}
+      },
+      "body" => %{
+        "type" => "chart",
+        "kind" => "bar",
+        "window" => "14d",
+        "format" => "integer",
+        "series" => [%{"series" => "daily", "label" => "Eaten"}],
+        "reference" => [%{"value" => %{"$value" => "aim"}, "label" => "Aim"}]
+      }
+    },
+    by: "joseph"
+  )
+
+eaten = [2210, 2450, 1980, 2290, 2105, 2600, 2380, 2190, 2050, 2320, 2240, 1960, 2275, 1840]
+
+{:ok, _} =
+  Widgets.set_data("calories-fortnight", %{"aim" => 2300},
+    series: %{
+      "daily" =>
+        eaten |> Enum.with_index() |> Enum.map(fn {v, i} -> %{"t" => day_start.(13 - i), "v" => v} end)
+    },
+    by: "schedule fitness-refresh"
+  )
+
+{:ok, _} =
+  Widgets.create(
+    "website-ci",
+    %{
+      "title" => "Website CI",
+      "icon" => "hero-check-circle",
+      "stale_after" => "2h",
+      "data" => %{
+        "values" => %{"state" => "string", "since" => "instant", "prs" => "markdown"}
+      },
+      "body" => %{
+        "type" => "stack",
+        "children" => [
+          %{
+            "type" => "row",
+            "children" => [
+              %{
+                "type" => "status",
+                "label" => "main",
+                "value" => %{"$value" => "state"},
+                "tones" => %{"passing" => "ok", "failing" => "bad", "running" => "info"}
+              },
+              %{"type" => "timestamp", "label" => "Since", "value" => %{"$value" => "since"}}
+            ]
+          },
+          %{"type" => "markdown", "text" => %{"$value" => "prs"}}
+        ]
+      }
+    },
+    by: "joseph"
+  )
+
+{:ok, _} =
+  Widgets.set_data(
+    "website-ci",
+    %{
+      "state" => "passing",
+      "since" => ago.(95) |> DateTime.truncate(:second) |> DateTime.to_iso8601(),
+      "prs" =>
+        "**Open pull requests**\n\n- [#41 Pricing page](https://example.com/website/pull/41)\n" <>
+          "- [#39 Faster images](https://example.com/website/pull/39)"
+    },
+    by: "schedule ci-check"
+  )
+
+{:ok, _} =
+  Widgets.create(
+    "holiday",
+    %{
+      "title" => "Holiday",
+      "icon" => "hero-sun",
+      "data" => %{"values" => %{"leave" => "instant"}},
+      "body" => %{
+        "type" => "timestamp",
+        "label" => "Flight to Lisbon",
+        "value" => %{"$value" => "leave"},
+        "style" => "countdown"
+      }
+    },
+    by: "joseph"
+  )
+
+{:ok, _} =
+  Widgets.set_data(
+    "holiday",
+    %{"leave" => later.(60 * 24 * 12 + 300) |> DateTime.to_iso8601()},
+    by: "Joseph"
+  )
+
+# Seen, so that the README's pictures have no dot on the widgets button.
+# WIDGETS_UNSEEN=1 leaves the changes unseen, for a picture of the dot.
+unless System.get_env("WIDGETS_UNSEEN"), do: Widgets.mark_seen(DateTime.add(now, 60))
