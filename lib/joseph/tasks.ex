@@ -458,6 +458,22 @@ defmodule Joseph.Tasks do
     end
   end
 
+  @doc """
+  Takes the task `id` out of the archive for `caller`, with
+  `Joseph.Sessions.unarchive/2`. Within the grace period after the archive
+  its workspace is still there and stays; after it, the task comes back
+  without it. Returns `{:ok, session}` or `{:error, reason}`.
+
+  No MCP tool calls it yet: the dashboard unarchives through
+  `Joseph.Sessions` directly, and whether Joseph gets an `unarchive_task`
+  tool is still to be decided.
+  """
+  def unarchive_task(%Session{} = caller, id, opts \\ %{}) do
+    with {:ok, task} <- fetch_task(id) do
+      Sessions.unarchive(task.id, meta(caller, opts))
+    end
+  end
+
   ## Used by Joseph alone
 
   @doc """

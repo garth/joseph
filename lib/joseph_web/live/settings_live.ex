@@ -1,8 +1,9 @@
 defmodule JosephWeb.SettingsLive do
   @moduledoc """
   The user's preferences: the harness, model and effort of Joseph and
-  of tasks and how much the user hears of tasks' progress
-  (`Joseph.Preferences`), the optional password, and the browsers
+  of tasks, how much the user hears of tasks' progress and how many days
+  an archived task's files are kept (`Joseph.Preferences`), the optional
+  password, and the browsers
   that are logged in.
 
   A browser that logged in with a link from `joseph login` may set, change
@@ -29,6 +30,7 @@ defmodule JosephWeb.SettingsLive do
       |> load()
       |> load_agents()
       |> assign_progress()
+      |> assign_archive()
       |> assign(:memory_on, Joseph.Memory.enabled?())
 
     {:ok, socket}
@@ -93,6 +95,35 @@ defmodule JosephWeb.SettingsLive do
             <div class="flex flex-wrap gap-2">
               <.action id="progress-save" variant="primary" type="submit">Save</.action>
             </div>
+          </.form>
+        </section>
+
+        <section id="archive" class="glass glass-card p-5">
+          <h2 class="text-sm font-bold">Archived tasks</h2>
+          <p class="mt-1 text-sm text-ink-muted">
+            How many days an archived task's workspace is kept: its scratch area or worktree.
+            Unarchive the task within that time and it is back as it was. After it the files are
+            removed, within the hour. 0 removes them when the task is archived. A named
+            workspace is never removed, and the files a task put out are kept either way.
+          </p>
+          <.form
+            for={@archive_form}
+            id="archive-form"
+            phx-submit="archive_save"
+            class="mt-4 flex flex-wrap items-end gap-3"
+          >
+            <.input
+              field={@archive_form[:days]}
+              id="archive-days"
+              type="number"
+              label="Days to keep"
+              min="0"
+              max={Preferences.max_archive_days()}
+              step="1"
+              inputmode="numeric"
+              required
+            />
+            <.action id="archive-save" variant="primary" type="submit">Save</.action>
           </.form>
         </section>
 
@@ -466,6 +497,29 @@ defmodule JosephWeb.SettingsLive do
 
   def handle_event("progress_save", _params, socket), do: {:noreply, socket}
 
+  def handle_event("archive_save", %{"archive" => %{"days" => days}}, socket) do
+    socket =
+      case Preferences.put_archive_days(days) do
+        {:ok, _days} ->
+          socket
+          |> put_flash(:info, "Saved. It applies from the next sweep, within the hour.")
+          |> assign_archive()
+
+        {:error, :invalid} ->
+          message = "Give a whole number of days from 0 to #{Preferences.max_archive_days()}."
+
+          assign(
+            socket,
+            :archive_form,
+            to_form(%{"days" => days}, as: :archive, errors: [days: {message, []}])
+          )
+      end
+
+    {:noreply, socket}
+  end
+
+  def handle_event("archive_save", _params, socket), do: {:noreply, socket}
+
   def handle_event("memory_toggle", _params, socket) do
     on? = not Joseph.Memory.enabled?()
     :ok = Joseph.Memory.put_enabled(on?)
@@ -775,6 +829,11 @@ defmodule JosephWeb.SettingsLive do
 
   defp launched(nil, what), do: "the harness's own choice of #{what}"
   defp launched(value, what), do: "#{what} #{value}"
+
+  defp assign_archive(socket) do
+    days = Integer.to_string(Preferences.archive_days())
+    assign(socket, :archive_form, to_form(%{"days" => days}, as: :archive))
+  end
 
   defp assign_progress(socket) do
     assign(socket, :progress_form, to_form(%{"level" => Preferences.progress()}, as: :progress))

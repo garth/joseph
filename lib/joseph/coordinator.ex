@@ -191,7 +191,8 @@ defmodule Joseph.Coordinator do
     workspace. For files that should be kept and worked on again, such as research notes, \
     give a named workspace: a later task that names the same workspace finds the files there. \
     If a finished task's scratch directory turns out to be worth keeping, promote_workspace \
-    makes it a named workspace, as long as the task has not been archived. A task that only \
+    makes it a named workspace while its files are still there: an archived task's are kept \
+    for some days after the archive (the user sets how many), then removed. A task that only \
     uses tools and keeps no files can have a workspace of type none.
 
     A message for a task, from send_to_task or a joined start_task, comes back with a state. \

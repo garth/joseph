@@ -1,7 +1,8 @@
 defmodule Joseph.Usage do
   @moduledoc """
   How much of each plan's allowance is used: the Claude subscription
-  behind `claude-code` and the ChatGPT plan behind `codex`.
+  behind `claude-code`, the ChatGPT plan behind `codex` and the GitHub
+  Copilot plan behind `copilot`.
 
   Each window comes from exactly one source, and nothing is blended:
 
@@ -12,6 +13,8 @@ defmodule Joseph.Usage do
       every 15 minutes at most.
     * `codex` `five_hour` and `seven_day`: Codex's app server
       (`Joseph.Usage.Codex`).
+    * `copilot` `monthly`, the plan's monthly AI credits: Copilot CLI's
+      headless server (`Joseph.Usage.Copilot`).
 
   A source hands `record/1` a reading. A reading taken no later than the
   window's current one is ignored; a newer one replaces it and is kept in
@@ -34,7 +37,11 @@ defmodule Joseph.Usage do
   # last one is this many seconds old.
   @sample_every 300
 
-  @harness_names %{"claude-code" => "Claude Code", "codex" => "Codex"}
+  @harness_names %{
+    "claude-code" => "Claude Code",
+    "codex" => "Codex",
+    "copilot" => "GitHub Copilot"
+  }
 
   # How often the sources are read, all in milliseconds. `config :joseph,
   # :usage` overrides them; the floors cannot be set below `@min_floor`.
@@ -44,18 +51,25 @@ defmodule Joseph.Usage do
     claude_api_floor: :timer.minutes(15),
     codex_every: :timer.minutes(30),
     codex_floor: :timer.minutes(10),
+    copilot_every: :timer.minutes(30),
+    copilot_floor: :timer.minutes(10),
     active_within: :timer.minutes(45),
     app_server_idle: :timer.minutes(10),
     refresh_wait: :timer.seconds(20)
   ]
-  @min_floor %{claude_api_floor: :timer.minutes(15), codex_floor: :timer.minutes(5)}
+  @min_floor %{
+    claude_api_floor: :timer.minutes(15),
+    codex_floor: :timer.minutes(5),
+    copilot_floor: :timer.minutes(5)
+  }
 
   # The remote source of each harness, which is only asked when there is
   # a reason to.
-  @remote %{"claude-code" => "usage_api", "codex" => "app_server"}
+  @remote %{"claude-code" => "usage_api", "codex" => "app_server", "copilot" => "quota_api"}
 
   # The kinds of turn failure that mean a plan's limit was hit: Claude
-  # Code's `rate_limit` and Codex's `usage_limit_exceeded`.
+  # Code's `rate_limit` and Codex's `usage_limit_exceeded`, which the
+  # Copilot adapter also uses for its limits.
   @limit_errors ~w(rate_limit rate_limited usage_limit_exceeded)
 
   def topic, do: @topic
@@ -76,6 +90,7 @@ defmodule Joseph.Usage do
     case key do
       :claude_api_every -> max(value, setting(:claude_api_floor, overrides))
       :codex_every -> max(value, setting(:codex_floor, overrides))
+      :copilot_every -> max(value, setting(:copilot_floor, overrides))
       floor when is_map_key(@min_floor, floor) -> max(value, @min_floor[floor])
       _ -> value
     end
@@ -459,7 +474,7 @@ defmodule Joseph.Usage do
   defp annotations(row, no_jq?) do
     not_allowed =
       if row.allowed == false,
-        do: [%{kind: :not_allowed, message: "Codex says this account may not use its plan now"}],
+        do: [%{kind: :not_allowed, message: not_allowed(row.harness)}],
         else: []
 
     jq =
@@ -480,6 +495,24 @@ defmodule Joseph.Usage do
 
     not_allowed ++ jq ++ errors
   end
+
+  defp not_allowed("copilot"),
+    do:
+      "GitHub Copilot's monthly allowance is spent and the plan allows no more use until it resets"
+
+  defp not_allowed(_harness), do: "Codex says this account may not use its plan now"
+
+  defp error("quota_api", "not_signed_in"),
+    do: %{
+      kind: :not_signed_in,
+      message: "Copilot is not signed in, so its allowance is not checked."
+    }
+
+  defp error("quota_api", "no_command"),
+    do: %{
+      kind: :error,
+      message: "The copilot command was not found, so its allowance is not checked."
+    }
 
   defp error("usage_api", "token_expired"),
     do: %{
@@ -547,6 +580,7 @@ defmodule Joseph.Usage do
   def source_name("status_line"), do: "Claude Code's status line"
   def source_name("usage_api"), do: "Anthropic's usage endpoint"
   def source_name("app_server"), do: "Codex's app server"
+  def source_name("quota_api"), do: "Copilot's headless server"
   def source_name(source), do: source
 
   @doc "Subscribes the caller to `:usage_changed`."

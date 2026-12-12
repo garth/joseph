@@ -323,8 +323,8 @@ in
         default = "/var/lib/joseph/vault";
         description = ''
           The vault: what is worth keeping (named workspaces, artefacts,
-          schedules, and dictation's glossary and the words it has
-          learned), each kind in a folder of its own. Point a sync
+          schedules, Joseph's memory, and dictation's glossary and the
+          words it has learned), each kind in a folder of its own. Point a sync
           or backup tool at it.
         '';
       };
@@ -488,6 +488,90 @@ in
           reviewer, which is its counterpart of Claude Code's auto mode, or
           `user`, which sends each one to the web app as a permission
           request. `null` leaves it to Codex.
+        '';
+      };
+    };
+
+    copilot = {
+      enable = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Whether to offer GitHub Copilot CLI as a harness, `copilot`, beside
+          Claude Code and Codex, for tasks and for Joseph itself. It is
+          offered when `copilot.package` is set or when `copilot` is on the
+          server's PATH, so a host without Copilot works as before. Copilot
+          must be signed in (`copilot login`, or a `gh` sign-in it can use)
+          as the user the server runs as.
+        '';
+      };
+
+      package = mkOption {
+        type = types.nullOr types.package;
+        default = null;
+        example = lib.literalExpression "pkgs.github-copilot-cli";
+        description = ''
+          The Copilot CLI package. It is added to the PATH of the server and
+          its agents and is the command the harness runs. Left unset,
+          `copilot` is looked for on the PATH.
+        '';
+      };
+
+      models = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        example = [
+          "claude-sonnet-5.5"
+          "gpt-5.6-luna"
+        ];
+        description = ''
+          The models a Copilot session may ask for. Left empty, they are the
+          models Copilot lists for the account it is signed in with.
+        '';
+      };
+
+      efforts = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        example = [
+          "low"
+          "medium"
+          "high"
+        ];
+        description = ''
+          The effort levels (`--reasoning-effort`) a Copilot session may ask
+          for. Left empty, the levels the account's models take.
+        '';
+      };
+
+      permissions = mkOption {
+        type = types.enum [
+          "allow-tools"
+          "allow-all"
+          "ask"
+        ];
+        default = "allow-tools";
+        description = ''
+          How Copilot workers run. `allow-tools` lets them use every tool and
+          address without asking, and asks before they reach a file outside
+          their working directory, the system's temporary folder, their
+          files folder, the attachments and, in a git worktree, the
+          repository's git folder. `allow-all` asks about
+          nothing. `ask` keeps Copilot's own rules, which ask before most
+          edits and commands. Whatever Copilot asks goes to the web app as a
+          permission request. Joseph's own agent has only the server's tools.
+        '';
+      };
+
+      blockForcePush = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Whether Copilot workers are refused a force push, in every
+          permission mode: `git push` with `--force`, `-f`,
+          `--force-with-lease`, `--force-if-includes` or a refspec that
+          begins with `+`, wherever the flag stands in the command. The
+          worker is told to push without it, or to ask.
         '';
       };
     };
@@ -741,6 +825,7 @@ in
             pkgs.jq
           ]
           ++ lib.optional (cfg.codex.enable && cfg.codex.package != null) cfg.codex.package
+          ++ lib.optional (cfg.copilot.enable && cfg.copilot.package != null) cfg.copilot.package
           ++ cfg.extraPackages;
 
           environment = {
@@ -785,6 +870,24 @@ in
               }
             else
               { JOSEPH_CODEX = "0"; }
+          )
+          // (
+            if cfg.copilot.enable then
+              {
+                JOSEPH_COPILOT_PERMISSIONS = cfg.copilot.permissions;
+                JOSEPH_COPILOT_BLOCK_FORCE_PUSH = if cfg.copilot.blockForcePush then "1" else "0";
+              }
+              // lib.optionalAttrs (cfg.copilot.package != null) {
+                JOSEPH_COPILOT_COMMAND = lib.getExe cfg.copilot.package;
+              }
+              // lib.optionalAttrs (cfg.copilot.models != [ ]) {
+                JOSEPH_COPILOT_MODELS = lib.concatStringsSep "," cfg.copilot.models;
+              }
+              // lib.optionalAttrs (cfg.copilot.efforts != [ ]) {
+                JOSEPH_COPILOT_EFFORTS = lib.concatStringsSep "," cfg.copilot.efforts;
+              }
+            else
+              { JOSEPH_COPILOT = "0"; }
           )
           // lib.optionalAttrs (cfg.pushContact != null) { JOSEPH_PUSH_CONTACT = cfg.pushContact; }
           // lib.optionalAttrs (cfg.url != null) { JOSEPH_URL = cfg.url; }

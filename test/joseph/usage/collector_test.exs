@@ -234,4 +234,65 @@ defmodule Joseph.Usage.CollectorTest do
     assert Usage.turn_failed("codex", "usage_limit_exceeded", server: server, wait: true)
     quiet()
   end
+
+  test "Copilot's headless server is asked while a copilot session works",
+       %{opts: opts, tmp_dir: dir} do
+    command = Path.join(dir, "copilot")
+
+    File.write!(command, """
+    #!/bin/sh
+    echo asked >> "$OUT/asked"
+    cat "$ANSWERS"
+    exec cat > /dev/null
+    """)
+
+    File.chmod!(command, 0o755)
+    reset = DateTime.utc_now() |> DateTime.add(20 * 86_400) |> DateTime.to_iso8601()
+
+    quota = %{
+      "quotaSnapshots" => %{
+        "premium_interactions" => %{
+          "isUnlimitedEntitlement" => false,
+          "entitlementRequests" => 1500,
+          "usedRequests" => 150,
+          "usageAllowedWithExhaustedQuota" => false,
+          "overage" => 0,
+          "overageAllowedWithExhaustedQuota" => false,
+          "remainingPercentage" => 90,
+          "resetDate" => reset
+        }
+      }
+    }
+
+    auth = %{"authInfo" => %{"login" => "someone", "copilotUser" => %{"copilot_plan" => "pro"}}}
+    answers = Path.join(dir, "answers")
+
+    File.write!(
+      answers,
+      Enum.map(
+        [%{jsonrpc: "2.0", id: 1, result: quota}, %{jsonrpc: "2.0", id: 2, result: auth}],
+        &Joseph.Harness.Copilot.Headless.frame/1
+      )
+    )
+
+    copilot = [command: command, cd: dir, env: [{"ANSWERS", answers}, {"OUT", dir}]]
+    opts = opts |> Keyword.put(:copilot, copilot) |> Keyword.put(:app_server, nil)
+    start(opts)
+
+    assert tick(opts[:name], later(0)) == []
+    refute File.exists?(Path.join(dir, "asked"))
+
+    running_session(%{harness: "copilot"})
+    assert tick(opts[:name], later(0)) == ["quota_api"]
+    assert File.read!(Path.join(dir, "asked")) == "asked\n"
+
+    assert [%{harness: "copilot", plan: "Pro", windows: [%{window: "monthly", percent: 10.0}]}] =
+             Enum.filter(Usage.current(), &(&1.harness == "copilot"))
+
+    # Within the floor nothing is asked, however often it is wanted.
+    assert tick(opts[:name], later(5)) == []
+    assert Usage.turn_failed("copilot", "rate_limit", server: opts[:name], wait: true)
+    assert File.read!(Path.join(dir, "asked")) == "asked\n"
+    assert tick(opts[:name], later(31)) == ["quota_api"]
+  end
 end

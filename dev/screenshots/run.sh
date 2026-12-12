@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Retakes the README's screenshots: starts an isolated development server,
-# fills it with made-up demo data, photographs six pages and writes WebP
+# fills it with made-up demo data, photographs its pages and writes WebP
 # files to docs/screenshots/. Everything it starts is stopped at the end.
 #
-#   dev/screenshots/run.sh              all six
+#   dev/screenshots/run.sh              all of them
 #   dev/screenshots/run.sh session      one of them, by name
 #
 # See dev/screenshots/README.md for the settings it takes.

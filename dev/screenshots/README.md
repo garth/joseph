@@ -17,7 +17,7 @@ The script:
 
 1. makes a temporary folder and points the database, every `JOSEPH_*`
    location, the MCP socket and the tmux server at it (`env.sh`), with
-   Joseph and Codex turned off;
+   Joseph, Codex, Copilot and the usage readings turned off;
 2. creates the database and fills it with `seed.exs`;
 3. starts `mock-agent.sh` in a tmux session named after the running task, so
    the session page has a terminal to show;

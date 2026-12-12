@@ -58,10 +58,11 @@ Agents whose figures need no credentials: Devin, Hermes, Vibe, Qwen and Local. A
 
 ## How Joseph does it
 
-Joseph currently tracks two agents, and the methods differ from Omarchy's.
+Joseph currently tracks three agents, and the methods differ from Omarchy's.
 
 - **Claude Code.** Read `rate_limits` from the status-line JSON, which is the documented route: `rate_limits.five_hour` and `rate_limits.seven_day` each carry `used_percentage` (0 to 100) and `resets_at` (Unix seconds), and a `spend_limit` object exists behind a Claude apps gateway ([status line docs](https://code.claude.com/docs/en/statusline)). It appears only for Pro, Max and Ultra subscribers, only after the first API response in a session, and each window can be absent. The docs list no per-model window. For a per-model source we still have to choose between the `~/.claude.json` cache and the OAuth usage endpoint that Omarchy uses. This note does not decide that. The endpoint gives model-scoped windows through its `limits` array and is undocumented, so it can change or rate-limit us without notice.
 - **Codex.** Keep one long-lived `codex app-server` and call `account/rateLimits/read` on it, as Omarchy does but without paying a process start for every probe. The server also emits `account/rateLimits/updated` whenever the limits change, a sparse update that should be merged into the last read or trigger a refetch, so a long-lived process can be pushed new figures instead of polling.
+- **Copilot.** Start Copilot CLI's headless server (`copilot --headless --stdio`) for each check and ask it `account.getQuota` and `account.getCurrentAuth`, which use none of the allowance, in place of the private `copilot_internal/user` endpoint Omarchy calls. Both methods are marked experimental (checked against Copilot CLI 1.0.108). They give the monthly `premium_interactions` allowance, the account and the plan, but not the session and weekly rate limits that Copilot shows in its own `/usage`.
 
 ## Claude Code
 
