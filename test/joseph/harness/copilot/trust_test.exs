@@ -157,4 +157,142 @@ defmodule Joseph.Harness.Copilot.TrustTest do
     assert {:error, {:copilot_config, ^file, _}} = Trust.acquire("/srv/scratch", "s1", file)
     assert File.read!(file) == "{not json"
   end
+
+  # A writer that fails for the state file, as a full disk would, and
+  # writes the ledger.
+  defp failing_config(file) do
+    fn path, data, opts ->
+      if path == file,
+        do: {:error, :enospc},
+        else: Joseph.PrivateFile.write(path, data, opts)
+    end
+  end
+
+  test "an interrupted first migration leaves the earlier folders to be taken out next time",
+       %{config: file} do
+    File.write!(file, ~s({"trustedFolders": ["/var/lib/joseph/workspaces"]}))
+    legacy = ["/var/lib/joseph/workspaces"]
+
+    assert {:error, {:copilot_config, ^file, :enospc}} =
+             Trust.acquire("/var/lib/joseph/workspaces/task", "s1", file,
+               legacy: legacy,
+               write: failing_config(file)
+             )
+
+    # The state file still trusts the parent, and the ledger does not say
+    # it was taken out.
+    assert folders(file) == ["/var/lib/joseph/workspaces"]
+    refute ledger(file)["legacy_removed"]
+
+    # The next change takes it out.
+    assert :ok = Trust.acquire("/var/lib/joseph/workspaces/task", "s1", file, legacy: legacy)
+    assert folders(file) == ["/var/lib/joseph/workspaces/task"]
+    assert ledger(file)["legacy_removed"] == true
+  end
+
+  test "a task in a folder below one Joseph trusted for another keeps its own entry",
+       %{config: file} do
+    assert :ok = Trust.acquire("/srv/parent", "parent", file)
+    assert :ok = Trust.acquire("/srv/parent/child", "child", file)
+    assert folders(file) == ["/srv/parent", "/srv/parent/child"]
+
+    assert ledger(file)["folders"] == %{
+             "/srv/parent" => ["parent"],
+             "/srv/parent/child" => ["child"]
+           }
+
+    # The parent stops: the child is still trusted.
+    assert :ok = Trust.release("parent", file)
+    assert folders(file) == ["/srv/parent/child"]
+
+    assert :ok = Trust.release("child", file)
+    assert folders(file) == []
+  end
+
+  test "a ledger with an entry it cannot read is left alone, and so is the state file",
+       %{config: file} do
+    File.write!(file, ~s({"trustedFolders": ["/srv/held"]}))
+
+    for bad <- [
+          ~s({"version": 1, "folders": {"/srv/held": 5}}),
+          ~s({"version": 1, "folders": {"/srv/held": ["s1", 7]}}),
+          ~s({"version": 1, "folders": {"/srv/held": "s1"}}),
+          ~s({"version": 1, "folders": {"relative": ["s1"]}}),
+          ~s({"version": 1, "folders": {}, "released": "/srv/x"}),
+          ~s({"version": 1, "folders": {}, "legacy_removed": "yes"}),
+          ~s({"version": 1, "folders": []})
+        ] do
+      File.write!(Trust.ledger_file(file), bad)
+
+      assert {:error, {:copilot_trust_ledger, _, :malformed}} =
+               Trust.acquire("/srv/other", "s2", file),
+             bad
+
+      assert {:error, {:copilot_trust_ledger, _, :malformed}} = Trust.release("s1", file)
+      assert folders(file) == ["/srv/held"]
+      assert File.read!(Trust.ledger_file(file)) == bad
+    end
+  end
+
+  @tag :capture_log
+  test "a folder Joseph took out that comes back is taken out again", %{config: file} do
+    dir = Path.dirname(file)
+    task = Path.join(dir, "task")
+    File.mkdir_p!(task)
+
+    assert :ok = Trust.acquire(task, "s1", file)
+    assert :ok = Trust.release("s1", file)
+    assert folders(file) == []
+
+    # Copilot read the file while the folder was in it and writes it back.
+    File.write!(file, Jason.encode!(%{"trustedFolders" => [task], "model" => "x"}))
+
+    assert :ok = Trust.acquire("/srv/other", "s2", file)
+    assert folders(file) == ["/srv/other"]
+    assert Jason.decode!(File.read!(file))["model"] == "x"
+
+    # A new task in that folder holds it again, and keeps it.
+    assert :ok = Trust.acquire(task, "s3", file)
+    assert task in folders(file)
+    assert :ok = Trust.release("s2", file)
+    assert task in folders(file)
+  end
+
+  test "a change made to the state file while it is written is kept", %{config: file} do
+    File.write!(file, ~s({"trustedFolders": [], "model": "old"}))
+
+    # Copilot writes the file between Joseph's read and its rename, once.
+    copilot = fn path, data, opts ->
+      if path == file and Process.get(:copilot) == nil do
+        Process.put(:copilot, true)
+        File.write!(file, ~s({"trustedFolders": ["/home/me"], "model": "new"}))
+      end
+
+      Joseph.PrivateFile.write(path, data, opts)
+    end
+
+    assert :ok = Trust.acquire("/srv/task", "s1", file, write: copilot)
+    config = Jason.decode!(File.read!(file))
+    assert config["model"] == "new"
+    assert config["trustedFolders"] == ["/home/me", "/srv/task"]
+  end
+
+  test "a state file that keeps changing under the write is an error, and nothing is lost",
+       %{config: file} do
+    File.write!(file, ~s({"trustedFolders": []}))
+
+    busy = fn path, data, opts ->
+      if path == file,
+        do: File.write!(file, ~s({"trustedFolders": [], "n": #{System.unique_integer()}}))
+
+      Joseph.PrivateFile.write(path, data, opts)
+    end
+
+    assert {:error, {:copilot_config, ^file, :changed}} =
+             Trust.acquire("/srv/task", "s1", file, write: busy)
+
+    refute "/srv/task" in folders(file)
+    # The ledger still names the folder, so a later change can settle it.
+    assert Map.has_key?(ledger(file)["folders"], "/srv/task")
+  end
 end
