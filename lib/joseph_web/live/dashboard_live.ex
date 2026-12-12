@@ -733,6 +733,7 @@ defmodule JosephWeb.DashboardLive do
         </aside>
       </div>
       <.image_viewer />
+      <.markdown_viewer />
     </Layouts.app>
     """
   end
