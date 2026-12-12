@@ -169,6 +169,9 @@ defmodule Joseph.Transcript do
     * tokens with a known shape: GitHub's, Anthropic's, AWS access key
       IDs, Slack's and JSON Web Tokens
 
+  The same holds in text that has been through JSON once or more, as a
+  task's report has, where the quotes round a value are escaped.
+
   It catches the common cases only. A secret under any other
   name, or printed with no name at all, comes through.
   """
@@ -182,22 +185,28 @@ defmodule Joseph.Transcript do
   # secret comes `=` or `:`, with the quotes of JSON or a shell around it,
   # then the value. A value that begins with `$` is a reference to one and
   # is left alone.
+  #
+  # Text that has been through JSON once or more, such as a task's report,
+  # has its quotes escaped (`\"`), so a quote may follow any number of
+  # backslashes, and an escaped quote ends a value that began with one. A
+  # value with no quotes ends at a backslash only where a quote comes next,
+  # and a name in capitals may follow JSON's `\n`, `\r` or `\t`.
   defp rules do
     [
       # Private keys in PEM form.
       {~r/-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----/s,
        "[private key redacted]"},
       # Authorization headers, with or without a scheme.
-      {~r/(authorization["']?\s*[:=]\s*["']?)((?:bearer|basic|token)\s+)?+(?!\$)[^\s"',;]+/i,
+      {~r/(authorization(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?)((?:bearer|basic|token)\s+)?+(?!\$)(?:[^\s"',;\\]|\\++(?!"))+/i,
        "\\1\\2[redacted]"},
       # A scheme and a credential with no header name in front.
       {~r/\b(bearer\s+)(?!\$)[A-Za-z0-9._~+\/=-]{16,}/i, "\\1[redacted]"},
       # Names that end in token, secret, password or an API key, in any
       # case, and names in capitals that end in KEY, as environment
       # variables do.
-      {~r/\b([A-Za-z0-9_.-]*(?:token|secret|password|passwd|api[_-]?key))(["']?\s*[=:]\s*)(?!\$|\[redacted\])("[^"\n]*"|'[^'\n]*'|[^\s"',;&)]+)/i,
+      {~r/\b([A-Za-z0-9_.-]*(?:token|secret|password|passwd|api[_-]?key))((?:\\*["'])?\s*[=:]\s*)(?!\$|\[redacted\])(\\+"[^"\n]*?\\+"|"[^"\n]*"|'[^'\n]*'|(?:[^\s"',;&)\\]|\\++(?!"))+)/i,
        "\\1\\2[redacted]"},
-      {~r/\b([A-Z0-9_]*KEY)(["']?\s*[=:]\s*)(?!\$|\[redacted\])("[^"\n]*"|'[^'\n]*'|[^\s"',;&)]+)/,
+      {~r/(?:\b|(?<=\\[nrt]))([A-Z0-9_]*KEY)((?:\\*["'])?\s*[=:]\s*)(?!\$|\[redacted\])(\\+"[^"\n]*?\\+"|"[^"\n]*"|'[^'\n]*'|(?:[^\s"',;&)\\]|\\++(?!"))+)/,
        "\\1\\2[redacted]"},
       # Credentials in an address.
       {~r{(\b[a-z][a-z0-9+.-]*://[^\s/:@]+:)[^\s/@]+@}i, "\\1[redacted]@"},
