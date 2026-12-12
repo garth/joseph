@@ -64,7 +64,12 @@ defmodule Joseph.Sessions.Server do
   database, so after a restart any request still open in the log is marked
   as expired. A request with `"screen" => true` stands for a prompt on the
   agent's screen (GitHub Copilot's), and once decided its answer is typed
-  there too (`Joseph.Harness.answer_prompt/3`).
+  there too (`Joseph.Harness.answer_prompt/3`). It counts as answered only
+  when that worked: one whose prompt has gone from the screen is closed as
+  expired (`prompt_gone`), and one that could not be typed for another
+  reason stays open. Nobody waits for its answer but the screen, so it
+  stays open across a restart, and when its time runs out it is refused
+  on the screen, so that the agent is not left at the prompt.
   """
 
   use GenServer, restart: :transient
@@ -84,6 +89,13 @@ defmodule Joseph.Sessions.Server do
   @ready ~w(idle waiting_input)
 
   @signals ~w(ready turn_started turn_ended turn_failed notification)
+  # Events that speak to the user.
+  @to_user ~w(user_notified reacted_to_user)
+  # The events a conversation of Joseph's takes once it has ended: the
+  # clean-up of its files after an archive, and nothing from its agent.
+  @after_close ~w(files_removed files_kept workspace_removed workspace_kept)
+
+  @closed Session.closed_statuses()
 
   def start_link(session_id) do
     GenServer.start_link(__MODULE__, session_id, name: via(session_id))
@@ -115,7 +127,13 @@ defmodule Joseph.Sessions.Server do
           # After a restart the count starts again.
           last_event_at: DateTime.utc_now(),
           # What the last check found the agent waiting at on its screen.
-          screen_waiting: nil
+          screen_waiting: nil,
+          # A signal the harness asked to be passed again while the turn
+          # lasts, with the status change it came after.
+          recheck: nil,
+          # `:pending` from when the session closes in the middle of a
+          # turn until the signal that ends that turn comes, once.
+          final_turn: nil
         }
 
         schedule_agent_check()
@@ -151,9 +169,17 @@ defmodule Joseph.Sessions.Server do
     # The harness may have a signal of its own to put into the server's
     # terms, or one that means nothing now, and may name its own ID for
     # the session.
-    case Harness.signal(state.session, event, data) do
-      {:ok, event, data} -> state |> note_native_id(data) |> signal(event, data)
-      :ignore -> reply(:ok, state)
+    case harness_signal(state, event, data) do
+      {:ok, event, data} ->
+        if Session.closed?(state.session),
+          do: closed_signal(state, event, data),
+          else: state |> note_native_id(data) |> signal(event, data)
+
+      :ignore ->
+        reply(:ok, state)
+
+      :again ->
+        reply(:ok, %{state | recheck: {event, data, state.status_seq}})
     end
   end
 
@@ -161,6 +187,13 @@ defmodule Joseph.Sessions.Server do
     if Session.closed?(state.session) do
       reply({:error, {:closed, state.session.status}}, state)
     else
+      # A prompt on the screen is pinned to what it is about as it opens,
+      # so that the answer reaches only the prompt the person was shown.
+      request =
+        if request["screen"] == true,
+          do: Harness.pin_prompt(state.session, request),
+          else: request
+
       {event, state} =
         transact(state, fn state ->
           {event, state} = insert_event!(state, %{type: "permission_requested", payload: request})
@@ -190,10 +223,24 @@ defmodule Joseph.Sessions.Server do
         payload: Map.put(decision, :request, request)
       }
 
-      answer_on_screen(state, state.permissions[request], decision)
+      # A prompt on the screen counts as answered only once the answer is
+      # typed there. One that has gone from the screen is closed; one that
+      # could not be answered for another reason stays open.
+      case answer_on_screen(state, state.permissions[request], decision) do
+        :ok ->
+          # The turn carries on, so input that waited for the answer can go in.
+          reply(
+            :ok,
+            state |> close_permission(request, event, {:ok, decision}) |> maybe_deliver()
+          )
 
-      # The turn carries on, so input that waited for the answer can go in.
-      reply(:ok, state |> close_permission(request, event, {:ok, decision}) |> maybe_deliver())
+        {:error, :no_prompt} ->
+          state = expire_permission(state, request, "prompt_gone")
+          reply({:error, :prompt_gone}, maybe_deliver(state))
+
+        {:error, reason} ->
+          reply({:error, {:not_delivered, reason}}, state)
+      end
     else
       reply({:error, :not_pending}, state)
     end
@@ -206,11 +253,48 @@ defmodule Joseph.Sessions.Server do
   def handle_call({:append_event, attrs}, _from, state) do
     changeset = Event.changeset(state.session.id, state.next_seq, attrs)
 
-    if changeset.valid? do
-      {event, state} = transact(state, &insert_event!(&1, attrs))
-      reply({:ok, event}, state)
+    cond do
+      not changeset.valid? ->
+        reply({:error, changeset}, state)
+
+      # A session that has closed says nothing more to the user. Joseph's
+      # tools check that the caller is the conversation in use, but a reset
+      # may come between that check and this write, and a message here
+      # would reach the user, and their phone, from a conversation that
+      # has ended.
+      Ecto.Changeset.get_field(changeset, :type) in @to_user and Session.closed?(state.session) ->
+        reply({:error, :conversation_ended}, state)
+
+      # Nor does an ended conversation of Joseph's take anything else from
+      # its agent, whose token still works: a memory change or a policy
+      # decision from a call let in before the reset, or its bridge saying
+      # it reconnected. Its log stays as it ended.
+      state.session.kind == "coordinator" and Session.closed?(state.session) and
+          Ecto.Changeset.get_field(changeset, :type) not in @after_close ->
+        reply({:error, :conversation_ended}, state)
+
+      true ->
+        {event, state} = transact(state, &insert_event!(&1, attrs))
+        reply({:ok, event}, state)
+    end
+  end
+
+  # Runs `fun` here, only while the session is open, and writes the event
+  # it returns, so that nothing can close the session between the change
+  # `fun` makes and its record. `fun` returns `{:ok, result, event_attrs}`
+  # or an error, which is passed back as it is.
+  def handle_call({:while_open, fun}, _from, state) do
+    if Session.closed?(state.session) do
+      reply({:error, :closed}, state)
     else
-      reply({:error, changeset}, state)
+      case guarded(fun) do
+        {:ok, result, attrs} ->
+          {_event, state} = transact(state, &insert_event!(&1, attrs))
+          reply({:ok, result}, state)
+
+        other ->
+          reply(other, state)
+      end
     end
   end
 
@@ -256,6 +340,13 @@ defmodule Joseph.Sessions.Server do
     reply({:ok, state.session}, state)
   end
 
+  # Nothing is recorded for a session that has closed, and it says so even
+  # when it has that address already: a completion repeated after the user
+  # archived the task must not add a pull request, nor be told it did.
+  def handle_call({:set_pr_url, _url, _meta}, _from, %{session: session} = state)
+      when session.status in @closed,
+      do: reply({:error, {:closed, session.status}}, state)
+
   def handle_call({:set_pr_url, url, _meta}, _from, %{session: %{pr_url: url}} = state),
     do: reply({:ok, state.session}, state)
 
@@ -275,6 +366,37 @@ defmodule Joseph.Sessions.Server do
       end)
 
     reply({:ok, session}, state)
+  end
+
+  def handle_call({:files_removed, archived_at, event?}, _from, state) do
+    now = DateTime.utc_now()
+
+    {marked?, state} =
+      transact(state, fn state ->
+        {count, _} =
+          Repo.update_all(
+            from(s in Session,
+              where: s.id == ^state.session.id and is_nil(s.files_removed_at),
+              where: s.status == "archived" and s.archived_at == ^archived_at
+            ),
+            set: [files_removed_at: now]
+          )
+
+        cond do
+          count == 0 ->
+            {false, state}
+
+          event? ->
+            state = put_in(state.session.files_removed_at, now)
+            {_event, state} = insert_event!(state, %{type: "files_removed", sender: "server"})
+            {true, state}
+
+          true ->
+            {true, put_in(state.session.files_removed_at, now)}
+        end
+      end)
+
+    reply(marked?, state)
   end
 
   def handle_call({:send_input, attrs}, _from, state) do
@@ -396,9 +518,25 @@ defmodule Joseph.Sessions.Server do
 
   @impl true
   def handle_info({:permission_timeout, request}, state) do
-    if Map.has_key?(state.permissions, request),
-      do: {:noreply, state |> expire_permission(request, "timeout") |> maybe_deliver()},
-      else: {:noreply, state}
+    case Map.fetch(state.permissions, request) do
+      {:ok, waiting} ->
+        # Nobody decided in time. A prompt on the screen would otherwise
+        # hold the agent for good, so it is refused there; if the refusal
+        # could not be typed for a reason that may pass, it is tried again
+        # a little later, and the request stays open until then.
+        case refuse_on_screen(state, waiting) do
+          :retry ->
+            timer = Process.send_after(self(), {:permission_timeout, request}, refuse_retry())
+            waiting = %{waiting | timer: timer} |> Map.update(:tries, 1, &(&1 + 1))
+            {:noreply, put_in(state.permissions[request], waiting)}
+
+          refused ->
+            {:noreply, state |> expire_permission(request, "timeout", refused) |> maybe_deliver()}
+        end
+
+      :error ->
+        {:noreply, state}
+    end
   end
 
   # The moment allowed after a turn ended is over. If the session has not
@@ -410,6 +548,39 @@ defmodule Joseph.Sessions.Server do
   # An agent whose process has gone in the middle of a turn will never
   # report that the turn ended, so the session fails instead of waiting.
   def handle_info(:check_agent, state) do
+    case recheck_signal(state) do
+      {:reply, _reply, state} -> check_agent(state)
+      {:stop, reason, _reply, state} -> {:stop, reason, state}
+    end
+  end
+
+  def handle_info({:workspace_prepared, workspace_id, result}, state) do
+    {:noreply, workspace_prepared(state, workspace_id, result)}
+  end
+
+  def handle_info(_message, state), do: {:noreply, state}
+
+  # A signal is passed to the harness with the session as the server has
+  # it, and when the turn it is in began.
+  defp harness_signal(state, event, data) do
+    began = Joseph.Sessions.turn_started_at(state.session.id)
+    Harness.signal(%{state.session | turn_started_at: began}, event, data)
+  end
+
+  # Passes again a signal the harness could not settle before, while the
+  # session is still in the turn it came in.
+  defp recheck_signal(%{recheck: {event, data, status_seq}, status_seq: status_seq} = state)
+       when state.session.status in ["starting", "running"] do
+    case harness_signal(state, event, data) do
+      {:ok, event, data} -> %{state | recheck: nil} |> note_native_id(data) |> signal(event, data)
+      :ignore -> {:reply, :ok, %{state | recheck: nil}}
+      :again -> {:reply, :ok, state}
+    end
+  end
+
+  defp recheck_signal(state), do: {:reply, :ok, %{state | recheck: nil}}
+
+  defp check_agent(state) do
     session = state.session
     launched? = session.status == "running" or session.native_session_id != nil
 
@@ -435,12 +606,6 @@ defmodule Joseph.Sessions.Server do
     {:noreply, maybe_deliver(state)}
   end
 
-  def handle_info({:workspace_prepared, workspace_id, result}, state) do
-    {:noreply, workspace_prepared(state, workspace_id, result)}
-  end
-
-  def handle_info(_message, state), do: {:noreply, state}
-
   defp schedule_agent_check do
     if interval = Application.get_env(:joseph, :agent_check_interval, 5_000) do
       Process.send_after(self(), :check_agent, interval)
@@ -448,6 +613,15 @@ defmodule Joseph.Sessions.Server do
   end
 
   # An archived session has nothing left to do, so its process stops.
+  # A function run in this process must not take the session down with it.
+  defp guarded(fun) do
+    fun.()
+  rescue
+    error -> {:error, {:raised, Exception.message(error)}}
+  catch
+    kind, reason -> {:error, {kind, reason}}
+  end
+
   defp reply(reply, %{session: %Session{status: "archived"}} = state) do
     {:stop, :normal, reply, state}
   end
@@ -474,6 +648,9 @@ defmodule Joseph.Sessions.Server do
             {_session, state} = transact(state, &deliver!(&1, input))
             # More can follow it, in a harness that takes input mid-turn.
             maybe_deliver(state)
+
+          {:workspace, reason} ->
+            workspace_failed(state, reason)
 
           {:error, reason} ->
             harness_failed(state, reason)
@@ -679,11 +856,15 @@ defmodule Joseph.Sessions.Server do
   # and sometimes answers in its terminal without it. Nobody reads the
   # terminal, so when its turn ends with nothing said to the user, what it
   # wrote last is passed on in the same form. The harness gives that text
-  # with the signal (Claude Code's `last_assistant_message`).
+  # with the signal (Claude Code's `last_assistant_message`). A conversation
+  # that has ended, as a reset ends one, takes nothing more: its agent may
+  # still finish a turn with the old token, and what it wrote would reach
+  # the user as a message from Joseph.
   defp relay_reply(%{session: %Session{kind: "coordinator"}} = state, %{} = data) do
     text = data["last_assistant_message"]
 
-    if is_binary(text) and String.trim(text) != "" and not said_enough?(state) do
+    if is_binary(text) and String.trim(text) != "" and not Session.closed?(state.session) and
+         in_use?(state.session) and not said_enough?(state) do
       tags = Joseph.Projects.tags(state.session, nil)
 
       {_event, state} =
@@ -708,6 +889,10 @@ defmodule Joseph.Sessions.Server do
   end
 
   defp relay_reply(state, _data), do: state
+
+  # Whether `session` is the conversation in use, the one Joseph's tools
+  # answer, so that no other can speak for Joseph.
+  defp in_use?(%Session{id: id}), do: match?(%Session{id: ^id}, Joseph.Sessions.coordinator())
 
   # What the server does with a signal, once the harness has put it in the
   # server's terms.
@@ -758,6 +943,43 @@ defmodule Joseph.Sessions.Server do
         reply(:ok, state)
     end
   end
+
+  # A session that has closed takes almost nothing more from its agent's
+  # hooks, which anyone holding its token can still send: no ID of its
+  # own, which picks the transcript that readers of the task's log are
+  # shown, no notification, no change of status. A turn that ends stops
+  # the agent. A task done in one turn completes inside it, and its
+  # harness may say what it ran with only in the hook that ends that
+  # turn, so a task that completed, failed or was cancelled in the middle
+  # of a turn still records that, from the first such signal only. An
+  # archived one does not, and nor does a conversation of Joseph's that
+  # has ended, whose agent may still be finishing a turn.
+  defp closed_signal(state, event, data) do
+    cond do
+      event not in @signals ->
+        reply({:error, {:unknown_signal, event}}, state)
+
+      event in ["turn_ended", "turn_failed"] ->
+        reply(:ok, state |> final_turn(data) |> stop_harness())
+
+      true ->
+        reply(:ok, state)
+    end
+  end
+
+  # The signal that ends the turn a task closed in says, once, what it ran
+  # with. Its transcript is the one the harness finds by the session's own
+  # ID, never one a hook names.
+  defp final_turn(%{final_turn: :pending} = state, data) do
+    state = %{state | final_turn: :taken}
+    data = if is_map(data), do: Map.delete(data, "transcript_path"), else: %{}
+    if last_turn?(state.session), do: note_in_use(state, data), else: state
+  end
+
+  defp final_turn(state, _data), do: state
+
+  defp last_turn?(%Session{kind: "coordinator"}), do: false
+  defp last_turn?(%Session{status: status}), do: status in ~w(completed failed cancelled)
 
   # A harness that could not be told its own ID for the session at launch
   # reports it in a signal, and that is the one a resume needs.
@@ -1542,8 +1764,10 @@ defmodule Joseph.Sessions.Server do
   # A workspace on a repository's direct lane is brought up to date with
   # the remote before the agent starts in it. That talks to the network,
   # so it runs in a process of its own while the session stays `starting`,
-  # and the answer comes back as a `:workspace_prepared` message. Any
-  # other session is launched at once.
+  # and the answer comes back as a `:workspace_prepared` message. A task
+  # branch's worktree must still be there with the branch this task asked
+  # for checked out, which a task that worked there before may have
+  # changed while this one waited. Any other session is launched at once.
   defp prepare_and_launch(state) do
     workspace = Workspaces.get(state.session.workspace_id)
 
@@ -1563,7 +1787,10 @@ defmodule Joseph.Sessions.Server do
 
       state
     else
-      launch(state)
+      case Workspaces.worktree_branch(workspace, state.session.branch) do
+        :ok -> launch(state)
+        {:error, reason} -> workspace_failed(state, reason)
+      end
     end
   end
 
@@ -1624,7 +1851,7 @@ defmodule Joseph.Sessions.Server do
     # With no brief, a session may have something to be told first.
     prompt = (brief && brief.body) || Harness.opening(state.session)
 
-    case adapter.start(state.session, prompt, Harness.context(state.session)) do
+    case adapter.start(state.session, prompt, Harness.context(state.session, delivering: brief)) do
       {:ok, native_id} ->
         {_result, state} =
           transact(state, fn state ->
@@ -1659,14 +1886,29 @@ defmodule Joseph.Sessions.Server do
   # input is marked as delivered only after this has worked, so one the
   # agent never got is not recorded as if it had. A session without an
   # adapter is driven by its callers, who read the input from the log.
+  #
+  # An agent is resumed only where it was launched: a task branch's
+  # worktree must still be there with the branch the task asked for, as at
+  # launch (`prepare_and_launch/1`).
   defp hand_over(state, input) do
     session = state.session
 
     case Harness.fetch(session.harness) do
       {:ok, adapter} ->
         case adapter.status(session) do
-          :exited -> adapter.resume(session, input.body, Harness.context(session))
-          _alive -> adapter.send(session, input.body)
+          :exited ->
+            workspace = Workspaces.get(session.workspace_id)
+
+            with :ok <- workspace_check(Workspaces.worktree_branch(workspace, session.branch)),
+                 do:
+                   adapter.resume(
+                     session,
+                     input.body,
+                     Harness.context(session, delivering: input)
+                   )
+
+          _alive ->
+            adapter.send(session, input.body)
         end
 
       :error ->
@@ -1674,10 +1916,59 @@ defmodule Joseph.Sessions.Server do
     end
   end
 
-  # After a restart: finishes a launch that was cut short, and notes when
-  # an agent that should be working has gone. It is resumed when the next
-  # input is delivered.
-  defp recover(%{session: %Session{status: status} = session} = state)
+  defp workspace_check(:ok), do: :ok
+  defp workspace_check({:error, reason}), do: {:workspace, reason}
+
+  # After a restart: settles the permission requests that were open, then
+  # does what the session's status needs.
+  defp recover(state), do: state |> recover_permissions() |> recover_status()
+
+  # The permission requests open when the server stopped, in a session in
+  # any status that is not closed (one may be asked for while the session
+  # is starting or idle). Whoever asked has gone, so the request cannot be
+  # answered any more, except a prompt on the agent's screen (a request
+  # with `"screen" => true`): the answer is typed there and nobody waits
+  # for it, so it stays open, with the time it had left, unless the agent
+  # has gone for certain (a check of it that failed does not count). A
+  # session that was waiting only for those decisions, and has none left,
+  # carries on; one that also waits for an answer to its own question
+  # (`request_input`) keeps waiting.
+  defp recover_permissions(%{session: session} = state) do
+    requests = if Session.closed?(session), do: [], else: open_permission_requests(session.id)
+    screen? = &match?(%{payload: %{"screen" => true}}, &1)
+    gone? = requests != [] and agent_presence(session) == :gone
+    {reopen, expire} = Enum.split_with(requests, &(not gone? and screen?.(&1)))
+    state = Enum.reduce(reopen, state, &reopen_permission(&2, &1))
+
+    carry_on? =
+      state.session.status == "waiting_input" and expire != [] and reopen == [] and
+        not question_open?(state)
+
+    if expire == [] and not carry_on? do
+      state
+    else
+      {_result, state} =
+        transact(state, fn state ->
+          state =
+            Enum.reduce(expire, state, fn request, state ->
+              reason = if screen?.(request), do: "harness_exited", else: "server_restarted"
+              {_event, state} = insert_event!(state, expired_event(request.seq, reason))
+              state
+            end)
+
+          if carry_on?,
+            do: change_status!(state, "running", %{reason: "permission_expired"}),
+            else: {nil, state}
+        end)
+
+      state
+    end
+  end
+
+  # Finishes a launch that was cut short, and notes when an agent that
+  # should be working has gone. It is resumed when the next input is
+  # delivered.
+  defp recover_status(%{session: %Session{status: status} = session} = state)
        when status in ["starting", "running"] do
     case Harness.fetch(session.harness) do
       {:ok, adapter} ->
@@ -1699,34 +1990,10 @@ defmodule Joseph.Sessions.Server do
     end
   end
 
-  # A session that was waiting for a permission decision when the server
-  # stopped: the caller that asked has gone, so the request cannot be
-  # answered any more.
-  defp recover(%{session: %Session{status: "waiting_input"}} = state) do
-    case open_permission_requests(state.session.id) do
-      [] ->
-        state
-
-      requests ->
-        {_result, state} =
-          transact(state, fn state ->
-            state =
-              Enum.reduce(requests, state, fn request, state ->
-                {_event, state} = insert_event!(state, expired_event(request, "server_restarted"))
-                state
-              end)
-
-            change_status!(state, "running", %{reason: "permission_expired"})
-          end)
-
-        recover(state)
-    end
-  end
-
   # A worker whose turn ended just before the server stopped: the check on
   # a stop without a report was lost with the process, so it is made
   # again. What the worker wrote last came with the signal and is gone.
-  defp recover(%{session: %Session{status: "idle", kind: "worker"}} = state) do
+  defp recover_status(%{session: %Session{status: "idle", kind: "worker"}} = state) do
     last =
       Repo.one(
         from e in Event,
@@ -1744,7 +2011,7 @@ defmodule Joseph.Sessions.Server do
     end
   end
 
-  defp recover(state), do: state
+  defp recover_status(state), do: state
 
   # The status a session had before it was last archived. A session archived
   # before the log said so is taken to have completed.
@@ -1806,7 +2073,8 @@ defmodule Joseph.Sessions.Server do
       transact(%{state | permissions: permissions}, fn state ->
         {event, state} = insert_event!(state, event)
 
-        if permissions == %{} and state.session.status == "waiting_input" do
+        if permissions == %{} and state.session.status == "waiting_input" and
+             not question_open?(state) do
           {_session, state} = change_status!(state, "running", %{reason: event.type})
           {event, state}
         else
@@ -1814,7 +2082,7 @@ defmodule Joseph.Sessions.Server do
         end
       end)
 
-    GenServer.reply(waiting.from, answer)
+    if waiting.from, do: GenServer.reply(waiting.from, answer)
     state
   end
 
@@ -1827,15 +2095,110 @@ defmodule Joseph.Sessions.Server do
       :ok ->
         :ok
 
-      {:error, reason} ->
+      {:error, reason} = error ->
         Logger.warning("A permission prompt could not be answered on screen (#{inspect(reason)})")
+        error
     end
   end
 
   defp answer_on_screen(_state, _waiting, _decision), do: :ok
 
-  defp expire_permission(state, request, reason) do
-    close_permission(state, request, expired_event(request, reason), {:error, :expired})
+  # Refuses a prompt on the screen that nobody answered: `"refused"`;
+  # `"not_found"` when the agent's own prompt shows, so the dialog has
+  # gone; `"not_refused"` when the dialog cannot be told for certain to be
+  # this request's, which the check of the screen then reports; `"gone"`
+  # when the agent has gone for certain; `:retry` for a dialog that could
+  # not be read (it may have been caught while it was drawn) or another
+  # error, such as one of tmux's, while the agent may still be there
+  # (`@refuse_tries` times at most, then `"not_refused"`); or `nil` for a
+  # request that is not for the screen.
+  @refuse_tries 10
+
+  defp refuse_on_screen(state, %{request: %{"screen" => true}} = waiting) do
+    case answer_on_screen(state, waiting, %{behavior: "deny"}) do
+      :ok ->
+        "refused"
+
+      {:error, :no_prompt} ->
+        "not_found"
+
+      {:error, reason} when reason in [:unverifiable, :not_once] ->
+        "not_refused"
+
+      # A dialog that could not be read, which may be one caught while it
+      # was drawn, or an error such as one of tmux's: tried again later,
+      # unless the agent has gone for certain.
+      {:error, reason} ->
+        cond do
+          reason != :other_dialog and agent_presence(state.session) == :gone -> "gone"
+          Map.get(waiting, :tries, 0) < @refuse_tries -> :retry
+          true -> "not_refused"
+        end
+    end
+  end
+
+  defp refuse_on_screen(_state, _waiting), do: nil
+
+  defp refuse_retry, do: Application.get_env(:joseph, :permission_refuse_retry, 30_000)
+
+  # Whether the session's agent is still there to answer a prompt:
+  # `:alive`, `:gone`, or `:unknown` when the harness could not tell, as
+  # when a check of its terminal failed.
+  defp agent_presence(session) do
+    case Harness.fetch(session.harness) do
+      {:ok, adapter} ->
+        case adapter.status(session) do
+          :exited -> :gone
+          :unknown -> :unknown
+          _running -> :alive
+        end
+
+      :error ->
+        :gone
+    end
+  end
+
+  # Whether the session waits for an answer to a question it asked
+  # (`request_input`): it asked one after it last went to `running`.
+  # Closing a permission request, or a restart, must not end that wait.
+  defp question_open?(%{session: %Session{id: id, status: "waiting_input"}}) do
+    asked =
+      Repo.one(
+        from e in Event,
+          where: e.session_id == ^id and e.type == "input_requested",
+          select: max(e.seq)
+      )
+
+    resumed =
+      Repo.one(
+        from e in Event,
+          where:
+            e.session_id == ^id and e.type == "status_changed" and
+              fragment("json_extract(?, '$.to')", e.payload) == "running",
+          select: max(e.seq)
+      )
+
+    is_integer(asked) and (is_nil(resumed) or asked > resumed)
+  end
+
+  defp question_open?(_state), do: false
+
+  # Opens again, after a restart, a request for the screen that was open
+  # when the server stopped, for the time it had left. Nobody waits for
+  # its answer.
+  defp reopen_permission(state, %{seq: seq, payload: payload, inserted_at: at}) do
+    age = DateTime.diff(DateTime.utc_now(), at, :millisecond)
+
+    timer =
+      Process.send_after(self(), {:permission_timeout, seq}, max(permission_timeout() - age, 0))
+
+    put_in(state.permissions[seq], %{from: nil, timer: timer, request: payload})
+  end
+
+  defp expire_permission(state, request, reason, screen \\ nil) do
+    event = expired_event(request, reason)
+    event = if screen, do: put_in(event.payload[:screen], screen), else: event
+    close_permission(state, request, event, {:error, :expired})
   end
 
   defp expire_permissions(state, reason) do
@@ -1865,7 +2228,7 @@ defmodule Joseph.Sessions.Server do
           type != "permission_requested",
           do: payload["request"]
 
-    for %{type: "permission_requested", seq: seq} <- events, seq not in closed, do: seq
+    for %{type: "permission_requested", seq: seq} = event <- events, seq not in closed, do: event
   end
 
   defp permission_timeout do
@@ -1964,14 +2327,11 @@ defmodule Joseph.Sessions.Server do
     changeset =
       Ecto.Changeset.change(state.session, Map.merge(changes, %{status: to, attention: nil}))
 
-    # A new archive starts a new grace period for the files, whatever the
-    # process last read of the row.
-    changeset =
-      if to == "archived",
-        do: Ecto.Changeset.force_change(changeset, :cleaned_up_at, nil),
-        else: changeset
-
     session = Repo.update!(changeset)
+
+    # A new archive starts a new grace period for the files, unless they
+    # are gone already.
+    session = if to == "archived", do: Joseph.Sessions.Cleanup.on_archive(session), else: session
 
     state = %{state | status_seq: state.next_seq}
 
@@ -1988,8 +2348,36 @@ defmodule Joseph.Sessions.Server do
         }
       })
 
+    state =
+      if to in ~w(completed failed cancelled),
+        do: state |> settle_reminders!() |> await_final_turn(from),
+        else: state
+
     {session, state}
   end
+
+  # A reminder to write a progress note is not among the inputs a session
+  # has to have read before it closes, so closing settles it: one typed in
+  # has reached the agent, and one still queued never will.
+  defp settle_reminders!(state) do
+    state
+    |> inputs_in(["queued", "sent"])
+    |> Enum.filter(&progress_reminder?/1)
+    |> Enum.reduce(state, fn
+      %Input{state: "sent"} = input, state ->
+        state |> mark_delivered!(input, %{reason: "session_closed"}) |> elem(1)
+
+      input, state ->
+        state |> cancel_input!(input, %{reason: "session_closed"}) |> elem(1)
+    end)
+  end
+
+  # A session that closes in the middle of a turn, as a task that completes
+  # does, has the signal that ends that turn still to come.
+  defp await_final_turn(state, from) when from in ~w(starting running waiting_input),
+    do: %{state | final_turn: :pending}
+
+  defp await_final_turn(state, _from), do: state
 
   defp cancel_input!(state, input, meta) do
     input = input |> Ecto.Changeset.change(state: "cancelled") |> Repo.update!()

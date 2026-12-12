@@ -25,6 +25,7 @@ import {LiveSocket} from "phoenix_live_view"
 import {hooks as colocatedHooks} from "phoenix-colocated/joseph"
 import topbar from "../vendor/topbar"
 import {AppMenu} from "./app_menu"
+import {MarkdownViewer} from "./markdown_viewer"
 import {ScrollBottom, ScrollTarget, Composer, ImageViewer, LocalTime, Elapsed, NoteAge, Visibility, ZonePicker, TaskSearch, timeZone} from "./hooks"
 import {TerminalHook} from "./terminal"
 import {Activity} from "./activity"
@@ -37,13 +38,14 @@ import {Dictation} from "./dictation"
 import {UsagePanel} from "./usage_panel"
 import {WidgetsPanel, WidgetTime} from "./widgets"
 import {watchAndroid} from "./android"
+import {cardFocusTarget} from "./card_focus"
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   // A function, so that the time zone is read again at each connection.
   params: () => ({_csrf_token: csrfToken, time_zone: timeZone()}),
-  hooks: {...colocatedHooks, AppMenu, ScrollBottom, ScrollTarget, Composer, ImageViewer, LocalTime, Elapsed, NoteAge, Visibility, Notifications, ZonePicker, Activity, TaskSearch, Attach, GlassRefract, Underlay, Dictation, UsagePanel, WidgetsPanel, WidgetTime, Terminal: TerminalHook},
+  hooks: {...colocatedHooks, AppMenu, ScrollBottom, ScrollTarget, Composer, ImageViewer, MarkdownViewer, LocalTime, Elapsed, NoteAge, Visibility, Notifications, ZonePicker, Activity, TaskSearch, Attach, GlassRefract, Underlay, Dictation, UsagePanel, WidgetsPanel, WidgetTime, Terminal: TerminalHook},
 })
 
 // Show progress bar on live navigation and form submits
@@ -72,9 +74,8 @@ window.addEventListener("joseph:task-filtered", () => {
 
 // A task's card was archived or unarchived from its own button. Its
 // neighbours are noted at the click, since the card may leave the list.
-// Once the page shows the change, the focus goes to the button that took
-// the pressed one's place, or the card's session link, or failing those
-// the card that came after it (or before it), or the list's heading.
+// Once the page shows the change, the focus moves as `cardFocusTarget`
+// says.
 let cardAction = null
 window.addEventListener("joseph:card-action", (event) => {
   const card = event.target.closest("[data-task-card]")
@@ -93,15 +94,10 @@ window.addEventListener("joseph:card-action", (event) => {
 window.addEventListener("phx:tasks:acted", ({detail}) => {
   const noted = cardAction?.id === detail.card ? cardAction : {id: detail.card}
   cardAction = null
-  const byId = (id) => id && document.getElementById(id)
+  const byId = (id) => document.getElementById(id)
+  const shown = (el) => el.getClientRects().length > 0
   window.requestAnimationFrame(() => {
-    const target =
-      (detail.button && byId(`${detail.card}-${detail.button}`)) ||
-      byId(`${detail.card}-session`) ||
-      byId(noted.next && `${noted.next}-link`) ||
-      byId(noted.previous && `${noted.previous}-link`) ||
-      byId("tasks-heading")
-    target?.focus()
+    cardFocusTarget(detail, noted, byId, shown)?.focus()
   })
 })
 

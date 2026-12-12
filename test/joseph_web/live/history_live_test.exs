@@ -129,6 +129,10 @@ defmodule JosephWeb.HistoryLiveTest do
     assert has_element?(view, "#history-previous[aria-disabled]")
     assert has_element?(view, "#history-next[href='/history/2']")
     refute has_element?(view, "#message-form")
+
+    # Pictures and documents open over the page here too.
+    assert has_element?(view, "#image-viewer[phx-hook=ImageViewer]")
+    assert has_element?(view, "#markdown-viewer[phx-hook=MarkdownViewer][phx-update=ignore]")
   end
 
   test "follows the conversation in use as messages arrive", %{conn: conn, session: session} do
@@ -406,6 +410,30 @@ defmodule JosephWeb.HistoryLiveTest do
              live(conn, ~p"/history?q=needle&in=9")
 
     assert flash["error"] == "There is no conversation 9."
+  end
+
+  test "a search that cannot place a late message says so, not that it stopped", %{
+    conn: conn,
+    session: first
+  } do
+    say(first, "needle in the first")
+    second = reset()
+    say(second, "needle in the second")
+
+    # An older release let the first conversation write after the reset.
+    Joseph.Repo.insert!(%Sessions.Event{
+      session_id: first.id,
+      seq: Joseph.History.last_seq(first.id) + 1,
+      type: "user_notified",
+      sender: "server",
+      payload: %{"message" => "needle written late"}
+    })
+
+    {:ok, view, _html} = live(conn, ~p"/history?q=needle")
+    assert has_element?(view, "#history-search-misplaced", "conversation 1")
+    assert has_element?(view, "#history-search-partial", "to see its messages in order")
+    refute has_element?(view, "#history-search-partial", "The search stopped")
+    assert has_element?(view, "#history-search-in-1")
   end
 
   defp subscribers do

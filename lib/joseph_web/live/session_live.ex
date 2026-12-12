@@ -12,6 +12,7 @@ defmodule JosephWeb.SessionLive do
   alias Joseph.Sessions
   alias Joseph.Sessions.Session
   alias Joseph.Workspaces
+  alias Joseph.Workspaces.Workspace
   alias JosephWeb.AttachmentUploads
   alias JosephWeb.TerminalChannel
 
@@ -95,7 +96,7 @@ defmodule JosephWeb.SessionLive do
                 :if={@session.status in ~w(completed failed cancelled)}
                 id="archive-session"
                 phx-click="archive"
-                data-confirm={archive_confirm()}
+                data-confirm={archive_confirm(@session, @workspace)}
               >
                 <.icon name="hero-archive-box-mini" class="size-4" /> Archive
               </.action>
@@ -346,13 +347,28 @@ defmodule JosephWeb.SessionLive do
               </p>
               <ul :if={@files != []} class="glass glass-card space-y-0.5 p-1.5">
                 <li :for={file <- @files}>
+                  <%!-- A Markdown document opens in the document viewer (the
+                  MarkdownViewer hook takes a plain click); anything else, and
+                  a document on a click the hook leaves alone, in a new tab. --%>
                   <a
-                    href={Joseph.Files.url(@session.id, file.path)}
+                    href={Joseph.Files.route(@session.id, file.path)}
                     target="_blank"
                     rel="noopener"
-                    class="flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs transition hover:bg-fill"
+                    class={[
+                      "flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs transition hover:bg-fill",
+                      JosephWeb.Markdown.document?(file.path) && "file-markdown"
+                    ]}
+                    aria-haspopup={JosephWeb.Markdown.document?(file.path) && "dialog"}
                   >
-                    <.icon name="hero-document-mini" class="size-4 shrink-0 text-ink-faint" />
+                    <.icon
+                      name={
+                        if(JosephWeb.Markdown.document?(file.path),
+                          do: "hero-document-text-mini",
+                          else: "hero-document-mini"
+                        )
+                      }
+                      class="size-4 shrink-0 text-ink-faint"
+                    />
                     <span class="truncate font-semibold">{file.path}</span>
                     <span class="ml-auto shrink-0 tabular-nums text-ink-faint">
                       {file_size(file.size)}
@@ -408,6 +424,8 @@ defmodule JosephWeb.SessionLive do
           </section>
         </div>
       </div>
+      <.image_viewer />
+      <.markdown_viewer />
     </Layouts.app>
     """
   end
@@ -701,7 +719,7 @@ defmodule JosephWeb.SessionLive do
   defp event_detail(%{type: "policy_decision"} = event), do: get(event, "rule")
 
   defp event_detail(%{type: type} = event)
-       when type in ~w(task_failed harness_error crash_loop workspace_kept workspace_not_ready permission_expired),
+       when type in ~w(task_failed harness_error crash_loop workspace_kept files_kept workspace_not_ready permission_expired),
        do: get(event, "reason")
 
   defp event_detail(%{type: type} = event) when type in ~w(workspace_removed workspace_prepared),
@@ -800,18 +818,46 @@ defmodule JosephWeb.SessionLive do
     ArgumentError -> nil
   end
 
-  # What archiving does with the workspace, as the settings have it now.
-  defp archive_confirm do
-    workspace =
-      case Joseph.Preferences.archive_days() do
-        0 ->
-          "Its workspace is removed if nothing else uses it."
+  # What archiving does with the session's files, as the settings and the
+  # files stand now. A named workspace and the direct lane's checkout are
+  # never removed, and files that are gone already cannot come back.
+  defp archive_confirm(session, workspace) do
+    "Archive this session? #{files_on_archive(session, workspace)} The files it put out are kept."
+  end
 
-        days ->
-          "Its workspace is kept for #{days} #{if days == 1, do: "day", else: "days"} and then " <>
-            "removed if nothing else uses it. Unarchive it before then to get it back as it was."
-      end
+  defp files_on_archive(_session, %Workspace{type: "named"}),
+    do: "Its named workspace stays as it is."
 
-    "Archive this session? #{workspace} The files it put out are kept."
+  defp files_on_archive(_session, %Workspace{lane: "direct"}),
+    do: "The repository's checkout it worked in stays for the next task."
+
+  defp files_on_archive(%Session{files_removed_at: %DateTime{}}, _workspace), do: files_gone()
+
+  defp files_on_archive(_session, %Workspace{type: type, removed_at: %DateTime{}})
+       when type in ~w(scratch repo),
+       do: files_gone()
+
+  defp files_on_archive(_session, %Workspace{type: type}) when type in ~w(scratch repo),
+    do: files_kept("Its workspace", " if nothing else uses it")
+
+  defp files_on_archive(session, _none) do
+    if File.exists?(Workspaces.private_dir(session.id)),
+      do: files_kept("The directory it started in", ""),
+      else: "It has no directory of its own left to keep."
+  end
+
+  defp files_gone,
+    do: "Its workspace has been removed already, and unarchiving will not bring it back."
+
+  defp files_kept(what, unless_used) do
+    case Joseph.Preferences.archive_days() do
+      0 ->
+        "#{what} is removed#{unless_used}."
+
+      days ->
+        "#{what} is kept for #{days} #{if days == 1, do: "day", else: "days"} and then " <>
+          "removed#{unless_used}, or sooner if the disk runs short of space. " <>
+          "Unarchive it before then to get it back as it was."
+    end
   end
 end
