@@ -1,0 +1,285 @@
+defmodule Joseph.Widgets.Widget do
+  @moduledoc """
+  A widget as `Joseph.Widgets` keeps it: the checked spec, the notes, the
+  fields the server sets, and its data.
+
+  On disk a widget is the folder `<id>/` in the vault's `widgets/`
+  folder, holding `widget.md` and `data.json`. `widget.md` reads like a
+  memory file: front matter with what a person reads first and the
+  server's own fields, one fenced `json` block with the spec's `data` and
+  `body`, and then notes, which the server keeps but never reads:
+
+      ---
+      title: Calories today
+      icon: hero-fire
+      size: half
+      stale_after: 2h
+      version: 3
+      created: 2026-12-11T19:00:00Z
+      modified: 2026-12-11T19:25:00Z
+      requested_by: joseph
+      ---
+
+      ```json
+      { "data": {...}, "body": {...} }
+      ```
+
+      Fed by the schedule calories-refresh.
+
+  A value in the front matter is written bare when that is safe and as a
+  JSON string otherwise, which YAML reads the same.
+
+  `data.json` holds `values`, `updated_at`, `updated_by` and `error`.
+  """
+
+  alias Joseph.Widgets.Spec
+
+  @spec_keys ~w(title description icon size tz stale_after)
+  @server_keys ~w(version created modified requested_by)
+
+  defstruct [
+    :id,
+    :spec,
+    :version,
+    :created,
+    :modified,
+    :requested_by,
+    notes: "",
+    values: %{},
+    updated_at: nil,
+    updated_by: nil,
+    error: nil,
+    problems: []
+  ]
+
+  @doc "The text of `widget.md` for a widget."
+  def to_file(%__MODULE__{} = widget) do
+    front =
+      for key <- @spec_keys ++ @server_keys,
+          value = front_value(widget, key),
+          value != nil,
+          do: "#{key}: #{scalar(value)}\n"
+
+    json =
+      %{"data" => widget.spec["data"], "body" => widget.spec["body"]}
+      |> ordered()
+      |> Jason.encode!(pretty: true)
+
+    notes = String.trim(widget.notes || "")
+
+    IO.iodata_to_binary([
+      "---\n",
+      front,
+      "---\n\n```json\n",
+      json,
+      "\n```\n",
+      if(notes == "", do: "", else: ["\n", notes, "\n"])
+    ])
+  end
+
+  defp front_value(widget, key) when key in @spec_keys, do: widget.spec[key]
+  defp front_value(widget, "version"), do: widget.version
+  defp front_value(widget, "created"), do: stamp(widget.created)
+  defp front_value(widget, "modified"), do: stamp(widget.modified)
+  defp front_value(widget, "requested_by"), do: widget.requested_by
+
+  defp stamp(nil), do: nil
+  defp stamp(%DateTime{} = at), do: at |> DateTime.truncate(:second) |> DateTime.to_iso8601()
+
+  defp scalar(value) when is_integer(value), do: Integer.to_string(value)
+
+  defp scalar(value) when is_binary(value) do
+    if Regex.match?(~r/\A[A-Za-z0-9][A-Za-z0-9 ._\/+()-]*\z/, value) and
+         not String.ends_with?(value, " ") and value not in ~w(true false null yes no on off),
+       do: value,
+       else: Jason.encode!(value)
+  end
+
+  # A node's type first, then the rest in order, so that a person reading
+  # the file sees what each object is before its fields.
+  defp ordered(%{} = map) do
+    keys = map |> Map.keys() |> Enum.sort_by(&{&1 != "type", &1})
+    Jason.OrderedObject.new(Enum.map(keys, &{&1, ordered(map[&1])}))
+  end
+
+  defp ordered(list) when is_list(list), do: Enum.map(list, &ordered/1)
+  defp ordered(value), do: value
+
+  @doc """
+  Reads `widget.md`. Returns `{:ok, widget}` with no data yet, or
+  `{:error, problems}`.
+  """
+  def parse(id, text, limits \\ []) do
+    with {:ok, front, rest} <- split(text),
+         {:ok, json, notes} <- json_block(rest),
+         {:ok, fields} <- front_matter(front),
+         {:ok, layout} <- decode(json),
+         spec = Map.merge(Map.take(fields, @spec_keys), layout),
+         {:ok, spec} <- Spec.validate(spec, limits) do
+      {:ok,
+       %__MODULE__{
+         id: id,
+         spec: spec,
+         notes: notes,
+         version: integer(fields["version"]) || 1,
+         created: instant(fields["created"]),
+         modified: instant(fields["modified"]),
+         requested_by: fields["requested_by"]
+       }}
+    end
+  end
+
+  defp split(text) do
+    case Regex.run(~r/\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*\r?\n(.*)\z/s, text) do
+      [_, front, rest] ->
+        {:ok, front, rest}
+
+      nil ->
+        {:error,
+         [%{path: "", message: "widget.md must begin with front matter between --- lines"}]}
+    end
+  end
+
+  defp json_block(rest) do
+    case Regex.run(~r/\A\s*```json[ \t]*\r?\n(.*?)\r?\n```[ \t]*(?:\r?\n(.*))?\z/s, rest) do
+      [_, json] ->
+        {:ok, json, ""}
+
+      [_, json, notes] ->
+        {:ok, json, String.trim(notes)}
+
+      nil ->
+        {:error,
+         [%{path: "", message: "widget.md must have a ```json block after the front matter"}]}
+    end
+  end
+
+  # Lines of `key: value`. A value in double quotes is a JSON string.
+  defp front_matter(front) do
+    front
+    |> String.split(~r/\r?\n/, trim: true)
+    |> Enum.reduce_while({:ok, %{}}, fn line, {:ok, fields} ->
+      case Regex.run(~r/\A([a-z_]+):[ \t]*(.*?)[ \t]*\z/, line) do
+        [_, key, "\"" <> _ = quoted] ->
+          case Jason.decode(quoted) do
+            {:ok, value} when is_binary(value) -> {:cont, {:ok, Map.put(fields, key, value)}}
+            _ -> {:halt, bad_line(line)}
+          end
+
+        [_, key, value] ->
+          {:cont, {:ok, Map.put(fields, key, value)}}
+
+        nil ->
+          {:halt, bad_line(line)}
+      end
+    end)
+  end
+
+  defp bad_line(line),
+    do:
+      {:error,
+       [%{path: "", message: "a front matter line cannot be read: #{String.slice(line, 0, 60)}"}]}
+
+  defp decode(json) do
+    case Jason.decode(json) do
+      {:ok, %{} = layout} ->
+        {:ok, layout}
+
+      {:ok, _other} ->
+        {:error, [%{path: "", message: "the json block must hold an object with data and body"}]}
+
+      {:error, %Jason.DecodeError{position: at}} ->
+        {:error, [%{path: "", message: "the json block is not valid JSON (at byte #{at})"}]}
+    end
+  end
+
+  defp integer(nil), do: nil
+
+  defp integer(text) do
+    case Integer.parse(text) do
+      {n, ""} when n > 0 -> n
+      _ -> nil
+    end
+  end
+
+  defp instant(nil), do: nil
+
+  defp instant(text) do
+    case DateTime.from_iso8601(text) do
+      {:ok, at, _offset} -> at
+      _ -> nil
+    end
+  end
+
+  @doc "The text of `data.json` for a widget."
+  def data_file(%__MODULE__{} = widget) do
+    %{
+      "values" => widget.values,
+      "updated_at" => stamp(widget.updated_at),
+      "updated_by" => widget.updated_by,
+      "error" => widget.error
+    }
+    |> ordered()
+    |> Jason.encode!(pretty: true)
+    |> Kernel.<>("\n")
+  end
+
+  @doc """
+  Puts the data from the text of `data.json` into a widget. A value that
+  the spec no longer declares, or that is not of its type, is left out and
+  named among the widget's problems; the rest is kept.
+  """
+  def put_data(%__MODULE__{} = widget, nil), do: widget
+
+  def put_data(%__MODULE__{} = widget, text) do
+    case Jason.decode(text) do
+      {:ok, %{} = data} ->
+        declared = widget.spec["data"]["values"]
+        values = if is_map(data["values"]), do: data["values"], else: %{}
+
+        {kept, problems} =
+          Enum.reduce(values, {%{}, []}, fn {name, value}, {kept, problems} ->
+            case Spec.validate_values(%{name => value}, declared) do
+              {:ok, ok} -> {Map.merge(kept, ok), problems}
+              {:error, more} -> {kept, problems ++ more}
+            end
+          end)
+
+        %{
+          widget
+          | values: Map.reject(kept, fn {_k, v} -> is_nil(v) end),
+            updated_at: instant(text_or_nil(data["updated_at"])),
+            updated_by: text_or_nil(data["updated_by"]),
+            error: text_or_nil(data["error"]),
+            problems: widget.problems ++ Enum.map(problems, &%{&1 | path: "data.json" <> &1.path})
+        }
+
+      _other ->
+        %{
+          widget
+          | problems:
+              widget.problems ++ [%{path: "data.json", message: "data.json is not a JSON object"}]
+        }
+    end
+  end
+
+  defp text_or_nil(value) when is_binary(value), do: value
+  defp text_or_nil(_value), do: nil
+
+  @doc "When the widget last changed: its layout or its data, whichever is later."
+  def changed_at(%__MODULE__{modified: modified, updated_at: updated}) do
+    [modified, updated]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.max(DateTime, fn -> nil end)
+  end
+
+  @doc "Whether the data is older than the spec's `stale_after`."
+  def stale?(%__MODULE__{spec: spec, updated_at: %DateTime{} = at}, now) do
+    case Spec.seconds(spec["stale_after"]) do
+      nil -> false
+      seconds -> DateTime.diff(now, at) > seconds
+    end
+  end
+
+  def stale?(_widget, _now), do: false
+end
