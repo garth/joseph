@@ -166,6 +166,13 @@ defmodule Joseph.Sessions.Server do
     if Session.closed?(state.session) do
       reply({:error, {:closed, state.session.status}}, state)
     else
+      # A prompt on the screen is pinned to what it is about as it opens,
+      # so that the answer reaches only the prompt the person was shown.
+      request =
+        if request["screen"] == true,
+          do: Harness.pin_prompt(state.session, request),
+          else: request
+
       {event, state} =
         transact(state, fn state ->
           {event, state} = insert_event!(state, %{type: "permission_requested", payload: request})

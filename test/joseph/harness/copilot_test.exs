@@ -386,7 +386,13 @@ defmodule Joseph.Harness.CopilotTest do
     File.write!(Path.join(dir, "screen"), screen)
   end
 
-  defp prompt_for(path), do: %{"tool_input" => %{"message" => "Path permission needed: " <> path}}
+  # A request for a path prompt, as the server pins it when it opens.
+  defp prompt_for(path) do
+    Copilot.pin_prompt(nil, %{
+      "tool_input" => %{"message" => "Path permission needed: " <> path},
+      "screen" => true
+    })
+  end
 
   defp on_screen(session, context, dir) do
     File.rm(Path.join(dir, "input"))
@@ -416,16 +422,16 @@ defmodule Joseph.Harness.CopilotTest do
     on_screen(session, context, dir)
 
     # Text above the dialog names /etc/hostname, but the dialog does not.
-    assert {:error, :no_prompt} =
+    assert {:error, :other_dialog} =
              Copilot.answer_prompt(session, prompt_for("/etc/hostname"), %{"behavior" => "allow"})
 
     # A path that only begins what the box holds is not it.
-    assert {:error, :no_prompt} =
+    assert {:error, :other_dialog} =
              Copilot.answer_prompt(session, prompt_for(Path.join(short, "lin")), %{
                "behavior" => "allow"
              })
 
-    assert {:error, :no_prompt} =
+    assert {:error, :other_dialog} =
              Copilot.answer_prompt(session, prompt_for(short), %{"behavior" => "allow"})
 
     Process.sleep(200)
@@ -433,6 +439,37 @@ defmodule Joseph.Harness.CopilotTest do
 
     assert :ok = Copilot.answer_prompt(session, prompt_for(link), %{"behavior" => "allow"})
     assert wait_for(fn -> typed(dir) == "\n" end)
+  end
+
+  test "a box drawn like a dialog above the real one supplies neither the path nor the answer",
+       %{dir: dir, session: session, context: context} do
+    fixture = File.read!("test/support/fixtures/copilot/path.screen")
+    original = "/etc/hostname -> /nix/store/w1739y17vwffy0q3c916dwlpl62zdsmd-etc-hostname"
+    [_above, box] = String.split(fixture, "\e[90m╭", parts: 2)
+    box = "\e[90m╭" <> box
+    width = String.length(original)
+
+    # Above: one with /tmp/fake in its box and the one-time Yes chosen.
+    fake = String.replace(box, original, String.pad_trailing("/tmp/fake", width))
+
+    # At the bottom, the real one, about another path, with "remember" chosen.
+    real =
+      box
+      |> String.replace(original, String.pad_trailing("/tmp/real", width))
+      |> String.replace("❯ 1. Yes", "  1. Yes")
+      |> String.replace("  2. Yes, and remember", "❯ 2. Yes, and remember")
+
+    File.write!(Path.join(dir, "screen"), fake <> "\n" <> real)
+    on_screen(session, context, dir)
+
+    assert {:error, :other_dialog} =
+             Copilot.answer_prompt(session, prompt_for("/tmp/fake"), %{"behavior" => "allow"})
+
+    assert {:error, :not_once} =
+             Copilot.answer_prompt(session, prompt_for("/tmp/real"), %{"behavior" => "allow"})
+
+    Process.sleep(200)
+    assert typed(dir) == ""
   end
 
   test "an approval is typed only while the one-time Yes is chosen; a refusal is Escape",
