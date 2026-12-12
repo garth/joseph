@@ -457,6 +457,28 @@ defmodule Joseph.AttachmentsTest do
     end
   end
 
+  describe "folders_for/1" do
+    test "gives the folders of files on messages the agent has or may yet get", %{
+      session: session
+    } do
+      kept = attach(session.id, "kept.txt", "a")
+      dropped = attach(session.id, "dropped.txt", "b")
+
+      {:ok, _} =
+        Sessions.send_input(session.id, %{body: "One.", sender: "user", attachments: [kept]})
+
+      {:ok, input} =
+        Sessions.send_input(session.id, %{body: "Two.", sender: "user", attachments: [dropped]})
+
+      assert Attachments.folders_for(session.id) ==
+               Enum.map([kept, dropped], &Path.dirname(Attachments.path(&1)))
+
+      # A message cancelled before the agent had it gives its files no access.
+      assert {:ok, _} = Sessions.cancel_input(session.id, input.seq)
+      assert Attachments.folders_for(session.id) == [Path.dirname(Attachments.path(kept))]
+    end
+  end
+
   describe "fetch_for/2" do
     test "takes the ids of files sent to the caller, in the order given", %{session: session} do
       first = attach(session.id, "a.txt", "a")

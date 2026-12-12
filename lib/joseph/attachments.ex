@@ -390,13 +390,22 @@ defmodule Joseph.Attachments do
   `session_id`, whether the user attached them there or Joseph passed
   them on, oldest first. A harness that limits what its agent may reach
   lets it reach these and no other uploads.
+
+  Only messages the agent has, or may yet be given, count: one that was
+  cancelled or never delivered (`cancelled`, `undelivered`) gives its
+  files no access.
   """
   def folders_for(session_id) do
     Repo.all(
       from e in Joseph.Sessions.Event,
+        join: i in Joseph.Sessions.Input,
+        on:
+          i.session_id == e.session_id and
+            i.seq == fragment("json_extract(?, '$.input_seq')", e.payload),
         where:
           e.session_id == ^session_id and e.type == "input_queued" and
-            fragment("json_extract(?, '$.attachments') IS NOT NULL", e.payload),
+            fragment("json_extract(?, '$.attachments') IS NOT NULL", e.payload) and
+            i.state in ["queued", "sent", "delivered"],
         order_by: e.seq,
         select: e.payload
     )
