@@ -1537,7 +1537,8 @@ defmodule JosephWeb.DashboardLive do
   # The events that change what a task's card shows.
   @task_events ~w(session_created status_changed settings_in_use pr_recorded
                   stopped_without_report stalled stall_over turn_failed blocked progress
-                  files_removed workspace_kept files_kept)
+                  files_removed workspace_kept files_kept workspace_promoted
+                  workspace_removed)
 
   defp task_event(socket, %{type: type} = event) when type in @task_events do
     case Sessions.get_session(event.session_id) do
