@@ -145,6 +145,37 @@ defmodule Joseph.Harness.Copilot.TranscriptTest do
     assert Transcript.in_use(session) == %{model: "model-at-the-edge"}
   end
 
+  test "reading backwards gives every line, last first, wherever the chunks fall", %{home: home} do
+    path = Path.join(home, "lines.jsonl")
+    File.mkdir_p!(home)
+    :rand.seed(:exsss, {1, 2, 3})
+
+    lines =
+      for n <- 1..400 do
+        String.duplicate(<<?a + rem(n, 26)>>, Enum.random([0, 1, 50, 4_000, 70_000, 300_000]))
+      end
+
+    File.write!(path, Enum.map(lines, &[&1, "\n"]))
+    expected = lines |> Enum.reject(&(&1 == "")) |> Enum.reverse()
+    assert path |> Transcript.reverse_lines(1_000_000_000) |> Enum.to_list() == expected
+  end
+
+  test "a very long line is read back in time linear in its length", %{home: home} do
+    path = Path.join(home, "long.jsonl")
+    File.mkdir_p!(home)
+    File.write!(path, [String.duplicate("x", 63 * 1024 * 1024), "\n", "last\n"])
+
+    {micros, lines} =
+      :timer.tc(fn -> path |> Transcript.reverse_lines(64 * 1024 * 1024) |> Enum.to_list() end)
+
+    assert [last, long] = lines
+    assert last == "last"
+    assert byte_size(long) == 63 * 1024 * 1024
+    # Copying the unfinished line again at each 256 KiB chunk took about
+    # four seconds here; copying it once takes under a tenth of one.
+    assert micros < 1_500_000
+  end
+
   test "a failed turn says when the turn before it ended", %{home: home, session: session} do
     write_log(home, [
       event("user.message", %{content: "One."}, "2026-12-12T10:00:00.000Z"),

@@ -302,12 +302,15 @@ defmodule Joseph.Harness.Copilot.Transcript do
   the limit is left out.
   """
   def reverse_lines(path, limit) do
+    # The part of a line already read, which began before what was read,
+    # is kept as its pieces in the file's order and joined once the line
+    # is whole, so a long line is copied once, not again at each chunk.
     Stream.resource(
       fn ->
         case File.open(path, [:read, :binary]) do
           {:ok, file} ->
             {:ok, %File.Stat{size: size}} = File.stat(path)
-            {file, size, "", limit}
+            {file, size, [], limit}
 
           {:error, _reason} ->
             nil
@@ -321,7 +324,7 @@ defmodule Joseph.Harness.Copilot.Transcript do
           {:halt, state}
 
         {file, 0, carry, _left} ->
-          {lines(carry), {file, 0, "", :done}}
+          {lines(carry), {file, 0, [], :done}}
 
         {file, pos, carry, left} = state ->
           size = Enum.min([@chunk, pos, left])
@@ -329,12 +332,11 @@ defmodule Joseph.Harness.Copilot.Transcript do
 
           case :file.pread(file, start, size) do
             {:ok, data} when is_binary(data) ->
-              [first | rest] = String.split(data <> carry, "\n")
-              emit = rest |> Enum.reject(&(&1 == "")) |> Enum.reverse()
+              {first, emit} = split_chunk(data, carry)
 
               cond do
                 start == 0 ->
-                  {emit ++ lines(first), {file, 0, "", :done}}
+                  {emit ++ lines(first), {file, 0, [], :done}}
 
                 # The limit is reached: the first piece is a whole line only
                 # when a line ended just before it.
@@ -342,7 +344,7 @@ defmodule Joseph.Harness.Copilot.Transcript do
                   whole =
                     if :file.pread(file, start - 1, 1) == {:ok, "\n"}, do: lines(first), else: []
 
-                  {emit ++ whole, {file, start, "", :done}}
+                  {emit ++ whole, {file, start, [], :done}}
 
                 true ->
                   {emit, {file, start, first, left - size}}
@@ -359,6 +361,34 @@ defmodule Joseph.Harness.Copilot.Transcript do
     )
   end
 
+  # Splits a chunk read before `carry` (the pieces of the line it ends):
+  # `{first, lines}`, where `first` is the pieces of the line the chunk
+  # begins in the middle of, and `lines` the whole lines it holds, last
+  # first, without empty ones. Only the chunk is searched.
+  defp split_chunk(data, carry) do
+    case :binary.matches(data, "\n") do
+      [] ->
+        {[data | carry], []}
+
+      newlines ->
+        {first_at, _} = hd(newlines)
+        {last_at, _} = List.last(newlines)
+        last = binary_part(data, last_at + 1, byte_size(data) - last_at - 1)
+        ended = IO.iodata_to_binary([last | carry])
+
+        middle =
+          data
+          |> binary_part(first_at + 1, max(last_at - first_at - 1, 0))
+          |> String.split("\n")
+
+        middle = if last_at == first_at, do: [], else: middle
+
+        lines = [ended | Enum.reverse(middle)] |> Enum.reject(&(&1 == ""))
+        {[binary_part(data, 0, first_at)], lines}
+    end
+  end
+
+  defp lines(pieces) when is_list(pieces), do: pieces |> IO.iodata_to_binary() |> lines()
   defp lines(""), do: []
   defp lines(line), do: [line]
 
