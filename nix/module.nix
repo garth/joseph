@@ -323,8 +323,8 @@ in
         default = "/var/lib/joseph/vault";
         description = ''
           The vault: what is worth keeping (named workspaces, artefacts,
-          schedules, and dictation's glossary and the words it has
-          learned), each kind in a folder of its own. Point a sync
+          schedules, Joseph's memory, and dictation's glossary and the
+          words it has learned), each kind in a folder of its own. Point a sync
           or backup tool at it.
         '';
       };
@@ -554,8 +554,9 @@ in
         description = ''
           How Copilot workers run. `allow-tools` lets them use every tool and
           address without asking, and asks before they reach a file outside
-          their working directory, files folder, the attachments and, in a
-          git worktree, the repository's git folder. `allow-all` asks about
+          their working directory, the system's temporary folder, their
+          files folder, the attachments and, in a git worktree, the
+          repository's git folder. `allow-all` asks about
           nothing. `ask` keeps Copilot's own rules, which ask before most
           edits and commands. Whatever Copilot asks goes to the web app as a
           permission request. Joseph's own agent has only the server's tools.

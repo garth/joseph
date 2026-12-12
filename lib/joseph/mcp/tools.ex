@@ -296,8 +296,10 @@ defmodule Joseph.MCP.Tools do
       name: "archive_task",
       roles: [:coordinator, :ops],
       description:
-        "Archive a completed, failed or cancelled task. Its agent stops at once; " <>
-          "its workspace is kept for some days (the user sets how many) and then removed.",
+        "Archive a completed, failed or cancelled task. Its agent stops at once. Its " <>
+          "scratch area or worktree is kept for some days (the user sets how many) and " <>
+          "then removed, or sooner if the disk runs low. A named workspace and the " <>
+          "task's files area are kept.",
       inputSchema: %{
         type: "object",
         properties: %{task_id: @string, idempotency_key: @key},
