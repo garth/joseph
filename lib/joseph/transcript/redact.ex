@@ -29,7 +29,9 @@ defmodule Joseph.Transcript.Redact do
     * the end of the fragment that begins there, or the end of the line
       when a `{` or `[` begins no fragment
     * the end of the lines indented under the name, when nothing or a
-      YAML `|` or `>` ends the line
+      YAML `|` or `>` ends the line, or with nothing indented under it,
+      the end of the next line that is not blank, unless that line names
+      something of its own (`PORT=4000`, `port: 1`)
     * otherwise white space, punctuation that ends a value, or an escaped
       newline or quote.
 
@@ -518,6 +520,9 @@ defmodule Joseph.Transcript.Redact do
         to = unquoted_end(text, at)
 
         cond do
+          line_ends?(text, to) and to == at ->
+            block(text, start, at) || next_line(text, at)
+
           line_ends?(text, to) and block_word?(binary_part(text, at, to - at)) ->
             block(text, start, at)
 
@@ -552,9 +557,34 @@ defmodule Joseph.Transcript.Redact do
     at + size <= byte_size(text) and binary_part(text, at, size) == prefix
   end
 
-  # Nothing, or a YAML block indicator, before the end of a line: the
-  # value is the block of lines under the name.
-  defp block_word?(word), do: word == "" or Regex.match?(~r/\A[|>][-+0-9]*\z/, word)
+  # A YAML block indicator before the end of a line: the value is the
+  # block of lines under the name.
+  defp block_word?(word), do: Regex.match?(~r/\A[|>][-+0-9]*\z/, word)
+
+  # The next line that is not blank, when nothing follows a name on its
+  # own line and nothing is indented under it: it may be the value. A line
+  # that names something of its own, as `PORT=4000` in an environment file
+  # or `port: 1` in YAML does, is not taken.
+  defp next_line(text, at) do
+    from = line_end(text, at) + 1
+
+    case Regex.run(~r/\G(?:[ \t]*\r?\n)*[ \t]*([^\n]*)/, text,
+           offset: min(from, byte_size(text)),
+           return: :index
+         ) do
+      [_whole, {line_at, length}] when length > 0 ->
+        line = binary_part(text, line_at, length)
+
+        unless Regex.match?(
+                 ~r/\A(?:[A-Z_][A-Z0-9_]*=|[A-Za-z_][A-Za-z0-9_.-]*:(?:[ \t]|\r?\z))/,
+                 line
+               ),
+               do: {at, line_at + length, @marker}
+
+      _none ->
+        nil
+    end
+  end
 
   defp line_ends?(text, at) do
     case byte(text, at) do

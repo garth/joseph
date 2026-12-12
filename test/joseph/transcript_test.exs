@@ -368,6 +368,14 @@ defmodule Joseph.TranscriptTest do
 
       # A name with nothing after it and nothing under it has nothing to take.
       assert Transcript.redact("PASSWORD=\nPORT=4000") == "PASSWORD=\nPORT=4000"
+      assert Transcript.redact("password:\nport: 1") == "password:\nport: 1"
+    end
+
+    test "takes out the next line when a secret's name ends its line" do
+      assert Transcript.redact("Login\npassword:\nhunter2\nThanks") ==
+               "Login\npassword:[redacted]\nThanks"
+
+      assert Transcript.redact("API_KEY=\n\n  YWJjZA==\nnext") == "API_KEY=[redacted]\nnext"
     end
 
     test "takes out a private key whose END line is missing" do
