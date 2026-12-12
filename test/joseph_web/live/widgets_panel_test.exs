@@ -127,6 +127,37 @@ defmodule JosephWeb.WidgetsPanelTest do
     end
   end
 
+  test "the header sits outside the scrolling body, so it stays fixed", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/?widgets=1")
+    render(view)
+
+    # The panel does not scroll; its header holds the title and Close, and
+    # the cards (or the empty note) live in the body that scrolls.
+    assert found?(view, "#widgets-panel > #widgets-head #widgets-title")
+
+    assert found?(
+             view,
+             ~s(#widgets-panel > #widgets-head #widgets-close[aria-label="Close widgets"])
+           )
+
+    assert found?(view, "#widgets-panel > #widgets-body #widgets-empty")
+    refute found?(view, "#widgets-body #widgets-title")
+    refute found?(view, "#widgets-body #widgets-close")
+  end
+
+  test "the button asks for the opposite of what is shown, never a toggle", %{conn: conn} do
+    # A tap on it while the overlay is open is also a click away from the
+    # panel, which closes it first; a toggle sent after that reopened it.
+    {:ok, view, _html} = live(conn, ~p"/")
+    assert render(element(view, "#widgets-toggle")) =~ "&quot;event&quot;:&quot;open&quot;"
+    toggle(view)
+    html = render(element(view, "#widgets-toggle"))
+    assert html =~ "&quot;event&quot;:&quot;close&quot;"
+    view |> with_target("#widgets-menu") |> render_click("close", %{})
+    view |> with_target("#widgets-menu") |> render_click("close", %{})
+    refute found?(view, "#widgets-panel")
+  end
+
   test "Esc and the close button close it, and widgets=1 opens it", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/?widgets=1")
     render(view)

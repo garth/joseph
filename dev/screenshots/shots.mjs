@@ -5,7 +5,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { chromium } from 'playwright-core';
+import { chromium, firefox, webkit } from 'playwright-core';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const { BASE_URL, LOGIN_URL, PRICING_ID, RAW_DIR, FILES_DIR } = process.env;
@@ -117,6 +117,146 @@ await shot('widgets', '/', {}, openWidgets);
 await shot('widgets-dark', '/', { scheme: 'dark' }, openWidgets);
 await shot('phone-widgets', '/', phone, openWidgets);
 await shot('phone-widgets-light', '/', { ...phone, scheme: 'light' }, openWidgets);
+
+// The same sheets with the cards scrolled down, so that the fixed header
+// shows above content that has moved under it.
+const scrollWidgets = async page => {
+  await openWidgets(page);
+  await page.locator('#widgets-body').evaluate(el => {
+    el.scrollTop = 220;
+  });
+  await page.waitForTimeout(300);
+};
+await shot('widgets-scrolled', '/', {}, scrollWidgets);
+await shot('widgets-scrolled-dark', '/', { scheme: 'dark' }, scrollWidgets);
+await shot('phone-widgets-scrolled', '/', phone, scrollWidgets);
+await shot('phone-widgets-scrolled-light', '/', { ...phone, scheme: 'light' }, scrollWidgets);
+
+// One full-width widget (stats and a line chart) alone in the overlay:
+// the "Updated" footer must lie below the content, and the body must not
+// scroll when everything fits. Prints the numbers and fails on a fault;
+// the pictures are kept as widgets-single-*. SINGLE_SUFFIX names the
+// pictures of a "before" run.
+if (!only || only === 'layout') {
+  const suffix = process.env.SINGLE_SUFFIX || '';
+  const cases = [
+    ['desktop', 'light', {}],
+    ['desktop', 'dark', { scheme: 'dark' }],
+    ['desktop-short', 'light', { viewport: { width: 1440, height: 520 } }],
+    ['phone', 'light', { ...phone, scheme: 'light' }],
+    ['phone', 'dark', phone],
+  ];
+  const problems = [];
+  // Chromium, and WebKit and Firefox when their browsers are installed.
+  const engines = [['chromium', browser]];
+  for (const [name, type] of [['webkit', webkit], ['firefox', firefox]]) {
+    if (process.env.LAYOUT_ENGINES?.includes(name)) engines.push([name, await type.launch()]);
+  }
+  for (const [engine, br] of engines)
+  for (const [label, scheme, opts] of cases) {
+    const context = await br.newContext({
+      storageState,
+      timezoneId: 'Europe/London',
+      locale: 'en-GB',
+      colorScheme: opts.scheme || 'light',
+      viewport: opts.viewport || { width: 1440, height: 1000 },
+      deviceScaleFactor: opts.dpr || 1,
+      isMobile: !!opts.mobile,
+      hasTouch: !!opts.mobile,
+    });
+    const page = await context.newPage();
+    await page.goto(BASE_URL + '/');
+    await page.waitForTimeout(2500);
+    await page.locator('#widgets-toggle').click({ force: true });
+    await page.locator('#widgets-panel').waitFor();
+    await page.waitForTimeout(800);
+    await page.evaluate(() => {
+      for (const el of document.querySelectorAll('#widgets-grid > :not(#widget-fitness)')) el.remove();
+    });
+    await page.waitForTimeout(200);
+    const m = await page.evaluate(() => {
+      const body = document.getElementById('widgets-body') || document.getElementById('widgets-panel');
+      const card = document.getElementById('widget-fitness');
+      const foot = document.getElementById('widget-fitness-footer');
+      const f = foot.getBoundingClientRect();
+      // Everything in the card but the footer, text for screen readers
+      // included: that is invisible, but its box must not spill over the
+      // footer or lengthen the scrolling area either.
+      let lowest = 0;
+      for (const el of card.querySelectorAll('*')) {
+        if (foot.contains(el) || (el.closest('svg') && el.tagName !== 'svg')) continue;
+        // A box inside a clipped screen-reader wrapper shows nowhere, but
+        // the wrapper itself (a pixel or so) counts like any other box.
+        if (el.parentElement?.closest('.sr-only') && !el.classList.contains('sr-only')) continue;
+        const r = el.getBoundingClientRect();
+        if (r.height > 0 && r.width > 0 && !el.contains(foot)) lowest = Math.max(lowest, r.bottom);
+      }
+      const c = card.getBoundingClientRect();
+      return {
+        scrolls: body.scrollHeight - body.clientHeight,
+        footTop: f.top, contentBottom: lowest, footBottom: f.bottom, cardBottom: c.bottom,
+        panelBottom: document.getElementById('widgets-panel').getBoundingClientRect().bottom,
+        vh: window.innerHeight,
+      };
+    });
+    console.log(`${engine} ${label} ${scheme}`, JSON.stringify(m));
+    const fits = m.cardBottom + 1 <= m.panelBottom;
+    if (m.contentBottom > m.footTop + 0.5) problems.push(`${engine} ${label} ${scheme}: footer overlaps content by ${(m.contentBottom - m.footTop).toFixed(1)}px`);
+    if (m.scrolls > 1 && label !== 'desktop-short') problems.push(`${engine} ${label} ${scheme}: scrolls by ${m.scrolls}px with everything fitting`);
+    await page.screenshot({ path: join(RAW_DIR, `${engine !== 'chromium' ? engine + '-' : ''}${label === 'phone' ? 'phone-' : ''}widgets-single${suffix}-${label.replace('phone', 'p')}-${scheme}.png`.replace('-p-', '-')) });
+    await context.close();
+  }
+  if (problems.length) {
+    console.error(problems.join('\n'));
+    process.exitCode = 1;
+  }
+}
+
+// A tap on the button of an open panel must close it and leave it closed
+// (the click away from the panel and the button's own click once ran one
+// after the other and opened it again), and a click elsewhere still closes
+// it. Checked for both header panels, with a mouse and with a touch.
+if (!only || only === 'toggle') {
+  const panels = [
+    { name: 'widgets', button: '#widgets-toggle', panel: '#widgets-panel' },
+    { name: 'usage', button: '#nav-usage', panel: '#usage-panel' },
+  ];
+  for (const [label, opts] of [['desktop', {}], ['phone', phone]]) {
+    for (const { name, button, panel } of panels) {
+      const context = await browser.newContext({
+        storageState,
+        viewport: opts.viewport || { width: 1440, height: 1000 },
+        deviceScaleFactor: opts.dpr || 1,
+        isMobile: !!opts.mobile,
+        hasTouch: !!opts.mobile,
+      });
+      const page = await context.newPage();
+      await page.goto(BASE_URL + '/');
+      await page.waitForTimeout(2000);
+      const press = sel => (opts.mobile ? page.locator(sel).tap() : page.locator(sel).click());
+      const open = async () => (await page.locator(panel).count()) > 0;
+      const expect = async (want, what) => {
+        await page.waitForTimeout(900);
+        if ((await open()) !== want) throw new Error(`${label} ${name}: ${what}`);
+      };
+      await press(button);
+      await expect(true, 'the button did not open it');
+      // On a phone the sheet covers the header's buttons, so only a tap
+      // on the scrim above it closes it there.
+      if (!opts.mobile) {
+        await press(button);
+        await expect(false, 'the button did not close it, or it came back');
+        await press(button);
+        await expect(true, 'the button did not open it again');
+      }
+      if (opts.mobile) await page.touchscreen.tap(195, 4);
+      else await page.mouse.click(20, 500); // clear of the panel
+      await expect(false, 'a click away did not close it');
+      console.log(`Toggle ok: ${label} ${name}`);
+      await context.close();
+    }
+  }
+}
 
 // The History page: the list of conversations and an earlier one, in both
 // themes on a desktop and a phone.
