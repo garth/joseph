@@ -88,9 +88,6 @@ defmodule JosephWeb.WidgetsPanelTest do
   defp text(view, selector),
     do: view |> panel() |> LazyHTML.query(selector) |> LazyHTML.text() |> String.trim()
 
-  defp html(view, selector),
-    do: view |> panel() |> LazyHTML.query(selector) |> LazyHTML.to_html()
-
   defp eventually(fun, tries \\ 50) do
     cond do
       fun.() -> true
