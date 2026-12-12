@@ -422,6 +422,25 @@ defmodule Joseph.Sessions do
     |> Map.new()
   end
 
+  @doc """
+  When the turn the session is in, or was last in, began: when it last
+  went to `running` from anything but `waiting_input`, since a permission
+  prompt is part of the turn it came in. `nil` for a session that has
+  never been in a turn.
+  """
+  def turn_started_at(session_id) do
+    Repo.one(
+      from e in Event,
+        where:
+          e.session_id == ^session_id and e.type == "status_changed" and
+            fragment("json_extract(?, '$.to')", e.payload) == "running" and
+            fragment("coalesce(json_extract(?, '$.from'), '')", e.payload) != "waiting_input",
+        order_by: [desc: e.seq],
+        limit: 1,
+        select: e.inserted_at
+    )
+  end
+
   @doc "When the session's last event was written, or `nil` for a session with none."
   def last_event_at(session_id) do
     Repo.one(

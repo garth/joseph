@@ -105,8 +105,25 @@ defmodule Joseph.Harness.Fake do
   def signal(_session, "model_failed", %{"final" => true} = data),
     do: {:ok, "turn_failed", data}
 
+  # One whose outcome is not known yet is passed again (`:again`) until
+  # `settles/1` says how it ends.
+  def signal(session, "model_failed", %{"pending" => true} = data) do
+    if observer = config()[:observer] do
+      Kernel.send(observer, {:harness, :signal, session.id, session.turn_started_at})
+    end
+
+    case config()[:settles] do
+      nil -> :again
+      :failed -> {:ok, "turn_failed", data}
+      :ignore -> :ignore
+    end
+  end
+
   def signal(_session, "model_failed", _data), do: :ignore
   def signal(_session, event, data), do: {:ok, event, data}
+
+  @doc "How a pending `model_failed` turns out: `:failed`, `:ignore` or `nil` (not yet)."
+  def settles(outcome), do: put(:settles, outcome)
 
   # A harness that names its own ID for a session in a signal, as Codex does.
   @impl true
