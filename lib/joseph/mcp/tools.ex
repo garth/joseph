@@ -573,7 +573,10 @@ defmodule Joseph.MCP.Tools do
 
   # The schedule tools are kept in a module of their own.
   @schedule_tools Joseph.MCP.ScheduleTools.names()
-  @tools @tools ++ Joseph.MCP.ScheduleTools.definitions() ++ MemoryTools.definitions()
+  @history_tools Joseph.MCP.HistoryTools.names()
+  @tools @tools ++
+           Joseph.MCP.ScheduleTools.definitions() ++
+           Joseph.MCP.HistoryTools.definitions() ++ MemoryTools.definitions()
 
   @doc "The tool definitions `caller` may use, in the shape `tools/list` returns."
   def list(%Session{} = caller) do
@@ -635,13 +638,28 @@ defmodule Joseph.MCP.Tools do
         :unknown_tool
 
       tool ->
-        with :ok <- check_required(tool, args) do
+        with :ok <- in_use(caller, role),
+             :ok <- check_required(tool, args) do
           caller |> run(name, args) |> result()
         end
     end
   end
 
   def call(_caller, _name, _args), do: {:error, "arguments must be an object"}
+
+  # A token never expires and names its session, so the token of a
+  # conversation that has ended (after a reset, or a failure) still
+  # authenticates. Joseph's tools answer only Joseph's session in use: an
+  # old one must not read the conversations that came after it, start
+  # tasks, write the memory or speak to the user.
+  defp in_use(%Session{id: id}, :coordinator) do
+    case Joseph.Sessions.coordinator() do
+      %Session{id: ^id} -> :ok
+      _ -> {:error, "this conversation has ended, so its tools no longer answer it"}
+    end
+  end
+
+  defp in_use(_caller, _role), do: :ok
 
   defp check_required(tool, args) do
     missing =
@@ -767,6 +785,11 @@ defmodule Joseph.MCP.Tools do
          do: {:ok, {:schedules, result}}
   end
 
+  defp run(caller, name, args) when name in @history_tools do
+    with {:ok, result} <- Joseph.MCP.HistoryTools.run(caller, name, args),
+         do: {:ok, {:history, result}}
+  end
+
   defp suggestions(list) when is_list(list),
     do: for(item <- list, text = text(item), do: text)
 
@@ -818,6 +841,7 @@ defmodule Joseph.MCP.Tools do
 
   # The schedule tools shape their own results.
   defp result({:ok, {:schedules, result}}), do: {:ok, result}
+  defp result({:ok, {:history, result}}), do: {:ok, result}
   defp result({:ok, {:memory, text}}), do: {:ok, %{result: text}}
   defp result({:ok, {:repos, repos}}), do: {:ok, %{repos: Enum.map(repos, &repo/1)}}
   defp result({:ok, {:usage, usage}}), do: {:ok, usage}
