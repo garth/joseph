@@ -326,6 +326,27 @@ defmodule Joseph.HistoryTest do
       refute entry.from =~ token
     end
 
+    test "masks a quoted secret in a task's report, whose quotes JSON escaped", %{
+      session: session
+    } do
+      {:ok, task} = Tasks.start_task(session, %{brief: "a"})
+
+      outcome =
+        ~s(Set password = "hunter2 xyz", {"api_key": "abc123"} and Authorization: "Basic dXNlcjpwYXNz")
+
+      {:ok, _} = Tasks.complete_task(task, %{outcome: outcome})
+
+      {:ok, %{entries: entries}} = History.read(1, reports: true)
+      report = Enum.find(entries, &(&1.kind == "report"))
+      assert report.text =~ "task_completed"
+
+      {:ok, %{entries: [whole]}} = History.read(1, reports: true, seq: report.seq)
+
+      for text <- [report.text, whole.text], secret <- ["hunter2", "abc123", "dXNlcjpwYXNz"] do
+        refute text =~ secret
+      end
+    end
+
     test "reads a long entry through, from an offset", %{session: session} do
       long = "start " <> String.duplicate("x", 9_000) <> " password=hunter2 end"
       event = say(session, long)

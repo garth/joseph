@@ -140,6 +140,27 @@ defmodule Joseph.TranscriptTest do
       assert Transcript.redact("password: hunter2") == "password: [redacted]"
     end
 
+    test "takes out a quoted value whose quotes JSON escaped, once or more" do
+      text =
+        ~s(password = "hunter2 xyz", {"api_key": "abc123"}, Authorization: "Basic dXNlcjpwYXNz",\nAWS_KEY=s3cr3t)
+
+      once = Jason.encode!(%{outcome: text})
+      twice = Jason.encode!(%{body: once})
+
+      for encoded <- [once, twice] do
+        redacted = Transcript.redact(encoded)
+
+        for secret <- ["hunter2", "xyz", "abc123", "dXNlcjpwYXNz", "s3cr3t"] do
+          refute redacted =~ secret
+        end
+      end
+
+      assert Transcript.redact(~s("password = \\"hunter2 xyz\\" and more")) ==
+               ~s("password = [redacted] and more")
+
+      assert Transcript.redact(~s("line\\nDB_KEY=abc")) == ~s("line\\nDB_KEY=[redacted]")
+    end
+
     test "takes out the credential of an Authorization header" do
       assert Transcript.redact("Authorization: Bearer abc.def-123") ==
                "Authorization: Bearer [redacted]"
