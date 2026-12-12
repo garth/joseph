@@ -373,6 +373,18 @@ defmodule Joseph.Sessions do
   def append_event(session_id, attrs), do: call(session_id, {:append_event, attrs})
 
   @doc """
+  Runs `fun` in the session's process while the session is open, and
+  appends the event it returns, so that the session cannot close between
+  what `fun` does and its record in the log. `fun` returns `{:ok, result,
+  event_attrs}`, which becomes `{:ok, result}`, or an error, returned as it
+  is. A closed session runs nothing: `{:error, :closed}`.
+
+  It holds up the session while it runs, so `fun` must be short.
+  """
+  def while_open(session_id, fun) when is_function(fun, 0),
+    do: call(session_id, {:while_open, fun}, 15_000)
+
+  @doc """
   Lists a session's events in order. Options: `:after_seq` (default 0) and
   `:limit`.
   """

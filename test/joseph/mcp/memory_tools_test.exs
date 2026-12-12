@@ -3,6 +3,7 @@ defmodule Joseph.MCP.MemoryToolsTest do
 
   import Joseph.SessionHelpers
 
+  alias Joseph.MCP.MemoryTools
   alias Joseph.MCP.Protocol
   alias Joseph.Memory
   alias Joseph.Sessions
@@ -181,6 +182,32 @@ defmodule Joseph.MCP.MemoryToolsTest do
 
       types = c.id |> Sessions.list_events() |> Enum.map(& &1.type)
       assert Enum.count(types, &(&1 == "memory_changed")) == 6
+    end
+
+    test "a change let in just before the conversation ended is not made", %{coordinator: c} do
+      {:ok, _} = memory(c, %{command: "create", path: "/memories/tests.md", file_text: @memory})
+      {:ok, closed} = Sessions.cancel(c.id, %{sender: "user", reason: "new conversation"})
+      events = Sessions.list_events(c.id)
+
+      # Past the check at the tool's entry, as a reset comes.
+      for args <- [
+            %{"command" => "create", "path" => "/memories/other.md", "file_text" => @memory},
+            %{
+              "command" => "str_replace",
+              "path" => "/memories/tests.md",
+              "old_str" => "need tmux",
+              "new_str" => "need screen"
+            },
+            %{"command" => "delete", "path" => "/memories/tests.md"}
+          ] do
+        assert {:error, message} = MemoryTools.run(closed, :coordinator, args)
+        assert message =~ "conversation has ended"
+      end
+
+      refute Memory.exists?(:joseph, "other.md")
+      assert {:ok, content} = Memory.read(:joseph, "tests.md")
+      assert content =~ "need tmux"
+      assert Sessions.list_events(c.id) == events
     end
 
     test "paths that would leave the memory folders are refused", %{coordinator: c, root: root} do

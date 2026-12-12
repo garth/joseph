@@ -337,6 +337,23 @@ defmodule Joseph.CoordinatorTest do
       assert {:error, "this conversation has ended" <> _} =
                Tools.call(session, "notify_user", %{"message" => "Late"})
     end
+
+    test "takes no event into its log but the clean-up after an archive", %{session: session} do
+      events = Sessions.list_events(session.id)
+
+      # What a call let in before the reset, or the bridge of its old
+      # agent, could still write.
+      for type <- ~w(bridge_reconnected memory_changed policy_decision progress) do
+        assert {:error, :conversation_ended} =
+                 Sessions.append_event(session.id, %{type: type, sender: "server", payload: %{}}),
+               type
+      end
+
+      assert Sessions.list_events(session.id) == events
+
+      assert {:ok, %{type: "files_removed"}} =
+               Sessions.append_event(session.id, %{type: "files_removed", sender: "server"})
+    end
   end
 
   test "two starts at once make one conversation" do

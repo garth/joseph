@@ -127,7 +127,7 @@ defmodule Joseph.MCP.MemoryTools do
     result =
       case {role, args["command"]} do
         {_, "view"} -> view(caller, role, args)
-        {:coordinator, command} when command in @commands -> change(caller, command, args)
+        {:coordinator, command} when command in @commands -> changed(caller, command, args)
         {:worker, _} -> {:error, "the only command you have is view"}
         {_, command} -> {:error, "unknown command #{inspect(command)}"}
       end
@@ -304,14 +304,27 @@ defmodule Joseph.MCP.MemoryTools do
 
   # Changes ----------------------------------------------------------------
 
+  # A change is made, and recorded in Joseph's log, in its session's own
+  # process and only while the conversation is open, so a reset cannot
+  # come between the two: a call let in just before a reset changes
+  # nothing once the conversation has ended, and the log of an ended
+  # conversation takes no record.
+  defp changed(caller, command, args) do
+    case Sessions.while_open(caller.id, fn -> change(caller, command, args) end) do
+      {:error, :closed} -> {:error, "this conversation has ended, so nothing was changed"}
+      other -> other
+    end
+  end
+
   defp change(caller, "create", args) do
     with {:ok, {:file, scope, file}} <- file_target(args["path"], caller),
          {:ok, text} <- string(args, "file_text"),
          existed = Memory.exists?(scope, file),
          {:ok, _} <- Memory.write(scope, file, text) do
-      record(caller, "create", scope, file)
       verb = if existed, do: "replaced", else: "created"
-      {:ok, "File #{verb}: #{shown(scope, file)}." <> index_hint(scope, file)}
+
+      {:ok, "File #{verb}: #{shown(scope, file)}." <> index_hint(scope, file),
+       record(caller, "create", scope, file)}
     end
   end
 
@@ -322,8 +335,8 @@ defmodule Joseph.MCP.MemoryTools do
          {:ok, content} <- Memory.read(scope, file),
          {:ok, updated} <- replace_once(content, old, new),
          {:ok, _} <- Memory.write(scope, file, updated) do
-      record(caller, "str_replace", scope, file)
-      {:ok, "The file #{shown(scope, file)} has been edited." <> index_hint(scope, file)}
+      {:ok, "The file #{shown(scope, file)} has been edited." <> index_hint(scope, file),
+       record(caller, "str_replace", scope, file)}
     end
   end
 
@@ -333,23 +346,21 @@ defmodule Joseph.MCP.MemoryTools do
          {:ok, content} <- Memory.read(scope, file),
          {:ok, updated} <- insert(content, args["insert_line"], text),
          {:ok, _} <- Memory.write(scope, file, updated) do
-      record(caller, "insert", scope, file)
-      {:ok, "The file #{shown(scope, file)} has been edited." <> index_hint(scope, file)}
+      {:ok, "The file #{shown(scope, file)} has been edited." <> index_hint(scope, file),
+       record(caller, "insert", scope, file)}
     end
   end
 
   defp change(caller, "delete", args) do
     with {:ok, {:file, scope, file}} <- file_target(args["path"], caller),
          :ok <- Memory.delete(scope, file) do
-      record(caller, "delete", scope, file)
-
       hint =
         if file != Memory.index_name() and
              String.contains?(Memory.index(scope), "(" <> file <> ")"),
            do: " Take its line out of #{shown(scope, Memory.index_name())}.",
            else: ""
 
-      {:ok, "File deleted: #{shown(scope, file)}." <> hint}
+      {:ok, "File deleted: #{shown(scope, file)}." <> hint, record(caller, "delete", scope, file)}
     end
   end
 
@@ -357,13 +368,10 @@ defmodule Joseph.MCP.MemoryTools do
     with {:ok, {:file, from_scope, from}} <- file_target(args["old_path"], caller),
          {:ok, {:file, to_scope, to}} <- file_target(args["new_path"], caller),
          :ok <- Memory.rename(from_scope, from, to_scope, to) do
-      record(caller, "rename", from_scope, from, %{
-        new_path: shown(to_scope, to)
-      })
-
       {:ok,
        "Renamed #{shown(from_scope, from)} to #{shown(to_scope, to)}. Update the " <>
-         "index lines that name it."}
+         "index lines that name it.",
+       record(caller, "rename", from_scope, from, %{new_path: shown(to_scope, to)})}
     end
   end
 
@@ -414,13 +422,14 @@ defmodule Joseph.MCP.MemoryTools do
   end
 
   # Each change is an event in Joseph's log, so the user can see what
-  # was written and when.
+  # was written and when. These are its attributes, which `changed/3`
+  # has the session write.
   defp record(caller, command, scope, file, extra \\ %{}) do
-    Sessions.append_event(caller.id, %{
+    %{
       type: "memory_changed",
       sender: "session/#{caller.id}",
       payload: Map.merge(%{command: command, path: shown(scope, file)}, extra)
-    })
+    }
   end
 
   defp message({:bad_path, path}),
