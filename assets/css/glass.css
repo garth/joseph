@@ -116,10 +116,11 @@
        rings, links, the fallbacks. What is filled with the accent (the
        user's messages, the primary button, a chosen reaction) is lit glass
        in a diagonal gradient from lavender to blue (.glass-accent-fill).
+       The two ends are close: the lavender end sits halfway to the blue one.
        Every stop keeps the ink, and the 85% time stamp, at 4.5 to 1. */
     --glass-accent:      light-dark(#5f43c8, #b4a6fa);
     --glass-accent-ink:  light-dark(#ffffff, #160f30);
-    --glass-accent-from: light-dark(#7048d6, #cdbcfd);
+    --glass-accent-from: light-dark(#5152d3, #b1bafc);
     --glass-accent-to:   light-dark(#1f5ad0, #92b8fa);
     --glass-accent-deep: light-dark(#4f34b4, #a898f6);
     /* The light on an accent fill: a bright line along the top edge with a
