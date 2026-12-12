@@ -25,6 +25,10 @@ config :joseph, :cli, Path.expand("../bin/joseph", __DIR__)
 # JOSEPH_UPLOAD_TYPES override them.
 config :joseph, :uploads, max_file_size: 25 * 1024 * 1024, max_files: 10, accept: :any
 
+# The largest Markdown file the document viewer renders. A bigger one is
+# offered as it is, to open or download.
+config :joseph, :documents, max_bytes: 1024 * 1024
+
 # Configures the endpoint
 config :joseph, JosephWeb.Endpoint,
   url: [host: "localhost"],

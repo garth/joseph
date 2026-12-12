@@ -347,13 +347,28 @@ defmodule JosephWeb.SessionLive do
               </p>
               <ul :if={@files != []} class="glass glass-card space-y-0.5 p-1.5">
                 <li :for={file <- @files}>
+                  <%!-- A Markdown document opens in the document viewer (the
+                  MarkdownViewer hook takes a plain click); anything else, and
+                  a document on a click the hook leaves alone, in a new tab. --%>
                   <a
-                    href={Joseph.Files.url(@session.id, file.path)}
+                    href={Joseph.Files.route(@session.id, file.path)}
                     target="_blank"
                     rel="noopener"
-                    class="flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs transition hover:bg-fill"
+                    class={[
+                      "flex items-center gap-2 rounded-xl px-2.5 py-2 text-xs transition hover:bg-fill",
+                      JosephWeb.Markdown.document?(file.path) && "file-markdown"
+                    ]}
+                    aria-haspopup={JosephWeb.Markdown.document?(file.path) && "dialog"}
                   >
-                    <.icon name="hero-document-mini" class="size-4 shrink-0 text-ink-faint" />
+                    <.icon
+                      name={
+                        if(JosephWeb.Markdown.document?(file.path),
+                          do: "hero-document-text-mini",
+                          else: "hero-document-mini"
+                        )
+                      }
+                      class="size-4 shrink-0 text-ink-faint"
+                    />
                     <span class="truncate font-semibold">{file.path}</span>
                     <span class="ml-auto shrink-0 tabular-nums text-ink-faint">
                       {file_size(file.size)}
@@ -409,6 +424,8 @@ defmodule JosephWeb.SessionLive do
           </section>
         </div>
       </div>
+      <.image_viewer />
+      <.markdown_viewer />
     </Layouts.app>
     """
   end
