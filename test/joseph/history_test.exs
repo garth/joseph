@@ -612,6 +612,18 @@ defmodule Joseph.HistoryTest do
       assert hd(parts) |> elem(0) |> String.starts_with?("…")
       assert List.last(parts) |> elem(0) |> String.ends_with?("…")
     end
+
+    test "snippet/3 finds a word as search does, after case folding" do
+      text = String.duplicate("a ", 200) <> "in der Straße heute " <> String.duplicate("b ", 200)
+      parts = History.snippet(text, ["STRASSE"], 60)
+
+      assert {"Straße", true} in parts
+      assert hd(parts) |> elem(0) == "…"
+
+      # A match that ends inside a letter takes in the whole letter.
+      assert {"Straß", true} in History.snippet("Die Straße", ["strass"])
+      assert History.snippet("nothing here", ["zebra"]) == [{"nothing here", false}]
+    end
   end
 
   describe "Joseph's instructions" do

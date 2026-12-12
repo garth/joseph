@@ -1120,42 +1120,75 @@ defmodule Joseph.History do
   @doc """
   The part of `text` round the first of `words` it holds, about `max`
   characters, as a list of `{part, matched?}`, so that a page can mark the
-  words. Ellipses mark text left out at either end.
+  words. Ellipses mark text left out at either end. Words are found as
+  `search/2` finds them, after case folding, so `STRASSE` marks `Straße`.
   """
   def snippet(text, words, max \\ 200) do
     line = text |> String.split() |> Enum.join(" ")
-    lower = String.downcase(line)
+    graphemes = String.graphemes(line)
+    count = length(graphemes)
 
     start =
-      words
-      |> Enum.map(&:binary.match(lower, String.downcase(&1)))
-      |> Enum.flat_map(fn
-        {at, _length} -> [at]
-        :nomatch -> []
-      end)
-      |> Enum.min(fn -> 0 end)
+      case found(graphemes, words) do
+        [] -> 0
+        ranges -> ranges |> Enum.map(&elem(&1, 0)) |> Enum.min()
+      end
 
-    # Back to the start of a character, then a third of the room before it.
-    start = lower |> binary_part(0, start) |> String.length()
+    # A third of the room before the first word found.
     from = max(start - div(max, 3), 0)
-    part = String.slice(line, from, max)
+    part = graphemes |> Enum.slice(from, max) |> mark(words)
 
-    part =
-      (if(from > 0, do: "…", else: "") <> part) <>
-        if from + max < String.length(line), do: "…", else: ""
-
-    mark(part, words)
+    part = if from > 0, do: [{"…", false} | part], else: part
+    if from + max < count, do: part ++ [{"…", false}], else: part
   end
 
-  defp mark(text, words) do
-    pattern =
-      words
-      |> Enum.map(&Regex.escape/1)
-      |> Enum.join("|")
-      |> then(&Regex.compile!("(" <> &1 <> ")", "iu"))
+  # The parts of `graphemes`, joined, each marked as within a word found or
+  # not, with neighbours of the same kind put together.
+  defp mark(graphemes, words) do
+    within =
+      graphemes
+      |> found(words)
+      |> Enum.flat_map(fn {first, last} -> Enum.to_list(first..last//1) end)
+      |> MapSet.new()
 
-    pattern
-    |> Regex.split(text, include_captures: true, trim: true)
-    |> Enum.map(&{&1, Regex.match?(pattern, &1)})
+    graphemes
+    |> Enum.with_index()
+    |> Enum.chunk_by(fn {_grapheme, index} -> MapSet.member?(within, index) end)
+    |> Enum.map(fn [{_, index} | _] = chunk ->
+      {Enum.map_join(chunk, &elem(&1, 0)), MapSet.member?(within, index)}
+    end)
+  end
+
+  # Where `words` are in `graphemes` after case folding, as ranges of
+  # grapheme indexes, first and last. Folding is done a grapheme at a
+  # time, which gives the same text as folding the whole, so a place in
+  # the folded text leads back to a grapheme; a match that begins or ends
+  # inside one (`s` in `ß`) takes in the whole of it.
+  defp found(graphemes, words) do
+    folded = Enum.map(graphemes, &fold/1)
+    haystack = Enum.join(folded)
+    # The byte at which each grapheme's folding ends, in order.
+    ends = folded |> Enum.scan(0, &(byte_size(&1) + &2)) |> List.to_tuple()
+
+    for word <- words,
+        needle = fold(word),
+        needle != "",
+        {at, length} <- :binary.matches(haystack, needle) do
+      {grapheme_at(ends, at), grapheme_at(ends, at + length - 1)}
+    end
+  end
+
+  # The index of the grapheme whose folding holds byte `at`: the first
+  # whose end is past it.
+  defp grapheme_at(ends, at), do: grapheme_at(ends, at, 0, tuple_size(ends) - 1)
+
+  defp grapheme_at(_ends, _at, low, high) when low >= high, do: low
+
+  defp grapheme_at(ends, at, low, high) do
+    middle = div(low + high, 2)
+
+    if elem(ends, middle) > at,
+      do: grapheme_at(ends, at, low, middle),
+      else: grapheme_at(ends, at, middle + 1, high)
   end
 end
