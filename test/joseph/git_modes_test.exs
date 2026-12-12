@@ -794,6 +794,21 @@ defmodule Joseph.GitModesTest do
       assert Workspaces.explain({:worktree_default, workspace.path, "feature", "main"}) =~
                "default"
     end
+
+    test "a clone of another branch alone still keeps the default branch off a task",
+         %{coordinator: coordinator, base: base, remote: remote, source: source} do
+      # The listed checkout is a clone of dev alone, whose fetch never
+      # brings main, the remote's default branch.
+      git!(source, ["push", "--quiet", "origin", "main:dev"])
+      single = Path.join(base, "single")
+      git!(base, ["clone", "--quiet", "--single-branch", "--branch", "dev", remote, single])
+      Application.put_env(:joseph, :repos, %{"app" => single})
+      refute git!(single, ["branch", "--all", "--list", "*main"]) =~ "main"
+
+      assert {:error, {:default_branch, "app", "main"}} = start(coordinator, %{branch: "main"})
+      assert tasks() == []
+      refute git!(single, ["branch", "--list", "main"]) =~ "main"
+    end
   end
 
   describe "instructions" do

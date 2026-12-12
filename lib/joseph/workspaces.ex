@@ -242,17 +242,25 @@ defmodule Joseph.Workspaces do
 
   @doc """
   The session that holds the workspace now, if any: one whose agent has
-  started, or failing that the oldest one waiting to start.
+  started, or failing that the oldest one waiting to start. In a task
+  branch's worktree only a session that asked for the branch the row names
+  now counts: one that asked for the branch the worktree had before it was
+  relabelled will fail its check before it starts, and a request for the
+  new branch must not join it.
   """
-  def active_session(%Workspace{id: id}) do
+  def active_session(%Workspace{id: id} = workspace) do
     closed = Session.closed_statuses()
 
-    Repo.one(
+    query =
       from s in Session,
         where: s.workspace_id == ^id and s.status not in ^closed,
         order_by: [fragment("? = 'queued'", s.status), s.created_at, s.id],
         limit: 1
-    )
+
+    case task_branch(workspace) do
+      nil -> Repo.one(query)
+      branch -> Repo.one(where(query, [s], s.branch == ^branch))
+    end
   end
 
   @doc """
@@ -389,8 +397,8 @@ defmodule Joseph.Workspaces do
         %Workspace{removed_at: nil} = current ->
           cond do
             missing?(current) ->
-              put_right_missing(current)
-              {:error, :workspace_removed}
+              with {:ok, _workspace} <- put_right_missing(current),
+                   do: {:error, :workspace_removed}
 
             {current.type, current.branch} != {workspace.type, workspace.branch} ->
               {:error, :workspace_changed}
@@ -429,16 +437,34 @@ defmodule Joseph.Workspaces do
   # A directory that went without its row saying so, because the server
   # stopped between the two. git's record of a worktree is pruned, so that
   # its branch can have a new one, and the sessions that used it are told.
+  # A worktree that git still holds after the prune, as it does a locked
+  # one (on a disk that is not mounted, say), may come back, and its branch
+  # cannot have another worktree meanwhile, so its row stays as it is:
+  # `{:error, {:worktree_held, path, branch}}`.
   defp put_right_missing(%Workspace{} = workspace) do
-    with "repo" <- workspace.type,
-         {:ok, source} <- source(workspace.repo) do
-      Git.remove_worktree(source, workspace.path)
-    end
+    case forget_worktree(workspace) do
+      {:error, {:worktree_held, _path, _branch}} = held ->
+        held
 
-    {:removed, workspace} = mark_removed(workspace)
-    note_removal(workspace, "missing")
-    workspace
+      _forgotten ->
+        {:removed, workspace} = mark_removed(workspace)
+        note_removal(workspace, "missing")
+        {:ok, workspace}
+    end
   end
+
+  # Removes a worktree and git's record of it, and checks that git has let
+  # go of its branch.
+  defp forget_worktree(%Workspace{type: "repo", repo: repo, path: path, branch: branch}) do
+    with {:ok, source} <- source(repo),
+         :ok <- Git.remove_worktree(source, path) do
+      if Git.worktree_registered?(source, path),
+        do: {:error, {:worktree_held, path, branch}},
+        else: :ok
+    end
+  end
+
+  defp forget_worktree(_workspace), do: :ok
 
   @doc """
   Runs `fun` under the workspace's lock and returns what it returns. The
@@ -581,11 +607,9 @@ defmodule Joseph.Workspaces do
     end
   end
 
-  defp remove(%Workspace{type: "repo", repo: repo, path: path} = workspace) do
-    with {:ok, source} <- source(repo),
-         :ok <- Git.remove_worktree(source, path) do
-      mark_removed(workspace)
-    else
+  defp remove(%Workspace{type: "repo"} = workspace) do
+    case forget_worktree(workspace) do
+      :ok -> mark_removed(workspace)
       {:error, reason} -> {:kept, reason}
     end
   end
@@ -606,11 +630,11 @@ defmodule Joseph.Workspaces do
     name = String.replace(branch, "/", "-") <> "-" <> String.slice(id, 0, 8)
     path = Path.join([Paths.get(:workspaces), repo, name])
 
-    base = base(source)
+    {base, default} = base(source)
 
-    with :ok <- not_default(repo, branch, base && elem(base, 1)),
+    with :ok <- not_default(repo, branch, default),
          :ok <- make_dir(Path.dirname(path)),
-         :ok <- Git.add_worktree(source, path, branch, base && elem(base, 0)) do
+         :ok <- Git.add_worktree(source, path, branch, base) do
       insert_worktree(source, %Workspace{
         id: id,
         type: "repo",
@@ -660,8 +684,7 @@ defmodule Joseph.Workspaces do
               {:ok, workspace}
 
             {:error, {:worktree_missing, _path, _branch}} ->
-              put_right_missing(workspace)
-              :again
+              with {:ok, _workspace} <- put_right_missing(workspace), do: :again
 
             {:error, {:worktree_branch, _path, _branch, nil}} = error ->
               error
@@ -719,23 +742,26 @@ defmodule Joseph.Workspaces do
 
   def worktree_branch(_workspace, _branch), do: :ok
 
-  # What a new task branch is cut from: the remote's default branch, as a
-  # fetch has just left it, with that branch's name. The listed checkout's
-  # own copy of the branch can be far behind, and a task that starts from
-  # it works on old files. A fetch that fails is not an error, since the
-  # machine may be offline: the branch is then cut from what was last seen
-  # of the remote. `nil` for a repository with no remote, or one whose
-  # default branch cannot be found, where the checkout's current commit
-  # has to do.
+  # What a new task branch is cut from, and the remote's default branch:
+  # `{ref, default}`. The ref is the remote's default branch as a fetch has
+  # just left it. The listed checkout's own copy of the branch can be far
+  # behind, and a task that starts from it works on old files. A fetch that
+  # fails is not an error, since the machine may be offline: the branch is
+  # then cut from what was last seen of the remote. The ref is `nil` for a
+  # repository with no remote, one whose default branch cannot be found,
+  # and one whose fetch does not bring that branch (a clone of a single
+  # other branch), where the checkout's current commit has to do. The
+  # default branch is known even then, from the checkout or the remote, so
+  # that no task branch can be it; `nil` only with no remote, or none that
+  # says.
   defp base(source) do
     with remote when is_binary(remote) <- Git.remote(source),
          _ = Git.fetch(source, remote),
-         branch when is_binary(branch) <- Git.default_branch(source, remote),
-         ref = "refs/remotes/#{remote}/#{branch}",
-         true <- Git.ref_exists?(source, ref) do
-      {ref, branch}
+         branch when is_binary(branch) <- Git.default_branch(source, remote) do
+      ref = "refs/remotes/#{remote}/#{branch}"
+      if Git.ref_exists?(source, ref), do: {ref, branch}, else: {nil, branch}
     else
-      _ -> nil
+      _ -> {nil, nil}
     end
   end
 
@@ -1002,6 +1028,12 @@ defmodule Joseph.Workspaces do
     do:
       "the worktree for #{branch} at #{path} has #{current} checked out now, so the task " <>
         "was not started there. Start it again to get a worktree of its own on #{branch}"
+
+  def explain({:worktree_held, path, branch}),
+    do:
+      "the worktree for #{branch} at #{path} is not there, but git still holds the branch " <>
+        "for it, perhaps because the worktree is locked, so no new worktree can have that " <>
+        "branch. Ask the user to bring it back, or to unlock and prune it with git worktree"
 
   def explain({:worktree_missing, path, branch}),
     do:

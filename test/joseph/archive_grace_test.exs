@@ -567,6 +567,80 @@ defmodule Joseph.ArchiveGraceTest do
       assert %Workspace{removed_at: %DateTime{}} = Workspaces.get(workspace.id)
     end
 
+    test "relabelled, takes a request for its new branch into no task that asked for the old",
+         %{coordinator: coordinator} do
+      spec = %{type: "repo", repo: "app", branch: "first"}
+      {:ok, first} = Tasks.start_task(coordinator, %{brief: "a", workspace: spec})
+      workspace = Workspaces.get(first.workspace_id)
+
+      {:ok, waiting} =
+        Sessions.create_session(%{
+          kind: "worker",
+          name: "b",
+          harness: first.harness,
+          workspace_id: workspace.id,
+          branch: "first"
+        })
+
+      # The first task moves the worktree to another branch, and a request
+      # for the old one has the row relabelled.
+      git!(workspace.path, ["switch", "--quiet", "--create", "second"])
+      {:ok, _} = Tasks.start_task(coordinator, %{brief: "c", workspace: spec})
+      assert %Workspace{branch: "second"} = Workspaces.get(workspace.id)
+
+      assert {:ok, %{decision: decision, task: task}} =
+               Tasks.delegate(coordinator, %{brief: "d", workspace: %{spec | branch: "second"}})
+
+      refute decision == "joined"
+      refute task.id in [first.id, waiting.id]
+      assert %Session{branch: "second", workspace_id: workspace_id} = task
+      assert workspace_id == workspace.id
+    end
+
+    test "an agent that has gone is not resumed on another branch",
+         %{coordinator: coordinator} do
+      Joseph.Harness.Fake.observe()
+      spec = %{type: "repo", repo: "app", branch: "resumed"}
+      {:ok, task} = Tasks.start_task(coordinator, %{brief: "a", workspace: spec})
+      :ok = Sessions.signal(task.id, "turn_ended", %{})
+      assert %Session{status: "idle"} = Sessions.get_session(task.id)
+
+      # Its agent has gone, and the worktree has another branch now.
+      git!(Workspaces.get(task.workspace_id).path, ["switch", "--quiet", "--create", "moved"])
+      Joseph.Harness.Fake.exited(true)
+      {:ok, _} = Tasks.send_to_task(coordinator, task.id, "carry on")
+
+      refute_received {:harness, :resume, _id, _input}
+      assert %Session{status: "failed"} = Sessions.get_session(task.id)
+      assert last_event(task, "workspace_not_ready").payload["reason"] =~ "moved"
+    end
+
+    test "missing but still held by git is not given up",
+         %{source: source, coordinator: coordinator} do
+      spec = %{type: "repo", repo: "app", branch: "locked"}
+      {:ok, first} = Tasks.start_task(coordinator, %{brief: "a", workspace: spec})
+      workspace = Workspaces.get(first.workspace_id)
+      {:ok, _} = Tasks.complete_task(first, %{outcome: "done", unpushed_reason: "a test"})
+
+      # The worktree is locked, as on a disk that is not mounted, and its
+      # directory is not there.
+      git!(source, ["worktree", "lock", workspace.path])
+      File.rm_rf!(workspace.path)
+
+      assert {:error, {:worktree_held, path, "locked"}} =
+               Tasks.start_task(coordinator, %{brief: "b", workspace: spec})
+
+      assert path == workspace.path
+      assert %Workspace{removed_at: nil} = Workspaces.get(workspace.id)
+      assert Workspaces.explain({:worktree_held, path, "locked"}) =~ "git still holds"
+
+      # Once git lets it go, the branch gets a new worktree.
+      git!(source, ["worktree", "unlock", workspace.path])
+      {:ok, second} = Tasks.start_task(coordinator, %{brief: "c", workspace: spec})
+      refute second.workspace_id == workspace.id
+      assert %Workspace{removed_at: %DateTime{}} = Workspaces.get(workspace.id)
+    end
+
     test "kept for uncommitted work is in use again after an unarchive",
          %{coordinator: coordinator} do
       {:ok, 0} = Preferences.put_archive_days(0)

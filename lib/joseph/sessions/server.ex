@@ -519,6 +519,9 @@ defmodule Joseph.Sessions.Server do
             # More can follow it, in a harness that takes input mid-turn.
             maybe_deliver(state)
 
+          {:workspace, reason} ->
+            workspace_failed(state, reason)
+
           {:error, reason} ->
             harness_failed(state, reason)
         end
@@ -1734,20 +1737,33 @@ defmodule Joseph.Sessions.Server do
   # input is marked as delivered only after this has worked, so one the
   # agent never got is not recorded as if it had. A session without an
   # adapter is driven by its callers, who read the input from the log.
+  #
+  # An agent is resumed only where it was launched: a task branch's
+  # worktree must still be there with the branch the task asked for, as at
+  # launch (`prepare_and_launch/1`).
   defp hand_over(state, input) do
     session = state.session
 
     case Harness.fetch(session.harness) do
       {:ok, adapter} ->
         case adapter.status(session) do
-          :exited -> adapter.resume(session, input.body, Harness.context(session))
-          _alive -> adapter.send(session, input.body)
+          :exited ->
+            workspace = Workspaces.get(session.workspace_id)
+
+            with :ok <- workspace_check(Workspaces.worktree_branch(workspace, session.branch)),
+                 do: adapter.resume(session, input.body, Harness.context(session))
+
+          _alive ->
+            adapter.send(session, input.body)
         end
 
       :error ->
         :ok
     end
   end
+
+  defp workspace_check(:ok), do: :ok
+  defp workspace_check({:error, reason}), do: {:workspace, reason}
 
   # After a restart: finishes a launch that was cut short, and notes when
   # an agent that should be working has gone. It is resumed when the next
