@@ -408,6 +408,30 @@ defmodule JosephWeb.HistoryLiveTest do
     assert flash["error"] == "There is no conversation 9."
   end
 
+  test "a search that cannot place a late message says so, not that it stopped", %{
+    conn: conn,
+    session: first
+  } do
+    say(first, "needle in the first")
+    second = reset()
+    say(second, "needle in the second")
+
+    # An older release let the first conversation write after the reset.
+    Joseph.Repo.insert!(%Sessions.Event{
+      session_id: first.id,
+      seq: Joseph.History.last_seq(first.id) + 1,
+      type: "user_notified",
+      sender: "server",
+      payload: %{"message" => "needle written late"}
+    })
+
+    {:ok, view, _html} = live(conn, ~p"/history?q=needle")
+    assert has_element?(view, "#history-search-misplaced", "conversation 1")
+    assert has_element?(view, "#history-search-partial", "to see its messages in order")
+    refute has_element?(view, "#history-search-partial", "The search stopped")
+    assert has_element?(view, "#history-search-in-1")
+  end
+
   defp subscribers do
     for {pid, _value} <- Registry.lookup(Joseph.PubSub, "sessions"), do: pid
   end

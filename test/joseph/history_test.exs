@@ -98,6 +98,32 @@ defmodule Joseph.HistoryTest do
       assert History.get("1") == nil
     end
 
+    test "the next conversation follows the last even when the clock has gone back", %{
+      session: first
+    } do
+      tell("Is the backup done?")
+
+      # The clock was an hour ahead when the first conversation began.
+      ahead = DateTime.add(DateTime.utc_now(), 3_600, :second)
+      first = first |> joseph() |> Ecto.Changeset.change(created_at: ahead) |> Repo.update!()
+
+      second = reset() |> joseph()
+      assert History.number(second) == 2
+      assert {[%{number: 2}, %{number: 1}], 2} = History.list()
+
+      # Its times are the clock's, so it was not created after it started
+      # and did not wait in the queue for less than nothing.
+      assert DateTime.compare(second.created_at, first.created_at) == :lt
+      assert DateTime.compare(second.created_at, second.started_at) != :gt
+      assert DateTime.diff(DateTime.utc_now(), second.created_at, :second) < 60
+      assert Joseph.Sessions.Session.queued_for(second) < 60
+
+      # A call the first conversation made before the reset sees nothing
+      # of the second.
+      assert {[%{number: 1}], 1} = History.list(until: first)
+      assert {:ok, %{hits: [%{conversation: 1}]}} = History.search("backup", until: first)
+    end
+
     test "pages the list, newest first" do
       for _ <- 1..3, do: reset()
 
@@ -326,6 +352,34 @@ defmodule Joseph.HistoryTest do
       refute entry.from =~ token
     end
 
+    test "masks a quoted secret in a task's report, whose quotes JSON escaped", %{
+      session: session
+    } do
+      {:ok, task} = Tasks.start_task(session, %{brief: "a"})
+
+      outcome =
+        ~s(Set password = "hunter2 xyz", {"api_key": "abc123"} and Authorization: "Basic dXNlcjpwYXNz") <>
+          ~S(, DB_PASSWORD="pre\"suffix1 words", ) <>
+          ~s(Authorization: Digest username="bob", response="6629fae4"\nBuild succeeded)
+
+      {:ok, _} = Tasks.complete_task(task, %{outcome: outcome})
+
+      {:ok, %{entries: entries}} = History.read(1, reports: true)
+      report = Enum.find(entries, &(&1.kind == "report"))
+      assert report.text =~ "task_completed"
+
+      {:ok, %{entries: [whole]}} = History.read(1, reports: true, seq: report.seq)
+
+      for text <- [report.text, whole.text] do
+        for secret <- ["hunter2", "abc123", "dXNlcjpwYXNz", "suffix1", "words", "6629fae4"] do
+          refute text =~ secret
+        end
+
+        # What follows on the next line is kept.
+        assert text =~ "Build succeeded"
+      end
+    end
+
     test "reads a long entry through, from an offset", %{session: session} do
       long = "start " <> String.duplicate("x", 9_000) <> " password=hunter2 end"
       event = say(session, long)
@@ -504,20 +558,103 @@ defmodule Joseph.HistoryTest do
       assert {:ok, %{hits: []}} = History.search("hunter2", masked: true)
     end
 
-    test "orders hits by when they were written, across conversations", %{session: first} do
-      tell("The backup of Monday")
+    test "masked, finds a word that masking decoded from JSON's escapes", %{session: session} do
+      # Both are plain ASCII as stored. Masking decodes the string it
+      # changes, so `é` and `c` become the letters they stand for,
+      # and the masked text, which read_conversation shows, holds the words.
+      u = "\\" <> "u"
+      say(session, ~s({"note": "caf#{u}00e9 password=hunter2"}))
+      say(session, ~s({"note": "#{u}0063afe and password=hunter2"}))
+
+      assert {:ok, %{entries: entries}} = History.read(1)
+      assert Enum.any?(entries, &(&1.text =~ "café password=[redacted]"))
+      assert Enum.any?(entries, &(&1.text =~ "cafe and password=[redacted]"))
+
+      assert {:ok, %{hits: [%{text: text}], complete: true}} =
+               History.search("café", masked: true)
+
+      assert text =~ "café"
+
+      assert {:ok, %{hits: [%{text: text}], complete: true}} =
+               History.search("cafe", masked: true)
+
+      assert text =~ "cafe and"
+      assert {:ok, %{hits: [_, _]}} = History.search("note\":", masked: true)
+    end
+
+    test "masked, finds a word that runs into the quotes round a marker", %{session: session} do
+      # A number or array under a secret's name becomes "[redacted]", quotes
+      # and all, so `":"` is in the masked text and not in the stored one.
+      say(session, ~s({"token":["a"],"x":1}))
+      assert {:ok, %{hits: [_]}} = History.search(~s(":"), masked: true)
+    end
+
+    test "orders hits by conversation and place, whatever the clock said", %{session: first} do
+      # The first conversation's messages were written at 20 and 30, then
+      # the second's at 40, and the clock was then set back to 15.
+      at = fn seconds -> DateTime.add(~U[2026-12-01 00:00:00.000000Z], seconds, :second) end
+      twenty = say(first, "needle at twenty")
+      thirty = say(first, "needle at thirty")
       second = reset()
-      say(second, "A backup in the new conversation")
+      forty = say(second, "needle at forty")
+      fifteen = say(second, "Hay")
 
-      # A message the old session wrote after the new one's first message.
+      for {event, seconds} <- [{twenty, 20}, {thirty, 30}, {forty, 40}, {fifteen, 15}] do
+        event |> Ecto.Changeset.change(inserted_at: at.(seconds)) |> Repo.update!()
+      end
+
+      assert {:ok, %{hits: [hit], more: true, complete: true, unsearched: []}} =
+               History.search("needle", limit: 1)
+
+      assert {hit.conversation, hit.text} == {2, "needle at forty"}
+
+      assert {:ok, %{hits: hits, complete: true}} = History.search("needle")
+
+      assert Enum.map(hits, & &1.text) == [
+               "needle at forty",
+               "needle at thirty",
+               "needle at twenty"
+             ]
+    end
+
+    test "cannot vouch for a hit written after its conversation ended", %{session: first} do
+      say(first, "needle in the first")
+      second = reset()
+      say(second, "needle in the second")
+
+      # An older release let the first conversation's agent write after the
+      # reset, here after the second conversation's needle.
       later = DateTime.add(DateTime.utc_now(), 5, :second)
-      late = late_event(first, "user_notified", %{"message" => "A late backup note"}, later)
 
-      assert {:ok, %{hits: [hit], more: true}} = History.search("backup", limit: 1)
-      assert {hit.conversation, hit.seq} == {1, late.seq}
+      late_event(
+        first,
+        "user_notified",
+        %{"message" => "needle written late to the first"},
+        later
+      )
 
-      assert {:ok, %{hits: [%{conversation: 1}, %{conversation: 2}, %{conversation: 1}]}} =
-               History.search("backup")
+      for masked <- [false, true] do
+        assert {:ok,
+                %{hits: [%{conversation: 2}], complete: false, unsearched: [1], misplaced: [1]}} =
+                 History.search("needle", limit: 1, masked: masked)
+
+        assert {:ok, %{complete: false, unsearched: [1]}} =
+                 History.search("needle", masked: masked)
+      end
+
+      # Alone, a conversation's hits are in the order they were written.
+      assert {:ok, %{hits: hits, complete: true}} = History.search("needle", conversation: 1)
+
+      assert Enum.map(hits, & &1.text) == [
+               "needle written late to the first",
+               "needle in the first"
+             ]
+
+      # A late message that is no hit, or no hit in a later conversation,
+      # changes nothing.
+      assert {:ok, %{hits: [_], complete: true}} = History.search("second")
+      assert {:ok, %{hits: [_, _], complete: true}} = History.search("first")
+      assert {:ok, %{hits: [_], complete: true}} = History.search("written")
     end
 
     test "stops as soon as it has the hits it wants", %{session: session} do
@@ -550,6 +687,109 @@ defmodule Joseph.HistoryTest do
                History.search("needle", conversation: 1)
 
       assert {:error, :not_found} = History.search("needle", conversation: 3)
+    end
+
+    test "masked, a word hidden in secrets changes nothing a search gives", %{
+      session: first
+    } do
+      secrets = for n <- 1..20, do: say(first, "Use password=needle#{n} here")
+      second = reset()
+      say(second, "A needle in plain sight")
+
+      # Enough to read the second conversation and half of the first.
+      budget =
+        History.last_seq(second.id) + History.last_seq(first.id) - Enum.at(secrets, 10).seq + 1
+
+      hidden = History.search("needle", masked: true, limit: 1, scan_events: budget)
+      assert {:ok, %{hits: [%{conversation: 2}], complete: false, unsearched: [1]}} = hidden
+
+      # The same messages as an agent sees them, with other secrets.
+      for event <- secrets do
+        message = String.replace(event.payload["message"], "needle", "other")
+        event |> Ecto.Changeset.change(payload: %{"message" => message}) |> Repo.update!()
+      end
+
+      assert History.search("needle", masked: true, limit: 1, scan_events: budget) == hidden
+    end
+
+    test "is complete once it has the hits it wants, though events were left unread", %{
+      session: first
+    } do
+      say(first, "Hay in the first")
+      second = reset()
+      ten = say(second, "needle at ten")
+      for n <- 1..10, do: say(second, "Hay #{n}")
+      twenty_nine = say(second, "needle at twenty-nine")
+
+      # Times as a clock that went back would give them: the first
+      # conversation's last event between the second's two needles.
+      at = fn seconds -> DateTime.add(~U[2026-12-01 00:00:00.000000Z], seconds, :second) end
+      ten |> Ecto.Changeset.change(inserted_at: at.(10)) |> Repo.update!()
+      twenty_nine |> Ecto.Changeset.change(inserted_at: at.(29)) |> Repo.update!()
+
+      from(e in Joseph.Sessions.Event, where: e.session_id == ^first.id)
+      |> Repo.update_all(set: [inserted_at: at.(15)])
+
+      # Enough to read the second conversation and nothing of the first:
+      # the page and whether there are more are already known.
+      budget = History.last_seq(second.id)
+
+      assert {:ok, %{hits: [hit], more: true, complete: true, unsearched: []}} =
+               History.search("needle", limit: 1, scan_events: budget)
+
+      assert hit.text == "needle at twenty-nine"
+
+      # Short of the second hit, the first conversation could hold it.
+      assert {:ok,
+              %{hits: [%{text: "needle at twenty-nine"}], complete: false, unsearched: [2, 1]}} =
+               History.search("needle", limit: 1, scan_events: budget - ten.seq)
+    end
+
+    test "decodes few messages for one hit, wherever the other matches lie", %{session: session} do
+      # 4,540 messages, the 2,000 oldest of them matches, as Codex measured.
+      at = DateTime.utc_now()
+
+      rows =
+        for n <- 1..4_540 do
+          text = if n <= 2_000, do: "needle #{n}", else: "Hay #{n}"
+
+          %{
+            session_id: session.id,
+            seq: History.last_seq(session.id) + n,
+            type: "user_notified",
+            sender: "session/" <> session.id,
+            payload: %{"message" => text <> " " <> String.duplicate("x", 1_000)},
+            inserted_at: at
+          }
+        end
+
+      rows |> Enum.chunk_every(500) |> Enum.each(&Repo.insert_all(Joseph.Sessions.Event, &1))
+
+      handler = "history-rows-#{System.unique_integer()}"
+      test = self()
+
+      :telemetry.attach(
+        handler,
+        [:joseph, :repo, :query],
+        fn _event, _measurements, metadata, _config ->
+          with "events" <- metadata[:source], {:ok, %{num_rows: rows}} <- metadata[:result] do
+            send(test, {:rows, rows})
+          end
+        end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      assert {:ok, %{hits: [%{text: "needle 2000" <> _}], more: true, complete: true}} =
+               History.search("needle", limit: 1)
+
+      :telemetry.detach(handler)
+      decoded = Stream.repeatedly(fn -> receive do: ({:rows, n} -> n), after: (0 -> nil) end)
+      decoded = decoded |> Enum.take_while(& &1) |> Enum.sum()
+
+      # A page of the matches, not the 2,000 of them.
+      assert decoded <= 100
     end
 
     test "refuses more words than it takes" do
@@ -590,6 +830,47 @@ defmodule Joseph.HistoryTest do
       assert {"Backup", true} in parts
       assert hd(parts) |> elem(0) |> String.starts_with?("…")
       assert List.last(parts) |> elem(0) |> String.ends_with?("…")
+    end
+
+    test "snippet/3 finds a word as search does, after case folding" do
+      text = String.duplicate("a ", 200) <> "in der Straße heute " <> String.duplicate("b ", 200)
+      parts = History.snippet(text, ["STRASSE"], 60)
+
+      assert {"Straße", true} in parts
+      assert hd(parts) |> elem(0) == "…"
+
+      # A match that ends inside a letter takes in the whole letter.
+      assert {"Straß", true} in History.snippet("Die Straße", ["strass"])
+      assert History.snippet("nothing here", ["zebra"]) == [{"nothing here", false}]
+    end
+
+    test "snippet/3 shows a long word whole when it fits, and marks it" do
+      word = String.duplicate("x", 225)
+      text = String.duplicate("p", 150) <> " " <> word <> " and the rest"
+
+      parts = History.snippet(text, [word], 300)
+      assert {word, true} in parts
+      assert parts |> Enum.map_join(&elem(&1, 0)) |> String.length() <= 302
+
+      # Longer than the room: shown from its start, marked as far as it goes.
+      assert [{"…", false}, {marked, true}, {"…", false}] = History.snippet(text, [word], 100)
+      assert marked == String.duplicate("x", 100)
+
+      # The same beyond ASCII, where the words are folded a letter at a time.
+      text = "Straße " <> String.duplicate("p", 150) <> " " <> word <> " and the rest"
+      assert {word, true} in History.snippet(text, [word], 300)
+    end
+
+    test "snippet/3 fits the longer of two words found at the same place" do
+      text = String.duplicate("a ", 100) <> "needlework" <> String.duplicate(" b", 100)
+
+      for words <- [["needle", "needlework"], ["needlework", "needle"]] do
+        parts = History.snippet(text, words, 12)
+        assert {"needlework", true} in parts, inspect(parts)
+      end
+
+      text = "Straße " <> text
+      assert {"needlework", true} in History.snippet(text, ["needle", "needlework"], 12)
     end
   end
 

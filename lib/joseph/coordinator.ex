@@ -19,31 +19,58 @@ defmodule Joseph.Coordinator do
   alias Joseph.Sessions
   alias Joseph.Sessions.Session
 
+  require Logger
+
   @doc """
   Returns Joseph's session, creating it and starting its agent if
   there is none in use.
   """
   def ensure_started do
-    case Sessions.coordinator() do
-      %Session{status: "queued"} = session -> Sessions.start(session.id)
-      %Session{} = session -> {:ok, session}
-      nil -> create()
+    case Sessions.open_coordinators() do
+      [] ->
+        create()
+
+      [session | others] ->
+        end_leftovers(others)
+        if session.status == "queued", do: Sessions.start(session.id), else: {:ok, session}
+    end
+  end
+
+  # Conversations left open beside the one in use, as two starts at once
+  # could leave them before `Joseph.Sessions.create_session/1` refused a
+  # second. The one in use is the oldest, the one Joseph's tools accept,
+  # so the others are ended before anything else can end it and leave one
+  # of them in use.
+  defp end_leftovers(sessions) do
+    for session <- sessions do
+      case Sessions.cancel(session.id, %{sender: "server", reason: "duplicate conversation"}) do
+        {:ok, _session} ->
+          :ok
+
+        {:error, reason} ->
+          Logger.warning("Could not end conversation #{session.id}: #{inspect(reason)}")
+      end
     end
   end
 
   defp create do
-    with {:ok, policy} <- Preferences.policy(),
-         {:ok, session} <-
-           Sessions.create_session(%{
-             kind: "coordinator",
-             name: "coordinator",
-             harness: policy.coordinator_harness,
-             model: policy.coordinator_model,
-             effort: policy.coordinator_effort,
-             origin: "server",
-             config_version: policy.version
-           }) do
-      Sessions.start(session.id)
+    with {:ok, policy} <- Preferences.policy() do
+      %{
+        kind: "coordinator",
+        name: "coordinator",
+        harness: policy.coordinator_harness,
+        model: policy.coordinator_model,
+        effort: policy.coordinator_effort,
+        origin: "server",
+        config_version: policy.version
+      }
+      |> Sessions.create_session()
+      |> case do
+        {:ok, session} -> Sessions.start(session.id)
+        # Another caller created one since this one looked: that one is used.
+        {:error, {:coordinator_in_use, _session}} -> ensure_started()
+        {:error, reason} -> {:error, reason}
+      end
     end
   end
 
@@ -54,13 +81,28 @@ defmodule Joseph.Coordinator do
   (`Joseph.History`): the new one's instructions name it, with when and
   how it ended, and Joseph reads what was said in it with its history
   tools. Tasks carry on, and report to it.
-  """
-  def restart(meta \\ %{}) do
-    with %Session{id: id} <- Sessions.coordinator() do
-      Sessions.cancel(id, Map.merge(%{sender: "user", reason: "new conversation"}, meta))
-    end
 
-    ensure_started()
+  A session that cannot be ended (`Joseph.Sessions.cancel/2` refuses, as
+  it does while the crash budget gives the session up) stops the reset:
+  the error is returned and no conversation is started.
+  """
+  # Every open conversation is ended, newest first, so that the one in use
+  # is the last to go: when one cannot be ended, no older one is left open
+  # to become the one in use.
+  def restart(meta \\ %{}) do
+    meta = Map.merge(%{sender: "user", reason: "new conversation"}, meta)
+
+    ended =
+      Sessions.open_coordinators()
+      |> Enum.reverse()
+      |> Enum.reduce_while(:ok, fn session, :ok ->
+        case Sessions.cancel(session.id, meta) do
+          {:ok, _session} -> {:cont, :ok}
+          {:error, reason} -> {:halt, {:error, reason}}
+        end
+      end)
+
+    with :ok <- ended, do: ensure_started()
   end
 
   @doc """

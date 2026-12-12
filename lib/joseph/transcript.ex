@@ -169,46 +169,16 @@ defmodule Joseph.Transcript do
     * tokens with a known shape: GitHub's, Anthropic's, AWS access key
       IDs, Slack's and JSON Web Tokens
 
+  A text that is one JSON document, such as a task's report, is decoded
+  first: a value under such a name is replaced whole, keys and every
+  other string are redacted as texts of their own, and the document is
+  encoded again only if something was taken out. In any other text a
+  value ends where it does, however deep its quotes are escaped (see
+  `Joseph.Transcript.Redact`). A value that begins with `$` is a
+  reference to a secret and is left alone.
+
   It catches the common cases only. A secret under any other
   name, or printed with no name at all, comes through.
   """
-  def redact(text) when is_binary(text) do
-    Enum.reduce(rules(), text, fn {pattern, replacement}, text ->
-      Regex.replace(pattern, text, replacement)
-    end)
-  end
-
-  # The rules, in the order they are applied. After a name that marks a
-  # secret comes `=` or `:`, with the quotes of JSON or a shell around it,
-  # then the value. A value that begins with `$` is a reference to one and
-  # is left alone.
-  defp rules do
-    [
-      # Private keys in PEM form.
-      {~r/-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----/s,
-       "[private key redacted]"},
-      # Authorization headers, with or without a scheme.
-      {~r/(authorization["']?\s*[:=]\s*["']?)((?:bearer|basic|token)\s+)?+(?!\$)[^\s"',;]+/i,
-       "\\1\\2[redacted]"},
-      # A scheme and a credential with no header name in front.
-      {~r/\b(bearer\s+)(?!\$)[A-Za-z0-9._~+\/=-]{16,}/i, "\\1[redacted]"},
-      # Names that end in token, secret, password or an API key, in any
-      # case, and names in capitals that end in KEY, as environment
-      # variables do.
-      {~r/\b([A-Za-z0-9_.-]*(?:token|secret|password|passwd|api[_-]?key))(["']?\s*[=:]\s*)(?!\$|\[redacted\])("[^"\n]*"|'[^'\n]*'|[^\s"',;&)]+)/i,
-       "\\1\\2[redacted]"},
-      {~r/\b([A-Z0-9_]*KEY)(["']?\s*[=:]\s*)(?!\$|\[redacted\])("[^"\n]*"|'[^'\n]*'|[^\s"',;&)]+)/,
-       "\\1\\2[redacted]"},
-      # Credentials in an address.
-      {~r{(\b[a-z][a-z0-9+.-]*://[^\s/:@]+:)[^\s/@]+@}i, "\\1[redacted]@"},
-      # Tokens that can be told by their shape: GitHub, Anthropic, AWS,
-      # Slack, and JSON Web Tokens.
-      {~r/\bgh[pousr]_[A-Za-z0-9]{20,}/, "[redacted]"},
-      {~r/\bgithub_pat_[A-Za-z0-9_]{20,}/, "[redacted]"},
-      {~r/\bsk-ant-[A-Za-z0-9_-]{20,}/, "[redacted]"},
-      {~r/\bAKIA[0-9A-Z]{16}\b/, "[redacted]"},
-      {~r/\bxox[abprs]-[A-Za-z0-9-]{10,}/, "[redacted]"},
-      {~r/\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/, "[redacted]"}
-    ]
-  end
+  def redact(text) when is_binary(text), do: Joseph.Transcript.Redact.redact(text)
 end
