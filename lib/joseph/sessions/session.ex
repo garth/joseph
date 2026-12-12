@@ -85,6 +85,10 @@ defmodule Joseph.Sessions.Session do
     # that the order of the conversations never depends on the clock.
     # `nil` for every other session.
     field :conversation, :integer
+    # When the turn the session is in began, as the server sets it on the
+    # session it passes with a signal to the harness (see
+    # `Joseph.Sessions.turn_started_at/1`). Not stored.
+    field :turn_started_at, :utc_datetime_usec, virtual: true
 
     timestamps(type: :utc_datetime_usec, inserted_at: :created_at)
   end

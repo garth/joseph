@@ -20,7 +20,7 @@ defmodule Joseph.ReactionsTmuxTest do
 
     dir = Path.join(System.tmp_dir!(), "joseph-reaction-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
-    :ok = Tmux.start(session, ["env", "PS1=$ ", "sh"], dir, %{})
+    :ok = Tmux.start(session, ["env", "PS1=$ ", "sh"], dir)
     wait_for_prompt(session)
 
     on_exit(fn ->
