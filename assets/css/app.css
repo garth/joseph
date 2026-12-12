@@ -280,6 +280,104 @@ body::before {
 .markdown a.file-download { display: inline-flex; align-items: center; gap: 0.375rem; margin: 0.125rem 0; padding: 0.25rem 0.7rem; border-radius: 999px; background: var(--glass-fill); box-shadow: inset 0 1px 0 var(--glass-edge-hi), inset 0 0 0 1px var(--glass-rim); color: inherit; font-weight: 500; text-decoration: none; transition: background-color 150ms; }
 .markdown a.file-download::before { content: "↓"; color: var(--glass-ink-muted); }
 .markdown a.file-download:hover { background: var(--glass-fill-hover); }
+.markdown .align-center { text-align: center; }
+.markdown .align-right { text-align: right; }
+/* A task list item: its box stands where the bullet would. */
+.markdown li.task { list-style: none; margin-left: -1.25rem; }
+/* The box is drawn here: a browser greys out a disabled checkbox, which
+   would make a ticked one hard to tell from an empty one. */
+.markdown li.task > input {
+  appearance: none;
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  margin: 0 0.4em 0 0;
+  vertical-align: -0.15em;
+  border: 1.5px solid var(--glass-ink-muted);
+  border-radius: 0.25em;
+  background: transparent center / 80% no-repeat;
+}
+.markdown li.task > input:checked {
+  border-color: var(--glass-accent);
+  background-color: var(--glass-accent);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-7' fill='none' stroke='%23ffffff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+@media (prefers-color-scheme: dark) {
+  /* The accent's own ink in the dark theme. */
+  .markdown li.task > input:checked {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3.5 8.5l3 3 6-7' fill='none' stroke='%23160f30' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  }
+}
+
+/* The document viewer's fonts, the ones Chapel Screen's presentation themes use:
+   Merriweather for the text and Playfair Display for headings, both SIL Open
+   Font License 1.1 (the licence files are beside them in priv/static/fonts).
+   Variable fonts with real italics, Latin and Latin Extended only, so the
+   browser fetches a file when a page uses its characters. */
+@font-face { font-family: 'Merriweather'; font-style: normal; font-weight: 300 900; font-display: swap;
+  src: url('/fonts/merriweather/roman-latin-ext.woff2') format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: 'Merriweather'; font-style: normal; font-weight: 300 900; font-display: swap;
+  src: url('/fonts/merriweather/roman-latin.woff2') format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: 'Merriweather'; font-style: italic; font-weight: 300 900; font-display: swap;
+  src: url('/fonts/merriweather/italic-latin-ext.woff2') format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: 'Merriweather'; font-style: italic; font-weight: 300 900; font-display: swap;
+  src: url('/fonts/merriweather/italic-latin.woff2') format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: 'Playfair Display'; font-style: normal; font-weight: 400 900; font-display: swap;
+  src: url('/fonts/playfair-display/roman-latin-ext.woff2') format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: 'Playfair Display'; font-style: normal; font-weight: 400 900; font-display: swap;
+  src: url('/fonts/playfair-display/roman-latin.woff2') format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: 'Playfair Display'; font-style: italic; font-weight: 400 900; font-display: swap;
+  src: url('/fonts/playfair-display/italic-latin-ext.woff2') format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: 'Playfair Display'; font-style: italic; font-weight: 400 900; font-display: swap;
+  src: url('/fonts/playfair-display/italic-latin.woff2') format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+
+
+/* A document in the document viewer (the markdown_viewer component): the
+   conversation's Markdown set for reading at length, on the theme's flat
+   page colour, so the inks keep their contrast and nothing behind shows
+   through. */
+.markdown-document { font-family: 'Merriweather', Georgia, Cambria, 'Times New Roman', serif; font-size: 1rem; line-height: 1.75; overflow-wrap: break-word; font-synthesis: none; }
+.markdown-document :is(h1, h2, h3, h4, h5, h6) { font-family: 'Playfair Display', 'Merriweather', Georgia, Cambria, serif; }
+.markdown-document :is(pre, code) { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.markdown-document p, .markdown-document ul, .markdown-document ol,
+.markdown-document pre, .markdown-document blockquote, .markdown-document table { margin: 1rem 0; }
+.markdown-document h1, .markdown-document h2, .markdown-document h3,
+.markdown-document h4, .markdown-document h5, .markdown-document h6 {
+  margin: 2rem 0 0.75rem; line-height: 1.3; font-weight: 650; scroll-margin-top: 1rem;
+}
+.markdown-document h1 { font-size: 1.875rem; margin-top: 0.5rem; letter-spacing: -0.01em; }
+.markdown-document h2 { font-size: 1.4rem; padding-bottom: 0.35rem; border-bottom: 1px solid var(--glass-line); }
+.markdown-document h3 { font-size: 1.15rem; }
+.markdown-document h4, .markdown-document h5, .markdown-document h6 { font-size: 1rem; }
+.markdown-document h6 { color: var(--glass-ink-muted); }
+.markdown-document ul, .markdown-document ol { padding-left: 1.5rem; }
+.markdown-document li.task { margin-left: -1.5rem; }
+.markdown-document li { margin: 0.3rem 0; }
+.markdown-document li > ul, .markdown-document li > ol { margin: 0.3rem 0; }
+.markdown-document pre { padding: 0.875rem 1rem; border-radius: 0.75rem; line-height: 1.55; font-size: 0.9rem; }
+.markdown-document code { overflow-wrap: break-word; }
+.markdown-document blockquote { border-left-width: 4px; padding: 0.125rem 0 0.125rem 1rem; }
+.markdown-document blockquote > :first-child { margin-top: 0; }
+.markdown-document blockquote > :last-child { margin-bottom: 0; }
+.markdown-document hr { margin: 2rem 0; }
+.markdown-document table { font-size: 0.9375rem; max-width: 100%; width: max-content; }
+.markdown-document th { background: var(--glass-code); font-weight: 600; }
+.markdown-document th, .markdown-document td { padding: 0.45rem 0.75rem; }
+.markdown-document .file-image img { max-height: 32rem; }
+.markdown-viewer-offer { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 1rem; }
+.markdown .markdown-viewer-offer a { color: var(--glass-ink); text-decoration: none; }
+.markdown-document a:focus-visible, .markdown-document pre:focus-visible, .markdown-document table:focus-visible, .markdown-document h1:focus-visible, .markdown-document h2:focus-visible,
+.markdown-document h3:focus-visible, .markdown-document h4:focus-visible { outline: 2px solid var(--glass-accent); outline-offset: 2px; border-radius: 0.25rem; }
+.markdown-document :is(h1, h2, h3, h4, h5, h6):focus:not(:focus-visible) { outline: none; }
+@media (min-width: 40rem) {
+  .markdown-document { font-size: 1.0625rem; }
+}
+.markdown-viewer::backdrop { background: light-dark(rgb(30 25 60 / 0.35), rgb(0 0 0 / 0.6)); }
+@keyframes markdown-viewer-in { from { opacity: 0; transform: translateY(8px); } }
+@media (prefers-reduced-motion: no-preference) {
+  .markdown-viewer[open] { animation: markdown-viewer-in 160ms ease-out; }
+}
+html:has(.markdown-viewer[open]) { overflow: hidden; }
 
 /* The colours of projects (Joseph.Projects), numbered as that module
    numbers them. They mark the left edge of a task and of a message from
