@@ -654,11 +654,15 @@ defmodule Joseph.Sessions.Server do
   # and sometimes answers in its terminal without it. Nobody reads the
   # terminal, so when its turn ends with nothing said to the user, what it
   # wrote last is passed on in the same form. The harness gives that text
-  # with the signal (Claude Code's `last_assistant_message`).
+  # with the signal (Claude Code's `last_assistant_message`). A conversation
+  # that has ended, as a reset ends one, takes nothing more: its agent may
+  # still finish a turn with the old token, and what it wrote would reach
+  # the user as a message from Joseph.
   defp relay_reply(%{session: %Session{kind: "coordinator"}} = state, %{} = data) do
     text = data["last_assistant_message"]
 
-    if is_binary(text) and String.trim(text) != "" and not said_enough?(state) do
+    if is_binary(text) and String.trim(text) != "" and not Session.closed?(state.session) and
+         not said_enough?(state) do
       tags = Joseph.Projects.tags(state.session, nil)
 
       {_event, state} =
