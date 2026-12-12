@@ -369,6 +369,25 @@ defmodule Joseph.Sessions.Server do
     end
   end
 
+  # Undoes an archive: the session goes back to the status it was archived
+  # from. What archiving removed from disk stays removed.
+  def handle_call({:unarchive, meta}, _from, state) do
+    status = state.session.status
+
+    cond do
+      status in ~w(completed failed cancelled) ->
+        reply({:ok, state.session}, state)
+
+      status != "archived" ->
+        reply({:error, {:invalid_transition, status, "unarchived"}}, state)
+
+      true ->
+        to = archived_from(state.session.id)
+        {session, state} = transact(state, &change_status!(&1, to, meta))
+        reply({:ok, session}, state)
+    end
+  end
+
   @impl true
   def handle_info({:permission_timeout, request}, state) do
     if Map.has_key?(state.permissions, request),
@@ -1721,6 +1740,22 @@ defmodule Joseph.Sessions.Server do
 
   defp recover(state), do: state
 
+  # The status a session had before it was last archived. A session archived
+  # before the log said so is taken to have completed.
+  defp archived_from(session_id) do
+    from =
+      Repo.one(
+        from e in Event,
+          where: e.session_id == ^session_id and e.type == "status_changed",
+          where: fragment("json_extract(?, '$.to')", e.payload) == "archived",
+          order_by: [desc: e.seq],
+          limit: 1,
+          select: fragment("json_extract(?, '$.from')", e.payload)
+      )
+
+    if from in ~w(completed failed cancelled), do: from, else: "completed"
+  end
+
   defp last_status_seq(session_id) do
     Repo.one(
       from e in Event,
@@ -1941,10 +1976,12 @@ defmodule Joseph.Sessions.Server do
     now = DateTime.utc_now()
 
     # The start and the end are each written once: `starting` is only
-    # reached from `queued`, and a closed session only goes on to `archived`.
+    # reached from `queued`, and a closed session only goes on to `archived`
+    # and back. An unarchived session keeps its end and loses its archive time.
     changes =
       cond do
         to == "archived" -> %{archived_at: now}
+        from == "archived" -> %{archived_at: nil}
         to == "starting" -> %{started_at: state.session.started_at || now}
         to in ~w(completed failed cancelled) -> %{ended_at: state.session.ended_at || now}
         true -> %{}

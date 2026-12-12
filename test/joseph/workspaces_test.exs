@@ -94,6 +94,17 @@ defmodule Joseph.WorkspacesTest do
       assert last_event(task, "workspace_removed").payload["path"] == workspace.path
     end
 
+    test "unarchiving the task does not bring the area back", %{coordinator: coordinator} do
+      {:ok, task} = Tasks.start_task(coordinator, %{brief: "a"})
+      workspace = Workspaces.get(task.workspace_id)
+
+      finish_and_archive(coordinator, task)
+      {:ok, %Session{status: "completed"}} = Tasks.unarchive_task(coordinator, task.id)
+
+      refute File.exists?(workspace.path)
+      assert {:error, :workspace_removed} = Tasks.promote_workspace(coordinator, task.id, "kept")
+    end
+
     test "sweep removes an area once its sessions have been finished for its ttl",
          %{coordinator: coordinator} do
       {:ok, done} = Tasks.start_task(coordinator, %{brief: "a"})
