@@ -809,7 +809,8 @@ defmodule JosephWeb.SessionLive do
 
         days ->
           "Its workspace is kept for #{days} #{if days == 1, do: "day", else: "days"} and then " <>
-            "removed if nothing else uses it. Unarchive it before then to get it back as it was."
+            "removed if nothing else uses it, or sooner if the disk runs short of space. " <>
+            "Unarchive it before then to get it back as it was."
       end
 
     "Archive this session? #{workspace} The files it put out are kept."

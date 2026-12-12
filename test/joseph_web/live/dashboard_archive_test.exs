@@ -164,6 +164,15 @@ defmodule JosephWeb.DashboardArchiveTest do
     assert has_element?(view, "#tasks-range", "Page 2 of 2")
   end
 
+  test "the session page's archive does not promise the days", %{conn: conn} do
+    {:ok, 7} = Preferences.put_archive_days(7)
+    task = finished("fix-login")
+    {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
+
+    assert has_element?(view, "#archive-session[data-confirm*='kept for 7 days']")
+    assert has_element?(view, "#archive-session[data-confirm*='sooner if the disk runs short']")
+  end
+
   test "the session page refuses in words too", %{conn: conn} do
     task = finished("fix-login")
     {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
