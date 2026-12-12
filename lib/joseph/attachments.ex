@@ -386,6 +386,51 @@ defmodule Joseph.Attachments do
   end
 
   @doc """
+  The folders of the files attached to the messages the agent of the
+  session `session_id` has been given, whether the user attached them
+  there or Joseph passed them on, oldest first. A harness that limits
+  what its agent may reach lets it reach these and no other uploads.
+
+  Only messages the agent has in hand count (`sent` or `delivered`), and
+  with `delivering:` the number of the input being handed over with this
+  launch. A message still queued gives its files no access, since it may
+  be cancelled before the agent gets it, and nothing takes back a folder
+  given to an agent that is running; nor does one that was cancelled or
+  never delivered. Files on a message given later are reached through the
+  harness's own prompt for a path.
+  """
+  def folders_for(session_id, opts \\ []) do
+    given = dynamic([_e, i], i.state in ["sent", "delivered"])
+
+    given =
+      case Keyword.get(opts, :delivering) do
+        seq when is_integer(seq) -> dynamic([_e, i], ^given or i.seq == ^seq)
+        _ -> given
+      end
+
+    Repo.all(
+      from e in Joseph.Sessions.Event,
+        join: i in Joseph.Sessions.Input,
+        on:
+          i.session_id == e.session_id and
+            i.seq == fragment("json_extract(?, '$.input_seq')", e.payload),
+        where:
+          e.session_id == ^session_id and e.type == "input_queued" and
+            fragment("json_extract(?, '$.attachments') IS NOT NULL", e.payload) and
+            i.state not in ["cancelled", "undelivered"],
+        where: ^given,
+        order_by: e.seq,
+        select: e.payload
+    )
+    |> Enum.flat_map(fn payload ->
+      for %{"id" => id} <- List.wrap(payload["attachments"]),
+          {:ok, id} <- [Ecto.UUID.cast(id)],
+          do: Path.join(root(), id)
+    end)
+    |> Enum.uniq()
+  end
+
+  @doc """
   The attachment a request for `/uploads/<id>/<name>` may be given, with
   the path of its file: `{:ok, attachment, path}` or `:error`.
 
