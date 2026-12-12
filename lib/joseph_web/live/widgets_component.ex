@@ -113,8 +113,11 @@ defmodule JosephWeb.WidgetsComponent do
   end
 
   @impl true
-  def handle_event("toggle", _params, socket),
-    do: {:noreply, if(socket.assigns.open, do: close(socket), else: open(socket))}
+  # The button sends "open" or "close" for the state it was drawn in, never
+  # a toggle: a tap on it while the overlay is open is also a click away
+  # from the panel, which sends "close" first, and a toggle after that
+  # would open it again.
+  def handle_event("open", _params, socket), do: {:noreply, open(socket)}
 
   def handle_event("close", _params, socket), do: {:noreply, close(socket)}
 
@@ -197,7 +200,7 @@ defmodule JosephWeb.WidgetsComponent do
         aria-haspopup="dialog"
         aria-expanded={to_string(@open)}
         aria-controls={@open && "widgets-panel"}
-        phx-click={JS.push("toggle", target: @myself)}
+        phx-click={JS.push(if(@open, do: "close", else: "open"), target: @myself)}
         class={["glass-btn glass-btn-quiet glass-btn-icon relative", @open && "widgets-open"]}
       >
         <.icon name="hero-squares-2x2" class="size-5" />
@@ -219,48 +222,52 @@ defmodule JosephWeb.WidgetsComponent do
             phx-click-away={JS.push("close", target: @myself)}
             class="widgets-panel glass glass-sheet"
           >
-            <div class="widgets-grip" aria-hidden="true"></div>
-            <div class="flex items-center gap-3">
-              <span class="grid size-10 shrink-0 place-items-center rounded-xl bg-fill">
-                <.icon name="hero-squares-2x2" class="size-5" />
-              </span>
-              <div class="min-w-0 flex-1">
-                <h2
-                  id="widgets-title"
-                  tabindex="-1"
-                  class="text-lg font-bold tracking-tight focus:outline-none"
+            <header id="widgets-head" class="widgets-head">
+              <div class="widgets-grip" aria-hidden="true"></div>
+              <div class="flex items-center gap-3">
+                <span class="grid size-10 shrink-0 place-items-center rounded-xl bg-fill">
+                  <.icon name="hero-squares-2x2" class="size-5" />
+                </span>
+                <div class="min-w-0 flex-1">
+                  <h2
+                    id="widgets-title"
+                    tabindex="-1"
+                    class="text-lg font-bold tracking-tight focus:outline-none"
+                  >
+                    Widgets
+                  </h2>
+                  <p class="text-xs font-medium uppercase tracking-[0.14em] text-ink-muted">
+                    Kept up to date by Joseph
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  id="widgets-close"
+                  aria-label="Close widgets"
+                  title="Close"
+                  phx-click={JS.push("close", target: @myself)}
+                  class="glass-btn glass-btn-quiet glass-btn-icon"
                 >
-                  Widgets
-                </h2>
-                <p class="text-xs font-medium uppercase tracking-[0.14em] text-ink-muted">
-                  Kept up to date by Joseph
-                </p>
+                  <.icon name="hero-x-mark" class="size-5" />
+                </button>
               </div>
-              <button
-                type="button"
-                id="widgets-close"
-                aria-label="Close widgets"
-                title="Close"
-                phx-click={JS.push("close", target: @myself)}
-                class="glass-btn glass-btn-quiet glass-btn-icon"
-              >
-                <.icon name="hero-x-mark" class="size-5" />
-              </button>
-            </div>
+            </header>
 
-            <p :if={@widgets == []} id="widgets-empty" class="mt-4 text-sm text-ink-muted">
-              No widgets yet. Ask Joseph for one, such as today's calories against a target, or
-              whether a build is passing.
-            </p>
+            <div id="widgets-body" class="widgets-body">
+              <p :if={@widgets == []} id="widgets-empty" class="text-sm text-ink-muted">
+                No widgets yet. Ask Joseph for one, such as today's calories against a target, or
+                whether a build is passing.
+              </p>
 
-            <div :if={@widgets != []} id="widgets-grid" class="widgets-grid mt-4">
-              <.card
-                :for={widget <- @widgets}
-                widget={widget}
-                now={@now}
-                zone={@zone}
-                fresh={fresh?(widget, @looked_at)}
-              />
+              <div :if={@widgets != []} id="widgets-grid" class="widgets-grid">
+                <.card
+                  :for={widget <- @widgets}
+                  widget={widget}
+                  now={@now}
+                  zone={@zone}
+                  fresh={fresh?(widget, @looked_at)}
+                />
+              </div>
             </div>
           </section>
         </div>
