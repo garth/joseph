@@ -15,7 +15,9 @@ defmodule Joseph.Usage.Copilot do
   `overageAllowedWithExhaustedQuota`). Only a limited one is a window
   here: on a plan billed in AI credits that is `premium_interactions`,
   the plan's monthly credits, shown as "Monthly". `account.getCurrentAuth`
-  names the account (`login`) and its `copilotUser` the plan
+  says who is signed in (`authInfo`, of one of several kinds, each with a
+  `type`; with only `authErrors` nobody is), names the
+  account where the kind has a `login` and its `copilotUser` the plan
   (`copilot_plan`) and the reset (`quota_reset_date_utc`), which is
   used in place of the snapshot's `resetDate` when that is not in the
   future: Copilot 1.0.108 was seen to give the time of the request there.
@@ -73,8 +75,14 @@ defmodule Joseph.Usage.Copilot do
 
   def reading(_quota, _auth, _observed_at), do: {:error, :unexpected_shape}
 
-  defp signed_in?({:ok, %{"authInfo" => %{} = info}}), do: is_binary(info["login"])
-  defp signed_in?({:ok, %{}}), do: true
+  # Signed in is an `authInfo` of any of its kinds: each has a `type`, and
+  # only some have a `login` (a token's has none). Without one, as with
+  # `authErrors` alone, nobody is signed in. When the question itself
+  # failed, the quota's answer stands.
+  defp signed_in?({:ok, %{"authInfo" => %{} = info}}),
+    do: is_binary(info["type"]) or is_binary(info["login"])
+
+  defp signed_in?({:ok, %{}}), do: false
   defp signed_in?(_auth), do: true
 
   defp login({:ok, %{"authInfo" => %{"login" => login}}}) when is_binary(login), do: login

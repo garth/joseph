@@ -24,6 +24,13 @@ defmodule Joseph.Files do
   end
 
   @doc """
+  The path of the file at `path` in the session's folder on this server,
+  with no scheme or host (`/files/<session id>/<path>`), encoded as in a
+  link.
+  """
+  def route(session_id, path), do: "/files/" <> session_id <> "/" <> encode(path)
+
+  @doc """
   The files in the session's folder, as `%{path: path, size: bytes,
   modified: time}` with `path` relative to the folder, in order of path.
   Links are left out, since they are not served.

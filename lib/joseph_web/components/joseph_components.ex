@@ -157,6 +157,116 @@ defmodule JosephWeb.JosephComponents do
   end
 
   @doc """
+  Shows a Markdown document from a task's files area over the page, in the
+  app's own light or dark theme.
+
+  The `MarkdownViewer` hook opens it when a link to a document
+  (`a.file-markdown`, from `JosephWeb.Markdown` and the session page's
+  list of files) is clicked, fetches the document rendered from
+  `/documents/<session id>/<path>` (`JosephWeb.DocumentController`) and
+  puts it in the article. A link in the document to another document opens
+  that one in its place. The title is the document's first heading, or its
+  file name. The bar holds the file as it is (in a new tab), a download
+  and the close button. It is the browser's to keep, so a change from the
+  server neither closes it nor empties it. On a phone it fills the screen,
+  clear of the notch and the home indicator; from the `sm` width it is a
+  sheet over a dimmed page.
+  """
+  attr :id, :string, default: "markdown-viewer"
+
+  def markdown_viewer(assigns) do
+    ~H"""
+    <div id={@id} phx-hook="MarkdownViewer" phx-update="ignore">
+      <%!-- As with the image viewer, no class here may set display. --%>
+      <dialog
+        id={"#{@id}-dialog"}
+        aria-modal="true"
+        aria-labelledby={"#{@id}-title"}
+        class="markdown-viewer fixed inset-0 m-0 size-full max-h-none max-w-none overflow-hidden overscroll-contain border-0 bg-base-100 p-0 text-ink sm:m-auto sm:h-[calc(100dvh-3rem)] sm:w-[min(56rem,calc(100vw-3rem))] sm:rounded-[22px] sm:shadow-2xl sm:ring-1 sm:ring-rim"
+      >
+        <div class="flex size-full flex-col">
+          <div class="flex shrink-0 items-center gap-1.5 border-b border-rim pb-2 pl-[max(1rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] pt-[max(0.5rem,env(safe-area-inset-top))] sm:pl-5 sm:pr-2 sm:pt-2">
+            <.icon name="hero-document-text" class="size-5 shrink-0 text-ink-muted" />
+            <div class="min-w-0 flex-1 py-1">
+              <h2
+                id={"#{@id}-title"}
+                data-markdown-viewer-title
+                class="truncate text-sm font-semibold leading-5"
+              >
+                Document
+              </h2>
+              <p
+                id={"#{@id}-name"}
+                data-markdown-viewer-name
+                hidden
+                class="truncate text-xs leading-4 text-ink-muted"
+              >
+              </p>
+            </div>
+            <a
+              id={"#{@id}-raw"}
+              data-markdown-viewer-raw
+              target="_blank"
+              rel="noopener"
+              title="Open the file as it is, in a new tab"
+              class="glass-btn glass-btn-quiet min-h-11 px-3 max-sm:w-11 max-sm:px-0"
+            >
+              <.icon name="hero-arrow-top-right-on-square-mini" class="size-4" />
+              <span class="max-sm:sr-only">Raw</span>
+              <span class="sr-only">file, in a new tab</span>
+            </a>
+            <a
+              id={"#{@id}-download"}
+              data-markdown-viewer-download
+              download
+              title="Download the file"
+              class="glass-btn glass-btn-quiet glass-btn-icon min-h-11 w-11"
+            >
+              <.icon name="hero-arrow-down-tray-mini" class="size-4" />
+              <span class="sr-only">Download</span>
+            </a>
+            <button
+              type="button"
+              id={"#{@id}-close"}
+              data-markdown-viewer-close
+              aria-label="Close the document"
+              title="Close"
+              class="glass-btn glass-btn-quiet glass-btn-icon min-h-11 w-11"
+            >
+              <.icon name="hero-x-mark" class="size-5" />
+            </button>
+          </div>
+          <div
+            id={"#{@id}-scroll"}
+            data-markdown-viewer-scroll
+            tabindex="0"
+            role="region"
+            aria-labelledby={"#{@id}-title"}
+            class="min-h-0 flex-1 overflow-y-auto overscroll-contain outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--glass-accent)]"
+          >
+            <div class="mx-auto max-w-[46rem] px-[max(1.25rem,env(safe-area-inset-left))] pb-[max(2.5rem,env(safe-area-inset-bottom))] pt-6 sm:px-10 sm:pt-8">
+              <p
+                id={"#{@id}-status"}
+                data-markdown-viewer-status
+                role="status"
+                class="text-sm text-ink-muted empty:hidden"
+              >
+              </p>
+              <article
+                id={"#{@id}-body"}
+                data-markdown-viewer-body
+                class="markdown markdown-document"
+              >
+              </article>
+            </div>
+          </div>
+        </div>
+      </dialog>
+    </div>
+    """
+  end
+
+  @doc """
   A button of glass (`glass-btn` in glass.css). `variant` is `primary`,
   `danger` or `quiet`.
   """
@@ -736,9 +846,37 @@ defmodule JosephWeb.JosephComponents do
     meta = %{sender: "user", device: device.id}
 
     case Joseph.Sessions.answer_permission(session_id, String.to_integer(request), answer, meta) do
-      :ok -> :ok
-      {:error, :not_pending} -> {:error, "That request has already been settled."}
-      {:error, _} -> {:error, "The request could not be answered."}
+      :ok ->
+        :ok
+
+      {:error, :not_pending} ->
+        {:error, "That request has already been settled."}
+
+      {:error, :prompt_gone} ->
+        {:error, "The prompt is no longer on the agent's screen."}
+
+      {:error, {:not_delivered, :unverifiable}} ->
+        {:error,
+         "This prompt can't be checked exactly against the agent's screen and log, so answer it in the agent's terminal."}
+
+      {:error, {:not_delivered, :target_changed}} ->
+        {:error,
+         "The link in this prompt now points somewhere else than when it was asked. Answer it in the agent's terminal."}
+
+      {:error, {:not_delivered, :not_once}} ->
+        {:error,
+         "The prompt in the agent's terminal has an answer other than \"Yes\" (once) selected. Answer it there."}
+
+      {:error, {:not_delivered, :other_dialog}} ->
+        {:error,
+         "The agent's terminal is showing a different prompt. Answer it there, or try again."}
+
+      {:error, {:not_delivered, _}} ->
+        {:error,
+         "The answer could not be typed into the agent's terminal. Try again, or answer it there."}
+
+      {:error, _} ->
+        {:error, "The request could not be answered."}
     end
   end
 end

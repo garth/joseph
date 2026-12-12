@@ -37,6 +37,11 @@ defmodule Joseph.Harness do
     * `:memory` is whether Joseph's memory (`Joseph.Memory`) is on. While
       it is, an adapter turns off its harness's own memory for a
       `:coordinator`, so that Joseph has one memory, the server's
+    * `:attachments` are the folders of the files attached to the
+      messages the agent has been given and to the one this launch hands
+      it, if any (`Joseph.Attachments.folders_for/2`), for an adapter that
+      limits the folders its agent may reach. A message still queued is
+      left out: it may be cancelled before the agent gets it
   """
   @type context :: %{
           cwd: String.t(),
@@ -46,7 +51,8 @@ defmodule Joseph.Harness do
           cli: String.t(),
           instructions: String.t(),
           role: :coordinator | :worker | :ops,
-          memory: boolean()
+          memory: boolean(),
+          attachments: [String.t()]
         }
 
   @doc "Launches the agent, with `brief` as its first message if given."
@@ -84,7 +90,12 @@ defmodule Joseph.Harness do
   @doc "Ends the agent's process. Stopping one that has gone is not an error."
   @callback stop(Session.t()) :: :ok
 
-  @callback status(Session.t()) :: :running | :idle | :waiting_input | :exited
+  @doc """
+  Whether the agent's process is there: `:exited` only when it has gone
+  for certain, and `:unknown` when the check itself failed (tmux could not
+  be reached, say), which callers must not take as gone.
+  """
+  @callback status(Session.t()) :: :running | :idle | :waiting_input | :exited | :unknown
 
   @callback capabilities() :: %{
               required(:mcp) => boolean(),
@@ -219,11 +230,17 @@ defmodule Joseph.Harness do
   What a signal from the harness means to the server. A harness's hooks
   can send signals of its own, and this turns one into a signal the
   server knows (`ready`, `turn_started`, `turn_ended`, `turn_failed` or
-  `notification`) with its data, or drops it with `:ignore`. Without this
-  callback every signal is taken as it comes.
+  `notification`) with its data, or drops it with `:ignore`. `:again`
+  drops it for now and has the server pass the same signal again at each
+  check of the agent (every few seconds) for as long as the turn lasts,
+  for a signal that will mean something once the harness has caught up.
+  Without this callback every signal is taken as it comes.
+
+  The session has `turn_started_at` set to when the turn it is in began
+  (`Joseph.Sessions.turn_started_at/1`).
   """
   @callback signal(Session.t(), event :: String.t(), data :: map() | nil) ::
-              {:ok, String.t(), map() | nil} | :ignore
+              {:ok, String.t(), map() | nil} | :ignore | :again
 
   @doc """
   The harness's own ID for the session, as far as `data` from a signal
@@ -251,8 +268,17 @@ defmodule Joseph.Harness do
   @callback answer_prompt(Session.t(), request :: map(), decision :: map()) ::
               :ok | {:error, term()}
 
+  @doc """
+  A permission request for a prompt on the agent's screen as it opens,
+  with what the harness needs to know later to type the answer only into
+  the prompt a person saw (such as where a link led when it was asked
+  about). The server keeps what this returns as the request.
+  """
+  @callback pin_prompt(Session.t(), request :: map()) :: map()
+
   @optional_callbacks options: 0,
                       answer_prompt: 3,
+                      pin_prompt: 2,
                       worker_instructions: 2,
                       signal: 3,
                       native_session_id: 2,
@@ -404,8 +430,9 @@ defmodule Joseph.Harness do
   end
 
   @doc """
-  A signal as the server takes it: `{:ok, event, data}`, or `:ignore` for
-  one that means nothing. See the `signal/3` callback.
+  A signal as the server takes it: `{:ok, event, data}`, `:ignore` for
+  one that means nothing, or `:again` for one to pass again later. See the
+  `signal/3` callback.
   """
   def signal(%Session{harness: harness} = session, event, data) do
     with {:ok, adapter} <- fetch(harness),
@@ -543,6 +570,20 @@ defmodule Joseph.Harness do
     end
   end
 
+  @doc """
+  A request for a prompt on the session's screen as the harness pins it
+  when it opens (the `pin_prompt/2` callback), or as it came.
+  """
+  def pin_prompt(%Session{harness: harness} = session, %{} = request) do
+    with {:ok, adapter} <- fetch(harness),
+         true <- exports?(adapter, :pin_prompt, 2),
+         %{} = pinned <- adapter.pin_prompt(session, request) do
+      pinned
+    else
+      _ -> request
+    end
+  end
+
   @doc "The last lines on the agent's screen, or `nil` when its harness cannot show them."
   def screen_tail(%Session{harness: harness} = session) do
     with {:ok, adapter} <- fetch(harness),
@@ -567,9 +608,19 @@ defmodule Joseph.Harness do
   def opening(%Session{kind: "coordinator"}), do: Joseph.Coordinator.opening()
   def opening(%Session{}), do: nil
 
-  @doc "Builds the launch context for a session."
-  @spec context(Session.t()) :: context()
-  def context(%Session{} = session) do
+  @doc """
+  Builds the launch context for a session. `delivering:` is the input
+  the launch hands the agent (its brief, or the message it is resumed
+  with), whose files it may reach.
+  """
+  @spec context(Session.t(), keyword()) :: context()
+  def context(%Session{} = session, opts \\ []) do
+    delivering =
+      case Keyword.get(opts, :delivering) do
+        %{seq: seq} -> seq
+        _ -> nil
+      end
+
     env =
       for {key, value} <-
             [
@@ -590,7 +641,8 @@ defmodule Joseph.Harness do
       cli: Application.fetch_env!(:joseph, :cli),
       instructions: instructions(session),
       role: MCP.role(session),
-      memory: Joseph.Memory.enabled?()
+      memory: Joseph.Memory.enabled?(),
+      attachments: Joseph.Attachments.folders_for(session.id, delivering: delivering)
     }
   end
 

@@ -457,6 +457,37 @@ defmodule Joseph.AttachmentsTest do
     end
   end
 
+  describe "folders_for/2" do
+    test "gives the folders of files on messages the agent has, or is being given", %{
+      session: session
+    } do
+      kept = attach(session.id, "kept.txt", "a")
+      dropped = attach(session.id, "dropped.txt", "b")
+      folder = &Path.dirname(Attachments.path(&1))
+
+      {:ok, one} =
+        Sessions.send_input(session.id, %{body: "One.", sender: "user", attachments: [kept]})
+
+      {:ok, two} =
+        Sessions.send_input(session.id, %{body: "Two.", sender: "user", attachments: [dropped]})
+
+      # Both wait in the queue while the agent works: either may be
+      # cancelled before it gets there, so neither gives access yet,
+      # except the one a launch hands over.
+      assert Attachments.folders_for(session.id) == []
+      assert Attachments.folders_for(session.id, delivering: one.seq) == [folder.(kept)]
+
+      # The turn ends and the agent is given the first.
+      :ok = Sessions.signal(session.id, "turn_ended")
+      assert Attachments.folders_for(session.id) == [folder.(kept)]
+
+      # A message cancelled before the agent had it gives its files no
+      # access, even named as the one being handed over.
+      assert {:ok, _} = Sessions.cancel_input(session.id, two.seq)
+      assert Attachments.folders_for(session.id, delivering: two.seq) == [folder.(kept)]
+    end
+  end
+
   describe "fetch_for/2" do
     test "takes the ids of files sent to the caller, in the order given", %{session: session} do
       first = attach(session.id, "a.txt", "a")
