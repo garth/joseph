@@ -255,8 +255,17 @@ defmodule Joseph.Harness do
   @callback answer_prompt(Session.t(), request :: map(), decision :: map()) ::
               :ok | {:error, term()}
 
+  @doc """
+  A permission request for a prompt on the agent's screen as it opens,
+  with what the harness needs to know later to type the answer only into
+  the prompt a person saw (such as where a link led when it was asked
+  about). The server keeps what this returns as the request.
+  """
+  @callback pin_prompt(Session.t(), request :: map()) :: map()
+
   @optional_callbacks options: 0,
                       answer_prompt: 3,
+                      pin_prompt: 2,
                       worker_instructions: 2,
                       signal: 3,
                       native_session_id: 2,
@@ -544,6 +553,20 @@ defmodule Joseph.Harness do
       adapter.answer_prompt(session, request, decision)
     else
       _ -> {:error, :not_supported}
+    end
+  end
+
+  @doc """
+  A request for a prompt on the session's screen as the harness pins it
+  when it opens (the `pin_prompt/2` callback), or as it came.
+  """
+  def pin_prompt(%Session{harness: harness} = session, %{} = request) do
+    with {:ok, adapter} <- fetch(harness),
+         true <- exports?(adapter, :pin_prompt, 2),
+         %{} = pinned <- adapter.pin_prompt(session, request) do
+      pinned
+    else
+      _ -> request
     end
   end
 

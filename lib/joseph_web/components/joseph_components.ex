@@ -745,6 +745,18 @@ defmodule JosephWeb.JosephComponents do
       {:error, :prompt_gone} ->
         {:error, "The prompt is no longer on the agent's screen."}
 
+      {:error, {:not_delivered, :unverifiable}} ->
+        {:error,
+         "This prompt names something that can't be checked exactly on the agent's screen, so it can only be approved in the agent's terminal."}
+
+      {:error, {:not_delivered, :not_once}} ->
+        {:error,
+         "The prompt in the agent's terminal has an answer other than \"Yes\" (once) selected. Answer it there."}
+
+      {:error, {:not_delivered, :other_dialog}} ->
+        {:error,
+         "The agent's terminal is showing a different prompt. Answer it there, or try again."}
+
       {:error, {:not_delivered, _}} ->
         {:error,
          "The answer could not be typed into the agent's terminal. Try again, or answer it there."}
