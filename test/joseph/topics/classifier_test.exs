@@ -134,8 +134,10 @@ defmodule Joseph.Topics.ClassifierTest do
       assert request["response_format"]["json_schema"]["schema"]["properties"]["topic"]["enum"] ==
                ["Calendar", "Topic filter", "none"]
 
-      assert request["messages"] |> List.last() |> Map.get("content") =~
-               ~s(Topic being read: "Calendar")
+      content = request["messages"] |> List.last() |> Map.get("content")
+      assert content =~ "Topic being read: Calendar"
+      # Each topic with the start of its latest message.
+      assert content =~ "- Topic filter: The filter is planned."
     end
 
     test "falls back to the word match when the model is down or answers badly", %{
