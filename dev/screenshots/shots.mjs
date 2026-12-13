@@ -132,6 +132,45 @@ await shot('widgets-scrolled-dark', '/', { scheme: 'dark' }, scrollWidgets);
 await shot('phone-widgets-scrolled', '/', phone, scrollWidgets);
 await shot('phone-widgets-scrolled-light', '/', { ...phone, scheme: 'light' }, scrollWidgets);
 
+// The ring and gauge, the daily totals and the stacked area alone in the
+// overlay, light and dark, on a desktop and a phone. Taken only when asked
+// for by name (run.sh charts), which seeds those widgets.
+if (only === 'charts') {
+  const keep = ['meals-today', 'meals-daily', 'sleep'];
+  for (const [label, opts] of [
+    ['desktop-light', {}],
+    ['desktop-dark', { scheme: 'dark' }],
+    ['phone-light', { ...phone, scheme: 'light' }],
+    ['phone-dark', phone],
+  ]) {
+    const context = await browser.newContext({
+      storageState,
+      timezoneId: 'Europe/London',
+      locale: 'en-GB',
+      colorScheme: opts.scheme || 'light',
+      viewport: opts.viewport || { width: 1440, height: 1000 },
+      deviceScaleFactor: opts.dpr || 1,
+      isMobile: !!opts.mobile,
+      hasTouch: !!opts.mobile,
+    });
+    const page = await context.newPage();
+    await page.goto(BASE_URL + '/');
+    await page.waitForTimeout(2500);
+    await page.locator('#widgets-toggle').click({ force: true });
+    await page.locator('#widgets-panel').waitFor();
+    await page.waitForTimeout(800);
+    await page.evaluate(ids => {
+      for (const el of document.querySelectorAll('#widgets-grid > *')) {
+        if (!ids.includes(el.id.replace(/^widget-/, ''))) el.remove();
+      }
+    }, keep);
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: join(RAW_DIR, `widgets-charts-${label}.png`) });
+    await context.close();
+    console.log(`Took widgets-charts-${label}`);
+  }
+}
+
 // One full-width widget (stats and a line chart) alone in the overlay:
 // the "Updated" footer must lie below the content, and the body must not
 // scroll when everything fits. Prints the numbers and fails on a fault;
