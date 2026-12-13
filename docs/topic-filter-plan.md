@@ -66,12 +66,12 @@ Topics and projects are separate: a message keeps its project's colour bar whate
 
 - Beside the Joseph icon in the header (`#nav-home` in `Layouts.app/1`), on the dashboard alone, through a slot of `Layouts.app/1`. A button that shows "All topics" or the topic's name, with a chevron, opens a list: All topics, then this conversation's topics, most recent first, each with its count of messages. A topic that has had new messages while another was in view has a dot.
 - `?topic=<id>` in the address, with patch navigation, kept together with the page, `archived` and `search` by `tasks_path`. An ID that names no topic of the conversation in use is dropped. A reset clears the filter.
-- Under a topic the conversation shows the user's messages and Joseph's filed under it, the reactions on them, and the compaction markers. A message under two topics shows under each. Each message shows its topics as small chips while a filter is on.
-- Joseph's answer to a message sent in the view stays in the view even when Joseph filed it elsewhere, with its topic chip, because hiding the answer to what you just asked is confusing. The drift prompt then offers the switch.
+- Under a topic the conversation shows the user's messages and Joseph's filed under it, the reactions on them, and the compaction markers. A message under two topics shows under each.
+- Joseph's answer to a message sent in the view stays in the view even when Joseph filed it elsewhere, with a line that says where ("Filed under Fitness"), because hiding the answer to what you just asked is confusing. The drift prompt then offers the switch.
 - New messages under other topics are counted on the picker button.
 - The task filter and the topic filter are one or the other: choosing a task clears the topic and choosing a topic clears the task.
 - Empty state: "No messages about *name* yet", with a button back to All topics.
-- Phone: below `sm` the button shows the name cut to about 7rem; below 21rem, where the meters drop their labels, it shows a funnel icon (with a dot while a topic is chosen) and the name is in its `aria-label`. The list opens as a sheet over the scrim, like the task sheet.
+- Phone: below `sm` the button is a funnel icon alone (filled while a topic is chosen), with the name in its `aria-label`, since a name cut to three letters said nothing; a bar under the header names the topic, opens the list and clears the filter. The list opens as a sheet from the bottom over a scrim.
 - Accessibility: `aria-haspopup="listbox"` and `aria-expanded` on the button; a listbox with `aria-selected`, arrow keys, Home, End and type-ahead; Esc closes it and the focus goes back to the button. A change of filter is read out in `#conversation-filter-status`.
 
 ## Drift check (phase 3)

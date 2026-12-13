@@ -570,6 +570,43 @@ defmodule Joseph.Topics do
   defp strings(list) when is_list(list), do: Enum.filter(list, &is_binary/1)
   defp strings(_other), do: []
 
+  ## A message sent in a topic view
+
+  @doc """
+  Adds the topic a message from the user was sent in to what the agent is
+  given, after `Joseph.Attachments.prepare/1`: a `<joseph-topic>` line
+  after the body, which only the server writes, since any
+  `<joseph-topic` in the text is made to begin `&lt;`. The `input_queued`
+  event keeps the topic as `topic` (`payload/2`), which files the message
+  under it. A topic that is not a valid name is dropped.
+  """
+  def prepare(%{body: body, sender: "user"} = attrs) when is_binary(body) do
+    escaped = escape(body)
+
+    case attrs[:topic] && normalise(attrs[:topic]) do
+      {:ok, topic} ->
+        attrs
+        |> Map.put(:topic, topic)
+        |> Map.put(:text, attrs[:text] || body)
+        |> Map.put(:body, escaped <> "\n\n<joseph-topic>#{topic}</joseph-topic>")
+
+      _none ->
+        attrs = Map.delete(attrs, :topic)
+
+        if escaped == body,
+          do: attrs,
+          else: attrs |> Map.put(:text, attrs[:text] || body) |> Map.put(:body, escaped)
+    end
+  end
+
+  def prepare(attrs), do: Map.delete(attrs, :topic)
+
+  defp escape(text), do: String.replace(text, "<joseph-topic", "&lt;joseph-topic")
+
+  @doc "Adds the topic `prepare/1` kept to the payload of an `input_queued` event."
+  def payload(payload, %{topic: topic}) when is_binary(topic), do: Map.put(payload, :topic, topic)
+  def payload(payload, _attrs), do: payload
+
   ## Settling
 
   @doc """

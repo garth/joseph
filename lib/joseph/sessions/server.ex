@@ -728,6 +728,7 @@ defmodule Joseph.Sessions.Server do
             idempotency_key: input.idempotency_key
           })
           |> Joseph.Attachments.payload(attrs)
+          |> Joseph.Topics.payload(attrs)
       })
 
     {input, %{state | next_input_seq: input.seq + 1}}
