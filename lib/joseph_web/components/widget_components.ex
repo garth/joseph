@@ -16,7 +16,7 @@ defmodule JosephWeb.WidgetComponents do
   import JosephWeb.JosephComponents, only: [duration_label: 1, elapsed: 1]
 
   alias Joseph.Schedules.Zone
-  alias Joseph.Widgets.{Bucket, Spec, Widget}
+  alias Joseph.Widgets.{Bucket, Images, Spec, Widget}
   alias JosephWeb.WidgetChart
 
   @doc "A widget's card."
@@ -76,6 +76,8 @@ defmodule JosephWeb.WidgetComponents do
         stale_text: stale? && stale_text(widget, assigns.now),
         base: "widget-#{widget.id}",
         data: %{
+          widget: widget.id,
+          images: widget.images,
           values: widget.values,
           series: widget.series,
           declared: widget.spec["data"]["series"],
@@ -320,6 +322,72 @@ defmodule JosephWeb.WidgetComponents do
         <% end %>
       </p>
     </div>
+    """
+  end
+
+  def widget_node(%{node: %{"type" => "image"} = node} = assigns) do
+    data = assigns.data
+    name = resolve(node["source"], data)
+    meta = is_binary(name) && Images.name?(name) && (data[:images] || %{})[name]
+    decorative? = node["decorative"] == true
+    caption = text_or_nil(resolve(node["caption"], data))
+
+    alt =
+      cond do
+        decorative? -> ""
+        text = text_or_nil(resolve(node["alt"], data)) -> text
+        caption -> caption
+        true -> "Image"
+      end
+
+    assigns =
+      assign(assigns,
+        meta: meta || nil,
+        src:
+          meta &&
+            ~p"/widgets/#{data.widget}/images/#{name}?#{[v: Images.version(meta)]}",
+        alt: alt,
+        caption: caption,
+        decorative: decorative?,
+        fit: node["fit"] || "contain",
+        frame: image_frame(node, meta)
+      )
+
+    ~H"""
+    <figure id={@id} class="widget-image min-w-0" data-fit={@fit}>
+      <div
+        id={"#{@id}-frame"}
+        class={["widget-image-frame", @frame.class]}
+        style={@frame.style}
+      >
+        <%= if @meta do %>
+          <img
+            id={"#{@id}-img"}
+            src={@src}
+            alt={@alt}
+            width={@meta["width"]}
+            height={@meta["height"]}
+            loading="lazy"
+            decoding="async"
+            draggable="false"
+          />
+        <% else %>
+          <span
+            id={"#{@id}-missing"}
+            class="widget-image-missing"
+            role={if(@decorative, do: nil, else: "img")}
+            aria-label={if(@decorative, do: nil, else: "No image yet: " <> @alt)}
+            aria-hidden={@decorative && "true"}
+          >
+            <.icon name="hero-photo" class="size-6" />
+            <span aria-hidden="true">No image yet</span>
+          </span>
+        <% end %>
+      </div>
+      <figcaption :if={@caption} id={"#{@id}-caption"} class="widget-image-caption">
+        {@caption}
+      </figcaption>
+    </figure>
     """
   end
 
@@ -914,6 +982,35 @@ defmodule JosephWeb.WidgetComponents do
     </span>
     """
   end
+
+  # The frame an image sits in, so that the card does not move when the
+  # picture loads: a shape from aspect, a height from height, or else the
+  # picture's own shape (16:9 while there is none), never taller than the
+  # largest height.
+  defp image_frame(%{"aspect" => aspect}, _meta) do
+    [w, h] = String.split(aspect, ":")
+    %{class: "widget-image-shaped", style: "aspect-ratio: #{w} / #{h}"}
+  end
+
+  defp image_frame(%{"height" => height}, _meta),
+    do: %{class: "widget-image-height-#{height}", style: nil}
+
+  # Narrower than the card when the height limit would leave bars beside
+  # the picture.
+  defp image_frame(_node, %{"width" => w, "height" => h}),
+    do: %{
+      class: "widget-image-natural",
+      style: "aspect-ratio: #{w} / #{h}; max-width: calc(20rem * #{w} / #{h})"
+    }
+
+  defp image_frame(_node, _meta),
+    do: %{class: "widget-image-natural", style: "aspect-ratio: 16 / 9"}
+
+  defp text_or_nil(text) when is_binary(text) do
+    if String.trim(text) == "", do: nil, else: text
+  end
+
+  defp text_or_nil(_text), do: nil
 
   # Values -----------------------------------------------------------------
 

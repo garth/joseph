@@ -220,6 +220,79 @@ if (only === 'charts') {
   }
 }
 
+// Widgets with pictures alone in the overlay, light and dark, on a desktop
+// and a phone: a picture in its own shape with a caption, one in a square
+// frame bound to a value, and a frame with no picture yet. Taken only when
+// asked for by name (run.sh images), which seeds those widgets. Each
+// picture must have loaded, with its alt text, and fit inside its card.
+if (only === 'images') {
+  const keep = ['garden-view', 'rain-radar', 'rain-later'];
+  for (const [label, opts] of [
+    ['desktop-light', {}],
+    ['desktop-dark', { scheme: 'dark' }],
+    ['phone-light', { ...phone, scheme: 'light' }],
+    ['phone-dark', phone],
+  ]) {
+    const context = await browser.newContext({
+      storageState,
+      timezoneId: 'Europe/London',
+      locale: 'en-GB',
+      colorScheme: opts.scheme || 'light',
+      viewport: opts.viewport || { width: 1440, height: 1000 },
+      deviceScaleFactor: opts.dpr || 1,
+      isMobile: !!opts.mobile,
+      hasTouch: !!opts.mobile,
+    });
+    const page = await context.newPage();
+    await page.goto(BASE_URL + '/');
+    await page.waitForTimeout(2500);
+    await page.locator('#widgets-toggle').click({ force: true });
+    await page.locator('#widgets-panel').waitFor();
+    await page.evaluate(ids => {
+      for (const el of document.querySelectorAll('#widgets-grid > *')) {
+        if (!ids.includes(el.id.replace(/^widget-/, ''))) el.remove();
+      }
+    }, keep);
+    await page
+      .waitForFunction(
+        () => [...document.querySelectorAll('#widgets-grid img')].every(img => img.complete && img.naturalWidth > 0),
+        null,
+        { timeout: 10000 },
+      )
+      .catch(async error => {
+        const states = await page.evaluate(async () =>
+          Promise.all([...document.querySelectorAll('#widgets-grid img')].map(async img => ({
+            src: img.src,
+            complete: img.complete,
+            natural: img.naturalWidth,
+            status: (await fetch(img.src)).status,
+          }))));
+        console.log(JSON.stringify(states));
+        throw error;
+      });
+    await page.waitForTimeout(400);
+    const report = await page.evaluate(() =>
+      [...document.querySelectorAll('#widgets-grid figure')].map(fig => {
+        const img = fig.querySelector('img');
+        const card = fig.closest('article').getBoundingClientRect();
+        const box = fig.getBoundingClientRect();
+        return {
+          id: fig.id,
+          alt: img ? img.alt : null,
+          natural: img ? `${img.naturalWidth}x${img.naturalHeight}` : null,
+          frame: `${Math.round(box.width)}x${Math.round(box.height)}`,
+          inside: box.left >= card.left - 1 && box.right <= card.right + 1,
+        };
+      }));
+    console.log(label, JSON.stringify(report));
+    if (report.some(r => !r.inside)) throw new Error(`a picture overflows its card (${label})`);
+    if (report.filter(r => r.natural).length !== 2) throw new Error(`two pictures should load (${label})`);
+    await page.screenshot({ path: join(RAW_DIR, `widgets-images-${label}.png`) });
+    await context.close();
+    console.log(`Took widgets-images-${label}`);
+  }
+}
+
 // One full-width widget (stats and a line chart) alone in the overlay:
 // the "Updated" footer must lie below the content, and the body must not
 // scroll when everything fits. Prints the numbers and fails on a fault;

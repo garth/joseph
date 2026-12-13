@@ -22,6 +22,11 @@ defmodule Joseph.Widgets do
   has replaces it. A date is the start of that day in the widget's `tz`,
   or the user's zone (`Joseph.Schedules.Zone.of_user/1`).
 
+  Pictures for `image` nodes are `<id>/images/<name>`, described in
+  `data.json`, and set with `set_data/3` and `append_data/4`'s `:images`
+  (`Joseph.Widgets.Images`). Their bytes count towards the widget's size
+  limits, and `image/2` gives one to the web app.
+
   The folder is read when asked; nothing polls it yet. A widget whose
   files fail the checks is listed with its problems and no spec.
 
@@ -54,7 +59,7 @@ defmodule Joseph.Widgets do
   alias Joseph.Preferences.Preference
   alias Joseph.Repo
   alias Joseph.Vault
-  alias Joseph.Widgets.{Layout, Spec, Widget}
+  alias Joseph.Widgets.{Images, Layout, Spec, Widget}
 
   require Logger
 
@@ -72,6 +77,9 @@ defmodule Joseph.Widgets do
     max_nodes: 60,
     max_depth: 6,
     max_series_bytes: 1024 * 1024,
+    max_images: 10,
+    max_image_bytes: 2 * 1024 * 1024,
+    max_image_side: 4096,
     max_widget_bytes: 8 * 1024 * 1024,
     max_total_bytes: 200 * 1024 * 1024,
     max_request_bytes: 256 * 1024,
@@ -160,6 +168,7 @@ defmodule Joseph.Widgets do
               widget
               |> Widget.put_data(data)
               |> read_series(folder)
+              |> read_images(folder)
 
             {:error, problems} ->
               %Widget{id: id, problems: problems}
@@ -195,6 +204,48 @@ defmodule Joseph.Widgets do
           }
       end
     end)
+  end
+
+  # An image data.json describes must be there, a regular file of the
+  # size described; one that is not is left out and named.
+  defp read_images(widget, folder) do
+    Enum.reduce(widget.images, widget, fn {name, meta}, widget ->
+      bytes = meta["bytes"]
+
+      case File.lstat(Path.join([folder, "images", name])) do
+        {:ok, %File.Stat{type: :regular, size: ^bytes}} ->
+          widget
+
+        _ ->
+          %{
+            widget
+            | images: Map.delete(widget.images, name),
+              problems:
+                widget.problems ++
+                  [%{path: "images/#{name}", message: "the image is missing or has changed"}]
+          }
+      end
+    end)
+  end
+
+  @doc """
+  The image `name` of the widget `id`, for the web app: `{:ok, bytes,
+  meta}`, with the type and size told again from the bytes, or `:error`.
+  Only an image that `data.json` describes is given, and never through a
+  link.
+  """
+  def image(id, name) do
+    with true <- Spec.id?(id) and Images.name?(name),
+         {:ok, %Widget{spec: %{}} = widget} <- get(id),
+         %{} = meta <- widget.images[name],
+         {:ok, path} <- Vault.resolve(:widgets, "#{id}/images/#{name}"),
+         {:ok, %File.Stat{type: :regular}} <- File.lstat(path),
+         {:ok, bytes} <- File.read(path),
+         {:ok, checked} <- Images.check(name, bytes, limits()) do
+      {:ok, bytes, Map.merge(meta, checked)}
+    else
+      _ -> :error
+    end
   end
 
   # A link is refused, as everywhere in the vault.
@@ -331,6 +382,13 @@ defmodule Joseph.Widgets do
   `Joseph.Widgets.Spec.validate_points/3` takes them) is replaced whole.
   `:error` is a short message shown on the card; any write without one
   clears it. `opts`: also `:by` and `:now`.
+
+  `:images` sets pictures (`Joseph.Widgets.Images`): a map from an
+  image's name to where its bytes come from, a files area's address as
+  `Images.read_source/3` takes it, or `{:bytes, binary}`, or `nil`, which
+  removes the image. `:image_scope` says which files areas an address may
+  name: `:any` (the default, for Joseph) or `{:task, id}`. The other
+  images stay.
   """
   def set_data(id, values, opts \\ []),
     do: write_points(id, values, opts[:series] || %{}, :replace, opts)
@@ -355,7 +413,9 @@ defmodule Joseph.Widgets do
              :ok <- check_rate(widget, now, opts),
              {:ok, values} <- check_values(values || %{}, widget),
              {:ok, points} <- check_points(series, widget),
-             :ok <- check_secret(Map.values(values) ++ [error]) do
+             :ok <- check_secret(Map.values(values) ++ [error]),
+             {:ok, images} <- check_images(opts[:images], opts[:image_scope] || :any),
+             {:ok, manifest} <- image_manifest(widget, images) do
           merged =
             widget.values
             |> Map.merge(values)
@@ -370,6 +430,7 @@ defmodule Joseph.Widgets do
             widget
             | values: merged,
               series: Map.merge(widget.series, changed_series),
+              images: manifest,
               updated_at: now,
               updated_by: opts[:by],
               error: error
@@ -379,7 +440,9 @@ defmodule Joseph.Widgets do
                :ok <- check_data_size(widget),
                :ok <- if(opts[:dry_run], do: :dry_run, else: :ok),
                :ok <- write_series(widget, Map.keys(changed_series)),
+               :ok <- write_images(widget, images),
                {:ok, widget} <- write_data(widget) do
+            remove_images(widget, images)
             changed(widget, now)
           else
             :dry_run -> {:ok, widget}
@@ -479,6 +542,95 @@ defmodule Joseph.Widgets do
   defp check_cuts(_list, _widget),
     do: {:error, {:invalid_data, [%{path: "/series", message: "expected a list"}]}}
 
+  # Each image given, read and checked: {name, {meta, bytes}}, or {name,
+  # nil} for one to remove. Every problem is reported, with its path.
+  defp check_images(nil, _scope), do: {:ok, []}
+  defp check_images(images, _scope) when images == %{}, do: {:ok, []}
+
+  defp check_images(%{} = images, scope) do
+    limits = limits()
+
+    {checked, problems} =
+      images
+      |> Enum.sort_by(&elem(&1, 0))
+      |> Enum.reduce({[], []}, fn {name, source}, {checked, problems} ->
+        path = "/images/#{name}"
+
+        result =
+          cond do
+            not Images.name?(name) ->
+              Images.check(name, "", limits)
+
+            is_nil(source) ->
+              {:ok, nil}
+
+            true ->
+              with {:ok, bytes} <- image_bytes(source, scope, limits),
+                   {:ok, meta} <- Images.check(name, bytes, limits),
+                   do: {:ok, {meta, bytes}}
+          end
+
+        case result do
+          {:ok, item} -> {[{name, item} | checked], problems}
+          {:error, text} -> {checked, [%{path: path, message: text} | problems]}
+        end
+      end)
+
+    if problems == [],
+      do: {:ok, Enum.reverse(checked)},
+      else: {:error, {:invalid_data, Enum.reverse(problems)}}
+  end
+
+  defp check_images(_images, _scope),
+    do:
+      {:error,
+       {:invalid_data,
+        [%{path: "/images", message: "expected an object of image name to a file's address"}]}}
+
+  defp image_bytes({:bytes, bytes}, _scope, _limits) when is_binary(bytes), do: {:ok, bytes}
+  defp image_bytes(source, scope, limits), do: Images.read_source(source, scope, limits)
+
+  defp image_manifest(widget, images) do
+    manifest =
+      Enum.reduce(images, widget.images, fn
+        {name, nil}, acc -> Map.delete(acc, name)
+        {name, {meta, _bytes}}, acc -> Map.put(acc, name, meta)
+      end)
+
+    max = limit(:max_images)
+
+    if map_size(manifest) > max,
+      do:
+        {:error,
+         {:limit,
+          "#{widget.id} would hold #{map_size(manifest)} images of #{max} allowed; " <>
+            "remove one with null first"}},
+      else: {:ok, manifest}
+  end
+
+  defp write_images(widget, images) do
+    Enum.reduce_while(images, :ok, fn
+      {_name, nil}, :ok ->
+        {:cont, :ok}
+
+      {name, {_meta, bytes}}, :ok ->
+        case Vault.write(:widgets, "#{widget.id}/images/#{name}", bytes) do
+          {:ok, _path} -> {:cont, :ok}
+          error -> {:halt, error}
+        end
+    end)
+  end
+
+  # After data.json no longer names them.
+  defp remove_images(widget, images) do
+    for {name, nil} <- images,
+        {:ok, path} <- [Vault.resolve(:widgets, "#{widget.id}/images/#{name}")] do
+      File.rm(path)
+    end
+
+    :ok
+  end
+
   defp check_points(series, widget) do
     case Spec.validate_points(series, widget.spec["data"]["series"], zone(widget)) do
       {:ok, points} -> {:ok, points}
@@ -510,7 +662,7 @@ defmodule Joseph.Widgets do
       byte_size(Widget.to_file(widget)) + byte_size(Widget.data_file(widget)) +
         Enum.sum(
           Enum.map(widget.series, fn {_name, points} -> byte_size(Widget.series_file(points)) end)
-        )
+        ) + Enum.sum(Enum.map(widget.images, fn {_name, meta} -> meta["bytes"] end))
 
     total = du(dir()) - du(Path.join(dir(), widget.id)) + size
 
