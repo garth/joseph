@@ -355,7 +355,7 @@ defmodule JosephWeb.DashboardLive do
                 title={settings_label(@coordinator)}
                 class="ml-1 min-w-0 shrink-[1000] truncate text-xs text-ink-faint"
               >
-                {short_settings_label(@coordinator)}
+                {model_label(@coordinator)}
               </span>
               <button
                 :if={@coordinator}
