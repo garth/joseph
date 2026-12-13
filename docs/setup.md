@@ -522,6 +522,8 @@ workspaces:
 
 Standing rules about which harness, model and effort to use for which kind of work go in the text, in plain language, as in the last section above. Joseph reads the text when it starts, and its instructions list the harnesses, the models and effort levels each takes, and the defaults, so it can apply a rule when it calls `start_task`. A rule is guidance for Joseph's judgement. When Joseph names nothing, the server applies what you chose under **Settings**, and failing that the defaults in the front matter. What you ask for in a message comes before all of these. An edit to the text reaches Joseph the next time it starts, so use **Reset conversation** after changing the rules.
 
+Some habits are built into Joseph's own instructions, so a fresh install and an existing `AGENTS.md` both have them: it names a task by its name in a message (the task ID goes only in the `about` list), and it links to files in a task's files area by file name, never to a folder.
+
 | Setting | Meaning |
 | --- | --- |
 | `default_model`, `default_effort` | What a task in the default harness is launched with when Joseph names neither. Left out, or set to `default`, the harness chooses. They are not carried over to a task started in another harness. A value chosen under **Settings** in the web app comes before these. |
