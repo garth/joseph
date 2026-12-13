@@ -133,6 +133,18 @@ defmodule JosephWeb.DocumentControllerTest do
 
     assert body["error"] == "not_text"
     assert body["raw"] == "/files/#{session.id}/binary.md"
+
+    # UTF-16 with no byte order mark is valid UTF-8, with a NUL beside
+    # each letter, and so is binary with a NUL in it.
+    utf16 = :unicode.characters_to_binary("# Notes\n\nSome text.", :utf8, {:utf16, :little})
+    assert String.valid?(utf16)
+    File.write!(Path.join(dir, "utf16.md"), utf16)
+    File.write!(Path.join(dir, "nul.md"), "# Notes\n\n" <> <<0>> <> "rest")
+
+    for name <- ["utf16.md", "nul.md"] do
+      body = conn |> get("/documents/#{session.id}/#{name}") |> json_response(422)
+      assert body["error"] == "not_text", name
+    end
   end
 
   test "a fetch may ask for JSON, or for anything", %{conn: conn, session: session} do
