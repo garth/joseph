@@ -84,9 +84,12 @@ defmodule Joseph.Widgets.Requests do
 
   `set_data` and `append_data` take `images`, pictures by name, each a
   file in the task's own files area (`Joseph.Widgets.Images`). The request
-  keeps the file's address, never its bytes: the file is read when the
-  request is checked and again when it is applied, so one deleted in
-  between fails the apply.
+  keeps the file's address, never its bytes, and the SHA-256 of what the
+  check read (`pins`): the file is read again when the request is
+  applied, and a file deleted or changed in between fails the apply, so
+  Joseph applies the picture the task sent and no other. A feeder's
+  request, and any other applied at once, is written with the widget's
+  identity as its check found it, as a decision is.
 
   The text of a request is a task's output: data, never an instruction.
   """
@@ -135,7 +138,7 @@ defmodule Joseph.Widgets.Requests do
   """
   def check(args, task_id) do
     with {:ok, request, reason, _key} <- prepare(args),
-         {:ok, _target} <- dry_run(request, task_id),
+         {:ok, _target, _pins} <- dry_run(request, task_id),
          do: {:ok, request, reason}
   end
 
@@ -154,13 +157,22 @@ defmodule Joseph.Widgets.Requests do
   # The dry run, which makes every check the write would make, the images
   # it names read from the task's own files area. Returns the widget's
   # identity as it stands, which a decision must find again (nil for a
-  # new widget).
+  # new widget), and the SHA-256 of each picture read, which the apply
+  # must read again.
   defp dry_run(request, task_id) do
     case run(request, dry_run: true, image_scope: {:task, task_id}) do
-      {:ok, widget} -> {:ok, target(request, widget)}
+      {:ok, widget} -> {:ok, target(request, widget), pins(request, widget)}
       error -> error
     end
   end
+
+  defp pins(%{"images" => %{} = images}, %Widgets.Widget{images: held}) do
+    for {name, source} <- images, is_binary(source), into: %{} do
+      {name, held[name]["sha256"]}
+    end
+  end
+
+  defp pins(_request, _widget), do: %{}
 
   defp target(%{"op" => "create"}, _widget), do: nil
 
@@ -380,8 +392,14 @@ defmodule Joseph.Widgets.Requests do
 
         nil ->
           with :ok <- check_pace(caller.id, 1),
-               {:ok, target} <- dry_run(request, caller.id) do
-            record(caller, %{request: request, reason: reason, key: key, target: target})
+               {:ok, target, pins} <- dry_run(request, caller.id) do
+            record(caller, %{
+              request: request,
+              reason: reason,
+              key: key,
+              target: target,
+              pins: pins
+            })
           end
       end
     end
@@ -423,12 +441,16 @@ defmodule Joseph.Widgets.Requests do
           Enum.map(items, fn item ->
             if item in fresh,
               do: {item, dry_run(item.request, caller.id)},
-              else: {item, {:ok, :repeat}}
+              else: {item, {:ok, :repeat, %{}}}
           end)
 
         case for({item, {:error, reason}} <- checked, do: {item.index, reason}) do
           [] ->
-            {:ok, for({item, {:ok, target}} <- checked, do: Map.put(item, :target, target))}
+            {:ok,
+             for(
+               {item, {:ok, target, pins}} <- checked,
+               do: Map.merge(item, %{target: target, pins: pins})
+             )}
 
           failed ->
             {:error, {:widget_requests, failed}}
@@ -573,7 +595,7 @@ defmodule Joseph.Widgets.Requests do
       "from" => from(caller)
     }
 
-    case feed(caller, request) do
+    case feed(caller, request, item.target) do
       {:applied, written, schedule} ->
         {:ok,
          Map.merge(base, %{
@@ -585,14 +607,16 @@ defmodule Joseph.Widgets.Requests do
 
       :ask ->
         {:ok,
-         Map.merge(base, %{"request" => request, "target" => item.target, "report" => item.report})}
+         base
+         |> Map.merge(%{"request" => request, "target" => item.target, "report" => item.report})
+         |> then(fn p -> if item.pins == %{}, do: p, else: Map.put(p, "pins", item.pins) end)}
 
       {:error, _reason} = error ->
         error
     end
   end
 
-  defp feed(caller, %{"op" => op} = request) when op in ["set_data", "append_data"] do
+  defp feed(caller, %{"op" => op} = request, target) when op in ["set_data", "append_data"] do
     case feeder(caller) do
       {:ok, schedule, version} ->
         # All of it again under the widgets' lock, as the write is made.
@@ -604,11 +628,15 @@ defmodule Joseph.Widgets.Requests do
           end
         end
 
-        case run(request,
-               updated_by: "schedule #{schedule}",
-               min_interval: true,
-               only_if: still?,
-               image_scope: {:task, caller.id}
+        # To the widget the check found, as a decision is.
+        case run(
+               request,
+               [
+                 updated_by: "schedule #{schedule}",
+                 min_interval: true,
+                 only_if: still?,
+                 image_scope: {:task, caller.id}
+               ] ++ if(target, do: [identity: target], else: [])
              ) do
           {:ok, written} -> {:applied, written, schedule}
           {:error, :not_fed_by} -> :ask
@@ -620,7 +648,7 @@ defmodule Joseph.Widgets.Requests do
     end
   end
 
-  defp feed(_caller, _request), do: :ask
+  defp feed(_caller, _request, _target), do: :ask
 
   @doc """
   The schedule whose current run `caller` is, as `{:ok, id, version}`,
@@ -894,14 +922,16 @@ defmodule Joseph.Widgets.Requests do
   defp write(task, payload, request, decision, changes) do
     identity = if payload["target"], do: [identity: payload["target"]], else: []
 
-    with {:ok, written} <-
+    with {:ok, pins} <- pins_for(payload, request),
+         {:ok, written} <-
            run(
              request,
              [
                requested_by: requester(task),
                updated_by: "Joseph, for #{payload["from"]}",
                min_interval: true,
-               image_scope: {:task, task.id}
+               image_scope: {:task, task.id},
+               image_pins: pins
              ] ++ identity
            ) do
       {:ok,
@@ -919,6 +949,42 @@ defmodule Joseph.Widgets.Requests do
          if payload["op"] == "delete", do: Map.put(r, "moved_to", written), else: r
        end)}
     end
+  end
+
+  # The SHA-256 each picture of the task's must still have: those the
+  # check pinned. A picture Joseph's edit names afresh is Joseph's choice,
+  # read as it is now. A request kept before pictures were pinned is
+  # refused, never applied unpinned.
+  defp pins_for(payload, request) do
+    stored = payload["request"]["images"] || %{}
+    pins = payload["pins"] || %{}
+
+    {pinned, problems} =
+      for {name, source} <- request["images"] || %{},
+          is_binary(source),
+          source == stored[name],
+          reduce: {%{}, []} do
+        {pinned, problems} ->
+          case pins[name] do
+            pin when is_binary(pin) ->
+              {Map.put(pinned, name, pin), problems}
+
+            _ ->
+              {pinned,
+               [
+                 problem(
+                   "/images/#{name}",
+                   "the request was kept before its pictures were pinned to what the task " <>
+                     "sent; ask the task to send it again"
+                 )
+                 | problems
+               ]}
+          end
+      end
+
+    if problems == [],
+      do: {:ok, pinned},
+      else: {:error, {:invalid_data, Enum.reverse(problems)}}
   end
 
   # The request with Joseph's edits, checked again as a whole. The widget

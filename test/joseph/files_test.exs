@@ -195,7 +195,7 @@ defmodule Joseph.FilesTest do
     session: session,
     dir: dir
   } do
-    key = {Files, :proc_fd}
+    key = {Joseph.VerifiedFile, :proc_fd}
     previous = :persistent_term.get(key, nil)
     :persistent_term.put(key, false)
 
