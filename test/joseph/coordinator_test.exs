@@ -226,6 +226,44 @@ defmodule Joseph.CoordinatorTest do
       assert length(notes(session)) == 2
     end
 
+    test "is left alone when a report arrives after Joseph spoke, in the same turn",
+         %{session: session} do
+      Fake.mid_turn(true)
+      {:ok, task} = Joseph.Tasks.start_task(Sessions.get_session(session.id), %{brief: "a"})
+
+      turn(session, "Hi", fn ->
+        {:ok, _} = Joseph.Tasks.notify_user(Sessions.get_session(session.id), "Hello from notify")
+        # The task's report is typed in while the turn goes on.
+        {:ok, _} = Joseph.Tasks.complete_task(task, %{outcome: "done"})
+      end)
+
+      assert notes(session) == [{"Hello from notify", nil}]
+    end
+
+    test "is left alone when the server nudges Joseph after it spoke, in the same turn",
+         %{session: session} do
+      Fake.mid_turn(true)
+
+      turn(session, "Hi", fn ->
+        {:ok, _} = Joseph.Tasks.notify_user(Sessions.get_session(session.id), "Hello from notify")
+        {:ok, _} = Sessions.send_input(session.id, %{body: "Nudge", sender: "server"})
+      end)
+
+      assert notes(session) == [{"Hello from notify", nil}]
+    end
+
+    test "is left alone in a turn a report began when Joseph spoke, and judged afresh next turn",
+         %{session: session} do
+      {:ok, task} = Joseph.Tasks.start_task(Sessions.get_session(session.id), %{brief: "a"})
+      {:ok, _} = Joseph.Tasks.complete_task(task, %{outcome: "done"})
+      {:ok, _} = Joseph.Tasks.notify_user(Sessions.get_session(session.id), "It is done")
+      :ok = Sessions.signal(session.id, "turn_ended", %{"last_assistant_message" => "Summary"})
+      assert notes(session) == [{"It is done", nil}]
+
+      turn(session, "And again", fn -> :ok end)
+      assert notes(session) == [{"It is done", nil}, {"Hello!", "reply"}]
+    end
+
     test "its answer to the server's opening message is not passed on" do
       {:ok, session} = Coordinator.restart()
       :ok = Sessions.signal(session.id, "ready")
