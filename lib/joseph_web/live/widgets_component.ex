@@ -19,7 +19,7 @@ defmodule JosephWeb.WidgetsComponent do
   Opening and closing the overlay both count as a look. The dot is not
   the only sign: the button's label says it too, and a polite live region
   says so once when the dot appears. While the overlay is open, a card
-  that changed since the look before carries an "Updated" chip.
+  that changed since the look before carries a "Changed" chip.
 
   The Arrange button in the overlay's header turns on Arrange mode, where
   each card has buttons to move it up or down, to make it wide (both

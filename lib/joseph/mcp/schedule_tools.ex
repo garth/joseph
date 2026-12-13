@@ -172,15 +172,18 @@ defmodule Joseph.MCP.ScheduleTools do
             type: "string",
             enum: ["skip", "queue", "parallel"],
             description:
-              "What happens when a firing comes and the task from the one before has " <>
-                "not ended. skip (the default) drops the firing."
+              "With new-session: what happens when a firing comes and the task from the " <>
+                "one before has not ended. skip (the default) drops the firing. queue and " <>
+                "parallel both start the task through the delegation policy, which may " <>
+                "make it wait."
           },
           missed: %{
             type: "string",
             enum: ["skip", "run-once", "run-all"],
             description:
               "What happens to firings that came while the server was not running. " <>
-                "run-once (the default) fires once when it is back."
+                "run-once (the default) fires once when it is back, run-all fires once " <>
+                "for each, and skip drops them."
           },
           report: %{
             type: "string",

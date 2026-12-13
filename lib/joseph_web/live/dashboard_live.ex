@@ -1728,8 +1728,9 @@ defmodule JosephWeb.DashboardLive do
   # how many tasks there are that are not archived, and how many of those
   # wait for someone, for input or because they stopped without a report
   # or went quiet. The last is the marker on the button that opens the
-  # tasks panel. The ones that wait and are not on this page are listed
-  # above it, and while searching only those the search finds.
+  # tasks panel. The ones that wait and are not on this page are counted in
+  # the notice above the list, and while searching only those the search
+  # finds.
   defp count_tasks(socket, listed) do
     summary = Tasks.summary()
 
