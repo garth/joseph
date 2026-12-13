@@ -67,6 +67,13 @@ yet), and photographs them alone in the overlay, light and dark, on a desktop
 and a phone, as `widgets-images-*`. It fails if a picture does not load or
 runs past its card. Those pictures are not in the README either.
 
+`run.sh bars` seeds four widgets with a bars node, nutrients off pace with
+no bars, two, five (one past the scale) and the five stood up, and
+photographs them alone in the overlay, light and dark, on a desktop and a
+phone, as `widgets-bars-*`, with each card on its own as
+`widgets-bars-<label>-<id>`. It fails if a track or a label runs past its
+card. Those pictures are not in the README.
+
 `run.sh topics` photographs the topic picker open, the conversation
 filtered by a topic and the dot on the topic button (a message sent from
 another page in All topics, which has no topic yet), light and dark, on a
