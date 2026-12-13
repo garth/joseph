@@ -420,7 +420,9 @@ defmodule Joseph.MCP.WidgetTools do
            "colour. A body has at most #{Widgets.limits()[:max_nodes]} nodes, " <>
            "#{Widgets.limits()[:max_depth]} levels deep. Formats: number (with decimals), " <>
            "integer, percent (a fraction: 0.42 is 42%), duration (seconds), bytes and " <>
-           "currency (with an ISO code in currency).",
+           "currency (with an ISO code in currency). A widget with stale_after shows as " <>
+           "stale once its data is older than that, and you get one widget_stale report " <>
+           "until new data arrives.",
        examples: examples()
      }}
   end
@@ -858,6 +860,59 @@ defmodule Joseph.MCP.WidgetTools do
           }
         },
         values: %{"eaten" => 1785, "target" => 1830, "standard" => 2424}
+      },
+      %{
+        about:
+          "Meals logged as they are eaten, one point each, drawn as daily totals over two " <>
+            "weeks against the daily target, with today's total as a ring",
+        id: "meals",
+        spec: %{
+          "title" => "Meals",
+          "icon" => "hero-cake",
+          "size" => "full",
+          "tz" => "Europe/London",
+          "stale_after" => "1d",
+          "data" => %{
+            "values" => %{"today" => "number", "target" => "number"},
+            "series" => %{"meals" => %{"unit" => "kcal", "label" => "Calories"}}
+          },
+          "body" => %{
+            "type" => "row",
+            "children" => [
+              %{
+                "type" => "progress",
+                "style" => "ring",
+                "label" => "Today",
+                "value" => %{"$value" => "today"},
+                "max" => %{"$value" => "target"},
+                "format" => "integer",
+                "unit" => "kcal",
+                "segments" => [
+                  %{"to" => %{"$value" => "target"}, "tone" => "ok"},
+                  %{"tone" => "bad"}
+                ]
+              },
+              %{
+                "type" => "chart",
+                "kind" => "bar",
+                "label" => "Calories a day",
+                "window" => "14d",
+                "bucket" => %{"every" => "1d", "op" => "sum"},
+                "format" => "integer",
+                "series" => [%{"series" => "meals"}],
+                "reference" => [%{"value" => %{"$value" => "target"}, "label" => "Target"}]
+              }
+            ]
+          }
+        },
+        values: %{"today" => 1420, "target" => 2100},
+        series: %{
+          "meals" => [
+            %{"t" => "2026-12-11T08:10:00Z", "v" => 420},
+            %{"t" => "2026-12-11T12:45:00Z", "v" => 650},
+            %{"t" => "2026-12-11T19:30:00Z", "v" => 880}
+          ]
+        }
       },
       %{
         about: "Whether CI is green, with the open pull requests as Markdown links",
