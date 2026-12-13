@@ -1,0 +1,613 @@
+defmodule Joseph.Topics do
+  @moduledoc """
+  Topics: the threads of one conversation with Joseph, which the web app
+  filters the conversation by (`docs/topic-filter-plan.md`).
+
+  A topic is a name inside one conversation (one of Joseph's sessions).
+  A reset starts a new session, so it starts with no topics, and nothing
+  carries over. Names are matched without regard to case (`key/1`), so a
+  topic keeps the spelling it was first written with. There is no
+  lifecycle: topics are never renamed, merged or archived. The caps are
+  `max_name/0` characters for a name, `max_per_message/0` topics on a
+  message and `max_per_conversation/0` in a conversation, and a name in
+  which `Joseph.Secrets.secret?/2` finds a secret is refused.
+
+  ## Filing
+
+  Every message of Joseph's has at least one topic: the ones it names in
+  `notify_user`, or else the topics of the tasks it names, or of the user
+  messages it answers, or else `default/0` (`for_notify/3`). A message
+  from the user gets its topics later, since classifying it may take a
+  while: from the view it was sent in, from Joseph's answer (each
+  `user_notified` records the user messages it `answers`, and files them
+  under its own topics), from a reaction of Joseph's, and, when nothing
+  has filed it within `grace/0`, from `settle/1`, which files it under
+  `default/0`.
+
+  Each filing has a `source`, and a stronger source replaces the weaker
+  tags of a message while a weaker one never replaces a stronger
+  (`rank/1`). Tags of the same strength add up, to the cap.
+
+  ## The projection
+
+  The rows in `message_topics` and `topics` are a projection of the log
+  of Joseph's session. Each event that files a message carries what it
+  files, and the session server writes the rows in the same transaction
+  as the event (`project/1`). So a conversation that has ended, which
+  takes no events, takes no topics either, and `rebuild/1` writes a
+  conversation's rows again from its log. The events are `user_notified`
+  (`topics` and `answers`), `reacted_to_user` (`topics` and
+  `topics_source`), `input_queued` from the user (`topic`, when it was
+  sent in a topic view) and `topics_set` (`files`, each with `seq`,
+  `topics` and `source`).
+
+  A task's topics are kept by name in `task_topics`, since a task can
+  outlive the conversation that started it.
+  """
+
+  import Ecto.Query
+
+  alias Joseph.Repo
+  alias Joseph.Sessions
+  alias Joseph.Sessions.{Event, Session}
+  alias Joseph.Topics.{MessageTopic, TaskTopic, Topic}
+
+  @max_name 40
+  @max_per_message 3
+  @max_per_conversation 50
+  @default "General"
+  @grace :timer.minutes(2)
+  # How far back `settle/1` looks for user messages nothing has filed.
+  @settle_window :timer.hours(1)
+
+  @sources ~w(default classifier view joseph user)
+
+  @doc "The most characters a topic's name may have."
+  def max_name, do: @max_name
+
+  @doc "The most topics one message may be filed under."
+  def max_per_message, do: @max_per_message
+
+  @doc "The most topics one conversation may have."
+  def max_per_conversation, do: @max_per_conversation
+
+  @doc "The topic of a message nothing else files."
+  def default, do: @default
+
+  @doc "How long a user message may wait for a topic before `settle/1` files it."
+  def grace, do: Application.get_env(:joseph, :topic_grace, @grace)
+
+  @doc "The sources a filing can have, weakest first."
+  def sources, do: @sources
+
+  @doc "How strong a source is: a stronger one replaces the weaker tags of a message."
+  def rank(source), do: Enum.find_index(@sources, &(&1 == source)) || -1
+
+  @doc "What makes two names one topic: the name folded for case."
+  def key(name), do: name |> :string.casefold() |> to_string()
+
+  @doc """
+  Puts a name in its stored form: trimmed, with each run of white space
+  made one space. Returns `{:ok, name}` or `{:error, reason}`, where the
+  reason is written for Joseph.
+  """
+  def normalise(name) when is_binary(name) do
+    name = name |> String.split() |> Enum.join(" ")
+
+    cond do
+      name == "" ->
+        {:error, "a topic needs a name"}
+
+      String.length(name) > @max_name ->
+        {:error, "the topic #{inspect(name)} is longer than #{@max_name} characters"}
+
+      String.match?(name, ~r/[\p{C}]/u) ->
+        {:error, "the topic #{inspect(name)} holds a control or invisible character"}
+
+      Joseph.Secrets.secret?(name) ->
+        {:error, "a topic's name must not hold anything like a password, token or key"}
+
+      true ->
+        {:ok, name}
+    end
+  end
+
+  def normalise(_name), do: {:error, "each topic must be a string"}
+
+  @doc """
+  Checks a list of names and gives each the spelling it already has in the
+  conversation `session_id`, when it has one. Returns `{:ok, names}`, with
+  repeats taken out, or `{:error, reason}` for a name that is not allowed,
+  more than `max_per_message/0` names, or new names that would take the
+  conversation past `max_per_conversation/0`.
+  """
+  def resolve(session_id, names) when is_list(names) do
+    with {:ok, names} <- normalise_all(names),
+         :ok <- check_count(names) do
+      existing = names_by_key(session_id)
+      resolved = Enum.map(names, &Map.get(existing, key(&1), &1))
+      new = Enum.count(names, &(not Map.has_key?(existing, key(&1))))
+
+      if new > 0 and map_size(existing) + new > @max_per_conversation do
+        {:error,
+         "this conversation already has #{map_size(existing)} topics, and a conversation has " <>
+           "#{@max_per_conversation} at most. Use one of these: " <>
+           Enum.join(Enum.sort(Map.values(existing)), ", ")}
+      else
+        {:ok, resolved}
+      end
+    end
+  end
+
+  def resolve(_session_id, _names), do: {:error, "topics must be a list of names"}
+
+  @doc """
+  Checks names on their own, outside any conversation: `{:ok, names}`
+  with repeats taken out, or `{:error, reason}`.
+  """
+  def check(names) when is_list(names) do
+    with {:ok, names} <- normalise_all(names), :ok <- check_count(names), do: {:ok, names}
+  end
+
+  def check(_names), do: {:error, "topics must be a list of names"}
+
+  defp normalise_all(names) do
+    Enum.reduce_while(names, {:ok, []}, fn name, {:ok, acc} ->
+      case normalise(name) do
+        {:ok, name} -> {:cont, {:ok, acc ++ [name]}}
+        error -> {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, names} -> {:ok, Enum.uniq_by(names, &key/1)}
+      error -> error
+    end
+  end
+
+  defp check_count(names) do
+    if length(names) > @max_per_message,
+      do: {:error, "a message has #{@max_per_message} topics at most"},
+      else: :ok
+  end
+
+  defp names_by_key(session_id) do
+    Repo.all(from t in Topic, where: t.session_id == ^session_id, select: {t.key, t.name})
+    |> Map.new()
+  end
+
+  ## What Joseph's messages and reactions are filed under
+
+  @doc """
+  The topics and the answered user messages of a message Joseph sends:
+  `{:ok, names, answers}` or `{:error, reason}`. `names` is what Joseph
+  gave, or when it gave none (`nil` or an empty list), the topics of the
+  tasks `task_ids` names, else those of the user messages it answers,
+  else `default/0`. `answers` is `answered/1`.
+  """
+  def for_notify(%Session{id: id}, names, task_ids) do
+    answers = answered(id)
+
+    case names do
+      [_ | _] ->
+        with {:ok, names} <- resolve(id, names), do: {:ok, names, answers}
+
+      _none ->
+        {:ok, fallback(id, task_ids, answers), answers}
+    end
+  end
+
+  defp fallback(id, task_ids, answers) do
+    inferred =
+      case task_names(task_ids || []) do
+        [] -> id |> of_messages(answers) |> Map.values() |> List.flatten() |> Enum.map(& &1.name)
+        names -> names
+      end
+      |> Enum.uniq_by(&key/1)
+      |> Enum.take(@max_per_message)
+
+    case inferred != [] and resolve(id, inferred) do
+      {:ok, names} -> names
+      _none_or_error -> [@default]
+    end
+  end
+
+  @doc """
+  What a reaction of Joseph's on the user's message `seq` files it under:
+  `{:ok, %{topics: names, topics_source: source}}`, `{:ok, %{}}` when it
+  files nothing, or `{:error, reason}`. With `names` the message goes
+  under them as Joseph's. Without, a message that has no topic yet takes
+  the topics of Joseph's latest message, or `default/0`, as a default.
+  """
+  def for_reaction(%Session{id: id}, seq, names) do
+    case names do
+      [_ | _] ->
+        with {:ok, names} <- resolve(id, names),
+             do: {:ok, %{topics: names, topics_source: "joseph"}}
+
+      _none ->
+        if Repo.exists?(from m in MessageTopic, where: m.session_id == ^id and m.seq == ^seq),
+          do: {:ok, %{}},
+          else: {:ok, %{topics: latest_of_joseph(id) || [@default], topics_source: "default"}}
+    end
+  end
+
+  defp latest_of_joseph(id) do
+    Repo.one(
+      from e in Event,
+        where: e.session_id == ^id and e.type == "user_notified",
+        order_by: [desc: e.seq],
+        limit: 1,
+        select: e.payload
+    )
+    |> case do
+      %{"topics" => [_ | _] = names} -> names
+      _ -> nil
+    end
+  end
+
+  @doc """
+  The user messages a message Joseph sends now answers, as the `seq` of
+  each one's `input_queued` event. They are the user's messages of the
+  current turn: the one that began it, when the user sent it, and those
+  the user typed into it while it ran. Of those, the ones that reached
+  the agent after Joseph's previous message are meant, or all of them
+  when none did, since Joseph may answer one message in several. A
+  reaction the user chose is an answer and no message, so it is left out.
+  """
+  def answered(session_id) do
+    inputs =
+      Repo.all(
+        from e in Event,
+          where: e.session_id == ^session_id and e.type in ["input_delivered", "input_sent"],
+          order_by: [desc: e.seq],
+          limit: 50,
+          select: {e.seq, e.type, e.sender, e.payload}
+      )
+
+    # The turn began with the newest input the agent took up while idle.
+    {in_turn, began} =
+      Enum.split_while(inputs, fn {_seq, type, _sender, payload} ->
+        not (type == "input_delivered" and payload["reason"] == nil)
+      end)
+
+    typed_in =
+      for {seq, "input_sent", "user", payload} <- Enum.reverse(in_turn),
+          payload["reason"] == nil,
+          do: {seq, payload["input_seq"]}
+
+    started =
+      case began do
+        [{seq, _type, "user", payload} | _] -> [{seq, payload["input_seq"]}]
+        _ -> []
+      end
+
+    turn = started ++ typed_in
+    last = last_notified(session_id)
+
+    turn
+    |> Enum.filter(fn {seq, _input_seq} -> seq > last end)
+    |> case do
+      [] -> turn
+      fresh -> fresh
+    end
+    |> Enum.map(&elem(&1, 1))
+    |> Enum.filter(&is_integer/1)
+    |> then(&queued_events(session_id, &1))
+  end
+
+  defp last_notified(session_id) do
+    Repo.one(
+      from e in Event,
+        where: e.session_id == ^session_id and e.type == "user_notified",
+        select: max(e.seq)
+    ) || 0
+  end
+
+  defp queued_events(_session_id, []), do: []
+
+  defp queued_events(session_id, input_seqs) do
+    Repo.all(
+      from e in Event,
+        where:
+          e.session_id == ^session_id and e.type == "input_queued" and e.sender == "user" and
+            fragment("json_extract(?, '$.input_seq')", e.payload) in ^input_seqs,
+        order_by: e.seq,
+        select: {e.seq, e.payload}
+    )
+    |> Enum.reject(fn {_seq, payload} -> payload["reaction"] end)
+    |> Enum.map(&elem(&1, 0))
+  end
+
+  ## Tasks
+
+  @doc "The names of the topics of the tasks `task_ids`, in the order given."
+  def task_names(task_ids) when is_list(task_ids) do
+    rows =
+      Repo.all(
+        from t in TaskTopic,
+          where: t.session_id in ^task_ids,
+          order_by: [asc: t.inserted_at, asc: t.key],
+          select: {t.session_id, t.name}
+      )
+
+    task_ids
+    |> Enum.flat_map(fn id -> for {^id, name} <- rows, do: name end)
+    |> Enum.uniq_by(&key/1)
+  end
+
+  @doc "The names of a task's topics."
+  def of_task(task_id), do: task_names([task_id])
+
+  @doc """
+  Gives the task `task_id` the topics `names`, beside any it has. Names
+  that are not allowed are left out.
+  """
+  def tag_task(task_id, names) when is_list(names) do
+    now = DateTime.utc_now()
+
+    rows =
+      for name <- names, {:ok, name} <- [normalise(name)] do
+        %{session_id: task_id, name: name, key: key(name), inserted_at: now}
+      end
+      |> Enum.uniq_by(& &1.key)
+
+    Repo.insert_all(TaskTopic, rows, on_conflict: :nothing)
+    :ok
+  end
+
+  @doc """
+  The topics a task started by Joseph now takes when `start_task` names
+  none: those of the user messages the turn answers.
+  """
+  def inherited(%Session{id: id}) do
+    id
+    |> of_messages(answered(id))
+    |> Map.values()
+    |> List.flatten()
+    |> Enum.map(& &1.name)
+    |> Enum.uniq_by(&key/1)
+    |> Enum.take(@max_per_message)
+  end
+
+  ## Reading
+
+  @doc """
+  The topics of the conversation `session_id`, the most recently used
+  first, each as `%{id, name, count, last_seq}`: `count` is how many
+  messages are filed under it and `last_seq` the newest of them.
+  """
+  def list(session_id) do
+    Repo.all(
+      from t in Topic,
+        left_join: m in MessageTopic,
+        on: m.topic_id == t.id,
+        where: t.session_id == ^session_id,
+        group_by: t.id,
+        order_by: [desc: max(m.seq), desc: t.id],
+        select: %{id: t.id, name: t.name, count: count(m.seq), last_seq: max(m.seq)}
+    )
+  end
+
+  @doc "The topic `id` of the conversation `session_id`, or `nil`."
+  def get(session_id, id) when is_integer(id),
+    do: Repo.get_by(Topic, id: id, session_id: session_id)
+
+  def get(_session_id, _id), do: nil
+
+  @doc """
+  The topics of the messages `seqs` of the conversation `session_id`, as a
+  map from each `seq` that has any to a list of `%{id, name, source}`.
+  """
+  def of_messages(_session_id, []), do: %{}
+
+  def of_messages(session_id, seqs) when is_list(seqs) do
+    Repo.all(
+      from m in MessageTopic,
+        join: t in Topic,
+        on: t.id == m.topic_id,
+        where: m.session_id == ^session_id and m.seq in ^seqs,
+        order_by: [asc: m.seq, asc: m.inserted_at, asc: t.id],
+        select: {m.seq, %{id: t.id, name: t.name, source: m.source}}
+    )
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+  end
+
+  @doc "Every filed message of the conversation, as `of_messages/2` gives them."
+  def of_conversation(session_id) do
+    Repo.all(
+      from m in MessageTopic,
+        join: t in Topic,
+        on: t.id == m.topic_id,
+        where: m.session_id == ^session_id,
+        order_by: [asc: m.seq, asc: m.inserted_at, asc: t.id],
+        select: {m.seq, %{id: t.id, name: t.name, source: m.source}}
+    )
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+  end
+
+  ## The projection
+
+  @doc """
+  Writes the topic rows an event of Joseph's session files, in the
+  caller's transaction. The session server calls it for each event of a
+  session of kind `coordinator` as it inserts it. An event that files
+  nothing changes nothing, and names that are not allowed are passed over
+  rather than raised on, since a raise here would undo the event.
+  """
+  def project(%Event{type: "user_notified", session_id: id, seq: seq, payload: payload}) do
+    names = strings(payload["topics"])
+
+    if names != [] do
+      file(id, seq, names, "joseph")
+
+      for answer <- payload["answers"] || [],
+          is_integer(answer),
+          do: file(id, answer, names, "joseph")
+
+      # A task the message names that has no topics yet takes the message's.
+      for task_id <- strings(payload["tasks"]), of_task(task_id) == [] do
+        tag_task(task_id, names)
+      end
+    end
+
+    :ok
+  end
+
+  def project(%Event{type: "reacted_to_user", session_id: id, payload: payload}) do
+    names = strings(payload["topics"])
+    message = payload["message"]
+    source = if payload["topics_source"] in @sources, do: payload["topics_source"], else: "joseph"
+    if names != [] and is_integer(message), do: file(id, message, names, source)
+    :ok
+  end
+
+  def project(%Event{type: "input_queued", sender: "user", session_id: id, seq: seq} = event) do
+    case event.payload do
+      %{"topic" => topic} when is_binary(topic) -> file(id, seq, [topic], "view")
+      _ -> :ok
+    end
+
+    :ok
+  end
+
+  def project(%Event{type: "topics_set", session_id: id, payload: payload}) do
+    for %{"seq" => seq, "topics" => names} = filing <- List.wrap(payload["files"]),
+        is_integer(seq) do
+      source = if filing["source"] in @sources, do: filing["source"], else: "user"
+      file(id, seq, strings(names), source)
+    end
+
+    :ok
+  end
+
+  def project(_event), do: :ok
+
+  @doc """
+  Writes the topic rows of the conversation `session_id` again from its
+  log, as `project/1` wrote them. Returns `:ok`.
+  """
+  def rebuild(session_id) do
+    Repo.transaction(fn ->
+      Repo.delete_all(from m in MessageTopic, where: m.session_id == ^session_id)
+      Repo.delete_all(from t in Topic, where: t.session_id == ^session_id)
+
+      from(e in Event,
+        where:
+          e.session_id == ^session_id and
+            e.type in ["user_notified", "reacted_to_user", "input_queued", "topics_set"],
+        order_by: e.seq
+      )
+      |> Repo.all()
+      |> Enum.each(&project/1)
+    end)
+
+    :ok
+  end
+
+  # Files message `seq` under `names` as `source`. A stronger source
+  # replaces the weaker tags of the message, a weaker one changes nothing,
+  # and one of the same strength adds to the tags, up to the cap.
+  defp file(session_id, seq, names, source) do
+    names = for name <- names, {:ok, name} <- [normalise(name)], do: name
+    rank = rank(source)
+
+    existing =
+      Repo.all(
+        from m in MessageTopic,
+          where: m.session_id == ^session_id and m.seq == ^seq,
+          select: {m.topic_id, m.source}
+      )
+
+    strongest = existing |> Enum.map(&rank(elem(&1, 1))) |> Enum.max(fn -> -1 end)
+
+    cond do
+      names == [] or rank < strongest ->
+        :ok
+
+      rank > strongest ->
+        Repo.delete_all(
+          from m in MessageTopic, where: m.session_id == ^session_id and m.seq == ^seq
+        )
+
+        insert_tags(session_id, seq, names, source, [])
+
+      true ->
+        insert_tags(session_id, seq, names, source, Enum.map(existing, &elem(&1, 0)))
+    end
+  end
+
+  defp insert_tags(session_id, seq, names, source, kept) do
+    now = DateTime.utc_now()
+    room = @max_per_message - length(kept)
+
+    rows =
+      names
+      |> Enum.map(&topic_id!(session_id, &1))
+      |> Enum.uniq()
+      |> Enum.reject(&(&1 in kept))
+      |> Enum.take(max(room, 0))
+      |> Enum.map(
+        &%{session_id: session_id, seq: seq, topic_id: &1, source: source, inserted_at: now}
+      )
+
+    Repo.insert_all(MessageTopic, rows, on_conflict: :nothing)
+    :ok
+  end
+
+  defp topic_id!(session_id, name) do
+    key = key(name)
+    now = DateTime.utc_now()
+
+    Repo.insert_all(
+      Topic,
+      [%{session_id: session_id, name: name, key: key, inserted_at: now}],
+      on_conflict: :nothing
+    )
+
+    Repo.one!(from t in Topic, where: t.session_id == ^session_id and t.key == ^key, select: t.id)
+  end
+
+  defp strings(list) when is_list(list), do: Enum.filter(list, &is_binary/1)
+  defp strings(_other), do: []
+
+  ## Settling
+
+  @doc """
+  Files under `default/0` each message the user sent to the conversation
+  in use between an hour and `grace/0` before `now` that nothing has filed,
+  with one `topics_set` event. A later filing from Joseph or the user
+  replaces it. Returns the `seq` of each message it filed.
+  """
+  def settle(now \\ DateTime.utc_now()) do
+    case Sessions.coordinator() do
+      nil -> []
+      %Session{id: id} -> settle(id, now)
+    end
+  end
+
+  defp settle(id, now) do
+    until = DateTime.add(now, -grace(), :millisecond)
+    since = DateTime.add(now, -@settle_window, :millisecond)
+
+    seqs =
+      Repo.all(
+        from e in Event,
+          left_join: m in MessageTopic,
+          on: m.session_id == e.session_id and m.seq == e.seq,
+          where:
+            e.session_id == ^id and e.type == "input_queued" and e.sender == "user" and
+              e.inserted_at <= ^until and e.inserted_at >= ^since and is_nil(m.seq) and
+              is_nil(fragment("json_extract(?, '$.reaction')", e.payload)),
+          order_by: e.seq,
+          select: e.seq
+      )
+
+    files = for seq <- seqs, do: %{seq: seq, topics: [@default], source: "default"}
+
+    case files != [] and
+           Sessions.append_event(id, %{type: "topics_set", payload: %{files: files}}) do
+      {:ok, _event} -> seqs
+      _ -> []
+    end
+  end
+end

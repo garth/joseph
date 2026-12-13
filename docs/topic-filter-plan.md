@@ -1,0 +1,116 @@
+# Topic filter: plan
+
+Garth's idea, 13 December 2026: one conversation with Joseph often carries several threads at once, and it gets hard to follow. Each message, the user's and Joseph's, is filed under one or more topics, and a picker beside the Joseph icon in the header filters the conversation to one topic. When the user writes something in a filtered view that seems to belong elsewhere, the app asks whether to clear the filter or switch to the other topic.
+
+Garth's answer to the first draft of this plan: "topics do not need to be tracked or removed. Every message has one or more topics. The topic filter only shows topics in the current joseph session. when resetting the topics are cleared." And on backfill: "only the current conversation needs to be backfilled". This version follows those answers.
+
+## What exists today
+
+- Joseph's messages are `user_notified` events. `notify_user` takes `about` (task IDs, task names, repository or named-workspace names), and the server stores `projects` and `tasks` in the event (`Joseph.Projects.tags/2`), guessing from the turn when `about` is left out.
+- The dashboard colours each message by project and filters the conversation by task (`?task=<id>`). That filter shows only Joseph's messages, because nothing ties the user's messages to a task.
+- The user's messages are `input_queued` events from `user`. Events are append-only.
+- A conversation is one of Joseph's sessions (`sessions.conversation`). A reset starts a new one, and a closed conversation takes no more events.
+- `joseph-llm` runs on this machine: `llama-server` with Qwen3.5-4B (Q4_K_M) on `127.0.0.1:8782`, used by dictation's correction pass. A yes-or-no call with a JSON schema takes about 1 s. It shares one GPU queue with Whisper (`Joseph.Dictation.GPU`), unloads after 15 minutes idle and takes about 2 s to load again. It exists only where dictation's correction backend is `local`.
+
+## Topics belong to one conversation
+
+A topic is a name inside one conversation, the session of Joseph's in use. A reset starts a new session, so it starts with no topics, and nothing carries over. The picker shows only the topics of the conversation in use. Earlier conversations keep their topics as stored rows, since that is simplest, but nothing shows them yet.
+
+There is no lifecycle: no archiving, no renaming or merging, no sweep. The only limits are sane caps: a name is 1 to 40 characters on one line, a message has three topics at most, and a conversation has 50 at most. A name in which `Joseph.Secrets.secret?/2` finds a secret is refused, so a token or a password cannot become a topic name. Names are matched without regard to case (`:string.casefold/1`), so "topic filter" and "Topic filter" are one topic, written as it was first written.
+
+## Data
+
+Three tables (migration `20261228090000`):
+
+- `topics`: `id`, `session_id` (Joseph's session), `name`, `key` (the folded name), `inserted_at`; unique on `(session_id, key)`. The ID goes in the address (`?topic=12`).
+- `message_topics`: `session_id`, `seq` (the message's event: an `input_queued` from the user or a `user_notified`), `topic_id`, `source`, `inserted_at`; unique on `(session_id, seq, topic_id)`.
+- `task_topics`: `session_id` (the task), `name`, `key`, `inserted_at`; unique on `(session_id, key)`. A task keeps names, not topic IDs, because a task can outlive a reset; the names are looked up in the conversation in use when they are needed.
+
+The first two are a projection of Joseph's log. Every event that files a message carries what it files in its payload, and the session server writes the rows in the same transaction as the event (`Joseph.Topics.project/1`, called from the server's `insert_event!` for Joseph's sessions). So a closed conversation, which takes no events, takes no topics either, and `Joseph.Topics.rebuild/1` can write a conversation's rows again from its log. The events:
+
+- `user_notified`: `topics` (the names, as resolved) and `answers` (the `seq` of each user message the message answers).
+- `reacted_to_user`: `topics` when the reaction files the message it is on.
+- `input_queued` from the user: `topic` when it was sent in a topic view (phase 2).
+- `topics_set`: the user's choice in the drift prompt, or Joseph's backfill (phases 3 and 4).
+
+`source` says where a topic came from, strongest first: `user` (the user chose it), `joseph` (Joseph named it), then `view` (sent while that topic was the filter), `classifier` (the local model's guess) and `default`. A tag from a stronger source replaces the weaker tags on that message, and a weaker one never replaces a stronger. Tags of the same strength add up, to three: a message that answers two things can be filed under both.
+
+## Every message has a topic
+
+### Joseph's messages
+
+`notify_user` takes `topics`, one to three names. Joseph is told to give them with every message, reusing names it has already used in the conversation (the result of each call, and `list_topics`, give the names as stored). A name it has not used before makes a new topic.
+
+When `topics` is left out, the server fills it in: the topics of the tasks the message names, otherwise the topics of the user message it answers, otherwise "General". So every message of Joseph's has at least one.
+
+### The user's messages
+
+Garth, on the second draft: "message classification can be async, it doesn't harm to add the topic later when it takes time to classify". So a message from the user is shown at once and gains its topics moments later, and the web app redraws it when it does: a filtered view takes it in as soon as it is filed under that topic. Until then it is unfiled, and shows under All topics alone. None of this delays sending or drawing a message.
+
+1. In a filtered view, the message is filed under the topic in view at once (`view`, phase 2). Joseph is told which topic the user was looking at, in a line the server adds to the body, as it adds the list of attachments.
+2. Joseph's answer settles it. Each `user_notified` records `answers`: the user message that began the turn and those the user typed into the turn while it ran (`input_sent`). They are filed under the answer's topics (`joseph`), replacing a `view`, `classifier` or `default` guess. Joseph does nothing extra for this.
+3. `react_to_user` takes `topics` too, for a turn whose whole answer is an emoji. Without it, a message that has no topic yet takes the topics of Joseph's latest message, or "General".
+4. The local model's quick guess (`classifier`, phase 3) files a message sent under All topics before Joseph answers, and feeds the drift check.
+
+5. When nothing has filed a message two minutes after it was sent (Joseph is busy, or its agent failed), `Joseph.Topics.Settle` files it under General (`default`), with a `topics_set` event. It runs every 30 seconds and looks back an hour, so older messages are left for the backfill. Joseph's answer, when it comes, replaces General.
+
+Joseph's answer is what counts. Joseph already reads every message with the whole context, so filing the question with its answer costs a few tokens. The 4B model knows only the topic names and the message, and is absent on a host without dictation. A call to Claude from the server was ruled out: the server has no API key, and `claude -p --model haiku` takes several seconds to start and spends plan usage on every message.
+
+### Tasks
+
+`start_task` takes `topics`. Without it, a task takes the topics of the user messages the turn answers. A `notify_user` that names a task with no topics gives the task the message's topics. A later message about the task, with no `topics` of its own, takes the task's.
+
+Topics and projects are separate: a message keeps its project's colour bar whatever its topics, and no topic is made for a repository.
+
+## The picker and the filter (phase 2)
+
+- Beside the Joseph icon in the header (`#nav-home` in `Layouts.app/1`), on the dashboard alone, through a slot of `Layouts.app/1`. A button that shows "All topics" or the topic's name, with a chevron, opens a list: All topics, then this conversation's topics, most recent first, each with its count of messages. A topic that has had new messages while another was in view has a dot.
+- `?topic=<id>` in the address, with patch navigation, kept together with the page, `archived` and `search` by `tasks_path`. An ID that names no topic of the conversation in use is dropped. A reset clears the filter.
+- Under a topic the conversation shows the user's messages and Joseph's filed under it, the reactions on them, and the compaction markers. A message under two topics shows under each. Each message shows its topics as small chips while a filter is on.
+- Joseph's answer to a message sent in the view stays in the view even when Joseph filed it elsewhere, with its topic chip, because hiding the answer to what you just asked is confusing. The drift prompt then offers the switch.
+- New messages under other topics are counted on the picker button.
+- The task filter and the topic filter are one or the other: choosing a task clears the topic and choosing a topic clears the task.
+- Empty state: "No messages about *name* yet", with a button back to All topics.
+- Phone: below `sm` the button shows the name cut to about 7rem; below 21rem, where the meters drop their labels, it shows a funnel icon (with a dot while a topic is chosen) and the name is in its `aria-label`. The list opens as a sheet over the scrim, like the task sheet.
+- Accessibility: `aria-haspopup="listbox"` and `aria-expanded` on the button; a listbox with `aria-selected`, arrow keys, Home, End and type-ahead; Esc closes it and the focus goes back to the button. A change of filter is read out in `#conversation-filter-status`.
+
+## Drift check (phase 3)
+
+The message is sent at once, filed under the topic in view. Two signals can say it belongs elsewhere:
+
+1. A quick check straight after the send. With the local model (`JOSEPH_LLM_URL` set), the server asks it, through the GPU queue at the priority of dictation's checks, to choose among the conversation's topic names (an enum in the JSON schema), `same` or `other`, with `sure` true or false. The prompt holds the names, the topic in view, its last two messages and the new message, and never leaves the machine. Without the model, a word match does the same more crudely: another topic's name, or a task's, in the message. Skipped for fewer than four words.
+2. Joseph's answer filing the message under topics that leave out the one in view. This is the reliable signal.
+
+Both arrive after the message is on the screen, the quick check within a few seconds and Joseph's answer whenever it comes, so the prompt is attached to the message and can appear late; it never holds up sending. When either fires, a small prompt appears under the user's message: "This sounds like **Garth's calendar**. [Switch to Garth's calendar] [Show all topics] [Keep here]" (or "This doesn't sound like *name*" with the last two). Switch files the message under that topic (`user`, a `topics_set` event) and changes the filter; Keep here files it under the topic in view. It is announced in a status region and does not take the focus. One prompt per message at most and one on screen at a time; the quick check speaks only when the model says `sure` or the match is exact; Keep here quiets the check in that view for 30 minutes on that device; the prompt goes when the user sends again or changes the filter.
+
+`JOSEPH_TOPIC_CLASSIFIER`: `local`, `words` or `off`; `local` when `JOSEPH_LLM_URL` is set and `words` otherwise.
+
+## Backfill (phase 4)
+
+The conversation in use only. A button in the picker, "Sort this conversation into topics", sends Joseph a `topic_backfill` input with the conversation's messages that have no `joseph` or `user` topic, the last 200 at most, each as its `seq`, who wrote it and the first 200 characters of its masked copy (`Joseph.History.Masks`; a message not yet masked is sent as `[not yet checked for secrets]`), in batches of 50. Joseph answers with `tag_messages` (seq to topic names), written as `topics_set` events. About 4,000 to 5,000 tokens a batch. Messages naming tasks that have topics are filed from those first, without Joseph.
+
+## Joseph's instructions
+
+A section beside the one on projects (`Joseph.Coordinator`): a topic is a thread of the conversation the user would want to read on its own (a piece of work, a question, an errand), narrower than a project and possibly wider than one task. Give `notify_user` one to three `topics` with every message, reusing the names already used in this conversation as they are written; make a new one only when the user starts something new, named as the user would name it in two to four words and sentence case. Topics start afresh with each conversation. The user sees the names in the header, so keep secrets and other people's personal details out of them. The user's message takes the topics of your answer. When an emoji is the whole answer, give `react_to_user` its `topics`. Give `start_task` the topics of the work.
+
+## Privacy
+
+Topic names are text the user sees and the server stores, refused when `Joseph.Secrets.secret?/2` finds a secret in them. They are written only by Joseph or the user, never taken from a task's output. The local model's prompt never leaves the machine. Topic names do not go into push notifications.
+
+## Phases
+
+One pull request each against `master`, stacked while they wait for review.
+
+1. The server side: the migration, `Joseph.Topics` (resolve, caps, secret check, projection, rebuild, counts, the General fallback after two minutes), `topics` on `notify_user`, `react_to_user` and `start_task`, `answers` on `user_notified`, task topics, `list_topics`, Joseph's instructions, the design spec. Done when a message gets the topics named, or the fallbacks, and always one; the user messages it answers get them too, replacing weaker guesses; caps and the redaction check refuse with clear errors and nothing sent; a closed conversation takes no topics; rebuild gives the same rows; tests for each and `mix precommit` passes.
+2. The picker and the filter, with `view` filing at send and the line telling Joseph the topic in view. Done when choosing a topic shows only its messages, from both sides, through a reload; a message sent in the view appears in it; messages elsewhere count on the button; keyboard and screen reader as above; screenshots in light and dark on desktop and phone.
+3. The drift check, with the word match and the local model. Done when a message Joseph files elsewhere gets the prompt once; the three choices do what they say; Keep here quiets the view; a model that is down or slow (over 5 s) leaves the word match.
+4. Backfill of the conversation in use. Done when the button files only untagged messages, in batches, and nothing outside the conversation in use.
+
+## Decided
+
+1. Topics belong to the conversation in use; a reset clears them (Garth).
+2. Joseph's answer decides; the local model gives only the quick guess and the drift check.
+3. Joseph's answer to a message sent in a topic view stays visible there, with a chip.
+4. The task filter and the topic filter are one or the other.
+5. Backfill of the conversation in use through Joseph, by a button (Garth: only the current conversation).
+6. Every message has a topic; "General" is the default, and there is no "Other" entry (Garth).
