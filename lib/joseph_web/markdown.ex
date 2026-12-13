@@ -461,15 +461,14 @@ defmodule JosephWeb.Markdown do
 
   # Gives each heading its anchor, from its words as GitHub makes them, so
   # that the links a document was written with work. A slug met before
-  # gets `-1`, `-2` and so on.
+  # gets `-1`, `-2` and so on, skipping any taken already, as GitHub's
+  # slugger does: `Part-1`, `Part` and `Part` are `part-1`, `part` and
+  # `part-2`.
   defp anchor_headings(nodes, seen) when is_list(nodes),
     do: Enum.map_reduce(nodes, seen, &anchor_headings/2)
 
   defp anchor_headings({tag, attrs, children, meta}, seen) when tag in @headings do
-    base = children |> plain_text() |> slug()
-    count = Map.get(seen, base, 0)
-    anchor = if count == 0, do: base, else: "#{base}-#{count}"
-    seen = seen |> Map.put(base, count + 1) |> Map.update(anchor, 1, & &1)
+    {anchor, seen} = children |> plain_text() |> slug() |> unique(seen)
     {{tag, attrs, children, Map.put(meta, :anchor, @anchor <> anchor)}, seen}
   end
 
@@ -480,18 +479,36 @@ defmodule JosephWeb.Markdown do
 
   defp anchor_headings(other, seen), do: {other, seen}
 
-  defp first_heading(nodes) do
-    Enum.find_value(nodes, fn
-      {tag, _attrs, children, _meta} when tag in @headings ->
-        case children |> plain_text() |> String.trim() do
-          "" -> nil
-          title -> String.slice(title, 0, 200)
-        end
-
-      _ ->
-        nil
-    end)
+  # `seen` holds every slug given and, for each one met again, the last
+  # number tried after it.
+  defp unique(base, seen) do
+    case Map.fetch(seen, base) do
+      {:ok, count} -> numbered(base, count + 1, seen)
+      :error -> {base, Map.put(seen, base, 0)}
+    end
   end
+
+  defp numbered(base, count, seen) do
+    candidate = "#{base}-#{count}"
+
+    if Map.has_key?(seen, candidate),
+      do: numbered(base, count + 1, seen),
+      else: {candidate, seen |> Map.put(base, count) |> Map.put(candidate, 0)}
+  end
+
+  # The words of the document's first heading, wherever it is: one inside
+  # a quote or a list counts too.
+  defp first_heading(nodes) when is_list(nodes), do: Enum.find_value(nodes, &first_heading/1)
+
+  defp first_heading({tag, _attrs, children, _meta}) when tag in @headings do
+    case children |> plain_text() |> String.trim() do
+      "" -> nil
+      title -> String.slice(title, 0, 200)
+    end
+  end
+
+  defp first_heading({_tag, _attrs, children, _meta}), do: first_heading(children)
+  defp first_heading(_other), do: nil
 
   defp plain_text(nodes) when is_list(nodes), do: Enum.map_join(nodes, &plain_text/1)
   defp plain_text(text) when is_binary(text), do: text
