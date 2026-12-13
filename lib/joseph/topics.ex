@@ -7,7 +7,7 @@ defmodule Joseph.Topics do
   A reset starts a new session, so it starts with no topics, and nothing
   carries over. Names are matched without regard to case (`key/1`), so a
   topic keeps the spelling it was first written with. There is no
-  lifecycle: topics are never renamed, merged or archived. The caps are
+  lifecycle but `rename/3`: topics are never archived. The caps are
   `max_name/0` characters for a name, `max_per_message/0` topics on a
   message and `max_per_conversation/0` in a conversation, and a name in
   which `Joseph.Secrets.secret?/2` finds a secret is refused.
@@ -369,6 +369,62 @@ defmodule Joseph.Topics do
     |> Enum.take(@max_per_message)
   end
 
+  ## Renaming
+
+  @doc """
+  Renames the topic `from` of the conversation `session` to `to`, for
+  Joseph's `rename_topic` tool. Every message filed under `from` is then
+  filed under `to`. When `to` is the name of another topic of the
+  conversation the two are merged: a message filed under both keeps one
+  link, with the stronger source, and `from` is gone. A name that differs
+  from the topic's only in case renames it in place. The change is a
+  `topic_renamed` event, which `project/1` applies, so `rebuild/1` repeats
+  it. Returns `{:ok, %{name, messages, merged}}`, or `{:error, reason}`,
+  written for Joseph.
+  """
+  def rename(%Session{id: id}, from, to) when is_binary(from) and is_binary(to) do
+    existing = Map.new(list(id), &{key(&1.name), &1})
+
+    with {:ok, to} <- normalise(to),
+         {:ok, source} <- known(existing, from),
+         :ok <- different(source, to) do
+      target = Map.get(existing, key(to))
+      name = if target && target.id != source.id, do: target.name, else: to
+
+      payload = %{from: source.name, to: name}
+
+      case Sessions.append_event(id, %{type: "topic_renamed", payload: payload}) do
+        {:ok, _event} ->
+          messages = Enum.find_value(list(id), 0, &(key(&1.name) == key(name) && &1.count))
+
+          {:ok,
+           %{name: name, messages: messages, merged: target != nil and target.id != source.id}}
+
+        {:error, _reason} = error ->
+          error
+      end
+    end
+  end
+
+  def rename(_session, _from, _to), do: {:error, "from and to must be topic names"}
+
+  defp known(existing, from) do
+    case Map.get(existing, from |> String.split() |> Enum.join(" ") |> key()) do
+      nil ->
+        names = existing |> Map.values() |> Enum.map(& &1.name) |> Enum.sort()
+
+        {:error,
+         "this conversation has no topic #{inspect(from)}. Its topics are: " <>
+           if(names == [], do: "none yet", else: Enum.join(names, ", "))}
+
+      topic ->
+        {:ok, topic}
+    end
+  end
+
+  defp different(%{name: name}, name), do: {:error, "from and to are the same topic"}
+  defp different(_source, _to), do: :ok
+
   ## Reading
 
   @doc """
@@ -492,7 +548,99 @@ defmodule Joseph.Topics do
     :ok
   end
 
+  def project(%Event{type: "topic_renamed", session_id: id, payload: payload}) do
+    with %{"from" => from, "to" => to} when is_binary(from) and is_binary(to) <- payload,
+         {:ok, to} <- normalise(to) do
+      rename_rows(id, key(from), to)
+    end
+
+    :ok
+  end
+
   def project(_event), do: :ok
+
+  # Moves the topic with key `from_key` to the name `to`. If another topic
+  # of the conversation already has it, the two merge into that one.
+  defp rename_rows(id, from_key, to) do
+    to_key = key(to)
+    topic = fn k -> Repo.get_by(Topic, session_id: id, key: k) end
+
+    with %Topic{} = source <- topic.(from_key) do
+      case topic.(to_key) do
+        %Topic{id: target_id} when target_id != source.id ->
+          merge_rows(id, source.id, target_id)
+          Repo.delete!(source)
+
+        _ ->
+          source |> Ecto.Changeset.change(name: to, key: to_key) |> Repo.update!()
+      end
+    end
+
+    rename_task_rows(id, from_key, to)
+  end
+
+  defp merge_rows(id, from_id, to_id) do
+    kept =
+      Map.new(
+        Repo.all(
+          from m in MessageTopic,
+            where: m.session_id == ^id and m.topic_id == ^to_id,
+            select: {m.seq, m.source}
+        )
+      )
+
+    for m <-
+          Repo.all(from m in MessageTopic, where: m.session_id == ^id and m.topic_id == ^from_id) do
+      case Map.fetch(kept, m.seq) do
+        {:ok, source} ->
+          if rank(m.source) > rank(source) do
+            Repo.update_all(
+              from(t in MessageTopic,
+                where: t.session_id == ^id and t.seq == ^m.seq and t.topic_id == ^to_id
+              ),
+              set: [source: m.source]
+            )
+          end
+
+          Repo.delete_all(
+            from t in MessageTopic,
+              where: t.session_id == ^id and t.seq == ^m.seq and t.topic_id == ^from_id
+          )
+
+        :error ->
+          Repo.update_all(
+            from(t in MessageTopic,
+              where: t.session_id == ^id and t.seq == ^m.seq and t.topic_id == ^from_id
+            ),
+            set: [topic_id: to_id]
+          )
+      end
+    end
+  end
+
+  # The topics the conversation's tasks were given by name follow the rename.
+  defp rename_task_rows(id, from_key, to) do
+    to_key = key(to)
+
+    rows =
+      Repo.all(
+        from t in TaskTopic,
+          join: s in Session,
+          on: s.id == t.session_id,
+          where: s.parent_id == ^id and t.key == ^from_key,
+          select: t.session_id
+      )
+
+    for task_id <- rows do
+      Repo.delete_all(from t in TaskTopic, where: t.session_id == ^task_id and t.key == ^from_key)
+
+      Repo.insert_all(
+        TaskTopic,
+        [%{session_id: task_id, name: to, key: to_key, inserted_at: DateTime.utc_now()}],
+        on_conflict: :nothing
+      )
+    end
+  end
 
   @doc """
   Writes the topic rows of the conversation `session_id` again from its
@@ -511,7 +659,8 @@ defmodule Joseph.Topics do
               "reacted_to_user",
               "input_queued",
               "topics_set",
-              "topic_guessed"
+              "topic_guessed",
+              "topic_renamed"
             ],
         order_by: e.seq
       )
