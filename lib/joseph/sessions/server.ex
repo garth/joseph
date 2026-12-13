@@ -1077,17 +1077,11 @@ defmodule Joseph.Sessions.Server do
     # An input typed in during the turn counts from when it was typed.
     # The `input_delivered` written for it when the turn ends does not
     # count, and neither does one written when a completion is refused.
-    turn_began =
-      Repo.all(
-        from e in Event,
-          where: e.session_id == ^id and e.type in ["input_delivered", "input_sent"],
-          order_by: [desc: e.seq],
-          limit: 50,
-          select: {e.seq, e.type, e.sender, e.payload}
-      )
-      |> Enum.find(fn {_seq, type, sender, payload} -> turn_start?(type, sender, payload) end)
+    turn_began = find_turn_start(id, nil)
 
     case turn_began do
+      # No input was ever delivered (the search above reads every input
+      # event, so this is certain): the turn answered the opening message.
       nil ->
         true
 
@@ -1101,6 +1095,29 @@ defmodule Joseph.Sessions.Server do
           from e in Event,
             where: e.session_id == ^id and e.type in ^answers and e.seq > ^seq
         )
+    end
+  end
+
+  # The latest event that begins a turn, found by reading the input events
+  # newest first in pages until one qualifies, so any number of mid-turn
+  # inputs (each report writes two) cannot push the start out of view.
+  defp find_turn_start(id, before) do
+    rows =
+      Repo.all(
+        from e in Event,
+          where: e.session_id == ^id and e.type in ["input_delivered", "input_sent"],
+          where: e.seq < ^(before || 9_223_372_036_854_775_807),
+          order_by: [desc: e.seq],
+          limit: 50,
+          select: {e.seq, e.type, e.sender, e.payload}
+      )
+
+    case Enum.find(rows, fn {_seq, type, sender, payload} ->
+           turn_start?(type, sender, payload)
+         end) do
+      nil when length(rows) < 50 -> nil
+      nil -> find_turn_start(id, rows |> List.last() |> elem(0))
+      found -> found
     end
   end
 
