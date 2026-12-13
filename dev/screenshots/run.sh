@@ -68,6 +68,8 @@ if [ "${1:-}" = charts ]; then export WIDGETS_CHARTS=1; fi
 if [ "${1:-}" = images ]; then export WIDGETS_IMAGES=1; fi
 # run.sh paging needs more tasks than one page holds.
 if [ "${1:-}" = paging ]; then export SEED_PAGING=1; fi
+# run.sh pager photographs the pager on the middle of three pages.
+if [ "${1:-}" = pager ]; then export SEED_PAGER=${SEED_PAGER:-blue}; fi
 
 echo "Preparing the database in $SCREENSHOTS_RUN_DIR"
 mix ecto.create --quiet >/dev/null
@@ -83,6 +85,13 @@ mix run "$HERE/seed.exs" >"$SCREENSHOTS_RUN_DIR/seed.log" 2>&1 || {
 # gives it, showing a mock Claude Code screen. With it alive the server
 # keeps the task running when it boots.
 tmux -L joseph-dev new-session -d -s "joseph-$PRICING_ID" -x 140 -y 40 "$HERE/mock-agent.sh"
+
+# run.sh pager seeds running tasks too, each with a terminal of its own.
+if [ -f "$SCREENSHOTS_RUN_DIR/running.txt" ]; then
+  while read -r running_id; do
+    [ -n "$running_id" ] && tmux -L joseph-dev new-session -d -s "joseph-$running_id" -x 140 -y 40 "$HERE/mock-agent.sh"
+  done <"$SCREENSHOTS_RUN_DIR/running.txt"
+fi
 
 echo "Starting the server on port $PORT"
 mix phx.server >"$SCREENSHOTS_RUN_DIR/server.log" 2>&1 &

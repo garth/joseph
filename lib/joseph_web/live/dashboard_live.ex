@@ -721,6 +721,7 @@ defmodule JosephWeb.DashboardLive do
                   }
                   label={pager_label("Previous page, newer tasks", @pager_tones.before)}
                   tone={@pager_tones.before}
+                  dot={:after}
                 >
                   <.icon name="hero-chevron-left-mini" class="size-4" /> Previous
                 </.page_link>
@@ -1217,6 +1218,7 @@ defmodule JosephWeb.DashboardLive do
   attr :to, :any, required: true
   attr :label, :string, required: true
   attr :tone, :atom, default: nil
+  attr :dot, :atom, values: [:before, :after], default: :before
   slot :inner_block, required: true
 
   defp page_link(assigns) do
@@ -1230,8 +1232,9 @@ defmodule JosephWeb.DashboardLive do
       data-tone={@tone}
       class="pager-btn glass-btn min-h-11 min-w-24 gap-1 text-xs"
     >
-      <span :if={@tone} class="pager-dot" aria-hidden="true"></span>
+      <span :if={@tone && @dot == :before} class="pager-dot" aria-hidden="true"></span>
       {render_slot(@inner_block)}
+      <span :if={@tone && @dot == :after} class="pager-dot" aria-hidden="true"></span>
     </.link>
     <span
       :if={!@to}
@@ -1745,9 +1748,9 @@ defmodule JosephWeb.DashboardLive do
 
   # What lies in each direction from this page, for the colour of the
   # Previous and Next buttons: `:paused` when a task that waits for the user
-  # (paused, in the list's own terms) is on any page that way, otherwise
-  # `:running` when an active one is, otherwise nil. Queued tasks count as
-  # neither: they wait for a place, not for the user, and are not running.
+  # or is queued or starting is on any page that way, otherwise `:running`
+  # when a running one is, otherwise nil. This is the rule of the dot on the
+  # phone's tasks button (`Joseph.Tasks.summary/0`), so that the two agree.
   # Only tasks not yet finished are looked at, and the page each is on is
   # worked out as the order puts it: the tasks listed before it, counted.
   @doc false
@@ -1760,7 +1763,7 @@ defmodule JosephWeb.DashboardLive do
       |> Tasks.list_tasks()
       |> Enum.reject(&MapSet.member?(socket.assigns.page_ids, &1.id))
       |> Enum.flat_map(fn session ->
-        tone = tone_of(Sessions.group(session))
+        tone = tone_of(session)
 
         position =
           Tasks.count_tasks(
@@ -1778,9 +1781,14 @@ defmodule JosephWeb.DashboardLive do
     %{before: strongest(tones, :before), after: strongest(tones, :after)}
   end
 
-  defp tone_of(:active), do: :running
-  defp tone_of(:paused), do: :paused
-  defp tone_of(_group), do: nil
+  # The same rule as the dot on the phone's tasks button
+  # (`Joseph.Tasks.summary/0`): a task that needs the user (waiting for
+  # input, or with an `attention`) or is queued or starting is `:paused`,
+  # yellow; one in a turn is `:running`, blue; any other is nil.
+  defp tone_of(%{attention: attention}) when not is_nil(attention), do: :paused
+  defp tone_of(%{status: status}) when status in ~w(waiting_input queued starting), do: :paused
+  defp tone_of(%{status: "running"}), do: :running
+  defp tone_of(_session), do: nil
 
   defp strongest(tones, side) do
     found = for {^side, tone} <- tones, do: tone
