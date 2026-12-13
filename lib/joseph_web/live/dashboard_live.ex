@@ -3,10 +3,14 @@ defmodule JosephWeb.DashboardLive do
   The front page: the conversation with Joseph, what is waiting for the
   user's decision, and the tasks.
 
-  The tasks are listed newest first, twenty to a page, and the database
-  cuts the page out. The page is in the address (`?page=2`, with
-  `archived=1` when archived tasks are shown, and `search=` with the text
-  of a search), so a reload or the back button comes back to it. A task
+  The tasks are listed in groups (Active, Paused, Queued, Finished and
+  Archived), each newest first, twenty to a page, and the database cuts the
+  page out. A group's header closes it or opens it again; a closed group's
+  tasks are not read. Every group is open but Archived. The page is in the
+  address (`?page=2`, with `collapsed=paused+finished` for the groups the
+  user closed, `expanded=archived` for Archived opened, and `search=` with
+  the text of a search), so a reload or the back button comes back to it,
+  and nothing about it is saved on the server. A task
   that waits for someone and is not on the page being read is listed above
   it, so paging hides none of those.
 
@@ -44,6 +48,11 @@ defmodule JosephWeb.DashboardLive do
   alias Joseph.Workspaces.Workspace
   alias JosephWeb.AttachmentUploads
 
+  # The groups of the list by the names the address gives them. Archived
+  # starts closed.
+  @group_names Map.new(Sessions.groups(), &{Atom.to_string(&1), &1})
+  @collapsed_by_default MapSet.new([:archived])
+
   @impl true
   def mount(_params, _session, socket) do
     if connected?(socket), do: Sessions.subscribe_all()
@@ -54,8 +63,9 @@ defmodule JosephWeb.DashboardLive do
       |> assign(:page_title, "Dashboard")
       |> assign(:form, message_form())
       |> assign(:page, nil)
-      |> assign(:show_archived?, false)
-      |> assign(:task_order, Joseph.Preferences.task_order())
+      |> assign(:collapsed, @collapsed_by_default)
+      |> assign(:group_counts, %{})
+      |> assign(:matching_count, 0)
       |> assign(:page_groups, %{})
       |> assign(:pager_tones, %{before: nil, after: nil})
       |> assign(:search, "")
@@ -94,11 +104,11 @@ defmodule JosephWeb.DashboardLive do
   def handle_params(params, _uri, socket) do
     first? = socket.assigns.page == nil
     page = page_number(params["page"])
-    archived? = params["archived"] == "1"
+    collapsed = collapsed_groups(params)
     search = search_text(params["search"])
 
     listing? =
-      first? or page != socket.assigns.page or archived? != socket.assigns.show_archived? or
+      first? or page != socket.assigns.page or collapsed != socket.assigns.collapsed or
         search != socket.assigns.search
 
     was = socket.assigns.filter
@@ -110,7 +120,7 @@ defmodule JosephWeb.DashboardLive do
     socket =
       socket
       |> assign(:page, page)
-      |> assign(:show_archived?, archived?)
+      |> assign(:collapsed, collapsed)
       |> assign_search(search)
       |> assign(:filter, filter)
       |> assign(:topic, topic)
@@ -138,7 +148,13 @@ defmodule JosephWeb.DashboardLive do
       if (params["task"] && !filter) || (params["topic"] && !topic),
         do:
           push_patch(socket,
-            to: tasks_path(socket.assigns.page, archived?, search, conv_filter(socket.assigns)),
+            to:
+              tasks_path(
+                socket.assigns.page,
+                collapsed,
+                search,
+                conv_filter(socket.assigns)
+              ),
             replace: true
           ),
         else: socket
@@ -305,8 +321,8 @@ defmodule JosephWeb.DashboardLive do
         task={@filter}
         topics={@topics}
         unread={@unread_topics}
-        all_path={tasks_path(@page, @show_archived?, @search)}
-        topic_path={&tasks_path(@page, @show_archived?, @search, {:topic, &1})}
+        all_path={tasks_path(@page, @collapsed, @search)}
+        topic_path={&tasks_path(@page, @collapsed, @search, {:topic, &1})}
       />
       <div
         id="dashboard"
@@ -355,7 +371,7 @@ defmodule JosephWeb.DashboardLive do
                 title={settings_label(@coordinator)}
                 class="ml-1 min-w-0 shrink-[1000] truncate text-xs text-ink-faint"
               >
-                {short_settings_label(@coordinator)}
+                {model_label(@coordinator)}
               </span>
               <button
                 :if={@coordinator}
@@ -387,7 +403,7 @@ defmodule JosephWeb.DashboardLive do
               :if={@filter}
               filter={@filter}
               hidden_count={@hidden_count}
-              clear_path={tasks_path(@page, @show_archived?, @search)}
+              clear_path={tasks_path(@page, @collapsed, @search)}
             />
           </div>
           <%!-- Read out when the filter changes. --%>
@@ -423,7 +439,7 @@ defmodule JosephWeb.DashboardLive do
                     </p>
                     <.link
                       id="messages-empty-topic-clear"
-                      patch={tasks_path(@page, @show_archived?, @search)}
+                      patch={tasks_path(@page, @collapsed, @search)}
                       phx-click={JS.focus(to: "#messages")}
                       class="glass-btn mt-1 min-h-11 text-xs text-primary"
                     >
@@ -445,7 +461,7 @@ defmodule JosephWeb.DashboardLive do
                     </p>
                     <.link
                       id="messages-empty-clear"
-                      patch={tasks_path(@page, @show_archived?, @search)}
+                      patch={tasks_path(@page, @collapsed, @search)}
                       phx-click={JS.focus(to: "#messages")}
                       class="glass-btn mt-1 min-h-11 text-xs text-primary"
                     >
@@ -713,47 +729,6 @@ defmodule JosephWeb.DashboardLive do
                     />
                   </div>
                 </div>
-                <%!-- Icon only, to leave room for the order button. The label is
-                for screen readers and the tooltip. A pressed button is also
-                drawn with a ring, so the state is not colour alone. --%>
-                <.link
-                  id="toggle-archived"
-                  patch={tasks_path(1, not @show_archived?, @search, conv_filter(assigns))}
-                  aria-label={
-                    if @show_archived?, do: "Hide archived tasks", else: "Show archived tasks"
-                  }
-                  title={if @show_archived?, do: "Hide archived tasks", else: "Show archived tasks"}
-                  class={[
-                    "glass-btn glass-btn-quiet glass-btn-icon shrink-0",
-                    @show_archived? && "bg-fill text-primary ring-2 ring-inset ring-primary"
-                  ]}
-                >
-                  <.icon
-                    name={if @show_archived?, do: "hero-archive-box-solid", else: "hero-archive-box"}
-                    class="size-5"
-                  />
-                </.link>
-                <%!-- Newest first, or grouped as active, paused and finished.
-                One choice for every device. --%>
-                <button
-                  type="button"
-                  id="toggle-order"
-                  phx-click="set_task_order"
-                  phx-value-order={if @task_order == :status, do: "time", else: "status"}
-                  aria-pressed={to_string(@task_order == :status)}
-                  aria-label="Group tasks by status"
-                  title={
-                    if @task_order == :status,
-                      do: "Grouped by status; press to order by time",
-                      else: "Ordered by time; press to group by status"
-                  }
-                  class={[
-                    "glass-btn glass-btn-quiet glass-btn-icon shrink-0",
-                    @task_order == :status && "bg-fill text-primary ring-2 ring-inset ring-primary"
-                  ]}
-                >
-                  <.icon name="hero-queue-list" class="size-5" />
-                </button>
                 <button
                   type="button"
                   id="tasks-close"
@@ -779,7 +754,7 @@ defmodule JosephWeb.DashboardLive do
               <.link
                 :if={@new_count > 0}
                 id="tasks-new"
-                patch={tasks_path(1, @show_archived?, @search, conv_filter(assigns))}
+                patch={tasks_path(1, @collapsed, @search, conv_filter(assigns))}
                 class="glass-btn glass-btn-primary flex min-h-10 w-full text-xs"
               >
                 <.icon name="hero-arrow-up-mini" class="size-4" />
@@ -791,10 +766,10 @@ defmodule JosephWeb.DashboardLive do
               </p>
               <%!-- What a search found, read out as it changes. --%>
               <p id="tasks-search-status" role="status" class="sr-only">
-                {search_status(@search, @listed_count)}
+                {search_status(@search, @matching_count)}
               </p>
               <p
-                :if={@search != "" and @listed_count == 0}
+                :if={@search != "" and @matching_count == 0}
                 id="tasks-no-match"
                 class="glass glass-card glass-solid p-6 text-center text-sm break-words text-ink-muted"
               >
@@ -818,9 +793,27 @@ defmodule JosephWeb.DashboardLive do
                   <h3
                     :if={Map.has_key?(item, :heading)}
                     id={id}
-                    class="glass-strip normal-case tracking-normal"
+                    class={["glass-strip p-0 normal-case tracking-normal", group_tone(item.heading)]}
                   >
-                    {group_title(item.heading)}
+                    <%!-- The whole header is the button. --%>
+                    <button
+                      type="button"
+                      id={"#{id}-toggle"}
+                      phx-click="toggle_group"
+                      phx-value-group={item.heading}
+                      aria-expanded={to_string(not item.collapsed?)}
+                      aria-controls="tasks"
+                      class="flex min-h-9 w-full items-center justify-between gap-2 rounded-[inherit] pr-3 pl-[0.8rem] text-left focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary"
+                    >
+                      <span>
+                        {group_title(item.heading)}
+                        <span class="tabular-nums" id={"#{id}-count"}>{item.count}</span>
+                      </span>
+                      <.icon
+                        name="hero-chevron-down-mini"
+                        class={"size-4 shrink-0 transition-transform " <> if(item.collapsed?, do: "-rotate-90", else: "")}
+                      />
+                    </button>
                   </h3>
                   <.task_card :if={Map.has_key?(item, :session)} id={id} task={item} />
                 <% end %>
@@ -847,7 +840,12 @@ defmodule JosephWeb.DashboardLive do
                   id="tasks-previous"
                   to={
                     @page > 1 &&
-                      tasks_path(@page - 1, @show_archived?, @search, conv_filter(assigns))
+                      tasks_path(
+                        @page - 1,
+                        @collapsed,
+                        @search,
+                        conv_filter(assigns)
+                      )
                   }
                   label={pager_label("Previous page, newer tasks", @pager_tones.before)}
                   tone={@pager_tones.before}
@@ -865,7 +863,12 @@ defmodule JosephWeb.DashboardLive do
                   id="tasks-next"
                   to={
                     @page < @page_count &&
-                      tasks_path(@page + 1, @show_archived?, @search, conv_filter(assigns))
+                      tasks_path(
+                        @page + 1,
+                        @collapsed,
+                        @search,
+                        conv_filter(assigns)
+                      )
                   }
                   label={pager_label("Next page, older tasks", @pager_tones.after)}
                   tone={@pager_tones.after}
@@ -1051,7 +1054,7 @@ defmodule JosephWeb.DashboardLive do
       title={@text}
       phx-click={toggle_topics()}
       class={[
-        "glass-btn glass-btn-quiet relative mr-1 inline-flex min-h-9 min-w-0 max-w-[9rem] items-center gap-1 rounded-full px-2.5 text-xs font-medium sm:max-w-[16rem]",
+        "glass-btn glass-btn-quiet relative mr-1 inline-flex min-h-9 min-w-0 max-w-[9rem] shrink-0 items-center gap-1 rounded-full px-2.5 text-xs font-medium sm:max-w-[16rem]",
         @filtered? && "text-primary"
       ]}
     >
@@ -1604,31 +1607,25 @@ defmodule JosephWeb.DashboardLive do
   @impl true
   # The browser sends the text of the box and clears it once it has the
   # answer, so the text is in the database before it leaves the box.
-  # The choice between the newest first and the groups by status is the
-  # user's, kept for every device, and starts the list again at its first
-  # page.
-  def handle_event("set_task_order", %{"order" => order}, socket)
-      when order in ["time", "status"] do
-    order = if order == "status", do: :status, else: :time
-    Joseph.Preferences.put_task_order(order)
+  # A group of tasks is opened or closed by its header. The choice is in the
+  # address alone (`tasks_path/4`), so it is the device's, and the list
+  # starts again at its first page.
+  def handle_event("toggle_group", %{"group" => name}, socket) do
+    case Map.fetch(@group_names, name) do
+      {:ok, group} ->
+        collapsed =
+          if MapSet.member?(socket.assigns.collapsed, group),
+            do: MapSet.delete(socket.assigns.collapsed, group),
+            else: MapSet.put(socket.assigns.collapsed, group)
 
-    socket =
-      socket
-      |> assign(:task_order, order)
-      |> assign(:page, 1)
-      |> load_tasks()
-      |> assign(:task_action_status, order_status(order))
-      |> push_patch(
-        to:
-          tasks_path(
-            1,
-            socket.assigns.show_archived?,
-            socket.assigns.search,
-            conv_filter(socket.assigns)
-          )
-      )
+        {:noreply,
+         push_patch(socket,
+           to: tasks_path(1, collapsed, socket.assigns.search, conv_filter(socket.assigns))
+         )}
 
-    {:noreply, socket}
+      :error ->
+        {:noreply, socket}
+    end
   end
 
   def handle_event("stash_draft", %{"body" => body}, socket) when is_binary(body) do
@@ -1720,19 +1717,19 @@ defmodule JosephWeb.DashboardLive do
       ) do
     %{drift: drift, coordinator: coordinator} = socket.assigns
     Topics.choose(coordinator.id, drift.seq, to.name, socket.assigns.current_device.id)
-    %{page: page, show_archived?: archived?, search: search} = socket.assigns
+    %{page: page, collapsed: collapsed, search: search} = socket.assigns
 
     {:noreply,
      socket
      |> assign(:drift, nil)
-     |> push_patch(to: tasks_path(page, archived?, search, {:topic, to.id}))}
+     |> push_patch(to: tasks_path(page, collapsed, search, {:topic, to.id}))}
   end
 
   def handle_event("drift_all", _params, socket) do
-    %{page: page, show_archived?: archived?, search: search} = socket.assigns
+    %{page: page, collapsed: collapsed, search: search} = socket.assigns
 
     {:noreply,
-     socket |> assign(:drift, nil) |> push_patch(to: tasks_path(page, archived?, search))}
+     socket |> assign(:drift, nil) |> push_patch(to: tasks_path(page, collapsed, search))}
   end
 
   def handle_event("drift_keep", _params, %{assigns: %{drift: %{} = drift}} = socket) do
@@ -1844,7 +1841,7 @@ defmodule JosephWeb.DashboardLive do
            to:
              tasks_path(
                1,
-               socket.assigns.show_archived?,
+               socket.assigns.collapsed,
                search,
                conv_filter(socket.assigns)
              ),
@@ -1864,7 +1861,13 @@ defmodule JosephWeb.DashboardLive do
       else:
         {:noreply,
          push_patch(socket,
-           to: tasks_path(1, socket.assigns.show_archived?, "", conv_filter(socket.assigns)),
+           to:
+             tasks_path(
+               1,
+               socket.assigns.collapsed,
+               "",
+               conv_filter(socket.assigns)
+             ),
            replace: true
          )}
   end
@@ -2018,9 +2021,11 @@ defmodule JosephWeb.DashboardLive do
     if current != nil and current.id == topic.id do
       socket
     else
-      %{page: page, show_archived?: archived?, search: search} = socket.assigns
+      %{page: page, collapsed: collapsed, search: search} =
+        socket.assigns
+
       filter = if current, do: {:topic, current.id}
-      push_patch(socket, to: tasks_path(page, archived?, search, filter), replace: true)
+      push_patch(socket, to: tasks_path(page, collapsed, search, filter), replace: true)
     end
   end
 
@@ -2050,8 +2055,10 @@ defmodule JosephWeb.DashboardLive do
       |> load_coordinator()
 
     if had_topic? do
-      %{page: page, show_archived?: archived?, search: search} = socket.assigns
-      push_patch(socket, to: tasks_path(page, archived?, search), replace: true)
+      %{page: page, collapsed: collapsed, search: search} =
+        socket.assigns
+
+      push_patch(socket, to: tasks_path(page, collapsed, search), replace: true)
     else
       socket
     end
@@ -2253,12 +2260,10 @@ defmodule JosephWeb.DashboardLive do
         searching? = socket.assigns.search != ""
         gone? = not listed?(socket, session)
 
-        grouped? = socket.assigns.task_order == :status
-
         cond do
-          # With the list grouped, a change of status can move a task to
-          # another group, and so to another page: read the page again.
-          grouped? and not gone? and type == "status_changed" -> load_tasks(socket)
+          # A change of status can move a task to another group, and so to
+          # another page: read the page again.
+          not gone? and type == "status_changed" -> load_tasks(socket)
           # A new task a search does not find changes only the numbers.
           type == "session_created" and gone? -> count_tasks(socket)
           # The list has a task more or a task fewer. The first page, and
@@ -2267,9 +2272,6 @@ defmodule JosephWeb.DashboardLive do
           type == "session_created" and first_page? -> load_tasks(socket)
           type == "session_created" -> socket |> update(:new_count, &(&1 + 1)) |> count_tasks()
           gone? and (on_page? or (first_page? and not searching?)) -> load_tasks(socket)
-          # A task taken out of the archive comes back to the first page
-          # of a list that had left it out.
-          unarchived?(event) and not on_page? and first_page? -> load_tasks(socket)
           gone? -> count_tasks(socket)
           # The task stays where it is on the page, with its news.
           on_page? -> socket |> stream_insert(:tasks, card(session, socket)) |> count_tasks()
@@ -2286,11 +2288,6 @@ defmodule JosephWeb.DashboardLive do
 
   defp task_event(socket, _event), do: socket
 
-  defp unarchived?(%{type: "status_changed", payload: payload}),
-    do: (payload["from"] || payload[:from]) == "archived"
-
-  defp unarchived?(_event), do: false
-
   # A task that is archived while the conversation is filtered by it stops
   # being the filter.
   defp filter_event(
@@ -2299,8 +2296,10 @@ defmodule JosephWeb.DashboardLive do
        ) do
     case Sessions.get_session(id) do
       %Session{status: "archived"} ->
-        %{page: page, show_archived?: archived?, search: search} = socket.assigns
-        push_patch(socket, to: tasks_path(page, archived?, search))
+        %{page: page, collapsed: collapsed, search: search} =
+          socket.assigns
+
+        push_patch(socket, to: tasks_path(page, collapsed, search))
 
       _ ->
         socket
@@ -2309,11 +2308,10 @@ defmodule JosephWeb.DashboardLive do
 
   defp filter_event(socket, _event), do: socket
 
-  # Whether the list, as it is filtered, holds the task. Without a search
-  # that is a question of whether it is archived; with one the database
-  # answers it.
+  # Whether the list, as it is filtered, holds the task: its group is open
+  # and the search finds it.
   defp listed?(%{assigns: %{search: ""}} = socket, session),
-    do: session.status != "archived" or socket.assigns.show_archived?
+    do: not MapSet.member?(socket.assigns.collapsed, Sessions.group(session))
 
   defp listed?(socket, session),
     do: Tasks.count_tasks([id: session.id] ++ list_filter(socket)) > 0
@@ -2330,11 +2328,12 @@ defmodule JosephWeb.DashboardLive do
 
     tasks =
       Tasks.list_tasks(
-        filter ++ [order: order_option(socket), limit: @per_page, offset: (page - 1) * @per_page]
+        filter ++ [order: :grouped, limit: @per_page, offset: (page - 1) * @per_page]
       )
 
-    # The cards' addresses carry the page, so it is set before they are made.
-    socket = assign(socket, :page, page)
+    # The cards' addresses carry the page, so it is set before they are made,
+    # and the headings need the size of each group.
+    socket = socket |> assign(:page, page) |> assign(:group_counts, group_counts(socket))
 
     socket
     |> assign(:page_ids, MapSet.new(tasks, & &1.id))
@@ -2350,37 +2349,84 @@ defmodule JosephWeb.DashboardLive do
   end
 
   # The order the list is read in: the newest first, or grouped by status.
+  # The group titles for running and waiting tasks take the status chips' colours.
+  defp group_tone(:active), do: "text-[color:var(--glass-info)]"
+  defp group_tone(:paused), do: "text-[color:var(--glass-warning)]"
+  defp group_tone(_group), do: nil
+
   defp group_title(:active), do: "Active"
-  defp group_title(:queued), do: "Queued"
   defp group_title(:paused), do: "Paused"
+  defp group_title(:queued), do: "Queued"
   defp group_title(:finished), do: "Finished"
-
-  defp order_status(:status), do: "Tasks grouped by status: active, queued, paused, finished."
-  defp order_status(:time), do: "Tasks ordered by time, newest first."
-
-  defp order_option(%{assigns: %{task_order: :status}}), do: :grouped
-  defp order_option(_socket), do: :newest
+  defp group_title(:archived), do: "Archived"
 
   defp task_dom_id(%{heading: group}), do: "tasks-group-#{group}"
   defp task_dom_id(%{session: session}), do: "task-" <> session.id
 
-  # With the list grouped, a heading goes in front of the first task of
-  # each group on the page. Headings are items of the stream too, so a
-  # change of page replaces them with the cards.
-  defp with_headings(items, %{assigns: %{task_order: :status}}) do
-    items
-    |> Enum.chunk_by(&Sessions.group(&1.session))
-    |> Enum.flat_map(fn [first | _] = chunk ->
-      [%{heading: Sessions.group(first.session)} | chunk]
+  # A heading goes in front of the first task of each open group on the
+  # page, and a closed group has its heading alone. Headings are items of
+  # the stream too, so a change of page replaces them with the cards.
+  #
+  # A closed group's tasks are not in the list, so it takes the place the
+  # tasks before it end at: the page that holds the last of them, or the
+  # first page when none come before it.
+  defp with_headings(items, socket) do
+    %{collapsed: collapsed, group_counts: counts, page: page} = socket.assigns
+
+    shown =
+      items
+      |> Enum.chunk_by(&Sessions.group(&1.session))
+      |> Enum.flat_map(fn [first | _] = chunk ->
+        group = Sessions.group(first.session)
+        [{group, heading(group, counts, collapsed)} | Enum.map(chunk, &{group, &1})]
+      end)
+
+    closed =
+      for group <- Sessions.groups(),
+          MapSet.member?(collapsed, group),
+          Map.get(counts, group, 0) > 0,
+          closed_page(group, counts, collapsed) == page,
+          do: group
+
+    Enum.reduce(closed, shown, fn group, acc ->
+      rank = Enum.find_index(Sessions.groups(), &(&1 == group))
+      {before, rest} = Enum.split_while(acc, fn {g, _} -> group_rank(g) < rank end)
+      before ++ [{group, heading(group, counts, collapsed)}] ++ rest
     end)
+    |> Enum.map(&elem(&1, 1))
   end
 
-  defp with_headings(items, _socket), do: items
+  defp group_rank(group), do: Enum.find_index(Sessions.groups(), &(&1 == group))
 
-  # What the list holds: archived tasks or not, and the tasks a search
-  # finds.
+  defp heading(group, counts, collapsed) do
+    %{
+      heading: group,
+      count: Map.get(counts, group, 0),
+      collapsed?: MapSet.member?(collapsed, group)
+    }
+  end
+
+  # The page a closed group's heading is on: the one the tasks listed before
+  # it end on.
+  defp closed_page(group, counts, collapsed) do
+    before =
+      for g <- Sessions.groups(),
+          group_rank(g) < group_rank(group),
+          not MapSet.member?(collapsed, g),
+          reduce: 0,
+          do: (n -> n + Map.get(counts, g, 0))
+
+    max(ceil(before / @per_page), 1)
+  end
+
+  # What the list holds: the tasks of the open groups, archived ones
+  # included, and the tasks a search finds.
   defp list_filter(socket) do
-    [include_archived: socket.assigns.show_archived?, search: socket.assigns.search]
+    [
+      include_archived: true,
+      groups: Sessions.groups() -- MapSet.to_list(socket.assigns.collapsed),
+      search: socket.assigns.search
+    ]
   end
 
   # The numbers beside the list: how many tasks it has over all its pages,
@@ -2392,14 +2438,21 @@ defmodule JosephWeb.DashboardLive do
   # finds.
   defp count_tasks(socket, listed) do
     summary = Tasks.summary()
+    counts = group_counts(socket)
 
     socket
     |> assign(:listed_count, listed)
+    |> assign(:group_counts, counts)
+    |> assign(:matching_count, counts |> Map.values() |> Enum.sum())
     |> assign(:page_count, max(ceil(listed / @per_page), 1))
     |> assign(:task_count, Tasks.count_tasks())
     |> assign(:task_summary, summary)
     |> assign(:attention_count, summary.needs_you)
     |> assign(:pager_tones, pager_tones(socket))
+  end
+
+  defp group_counts(socket) do
+    Tasks.group_counts(include_archived: true, search: socket.assigns.search)
   end
 
   # What lies in each direction from this page, for the colour of the
@@ -2415,16 +2468,18 @@ defmodule JosephWeb.DashboardLive do
     last = socket.assigns.page * @per_page
 
     tones =
-      [unfinished: true, search: socket.assigns.search, order: :newest]
+      [
+        unfinished: true,
+        groups: Keyword.fetch!(list_filter(socket), :groups),
+        search: socket.assigns.search
+      ]
       |> Tasks.list_tasks()
       |> Enum.reject(&MapSet.member?(socket.assigns.page_ids, &1.id))
       |> Enum.flat_map(fn session ->
         tone = tone_of(session)
 
         position =
-          Tasks.count_tasks(
-            [newer_than: session, order: order_option(socket)] ++ list_filter(socket)
-          )
+          Tasks.count_tasks([newer_than: session, order: :grouped] ++ list_filter(socket))
 
         cond do
           is_nil(tone) -> []
@@ -2466,15 +2521,20 @@ defmodule JosephWeb.DashboardLive do
   end
 
   # The address of the dashboard with the list and the conversation as
-  # given: the page of tasks, whether archived ones are shown, the search
-  # and the task the conversation is filtered by. Every link that changes
-  # one of them passes the others on, so none is lost.
+  # given: the page of tasks, the groups that are closed, the search and the
+  # task the conversation is filtered by. Every link that changes one of
+  # them passes the others on, so none is lost.
   # `filter` is what the conversation is filtered by: a task's ID, or
   # `{:topic, id}`. The two are one or the other.
-  defp tasks_path(page, archived?, search, filter \\ nil) do
+  #
+  # Every group is open but Archived. The address names only the groups that
+  # are not as they are by default: `collapsed=active+paused` for the ones
+  # closed, `expanded=archived` for the one opened.
+  defp tasks_path(page, collapsed, search, filter \\ nil) do
     query =
       if(page > 1, do: [page: page], else: []) ++
-        if(archived?, do: [archived: 1], else: []) ++
+        group_query(:collapsed, MapSet.difference(collapsed, @collapsed_by_default)) ++
+        group_query(:expanded, MapSet.difference(@collapsed_by_default, collapsed)) ++
         if(search != "", do: [search: search], else: []) ++
         case filter do
           nil -> []
@@ -2485,7 +2545,35 @@ defmodule JosephWeb.DashboardLive do
     ~p"/?#{query}"
   end
 
-  # What the conversation is filtered by now, as `tasks_path/4` takes it.
+  defp group_query(key, groups) do
+    case Enum.filter(Sessions.groups(), &MapSet.member?(groups, &1)) do
+      [] -> []
+      listed -> [{key, Enum.map_join(listed, " ", &Atom.to_string/1)}]
+    end
+  end
+
+  # The groups that are closed, from the address: the defaults, with the
+  # ones `collapsed` names added and the ones `expanded` names taken out.
+  defp collapsed_groups(params) do
+    @collapsed_by_default
+    |> MapSet.union(group_list(params["collapsed"]))
+    |> MapSet.difference(group_list(params["expanded"]))
+  end
+
+  defp group_list(value) when is_binary(value) do
+    value
+    |> String.split([" ", ","], trim: true)
+    |> Enum.flat_map(fn name ->
+      case Map.fetch(@group_names, name) do
+        {:ok, group} -> [group]
+        :error -> []
+      end
+    end)
+    |> MapSet.new()
+  end
+
+  defp group_list(_value), do: MapSet.new()
+
   defp conv_filter(%{topic: %{id: id}}), do: {:topic, id}
   defp conv_filter(%{filter: filter}), do: filter_id(filter)
 
@@ -2662,7 +2750,10 @@ defmodule JosephWeb.DashboardLive do
   # the search as they are.
   defp task(%Session{} = session, note, turn_began, socket) do
     workspace = Workspaces.get(session.workspace_id)
-    %{page: page, show_archived?: archived?, search: search, filter: filter} = socket.assigns
+
+    %{page: page, collapsed: collapsed, search: search, filter: filter} =
+      socket.assigns
+
     active? = filter_id(filter) == session.id
 
     %{
@@ -2673,7 +2764,7 @@ defmodule JosephWeb.DashboardLive do
       quiet_since: quiet_since(session, note, turn_began),
       active?: active?,
       files: files(session, workspace),
-      filter_path: tasks_path(page, archived?, search, if(active?, do: nil, else: session.id))
+      filter_path: tasks_path(page, collapsed, search, if(active?, do: nil, else: session.id))
     }
   end
 

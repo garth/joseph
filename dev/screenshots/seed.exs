@@ -108,6 +108,16 @@ gen =
     %{}
   )
 
+_archived =
+  task.(
+    "Try colour palettes for the old landing page",
+    "archived",
+    nil,
+    400,
+    380,
+    %{archived_at: DateTime.add(DateTime.utc_now(), -86_400, :second)}
+  )
+
 run =
   task.(
     "Log this morning's run",

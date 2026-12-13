@@ -245,10 +245,10 @@ defmodule JosephWeb.DashboardLiveTest do
     assert has_element?(view, "#task-count", "0")
 
     # Archived tasks can be shown, so their pages and files stay in reach.
-    view |> element("#toggle-archived") |> render_click()
+    view |> element("#tasks-group-archived-toggle") |> render_click()
     assert has_element?(view, "#task-#{task.id}", "archived")
 
-    view |> element("#toggle-archived") |> render_click()
+    view |> element("#tasks-group-archived-toggle") |> render_click()
     refute has_element?(view, "#task-#{task.id}")
   end
 
@@ -280,7 +280,7 @@ defmodule JosephWeb.DashboardLiveTest do
     refute has_element?(view, card)
     assert has_element?(view, "#task-count", "0")
 
-    view |> element("#toggle-archived") |> render_click()
+    view |> element("#tasks-group-archived-toggle") |> render_click()
     assert has_element?(view, card, "archived")
     refute has_element?(view, "#{card}-archive")
 
@@ -292,10 +292,6 @@ defmodule JosephWeb.DashboardLiveTest do
     view |> element("#{card}-unarchive") |> render_click()
     assert %{status: "completed", archived_at: nil} = Sessions.get_session(task.id)
     assert has_element?(view, card, "completed")
-    assert has_element?(view, "#{card}-archive")
-
-    # With archived tasks hidden again, the task is still listed.
-    view |> element("#toggle-archived") |> render_click()
     assert has_element?(view, "#{card}-archive")
   end
 
@@ -314,7 +310,7 @@ defmodule JosephWeb.DashboardLiveTest do
     end
 
     # Unarchived, each goes back to how it ended.
-    view |> element("#toggle-archived") |> render_click()
+    view |> element("#tasks-group-archived-toggle") |> render_click()
     view |> element("#task-#{failed.id}-unarchive") |> render_click()
     view |> element("#task-#{cancelled.id}-unarchive") |> render_click()
     assert %{status: "failed"} = Sessions.get_session(failed.id)
@@ -458,7 +454,16 @@ defmodule JosephWeb.DashboardLiveTest do
            )
 
     :ok = Sessions.signal(session.id, "turn_ended", %{"effort" => "medium"})
-    assert has_element?(view, "#coordinator-settings", "claude-code · medium")
+    refute has_element?(view, "#coordinator-settings", "medium")
+    refute has_element?(view, "#coordinator-settings", "·")
+
+    assert JosephWeb.JosephComponents.model_label(%{
+             harness: "claude-code",
+             model: nil,
+             model_in_use: "claude-opus-5-5",
+             effort: "medium",
+             effort_in_use: "medium"
+           }) == "opus 5.5"
 
     assert has_element?(
              view,

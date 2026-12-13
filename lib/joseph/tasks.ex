@@ -283,6 +283,11 @@ defmodule Joseph.Tasks do
     opts |> Keyword.put(:kinds, @task_kinds) |> Sessions.list_sessions()
   end
 
+  @doc "How many tasks each group of the list holds, for the options `count_tasks/1` takes."
+  def group_counts(opts \\ []) do
+    opts |> Keyword.put(:kinds, @task_kinds) |> Sessions.group_counts()
+  end
+
   @doc "How many tasks `list_tasks/1` would list with the same options."
   def count_tasks(opts \\ []) do
     opts |> Keyword.put(:kinds, @task_kinds) |> Sessions.count_sessions()

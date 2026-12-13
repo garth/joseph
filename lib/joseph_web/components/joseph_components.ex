@@ -534,6 +534,19 @@ defmodule JosephWeb.JosephComponents do
     |> Enum.join(" · ")
   end
 
+  @doc """
+  The model alone, such as `opus 5.5`, for the conversation toolbar, whose
+  tooltip carries `settings_label/1`. A model the harness has not reported
+  yet falls back to the harness's name, and a session with no harness gives
+  `nil`.
+  """
+  def model_label(%{harness: nil}), do: nil
+
+  def model_label(%{harness: harness} = session) do
+    model = known(session.model_in_use) || known(session.model)
+    (model && short_model(model)) || harness
+  end
+
   defp known(value) when value in [nil, "", "default"], do: nil
   defp known(value), do: value
 
