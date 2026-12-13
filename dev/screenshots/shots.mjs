@@ -805,6 +805,40 @@ if (only === 'topics') {
     const chosen = await page.evaluate(() =>
       document.activeElement?.matches('#topic-picker [role=option][aria-selected=true]'));
     if (!chosen) throw new Error('The open list did not put the focus on the chosen option');
+    await anchored(page);
+  };
+  // The list drops down under the button at every width: below it, its
+  // left edge at the button's unless that would take it past the window's
+  // right side, inside the window with a margin, and All topics first.
+  const anchored = async page => {
+    const box = await page.evaluate(() => {
+      const button = document.querySelector('#topic-picker-toggle').getBoundingClientRect();
+      const panel = document.querySelector('#topic-picker-panel').getBoundingClientRect();
+      const first = document.querySelector('#topic-picker [role=option]');
+      return {
+        button: { left: button.left, bottom: button.bottom },
+        panel: { top: panel.top, left: panel.left, right: panel.right, bottom: panel.bottom },
+        width: document.documentElement.clientWidth,
+        height: window.visualViewport.height,
+        first: first?.id,
+      };
+    });
+    const { button, panel, width, height } = box;
+    const problems = [];
+    if (panel.top < button.bottom || panel.top > button.bottom + 24) problems.push('not just under the button');
+    if (panel.left < 7 || panel.right > width - 7) problems.push('outside the window\'s margins');
+    if (Math.abs(panel.left - button.left) > 1 && panel.right < width - 9) problems.push('not left-aligned with the button');
+    if (panel.bottom > height) problems.push('past the bottom of the window');
+    if (box.first !== 'topic-option-all') problems.push('All topics is not first');
+    if (problems.length) throw new Error(`Topic list ${problems.join(', ')}: ${JSON.stringify(box)}`);
+  };
+  // A click outside the list and the button closes it.
+  const outside = async page => {
+    await page.mouse.click(5, 400);
+    await page.waitForTimeout(200);
+    const open = await page.evaluate(() =>
+      !document.querySelector('#topic-picker-panel').classList.contains('hidden'));
+    if (open) throw new Error('A click outside did not close the topic list');
   };
   const choose = async page => {
     await openPicker(page);
@@ -839,6 +873,22 @@ if (only === 'topics') {
     await shot(`topics-open-phone-${scheme}`, '/', { ...phone, scheme }, async page => {
       await openPicker(page);
       await tall(page);
+      await escape(page);
+      await openPicker(page);
+      await outside(page);
+      await openPicker(page);
+    });
+    await shot(`topics-open-320-${scheme}`, '/', { ...phone, viewport: { width: 320, height: 640 }, scheme }, async page => {
+      await openPicker(page);
+      await tall(page);
+    });
+    // A phone on its side: little height, so the options scroll inside.
+    await shot(`topics-open-landscape-${scheme}`, '/', { ...phone, viewport: { width: 844, height: 390 }, scheme }, openPicker);
+    // Opened after the conversation has been scrolled back.
+    await shot(`topics-open-scrolled-${scheme}`, '/', { ...phone, scheme }, async page => {
+      await page.evaluate(() => { document.querySelector('#messages').scrollTop = 0; });
+      await page.waitForTimeout(400);
+      await openPicker(page);
     });
     await shot(`topics-filtered-phone-${scheme}`, '/', { ...phone, scheme }, choose);
     // The drift prompt: a message sent under Pricing page that names

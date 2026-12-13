@@ -211,6 +211,24 @@ body::before {
 @media (min-width: 40rem) {
   :root { --app-gutter: 1rem; }
 }
+
+/* daisyUI's own fields (the days box on the settings page) draw their focus
+   outline from none to solid, which cannot fade. Until focus they carry a
+   transparent outline of the same width and offset, so that its colour
+   fades in and out like the glass fields' ring. This is outside the
+   layers, so it must not match a focused field, or it would hide daisyUI's
+   outline. */
+:is(.input, .select, .textarea) {
+  transition: outline-color var(--glass-focus-speed, 140ms) var(--glass-focus-ease, ease-out);
+}
+:is(.input, .select, .textarea):not(:focus, :focus-within) {
+  outline: 2px solid transparent;
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.input, .select, .textarea) { transition: none; }
+}
+
 @layer components {
   .app-bar {
     position: sticky;
@@ -1127,18 +1145,25 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
   .usage-panel { border: 1px solid CanvasText; }
 }
 
-/* The topic picker (JosephWeb.DashboardLive): the list the button beside
-   the Joseph icon opens. Like the usage panel it is fixed to the page
-   outside the header, whose glass would clip it. On a wide screen it
-   hangs under the button, where the TopicPicker hook
-   (assets/js/topic_picker.js) puts it with --topics-top and
-   --topics-left; on a phone it is a sheet from the bottom over a scrim
-   (#topic-picker-scrim), clear of the home indicator. */
+/* The topic picker (JosephWeb.DashboardLive): the list the topic button
+   in the conversation's toolbar opens. Like the usage panel it is fixed
+   to the page outside the toolbar, whose glass would clip it. It drops
+   down under the button at every width, as a select list does: the
+   TopicPicker hook (assets/js/topic_picker.js) writes --topics-top,
+   --topics-left and --topics-max-height on <html> from the button and
+   the visible part of the window, so its left edge is the button's but
+   it never comes closer than the gutter to either side, and it never
+   runs past the bottom of the window. The options scroll inside it. */
 .topic-picker {
   position: fixed;
   top: var(--topics-top, var(--app-bar-space));
   left: var(--topics-left, var(--app-gutter-left));
-  width: min(18rem, calc(100vw - var(--app-gutter-left) - var(--app-gutter-right)));
+  width: min(20rem, calc(100vw - var(--app-gutter-left) - var(--app-gutter-right)));
+  max-height: var(--topics-max-height, min(28rem, 70dvh));
+  /* Moves nothing, since the panel is fixed: the hook reads it as the
+     room to keep clear under the list, the home indicator included. */
+  margin-bottom: var(--app-foot-space);
+  transform-origin: top left;
 }
 .topic-option {
   display: flex;
@@ -1154,22 +1179,9 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
 .topic-option:hover, .topic-option:focus-visible { background-color: var(--glass-fill-hover); }
 .topic-option:focus-visible { box-shadow: inset 0 0 0 2px var(--glass-accent); }
 .topic-option[aria-selected="true"] { font-weight: 600; color: var(--glass-accent); }
-@media (width < 40rem) {
-  .topic-picker {
-    top: auto;
-    right: 0;
-    bottom: 0;
-    left: 0;
-    width: auto;
-    border-radius: var(--glass-radius-l) var(--glass-radius-l) 0 0;
-    padding-bottom: env(safe-area-inset-bottom);
-  }
-}
+@keyframes topics-drop { from { opacity: 0; transform: translateY(-0.375rem) scale(0.97); } }
 @media (prefers-reduced-motion: no-preference) {
-  .topic-picker.flex { animation: glass-rise var(--glass-speed) var(--glass-ease); }
-}
-@media (prefers-reduced-motion: no-preference) and (width < 40rem) {
-  .topic-picker.flex { animation: usage-sheet-rise 240ms var(--glass-ease); }
+  .topic-picker.flex { animation: topics-drop 160ms var(--glass-ease); }
 }
 @media (forced-colors: active) {
   .topic-picker { border: 1px solid CanvasText; }
