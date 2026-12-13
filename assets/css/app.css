@@ -1689,6 +1689,133 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
   .widget-legend i { border-top-color: CanvasText; }
 }
 
+/* A bars node (JosephWeb.WidgetComponents, JosephWeb.WidgetBars): a bar
+   for each item of a list, on one scale, placed by percentage. Laid flat
+   (the default) each item is its label and figure on a line, the track
+   under them and its note under that, so a narrow card still has room
+   for the words; the references are ticks at the same place on every
+   track, named once above the first. Stood up, the bars are columns over
+   their labels, and a reference is a dashed line across them. The fills
+   are the progress bar's --bar-* tones, and a bar past the scale has the
+   same striped end. */
+.widget-bars { margin: 0; }
+.widget-bars-empty {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding-block: 0.5rem;
+  font-size: 0.875rem;
+  color: var(--glass-ink-muted);
+}
+.widget-bars-frame { position: relative; margin-top: 0.375rem; --plot: 8rem; }
+.widget-bars-track {
+  position: relative;
+  border-radius: 999px;
+  background-color: color-mix(in oklab, var(--glass-ink) 14%, transparent);
+}
+.widget-bars-track > i { position: absolute; border-radius: 999px; background-color: var(--glass-accent); }
+.widget-bars-track > i[data-tone="ok"]   { background-color: var(--bar-ok); }
+.widget-bars-track > i[data-tone="warn"] { background-color: var(--bar-warn); }
+.widget-bars-track > i[data-tone="bad"]  { background-color: var(--bar-bad); }
+.widget-bars-track > i[data-tone="info"] { background-color: var(--bar-info); }
+.widget-bars-name, .widget-bars-figure, .widget-bars-note {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.widget-bars-name { font-size: 0.8125rem; color: var(--glass-ink); }
+.widget-bars-figure { font-size: 0.8125rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.widget-bars-note { font-size: 0.75rem; color: var(--glass-ink-muted); }
+.widget-bars-ref-label {
+  white-space: nowrap;
+  font-size: 0.6875rem;
+  line-height: 1rem;
+  font-weight: 600;
+  color: var(--glass-ink);
+}
+.widget-bars-ref-figure { font-weight: 400; color: var(--glass-ink-muted); font-variant-numeric: tabular-nums; }
+
+.widget-bars[data-orientation="horizontal"] .widget-bars-list { display: flex; flex-direction: column; gap: 0.625rem; }
+.widget-bars[data-orientation="horizontal"] .widget-bars-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "name figure" "track track" "note note";
+  column-gap: 0.75rem;
+  row-gap: 0.25rem;
+  align-items: baseline;
+}
+.widget-bars[data-orientation="horizontal"] .widget-bars-name { grid-area: name; }
+.widget-bars[data-orientation="horizontal"] .widget-bars-figure { grid-area: figure; }
+.widget-bars[data-orientation="horizontal"] .widget-bars-note { grid-area: note; }
+.widget-bars[data-orientation="horizontal"] .widget-bars-track { grid-area: track; height: 0.625rem; }
+.widget-bars[data-orientation="horizontal"] .widget-bars-track > i { inset-block: 0; }
+.widget-bars[data-orientation="horizontal"] .widget-bars-track > i[data-clipped] {
+  border-radius: 999px 0 0 999px;
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 0.875rem), transparent calc(100% - 0.875rem)),
+    repeating-linear-gradient(-60deg, #000 0 3px, transparent 3px 6px);
+  mask-image: linear-gradient(to right, #000 calc(100% - 0.875rem), transparent calc(100% - 0.875rem)),
+    repeating-linear-gradient(-60deg, #000 0 3px, transparent 3px 6px);
+}
+.widget-bars-ref {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  translate: -50% 0;
+  border-radius: 1px;
+  background-color: var(--glass-ink);
+  box-shadow: 0 0 0 1.5px var(--glass-solid);
+}
+.widget-bars-scale { position: relative; height: 1rem; margin-bottom: 0.25rem; }
+.widget-bars-scale > .widget-bars-ref-label { position: absolute; bottom: 0; translate: -50% 0; }
+.widget-bars-scale > .widget-bars-ref-label[data-align="start"] { translate: 0 0; }
+.widget-bars-scale > .widget-bars-ref-label[data-align="end"] { translate: -100% 0; }
+
+.widget-bars[data-orientation="vertical"] .widget-bars-list {
+  display: grid;
+  grid-template-columns: repeat(var(--bars), minmax(0, 1fr));
+  gap: 0.375rem;
+}
+.widget-bars[data-orientation="vertical"] .widget-bars-item {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+.widget-bars[data-orientation="vertical"] .widget-bars-name,
+.widget-bars[data-orientation="vertical"] .widget-bars-figure,
+.widget-bars[data-orientation="vertical"] .widget-bars-note { width: 100%; font-size: 0.6875rem; line-height: 1rem; }
+.widget-bars[data-orientation="vertical"] .widget-bars-name { margin-top: 0.25rem; }
+.widget-bars[data-orientation="vertical"] .widget-bars-track {
+  width: min(100%, 2.25rem);
+  height: var(--plot);
+  border-radius: 0.375rem 0.375rem 0 0;
+}
+.widget-bars[data-orientation="vertical"] .widget-bars-track > i { inset-inline: 0; border-radius: 0.375rem 0.375rem 0 0; }
+.widget-bars[data-orientation="vertical"] .widget-bars-track > i[data-clipped] {
+  border-radius: 0;
+  -webkit-mask-image: linear-gradient(to top, #000 calc(100% - 0.875rem), transparent calc(100% - 0.875rem)),
+    repeating-linear-gradient(30deg, #000 0 3px, transparent 3px 6px);
+  mask-image: linear-gradient(to top, #000 calc(100% - 0.875rem), transparent calc(100% - 0.875rem)),
+    repeating-linear-gradient(30deg, #000 0 3px, transparent 3px 6px);
+}
+.widget-bars-refs { position: absolute; inset-inline: 0; top: 0; z-index: 1; height: var(--plot); pointer-events: none; }
+.widget-bars-ref-line { position: absolute; inset-inline: 0; height: 0; border-top: 1.5px dashed var(--glass-ink); }
+.widget-bars-legend { display: flex; flex-wrap: wrap; gap: 0.125rem 1rem; margin-top: 0.375rem; }
+.widget-bars-legend > .widget-bars-ref-label { display: inline-flex; align-items: center; gap: 0.25rem; }
+.widget-bars-legend i { width: 1rem; border-top: 1.5px dashed var(--glass-ink); }
+@media (prefers-reduced-motion: no-preference) {
+  .widget-bars-track > i { transition: width 600ms ease, height 600ms ease, left 600ms ease, bottom 600ms ease; }
+}
+@media (forced-colors: active) {
+  .widget-bars-track { border: 1px solid CanvasText; }
+  .widget-bars-track > i { background-color: Highlight; }
+  .widget-bars-ref { background-color: CanvasText; box-shadow: none; }
+  .widget-bars-ref-line, .widget-bars-legend i { border-top-color: CanvasText; }
+}
+
 /* The schedules link in the header with the next firing beside the clock
    (JosephWeb.NextScheduleComponent). From the sm width up it is a quiet
    pill with a faint fill and rim, so the clock and the two lines read as

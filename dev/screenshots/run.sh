@@ -66,6 +66,8 @@ cd "$ROOT"
 if [ "${1:-}" = charts ]; then export WIDGETS_CHARTS=1; fi
 # run.sh images photographs widgets with pictures, which only it seeds.
 if [ "${1:-}" = images ]; then export WIDGETS_IMAGES=1; fi
+# run.sh bars photographs bars nodes, which only it seeds.
+if [ "${1:-}" = bars ]; then export WIDGETS_BARS=1; fi
 # run.sh paging needs more tasks than one page holds.
 if [ "${1:-}" = paging ]; then export SEED_PAGING=1; fi
 # run.sh pager photographs the pager on the middle of three pages.

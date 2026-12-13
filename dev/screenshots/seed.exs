@@ -1055,6 +1055,78 @@ if System.get_env("WIDGETS_IMAGES") do
   {:ok, _} = Widgets.arrange([{:order, ["garden-view", "rain-radar", "rain-later"]}], by: "user")
 end
 
+# For `run.sh bars`: nutrients off pace as a bars node with 0, 2 and 5
+# bars, and the 5 stood up. The figures are invented.
+if System.get_env("WIDGETS_BARS") do
+  pace = fn id, title, orientation ->
+    {:ok, _} =
+      Widgets.create(
+        id,
+        %{
+          "title" => title,
+          "icon" => "hero-chart-bar",
+          "tz" => "Europe/London",
+          "stale_after" => "12h",
+          "description" => "Share of what was expected by now",
+          "data" => %{"values" => %{"off_pace" => "items", "as_of" => "instant"}},
+          "body" => %{
+            "type" => "stack",
+            "gap" => "s",
+            "children" => [
+              %{
+                "type" => "bars",
+                "items" => %{"$value" => "off_pace"},
+                "orientation" => orientation,
+                "format" => "percent",
+                "reference" => [%{"value" => 1, "label" => "On pace"}],
+                "empty" => "Everything's on pace"
+              },
+              %{
+                "type" => "timestamp",
+                "label" => "As of",
+                "value" => %{"$value" => "as_of"},
+                "style" => "relative"
+              }
+            ]
+          }
+        },
+        by: "Joseph"
+      )
+  end
+
+  item = fn label, value, note ->
+    %{"label" => label, "value" => value, "tone" => if(value < 1, do: "info", else: "warn"), "note" => note}
+  end
+
+  lists = [
+    {"pace-none", "Off pace: none", "horizontal", []},
+    {"pace-two", "Off pace: two", "horizontal",
+     [item.("Protein", 0.41, "31 of 76 g"), item.("Sodium", 1.62, "1.9 of 1.2 g")]},
+    {"pace-five", "Off pace: five", "horizontal",
+     [
+       item.("Protein", 0.41, "31 of 76 g"),
+       item.("Fibre", 0.55, "9 of 16 g"),
+       item.("Sodium", 1.62, "1.9 of 1.2 g"),
+       Map.put(item.("Added sugar", 3.4, "34 of 10 g"), "tone", "bad"),
+       item.("Vitamin D", 0.2, "2 of 10 µg")
+     ]},
+    {"pace-five-up", "Off pace: five, stood up", "vertical", nil}
+  ]
+
+  five = lists |> Enum.find(&(elem(&1, 0) == "pace-five")) |> elem(3)
+
+  for {id, title, orientation, list} <- lists do
+    pace.(id, title, orientation)
+
+    {:ok, _} =
+      Widgets.set_data(
+        id,
+        %{"off_pace" => list || five, "as_of" => now |> DateTime.add(-600) |> DateTime.to_iso8601()},
+        by: "Joseph"
+      )
+  end
+end
+
 # Seen, so that the README's pictures have no dot on the widgets button.
 # WIDGETS_UNSEEN=1 leaves the changes unseen, for a picture of the dot.
 unless System.get_env("WIDGETS_UNSEEN"), do: Widgets.mark_seen(DateTime.add(now, 60))
