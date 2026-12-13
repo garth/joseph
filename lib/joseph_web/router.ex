@@ -48,6 +48,7 @@ defmodule JosephWeb.Router do
     delete "/logout", LoginController, :delete
     get "/files/:session_id/*path", FilesController, :show
     get "/uploads/:id/:name", UploadsController, :show
+    get "/widgets/:id/images/:name", WidgetImageController, :show
     # Usage is a panel over every page now; the old page's address opens
     # it over the dashboard.
     get "/usage", UsageController, :show
