@@ -775,7 +775,7 @@ defmodule JosephWeb.DashboardLive do
                   <h3
                     :if={Map.has_key?(item, :heading)}
                     id={id}
-                    class="glass-strip normal-case tracking-normal"
+                    class={["glass-strip normal-case tracking-normal", group_tone(item.heading)]}
                   >
                     {group_title(item.heading)}
                   </h3>
@@ -2308,6 +2308,11 @@ defmodule JosephWeb.DashboardLive do
   end
 
   # The order the list is read in: the newest first, or grouped by status.
+  # The group titles for running and waiting tasks take the status chips' colours.
+  defp group_tone(:active), do: "text-[color:var(--glass-info)]"
+  defp group_tone(:paused), do: "text-[color:var(--glass-warning)]"
+  defp group_tone(_group), do: nil
+
   defp group_title(:active), do: "Active"
   defp group_title(:queued), do: "Queued"
   defp group_title(:paused), do: "Paused"
