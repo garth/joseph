@@ -12,7 +12,8 @@ config :joseph,
   generators: [timestamp_type: :utc_datetime]
 
 # Harness adapters by name. A session's `harness` must be one of these.
-# runtime.exs adds `codex` when Codex is installed (see the comment there).
+# runtime.exs adds `codex` and `copilot` when they are installed (see the
+# comments there).
 config :joseph, :harnesses, %{"claude-code" => Joseph.Harness.ClaudeCode}
 
 # The `joseph` command as agents see it. Outside a release this is the

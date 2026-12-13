@@ -40,6 +40,9 @@ Repo.insert!(%Session{
   id: coord_id,
   kind: "coordinator",
   name: "coordinator",
+  # Seeded rows skip create_session/1, which numbers conversations: the two
+  # earlier ones below are 1 and 2.
+  conversation: 3,
   status: "idle",
   harness: "claude-code",
   model: "claude-opus-5-5",
@@ -291,13 +294,14 @@ j.(
 )
 
 # Two earlier conversations, ended by resets, for the History page.
-past = fn start_min, end_min, messages ->
+past = fn number, start_min, end_min, messages ->
   id = uuid.()
 
   Repo.insert!(%Session{
     id: id,
     kind: "coordinator",
     name: "coordinator",
+    conversation: number,
     status: "cancelled",
     harness: "claude-code",
     model: "claude-opus-5-5",
@@ -337,7 +341,7 @@ end
 day = 24 * 60
 
 first_past =
-  past.(3 * day + 300, 3 * day, [
+  past.(1, 3 * day + 300, 3 * day, [
     {3 * day + 290, :user, "Set up a nightly backup of the photo library to the NAS.", %{}},
     {3 * day + 270, :joseph,
      "Started a task for the backup. It will use **restic** with a 30-day retention.",
@@ -352,7 +356,7 @@ first_past =
 
 ev.(first_past, "input_queued", ago.(3 * day + 100), %{body: "{}", reaction: %{message: 6, emoji: "👍", label: "Yes"}}, "user")
 
-past.(day + 400, day, [
+past.(2, day + 400, day, [
   {day + 390, :user, "What did the photo backup cost in disk space this week?", %{}},
   {day + 380, :joseph,
    "The repository grew by 2.3 GB this week, to 52 GB. Pruning keeps 30 daily snapshots.",
