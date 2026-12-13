@@ -504,7 +504,10 @@ defmodule Joseph.MCP.WidgetTools do
        notes:
          "Bind a node's value to a declared value with {\"$value\": \"name\"}, and a " <>
            "number to the latest point of a declared series with {\"$series\": \"name\"}. " <>
-           "A chart or sparkline draws declared series. Colours come " <>
+           "A chart or sparkline draws declared series. A bars node draws a bar for each " <>
+           "item of an items value, a list the data chooses ({label, value, tone, note}, " <>
+           "at most #{Spec.max_items()}), so the bars come and go with the data; [] shows its " <>
+           "empty text. Colours come " <>
            "from tones (ok, warn, bad, info, neutral); there is no way to give HTML, CSS or a " <>
            "colour. A body has at most #{Widgets.limits()[:max_nodes]} nodes, " <>
            "#{Widgets.limits()[:max_depth]} levels deep. Formats: number (with decimals), " <>
@@ -1140,6 +1143,46 @@ defmodule Joseph.MCP.WidgetTools do
         },
         values: %{"radar" => "radar.png", "taken" => "2026-12-11T18:00:00Z"},
         images: %{"radar.png" => "/files/<task id>/radar.png"}
+      },
+      %{
+        about:
+          "The nutrients well off pace so far today, each as a share of what was expected " <>
+            "by now: the data chooses which bars there are, blue under and orange over, " <>
+            "with a line at 100% and words for when there are none",
+        id: "nutrients-pace",
+        spec: %{
+          "title" => "Nutrients off pace today",
+          "icon" => "hero-chart-bar",
+          "tz" => "Europe/London",
+          "stale_after" => "12h",
+          "data" => %{"values" => %{"off_pace" => "items", "as_of" => "instant"}},
+          "body" => %{
+            "type" => "stack",
+            "gap" => "s",
+            "children" => [
+              %{
+                "type" => "bars",
+                "items" => %{"$value" => "off_pace"},
+                "format" => "percent",
+                "reference" => [%{"value" => 1, "label" => "On pace"}],
+                "empty" => "Everything's on pace"
+              },
+              %{
+                "type" => "timestamp",
+                "label" => "As of",
+                "value" => %{"$value" => "as_of"},
+                "style" => "relative"
+              }
+            ]
+          }
+        },
+        values: %{
+          "off_pace" => [
+            %{"label" => "Protein", "value" => 0.41, "tone" => "info", "note" => "31 of 76 g"},
+            %{"label" => "Sodium", "value" => 1.62, "tone" => "warn", "note" => "1.9 of 1.2 g"}
+          ],
+          "as_of" => "2026-12-11T15:27:00Z"
+        }
       },
       %{
         about: "Whether CI is green, with the open pull requests as Markdown links",
