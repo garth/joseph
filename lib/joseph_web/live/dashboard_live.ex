@@ -70,6 +70,7 @@ defmodule JosephWeb.DashboardLive do
       |> assign(:drift_seen, MapSet.new())
       |> assign(:drift_muted, %{})
       |> assign(:drift_status, "")
+      |> assign(:backfill_status, "")
       |> assign(:hidden_count, 0)
       |> assign(:filter_status, "")
       |> assign(:task_action_status, "")
@@ -305,6 +306,7 @@ defmodule JosephWeb.DashboardLive do
         task={@filter}
         topics={@topics}
         unread={@unread_topics}
+        backfill_status={@backfill_status}
         all_path={tasks_path(@page, @show_archived?, @search)}
         topic_path={&tasks_path(@page, @show_archived?, @search, {:topic, &1})}
       />
@@ -1050,6 +1052,7 @@ defmodule JosephWeb.DashboardLive do
   attr :task, :map, default: nil
   attr :topics, :list, required: true
   attr :unread, :any, required: true
+  attr :backfill_status, :string, default: ""
   attr :all_path, :string, required: true
   attr :topic_path, :any, required: true
 
@@ -1124,6 +1127,28 @@ defmodule JosephWeb.DashboardLive do
       <p :if={@topics == []} id="topic-picker-empty" class="px-4 pb-3 text-xs text-ink-muted">
         No topics yet. Joseph files each message under one as the conversation goes on.
       </p>
+      <%!-- Messages from before topics, or that nothing filed, are sorted by
+      Joseph on request: it reads up to 200 of them, which costs a few
+      turns of its plan, so the button asks first. --%>
+      <div class="border-t border-rim px-1.5 py-1.5">
+        <button
+          type="button"
+          id="topic-backfill"
+          phx-click="topics_backfill"
+          data-confirm="Joseph will read up to 200 messages of this conversation that have no topic and file them. It takes a few turns of its plan. Go ahead?"
+          class="topic-option w-full text-left text-xs text-ink-muted"
+        >
+          <.icon name="hero-sparkles-mini" class="size-4 shrink-0" />
+          <span class="flex-1">Sort this conversation into topics</span>
+        </button>
+        <p
+          id="topic-backfill-status"
+          role="status"
+          class="px-3 pb-1 text-xs text-ink-muted empty:hidden"
+        >
+          {@backfill_status}
+        </p>
+      </div>
     </div>
     """
   end
@@ -1718,6 +1743,32 @@ defmodule JosephWeb.DashboardLive do
     else
       {:noreply, socket}
     end
+  end
+
+  # Has Joseph sort the conversation in use into topics (Joseph.Topics.Backfill).
+  def handle_event("topics_backfill", _params, socket) do
+    status =
+      case Coordinator.ensure_started() do
+        {:ok, session} ->
+          case Topics.Backfill.start(session) do
+            {:ok, %{filed: 0, asked: 0}} ->
+              "Every message has a topic already."
+
+            {:ok, %{asked: 0, filed: n}} ->
+              "Filed #{n} by their tasks' topics."
+
+            {:ok, %{asked: n}} ->
+              "Asked Joseph to sort #{n} #{if(n == 1, do: "message", else: "messages")}."
+
+            {:error, reason} ->
+              "Could not ask Joseph: #{inspect(reason)}"
+          end
+
+        {:error, reason} ->
+          "Could not ask Joseph: #{inspect(reason)}"
+      end
+
+    {:noreply, assign(socket, :backfill_status, status)}
   end
 
   # The drift prompt's three answers. Switch and Keep here file the message
