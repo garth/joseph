@@ -487,6 +487,77 @@ defmodule Joseph.Topics do
 
   def rename(_session, _from, _to), do: {:error, "from and to must be topic names"}
 
+  ## Moving messages
+
+  @move_limit 50
+
+  @doc "The most messages one `move/3` takes."
+  def move_limit, do: @move_limit
+
+  @doc """
+  Files the messages `seqs` of the conversation `session` under `names`
+  (one to `max_per_message/0` topics), for Joseph's `move_messages` tool.
+  Unlike `tag_messages`, this replaces the topics a message has, whoever
+  filed them, and files it as Joseph's, so the backfill, a guess and the
+  topic view cannot take it back. It is one `topics_moved` event, which
+  `project/1` applies and `rebuild/1` repeats. A `seq` that is not a
+  message of the conversation (a message of Joseph's or one the user
+  typed), a name that is not allowed or too many seqs refuse the whole
+  call and change nothing. Returns `{:ok, %{moved: seqs, topics: names,
+  created: names}}` or `{:error, reason}`, written for Joseph.
+  """
+  def move(%Session{id: id}, seqs, names) when is_list(seqs) and is_list(names) do
+    seqs = Enum.uniq(seqs)
+
+    cond do
+      seqs == [] ->
+        {:error, "seqs must name at least one message"}
+
+      length(seqs) > @move_limit ->
+        {:error, "move_messages takes #{@move_limit} messages at most"}
+
+      not Enum.all?(seqs, &is_integer/1) ->
+        {:error, "each seq must be an integer"}
+
+      names == [] ->
+        {:error, "give one to #{@max_per_message} topics"}
+
+      true ->
+        known = message_seqs(id, seqs)
+
+        case Enum.reject(seqs, &MapSet.member?(known, &1)) do
+          [] -> write_move(id, seqs, names)
+          bad -> {:error, "not messages of this conversation: #{Enum.join(bad, ", ")}"}
+        end
+    end
+  end
+
+  def move(_session, _seqs, _names), do: {:error, "seqs and topics must be lists"}
+
+  defp write_move(id, seqs, names) do
+    with {:ok, names} <- resolve(id, names) do
+      existing = names_by_key(id)
+      created = Enum.reject(names, &Map.has_key?(existing, key(&1)))
+      payload = %{moves: Enum.map(seqs, &%{seq: &1, topics: names}), source: "joseph"}
+
+      case Sessions.append_event(id, %{type: "topics_moved", payload: payload}) do
+        {:ok, _event} -> {:ok, %{moved: seqs, topics: names, created: created}}
+        {:error, _reason} = error -> error
+      end
+    end
+  end
+
+  defp message_seqs(id, seqs) do
+    Repo.all(
+      from e in Event,
+        where:
+          e.session_id == ^id and e.seq in ^seqs and
+            (e.type == "user_notified" or (e.type == "input_queued" and e.sender == "user")),
+        select: e.seq
+    )
+    |> MapSet.new()
+  end
+
   defp known(existing, from) do
     case Map.get(existing, from |> String.split() |> Enum.join(" ") |> key()) do
       nil ->
@@ -646,7 +717,23 @@ defmodule Joseph.Topics do
     :ok
   end
 
+  # A move replaces whatever the message was filed under, whoever filed it.
+  def project(%Event{type: "topics_moved", session_id: id, payload: payload}) do
+    for %{"seq" => seq, "topics" => names} <- List.wrap(payload["moves"]), is_integer(seq) do
+      move_rows(id, seq, strings(names))
+    end
+
+    :ok
+  end
+
   def project(_event), do: :ok
+
+  defp move_rows(id, seq, names) do
+    if Enum.any?(names, &match?({:ok, _}, normalise(&1))) do
+      Repo.delete_all(from m in MessageTopic, where: m.session_id == ^id and m.seq == ^seq)
+      file(id, seq, names, "joseph")
+    end
+  end
 
   # Moves the topic with key `from_key` to the name `to`. If another topic
   # of the conversation already has it, the two merge into that one.
@@ -765,7 +852,8 @@ defmodule Joseph.Topics do
               "input_queued",
               "topics_set",
               "topic_guessed",
-              "topic_renamed"
+              "topic_renamed",
+              "topics_moved"
             ],
         order_by: e.seq
       )
