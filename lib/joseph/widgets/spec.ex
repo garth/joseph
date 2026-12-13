@@ -56,6 +56,9 @@ defmodule Joseph.Widgets.Spec do
   @currency ~r/\A[A-Z]{3}\z/
 
   @max_children 20
+  @min_tabs 2
+  @max_tabs 4
+  @max_tab_label 20
   @max_slots 50
   @max_series 20
   @max_chart_series 6
@@ -95,6 +98,9 @@ defmodule Joseph.Widgets.Spec do
   #                      radar.png, or a binding to a string slot that holds one
   #   :items             a binding to an items slot, or a literal list of items
   #                      as `items_problems/2` checks them
+  #   :tabs              [{"label": text, "body": a node}], #{@min_tabs} to
+  #                      #{@max_tabs} of them, labels short, not blank and
+  #                      different from one another
   @label {:text, 60}
   @unit {:text, 16}
 
@@ -269,6 +275,23 @@ defmodule Joseph.Widgets.Spec do
         "unit" => @unit
       }
     },
+    "tabs" => %{
+      required: ["tabs"],
+      doc:
+        "Two to #{@max_tabs} views of the card, one shown at a time under a row of " <>
+          "tabs the reader switches between, such as Today and Last 7 days. Each tab " <>
+          "has a short label (at most #{@max_tab_label} characters, each different) and a " <>
+          "body, any node, whose nodes count towards the card's limits on nodes and " <>
+          "depth. Every view is drawn with the card, so switching is instant, and the " <>
+          "tab chosen is remembered on each device. default is the number of the tab " <>
+          "shown first, counting from 0 (0 when left out). label names the row of tabs " <>
+          "for screen readers, and is not shown; without it the card's title does.",
+      fields: %{
+        "tabs" => :tabs,
+        "default" => {:integer, 0, @max_tabs - 1},
+        "label" => @label
+      }
+    },
     "bars" => %{
       required: ["items"],
       doc:
@@ -298,6 +321,9 @@ defmodule Joseph.Widgets.Spec do
       }
     }
   }
+
+  @doc "The most tabs a tabs node may have."
+  def max_tabs, do: @max_tabs
 
   @doc "The most items a list may hold."
   def max_items, do: @max_items
@@ -655,7 +681,8 @@ defmodule Joseph.Widgets.Spec do
         if Map.has_key?(node, key),
           do: check_field(kind, node[key], path <> "/" <> key, slots),
           else: []
-      end)
+      end) ++
+      default_tab(node, path)
   end
 
   defp check_node(%{"type" => type}, path, _slots),
@@ -980,6 +1007,54 @@ defmodule Joseph.Widgets.Spec do
   defp check_field(:segments, _list, path, _slots),
     do: [problem(path, "expected a list of 1 to #{@max_segments} segments")]
 
+  defp check_field(:tabs, tabs, path, slots)
+       when is_list(tabs) and length(tabs) in @min_tabs..@max_tabs//1 do
+    items =
+      tabs
+      |> Enum.with_index()
+      |> Enum.flat_map(fn
+        {%{} = tab, i} ->
+          tab_path = "#{path}/#{i}"
+
+          unknown_keys(tab, ["label", "body"], tab_path) ++
+            required(tab, ["label", "body"], tab_path) ++
+            if(Map.has_key?(tab, "label"),
+              do: tab_label(tab["label"], tab_path <> "/label"),
+              else: []
+            ) ++
+            if(Map.has_key?(tab, "body"),
+              do: check_node(tab["body"], tab_path <> "/body", slots),
+              else: []
+            )
+
+        {_tab, i} ->
+          [problem("#{path}/#{i}", ~s(expected a tab, {"label": text, "body": a node}))]
+      end)
+
+    # The device remembers a tab by its label, so no two may share one.
+    repeats =
+      tabs
+      |> Enum.with_index()
+      |> Enum.filter(fn {tab, _i} -> is_map(tab) and is_binary(tab["label"]) end)
+      |> Enum.group_by(fn {tab, _i} -> tab["label"] |> String.trim() |> String.downcase() end)
+      |> Enum.flat_map(fn {_key, [_first | rest]} -> rest end)
+      |> Enum.sort_by(&elem(&1, 1))
+      |> Enum.map(fn {_tab, i} ->
+        problem("#{path}/#{i}/label", "each tab needs a label of its own")
+      end)
+
+    items ++ repeats
+  end
+
+  defp check_field(:tabs, _tabs, path, _slots),
+    do: [
+      problem(
+        path,
+        "expected a list of #{@min_tabs} to #{@max_tabs} tabs, each " <>
+          ~s({"label": text, "body": a node})
+      )
+    ]
+
   defp check_field(:items, %{"$value" => _} = binding, path, slots),
     do: check_field({:value, ~w(items)}, binding, path, slots)
 
@@ -992,6 +1067,32 @@ defmodule Joseph.Widgets.Spec do
         ~s(expected a binding to an items value, such as {"$value": "off_pace"}, or a list of items)
       )
     ]
+
+  defp tab_label(label, path) do
+    case text(label, @max_tab_label, path) do
+      [] ->
+        if String.trim(label) == "",
+          do: [problem(path, "a tab's label cannot be blank")],
+          else: []
+
+      problems ->
+        problems
+    end
+  end
+
+  # A tabs node's default names one of its tabs.
+  defp default_tab(%{"type" => "tabs", "default" => default, "tabs" => tabs}, path)
+       when default in 0..(@max_tabs - 1)//1 and is_list(tabs) and
+              length(tabs) in @min_tabs..@max_tabs//1 and default >= length(tabs) do
+    [
+      problem(
+        path <> "/default",
+        "there are #{length(tabs)} tabs, so default is from 0 to #{length(tabs) - 1}"
+      )
+    ]
+  end
+
+  defp default_tab(_node, _path), do: []
 
   defp bucket_every(every, path, slots) do
     cond do
@@ -1118,11 +1219,15 @@ defmodule Joseph.Widgets.Spec do
   defp check_series_declared(_series, path),
     do: [problem(path, ~s(expected an object of name to {"unit": text, "label": text}))]
 
-  defp count_nodes(%{"type" => _} = node) do
+  @doc """
+  How many nodes `node` holds, itself included: the children of a stack
+  or row and the body of each tab count, as `validate/2` counts them.
+  """
+  def count_nodes(%{"type" => _} = node) do
     1 + (node |> children() |> Enum.map(&count_nodes/1) |> Enum.sum())
   end
 
-  defp count_nodes(_node), do: 0
+  def count_nodes(_node), do: 0
 
   defp depth(%{"type" => _} = node) do
     1 + (node |> children() |> Enum.map(&depth/1) |> Enum.max(fn -> 0 end))
@@ -1131,6 +1236,10 @@ defmodule Joseph.Widgets.Spec do
   defp depth(_node), do: 0
 
   defp children(%{"children" => children}) when is_list(children), do: children
+
+  defp children(%{"type" => "tabs", "tabs" => tabs}) when is_list(tabs),
+    do: for(%{"body" => body} <- tabs, do: body)
+
   defp children(_node), do: []
 
   defp problem(path, message), do: %{path: path, message: message}
@@ -1581,6 +1690,26 @@ defmodule Joseph.Widgets.Spec do
         "additionalProperties" => false,
         "required" => ["tone"],
         "properties" => %{"to" => schema({:value, ~w(number)}), "tone" => %{"enum" => @tones}}
+      }
+    }
+  end
+
+  defp schema(:tabs) do
+    %{
+      "type" => "array",
+      "minItems" => @min_tabs,
+      "maxItems" => @max_tabs,
+      "description" =>
+        "The tabs in order, each a label and the node shown while it is chosen. Labels " <>
+          "are not blank and differ from one another.",
+      "items" => %{
+        "type" => "object",
+        "additionalProperties" => false,
+        "required" => ["label", "body"],
+        "properties" => %{
+          "label" => %{"type" => "string", "minLength" => 1, "maxLength" => @max_tab_label},
+          "body" => %{"$ref" => "#/$defs/node"}
+        }
       }
     }
   end

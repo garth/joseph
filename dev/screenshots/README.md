@@ -74,6 +74,15 @@ phone, as `widgets-bars-*`, with each card on its own as
 `widgets-bars-<label>-<id>`. It fails if a track or a label runs past its
 card. Those pictures are not in the README.
 
+`run.sh tabs` seeds a widget with a tabs node, nutrients off pace for
+today and the last 7 days, and photographs the card alone in the overlay,
+light and dark, on a desktop and a phone, once with each tab chosen, as
+`widgets-tabs-<label>-today` and `-week`. It checks the arrow keys, that
+the choice outlives a reload and, through `elixir --rpc-eval` on the server
+as `run.sh motion` does, that it outlives a change to the widget's data.
+It fails if a tab runs past the card or is under 44 pixels tall on a phone.
+Those pictures are not in the README.
+
 `run.sh topics` photographs the topic picker open, the conversation
 filtered by a topic and the dot on the topic button (a message sent from
 another page in All topics, which has no topic yet), light and dark, on a
