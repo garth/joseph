@@ -67,7 +67,7 @@ defmodule JosephWeb.Markdown do
       end
 
     {ast, _seen} = anchor_headings(ast, %{})
-    context = %{doc: %{path: path, root: root(path)}}
+    context = %{doc: where(path)}
 
     %{
       html: ast |> render(context) |> IO.iodata_to_binary(),
@@ -75,6 +75,18 @@ defmodule JosephWeb.Markdown do
     }
   rescue
     _error -> %{html: IO.iodata_to_binary(["<pre>", escape(text), "</pre>"]), title: nil}
+  end
+
+  # Where a document is: its names, its task's session ID and its folder
+  # as a path, for the relative addresses in it.
+  defp where(path) do
+    case resolve_path(path) do
+      {:ok, ["files", session_id, _ | _] = segments} ->
+        %{segments: segments, session: session_id, folder: Regex.replace(~r{[^/]*\z}, path, "")}
+
+      _ ->
+        %{segments: nil, session: nil, folder: nil}
+    end
   end
 
   defp render(nodes, context) when is_list(nodes), do: Enum.map(nodes, &render(&1, context))
@@ -285,7 +297,7 @@ defmodule JosephWeb.Markdown do
 
   defp locate(address, _context) do
     cond do
-      file = own_file(address) -> {:file, file, nil}
+      file = own_file(address) -> file
       link = safe_link(address) -> {:external, link}
       true -> nil
     end
@@ -293,54 +305,110 @@ defmodule JosephWeb.Markdown do
 
   # A relative address in a document, taken from the document's folder.
   # One that climbs out of the task's files is dropped; a path from the top
-  # of this server is judged as one in a message is.
-  defp relative(%URI{path: path} = uri, doc) do
-    merged = URI.merge(URI.parse("http://document" <> doc.path), uri)
-
-    fragment =
-      if merged.fragment in [nil, ""], do: nil, else: @anchor <> slug(URI.decode(merged.fragment))
+  # of this server is judged as one in a message is. The path is resolved
+  # here, as a browser would resolve it, and what goes out is the result.
+  defp relative(%URI{path: path, fragment: fragment}, doc) do
+    path = path || ""
+    anchor = anchor(fragment)
+    absolute? = String.starts_with?(path, "/")
 
     cond do
-      merged.path == doc.path and fragment != nil ->
-        {:anchor, fragment}
+      path == "" ->
+        if anchor, do: {:anchor, anchor}
 
-      String.starts_with?(path || "", "/") ->
-        with file when is_binary(file) <- own_file(merged.path), do: {:file, file, fragment}
-
-      String.starts_with?(merged.path, doc.root) ->
-        with file when is_binary(file) <- own_file(merged.path), do: {:file, file, fragment}
+      doc.segments == nil ->
+        nil
 
       true ->
-        nil
+        with {:ok, segments} <- resolve_path(if(absolute?, do: path, else: doc.folder <> path)) do
+          cond do
+            segments == doc.segments and anchor != nil -> {:anchor, anchor}
+            absolute? or in_task?(segments, doc) -> file_at(segments, anchor)
+            true -> nil
+          end
+        end
     end
   end
 
-  # `/files/<session id>/`, the top of the files area a document is in.
-  defp root(path) do
-    case String.split(path, "/", parts: 4) do
-      ["", "files", session_id, _rest] -> "/files/" <> session_id <> "/"
-      _ -> path
-    end
-  end
+  defp in_task?(["files", session_id, _ | _], %{session: session_id}), do: true
+  defp in_task?(_segments, _doc), do: false
 
   # The address of a file in a task's files area, as a path on this
   # server, or nil. An address on the app's own host is cut down to its
   # path, so that it works by whichever name the browser reached the app.
-  defp own_file(nil), do: nil
-
   defp own_file(address) do
     uri = URI.parse(String.trim(address))
     own_host? = uri.host == nil or uri.host == JosephWeb.Endpoint.config(:url)[:host]
 
     with true <- own_host? and uri.scheme in [nil, "http", "https"],
-         "/files/" <> rest <- uri.path || "",
-         [session_id, _file | _] <- String.split(rest, "/"),
-         {:ok, _} <- Ecto.UUID.cast(session_id),
-         false <- String.contains?(rest, "..") do
-      uri.path
+         "/" <> _ <- uri.path || "",
+         {:ok, segments} <- resolve_path(uri.path) do
+      file_at(segments, anchor(uri.fragment))
     else
       _ -> nil
     end
+  end
+
+  # A file of a task's files area, by its names, as `{:file, path,
+  # anchor}`: the path written out afresh, each name encoded, so that what
+  # the browser is given is what was checked.
+  defp file_at(["files", session_id, _ | _] = segments, anchor) do
+    case Joseph.Files.session_id(session_id) do
+      {:ok, _id} -> {:file, encode_path(segments), anchor}
+      :error -> nil
+    end
+  end
+
+  defp file_at(_segments, _anchor), do: nil
+
+  # The names of an absolute path as a browser resolves it: each decoded,
+  # and `.` and `..` taken out as RFC 3986 and the URL standard say,
+  # however they were written (`%2e%2e` and `.%2E` are `..` to a
+  # browser). `:error` for a path that climbs above the top, ends in a
+  # folder, or holds a name a files area cannot have: an empty one, or one
+  # with `/`, a backslash or NUL in it. A browser reads a backslash as `/`.
+  defp resolve_path("/" <> path) do
+    if String.contains?(path, "\\"), do: :error, else: resolve_names(String.split(path, "/"), [])
+  end
+
+  defp resolve_path(_path), do: :error
+
+  defp resolve_names([name], names) do
+    case percent_decode(name) do
+      folder when folder in ["", ".", ".."] -> :error
+      name -> if plain_name?(name), do: {:ok, Enum.reverse([name | names])}, else: :error
+    end
+  end
+
+  defp resolve_names([name | rest], names) do
+    case {percent_decode(name), names} do
+      {".", _} -> resolve_names(rest, names)
+      {"..", []} -> :error
+      {"..", [_ | up]} -> resolve_names(rest, up)
+      {"", _} -> :error
+      {name, _} -> if plain_name?(name), do: resolve_names(rest, [name | names]), else: :error
+    end
+  end
+
+  defp plain_name?(name), do: not String.contains?(name, ["/", "\\", <<0>>])
+
+  # As a browser decodes a path: `%` and two hex digits are a byte, and a
+  # `%` without them stays as it is.
+  defp percent_decode(text),
+    do:
+      Regex.replace(~r/%([0-9A-Fa-f]{2})/, text, fn _, hex -> <<String.to_integer(hex, 16)>> end)
+
+  defp encode_path(segments),
+    do:
+      "/" <>
+        Enum.map_join(segments, "/", &URI.encode(&1, fn char -> URI.char_unreserved?(char) end))
+
+  # A link's `#` part, as the anchor of a heading in a document.
+  defp anchor(fragment) when fragment in [nil, ""], do: nil
+
+  defp anchor(fragment) do
+    words = percent_decode(fragment)
+    if String.valid?(words), do: @anchor <> slug(words)
   end
 
   # Gives each heading its anchor, from its words as GitHub makes them, so

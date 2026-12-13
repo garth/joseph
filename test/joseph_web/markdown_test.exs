@@ -105,6 +105,10 @@ defmodule JosephWeb.MarkdownTest do
         refute out =~ "file-open"
       end
 
+      # A heading named after # is where the viewer opens it.
+      assert html("[End](/files/#{@id}/notes.md#The-End)") =~
+               ~s(<a class="file-markdown" href="/files/#{@id}/notes.md#md-the-end")
+
       assert Markdown.document?("a/b.md")
       refute Markdown.document?("a/b.txt")
     end
@@ -156,6 +160,57 @@ defmodule JosephWeb.MarkdownTest do
 
       assert html("![see](javascript:alert(1))") =~ "see"
       refute html("![see](javascript:alert(1))") =~ "javascript"
+    end
+
+    test "a path is resolved as a browser would, however its dots are written" do
+      # A browser takes %2e%2e, .%2E and %2E. for .. in a path, so a check
+      # of the text as written would let these out of the files area.
+      for target <- [
+            "/files/#{@id}/%2e%2e/%2e%2e/settings",
+            "/files/#{@id}/.%2E/%2E./dashboard/live.md",
+            "/files/#{@id}/%2E%2E/%2e%2e/%2e%2e/x.png",
+            "/files/#{@id}/..%5c..%5csettings.md",
+            # Two backslashes in Markdown are one in the address.
+            "/files/#{@id}/..\\\\..\\\\settings.md",
+            "/files/#{@id}/sub/",
+            "/files/#{@id}/sub/..",
+            "/files/#{@id}//x.md"
+          ] do
+        out = html("[go](#{target}) ![pic](#{target})")
+        refute out =~ "<a ", target
+        refute out =~ "<img", target
+      end
+
+      # Dots that stay inside go, and what is written out is the path itself.
+      assert html("[n](/files/#{@id}/plans/%2e%2e/./notes.md)") =~
+               ~s(<a class="file-markdown" href="/files/#{@id}/notes.md")
+
+      other = Ecto.UUID.generate()
+
+      assert html("[o](/files/#{@id}/%2e%2e/#{other}/a.md)") =~
+               ~s(<a class="file-markdown" href="/files/#{other}/a.md")
+
+      assert html("[s](/files/#{@id}/résumé.md)") =~
+               ~s(<a class="file-markdown" href="/files/#{@id}/r%C3%A9sum%C3%A9.md")
+    end
+
+    test "a session ID is taken only as the server writes it" do
+      for id <- [String.upcase(@id), "aaaaaaaaaaaaaaaa", String.replace(@id, "-", "")] do
+        out = html("[go](/files/#{id}/notes.md) ![pic](/files/#{id}/x.png)")
+        refute out =~ "<a ", id
+        refute out =~ "<img", id
+      end
+    end
+
+    test "two dots inside a name are a name, and a lone % is a character" do
+      assert html("[d](/files/#{@id}/report..draft.md)") =~
+               ~s(<a class="file-markdown" href="/files/#{@id}/report..draft.md")
+
+      assert html("[p](/files/#{@id}/100%.md)") =~
+               ~s(<a class="file-markdown" href="/files/#{@id}/100%25.md")
+
+      assert html("[p](/files/#{@id}/100%25.md)") =~
+               ~s(<a class="file-markdown" href="/files/#{@id}/100%25.md")
     end
 
     test "a file address on another host is an ordinary link" do
@@ -265,6 +320,24 @@ defmodule JosephWeb.MarkdownTest do
         refute html =~ "<a ", target
         refute html =~ "<img", target
       end
+
+      # Dots written with %2e are dots to a browser.
+      for target <- [
+            "%2e%2e/%2e%2e/#{other}/secret.md",
+            ".%2E/.%2e/.%2e/.%2e/settings",
+            "%2E%2E/%2E%2E/%2E%2E/x.png",
+            "..%2f..%2f#{other}%2fsecret.md"
+          ] do
+        %{html: html} = doc("[go](#{target}) ![pic](#{target})")
+        refute html =~ "<a ", target
+        refute html =~ "<img", target
+      end
+
+      assert doc("[n](%2E%2E/notes.md) ![c](./shots/./chart.png)").html =~
+               ~s(<a class="file-markdown" href="/files/#{@id}/notes.md")
+
+      assert doc("![c](./shots/./chart.png)").html =~
+               ~s(<img src="/files/#{@id}/plans/shots/chart.png")
 
       # A path from the top of the server is judged as in a message.
       assert doc("[other](/files/#{other}/a.md)").html =~
