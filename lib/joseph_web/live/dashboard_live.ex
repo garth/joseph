@@ -56,6 +56,7 @@ defmodule JosephWeb.DashboardLive do
       |> assign(:show_archived?, false)
       |> assign(:task_order, Joseph.Preferences.task_order())
       |> assign(:page_groups, %{})
+      |> assign(:pager_tones, %{before: nil, after: nil})
       |> assign(:search, "")
       |> assign(:search_open?, false)
       |> assign(:filter, nil)
@@ -643,30 +644,6 @@ defmodule JosephWeb.DashboardLive do
               id="tasks-scroll"
               class="under-scroll space-y-2 pl-2 pr-[calc(0.5rem+env(safe-area-inset-right))] lg:-mx-2 lg:pr-2"
             >
-              <%!-- Tasks that need the user and are on another page. The list
-              keeps its order: this says how many, what for and where, and
-              takes the reader to the nearest page. --%>
-              <section
-                :if={@waiting_count > 0}
-                id="tasks-waiting"
-                aria-labelledby="tasks-waiting-title"
-                class="glass-strip flex-col items-stretch gap-0.5 !rounded-2xl normal-case tracking-normal"
-              >
-                <h3 id="tasks-waiting-title" class="font-semibold text-warning">
-                  {waiting_title(@waiting_count, @waiting_pages)}
-                </h3>
-                <p id="tasks-waiting-kinds" class="text-ink-muted">
-                  {@waiting_kinds}
-                </p>
-                <.link
-                  id="tasks-waiting-go"
-                  patch={tasks_path(hd(@waiting_pages), @show_archived?, @search, filter_id(@filter))}
-                  class="glass-btn glass-btn-quiet mt-1 flex min-h-10 w-full text-xs"
-                >
-                  Go to page {hd(@waiting_pages)}
-                  <.icon name="hero-arrow-right-mini" class="size-4" />
-                </.link>
-              </section>
               <%!-- New tasks belong on the first page. On a later one the list
               stays as the reader has it, and this says what has come. --%>
               <.link
@@ -742,7 +719,8 @@ defmodule JosephWeb.DashboardLive do
                     @page > 1 &&
                       tasks_path(@page - 1, @show_archived?, @search, filter_id(@filter))
                   }
-                  label="Previous page, newer tasks"
+                  label={pager_label("Previous page, newer tasks", @pager_tones.before)}
+                  tone={@pager_tones.before}
                 >
                   <.icon name="hero-chevron-left-mini" class="size-4" /> Previous
                 </.page_link>
@@ -758,7 +736,8 @@ defmodule JosephWeb.DashboardLive do
                     @page < @page_count &&
                       tasks_path(@page + 1, @show_archived?, @search, filter_id(@filter))
                   }
-                  label="Next page, older tasks"
+                  label={pager_label("Next page, older tasks", @pager_tones.after)}
+                  tone={@pager_tones.after}
                 >
                   Next <.icon name="hero-chevron-right-mini" class="size-4" />
                 </.page_link>
@@ -1237,6 +1216,7 @@ defmodule JosephWeb.DashboardLive do
   attr :id, :string, required: true
   attr :to, :any, required: true
   attr :label, :string, required: true
+  attr :tone, :atom, default: nil
   slot :inner_block, required: true
 
   defp page_link(assigns) do
@@ -1246,8 +1226,11 @@ defmodule JosephWeb.DashboardLive do
       id={@id}
       patch={@to}
       aria-label={@label}
-      class="glass-btn min-h-11 min-w-24 gap-1 text-xs"
+      title={@label}
+      data-tone={@tone}
+      class="pager-btn glass-btn min-h-11 min-w-24 gap-1 text-xs"
     >
+      <span :if={@tone} class="pager-dot" aria-hidden="true"></span>
       {render_slot(@inner_block)}
     </.link>
     <span
@@ -1709,10 +1692,11 @@ defmodule JosephWeb.DashboardLive do
 
   # The order the list is read in: the newest first, or grouped by status.
   defp group_title(:active), do: "Active"
+  defp group_title(:queued), do: "Queued"
   defp group_title(:paused), do: "Paused"
   defp group_title(:finished), do: "Finished"
 
-  defp order_status(:status), do: "Tasks grouped by status: active, paused, finished."
+  defp order_status(:status), do: "Tasks grouped by status: active, queued, paused, finished."
   defp order_status(:time), do: "Tasks ordered by time, newest first."
 
   defp order_option(%{assigns: %{task_order: :status}}), do: :grouped
@@ -1749,57 +1733,72 @@ defmodule JosephWeb.DashboardLive do
   defp count_tasks(socket, listed) do
     summary = Tasks.summary()
 
-    waiting =
-      [attention: true, search: socket.assigns.search, order: :newest, limit: @per_page]
-      |> Tasks.list_tasks()
-      |> Enum.reject(&MapSet.member?(socket.assigns.page_ids, &1.id))
-
-    # The page each of them is on: the tasks listed before it, counted.
-    pages =
-      waiting
-      |> Enum.map(fn session ->
-        before =
-          Tasks.count_tasks(
-            [newer_than: session, order: order_option(socket)] ++ list_filter(socket)
-          )
-
-        div(before, @per_page) + 1
-      end)
-      |> Enum.uniq()
-      |> Enum.sort_by(fn page -> {abs(page - socket.assigns.page), page} end)
-
     socket
     |> assign(:listed_count, listed)
     |> assign(:page_count, max(ceil(listed / @per_page), 1))
     |> assign(:task_count, Tasks.count_tasks())
     |> assign(:task_summary, summary)
     |> assign(:attention_count, summary.needs_you)
-    |> assign(:waiting_count, length(waiting))
-    |> assign(:waiting_pages, pages)
-    |> assign(:waiting_kinds, waiting_kinds(waiting))
+    |> assign(:pager_tones, pager_tones(socket))
   end
 
+  # What lies in each direction from this page, for the colour of the
+  # Previous and Next buttons: `:paused` when a task that waits for the user
+  # (paused, in the list's own terms) is on any page that way, otherwise
+  # `:running` when an active one is, otherwise nil. Queued tasks count as
+  # neither: they wait for a place, not for the user, and are not running.
+  # Only tasks not yet finished are looked at, and the page each is on is
+  # worked out as the order puts it: the tasks listed before it, counted.
   @doc false
-  def waiting_title(1, [page]), do: "1 task needs you, on page #{page}"
-  def waiting_title(n, [page]), do: "#{n} tasks need you, on page #{page}"
+  def pager_tones(socket) do
+    first = (socket.assigns.page - 1) * @per_page
+    last = socket.assigns.page * @per_page
 
-  def waiting_title(n, pages),
-    do: "#{n} tasks need you, on pages #{pages |> Enum.sort() |> Enum.join(", ")}"
+    tones =
+      [unfinished: true, search: socket.assigns.search, order: :newest]
+      |> Tasks.list_tasks()
+      |> Enum.reject(&MapSet.member?(socket.assigns.page_ids, &1.id))
+      |> Enum.flat_map(fn session ->
+        tone = tone_of(Sessions.group(session))
 
-  # What the tasks that wait are waiting for, in words:
-  # "1 asking a question, 1 waiting at a prompt".
-  @doc false
-  def waiting_kinds(sessions) do
-    sessions
-    |> Enum.frequencies_by(&waiting_kind/1)
-    |> Enum.sort_by(fn {kind, _} -> kind end)
-    |> Enum.map_join(", ", fn {kind, n} -> "#{n} #{kind}" end)
+        position =
+          Tasks.count_tasks(
+            [newer_than: session, order: order_option(socket)] ++ list_filter(socket)
+          )
+
+        cond do
+          is_nil(tone) -> []
+          position < first -> [{:before, tone}]
+          position >= last -> [{:after, tone}]
+          true -> []
+        end
+      end)
+
+    %{before: strongest(tones, :before), after: strongest(tones, :after)}
   end
 
-  defp waiting_kind(%{status: "waiting_input"}), do: "asking a question"
-  defp waiting_kind(%{attention: "blocked"}), do: "waiting at a prompt"
-  defp waiting_kind(%{attention: "turn_failed"}), do: "stopped on an error"
-  defp waiting_kind(_session), do: "stopped or gone quiet"
+  defp tone_of(:active), do: :running
+  defp tone_of(:paused), do: :paused
+  defp tone_of(_group), do: nil
+
+  defp strongest(tones, side) do
+    found = for {^side, tone} <- tones, do: tone
+
+    cond do
+      :paused in found -> :paused
+      :running in found -> :running
+      true -> nil
+    end
+  end
+
+  # The words that go with the colour, so it is not the only cue.
+  defp pager_label(base, tone) do
+    case tone do
+      :paused -> base <> ", tasks waiting for you"
+      :running -> base <> ", tasks running"
+      nil -> base
+    end
+  end
 
   # The address of the dashboard with the list and the conversation as
   # given: the page of tasks, whether archived ones are shown, the search
