@@ -45,6 +45,20 @@ defmodule Joseph.MCP.WidgetTools do
         "(the layout, one node)."
   }
 
+  @images %{
+    type: "object",
+    description:
+      "Pictures for image nodes, by name (such as radar.png): each the address of a PNG, " <>
+        "JPEG, WebP or GIF file in a task's files area, /files/<task id>/<path> or the same " <>
+        "with this server's address in front, which is copied into the widget; null removes " <>
+        "one. The others stay. Nothing is fetched from any other address. The file's bytes " <>
+        "must be the type its name's extension says, at most " <>
+        "#{div(Joseph.Widgets.limits()[:max_image_bytes], 1024 * 1024)} MB and " <>
+        "#{Joseph.Widgets.limits()[:max_image_side]} pixels a side; a widget holds at most " <>
+        "#{Joseph.Widgets.limits()[:max_images]}. SVG is refused.",
+    additionalProperties: %{type: ["string", "null"]}
+  }
+
   @request_props %{
     widget: %{
       type: "string",
@@ -79,6 +93,15 @@ defmodule Joseph.MCP.WidgetTools do
         "For set_data (each series replaced) and append_data (points added), an object " <>
           "of points by series name, each point {t, v} with t a date or an instant; for " <>
           ~s(remove_data, a list of series names or {"name", "from", "to"}.)
+    },
+    images: %{
+      type: "object",
+      description:
+        "For set_data and append_data: pictures for image nodes, by name (such as " <>
+          "radar.png), each a PNG, JPEG, WebP or GIF file in your own files area, as a path " <>
+          "in it (radar.png) or its address; null removes one. The file is copied into the " <>
+          "widget when the request is applied, so leave it in place until then.",
+      additionalProperties: %{type: ["string", "null"]}
     },
     error: %{
       type: "string",
@@ -208,7 +231,8 @@ defmodule Joseph.MCP.WidgetTools do
           "one held, null removes it, and the values not given stay. Each series given is " <>
           "replaced by the points given; the series not given stay. Each value and series " <>
           "must be one the spec declares. To add points to a series, use " <>
-          "append_widget_data. error is a short message shown on the card, such as that the " <>
+          "append_widget_data. images sets the pictures image nodes show, copied from task " <>
+          "files areas. error is a short message shown on the card, such as that the " <>
           "source could not be read; a call without it clears it. Values that look like a " <>
           "password, token or key are refused. The result gives the sizes after the write " <>
           "and their limits.",
@@ -218,6 +242,7 @@ defmodule Joseph.MCP.WidgetTools do
           id: @id,
           values: Spec.values_schema(),
           series: Spec.points_schema(),
+          images: @images,
           error: %{
             type: ["string", "null"],
             description: "A short message for the card, at most 200 characters."
@@ -242,6 +267,7 @@ defmodule Joseph.MCP.WidgetTools do
           id: @id,
           values: Spec.values_schema(),
           series: Spec.points_schema(),
+          images: @images,
           error: %{
             type: ["string", "null"],
             description: "A short message for the card, at most 200 characters."
@@ -358,8 +384,8 @@ defmodule Joseph.MCP.WidgetTools do
       name: "request_widget_change",
       roles: [:worker, :ops],
       description:
-        "Ask Joseph to change a widget: give it values or points, or make, change or delete " <>
-          "one. You cannot write widgets yourself. The request is checked now against the " <>
+        "Ask Joseph to change a widget: give it values, points or pictures, or make, change " <>
+          "or delete one. A picture comes from a file in your own files area. You cannot write widgets yourself. The request is checked now against the " <>
           "widget and widget_schema, with every check the write would make, and a problem " <>
           "comes back at once with its JSON path, so you can correct it and call again. " <>
           "One that passes is kept, and Joseph is told of it in a line, without the data, " <>
@@ -461,7 +487,9 @@ defmodule Joseph.MCP.WidgetTools do
            "colour. A body has at most #{Widgets.limits()[:max_nodes]} nodes, " <>
            "#{Widgets.limits()[:max_depth]} levels deep. Formats: number (with decimals), " <>
            "integer, percent (a fraction: 0.42 is 42%), duration (seconds), bytes and " <>
-           "currency (with an ISO code in currency). A widget with stale_after shows as " <>
+           "currency (with an ISO code in currency). An image node shows a picture the " <>
+           "widget holds, set with images in set_widget_data from a file in a task's files " <>
+           "area; give alt text that says what it shows. A widget with stale_after shows as " <>
            "stale once its data is older than that, and you get one widget_stale report " <>
            "until new data arrives.",
        examples: examples()
@@ -509,6 +537,7 @@ defmodule Joseph.MCP.WidgetTools do
            modified: widget.modified,
            values: widget.values,
            series: series_out(widget, args["data"] == "full", args["since"]),
+           images: images_out(widget),
            updated_at: widget.updated_at,
            updated_by: widget.updated_by,
            error: widget.error,
@@ -569,6 +598,7 @@ defmodule Joseph.MCP.WidgetTools do
     with {:ok, widget} <-
            Widgets.set_data(args["id"], Map.get(args, "values", %{}),
              series: Map.get(args, "series", %{}),
+             images: args["images"],
              error: args["error"],
              by: "Joseph"
            ),
@@ -581,6 +611,7 @@ defmodule Joseph.MCP.WidgetTools do
              args["id"],
              Map.get(args, "values", %{}),
              Map.get(args, "series", %{}),
+             images: args["images"],
              error: args["error"],
              by: "Joseph"
            ),
@@ -726,8 +757,17 @@ defmodule Joseph.MCP.WidgetTools do
         Map.new(widget.series, fn {name, points} ->
           {name, %{points: length(points), bytes: byte_size(Widget.series_file(points))}}
         end),
-      series_limit: limits[:max_series_bytes]
+      series_limit: limits[:max_series_bytes],
+      images: images_out(widget),
+      images_limit: limits[:max_images],
+      image_bytes_limit: limits[:max_image_bytes]
     }
+  end
+
+  defp images_out(widget) do
+    Map.new(widget.images, fn {name, meta} ->
+      {name, Map.take(meta, ~w(type bytes width height))}
+    end)
   end
 
   defp series_out(widget, full?, since) do
@@ -1029,6 +1069,40 @@ defmodule Joseph.MCP.WidgetTools do
             %{"t" => "2026-12-11T19:30:00Z", "v" => 880}
           ]
         }
+      },
+      %{
+        about:
+          "The latest rain radar picture, which a scheduled task draws into its files area " <>
+            "and sends with images; the value radar names the picture to show, so the data " <>
+            "can switch between pictures the widget holds",
+        id: "rain-radar",
+        spec: %{
+          "title" => "Rain radar",
+          "icon" => "hero-cloud",
+          "stale_after" => "2h",
+          "data" => %{"values" => %{"radar" => "string", "taken" => "instant"}},
+          "body" => %{
+            "type" => "stack",
+            "children" => [
+              %{
+                "type" => "image",
+                "source" => %{"$value" => "radar"},
+                "alt" => "Rain radar map of the region for the last hour",
+                "caption" => "Darker blue is heavier rain",
+                "aspect" => "4:3",
+                "fit" => "cover"
+              },
+              %{
+                "type" => "timestamp",
+                "label" => "Taken",
+                "value" => %{"$value" => "taken"},
+                "style" => "relative"
+              }
+            ]
+          }
+        },
+        values: %{"radar" => "radar.png", "taken" => "2026-12-11T18:00:00Z"},
+        images: %{"radar.png" => "/files/<task id>/radar.png"}
       },
       %{
         about: "Whether CI is green, with the open pull requests as Markdown links",

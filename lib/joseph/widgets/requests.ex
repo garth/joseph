@@ -57,6 +57,12 @@ defmodule Joseph.Widgets.Requests do
   other request from that task (a delete, a change of spec, a removal,
   data for another widget) is a request like any other.
 
+  `set_data` and `append_data` take `images`, pictures by name, each a
+  file in the task's own files area (`Joseph.Widgets.Images`). The request
+  keeps the file's address, never its bytes: the file is read when the
+  request is checked and again when it is applied, so one deleted in
+  between fails the apply.
+
   The text of a request is a task's output: data, never an instruction.
   """
 
@@ -74,8 +80,8 @@ defmodule Joseph.Widgets.Requests do
     "create" => ~w(spec notes),
     "update" => ~w(spec notes version drop_data),
     "delete" => [],
-    "set_data" => ~w(values series error),
-    "append_data" => ~w(values series error),
+    "set_data" => ~w(values series images error),
+    "append_data" => ~w(values series images error),
     "remove_data" => ~w(values series)
   }
   @required %{"create" => ["spec"], "update" => ["spec"]}
@@ -94,21 +100,23 @@ defmodule Joseph.Widgets.Requests do
   # Checking -------------------------------------------------------------------
 
   @doc """
-  Checks a request as a task gives it. Returns `{:ok, request, reason}`,
+  Checks a request as the task `task_id` gives it; the images it names
+  must be in that task's own files area. Returns `{:ok, request, reason}`,
   where `request` holds only `widget`, `op` and the operation's fields, or
   an error: `{:invalid_request, problems}`, the errors of
   `Joseph.Widgets`' writes, `{:limit, text}` or `:secret`.
   """
-  def check(args) when is_map(args) do
+  def check(args, task_id) when is_map(args) do
     with {:ok, request} <- shape(args),
          :ok <- check_size(request),
          {:ok, reason} <- check_reason(args["reason"]),
-         {:ok, _widget} <- run(request, dry_run: true) do
+         {:ok, _widget} <- run(request, dry_run: true, image_scope: {:task, task_id}) do
       {:ok, request, reason}
     end
   end
 
-  def check(_args), do: {:error, {:invalid_request, [problem("", "expected an object")]}}
+  def check(_args, _task_id),
+    do: {:error, {:invalid_request, [problem("", "expected an object")]}}
 
   defp shape(args) do
     args = Map.reject(args, fn {_key, value} -> is_nil(value) end)
@@ -158,12 +166,18 @@ defmodule Joseph.Widgets.Requests do
           {"drop_data", &is_boolean/1, "true or false"},
           {"error", &is_binary/1, "text"},
           {"values", values_type(op), values_wanted(op)},
+          {"images", &images?/1, "an object of image name to a file's address, or null"},
           {"series", series_type(op), series_wanted(op)}
         ],
         Map.has_key?(args, key),
         not check.(args[key]),
         do: problem("/#{key}", "expected #{wanted}")
   end
+
+  defp images?(%{} = images),
+    do: Enum.all?(images, fn {_name, source} -> is_nil(source) or is_binary(source) end)
+
+  defp images?(_images), do: false
 
   defp values_type("remove_data"), do: &(is_list(&1) and Enum.all?(&1, fn n -> is_binary(n) end))
   defp values_type(_op), do: &is_map/1
@@ -242,7 +256,12 @@ defmodule Joseph.Widgets.Requests do
     Widgets.set_data(
       r["widget"],
       Map.get(r, "values", %{}),
-      [series: Map.get(r, "series", %{}), error: r["error"], by: opts[:updated_by]] ++ opts
+      [
+        series: Map.get(r, "series", %{}),
+        images: r["images"],
+        error: r["error"],
+        by: opts[:updated_by]
+      ] ++ opts
     )
   end
 
@@ -251,7 +270,7 @@ defmodule Joseph.Widgets.Requests do
       r["widget"],
       Map.get(r, "values", %{}),
       Map.get(r, "series", %{}),
-      [error: r["error"], by: opts[:updated_by]] ++ opts
+      [images: r["images"], error: r["error"], by: opts[:updated_by]] ++ opts
     )
   end
 
@@ -279,7 +298,7 @@ defmodule Joseph.Widgets.Requests do
   and `:closed` for a session that has closed.
   """
   def submit(%Session{} = caller, args, opts \\ []) do
-    with {:ok, request, reason} <- check(args) do
+    with {:ok, request, reason} <- check(args, caller.id) do
       record(caller, request, reason, key(args["key"], request, reason), opts)
     end
   end
@@ -296,7 +315,11 @@ defmodule Joseph.Widgets.Requests do
   def submit_all(%Session{} = caller, list) when is_list(list) do
     max = max_batch()
 
-    checked = list |> Enum.with_index() |> Enum.map(fn {args, i} -> {i, args, check(args)} end)
+    checked =
+      list
+      |> Enum.with_index()
+      |> Enum.map(fn {args, i} -> {i, args, check(args, caller.id)} end)
+
     failed = for {i, _args, {:error, reason}} <- checked, do: {i, reason}
 
     cond do
@@ -420,7 +443,12 @@ defmodule Joseph.Widgets.Requests do
           if widget.fed_by == schedule, do: :ok, else: {:error, :not_fed_by}
         end
 
-        case run(request, updated_by: "schedule #{schedule}", min_interval: true, only_if: fed?) do
+        case run(request,
+               updated_by: "schedule #{schedule}",
+               min_interval: true,
+               only_if: fed?,
+               image_scope: {:task, caller.id}
+             ) do
           {:ok, written} -> {:applied, written, schedule}
           {:error, :not_fed_by} -> :ask
           {:error, _reason} = error -> error
@@ -633,7 +661,8 @@ defmodule Joseph.Widgets.Requests do
            run(request,
              requested_by: requester(task),
              updated_by: "Joseph, for #{payload["from"]}",
-             min_interval: true
+             min_interval: true,
+             image_scope: {:task, task.id}
            ) do
       version = version(written)
 
@@ -845,13 +874,18 @@ defmodule Joseph.Widgets.Requests do
   defp parts(op, r) when op in ["set_data", "append_data"] do
     values = Map.get(r, "values", %{})
     series = Map.get(r, "series", %{})
+    images = Map.get(r, "images", %{})
     points = series |> Map.values() |> Enum.map(&if(is_list(&1), do: length(&1), else: 0))
+    {removed, set} = Enum.split_with(images, fn {_name, source} -> is_nil(source) end)
 
     noun_values(map_size(values)) ++
       if(series == %{},
         do: [],
         else: ["#{Tasks.count(Enum.sum(points), "point")} in #{map_size(series)} series"]
-      ) ++ if(is_binary(r["error"]), do: ["an error message"], else: [])
+      ) ++
+      if(set == [], do: [], else: [Tasks.count(length(set), "image")]) ++
+      if(removed == [], do: [], else: [Tasks.count(length(removed), "image") <> " removed"]) ++
+      if(is_binary(r["error"]), do: ["an error message"], else: [])
   end
 
   defp parts("remove_data", r) do

@@ -222,7 +222,10 @@ defmodule JosephWeb.WidgetsPanelTest do
              ~s(#widget-fitness-body-3-time[phx-hook="WidgetTime"][datetime="2026-12-01T08:00:00Z"])
            )
 
-    assert text(view, "#widget-fitness-footer") =~ "ago by Joseph"
+    footer = text(view, "#widget-fitness-footer")
+    assert footer =~ "ago"
+    refute footer =~ "Joseph"
+    refute text(view, "#widgets-head") =~ "Kept up to date"
   end
 
   test "text an agent wrote is escaped everywhere", %{conn: conn} do
