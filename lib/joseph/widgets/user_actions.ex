@@ -103,6 +103,7 @@ defmodule Joseph.Widgets.UserActions do
                 id: id,
                 title: widget && widget.spec && widget.spec["title"],
                 notes: notes(widget),
+                fed_by: widget && widget.fed_by,
                 moved_to: where
               },
               by: "user",

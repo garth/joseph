@@ -145,7 +145,7 @@ defmodule JosephWeb.WidgetComponents do
         </span>
         <%= if @widget.updated_at do %>
           <span>
-            Updated <.elapsed id={"#{@base}-age"} from={@widget.updated_at} /> ago{by(@widget)}
+            Updated <.elapsed id={"#{@base}-age"} from={@widget.updated_at} /> ago
           </span>
         <% else %>
           <span>No data yet</span>
@@ -154,9 +154,6 @@ defmodule JosephWeb.WidgetComponents do
     </article>
     """
   end
-
-  defp by(%Widget{updated_by: nil}), do: ""
-  defp by(%Widget{updated_by: who}), do: " by " <> who
 
   defp stale_text(widget, now) do
     every = widget.spec["stale_after"] |> Spec.seconds() |> duration_label()
