@@ -16,7 +16,7 @@ defmodule JosephWeb.WidgetComponents do
   import JosephWeb.JosephComponents, only: [duration_label: 1, elapsed: 1]
 
   alias Joseph.Schedules.Zone
-  alias Joseph.Widgets.{Spec, Widget}
+  alias Joseph.Widgets.{Bucket, Spec, Widget}
   alias JosephWeb.WidgetChart
 
   @doc "A widget's card."
@@ -246,61 +246,9 @@ defmodule JosephWeb.WidgetComponents do
         max: max
       )
 
-    ~H"""
-    <div id={@id} class="min-w-0">
-      <div class="flex items-baseline justify-between gap-3">
-        <span :if={@node["label"]} id={"#{@id}-label"} class="widget-label">{@node["label"]}</span>
-        <span id={"#{@id}-figure"} class="ml-auto text-sm font-semibold tabular-nums">{@words}</span>
-      </div>
-      <div
-        class={["widget-meter", @bar && @bar.above != [] && "has-above"]}
-        data-detailed={@detailed}
-      >
-        <div :if={@bar && @bar.above != []} class="widget-marks widget-marks-above" aria-hidden="true">
-          <.progress_mark :for={mark <- @bar.above} id={@id} mark={mark} />
-        </div>
-        <div
-          id={"#{@id}-bar"}
-          class="widget-bar"
-          data-tone={@tone}
-          data-clipped={@bar && @bar.clipped}
-          role="meter"
-          aria-labelledby={@node["label"] && "#{@id}-label"}
-          aria-label={!@node["label"] && "Progress"}
-          aria-valuemin="0"
-          aria-valuemax={@measurable && @max}
-          aria-valuenow={@measurable && Kernel.min(@value, @max)}
-          aria-valuetext={@text}
-        >
-          <i
-            :for={{section, i} <- Enum.with_index((@bar && @bar.sections) || [])}
-            id={"#{@id}-section-#{i}"}
-            data-tone={section.tone || @tone}
-            data-end={section.end}
-            style={"left: #{section.left}%; width: #{section.width}%"}
-          ></i>
-        </div>
-        <b
-          :for={mark <- (@bar && @bar.ticks) || []}
-          class="widget-tick"
-          data-mark={mark.index}
-          style={"left: #{mark.left}%"}
-          aria-hidden="true"
-        ></b>
-        <div :if={@bar && @bar.below != []} class="widget-marks" aria-hidden="true">
-          <.progress_mark :for={mark <- @bar.below} id={@id} mark={mark} />
-        </div>
-      </div>
-      <p
-        :if={@bar && @bar.position}
-        id={"#{@id}-position"}
-        class="mt-1 text-xs text-ink-muted tabular-nums"
-        aria-hidden="true"
-      >
-        {@bar.position}
-      </p>
-    </div>
-    """
+    if node["style"] in ["ring", "gauge"],
+      do: progress_dial(assigns),
+      else: progress_line(assigns)
   end
 
   def widget_node(%{node: %{"type" => "status"} = node} = assigns) do
@@ -366,11 +314,16 @@ defmodule JosephWeb.WidgetComponents do
   def widget_node(%{node: %{"type" => "sparkline"} = node} = assigns) do
     data = assigns.data
     name = node["series"]["$series"]
-    points = data.series[name] || []
+    {points, _slots} = bucketed(data.series[name] || [], node, data)
     target = resolve(node["target"], data)
     line = WidgetChart.sparkline(points, Spec.seconds(node["window"]), data.now, target)
     unit_node = Map.put_new(node, "unit", data.declared[name]["unit"])
-    last = resolve(node["series"], data)
+
+    last =
+      if node["bucket"],
+        do: points |> List.last() |> then(&(&1 && elem(&1, 1))),
+        else: resolve(node["series"], data)
+
     label = node["label"] || data.declared[name]["label"] || name
 
     assigns =
@@ -378,7 +331,14 @@ defmodule JosephWeb.WidgetComponents do
         line: line,
         last: last && format(last, unit_node),
         summary:
-          spark_summary(label, node["window"], last && format(last, unit_node), target, unit_node)
+          spark_summary(
+            label,
+            node["window"],
+            node["bucket"],
+            last && format(last, unit_node),
+            target,
+            unit_node
+          )
       )
 
     ~H"""
@@ -422,12 +382,14 @@ defmodule JosephWeb.WidgetComponents do
   def widget_node(%{node: %{"type" => "chart"} = node} = assigns) do
     data = assigns.data
     axis = node["y"] || %{}
+    kind = node["kind"] || "line"
 
     series =
       node["series"]
       |> Enum.with_index(1)
       |> Enum.map(fn {item, i} ->
         name = item["series"]
+        {points, slots} = bucketed(data.series[name] || [], node, data)
 
         %{
           name: name,
@@ -436,7 +398,8 @@ defmodule JosephWeb.WidgetComponents do
           markers: item["points"] == true,
           label: item["label"] || data.declared[name]["label"] || name,
           unit: data.declared[name]["unit"],
-          points: data.series[name] || []
+          points: points,
+          slots: slots
         }
       end)
 
@@ -448,7 +411,9 @@ defmodule JosephWeb.WidgetComponents do
 
     chart =
       WidgetChart.build(series,
-        kind: node["kind"] || "line",
+        kind: kind,
+        stack: node["stack"] == true,
+        slots: if(kind == "bar", do: Enum.flat_map(series, & &1.slots), else: []),
         window: Spec.seconds(node["window"]),
         now: data.now,
         y_min: number_or_nil(resolve(axis["min"], data)),
@@ -466,11 +431,12 @@ defmodule JosephWeb.WidgetComponents do
         unit_node: unit_node,
         summary: chart_summary(node, series, unit_node, data),
         zone: data.zone,
+        bucket: Bucket.parse(node["bucket"]),
         dashed: Enum.any?(series, &(&1.line == "dashed"))
       )
 
     ~H"""
-    <figure id={@id} class="widget-chart min-w-0">
+    <figure id={@id} class="widget-chart min-w-0" data-kind={@node["kind"] || "line"}>
       <figcaption :if={@node["label"]} class="widget-label">{@node["label"]}</figcaption>
       <p :if={@chart.empty} class="py-6 text-center text-sm text-ink-muted">No points yet</p>
       <div :if={!@chart.empty} class="widget-chart-frame" role="img" aria-label={@summary}>
@@ -498,6 +464,13 @@ defmodule JosephWeb.WidgetComponents do
               height={WidgetChart.num(bar.height)}
               class="widget-chart-bar"
               data-series={bar.index}
+            />
+            <path
+              :for={line <- @chart.lines}
+              :if={line.area}
+              d={line.area}
+              class="widget-chart-area"
+              data-series={line.index}
             />
             <path
               :for={line <- @chart.lines}
@@ -537,7 +510,7 @@ defmodule JosephWeb.WidgetComponents do
         </div>
         <div class="widget-chart-x" aria-hidden="true">
           <span :for={{pos, at} <- @chart.x_ticks} style={"left: #{WidgetChart.num(pos / 10)}%"}>
-            {day(at, @zone)}
+            {axis_time(at, @zone, @bucket)}
           </span>
         </div>
       </div>
@@ -559,14 +532,16 @@ defmodule JosephWeb.WidgetComponents do
           <caption>{@node["label"] || "Chart"}, the points</caption>
           <thead>
             <tr>
-              <th scope="col">Series</th><th scope="col">Time</th><th scope="col">Value</th>
+              <th scope="col">Series</th><th scope="col">{period_heading(@bucket)}</th><th scope="col">
+                Value
+              </th>
             </tr>
           </thead>
           <tbody>
             <%= for s <- @series, {at, v} <- Enum.take(s.points, -100) do %>
               <tr>
                 <td>{s.label}</td>
-                <td>{day(at, @zone, :full)}</td>
+                <td>{period(at, @zone, @bucket)}</td>
                 <td>{format(v, Map.put(@unit_node, "unit", s.unit || @unit_node["unit"]))}</td>
               </tr>
             <% end %>
@@ -577,13 +552,259 @@ defmodule JosephWeb.WidgetComponents do
     """
   end
 
+  # A series' points as a node draws them: gathered into its buckets when
+  # it has them, in the widget's zone, with the starts of every bucket the
+  # chart spans, so that bars leave a gap for a period with no points.
+  defp bucketed(points, node, data) do
+    case Bucket.parse(node["bucket"]) do
+      nil ->
+        {points, []}
+
+      bucket ->
+        points = Bucket.apply(points, bucket, data.zone)
+        window = Spec.seconds(node["window"])
+        start = window && DateTime.add(data.now, -window)
+
+        slots =
+          cond do
+            points == [] ->
+              []
+
+            start ->
+              Bucket.starts(start, data.now, bucket, data.zone)
+
+            true ->
+              Bucket.starts(elem(hd(points), 0), elem(List.last(points), 0), bucket, data.zone)
+          end
+          |> Enum.filter(&(is_nil(start) or DateTime.compare(&1, start) != :lt))
+
+        {points, slots}
+    end
+  end
+
+  # An instant on a chart's time axis: the date, or the time of day for
+  # buckets shorter than a day.
+  defp axis_time(at, zone, %{seconds: _}), do: clock(at, zone, "%H:%M")
+  defp axis_time(at, zone, _bucket), do: day(at, zone)
+
+  defp period_heading(%{days: _}), do: "Period"
+  defp period_heading(_bucket), do: "Time"
+
+  # A bucket's start as the period it is: a day, a week from a date, or a
+  # time for a part of a day.
+  defp period(at, zone, %{days: 1}), do: clock(at, zone, "%a %-d %b %Y")
+  defp period(at, zone, %{days: 7}), do: "Week from " <> clock(at, zone, "%a %-d %b %Y")
+
+  defp period(at, zone, %{days: n}),
+    do: "#{n} days from " <> clock(at, zone, "%a %-d %b %Y")
+
+  defp period(at, zone, _bucket), do: day(at, zone, :full)
+
+  defp clock(at, zone, pattern) do
+    at |> Zone.local(zone) |> Calendar.strftime(pattern)
+  rescue
+    _ -> Calendar.strftime(at, pattern)
+  end
+
+  # The progress node as a bar, with its marks along it.
+  defp progress_line(assigns) do
+    ~H"""
+    <div id={@id} class="min-w-0">
+      <div class="flex items-baseline justify-between gap-3">
+        <span :if={@node["label"]} id={"#{@id}-label"} class="widget-label">{@node["label"]}</span>
+        <span id={"#{@id}-figure"} class="ml-auto text-sm font-semibold tabular-nums">{@words}</span>
+      </div>
+      <div
+        class={["widget-meter", @bar && @bar.above != [] && "has-above"]}
+        data-detailed={@detailed}
+      >
+        <div :if={@bar && @bar.above != []} class="widget-marks widget-marks-above" aria-hidden="true">
+          <.progress_mark :for={mark <- @bar.above} id={@id} mark={mark} />
+        </div>
+        <div
+          id={"#{@id}-bar"}
+          class="widget-bar"
+          data-tone={@tone}
+          data-clipped={@bar && @bar.clipped}
+          role="meter"
+          aria-labelledby={@node["label"] && "#{@id}-label"}
+          aria-label={!@node["label"] && "Progress"}
+          aria-valuemin="0"
+          aria-valuemax={@measurable && @max}
+          aria-valuenow={@measurable && Kernel.min(@value, @max)}
+          aria-valuetext={@text}
+        >
+          <i
+            :for={{section, i} <- Enum.with_index((@bar && @bar.sections) || [])}
+            id={"#{@id}-section-#{i}"}
+            data-tone={section.tone || @tone}
+            data-end={section.end}
+            style={"left: #{section.left}%; width: #{section.width}%"}
+          ></i>
+        </div>
+        <b
+          :for={mark <- (@bar && @bar.ticks) || []}
+          class="widget-tick"
+          data-mark={mark.index}
+          style={"left: #{mark.left}%"}
+          aria-hidden="true"
+        ></b>
+        <div :if={@bar && @bar.below != []} class="widget-marks" aria-hidden="true">
+          <.progress_mark :for={mark <- @bar.below} id={@id} mark={mark} />
+        </div>
+      </div>
+      <p
+        :if={@bar && @bar.position}
+        id={"#{@id}-position"}
+        class="mt-1 text-xs text-ink-muted tabular-nums"
+        aria-hidden="true"
+      >
+        {@bar.position}
+      </p>
+    </div>
+    """
+  end
+
+  # The progress node as a ring or a gauge: the same sections and marks as
+  # the bar, round a dial, with the share of max in its middle, and the
+  # label, the figure, the marks and how far the value is from them beside
+  # it in words.
+  defp progress_dial(assigns) do
+    style = assigns.node["style"]
+    bar = assigns.bar
+
+    arcs =
+      if bar do
+        last = length(bar.sections) - 1
+
+        bar.sections
+        |> Enum.with_index()
+        |> Enum.flat_map(fn {section, i} ->
+          from = section.left / 100 + if(i > 0, do: 0.012, else: 0)
+          to = (section.left + section.width) / 100
+          tone = section.tone || assigns.tone
+
+          # Past what the dial can show, the end is drawn in dashes, as
+          # the bar's end is cut into stripes.
+          if i == last and bar.clipped and to - from > 0.08 do
+            [
+              %{d: WidgetChart.dial_arc(style, from, to - 0.06), tone: tone, clip: false, i: i},
+              %{d: WidgetChart.dial_arc(style, to - 0.06, to), tone: tone, clip: true, i: "end"}
+            ]
+          else
+            [%{d: WidgetChart.dial_arc(style, from, to), tone: tone, clip: false, i: i}]
+          end
+        end)
+      else
+        []
+      end
+
+    ticks =
+      for mark <- (bar && bar.ticks) || [] do
+        {x1, y1, x2, y2} = WidgetChart.dial_tick(style, mark.left / 100)
+        %{index: mark.index, x1: x1, y1: y1, x2: x2, y2: y2}
+      end
+
+    assigns =
+      assign(assigns,
+        style: style,
+        box: WidgetChart.dial_box(style),
+        track: WidgetChart.dial_arc(style, 0, 1),
+        arcs: arcs,
+        dial_ticks: ticks,
+        marks: (bar && bar.ticks) || [],
+        share: assigns.measurable && number(assigns.value / assigns.max * 100, 0) <> "%"
+      )
+
+    ~H"""
+    <div id={@id} class="widget-dial-node min-w-0" data-style={@style}>
+      <div
+        id={"#{@id}-bar"}
+        class="widget-dial"
+        data-clipped={@bar && @bar.clipped}
+        role="meter"
+        aria-labelledby={@node["label"] && "#{@id}-label"}
+        aria-label={!@node["label"] && "Progress"}
+        aria-valuemin="0"
+        aria-valuemax={@measurable && @max}
+        aria-valuenow={@measurable && Kernel.min(@value, @max)}
+        aria-valuetext={@text}
+      >
+        <svg viewBox={@box} aria-hidden="true" focusable="false">
+          <path d={@track} class="widget-dial-track" />
+          <path
+            :for={arc <- @arcs}
+            id={"#{@id}-section-#{arc.i}"}
+            d={arc.d}
+            class="widget-dial-fill"
+            data-tone={arc.tone}
+            data-clip={arc.clip}
+          />
+          <line
+            :for={t <- @dial_ticks}
+            x1={t.x1}
+            y1={t.y1}
+            x2={t.x2}
+            y2={t.y2}
+            class="widget-dial-halo"
+          />
+          <line
+            :for={t <- @dial_ticks}
+            x1={t.x1}
+            y1={t.y1}
+            x2={t.x2}
+            y2={t.y2}
+            class="widget-dial-tick"
+            data-mark={t.index}
+          />
+        </svg>
+        <span class="widget-dial-share" aria-hidden="true">{@share || "–"}</span>
+      </div>
+      <div class="min-w-0 flex-1">
+        <p :if={@node["label"]} id={"#{@id}-label"} class="widget-label">{@node["label"]}</p>
+        <p id={"#{@id}-figure"} class="text-sm font-semibold tabular-nums">{@words}</p>
+        <ul :if={@marks != []} class="widget-dial-marks" aria-hidden="true">
+          <li :for={mark <- @marks} id={"#{@id}-mark-#{mark.index}"}>
+            <span class="widget-mark-label">{mark_name(mark)}</span>
+            <span class="widget-mark-value">{mark.figure}</span>
+          </li>
+        </ul>
+        <p
+          :if={@bar && @bar.position}
+          id={"#{@id}-position"}
+          class="mt-1 text-xs text-ink-muted tabular-nums"
+          aria-hidden="true"
+        >
+          {@bar.position}
+        </p>
+      </div>
+    </div>
+    """
+  end
+
+  defp mark_name(%{index: "max"}), do: "Max"
+  defp mark_name(%{label: label}), do: label
+
   defp number_or_nil(n) when is_number(n), do: n
   defp number_or_nil(_n), do: nil
 
   # What a screen reader hears for a chart: each series, over its window,
   # from its first figure to its last.
   defp chart_summary(node, series, unit_node, data) do
-    window = node["window"] && " over #{window_words(node["window"])}"
+    window =
+      [
+        node["bucket"] && Bucket.words(node["bucket"]),
+        node["stack"] == true && "stacked",
+        node["window"] && "over #{window_words(node["window"])}"
+      ]
+      |> Enum.filter(&is_binary/1)
+      |> case do
+        [] ->
+          ""
+
+        [first | _] = words ->
+          if(String.starts_with?(first, "over"), do: " ", else: ", ") <> Enum.join(words, ", ")
+      end
 
     parts =
       for s <- series do
@@ -614,16 +835,23 @@ defmodule JosephWeb.WidgetComponents do
             "#{s.label}: #{format(v, node_for)}"
 
           [{_, a} | _] ->
-            "#{s.label}: from #{format(a, node_for)} to #{format(elem(List.last(points), 1), node_for)}"
+            "#{s.label}: from #{format(a, node_for)} to " <>
+              format(elem(List.last(points), 1), node_for) <>
+              if(node["bucket"],
+                do:
+                  ", highest #{format(points |> Enum.map(&elem(&1, 1)) |> Enum.max(), node_for)}",
+                else: ""
+              )
         end
       end
 
     "#{node["label"] || "Chart"}#{window}. " <> Enum.join(parts, "; ") <> "."
   end
 
-  defp spark_summary(label, window, last, target, node) do
+  defp spark_summary(label, window, bucket, last, target, node) do
     [
       label,
+      bucket && Bucket.words(bucket),
       window && "over #{window_words(window)}",
       last && "latest #{last}",
       target && "target #{format(target, node)}"

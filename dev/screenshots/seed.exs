@@ -642,6 +642,152 @@ eaten = [2210, 2450, 1980, 2290, 2105, 2600, 2380, 2190, 2050, 2320, 2240, 1960,
     by: "Joseph"
   )
 
+# For `run.sh charts`: a ring and a gauge, meals logged one by one and drawn
+# as daily totals, and nights of sleep as a stacked area. Left out of the
+# README's pictures. The figures are invented.
+if System.get_env("WIDGETS_CHARTS") do
+  {:ok, _} =
+    Widgets.create(
+      "meals-today",
+      %{
+        "title" => "Today",
+        "icon" => "hero-fire",
+        "tz" => "Europe/London",
+        "stale_after" => "6h",
+        "data" => %{
+          "values" => %{
+            "eaten" => "number",
+            "target" => "number",
+            "standard" => "number",
+            "protein" => "number"
+          }
+        },
+        "body" => %{
+          "type" => "row",
+          "children" => [
+            %{
+              "type" => "progress",
+              "style" => "ring",
+              "label" => "Calories",
+              "value" => %{"$value" => "eaten"},
+              "max" => %{"$value" => "standard"},
+              "format" => "integer",
+              "unit" => "kcal",
+              "marks" => [%{"at" => %{"$value" => "target"}, "label" => "Target"}],
+              "segments" => [
+                %{"to" => %{"$value" => "target"}, "tone" => "ok"},
+                %{"to" => %{"$value" => "standard"}, "tone" => "warn"},
+                %{"tone" => "bad"}
+              ]
+            },
+            %{
+              "type" => "progress",
+              "style" => "gauge",
+              "label" => "Protein",
+              "value" => %{"$value" => "protein"},
+              "max" => 140,
+              "unit" => "g",
+              "show" => "remaining",
+              "thresholds" => [%{"at" => 0, "tone" => "info"}, %{"at" => 1, "tone" => "ok"}]
+            }
+          ]
+        }
+      },
+      by: "joseph"
+    )
+
+  {:ok, _} =
+    Widgets.set_data(
+      "meals-today",
+      %{"eaten" => 1985, "target" => 1830, "standard" => 2424, "protein" => 96},
+      by: "schedule meals-refresh"
+    )
+
+  {:ok, _} =
+    Widgets.create(
+      "meals-daily",
+      %{
+        "title" => "Calories a day",
+        "icon" => "hero-chart-bar",
+        "tz" => "Europe/London",
+        "data" => %{
+          "values" => %{"target" => "number"},
+          "series" => %{"meals" => %{"unit" => "kcal", "label" => "Eaten"}}
+        },
+        "body" => %{
+          "type" => "chart",
+          "kind" => "bar",
+          "label" => "Daily totals, two weeks",
+          "window" => "14d",
+          "format" => "integer",
+          "bucket" => %{"every" => "1d", "op" => "sum"},
+          "series" => [%{"series" => "meals", "label" => "Eaten"}],
+          "reference" => [%{"value" => %{"$value" => "target"}, "label" => "Target"}]
+        }
+      },
+      by: "joseph"
+    )
+
+  # Four meals a day at local times, up to now, with a day missed.
+  meals =
+    for d <- 13..0//-1,
+        d != 5,
+        {hour, base} <- [{8, 420}, {13, 640}, {19, 760}, {21, 180}],
+        at = now |> DateTime.to_date() |> Date.add(-d) |> NaiveDateTime.new!(Time.new!(hour, 15, 0)),
+        [utc | _] = Joseph.Schedules.Zone.instants(at, "Europe/London"),
+        DateTime.compare(utc, now) == :lt do
+      %{"t" => DateTime.to_iso8601(utc), "v" => base + round(:math.sin(d * 1.7 + hour) * 120)}
+    end
+
+  {:ok, _} =
+    Widgets.set_data("meals-daily", %{"target" => 1830},
+      series: %{"meals" => meals},
+      by: "schedule meals-refresh"
+    )
+
+  {:ok, _} =
+    Widgets.create(
+      "sleep",
+      %{
+        "title" => "Sleep",
+        "icon" => "hero-moon",
+        "tz" => "Europe/London",
+        "data" => %{
+          "series" => %{
+            "deep" => %{"unit" => "h", "label" => "Deep"},
+            "rem" => %{"unit" => "h", "label" => "REM"},
+            "light" => %{"unit" => "h", "label" => "Light"}
+          }
+        },
+        "body" => %{
+          "type" => "chart",
+          "kind" => "area",
+          "stack" => true,
+          "label" => "Hours a night, three weeks",
+          "window" => "21d",
+          "decimals" => 1,
+          "series" => [
+            %{"series" => "deep", "label" => "Deep"},
+            %{"series" => "rem", "label" => "REM"},
+            %{"series" => "light", "label" => "Light"}
+          ]
+        }
+      },
+      by: "joseph"
+    )
+
+  night = fn base, spread, phase ->
+    for d <- 20..0//-1,
+        do: %{"t" => day_start.(d), "v" => Float.round(base + :math.sin(d * 0.9 + phase) * spread, 1)}
+  end
+
+  {:ok, _} =
+    Widgets.set_data("sleep", %{},
+      series: %{"deep" => night.(1.4, 0.3, 0), "rem" => night.(1.7, 0.35, 1), "light" => night.(3.9, 0.5, 2)},
+      by: "schedule sleep-refresh"
+    )
+end
+
 # Seen, so that the README's pictures have no dot on the widgets button.
 # WIDGETS_UNSEEN=1 leaves the changes unseen, for a picture of the dot.
 unless System.get_env("WIDGETS_UNSEEN"), do: Widgets.mark_seen(DateTime.add(now, 60))
