@@ -111,7 +111,7 @@ defmodule JosephWeb.TopicColoursTest do
       assert has_element?(view, ~s(#messages-#{diary}-topics [data-topic="Journal"]))
     end
 
-    test "a sure guess colours the user's message as it files it",
+    test "a filing colours the user's message as it files it",
          %{conn: conn, coordinator: coordinator} do
       say(coordinator, "Calendar.", ["Calendar"])
       {:ok, view, _html} = live(conn, ~p"/")
@@ -119,8 +119,8 @@ defmodule JosephWeb.TopicColoursTest do
 
       {:ok, _} =
         Sessions.append_event(coordinator.id, %{
-          type: "topic_guessed",
-          payload: %{seq: seq, topics: ["Calendar"], sure: true}
+          type: "topics_set",
+          payload: %{files: [%{seq: seq, topics: ["Calendar"], source: "joseph"}]}
         })
 
       assert has_element?(view, ~s(#messages-#{seq} .topic-bar[style="#{bar(1)}"]))

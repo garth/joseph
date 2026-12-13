@@ -68,8 +68,8 @@ and a phone, as `widgets-images-*`. It fails if a picture does not load or
 runs past its card. Those pictures are not in the README either.
 
 `run.sh topics` photographs the topic picker open, the conversation
-filtered by a topic and the drift prompt (a message sent under one topic
-that names another, which the word match guesses at), light and dark, on a
+filtered by a topic and the dot on the topic button (a message sent from
+another page in All topics, which has no topic yet), light and dark, on a
 desktop, a phone and a 320-pixel phone, as `topics-*`. It gives Joseph's
 session a mock terminal, since sending a message fails a session with no
 agent. It fails if the open list does not put the focus on
