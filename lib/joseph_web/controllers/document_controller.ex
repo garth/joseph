@@ -15,8 +15,10 @@ defmodule JosephWeb.DocumentController do
 
   A file that is not Markdown, or is missing, is a 404. One over the size
   limit (`config :joseph, :documents, max_bytes:`, a megabyte) is a 413,
-  and one that is not UTF-8 text a 422; each still gives the addresses, so
-  the viewer can offer the file as it is.
+  and so is one whose HTML would be over `max_html_bytes` (four megabytes;
+  `rendered: true` in the answer). One that is not UTF-8 text is a 422.
+  Each still gives the addresses, so the viewer can offer the file as it
+  is.
   """
 
   use JosephWeb, :controller
@@ -57,11 +59,19 @@ defmodule JosephWeb.DocumentController do
       {:ok, text} ->
         about = Map.put(about, :size, byte_size(text))
 
-        if String.valid?(text) do
-          %{html: html, title: title} = Markdown.document(text, address)
+        with true <- String.valid?(text),
+             {:ok, %{html: html, title: title}} <- Markdown.document(text, address, max_html()) do
           json(conn, Map.merge(about, %{html: html, title: title}))
         else
-          conn |> put_status(422) |> json(Map.put(about, :error, "not_text"))
+          false ->
+            conn |> put_status(422) |> json(Map.put(about, :error, "not_text"))
+
+          # A short text can still render into more than the viewer should
+          # take: a reference link may be used any number of times.
+          {:error, :too_large} ->
+            conn
+            |> put_status(413)
+            |> json(Map.merge(about, %{error: "too_large", rendered: true}))
         end
 
       {:error, :too_large} ->
@@ -81,4 +91,7 @@ defmodule JosephWeb.DocumentController do
   defp not_found(conn), do: conn |> put_status(:not_found) |> json(%{error: "not_found"})
 
   defp max_bytes, do: Application.get_env(:joseph, :documents, [])[:max_bytes] || 1024 * 1024
+
+  defp max_html,
+    do: Application.get_env(:joseph, :documents, [])[:max_html_bytes] || 4 * 1024 * 1024
 end
