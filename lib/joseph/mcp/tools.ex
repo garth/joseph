@@ -355,8 +355,10 @@ defmodule Joseph.MCP.Tools do
               @topics,
               :description,
               "The topics of this conversation the message belongs to, one to three. Give " <>
-                "them with every message. Use a name you have already used in this " <>
-                "conversation, written the same way; a new name starts a new topic. The " <>
+                "them with every message. A topic is a broad area of work, wider than a " <>
+                "task and reused across many tasks, such as Joseph web app or Fitness. Use " <>
+                "a name you have already used in this conversation, written the same way; " <>
+                "a new name starts a new topic, for a genuinely new area only. The " <>
                 "user's messages this one answers are filed under the same topics. Left " <>
                 "out, the server takes the topics of the tasks in about, or of the message " <>
                 "you are answering, or General."
@@ -427,6 +429,51 @@ defmodule Joseph.MCP.Tools do
           "many messages are filed under it. Topics start afresh with each conversation. " <>
           "The user picks one to read the conversation filtered to it.",
       inputSchema: %{type: "object", properties: %{}}
+    },
+    %{
+      name: "rename_topic",
+      roles: [:coordinator],
+      description:
+        "Rename a topic of this conversation, when the user asks. Every message filed " <>
+          "under `from` moves to `to`. If `to` is already a topic, the two merge: no " <>
+          "message is left under `from`, and one filed under both keeps a single link. " <>
+          "Returns the topic's name and how many messages are filed under it now.",
+      inputSchema: %{
+        type: "object",
+        properties: %{
+          from: %{type: "string", description: "The topic to rename, as list_topics gives it."},
+          to: %{
+            type: "string",
+            description: "The new name, 40 characters at most. An existing topic's name merges."
+          }
+        },
+        required: ["from", "to"]
+      }
+    },
+    %{
+      name: "tag_messages",
+      roles: [:coordinator],
+      description:
+        "File messages of this conversation under topics, for a topic_backfill message " <>
+          "from the server, which sorts the conversation into topics in the background. " <>
+          "Give each message's seq, as the backfill lists it, and one to three topics, " <>
+          "reusing this conversation's topics where they fit. A message that you, the " <>
+          "user or its topic view have filed already is passed over. 50 messages at most " <>
+          "in one call.",
+      inputSchema: %{
+        type: "object",
+        properties: %{
+          messages: %{
+            type: "array",
+            maxItems: 50,
+            items: %{
+              type: "object",
+              properties: %{seq: %{type: "integer"}, topics: @topics},
+              required: ["seq", "topics"]
+            }
+          }
+        }
+      }
     },
     %{
       name: "promote_workspace",
@@ -827,6 +874,16 @@ defmodule Joseph.MCP.Tools do
 
   defp run(caller, "react_to_user", args),
     do: Joseph.Reactions.react_to_user(caller, args["emoji"], topic_names(args["topics"]))
+
+  defp run(caller, "tag_messages", args) do
+    with {:ok, result} <- Joseph.Topics.Backfill.tag(caller, args["messages"]),
+         do: {:ok, {:topics, result}}
+  end
+
+  defp run(caller, "rename_topic", args) do
+    with {:ok, result} <- Joseph.Topics.rename(caller, args["from"], args["to"]),
+         do: {:ok, {:topics, result}}
+  end
 
   defp run(caller, "list_topics", _args) do
     topics =

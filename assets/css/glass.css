@@ -151,6 +151,9 @@
 
     --glass-ease: cubic-bezier(0.3, 0.7, 0.2, 1);
     --glass-speed: 180ms;
+    /* A field's focus ring fades in and out in this time, so it never snaps. */
+    --glass-focus-speed: 140ms;
+    --glass-focus-ease: ease-out;
   }
 }
 
@@ -346,15 +349,21 @@
     color: var(--glass-ink);
     box-shadow:
       inset 0 1px 2px rgb(0 0 0 / 0.10),
-      inset 0 0 0 1px var(--glass-rim);
-    transition: box-shadow var(--glass-speed) var(--glass-ease);
+      inset 0 0 0 2px transparent,
+      inset 0 0 0 1px var(--glass-rim),
+      0 0 16px 0 transparent;
+    transition: box-shadow var(--glass-focus-speed) var(--glass-focus-ease);
   }
   /* Focus adds the ring and nothing else: the well keeps its fill, so the
-     glass looks the same with the keyboard in it. */
+     glass looks the same with the keyboard in it. The ring and the glow are
+     always in the shadow list, transparent until focus, so that they fade
+     in and out; a shadow list that changes length does not. The ring lies
+     over the rim and hides it. */
   .glass-field:focus-within {
     box-shadow:
       inset 0 1px 2px rgb(0 0 0 / 0.08),
       inset 0 0 0 2px var(--glass-accent),
+      inset 0 0 0 1px var(--glass-rim),
       var(--glass-focus-glow);
   }
   .glass-field :is(input, textarea) {
@@ -390,13 +399,16 @@
     outline: none;
     box-shadow:
       inset 0 1px 2px rgb(0 0 0 / 0.10),
-      inset 0 0 0 1px var(--glass-rim);
-    transition: box-shadow var(--glass-speed) var(--glass-ease);
+      inset 0 0 0 2px transparent,
+      inset 0 0 0 1px var(--glass-rim),
+      0 0 16px 0 transparent;
+    transition: box-shadow var(--glass-focus-speed) var(--glass-focus-ease);
   }
   .glass-input:focus {
     box-shadow:
       inset 0 1px 2px rgb(0 0 0 / 0.08),
       inset 0 0 0 2px var(--glass-accent),
+      inset 0 0 0 1px var(--glass-rim),
       var(--glass-focus-glow);
   }
   .glass-input::placeholder { color: var(--glass-ink-faint); opacity: 1; }
@@ -658,8 +670,9 @@
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
   }
-  .glass-btn, .glass-accent-fill, .glass-chip, .glass-field, .glass-input, .glass-strip { box-shadow: inset 0 0 0 1px var(--glass-rim); }
-  .glass-field:focus-within, .glass-input:focus { box-shadow: inset 0 0 0 2px var(--glass-accent); }
+  .glass-btn, .glass-accent-fill, .glass-chip, .glass-strip { box-shadow: inset 0 0 0 1px var(--glass-rim); }
+  .glass-field, .glass-input { box-shadow: inset 0 0 0 2px transparent, inset 0 0 0 1px var(--glass-rim); }
+  .glass-field:focus-within, .glass-input:focus { box-shadow: inset 0 0 0 2px var(--glass-accent), inset 0 0 0 1px var(--glass-rim); }
   .glass-field ::placeholder { color: var(--glass-ink-faint); }
   /* A surface's edge is its border alone, with no shadow round it to dim
      the text that scrolls out from under it. */
