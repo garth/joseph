@@ -1299,7 +1299,7 @@ defmodule JosephWeb.DashboardLive do
       style={project_bar_style(@filter.project)}
       class="project-bar glass flex min-h-12 items-center gap-1 rounded-2xl py-1 pl-4.5 pr-2"
     >
-      <.icon name="hero-tag-mini" class="size-4 shrink-0 text-primary" />
+      <.icon name="hero-funnel-mini" class="size-4 shrink-0 text-primary" />
       <p class="min-w-0 flex-1 truncate pl-1 text-xs">
         <span class="text-ink-muted">Only messages about</span>
         <span id="conversation-filter-name" class="font-semibold">{@filter.name}</span>
