@@ -1,5 +1,5 @@
 // The topic picker (JosephWeb.DashboardLive): the list of the
-// conversation's topics that the button beside the Joseph icon opens.
+// conversation's topics that the button in the conversation's toolbar opens.
 // The button's JS commands open and close it, and LiveView keeps what
 // they did across redraws. This hook does the rest in the browser:
 //
@@ -58,7 +58,6 @@ export const TopicPicker = {
       const root = document.documentElement
       const {top, left} = placement({
         button: button.getBoundingClientRect(),
-        bar: document.getElementById("app-bar")?.getBoundingClientRect(),
         width: root.clientWidth,
         panelWidth: this.el.offsetWidth || 288,
         gutter: gutterOf(root),

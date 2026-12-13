@@ -794,10 +794,17 @@ if (only === 'topics') {
     };
     await shot(`topics-drift-desktop-${scheme}`, '/', { ...wide, scheme }, drift);
     await shot(`topics-drift-phone-${scheme}`, '/', { ...phone, scheme }, drift);
+    await shot(`topics-all-320-${scheme}`, '/', { ...phone, viewport: { width: 320, height: 640 }, scheme }, async page => {
+      const overflow = await page.evaluate(() => {
+        const bar = document.querySelector('#conversation-top header');
+        return bar.scrollWidth - bar.clientWidth;
+      });
+      if (overflow > 0) throw new Error(`The header overflows by ${overflow}px at 320px`);
+    });
     await shot(`topics-filtered-320-${scheme}`, '/', { ...phone, viewport: { width: 320, height: 640 }, scheme }, async page => {
       await choose(page);
       const overflow = await page.evaluate(() => {
-        const bar = document.getElementById('app-bar');
+        const bar = document.querySelector('#conversation-top header');
         return bar.scrollWidth - bar.clientWidth;
       });
       if (overflow > 0) throw new Error(`The header overflows by ${overflow}px at 320px`);
