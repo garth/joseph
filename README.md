@@ -10,7 +10,7 @@ The screenshots below come from a development server filled with made-up demo da
 
 ![The dashboard: the conversation with Joseph on the left and the task list on the right](docs/screenshots/dashboard.webp)
 
-*The dashboard. On the left is the conversation with Joseph: a picture a task put in its files area shows in place, a question comes with buttons to answer it in one tap, and Joseph's thumbs-up says it has taken a request on. Each message has the colour of its project. On the right are the tasks, newest first or grouped by status, each with its status, repository and branch, harness and model, how long it ran, its latest progress note and a link to its pull request. A finished task has a button to archive it, and an archived one a button to bring it back.*
+*The dashboard. On the left is the conversation with Joseph: a picture a task put in its files area shows in place, a question comes with buttons to answer it in one tap, and Joseph's thumbs-up says it has taken a request on. Each message has the colour of its topic. On the right are the tasks, newest first or grouped by status, each with its status, repository and branch, harness and model, how long it ran, its latest progress note and a link to its pull request. A finished task has a button to archive it, and an archived one a button to bring it back.*
 
 ![A running task's page with its live terminal, files and event log](docs/screenshots/session.webp)
 
@@ -58,7 +58,7 @@ Phase 1 (the core loop) is built:
 - Claude Code adapter running workers in tmux on the host, in `scratch` areas or git worktrees, with permission prompts passed to the web app to allow or deny
 - A second adapter for OpenAI's Codex CLI and a third for GitHub Copilot CLI, so that tasks, and Joseph itself, can run in any of the three harnesses. With more than one harness, the settings page has a harness for Joseph and one for tasks, and each harness keeps its own model and effort
 - Joseph's own session, with the AGENTS.md delegation policy enforced by the server
-- LiveView dashboard and session page. The dashboard has the conversation with Joseph, shown as Markdown, and a paged task list that can be searched and shown newest first or grouped by status; tasks and messages are coloured by project, a click on a task shows only Joseph's messages about it, and a message you are half way through can be stashed as a draft. The app follows the device's light or dark setting
+- LiveView dashboard and session page. The dashboard has the conversation with Joseph, shown as Markdown, and a paged task list that can be searched and shown newest first or grouped by status; tasks and messages are coloured by topic, a click on a task shows only Joseph's messages about it, and a message you are half way through can be stashed as a draft. The app follows the device's light or dark setting
 - Files attached to a message, by a button, a drop or a paste, which Joseph passes on to the task that does the work
 - Emoji reactions both ways: Joseph can answer with an emoji, and offer a few for you to answer a question with one tap
 - Progress notes from tasks on their cards, with the important ones passed on by Joseph, and how long each task has run

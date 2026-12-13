@@ -728,6 +728,7 @@ defmodule Joseph.Sessions.Server do
             idempotency_key: input.idempotency_key
           })
           |> Joseph.Attachments.payload(attrs)
+          |> Joseph.Topics.payload(attrs)
       })
 
     {input, %{state | next_input_seq: input.seq + 1}}
@@ -886,6 +887,9 @@ defmodule Joseph.Sessions.Server do
     if is_binary(text) and String.trim(text) != "" and not Session.closed?(state.session) and
          in_use?(state.session) and not said_enough?(state) do
       tags = Joseph.Projects.tags(state.session, nil)
+      # Its topics are worked out as for a message that names none.
+      {:ok, topics, answers, topics_source} =
+        Joseph.Topics.for_notify(state.session, nil, tags.tasks)
 
       {_event, state} =
         transact(
@@ -897,7 +901,10 @@ defmodule Joseph.Sessions.Server do
               message: text,
               source: "reply",
               projects: tags.projects,
-              tasks: tags.tasks
+              tasks: tags.tasks,
+              topics: topics,
+              topics_source: topics_source,
+              answers: answers
             }
           })
         )
@@ -1111,17 +1118,25 @@ defmodule Joseph.Sessions.Server do
       nil ->
         true
 
-      {seq, _type, sender, _payload} ->
-        answers =
-          if sender == "user",
-            do: ["user_notified", "reacted_to_user"],
-            else: ["user_notified"]
-
-        Repo.exists?(
-          from e in Event,
-            where: e.session_id == ^id and e.type in ^answers and e.seq > ^seq
-        )
+      # The server's automatic sorting into topics asks for no answer, and
+      # what Joseph writes after filing is not for the user. A message the
+      # user types in during that turn begins a turn of its own.
+      {seq, _type, sender, payload} ->
+        (sender == "server" and Joseph.Topics.Backfill.backfill_body?(payload["body"])) or
+          answered?(id, seq, sender)
     end
+  end
+
+  defp answered?(id, seq, sender) do
+    answers =
+      if sender == "user",
+        do: ["user_notified", "reacted_to_user"],
+        else: ["user_notified"]
+
+    Repo.exists?(
+      from e in Event,
+        where: e.session_id == ^id and e.type in ^answers and e.seq > ^seq
+    )
   end
 
   # The latest event that begins a turn, found by reading the input events
@@ -2401,6 +2416,10 @@ defmodule Joseph.Sessions.Server do
 
   defp insert_event!(state, attrs) do
     event = state.session.id |> Event.changeset(state.next_seq, attrs) |> Repo.insert!()
+
+    # The topics a message of Joseph's conversation is filed under are
+    # written with the event that files it (see `Joseph.Topics`).
+    if state.session.kind == "coordinator", do: Joseph.Topics.project(event)
 
     {event,
      %{

@@ -76,7 +76,7 @@ defmodule JosephWeb.TaskTimesTest do
       assert has_element?(view, "#task-#{task.id}-times .sr-only", "Took")
 
       {:ok, _} = Tasks.archive_task(coordinator, task.id)
-      {:ok, view, _html} = live(conn, ~p"/?archived=1")
+      {:ok, view, _html} = live(conn, ~p"/?expanded=archived")
       assert has_element?(view, elapsed, "1 h 05 min")
       assert attribute(view, elapsed, "data-to") == [iso(ended)]
     end

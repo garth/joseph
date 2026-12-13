@@ -135,7 +135,10 @@ defmodule Joseph.ReactionsTest do
       assert payload == %{
                "emoji" => "👍",
                "message" => message.seq,
-               "quote" => "Archive the finished tasks"
+               "quote" => "Archive the finished tasks",
+               # The message had no topic yet, so it takes the default.
+               "topics" => ["General"],
+               "topics_source" => "default"
              }
 
       assert event.sender == "session/" <> session.id

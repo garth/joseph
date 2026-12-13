@@ -206,22 +206,35 @@ defmodule Joseph.Reactions do
   has been given, as a `reacted_to_user` event in Joseph's log. Returns
   `{:ok, event}`, or `{:error, message}` when `emoji` is not one emoji or
   there is no message to put it on.
+
+  `topics` files the message under those topics, as Joseph's. Without
+  it, a message that has no topic yet takes those of Joseph's latest
+  message, or the default one (`Joseph.Topics.for_reaction/3`).
   """
-  def react_to_user(%Session{kind: "coordinator"} = caller, emoji) do
+  def react_to_user(%Session{kind: "coordinator"} = caller, emoji, topics \\ nil) do
     with {:emoji, {:ok, emoji}} <- {:emoji, emoji(emoji)},
-         {:message, %Event{} = message} <- {:message, latest_from_user(caller.id)} do
+         {:message, %Event{} = message} <- {:message, latest_from_user(caller.id)},
+         {:topics, {:ok, filing}} <-
+           {:topics, Joseph.Topics.for_reaction(caller, message.seq, topics)} do
       Sessions.append_event(caller.id, %{
         type: "reacted_to_user",
         sender: "session/" <> caller.id,
-        payload: %{
-          emoji: emoji,
-          message: message.seq,
-          quote: opening(written(message))
-        }
+        payload:
+          Map.merge(
+            %{
+              emoji: emoji,
+              message: message.seq,
+              quote: opening(written(message))
+            },
+            filing
+          )
       })
     else
       {:emoji, :error} ->
         {:error, not_an_emoji("emoji", emoji)}
+
+      {:topics, {:error, reason}} ->
+        {:error, reason <> ". Nothing was sent."}
 
       {:message, nil} ->
         {:error,

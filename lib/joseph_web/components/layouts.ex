@@ -41,6 +41,7 @@ defmodule JosephWeb.Layouts do
     doc: "which page of the menu this is, marked as the current one there"
 
   slot :actions, doc: "a page's own buttons, shown in the header after the settings link"
+
   slot :inner_block, required: true
 
   def app(assigns) do
@@ -87,7 +88,9 @@ defmodule JosephWeb.Layouts do
             id="nav-home"
             aria-label="Joseph, back to conversation"
             aria-current={@page == :home && "page"}
-            class="group mr-auto flex items-center gap-2 rounded-full font-semibold tracking-tight focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary"
+            class={[
+              "group mr-auto flex shrink-0 items-center gap-2 rounded-full font-semibold tracking-tight focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary"
+            ]}
           >
             <img
               src={~p"/icons/icon.svg"}

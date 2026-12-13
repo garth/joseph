@@ -57,7 +57,7 @@ const phone = {
 };
 
 async function shot(name, path, opts = {}, act) {
-  if (only && only !== name && !(only === 'paging' && name.startsWith('paging-'))) return;
+  if (only && only !== name && !(['paging', 'topics', 'pager', 'groups'].includes(only) && name.startsWith(`${only}-`))) return;
   const context = await browser.newContext({
     storageState,
     timezoneId: 'Europe/London',
@@ -84,6 +84,33 @@ await shot('dashboard', '/');
 await shot('session', `/sessions/${PRICING_ID}`, {}, page => page.waitForTimeout(2000));
 await shot('schedules', '/schedules');
 await shot('memory', '/memory');
+// The grouped task list: the default view, a group closed and Archived
+// opened, on a wide screen and a phone. Taken only when asked for
+// (run.sh groups).
+if (only === 'groups') {
+  const wide = { viewport: { width: 1440, height: 1000 } };
+  const open = async page => {
+    await page.locator('#tasks-open').click();
+    await page.waitForTimeout(1200);
+  };
+  const bottom = async page => {
+    await page.locator('#tasks-scroll').evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await page.waitForTimeout(500);
+  };
+  const views = [
+    ['default', '/'],
+    ['finished-collapsed', '/?collapsed=finished'],
+    ['archived-expanded', '/?expanded=archived'],
+  ];
+  for (const [name, path] of views) {
+    await shot(`groups-desktop-${name}`, path, { ...wide, scheme: 'light' }, bottom);
+    await shot(`groups-phone-${name}`, path, { ...phone, scheme: 'light' }, async page => {
+      await open(page);
+      if (name === 'archived-expanded') await bottom(page);
+    });
+  }
+  await shot('groups-desktop-dark', '/?expanded=archived', { ...wide, scheme: 'dark' }, bottom);
+}
 // The task list on its first page while a task that waits for an answer is
 // on a later one. Taken only when asked for (run.sh paging), which seeds
 // enough tasks.
@@ -105,7 +132,7 @@ if (only === 'paging') {
     await shot(`paging-header-320-${scheme}`, '/', { ...phone, viewport: { width: 320, height: 640 }, scheme }, async page => {
       await open(page);
       const sizes = await page.evaluate(() =>
-        [...document.querySelectorAll('#tasks-panel header button, #tasks-panel header a, #tasks-close, #toggle-order, #toggle-archived')]
+        [...document.querySelectorAll('#tasks-panel header button, #tasks-panel header a, #tasks-close')]
           .map(el => ({ id: el.id, w: el.offsetWidth, h: el.offsetHeight })));
       console.log(JSON.stringify(sizes));
       const small = sizes.filter(b => b.id && (b.w < 44 || b.h < 44));
@@ -114,11 +141,9 @@ if (only === 'paging') {
       if (overflow) throw new Error('The page is wider than 320px');
     });
   }
-  // The same list grouped by status.
+  // The list is always grouped: the default view, a group closed and
+  // Archived opened, on a wide screen and a phone.
   const group = async page => {
-    // The choice is kept for every device, so an earlier shot may have made it.
-    if ((await page.locator('#toggle-order').getAttribute('aria-pressed')) !== 'true')
-      await page.locator('#toggle-order').click();
     await page.locator('#tasks h3').first().waitFor({ timeout: 5000 });
     await page.waitForTimeout(500);
   };
@@ -650,6 +675,35 @@ await shot('phone-history-light', '/history', { ...phone, scheme: 'light' });
 await shot('phone-history-conversation', '/history/1', phone);
 await shot('phone-history-conversation-light', '/history/1', { ...phone, scheme: 'light' });
 
+// `run.sh topic-colours` photographs the conversation and the task list
+// coloured by topic, light and dark, on a desktop and a phone (with the
+// task sheet open as well), as `topic-colours-*`. Not part of the README.
+if (only === 'topic-colours') {
+  const sheet = async page => {
+    await page.locator('#tasks-open').click();
+    await page.waitForTimeout(1200);
+  };
+  for (const scheme of ['light', 'dark']) {
+    for (const [dev, o, act] of [
+      ['desktop', { viewport: { width: 1440, height: 1000 } }, null],
+      ['phone', { ...phone }, null],
+      ['phone-tasks', { ...phone }, sheet],
+    ]) {
+      const context = await browser.newContext({
+        storageState, timezoneId: 'Europe/London', locale: 'en-GB', colorScheme: scheme,
+        viewport: o.viewport, deviceScaleFactor: o.dpr || 1, isMobile: !!o.mobile, hasTouch: !!o.mobile,
+      });
+      const page = await context.newPage();
+      await page.goto(BASE_URL + '/');
+      await page.waitForTimeout(2500);
+      if (act) await act(page);
+      await page.screenshot({ path: join(RAW_DIR, `topic-colours-${dev}-${scheme}.png`) });
+      await context.close();
+      console.log(`Took topic-colours-${dev}-${scheme}`);
+    }
+  }
+}
+
 // `shots.mjs bubbles` photographs the conversation with the user's bubbles
 // before and after a change to the accent gradient: "before" puts the old
 // top-left stop back with a style tag. Not part of the README.
@@ -715,6 +769,175 @@ if (only === 'headers') {
       }
       await context.close();
     }
+  }
+}
+
+// Close-ups of the task list's pager on the middle page, with tasks that run
+// or wait on both sides. Taken only when asked for (run.sh pager), which seeds
+// them.
+if (only === 'pager') {
+  for (const scheme of ['light', 'dark']) {
+    for (const [tag, opts] of [['desktop', { viewport: { width: 1440, height: 1000 } }], ['phone', phone]]) {
+      await shot(`pager-${tag}-${scheme}`, '/?page=2', { ...opts, scheme }, async page => {
+        if (tag === 'phone') {
+          await page.locator('#tasks-open').screenshot({ path: join(RAW_DIR, `pager-toggle-${scheme}.png`) });
+          await page.locator('#tasks-open').click();
+        }
+        await page.waitForTimeout(1200);
+        await page.locator('#tasks-pager').screenshot({ path: join(RAW_DIR, `pager-close-${tag}-${scheme}.png`) });
+      });
+    }
+  }
+}
+
+// The topic picker beside the Joseph icon, open, and the conversation
+// filtered by one topic, in both themes on a desktop and a phone. Taken
+// only when asked for (run.sh topics). Fails if an option is under 44
+// pixels tall on a phone, if the list does not take the focus when it
+// opens or give it back on Escape, or if the header overflows at 320
+// pixels.
+if (only === 'topics') {
+  const wide = { viewport: { width: 1440, height: 1000 } };
+  const openPicker = async page => {
+    await page.locator('#topic-picker-toggle').click();
+    await page.locator('#topic-picker-panel.flex').waitFor({ timeout: 5000 });
+    await page.waitForTimeout(400);
+    const chosen = await page.evaluate(() =>
+      document.activeElement?.matches('#topic-picker [role=option][aria-selected=true]'));
+    if (!chosen) throw new Error('The open list did not put the focus on the chosen option');
+    await anchored(page);
+  };
+  // The list drops down under the button at every width: below it, its
+  // left edge at the button's unless that would take it past the window's
+  // right side, inside the window with a margin, and All topics first.
+  const anchored = async page => {
+    const box = await page.evaluate(() => {
+      const button = document.querySelector('#topic-picker-toggle').getBoundingClientRect();
+      const panel = document.querySelector('#topic-picker-panel').getBoundingClientRect();
+      const first = document.querySelector('#topic-picker [role=option]');
+      return {
+        button: { left: button.left, bottom: button.bottom },
+        panel: { top: panel.top, left: panel.left, right: panel.right, bottom: panel.bottom },
+        width: document.documentElement.clientWidth,
+        height: window.visualViewport.height,
+        first: first?.id,
+      };
+    });
+    const { button, panel, width, height } = box;
+    const problems = [];
+    if (panel.top < button.bottom || panel.top > button.bottom + 24) problems.push('not just under the button');
+    if (panel.left < 7 || panel.right > width - 7) problems.push('outside the window\'s margins');
+    if (Math.abs(panel.left - button.left) > 1 && panel.right < width - 9) problems.push('not left-aligned with the button');
+    if (panel.bottom > height) problems.push('past the bottom of the window');
+    if (box.first !== 'topic-option-all') problems.push('All topics is not first');
+    if (problems.length) throw new Error(`Topic list ${problems.join(', ')}: ${JSON.stringify(box)}`);
+  };
+  // A click outside the list and the button closes it.
+  const outside = async page => {
+    await page.mouse.click(5, 400);
+    await page.waitForTimeout(200);
+    const open = await page.evaluate(() =>
+      !document.querySelector('#topic-picker-panel').classList.contains('hidden'));
+    if (open) throw new Error('A click outside did not close the topic list');
+  };
+  const choose = async page => {
+    await openPicker(page);
+    await page.locator('#topic-picker [role=option]', { hasText: 'Pricing page' }).click();
+    await page.waitForURL(url => url.search.includes('topic='));
+    await page.waitForTimeout(800);
+  };
+  const escape = async page => {
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(200);
+    const focused = await page.evaluate(() => document.activeElement?.id);
+    if (focused !== 'topic-picker-toggle') throw new Error(`Escape left the focus on ${focused}`);
+  };
+  const tall = async page => {
+    const sizes = await page.evaluate(() =>
+      [...document.querySelectorAll('#topic-picker [role=option]')].map(el => el.offsetHeight));
+    if (sizes.some(h => h < 44)) throw new Error('Topic options under 44px: ' + JSON.stringify(sizes));
+  };
+  for (const scheme of ['light', 'dark']) {
+    await shot(`topics-all-desktop-${scheme}`, '/', { ...wide, scheme }, async page => {
+      const shown = await page.evaluate(() =>
+        document.querySelector('#topic-picker-current').offsetWidth > 0);
+      if (!shown) throw new Error('All topics is not shown as text on the topic button');
+    });
+    await shot(`topics-open-desktop-${scheme}`, '/', { ...wide, scheme }, openPicker);
+    await shot(`topics-filtered-desktop-${scheme}`, '/', { ...wide, scheme }, async page => {
+      await choose(page);
+      await openPicker(page);
+      await escape(page);
+      await page.locator('#messages').focus();
+    });
+    await shot(`topics-open-phone-${scheme}`, '/', { ...phone, scheme }, async page => {
+      await openPicker(page);
+      await tall(page);
+      await escape(page);
+      await openPicker(page);
+      await outside(page);
+      await openPicker(page);
+    });
+    await shot(`topics-open-320-${scheme}`, '/', { ...phone, viewport: { width: 320, height: 640 }, scheme }, async page => {
+      await openPicker(page);
+      await tall(page);
+    });
+    // A phone on its side: little height, so the options scroll inside.
+    await shot(`topics-open-landscape-${scheme}`, '/', { ...phone, viewport: { width: 844, height: 390 }, scheme }, openPicker);
+    // Opened after the conversation has been scrolled back.
+    await shot(`topics-open-scrolled-${scheme}`, '/', { ...phone, scheme }, async page => {
+      await page.evaluate(() => { document.querySelector('#messages').scrollTop = 0; });
+      await page.waitForTimeout(400);
+      await openPicker(page);
+    });
+    await shot(`topics-filtered-phone-${scheme}`, '/', { ...phone, scheme }, choose);
+    // The drift prompt: a message sent under Pricing page that names
+    // another topic, which the word match (the isolated server has no
+    // local model) guesses at a moment later.
+    const drift = async page => {
+      await choose(page);
+      await page.locator('#message-body').fill('How is the recipes merge going?');
+      await page.locator('#message-send').click();
+      await page.locator('#topic-drift').waitFor({ timeout: 8000 });
+      await page.waitForTimeout(600);
+    };
+    await shot(`topics-drift-desktop-${scheme}`, '/', { ...wide, scheme }, drift);
+    await shot(`topics-drift-phone-${scheme}`, '/', { ...phone, scheme }, drift);
+    await shot(`topics-all-320-${scheme}`, '/', { ...phone, viewport: { width: 320, height: 640 }, scheme }, async page => {
+      const overflow = await page.evaluate(() => {
+        const bar = document.querySelector('#conversation-top header');
+        return bar.scrollWidth - bar.clientWidth;
+      });
+      if (overflow > 0) throw new Error(`The header overflows by ${overflow}px at 320px`);
+      // All topics shows as text beside the icon, and the model label
+      // gives way before it is cut.
+      const text = await page.evaluate(() => {
+        const name = document.querySelector('#topic-picker-current');
+        const label = document.querySelector('#coordinator-settings');
+        return {
+          shown: name.offsetWidth > 0 && name.textContent.trim() === 'All topics',
+          cut: name.scrollWidth > name.clientWidth && !!label && label.clientWidth > 0
+        };
+      });
+      if (!text.shown) throw new Error('All topics is not shown as text on the topic button');
+      if (text.cut) throw new Error('All topics is cut while the model label still shows at 320px');
+    });
+    await shot(`topics-filtered-320-${scheme}`, '/', { ...phone, viewport: { width: 320, height: 640 }, scheme }, async page => {
+      await choose(page);
+      const overflow = await page.evaluate(() => {
+        const bar = document.querySelector('#conversation-top header');
+        return bar.scrollWidth - bar.clientWidth;
+      });
+      if (overflow > 0) throw new Error(`The header overflows by ${overflow}px at 320px`);
+      // The model label gives way first: the topic's name may be cut
+      // only once the label has no room left at all.
+      const squeezed = await page.evaluate(() => {
+        const name = document.querySelector('#topic-picker-current');
+        const label = document.querySelector('#coordinator-settings');
+        return name.scrollWidth > name.clientWidth && label && label.clientWidth > 0;
+      });
+      if (squeezed) throw new Error('The topic name is cut while the model label still shows at 320px');
+    });
   }
 }
 

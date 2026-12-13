@@ -36,7 +36,6 @@ defmodule JosephWeb.ConversationComponents do
         text: event.payload["text"] || event.payload[:text] || payload(event, "body"),
         attachments: AttachmentUploads.views(event),
         at: event.inserted_at,
-        projects: [],
         tasks: [],
         options: [],
         reaction: reaction(reactions, event)
@@ -51,7 +50,6 @@ defmodule JosephWeb.ConversationComponents do
       text: payload(event, "message"),
       attachments: [],
       at: event.inserted_at,
-      projects: strings(event, "projects"),
       tasks: strings(event, "tasks"),
       options: Reactions.offered(event),
       reaction: reaction(reactions, event)
@@ -94,7 +92,6 @@ defmodule JosephWeb.ConversationComponents do
       text: text,
       attachments: [],
       at: event.inserted_at,
-      projects: [],
       tasks: [],
       options: [],
       reaction: nil
@@ -109,7 +106,7 @@ defmodule JosephWeb.ConversationComponents do
 
   defp reaction(reactions, event), do: get_in(reactions, [event.seq, :emoji])
 
-  # The tasks or projects a message from Joseph is about. A message from
+  # The tasks a message from Joseph is about. A message from
   # before messages carried them has none.
   defp strings(event, key) do
     case field(event.payload, key) do
@@ -164,8 +161,10 @@ defmodule JosephWeb.ConversationComponents do
 
   @doc """
   One message: the user's on the right in the accent, Joseph's on the left
-  with its project's colour on its right edge. `readonly` draws the
-  answers a message offered without letting them be chosen, for a
+  with its topic's colour on its right edge. `message` may have `topics`,
+  each with `name` and `colour` (`Joseph.Topics.of_messages/2`), and
+  `labels`, the topics named above a message of Joseph's. `readonly` draws
+  the answers a message offered without letting them be chosen, for a
   conversation that has ended.
   """
   attr :id, :string, required: true
@@ -173,33 +172,43 @@ defmodule JosephWeb.ConversationComponents do
   attr :readonly, :boolean, default: false
 
   def bubble(assigns) do
+    assigns =
+      assigns
+      |> assign(:colour, Joseph.Topics.colour(Map.get(assigns.message, :topics, [])))
+      |> assign(:labels, Map.get(assigns.message, :labels, []))
+
     ~H"""
-    <%!-- A message from Joseph has its right edge in the colour of the
-    project it is about, as wide as a task card's, and the project's name
-    above it. Its four corners are alike. It is glass with a firm tint and
-    no blur, so that its text holds over the brightest and the darkest
+    <%!-- A message has an edge in the colour of its first topic, as wide
+    as a task card's: Joseph's on its right, with the topics' names above
+    the text, and the user's on its left. A message filed under nothing
+    but General has the neutral grey on Joseph's and no edge on the
+    user's. Joseph's four corners are alike. It is glass with a firm tint
+    and no blur, so that its text holds over the brightest and the darkest
     parts of the picture and a long conversation costs the browser no more
     than a short one. An outline and a lit top edge mark where it ends. The
     user's own message is in the accent. On a phone a message may take nine
     tenths of the screen's width. --%>
     <div
-      data-projects={@message.who == :joseph && Enum.join(@message.projects, " ")}
-      style={project_bar_style(@message.projects)}
+      data-colour={@colour}
+      style={topic_bar_style(@colour)}
       class={[
         bubble_room(@message),
         "max-w-[90%] rounded-[1.25rem] py-2 text-sm leading-relaxed sm:max-w-[min(85%,42rem)]",
         @message.who == :user &&
-          "glass-accent-fill rounded-br-md px-3.5",
+          [
+            "glass-accent-fill rounded-br-md pr-3.5",
+            if(@colour, do: "topic-bar topic-bar-on-accent pl-4.5", else: "pl-3.5")
+          ],
         @message.who == :joseph &&
-          "project-bar project-bar-end rounded-bl-md bg-solid pl-3.5 pr-4.5 text-ink ring-1 ring-inset ring-rim inset-shadow-[0_1px_0_var(--glass-edge-hi)] shadow-[0_4px_14px_-6px_var(--glass-shadow-colour)]"
+          "topic-bar topic-bar-end rounded-bl-md bg-solid pl-3.5 pr-4.5 text-ink ring-1 ring-inset ring-rim inset-shadow-[0_1px_0_var(--glass-edge-hi)] shadow-[0_4px_14px_-6px_var(--glass-shadow-colour)]"
       ]}
     >
       <p
-        :if={@message.projects != []}
-        id={"#{@id}-projects"}
+        :if={@message.who == :joseph and @labels != []}
+        id={"#{@id}-topics"}
         class="mb-1 flex flex-wrap items-center gap-x-2.5 text-[11px] font-semibold leading-4 text-ink-muted"
       >
-        <.project :for={name <- @message.projects} name={name} />
+        <.topic_tag :for={topic <- @labels} topic={topic} />
       </p>
       <.message_attachments
         :if={@message.attachments != []}
@@ -228,6 +237,20 @@ defmodule JosephWeb.ConversationComponents do
         chosen={@message.reaction}
         readonly={@readonly}
       />
+      <%!-- Under a topic, a message shown there that is filed under other
+      topics says which: the answer to a message sent in the view, which
+      Joseph filed elsewhere. --%>
+      <p
+        :if={Map.get(@message, :elsewhere, []) != []}
+        id={"#{@id}-elsewhere"}
+        class={[
+          "mt-1.5 flex items-center gap-1 text-[11px] font-medium",
+          if(@message.who == :user, do: "opacity-85", else: "text-ink-muted")
+        ]}
+      >
+        <.icon name="hero-funnel-micro" class="size-3.5 shrink-0" />
+        <span>Filed under {Enum.join(@message.elsewhere, ", ")}</span>
+      </p>
       <.clock
         id={"#{@id}-at"}
         at={@message.at}
