@@ -451,6 +451,26 @@ defmodule Joseph.MCP.Tools do
       }
     },
     %{
+      name: "move_messages",
+      roles: [:coordinator],
+      description:
+        "Move particular messages of this conversation to other topics, when the user " <>
+          "asks (\"move the soup messages into Cooking\"). Give the seqs of the messages " <>
+          "(read_conversation shows them) and one to three topics, reusing this " <>
+          "conversation's topics where they fit; a new name makes a new topic. Unlike " <>
+          "tag_messages this replaces the topics each message has, whoever filed them, " <>
+          "and nothing the server does later undoes it. 50 messages at most. Every seq " <>
+          "must be a message of this conversation, or nothing moves. Returns the seqs " <>
+          "moved, the topics and which of them are new.",
+      inputSchema: %{
+        type: "object",
+        properties: %{
+          seqs: %{type: "array", maxItems: 50, items: %{type: "integer"}},
+          topics: @topics
+        }
+      }
+    },
+    %{
       name: "tag_messages",
       roles: [:coordinator],
       description:
@@ -877,6 +897,11 @@ defmodule Joseph.MCP.Tools do
 
   defp run(caller, "tag_messages", args) do
     with {:ok, result} <- Joseph.Topics.Backfill.tag(caller, args["messages"]),
+         do: {:ok, {:topics, result}}
+  end
+
+  defp run(caller, "move_messages", args) do
+    with {:ok, result} <- Joseph.Topics.move(caller, args["seqs"], args["topics"]),
          do: {:ok, {:topics, result}}
   end
 
