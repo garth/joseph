@@ -242,7 +242,7 @@ There are eight colours. A project's colour comes from its name, so it is the sa
 
 **Reset conversation**, above the conversation, ends Joseph's session and starts another, which starts without this one in its context. Use it when the conversation has grown long or gone astray. Tasks carry on and report to the new one. The old agent is stopped first: if the server cannot make sure it has gone, nothing new is started, the page says so, and you can try again. Cancelling a task works the same way: a task whose agent may still be running stays open.
 
-Nothing is lost by a reset. The **History** page (`/history`, the speech bubbles in the header, or History in the menu on a phone) lists every conversation, newest first, with when it began and ended, how many messages it holds and its first line, and searches the messages of all of them, newest first, in any case (`strasse` finds `Straße`). A search reads the newest 50,000 events at most; when it stops there before it has found everything, it says so and offers to search each older conversation on its own. Open one to read it as it was, pictures and reactions included. The new Joseph is told the number of the conversation before its own and when and how it ended, and it reads that conversation's last messages, or searches any earlier one, with its own tools, so you can say "go on with what we were doing" or ask about something from last week. Old conversations are never removed.
+Nothing is lost by a reset. The **History** page (`/history`, the speech bubbles in the header, or History in the menu on a phone) lists every conversation, newest first, with when it began and ended, how many messages it holds and its first line, and searches the messages of all of them, newest first, in any case (`strasse` finds `Straße`). The search matches the messages with their secrets masked, as Joseph's search does, so a word that is only inside a password or token is not found. A search reads the newest 50,000 events at most; when it stops there before it has found everything, it says so and offers to search each older conversation on its own. Open one to read it as it was, pictures and reactions included. The new Joseph is told the number of the conversation before its own and when and how it ended, and it reads that conversation's last messages, or searches any earlier one, with its own tools, so you can say "go on with what we were doing" or ask about something from last week. Old conversations are never removed.
 
 If an agent is stopped by a permission prompt, the request appears on the dashboard and on the task's page with **Allow** and **Deny**.
 
@@ -872,6 +872,14 @@ The unit has `KillMode=process`, so a restart of `joseph.service` stops the serv
 - When a new version has other tools, the agent reads the list again after the bridge has connected. Its instructions are still the ones it was started with, so start a new conversation with Joseph after an update that changes them.
 - Each time a bridge connects again, the session's log gets a `bridge_reconnected` entry. After a restart, look for it on Joseph's page.
 - A session that was started by a version from before the bridge could reconnect loses its tools at the restart that installs this one, because its bridge is the old program. Start a new conversation with Joseph after that one update.
+
+### Updating to the version that masks the history when it is written
+
+This version masks each message of Joseph's conversations once, as it is written, and Joseph's history tools read only those masked copies. The rules are the gitleaks set and a few of the server's own (see [What a task did](#what-a-task-did) for what counts as a secret).
+
+- A database migration runs by itself when the server starts. It adds the table `event_masks`, empty. The server then masks the conversations already kept, in the background, newest first, which takes a few seconds for a database of tens of megabytes. Until a message has its masked copy, Joseph's tools show `[not yet checked for secrets]` in its place and searches leave it out.
+- The **History** page shows every message as it was written, as before, but its search now matches the masked text, as Joseph's does, so a word that is only inside a secret is not found there either.
+- Nothing to configure. A later update that changes the rules masks the history again the same way.
 
 ### Updating to the version with widgets
 

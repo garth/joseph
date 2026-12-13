@@ -5,6 +5,7 @@ defmodule Joseph.HistoryTest do
   alias Joseph.Harness
   alias Joseph.Harness.Fake
   alias Joseph.History
+  alias Joseph.History.Masks
   alias Joseph.Reactions
   alias Joseph.Sessions
   alias Joseph.Tasks
@@ -48,6 +49,18 @@ defmodule Joseph.HistoryTest do
   end
 
   defp json(term), do: term |> Jason.encode!() |> String.length()
+
+  # Agents read, and every search matches, the masked copies, which the
+  # masker makes as events are written. Here they are made just before.
+  defp read(number, opts \\ []) do
+    Masks.sweep()
+    History.read(number, opts)
+  end
+
+  defp search(query, opts \\ []) do
+    Masks.sweep()
+    History.search(query, opts)
+  end
 
   defp reset do
     {:ok, session} = Coordinator.restart()
@@ -121,7 +134,7 @@ defmodule Joseph.HistoryTest do
       # A call the first conversation made before the reset sees nothing
       # of the second.
       assert {[%{number: 1}], 1} = History.list(until: first)
-      assert {:ok, %{hits: [%{conversation: 1}]}} = History.search("backup", until: first)
+      assert {:ok, %{hits: [%{conversation: 1}]}} = search("backup", until: first)
     end
 
     test "pages the list, newest first" do
@@ -181,7 +194,7 @@ defmodule Joseph.HistoryTest do
     test "gives the latest entries, oldest first, and pages back and on", %{session: session} do
       for n <- 1..30, do: say(session, "Message #{n}")
 
-      {:ok, page} = History.read(1)
+      {:ok, page} = read(1)
       assert length(page.entries) == 20
       assert hd(page.entries).text == "Message 11"
       assert List.last(page.entries).text == "Message 30"
@@ -189,32 +202,32 @@ defmodule Joseph.HistoryTest do
       assert page.earlier
       refute page.later
 
-      {:ok, older} = History.read(1, before: page.first)
+      {:ok, older} = read(1, before: page.first)
       assert Enum.map(older.entries, & &1.text) == Enum.map(1..10, &"Message #{&1}")
       refute older.earlier
       assert older.later
 
-      {:ok, on} = History.read(1, after: older.last, limit: 5)
+      {:ok, on} = read(1, after: older.last, limit: 5)
       assert Enum.map(on.entries, & &1.text) == Enum.map(11..15, &"Message #{&1}")
       assert on.earlier and on.later
 
-      {:ok, few} = History.read(1, limit: 500)
+      {:ok, few} = read(1, limit: 500)
       assert length(few.entries) == 30
 
-      assert {:error, :not_found} = History.read(9)
+      assert {:error, :not_found} = read(9)
     end
 
     test "cuts long entries and keeps a page within the budget", %{session: session} do
       long = String.duplicate("word ", 1_000)
       for _ <- 1..10, do: say(session, long)
 
-      {:ok, page} = History.read(1)
+      {:ok, page} = read(1)
       assert [entry | _] = page.entries
       assert entry.truncated
       assert entry.chars == String.length(long)
       assert String.length(entry.text) < 1_100
 
-      {:ok, wide} = History.read(1, max_chars: 8_000)
+      {:ok, wide} = read(1, max_chars: 8_000)
       assert json(wide.entries) <= History.limits().budget
       assert length(wide.entries) < 10
       assert wide.earlier
@@ -234,14 +247,14 @@ defmodule Joseph.HistoryTest do
           })
       end
 
-      {:ok, page} = History.read(1, limit: 100)
+      {:ok, page} = read(1, limit: 100)
       assert Enum.sum_by(page.entries, &String.length(&1.text)) < 1_000
       assert json(page.entries) <= History.limits().budget
       assert length(page.entries) < 100
       assert page.earlier
 
       # And forwards, the newest are left out.
-      {:ok, on} = History.read(1, after: 0, limit: 100)
+      {:ok, on} = read(1, after: 0, limit: 100)
       assert json(on.entries) <= History.limits().budget
       assert hd(on.entries).text == "Q1"
       assert on.later
@@ -251,7 +264,7 @@ defmodule Joseph.HistoryTest do
       # Short texts: the times, keys and quotes are most of each entry.
       for n <- 1..100, do: say(session, "#{n}")
 
-      {:ok, page} = History.read(1, limit: 100)
+      {:ok, page} = read(1, limit: 100)
       assert json(page.entries) <= History.limits().budget
       assert History.size(page.entries) == json(page.entries)
 
@@ -259,7 +272,7 @@ defmodule Joseph.HistoryTest do
       escaped = String.duplicate("\u0001", 7_000)
       for _ <- 1..3, do: say(session, escaped)
 
-      {:ok, page} = History.read(1, max_chars: 8_000)
+      {:ok, page} = read(1, max_chars: 8_000)
       assert json(page.entries) <= History.limits().budget
       assert [entry] = page.entries
       assert entry.truncated
@@ -297,7 +310,7 @@ defmodule Joseph.HistoryTest do
 
       budget = History.limits().budget
 
-      {:ok, page} = History.read(1, max_chars: 8_000)
+      {:ok, page} = read(1, max_chars: 8_000)
       assert json(page.entries) <= budget
       assert [heavy, _files] = page.entries
       assert length(heavy.options) == 5
@@ -305,13 +318,13 @@ defmodule Joseph.HistoryTest do
       assert length(heavy.about) == 11
       assert Enum.all?(heavy.about, &(String.length(&1) <= 100))
 
-      {:ok, %{entries: [files]}} = History.read(1, seq: upload.seq)
+      {:ok, %{entries: [files]}} = read(1, seq: upload.seq)
       assert length(files.attachments) == 11
       assert List.last(files.attachments) == "(40 more files)"
 
       # Read through by seq, a part is cut to fit as well, and the next
       # offset follows the part.
-      {:ok, %{entries: [part]}} = History.read(1, seq: event.seq, max_chars: 8_000)
+      {:ok, %{entries: [part]}} = read(1, seq: event.seq, max_chars: 8_000)
       assert json([part]) <= budget
       assert part.next_offset == String.length(part.text)
       assert part.next_offset < 8_000
@@ -320,19 +333,19 @@ defmodule Joseph.HistoryTest do
     test "a limit of 0 still says what is on either side", %{session: session} do
       for n <- 1..3, do: say(session, "Message #{n}")
 
-      assert {:ok, %{entries: [], earlier: true, later: false}} = History.read(1, limit: 0)
+      assert {:ok, %{entries: [], earlier: true, later: false}} = read(1, limit: 0)
 
       assert {:ok, %{entries: [], earlier: false, later: true}} =
-               History.read(1, after: 0, limit: 0)
+               read(1, after: 0, limit: 0)
 
-      {:ok, all} = History.read(1)
+      {:ok, all} = read(1)
       second = Enum.at(all.entries, 1).seq
 
       assert {:ok, %{entries: [], earlier: true, later: true}} =
-               History.read(1, before: second, limit: 0)
+               read(1, before: second, limit: 0)
 
       assert {:ok, %{entries: [], earlier: true, later: true}} =
-               History.read(1, after: second, limit: 0)
+               read(1, after: second, limit: 0)
     end
 
     test "masks the sender of a report, which a schedule's id can make a secret", %{
@@ -343,12 +356,12 @@ defmodule Joseph.HistoryTest do
       {:ok, _} =
         Sessions.send_input(session.id, %{body: "Fired", sender: "schedule/#{token}"})
 
-      {:ok, %{entries: [report]}} = History.read(1, reports: true)
+      {:ok, %{entries: [report]}} = read(1, reports: true)
       assert report.kind == "report"
       refute report.from =~ token
       assert report.from == "schedule/[redacted]"
 
-      {:ok, %{entries: [entry]}} = History.read(1, reports: true, seq: report.seq)
+      {:ok, %{entries: [entry]}} = read(1, reports: true, seq: report.seq)
       refute entry.from =~ token
     end
 
@@ -364,11 +377,11 @@ defmodule Joseph.HistoryTest do
 
       {:ok, _} = Tasks.complete_task(task, %{outcome: outcome})
 
-      {:ok, %{entries: entries}} = History.read(1, reports: true)
+      {:ok, %{entries: entries}} = read(1, reports: true)
       report = Enum.find(entries, &(&1.kind == "report"))
       assert report.text =~ "task_completed"
 
-      {:ok, %{entries: [whole]}} = History.read(1, reports: true, seq: report.seq)
+      {:ok, %{entries: [whole]}} = read(1, reports: true, seq: report.seq)
 
       for text <- [report.text, whole.text] do
         for secret <- ["hunter2", "abc123", "dXNlcjpwYXNz", "suffix1", "words", "6629fae4"] do
@@ -384,26 +397,26 @@ defmodule Joseph.HistoryTest do
       long = "start " <> String.duplicate("x", 9_000) <> " password=hunter2 end"
       event = say(session, long)
 
-      {:ok, %{entries: [first]}} = History.read(1, seq: event.seq, max_chars: 5_000)
+      {:ok, %{entries: [first]}} = read(1, seq: event.seq, max_chars: 5_000)
       assert %{offset: 0, next_offset: 5_000} = first
       assert first.chars == long |> String.replace("hunter2", "[redacted]") |> String.length()
       assert String.starts_with?(first.text, "start ")
 
       {:ok, %{entries: [rest]}} =
-        History.read(1, seq: event.seq, offset: first.next_offset, max_chars: 5_000)
+        read(1, seq: event.seq, offset: first.next_offset, max_chars: 5_000)
 
       refute Map.has_key?(rest, :next_offset)
       assert String.ends_with?(rest.text, "password=[redacted] end")
       refute rest.text =~ "hunter2"
       assert first.text <> rest.text =~ ~r/^start x+ password=\[redacted\] end$/
 
-      assert {:error, :no_entry} = History.read(1, seq: 999)
+      assert {:error, :no_entry} = read(1, seq: 999)
     end
 
     test "takes out obvious secrets", %{session: session} do
       say(session, "Use GH_TOKEN=ghp_R7xK2mQ9vL4pZ8wN3jH6tY1cF5bD0sA2gE7u for that.")
 
-      {:ok, %{entries: [entry]}} = History.read(1)
+      {:ok, %{entries: [entry]}} = read(1)
       refute entry.text =~ "ghp_"
       assert entry.text =~ "[redacted]"
     end
@@ -451,7 +464,7 @@ defmodule Joseph.HistoryTest do
         set: [payload: %{"message" => "Done", "projects" => ["api_key=sk-secret-value"]}]
       )
 
-      {:ok, page} = History.read(1)
+      {:ok, page} = read(1)
       dump = inspect(page.entries)
 
       refute dump =~ secret
@@ -478,6 +491,7 @@ defmodule Joseph.HistoryTest do
         String.duplicate("a", 50) <> " see https://garth:correcthorsebatterystaple@example.com"
       )
 
+      Masks.sweep()
       conversation = History.get(1)
       # The page shows the title as it stands; an agent gets it masked.
       assert conversation.title =~ "correcthor…"
@@ -497,35 +511,35 @@ defmodule Joseph.HistoryTest do
       tell("Is the backup of the photos still fine?")
 
       assert {:ok, %{hits: [newest, older, oldest], more: false, complete: true}} =
-               History.search("photo backup")
+               search("photo backup")
 
       assert {newest.conversation, newest.from} == {2, "user"}
       assert {older.conversation, older.from} == {1, "joseph"}
       assert {oldest.conversation, oldest.from} == {1, "user"}
 
-      assert {:ok, %{hits: [_one], more: true}} = History.search("backup", limit: 1)
+      assert {:ok, %{hits: [_one], more: true}} = search("backup", limit: 1)
 
       assert {:ok, %{hits: [%{conversation: 1}, %{conversation: 1}], more: false}} =
-               History.search("backup", conversation: 1)
+               search("backup", conversation: 1)
 
-      assert {:ok, %{hits: [], more: false}} = History.search("   ")
-      assert {:ok, %{hits: []}} = History.search("backup zebra")
+      assert {:ok, %{hits: [], more: false}} = search("   ")
+      assert {:ok, %{hits: []}} = search("backup zebra")
     end
 
     test "takes % and _ as plain characters", %{session: session} do
       say(session, "It is 50% done.")
       say(session, "It is 50 done.")
 
-      assert {:ok, %{hits: [%{text: "It is 50% done."}]}} = History.search("50%")
-      assert {:ok, %{hits: []}} = History.search("5_")
+      assert {:ok, %{hits: [%{text: "It is 50% done."}]}} = search("50%")
+      assert {:ok, %{hits: []}} = search("5_")
     end
 
     test "folds case beyond ASCII", %{session: session} do
       say(session, "Der ÄRGER mit dem Öl")
 
-      assert {:ok, %{hits: [_hit]}} = History.search("ärger öl")
-      assert {:ok, %{hits: [_hit]}} = History.search("Ärger")
-      assert {:ok, %{hits: []}} = History.search("ärgerlich")
+      assert {:ok, %{hits: [_hit]}} = search("ärger öl")
+      assert {:ok, %{hits: [_hit]}} = search("Ärger")
+      assert {:ok, %{hits: []}} = search("ärgerlich")
     end
 
     test "folds case fully, beyond what LIKE and downcasing do", %{session: session} do
@@ -533,16 +547,16 @@ defmodule Joseph.HistoryTest do
       say(session, "Two hundred \u212Aelvin in the lab.")
       say(session, "SHOUTING STRASSE")
 
-      assert {:ok, %{hits: [shout, street]}} = History.search("STRASSE")
+      assert {:ok, %{hits: [shout, street]}} = search("STRASSE")
       assert shout.text =~ "SHOUTING"
       assert street.text =~ "Straße"
 
-      assert {:ok, %{hits: [_, _]}} = History.search("straße")
-      assert {:ok, %{hits: [%{text: "Two hundred" <> _}]}} = History.search("kelvin")
-      assert {:ok, %{hits: [_]}} = History.search("KELVIN", masked: true)
+      assert {:ok, %{hits: [_, _]}} = search("straße")
+      assert {:ok, %{hits: [%{text: "Two hundred" <> _}]}} = search("kelvin")
+      assert {:ok, %{hits: [_]}} = search("KELVIN")
     end
 
-    test "masked, finds what the masking wrote, and the same masked text alike", %{
+    test "finds what the masking wrote, and the same masked text alike", %{
       session: session
     } do
       say(session, "Set password=hunter2 there.")
@@ -551,14 +565,14 @@ defmodule Joseph.HistoryTest do
       # Both read the same once masked, so both are found, by the words
       # of the marker as by the words round it.
       for query <- ["redacted", "[redacted]", "password=[red", "acted] there"] do
-        assert {:ok, %{hits: [_, _]}} = History.search(query, masked: true), query
+        assert {:ok, %{hits: [_, _]}} = search(query), query
       end
 
-      assert {:ok, %{hits: [_]}} = History.search("hunter2")
-      assert {:ok, %{hits: []}} = History.search("hunter2", masked: true)
+      # A word only inside the secret finds nothing, on the History page too.
+      assert {:ok, %{hits: []}} = search("hunter2")
     end
 
-    test "masked, finds a word that masking decoded from JSON's escapes", %{session: session} do
+    test "finds a word that masking decoded from JSON's escapes", %{session: session} do
       # Both are plain ASCII as stored. Masking decodes the string it
       # changes, so `é` and `c` become the letters they stand for,
       # and the masked text, which read_conversation shows, holds the words.
@@ -566,27 +580,27 @@ defmodule Joseph.HistoryTest do
       say(session, ~s({"note": "caf#{u}00e9 password=hunter2"}))
       say(session, ~s({"note": "#{u}0063afe and password=hunter2"}))
 
-      assert {:ok, %{entries: entries}} = History.read(1)
+      assert {:ok, %{entries: entries}} = read(1)
       assert Enum.any?(entries, &(&1.text =~ "café password=[redacted]"))
       assert Enum.any?(entries, &(&1.text =~ "cafe and password=[redacted]"))
 
       assert {:ok, %{hits: [%{text: text}], complete: true}} =
-               History.search("café", masked: true)
+               search("café")
 
       assert text =~ "café"
 
       assert {:ok, %{hits: [%{text: text}], complete: true}} =
-               History.search("cafe", masked: true)
+               search("cafe")
 
       assert text =~ "cafe and"
-      assert {:ok, %{hits: [_, _]}} = History.search("note\":", masked: true)
+      assert {:ok, %{hits: [_, _]}} = search("note\":")
     end
 
-    test "masked, finds a word that runs into the quotes round a marker", %{session: session} do
+    test "finds a word that runs into the quotes round a marker", %{session: session} do
       # A number or array under a secret's name becomes "[redacted]", quotes
       # and all, so `":"` is in the masked text and not in the stored one.
       say(session, ~s({"token":["a"],"x":1}))
-      assert {:ok, %{hits: [_]}} = History.search(~s(":"), masked: true)
+      assert {:ok, %{hits: [_]}} = search(~s(":"))
     end
 
     test "orders hits by conversation and place, whatever the clock said", %{session: first} do
@@ -604,11 +618,11 @@ defmodule Joseph.HistoryTest do
       end
 
       assert {:ok, %{hits: [hit], more: true, complete: true, unsearched: []}} =
-               History.search("needle", limit: 1)
+               search("needle", limit: 1)
 
       assert {hit.conversation, hit.text} == {2, "needle at forty"}
 
-      assert {:ok, %{hits: hits, complete: true}} = History.search("needle")
+      assert {:ok, %{hits: hits, complete: true}} = search("needle")
 
       assert Enum.map(hits, & &1.text) == [
                "needle at forty",
@@ -633,17 +647,14 @@ defmodule Joseph.HistoryTest do
         later
       )
 
-      for masked <- [false, true] do
-        assert {:ok,
-                %{hits: [%{conversation: 2}], complete: false, unsearched: [1], misplaced: [1]}} =
-                 History.search("needle", limit: 1, masked: masked)
+      assert {:ok,
+              %{hits: [%{conversation: 2}], complete: false, unsearched: [1], misplaced: [1]}} =
+               search("needle", limit: 1)
 
-        assert {:ok, %{complete: false, unsearched: [1]}} =
-                 History.search("needle", masked: masked)
-      end
+      assert {:ok, %{complete: false, unsearched: [1]}} = search("needle")
 
       # Alone, a conversation's hits are in the order they were written.
-      assert {:ok, %{hits: hits, complete: true}} = History.search("needle", conversation: 1)
+      assert {:ok, %{hits: hits, complete: true}} = search("needle", conversation: 1)
 
       assert Enum.map(hits, & &1.text) == [
                "needle written late to the first",
@@ -652,9 +663,9 @@ defmodule Joseph.HistoryTest do
 
       # A late message that is no hit, or no hit in a later conversation,
       # changes nothing.
-      assert {:ok, %{hits: [_], complete: true}} = History.search("second")
-      assert {:ok, %{hits: [_, _], complete: true}} = History.search("first")
-      assert {:ok, %{hits: [_], complete: true}} = History.search("written")
+      assert {:ok, %{hits: [_], complete: true}} = search("second")
+      assert {:ok, %{hits: [_, _], complete: true}} = search("first")
+      assert {:ok, %{hits: [_], complete: true}} = search("written")
     end
 
     test "cannot vouch for an older conversation that wrote while a newer one was open", %{
@@ -691,10 +702,10 @@ defmodule Joseph.HistoryTest do
       # first's came after the second began, so its place is not known.
       assert {:ok,
               %{hits: [%{conversation: 2}], complete: false, unsearched: [1], misplaced: [1]}} =
-               History.search("needle", limit: 1)
+               search("needle", limit: 1)
 
       # A conversation that did not overlap the next is vouched for.
-      assert {:ok, %{hits: [_], complete: true}} = History.search("second")
+      assert {:ok, %{hits: [_], complete: true}} = search("second")
     end
 
     test "reads late messages within the budget, and counts them", %{session: first} do
@@ -705,7 +716,7 @@ defmodule Joseph.HistoryTest do
 
       # The two hits it wants are in the second conversation.
       assert {:ok, %{hits: [_], complete: true, scanned: base}} =
-               History.search("needle", limit: 1)
+               search("needle", limit: 1)
 
       # An older release let the first take messages after it ended.
       later = DateTime.add(DateTime.utc_now(), 5, :second)
@@ -713,13 +724,13 @@ defmodule Joseph.HistoryTest do
 
       # Those are read, and counted, to know that none of them is a hit.
       assert {:ok, %{hits: [_], complete: true, scanned: scanned}} =
-               History.search("needle", limit: 1)
+               search("needle", limit: 1)
 
       assert scanned >= base + 30
 
       # A budget that runs out before the end of them says so.
       assert {:ok, %{complete: false, unsearched: [1], misplaced: [], scanned: scanned}} =
-               History.search("needle", limit: 1, scan_events: base + 10)
+               search("needle", limit: 1, scan_events: base + 10)
 
       assert scanned <= base + 10
     end
@@ -728,13 +739,13 @@ defmodule Joseph.HistoryTest do
       for n <- 1..300, do: say(session, "needle #{n}")
 
       assert {:ok, %{hits: [hit], more: true, complete: true, scanned: scanned}} =
-               History.search("needle", limit: 1)
+               search("needle", limit: 1)
 
       assert hit.text == "needle 300"
       # One small round of messages, not the conversation.
       assert scanned < 100
 
-      assert {:ok, %{hits: hits, scanned: all}} = History.search("needle", limit: 50)
+      assert {:ok, %{hits: hits, scanned: all}} = search("needle", limit: 50)
       assert length(hits) == 50
       assert all < 300
     end
@@ -748,15 +759,15 @@ defmodule Joseph.HistoryTest do
       for n <- 1..20, do: say(second, "Hay #{n}")
 
       assert {:ok, %{hits: [], complete: false, unsearched: [2, 1]}} =
-               History.search("needle", scan_events: 5)
+               search("needle", scan_events: 5)
 
       assert {:ok, %{hits: [_], complete: true, unsearched: []}} =
-               History.search("needle", conversation: 1)
+               search("needle", conversation: 1)
 
-      assert {:error, :not_found} = History.search("needle", conversation: 3)
+      assert {:error, :not_found} = search("needle", conversation: 3)
     end
 
-    test "masked, a word hidden in secrets changes nothing a search gives", %{
+    test "a word hidden in secrets changes nothing a search gives", %{
       session: first
     } do
       secrets = for n <- 1..20, do: say(first, "Use password=needle#{n} here")
@@ -767,7 +778,7 @@ defmodule Joseph.HistoryTest do
       budget =
         History.last_seq(second.id) + History.last_seq(first.id) - Enum.at(secrets, 10).seq + 1
 
-      hidden = History.search("needle", masked: true, limit: 1, scan_events: budget)
+      hidden = search("needle", limit: 1, scan_events: budget)
       assert {:ok, %{hits: [%{conversation: 2}], complete: false, unsearched: [1]}} = hidden
 
       # The same messages as an agent sees them, with other secrets.
@@ -776,7 +787,7 @@ defmodule Joseph.HistoryTest do
         event |> Ecto.Changeset.change(payload: %{"message" => message}) |> Repo.update!()
       end
 
-      assert History.search("needle", masked: true, limit: 1, scan_events: budget) == hidden
+      assert search("needle", limit: 1, scan_events: budget) == hidden
     end
 
     test "is complete once it has the hits it wants, though events were left unread", %{
@@ -802,14 +813,14 @@ defmodule Joseph.HistoryTest do
       budget = History.last_seq(second.id)
 
       assert {:ok, %{hits: [hit], more: true, complete: true, unsearched: []}} =
-               History.search("needle", limit: 1, scan_events: budget)
+               search("needle", limit: 1, scan_events: budget)
 
       assert hit.text == "needle at twenty-nine"
 
       # Short of the second hit, the first conversation could hold it.
       assert {:ok,
               %{hits: [%{text: "needle at twenty-nine"}], complete: false, unsearched: [2, 1]}} =
-               History.search("needle", limit: 1, scan_events: budget - ten.seq)
+               search("needle", limit: 1, scan_events: budget - ten.seq)
     end
 
     test "decodes few messages for one hit, wherever the other matches lie", %{session: session} do
@@ -831,6 +842,7 @@ defmodule Joseph.HistoryTest do
         end
 
       rows |> Enum.chunk_every(500) |> Enum.each(&Repo.insert_all(Joseph.Sessions.Event, &1))
+      Masks.sweep()
 
       handler = "history-rows-#{System.unique_integer()}"
       test = self()
@@ -849,7 +861,7 @@ defmodule Joseph.HistoryTest do
       on_exit(fn -> :telemetry.detach(handler) end)
 
       assert {:ok, %{hits: [%{text: "needle 2000" <> _}], more: true, complete: true}} =
-               History.search("needle", limit: 1)
+               search("needle", limit: 1)
 
       :telemetry.detach(handler)
       decoded = Stream.repeatedly(fn -> receive do: ({:rows, n} -> n), after: (0 -> nil) end)
@@ -860,24 +872,25 @@ defmodule Joseph.HistoryTest do
     end
 
     test "refuses more words than it takes" do
-      assert {:error, :too_many_words} = History.search("a b c d e f g h i")
-      assert {:ok, _} = History.search("a b c d e f g h")
+      assert {:error, :too_many_words} = search("a b c d e f g h i")
+      assert {:ok, _} = search("a b c d e f g h")
     end
 
-    test "masked, matches only what is outside the secrets", %{session: session} do
+    test "matches only what is outside the secrets", %{session: session} do
       say(session, "The deploy key is AWS_SECRET_ACCESS_KEY=abc123xyz for now.")
 
-      # Unmasked, as the History page searches, the fragment is found.
-      assert {:ok, %{hits: [_hit]}} = History.search("abc123")
+      # A word inside the secret finds nothing, for an agent or on the
+      # History page, so a hit cannot confirm what the secret holds.
+      assert {:ok, %{hits: []}} = search("abc123")
+      assert {:ok, %{hits: []}} = search("deploy abc123xyz")
 
-      # Masked, as an agent searches, a word inside the secret finds
-      # nothing, so a hit cannot confirm what the secret holds.
-      assert {:ok, %{hits: []}} = History.search("abc123", masked: true)
-      assert {:ok, %{hits: []}} = History.search("deploy abc123xyz", masked: true)
-
-      assert {:ok, %{hits: [hit]}} = History.search("deploy", masked: true)
+      assert {:ok, %{hits: [hit]}} = search("deploy")
       refute hit.text =~ "abc123"
       assert hit.text =~ "[redacted]"
+
+      # The History page shows the message as it was written.
+      assert {:ok, %{hits: [hit]}} = search("deploy", raw: true)
+      assert hit.text =~ "abc123xyz"
     end
 
     test "reads a fixed number of events at most, and says when it stopped short", %{
@@ -886,8 +899,8 @@ defmodule Joseph.HistoryTest do
       say(session, "needle at the start")
       for n <- 1..20, do: say(session, "Hay #{n}")
 
-      assert {:ok, %{hits: [], complete: false}} = History.search("needle", scan_events: 10)
-      assert {:ok, %{hits: [_], complete: true}} = History.search("needle")
+      assert {:ok, %{hits: [], complete: false}} = search("needle", scan_events: 10)
+      assert {:ok, %{hits: [_], complete: true}} = search("needle")
     end
 
     test "snippet/3 marks the words round the first one found" do

@@ -1,0 +1,226 @@
+defmodule Joseph.History.MasksTest do
+  use Joseph.DataCase
+
+  import Joseph.SessionHelpers, only: [running_session: 0]
+
+  alias Joseph.Coordinator
+  alias Joseph.Harness.Fake
+  alias Joseph.History
+  alias Joseph.History.{Mask, Masker, Masks}
+  alias Joseph.Sessions
+  alias Joseph.Sessions.Event
+  alias Joseph.Tasks
+
+  setup do
+    Fake.observe()
+    on_exit(fn -> File.rm_rf!(Joseph.Paths.get(:config)) end)
+    {:ok, session} = Coordinator.ensure_started()
+    :ok = Sessions.signal(session.id, "ready")
+    %{session: session}
+  end
+
+  defp joseph(session), do: Sessions.get_session(session.id)
+
+  defp say(session, text, opts \\ []) do
+    {:ok, event} = Tasks.notify_user(joseph(session), text, opts[:about] || [], opts[:reactions])
+    event
+  end
+
+  defp tell(text) do
+    {:ok, _input} = Coordinator.send_message(text)
+    session = Sessions.coordinator()
+    :ok = Sessions.signal(session.id, "turn_ended")
+    session
+  end
+
+  defp masks(session_id),
+    do: Repo.all(from m in Mask, where: m.session_id == ^session_id, order_by: m.seq)
+
+  defp reset do
+    {:ok, session} = Coordinator.restart()
+    :ok = Sessions.signal(session.id, "ready")
+    session
+  end
+
+  describe "a masked copy" do
+    test "is made for each of Joseph's events of the types an agent reads, and no other", %{
+      session: session
+    } do
+      tell("Deploy with GH_TOKEN=abc123 please")
+      say(session, "Done, the password: hunter2 is set")
+
+      assert Masks.sweep() > 0
+      copies = masks(session.id)
+      assert Enum.map(copies, & &1.kind) |> Enum.sort() == ["joseph", "user"]
+
+      user = Enum.find(copies, &(&1.kind == "user"))
+      assert user.payload["text"] == "Deploy with GH_TOKEN=[redacted] please"
+      assert user.folded == History.fold(user.payload["text"])
+      assert user.version == Masks.version()
+      assert user.withheld == nil
+
+      joseph = Enum.find(copies, &(&1.kind == "joseph"))
+      assert joseph.payload["message"] == "Done, the password: [redacted]"
+
+      # The log itself is not changed.
+      event = Repo.get_by!(Event, session_id: session.id, seq: joseph.seq)
+      assert event.payload["message"] =~ "hunter2"
+
+      # A sweep with nothing to do does nothing.
+      assert Masks.sweep() == 0
+    end
+
+    test "is not made for a worker's events" do
+      worker = running_session()
+      {:ok, _} = Sessions.send_input(worker.id, %{body: "GH_TOKEN=abc123", sender: "user"})
+
+      Masks.sweep()
+      assert masks(worker.id) == []
+    end
+
+    test "holds only the fields an agent is given, every string masked", %{session: session} do
+      {:ok, event} =
+        Sessions.append_event(session.id, %{
+          type: "user_notified",
+          sender: "session/" <> session.id,
+          payload: %{
+            message: "Pick one",
+            projects: ["api_key=s3cret"],
+            reactions: [%{emoji: "👍", label: "password=hunter2"}],
+            tasks: ["a-task"],
+            unlisted: "GH_TOKEN=abc123"
+          }
+        })
+
+      Masks.sweep()
+
+      [copy] =
+        Repo.all(from m in Mask, where: m.session_id == ^session.id and m.seq == ^event.seq)
+
+      assert Map.keys(copy.payload) |> Enum.sort() == ["message", "projects", "reactions"]
+      assert copy.payload["projects"] == ["api_key=[redacted]"]
+      assert [%{"emoji" => "👍", "label" => "password=[redacted]"}] = copy.payload["reactions"]
+      assert copy.sender == event.sender
+    end
+
+    test "masks a report's sender and keeps no field it was not told to", %{session: session} do
+      token = "ghp_R7xK2mQ9vL4pZ8wN3jH6tY1cF5bD0sA2gE7u"
+
+      {:ok, _} =
+        Sessions.send_input(session.id, %{body: "Fired", sender: "schedule/#{token}"})
+
+      Masks.sweep()
+      [copy] = session.id |> masks() |> Enum.filter(&(&1.kind == "report"))
+      assert copy.payload == %{"body" => "Fired"}
+      assert copy.sender == "schedule/[redacted]"
+    end
+
+    test "withholds a text too long to scan, and says why", %{session: session} do
+      long = String.duplicate("a", Joseph.Secrets.max_bytes() + 1)
+      say(session, long)
+
+      Masks.sweep()
+      [copy] = session.id |> masks() |> Enum.filter(&(&1.kind == "joseph"))
+      assert copy.withheld == "too_large"
+      assert copy.payload["message"] =~ "[withheld: too long to check for secrets"
+
+      {:ok, %{entries: entries}} = History.read(1)
+      assert Enum.any?(entries, &(&1.text =~ "[withheld: too long"))
+    end
+  end
+
+  describe "reads fail closed" do
+    test "a message with no copy is given as pending, and no search finds it", %{
+      session: session
+    } do
+      tell("Use GH_TOKEN=abc123 for the backup")
+      say(session, "The backup is fine")
+
+      {:ok, %{entries: entries}} = History.read(1)
+      assert Enum.map(entries, & &1.text) == [Masks.pending(), Masks.pending()]
+      refute Enum.any?(entries, &(&1.text =~ "abc123"))
+      assert {:ok, %{hits: []}} = History.search("backup")
+      assert History.get(1).masked_title == Masks.pending()
+
+      Masks.sweep()
+      {:ok, %{entries: entries}} = History.read(1)
+
+      assert Enum.map(entries, & &1.text) == [
+               "Use GH_TOKEN=[redacted] for the backup",
+               "The backup is fine"
+             ]
+
+      assert {:ok, %{hits: [_, _]}} = History.search("backup")
+    end
+
+    test "a copy made under other rules is not read until it is made again", %{session: session} do
+      say(session, "The backup is fine")
+      Masks.sweep()
+
+      Repo.update_all(from(m in Mask, where: m.session_id == ^session.id), set: [version: "old"])
+      {:ok, %{entries: [entry]}} = History.read(1)
+      assert entry.text == Masks.pending()
+      assert {:ok, %{hits: []}} = History.search("backup")
+
+      assert Masks.sweep() == 1
+      {:ok, %{entries: [entry]}} = History.read(1)
+      assert entry.text == "The backup is fine"
+    end
+
+    test "a reaction with no copy is not shown", %{session: session} do
+      event = say(session, "Pick", reactions: [%{"emoji" => "👍", "label" => "yes"}])
+      {:ok, _} = Joseph.Reactions.choose(Sessions.coordinator(), event.seq, "👍", %{})
+
+      {:ok, %{entries: [entry]}} = History.read(1)
+      refute Map.has_key?(entry, :reaction)
+
+      Masks.sweep()
+      {:ok, %{entries: [entry]}} = History.read(1)
+      assert entry.reaction == "👍 yes"
+    end
+  end
+
+  describe "a sweep" do
+    test "masks the newest conversation first, the newest event first in each", %{
+      session: first
+    } do
+      say(first, "first conversation")
+      second = reset()
+      newest = say(second, "second conversation")
+
+      {:more, _cursor, 1} = Masks.step(Masks.cursor(), 1)
+      assert [%Mask{seq: seq}] = masks(second.id)
+      assert seq == newest.seq
+      assert masks(first.id) == []
+    end
+  end
+
+  describe "the masker" do
+    test "masks what was there at start, then each event as it is written", %{session: session} do
+      say(session, "before the masker started, password: hunter2")
+      start_supervised!({Masker, enabled: true, sweep_every: nil})
+      :ok = Masker.sync()
+
+      assert [%{payload: %{"message" => "before the masker started, password: [redacted]"}}] =
+               session.id |> masks() |> Enum.filter(&(&1.kind == "joseph"))
+
+      say(session, "after, token: abc")
+      :ok = Masker.sync()
+
+      assert [_, %{payload: %{"message" => "after, token: [redacted]"}}] =
+               session.id |> masks() |> Enum.filter(&(&1.kind == "joseph"))
+    end
+
+    test "leaves a worker's events alone" do
+      start_supervised!({Masker, enabled: true, sweep_every: nil})
+      worker = running_session()
+      {:ok, _} = Sessions.send_input(worker.id, %{body: "hello", sender: "user"})
+      :ok = Masker.sync()
+      assert masks(worker.id) == []
+    end
+
+    test "does not start where it is switched off" do
+      assert Masker.start_link([]) == :ignore
+    end
+  end
+end

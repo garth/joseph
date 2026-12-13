@@ -31,11 +31,14 @@ defmodule Joseph.History do
     * compactions (`compacted`), and compactions that did not happen
       (`compact_failed`)
 
-  What goes to an agent (`read/2`, `search/2` with `masked: true`, and a
-  conversation's `masked_title`) has secrets taken out
-  (`Joseph.Secrets.masked/2`) from every string it holds before it is cut
-  to size, and a search for an agent matches the masked text. A string
-  that cannot be scanned in full is withheld.
+  What goes to an agent (`read/2` and `window/2` with `masked: true`, a
+  search's hits, and a conversation's `masked_title`) comes from the
+  masked copies of the events (`Joseph.History.Masks`), made once when
+  each was written, with secrets taken out of every string before it is
+  cut to size; nothing an agent is given is read from an event's own
+  text. An event with no copy of the current version is given as
+  `Joseph.History.Masks.pending/0`. A search, for an agent or for the
+  web app, matches the masked copies alone.
 
   Nothing here reads a whole log or every conversation: a conversation is
   found by its number (`get/2`), a window is read by `seq` with a limit
@@ -45,9 +48,9 @@ defmodule Joseph.History do
 
   import Ecto.Query
 
+  alias Joseph.History.{Mask, Masks}
   alias Joseph.Reactions
   alias Joseph.Repo
-  alias Joseph.Secrets
   alias Joseph.Sessions.{Event, Session}
   alias Joseph.Transcript
 
@@ -299,8 +302,8 @@ defmodule Joseph.History do
   end
 
   # The start of the first message the user wrote, on one line, as it
-  # stands and with secrets taken out. The whole message is masked before
-  # it is cut, so a secret the cut would break still matches.
+  # stands and from its masked copy. The whole message was masked before
+  # it is cut, so a secret the cut would break was still found.
   defp titles(session_id) do
     from(e in Event,
       where: e.session_id == ^session_id and e.type == "input_queued" and e.sender == "user",
@@ -314,8 +317,8 @@ defmodule Joseph.History do
         {nil, nil}
 
       event ->
-        text = user_text(event)
-        {one_line(text, @title_chars), text |> Secrets.masked() |> one_line(@title_chars)}
+        [masked] = Masks.swap([event])
+        {one_line(user_text(event), @title_chars), one_line(user_text(masked), @title_chars)}
     end
   end
 
@@ -460,9 +463,11 @@ defmodule Joseph.History do
 
   Options: `:limit` (default 20), `:before` and `:after` (event numbers
   the window lies between), `:through` (the last event number to look at,
-  for a page that follows the rest as it arrives) and `:reports`. The
-  window keeps the last `:limit` events of the range, unless `:after` is
-  given without `:before`, when it keeps the first.
+  for a page that follows the rest as it arrives), `:reports` and
+  `:masked`, which gives each event, and the reactions, with its masked
+  copy's payload and sender (`Joseph.History.Masks.swap/1`). The window
+  keeps the last `:limit` events of the range, unless `:after` is given
+  without `:before`, when it keeps the first.
 
   Returns a map with `:events`, oldest first, `:reactions` (the reactions
   on them, from wherever they are in the log) and `:earlier` and `:later`,
@@ -501,9 +506,11 @@ defmodule Joseph.History do
           {any?(seq_before(base, first.seq)), any?(seq_after(base, List.last(events).seq))}
       end
 
+    masked? = opts[:masked] == true
+
     %{
-      events: events,
-      reactions: reactions_for(session_id, Enum.map(events, & &1.seq)),
+      events: if(masked?, do: Masks.swap(events), else: events),
+      reactions: reactions_for(session_id, Enum.map(events, & &1.seq), masked: masked?),
       earlier: earlier,
       later: later
     }
@@ -521,11 +528,14 @@ defmodule Joseph.History do
   as `Joseph.Reactions.of/1` gives them. A reaction comes after its
   message, so only the log from the first of them on is read, and since
   the latest reaction on a message replaces the others, only the latest
-  on each is loaded: one event a message at most.
+  on each is loaded: one event a message at most. With `masked: true`
+  they are read from the masked copies of those events.
   """
-  def reactions_for(_session_id, []), do: %{}
+  def reactions_for(session_id, seqs, opts \\ [])
 
-  def reactions_for(session_id, seqs) do
+  def reactions_for(_session_id, [], _opts), do: %{}
+
+  def reactions_for(session_id, seqs, opts) do
     latest =
       from(e in Event,
         where: e.session_id == ^session_id and e.seq > ^Enum.min(seqs),
@@ -544,11 +554,14 @@ defmodule Joseph.History do
         select: max(e.seq)
       )
 
-    from(e in Event,
-      where: e.session_id == ^session_id and e.seq in subquery(latest),
-      order_by: e.seq
-    )
-    |> Repo.all()
+    events =
+      from(e in Event,
+        where: e.session_id == ^session_id and e.seq in subquery(latest),
+        order_by: e.seq
+      )
+      |> Repo.all()
+
+    if(opts[:masked] == true, do: Masks.swap(events), else: events)
     |> Reactions.of()
   end
 
@@ -670,7 +683,8 @@ defmodule Joseph.History do
         reports: reports?,
         limit: limit,
         before: opts[:before],
-        after: after_seq
+        after: after_seq,
+        masked: true
       )
 
     presented =
@@ -704,11 +718,11 @@ defmodule Joseph.History do
 
     with %Event{} = event <- base |> where([e], e.seq == ^seq) |> Repo.one(),
          [entry] <-
-           entries([event],
+           entries(Masks.swap([event]),
              reports: reports?,
-             reactions: reactions_for(conversation.id, [seq])
+             reactions: reactions_for(conversation.id, [seq], masked: true)
            ) do
-      text = Secrets.masked(entry.text)
+      text = entry.text
 
       {:ok,
        %{
@@ -791,23 +805,20 @@ defmodule Joseph.History do
       else: presented
   end
 
-  # An entry as an agent gets it: every string with secrets taken out, the
-  # text then cut to `max_chars`, and only the fields that say something.
+  # An entry as an agent gets it, made from masked events: its text cut to
+  # `max_chars`, and only the fields that say something.
   # Every other field is cut too (`@max_files` names and so on, each of
   # `@max_field` characters), so that what an entry holds besides its
   # text can never fill the budget.
   defp for_agent(entry, max_chars) do
-    [presented] = Transcript.present([%{text: entry.text}], max_chars)
-
     base =
       %{
         seq: entry.seq,
         at: entry.at,
         kind: entry.kind,
-        from: field(entry.from),
-        text: presented.text
+        from: field(entry.from)
       }
-      |> Map.merge(Map.take(presented, [:truncated, :chars]))
+      |> Map.merge(cut(entry.text, max_chars))
 
     entry
     |> Map.take([:attachments, :reaction, :options, :projects])
@@ -849,13 +860,23 @@ defmodule Joseph.History do
 
   defp choice(%{emoji: emoji}), do: field(to_string(emoji))
 
-  # A string other than the text, masked, then cut.
-  defp field(text) do
-    masked = Secrets.masked(to_string(text))
+  # An entry's text cut to `max` characters, keeping both ends (see
+  # `Joseph.Transcript.shorten/2`), with `truncated` and `chars` when it
+  # was.
+  defp cut(text, max) do
+    case Transcript.shorten(text, max) do
+      {short, nil} -> %{text: short}
+      {short, full} -> %{text: short, truncated: true, chars: full}
+    end
+  end
 
-    if String.length(masked) > @max_field,
-      do: String.slice(masked, 0, @max_field - 1) <> "…",
-      else: masked
+  # A string other than the text, from the masked copy, cut.
+  defp field(text) do
+    text = to_string(text)
+
+    if String.length(text) > @max_field,
+      do: String.slice(text, 0, @max_field - 1) <> "…",
+      else: text
   end
 
   ## Search
@@ -872,12 +893,17 @@ defmodule Joseph.History do
   back cannot reorder the hits. An older release did let a message into
   a conversation that had ended; see `complete` below.
 
+  It matches the masked copies of the messages alone
+  (`Joseph.History.Masks`), so a word that is only inside a secret finds
+  nothing, and a message with no copy of the current version is not
+  found until it has one.
+
   Options: `:limit` (default 20, at most 50), `:conversation`, a number,
   to search that one alone, `:until`, as `list/1` takes it,
   `:scan_events`, the most events to read (for tests, which can also set
-  `config :joseph, :history_scan_events`), and `:masked`,
-  which matches and returns the text with secrets taken out, as an agent
-  must have it: a word that is only inside a secret finds nothing.
+  `config :joseph, :history_scan_events`), and `:raw`, which gives each
+  hit's text as it was written, for the web app; otherwise it is the
+  masked text an agent may have.
 
   At most #{@max_words} words are taken; a query with more is
   `{:error, :too_many_words}`. A search reads the conversations newest
@@ -908,7 +934,6 @@ defmodule Joseph.History do
     words = query |> to_string() |> String.split()
     limit = opts[:limit] |> bounded(@default_hits, 1, @max_hits)
     wanted = limit + 1
-    masked? = opts[:masked] == true
     folded = Enum.map(words, &fold/1)
 
     cond do
@@ -932,8 +957,8 @@ defmodule Joseph.History do
           scan = %{
             words: words,
             folded: folded,
-            filters: filters(folded, masked?),
-            masked?: masked?,
+            raw?: opts[:raw] == true,
+            version: Masks.version(),
             wanted: wanted,
             # Few rows at a time, so a search that wants one hit decodes
             # few messages; more when it wants more.
@@ -1134,10 +1159,8 @@ defmodule Joseph.History do
   # it wants) and how many events it read.
   #
   # Where it stops depends on the messages alone: on the number of events
-  # read and on the hits, which a masked search finds in the masked text.
-  # The words also narrow the rows in SQL on the raw text, which may hold
-  # a word the masked text does not, so that narrowing chooses which rows
-  # are decoded and nothing else.
+  # read and on the hits, which it finds in the masked copies. No raw text
+  # is read, so nothing a secret holds can change what it gives.
   defp scan([], _scan, hits, scanned), do: {hits, [], scanned}
 
   defp scan(conversations, %{budget: budget}, hits, scanned) when budget <= 0,
@@ -1158,11 +1181,10 @@ defmodule Joseph.History do
     end
   end
 
-  # The messages of `conversation` above `low` and up to `top`, newest
-  # first, a page at a time, each page twice the one before. A page holds
-  # only the rows the SQL lets through, and the reading ends at the last
-  # hit wanted, so a search that finds it among the first few messages
-  # decodes only those, wherever the rest of the matches lie.
+  # The hits of `conversation` above `low` and up to `top`, newest first,
+  # a page at a time, each page twice the one before. The SQL finds the
+  # hits itself (`masked_hits/2`), so a page holds hits alone and the
+  # reading ends at the last one wanted.
   defp read_down(conversation, low, top, scan, hits, page) do
     rows =
       from(e in Event,
@@ -1170,8 +1192,7 @@ defmodule Joseph.History do
         order_by: [desc: e.seq],
         limit: ^page
       )
-      |> conversation_messages()
-      |> prefilter(scan.filters, scan.masked?)
+      |> masked_hits(scan)
       |> Repo.all()
 
     case take_hits(rows, conversation.number, scan, hits) do
@@ -1182,7 +1203,7 @@ defmodule Joseph.History do
         {:read, hits}
 
       {:more, hits} ->
-        next = List.last(rows).seq - 1
+        next = elem(List.last(rows), 0).seq - 1
         read_down(conversation, low, next, scan, hits, min(page * 2, @max_later_page))
     end
   end
@@ -1193,20 +1214,40 @@ defmodule Joseph.History do
     hits = hits ++ hit(row, number, scan)
 
     if length(hits) >= scan.wanted,
-      do: {:done, hits, row.seq},
+      do: {:done, hits, elem(row, 0).seq},
       else: take_hits(rows, number, scan, hits)
   end
 
-  defp hit(event, number, scan) do
+  # The messages among the events of `query` whose masked copy, of the
+  # current version, holds every word: the words are found in SQL in the
+  # copy's casefolded text with `instr`, which is the test `hit/3` makes,
+  # so nothing is decoded to be checked. Each row is `{event, mask}`.
+  defp masked_hits(query, scan) do
+    query =
+      from(e in query,
+        join: m in Mask,
+        as: :mask,
+        on: m.session_id == e.session_id and m.seq == e.seq,
+        where: m.version == ^scan.version and m.kind in ["user", "joseph"],
+        where: not is_nil(m.folded),
+        select: {e, m}
+      )
+
+    Enum.reduce(scan.folded, query, fn word, query ->
+      where(query, [mask: m], fragment("instr(?, ?) > 0", m.folded, ^word))
+    end)
+  end
+
+  defp hit({event, mask}, number, scan) do
+    masked = Masks.swap_one(event, mask)
+    shown = if scan.raw?, do: event, else: masked
+
     {from, text} =
       if event.type == "user_notified",
-        do: {"joseph", to_string(event.payload["message"])},
-        else: {"user", user_text(event)}
+        do: {"joseph", to_string(shown.payload["message"])},
+        else: {"user", user_text(shown)}
 
-    text = if scan.masked?, do: Secrets.masked(text), else: text
-    folded = fold(text)
-
-    if Enum.all?(scan.folded, &String.contains?(folded, &1)) do
+    if Enum.all?(scan.folded, &String.contains?(mask.folded, &1)) do
       [
         %{
           conversation: number,
@@ -1225,139 +1266,7 @@ defmodule Joseph.History do
   @doc "`text` with full Unicode case folding, as search compares it."
   def fold(text), do: text |> :string.casefold() |> IO.chardata_to_string()
 
-  # What narrows the query in SQL before each message is matched in
-  # Elixir. SQLite's LIKE folds ASCII letters alone, and case folding can
-  # turn other letters into ASCII (the Kelvin sign into k, ß into ss), so
-  # a word's LIKE is only trusted on a text of ASCII alone: a text with
-  # anything else in it is always matched in Elixir. A folded word that is
-  # not ASCII can only be in such a text.
-  #
-  # A masked search matches the text with secrets replaced. A word that a
-  # marker could have made, or that runs into one or the quotes round it,
-  # is not narrowed at all, since the raw text does not hold it. Masking
-  # also decodes a JSON document and prints it again when it changes it,
-  # so an escape such as `\u00e9` or `\u0063` can become a letter the raw
-  # text does not have, and a number can be written another way: a text
-  # that holds a backslash or begins a JSON document is always matched in
-  # Elixir, and so is one too long to scan, whose placeholder gives its
-  # length. Otherwise the masked text is the raw text with parts replaced
-  # by markers or placeholders, so nothing else can appear in it. So the
-  # SQL keeps every message the match would.
-  defp filters(folded, masked?) do
-    for word <- folded, not (masked? and marker_overlap?(word)) do
-      if ascii?(word), do: {:like, "%" <> escape_like(word) <> "%"}, else: :not_ascii
-    end
-  end
-
-  @markers Enum.map(
-             [
-               "[redacted]",
-               ~s("[redacted]"),
-               "[private key redacted]",
-               Secrets.withheld(:error, ""),
-               "[withheld: too long to check for secrets (",
-               " characters)]"
-             ],
-             &String.downcase/1
-           )
-
-  # Whether `word` could be found in a masked text only because of what
-  # `Joseph.Secrets.masked/2` put there: it is in a marker, holds one,
-  # or begins or ends with part of one.
-  defp marker_overlap?(word) do
-    Enum.any?(@markers, fn marker ->
-      String.contains?(marker, word) or String.contains?(word, marker) or
-        overlaps?(marker, word) or overlaps?(word, marker)
-    end)
-  end
-
-  # Whether some end of `a` is the beginning of `b`.
-  defp overlaps?(a, b) do
-    longest = min(byte_size(a), byte_size(b))
-
-    Enum.any?(1..longest//1, fn n ->
-      binary_part(a, byte_size(a) - n, n) == binary_part(b, 0, n)
-    end)
-  end
-
   defp ascii?(text), do: not Regex.match?(~r/[^\x00-\x7F]/, text)
-
-  # The text of a message in SQL is
-  # coalesce(json_extract(payload, '$.message'), '$.text', '$.body'),
-  # written out each time, since a fragment must be one literal string. A
-  # text is all ASCII when it is as long in bytes as in characters.
-  defp prefilter(query, [], _masked?), do: query
-
-  defp prefilter(query, filters, masked?) do
-    narrowed =
-      Enum.reduce(filters, dynamic(true), fn filter, narrowed ->
-        dynamic(^narrowed and ^narrowing(filter))
-      end)
-
-    if masked? do
-      # A text too long to scan is withheld whole, with its length in
-      # the placeholder, and a JSON document that masking changes is
-      # printed again, which can write a number another way, so both are
-      # matched in Elixir too.
-      escaped =
-        dynamic(
-          [e],
-          fragment(
-            "(instr(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body')), char(92)) > 0 OR length(CAST(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body')) AS BLOB)) > ? OR substr(ltrim(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body'))), 1, 1) IN ('{', '['))",
-            e.payload,
-            e.payload,
-            e.payload,
-            e.payload,
-            e.payload,
-            e.payload,
-            ^Secrets.max_bytes(),
-            e.payload,
-            e.payload,
-            e.payload
-          )
-        )
-
-      where(query, ^dynamic(^escaped or ^narrowed))
-    else
-      where(query, ^narrowed)
-    end
-  end
-
-  defp narrowing({:like, pattern}) do
-    dynamic(
-      [e],
-      fragment(
-        "(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body')) LIKE ? ESCAPE '\\' OR length(CAST(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body')) AS BLOB)) != length(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body'))))",
-        e.payload,
-        e.payload,
-        e.payload,
-        ^pattern,
-        e.payload,
-        e.payload,
-        e.payload,
-        e.payload,
-        e.payload,
-        e.payload
-      )
-    )
-  end
-
-  defp narrowing(:not_ascii) do
-    dynamic(
-      [e],
-      fragment(
-        "length(CAST(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body')) AS BLOB)) != length(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body')))",
-        e.payload,
-        e.payload,
-        e.payload,
-        e.payload,
-        e.payload,
-        e.payload
-      )
-    )
-  end
-
-  defp escape_like(text), do: String.replace(text, ["\\", "%", "_"], &("\\" <> &1))
 
   @doc """
   The part of `text` round the first of `words` it holds, about `max`
