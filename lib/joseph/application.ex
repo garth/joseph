@@ -35,7 +35,13 @@ defmodule Joseph.Application do
     ]
 
     children =
-      children ++ sweeper() ++ notifier() ++ scheduler() ++ usage() ++ [JosephWeb.Endpoint]
+      children ++
+        sweeper() ++
+        notifier() ++
+        scheduler() ++
+        usage() ++
+        widget_stale() ++
+        [JosephWeb.Endpoint]
 
     # The children are independent of one another, so one that stops is
     # started again alone. Supervisor's default intensity, 3 restarts in
@@ -83,6 +89,15 @@ defmodule Joseph.Application do
   end
 
   # Plan usage (Joseph.Usage) is read on a timer. Tests read it themselves.
+  # Widgets are checked for stale data this often. Tests check them
+  # themselves.
+  defp widget_stale do
+    case Application.get_env(:joseph, :widget_stale_check, 60_000) do
+      nil -> []
+      every -> [{Joseph.Widgets.Stale, every}]
+    end
+  end
+
   defp usage do
     config = Application.get_env(:joseph, :usage, [])
 
