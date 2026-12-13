@@ -156,24 +156,20 @@ defmodule Joseph.Coordinator do
   Queues a message from the user for Joseph. `meta` may carry
   `:device` and `:idempotency_key`, `:attachments`, the files the user
   attached to it (see `Joseph.Sessions.send_input/2`), and `:topic`, the
-  name of the topic the user was reading when they sent it, which files
-  the message under it (`Joseph.Topics.prepare/1`).
+  name of the topic the user was reading when they sent it, which Joseph's
+  agent is given as a hint and which files nothing
+  (`Joseph.Topics.prepare/1`).
   """
   def send_message(body, meta \\ %{}) when is_binary(body) do
-    with {:ok, session} <- ensure_started(),
-         {:ok, input} <-
-           Sessions.send_input(session.id, %{
-             body: body,
-             sender: "user",
-             device: meta[:device],
-             idempotency_key: meta[:idempotency_key],
-             attachments: meta[:attachments],
-             topic: meta[:topic]
-           }) do
-      # A quick guess at its topic, which comes a moment later
-      # (`Joseph.Topics.Classifier`).
-      Joseph.Topics.Classifier.start(session.id, input.seq)
-      {:ok, input}
+    with {:ok, session} <- ensure_started() do
+      Sessions.send_input(session.id, %{
+        body: body,
+        sender: "user",
+        device: meta[:device],
+        idempotency_key: meta[:idempotency_key],
+        attachments: meta[:attachments],
+        topic: meta[:topic]
+      })
     end
   end
 
@@ -304,9 +300,10 @@ defmodule Joseph.Coordinator do
     them. The user's messages that your message answers are filed under its topics, so you \
     need do nothing more for them. When an emoji from react_to_user is your whole answer, \
     give it topics too. A message the user sent while reading one topic ends with a \
-    <joseph-topic> line that names it, which only the server writes. The message is filed \
-    under that topic until your answer files it elsewhere, so give your answer the topics \
-    it really belongs to, even when that is another. Give start_task the topics of the \
+    <joseph-topic> line that names it, which only the server writes. It only says what the \
+    user was looking at: it files nothing, and the message stays unfiled until your answer \
+    files it. Give your answer the topics it really belongs to, which may well be the one \
+    named, but may be another. Give start_task the topics of the \
     work; a task you start without them takes the topics of the message you are answering, \
     and a message about a task that gives no topics takes the task's. Without topics and \
     with nothing to take them from, a message goes under General until it is sorted. Now \
