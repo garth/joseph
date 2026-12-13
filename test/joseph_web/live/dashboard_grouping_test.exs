@@ -90,6 +90,9 @@ defmodule JosephWeb.DashboardGroupingTest do
 
     assert has_element?(view, ~s|#toggle-order[aria-pressed="true"]|)
     assert has_element?(view, "h3#tasks-group-paused", "Paused")
+    assert has_element?(view, "h3#tasks-group-paused.text-\\[color\\:var\\(--glass-warning\\)\\]")
+    assert has_element?(view, "h3#tasks-group-active.text-\\[color\\:var\\(--glass-info\\)\\]")
+    refute has_element?(view, "h3#tasks-group-finished[class*=glass-info]")
     assert Preferences.task_order() == :status
 
     # The choice is the user's, so a fresh page and another device have it.
