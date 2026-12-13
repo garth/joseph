@@ -257,9 +257,6 @@ defmodule JosephWeb.DashboardLive do
   def render(assigns) do
     ~H"""
     <Layouts.app flash={@flash} page={:home} fill>
-      <:beside_home :if={@coordinator}>
-        <.topic_button topic={@topic} task={@filter} hidden_count={@hidden_count} />
-      </:beside_home>
       <:actions>
         <%!-- Only below the lg width, where the tasks are in a panel. --%>
         <button
@@ -334,6 +331,12 @@ defmodule JosephWeb.DashboardLive do
             stay on one line. Their names are in aria-label and title. --%>
             <header class="glass flex min-h-13 items-center gap-1 rounded-2xl py-1.5 pl-4 pr-2">
               <h1 class="sr-only">Conversation with Joseph</h1>
+              <.topic_button
+                :if={@coordinator}
+                topic={@topic}
+                task={@filter}
+                hidden_count={@hidden_count}
+              />
               <.status :if={@coordinator} status={@coordinator.status} />
               <span
                 :if={@coordinator && @coordinator.harness}
@@ -368,12 +371,6 @@ defmodule JosephWeb.DashboardLive do
               </.link>
             </header>
 
-            <.topic_filter
-              :if={@topic}
-              topic={@topic}
-              hidden_count={@hidden_count}
-              clear_path={tasks_path(@page, @show_archived?, @search)}
-            />
             <.conversation_filter
               :if={@filter}
               filter={@filter}
@@ -983,12 +980,14 @@ defmodule JosephWeb.DashboardLive do
     """
   end
 
-  # The topic picker's button, beside the Joseph icon in the header: the
-  # topic in view, or All topics, and the count of messages that came
-  # meanwhile in other topics. While a task filters the conversation it
-  # says so, since the two filters are one or the other. On a phone there
-  # is no room for a name in the header, so it is an icon alone, with the
-  # name in its label, and the bar under the header names the topic.
+  # The topic picker's button, in the conversation's toolbar just before the
+  # status: the topic in view, or All topics, and the count of messages that
+  # came meanwhile in other topics. While a task filters the conversation it
+  # says so, since the two filters are one or the other. It is the one
+  # control at every width: the multiple-tags icon for All topics (a name
+  # only for screen readers), and the solid tag with the topic's name,
+  # truncated, with a tooltip. The list it opens has All topics to clear
+  # the filter.
   attr :topic, :map, default: nil
   attr :task, :map, default: nil
   attr :hidden_count, :integer, default: 0
@@ -1011,16 +1010,17 @@ defmodule JosephWeb.DashboardLive do
       title={@text}
       phx-click={toggle_topics()}
       class={[
-        "glass-btn glass-btn-quiet relative ml-1.5 inline-flex min-h-9 min-w-0 max-w-[8rem] items-center gap-1 rounded-full px-2.5 text-xs font-medium sm:ml-2 sm:max-w-[16rem]",
+        "glass-btn glass-btn-quiet relative mr-1 inline-flex min-h-9 min-w-0 max-w-[9rem] items-center gap-1 rounded-full px-2.5 text-xs font-medium sm:max-w-[16rem]",
         @filtered? && "text-primary"
       ]}
     >
       <.icon
-        name={if(@filtered?, do: "hero-tag-solid", else: "hero-tag")}
+        name={if(@filtered?, do: "hero-tag-solid", else: "app-tags")}
         class="size-4 shrink-0"
       />
-      <span id="topic-picker-current" class="truncate max-sm:sr-only">{@text}</span>
-      <.icon name="hero-chevron-down-micro" class="size-3.5 shrink-0 max-sm:hidden" />
+      <span id="topic-picker-current" class={["truncate", !@filtered? && "sr-only"]}>
+        {@text}
+      </span>
       <span
         :if={@topic && @hidden_count > 0}
         id="topic-picker-hidden"
@@ -1089,7 +1089,7 @@ defmodule JosephWeb.DashboardLive do
             phx-click={close_topics(true)}
             class="topic-option"
           >
-            <.icon name="hero-chat-bubble-left-right-mini" class="size-4 shrink-0 text-ink-faint" />
+            <.icon name="app-tags" class="size-4 shrink-0 text-ink-faint" />
             <span class="flex-1 truncate">{if(@task,
               do: "All topics (clear the task)",
               else: "All topics"
@@ -1227,59 +1227,6 @@ defmodule JosephWeb.DashboardLive do
   end
 
   defp put_drift_status(socket, text), do: assign(socket, :drift_status, text)
-
-  # On a phone, the bar under the header that names the topic in view,
-  # since the picker's button there is an icon alone: a tap on the name
-  # opens the list, and the control beside it shows every topic again, with
-  # the count of messages that came meanwhile in other topics.
-  attr :topic, :map, required: true
-  attr :hidden_count, :integer, required: true
-  attr :clear_path, :string, required: true
-
-  defp topic_filter(assigns) do
-    ~H"""
-    <div
-      id="topic-filter"
-      class="glass flex min-h-12 items-center gap-1 rounded-2xl py-1 pl-2 pr-2 sm:hidden"
-    >
-      <button
-        type="button"
-        id="topic-filter-open"
-        phx-click={toggle_topics()}
-        aria-label={"Topic: #{@topic.name}. Choose a topic"}
-        class="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-xl px-2 text-left text-xs"
-      >
-        <.icon name="hero-tag-mini" class="size-4 shrink-0 text-primary" />
-        <span class="min-w-0 truncate">
-          <span class="text-ink-muted">Topic</span>
-          <span id="topic-filter-name" class="font-semibold">{@topic.name}</span>
-        </span>
-        <.icon name="hero-chevron-down-micro" class="size-3.5 shrink-0 text-ink-muted" />
-      </button>
-      <.link
-        id="topic-filter-clear"
-        patch={@clear_path}
-        phx-click={JS.focus(to: "#messages")}
-        aria-label={all_topics_label(@hidden_count)}
-        title={all_topics_label(@hidden_count)}
-        class={[header_button_class(), "relative size-11"]}
-      >
-        <.icon name="hero-x-mark-mini" class="size-5" />
-        <span
-          :if={@hidden_count > 0}
-          aria-hidden="true"
-          class="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-primary px-1 text-[10px] font-semibold tabular-nums text-primary-content"
-        >
-          {@hidden_count}
-        </span>
-      </.link>
-    </div>
-    """
-  end
-
-  defp all_topics_label(0), do: "Show all topics"
-  defp all_topics_label(1), do: "Show all topics, 1 new message in other topics"
-  defp all_topics_label(count), do: "Show all topics, #{count} new messages in other topics"
 
   # The bar above a filtered conversation: the task's name on its project's
   # colour, the way to its session, and the control that shows the whole

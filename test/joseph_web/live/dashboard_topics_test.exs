@@ -126,8 +126,8 @@ defmodule JosephWeb.DashboardTopicsTest do
       refute shown?(view, "Plan the topic filter")
       refute shown?(view, "Here is the plan.")
       assert has_element?(view, "#topic-picker-current", "Calendar")
-      # On a phone the bar under the header names it.
-      assert has_element?(view, "#topic-filter-name", "Calendar")
+      # The one control, in the toolbar, shows the solid tag.
+      assert has_element?(view, "#conversation-top #topic-picker-toggle .hero-tag-solid")
       assert has_element?(view, "#topic-option-#{calendar}[aria-selected=true]")
       assert has_element?(view, "#conversation-filter-status", "2 messages in the topic Calendar")
 
@@ -135,6 +135,8 @@ defmodule JosephWeb.DashboardTopicsTest do
       assert_patch(view, ~p"/")
       assert shown?(view, "Here is the plan.")
       refute has_element?(view, "#topic-filter")
+      assert has_element?(view, "#conversation-top #topic-picker-toggle .app-tags")
+      refute has_element?(view, "#topic-picker-toggle .hero-tag-solid")
     end
 
     test "comes back from the address, and an unknown topic is dropped", %{
