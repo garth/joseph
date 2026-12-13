@@ -325,7 +325,9 @@ defmodule Joseph.MCP.WidgetRequestsTest do
       assert {:error, message} =
                call(c, "apply_widget_request", %{"request" => id, "decision" => "apply"})
 
-      assert message =~ "/series/daily"
+      # The spec it was checked against has gone, so it is not applied to
+      # the widget as it is now.
+      assert message =~ "widget_changed"
       assert events(w, "widget_request_decided") == []
 
       assert {:ok, %{"decision" => "rejected"}} =
@@ -437,22 +439,36 @@ defmodule Joseph.MCP.WidgetRequestsTest do
       assert reports(c) == []
     end
 
-    test "a repeat records nothing new, and a failure reports them", %{worker: w, coordinator: c} do
-      list = [Map.put(@append, "widget", "calories")]
-      assert {:ok, [%{request: id}]} = Requests.submit_all(w, list)
-      assert {:ok, [%{request: ^id}]} = Requests.submit_all(w, list)
+    test "a repeat records nothing new", %{worker: w, coordinator: c} do
+      args = %{"outcome" => "Done", "widget_requests" => [Map.put(@append, "widget", "calories")]}
+      assert {:ok, _} = call(w, "complete_task", args)
+      assert {:ok, _} = call(w, "complete_task", args)
 
-      {:ok, _} = Tasks.fail_task(w, "gave up")
-      assert [%{"type" => "task_failed", "payload" => payload}] = reports(c)
+      assert [%{payload: %{"id" => id}}] = events(w, "widget_requested")
+      assert [%{"type" => "task_completed", "payload" => payload}] = reports(c)
       assert [%{"request" => ^id}] = payload["widget_requests"]
     end
 
-    test "more than the limit at once are refused", %{worker: w} do
+    test "a request already made is not made again", %{worker: w} do
+      {:ok, %{"request" => id}} = request(w, Map.put(@append, "key", "k1"))
+      list = [Map.merge(@append, %{"widget" => "calories", "key" => "k1"})]
+
+      assert {:ok, _} =
+               call(w, "complete_task", %{"outcome" => "Done", "widget_requests" => list})
+
+      assert [%{payload: %{"id" => ^id}}] = events(w, "widget_requested")
+    end
+
+    test "more than ten at once are refused, whatever the limit a minute", %{worker: w} do
+      Application.put_env(:joseph, :widgets, max_requests_per_minute: 50, write_interval: 0)
+
       list =
         for n <- 1..11,
             do: %{"widget" => "calories", "op" => "set_data", "values" => %{"eaten" => n}}
 
-      assert {:error, {:widget_requests, [{nil, {:limit, _}}]}} = Requests.submit_all(w, list)
+      assert {:error, {:widget_requests, [{nil, {:limit, _}}]}} = Requests.prepare_all(w, list)
+      assert {:ok, prepared} = Requests.prepare_all(w, Enum.take(list, 10))
+      assert length(prepared) == 10
     end
   end
 

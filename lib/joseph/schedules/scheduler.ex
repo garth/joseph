@@ -108,12 +108,37 @@ defmodule Joseph.Schedules.Scheduler do
   of their choosing.
   """
   def run(now \\ DateTime.utc_now()) do
-    states = states()
+    schedules = Schedules.list()
+    states = prune(states(), schedules)
 
-    for schedule <- Schedules.list(),
+    for schedule <- schedules,
         outcome = step(schedule, states[schedule.id], now),
         outcome != nil,
         do: {schedule.id, outcome}
+  end
+
+  # A schedule whose file has gone loses what the scheduler knew of it, as
+  # `Joseph.Schedules.delete/1` does for one deleted through the server, so
+  # that a schedule made again under its id inherits no run. A file that
+  # is there but cannot be read keeps its row until it is mended.
+  defp prune(states, schedules) do
+    kept =
+      MapSet.new(
+        Enum.map(schedules, & &1.id) ++
+          Enum.map(Map.keys(Schedules.problems()), &Path.rootname/1)
+      )
+
+    case for {id, _state} <- states, not MapSet.member?(kept, id), do: id do
+      [] ->
+        states
+
+      gone ->
+        Joseph.Widgets.exclusive(fn ->
+          Repo.delete_all(from s in State, where: s.id in ^gone)
+        end)
+
+        Map.drop(states, gone)
+    end
   end
 
   @doc "The instant `schedule` fires next as things stand at `now`, or `nil`."
@@ -276,15 +301,30 @@ defmodule Joseph.Schedules.Scheduler do
   defp record(schedule, state, now, from, outcome, session_id) do
     fired? = outcome not in ~w(missed skipped_overlap skipped_busy)
 
-    state
-    |> Ecto.Changeset.change(%{
+    changes = %{
       next_run_at: usec(Timing.next(schedule, from)),
       last_run_at: if(fired?, do: usec(now), else: state.last_run_at),
-      last_session_id: session_id || state.last_session_id,
       last_outcome: outcome,
       failure_count: if(fired?, do: 0, else: state.failure_count)
-    })
-    |> Repo.update!()
+    }
+
+    # A new run takes the place of the last as the schedule's feeder,
+    # under the widgets' lock, so that no write of the old run's is in
+    # flight once it has.
+    if session_id do
+      Joseph.Widgets.exclusive(fn ->
+        state
+        |> Ecto.Changeset.change(
+          Map.merge(changes, %{
+            last_session_id: session_id,
+            last_session_version: schedule.version
+          })
+        )
+        |> Repo.update!()
+      end)
+    else
+      state |> Ecto.Changeset.change(changes) |> Repo.update!()
+    end
 
     Schedules.broadcast_runs_changed()
 

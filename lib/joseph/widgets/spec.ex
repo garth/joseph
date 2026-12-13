@@ -365,7 +365,9 @@ defmodule Joseph.Widgets.Spec do
     do: "; it has: " <> (declared |> Map.keys() |> Enum.sort() |> Enum.join(", "))
 
   # An instant is kept in UTC, so that the file reads the same whatever
-  # offset the agent gave.
+  # offset the agent gave. `nil` removes a value, whatever its type.
+  defp normal(nil, _type), do: nil
+
   defp normal(value, "instant") do
     {:ok, at, _offset} = DateTime.from_iso8601(value)
     at |> DateTime.truncate(:second) |> DateTime.to_iso8601()

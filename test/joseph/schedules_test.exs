@@ -1,5 +1,6 @@
 defmodule Joseph.SchedulesTest do
-  use ExUnit.Case
+  # Deleting a schedule removes its row in the schedules table too.
+  use Joseph.DataCase
 
   alias Joseph.Paths
   alias Joseph.Schedules
