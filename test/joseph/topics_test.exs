@@ -577,4 +577,142 @@ defmodule Joseph.TopicsTest do
       assert [%{name: "Calendar", count: 1}] = Topics.list(joseph.id)
     end
   end
+
+  describe "move_messages" do
+    defp file_as(joseph, seq, topics, source) do
+      {:ok, _} =
+        Sessions.append_event(joseph.id, %{
+          type: "topics_set",
+          payload: %{files: [%{seq: seq, topics: topics, source: source}]}
+        })
+    end
+
+    defp rows(joseph) do
+      Repo.all(
+        from m in MessageTopic,
+          join: t in Topic,
+          on: t.id == m.topic_id,
+          where: m.session_id == ^joseph.id,
+          order_by: [m.seq, t.name],
+          select: {m.seq, t.name, m.source}
+      )
+    end
+
+    test "replaces topics filed by joseph, the user, the view or the default" do
+      joseph = joseph()
+      a = say(joseph, "Soup recipe.", topics: ["Calendar"]).seq
+      b = user_says(joseph, "Soup please")
+      c = user_says(joseph, "More soup")
+      d = user_says(joseph, "Even more soup")
+      file_as(joseph, b, ["Calendar"], "user")
+      file_as(joseph, c, ["Calendar"], "view")
+      file_as(joseph, d, ["Calendar"], "default")
+
+      assert {:ok, %{moved: moved, topics: ["Cooking"], created: ["Cooking"]}} =
+               Tools.call(joseph, "move_messages", %{
+                 "seqs" => [a, b, c, d],
+                 "topics" => ["Cooking"]
+               })
+
+      assert moved == [a, b, c, d]
+
+      for seq <- [a, b, c, d] do
+        assert names(joseph, seq) == ["Cooking"]
+        assert sources(joseph, seq) == ["joseph"]
+      end
+    end
+
+    test "a new topic gets a colour, an existing one keeps its own" do
+      joseph = joseph()
+      a = say(joseph, "One.", topics: ["Calendar"]).seq
+      calendar = Enum.find(Topics.list(joseph.id), &(&1.name == "Calendar"))
+
+      assert {:ok, %{created: ["Cooking"]}} =
+               Tools.call(joseph, "move_messages", %{"seqs" => [a], "topics" => ["Cooking"]})
+
+      cooking = Enum.find(Topics.list(joseph.id), &(&1.name == "Cooking"))
+      assert cooking.colour in 1..Topics.palette()
+      assert cooking.colour != calendar.colour
+
+      assert {:ok, %{created: []}} =
+               Tools.call(joseph, "move_messages", %{"seqs" => [a], "topics" => ["COOKING"]})
+
+      assert names(joseph, a) == ["Cooking"]
+    end
+
+    test "later automatic filings do not take it back" do
+      joseph = joseph()
+      seq = user_says(joseph, "Soup")
+      {:ok, _} = Tools.call(joseph, "move_messages", %{"seqs" => [seq], "topics" => ["Cooking"]})
+      file_as(joseph, seq, ["Calendar"], "default")
+      file_as(joseph, seq, ["Calendar"], "classifier")
+      assert names(joseph, seq) == ["Cooking"]
+    end
+
+    test "rebuild/1 reproduces moves, colours included" do
+      joseph = joseph()
+      a = say(joseph, "One.", topics: ["Calendar"]).seq
+      b = user_says(joseph, "Two")
+      file_as(joseph, b, ["Calendar"], "user")
+
+      {:ok, _} =
+        Tools.call(joseph, "move_messages", %{"seqs" => [a, b], "topics" => ["Cooking", "Mail"]})
+
+      before = rows(joseph)
+      topics = Enum.map(Topics.list(joseph.id), &{&1.name, &1.colour, &1.count})
+      assert {a, "Cooking", "joseph"} in before
+      assert :ok = Topics.rebuild(joseph.id)
+      assert rows(joseph) == before
+      assert Enum.map(Topics.list(joseph.id), &{&1.name, &1.colour, &1.count}) == topics
+    end
+
+    test "refuses unknown seqs, bad names and too many, changing nothing" do
+      joseph = joseph()
+      a = say(joseph, "One.", topics: ["Calendar"]).seq
+      before = rows(joseph)
+
+      assert {:error, message} =
+               Tools.call(joseph, "move_messages", %{"seqs" => [a, 9999], "topics" => ["X"]})
+
+      assert message =~ "9999"
+
+      assert {:error, _} =
+               Tools.call(joseph, "move_messages", %{"seqs" => [a], "topics" => ["  "]})
+
+      assert {:error, message} =
+               Tools.call(joseph, "move_messages", %{
+                 "seqs" => [a],
+                 "topics" => ["ghp_8KqN2vXyZ4mT7pLw9RcJ3fHs6DbGe1UoAi5Y"]
+               })
+
+      assert message =~ "password, token or key"
+
+      assert {:error, _} =
+               Tools.call(joseph, "move_messages", %{
+                 "seqs" => [a],
+                 "topics" => ["A", "B", "C", "D"]
+               })
+
+      assert {:error, _} = Tools.call(joseph, "move_messages", %{"seqs" => [a], "topics" => []})
+      assert {:error, _} = Tools.call(joseph, "move_messages", %{"seqs" => [], "topics" => ["X"]})
+
+      assert {:error, message} =
+               Tools.call(joseph, "move_messages", %{
+                 "seqs" => Enum.to_list(1..51),
+                 "topics" => ["X"]
+               })
+
+      assert message =~ "50"
+      assert rows(joseph) == before
+    end
+
+    test "refuses a seq that is not a message, and another conversation's" do
+      joseph = joseph()
+      say(joseph, "One.", topics: ["Calendar"])
+      status = Enum.find(Sessions.list_events(joseph.id), &(&1.type == "status_changed"))
+
+      assert {:error, _} =
+               Tools.call(joseph, "move_messages", %{"seqs" => [status.seq], "topics" => ["X"]})
+    end
+  end
 end
