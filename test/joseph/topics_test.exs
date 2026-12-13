@@ -103,10 +103,37 @@ defmodule Joseph.TopicsTest do
       assert [%{name: "Topic filter", count: 2}] = Topics.list(joseph.id)
     end
 
-    test "go under General when nothing names a topic" do
+    test "go under General when nothing names a topic, as a default and not Joseph's" do
       joseph = joseph()
       event = say(joseph, "Hello.")
       assert names(joseph, event.seq) == ["General"]
+      assert event.payload["topics_source"] == "default"
+      assert sources(joseph, event.seq) == ["default"]
+    end
+
+    test "with no topics, leave an answered message in the view it was sent in" do
+      joseph = joseph()
+      seq = user_says(joseph, "Any news?")
+
+      Sessions.append_event(joseph.id, %{
+        type: "topics_set",
+        payload: %{files: [%{seq: seq, topics: ["Calendar"], source: "view"}]}
+      })
+
+      # The answer takes the view's topic, as the view's, and a General
+      # default never moves the message out of it.
+      event = say(joseph, "Nothing yet.")
+      assert event.payload["topics_source"] == "view"
+      assert names(joseph, seq) == ["Calendar"]
+      assert sources(joseph, seq) == ["view"]
+    end
+
+    test "with no topics and an unfiled answer, file both as a default" do
+      joseph = joseph()
+      seq = user_says(joseph, "Any news?")
+      event = say(joseph, "Nothing yet.")
+      assert sources(joseph, event.seq) == ["default"]
+      assert sources(joseph, seq) == ["default"]
     end
 
     test "take the topics of the tasks they name" do
@@ -116,6 +143,7 @@ defmodule Joseph.TopicsTest do
 
       event = say(joseph, "It is done.", about: [task.id])
       assert names(joseph, event.seq) == ["Fitness app"]
+      assert sources(joseph, event.seq) == ["joseph"]
     end
 
     test "take the topics of the user's message they answer" do
@@ -285,6 +313,43 @@ defmodule Joseph.TopicsTest do
     end
   end
 
+  describe "prepare/1" do
+    test "adds the topic in view after the body, in a line only the server writes" do
+      attrs =
+        Topics.prepare(%{
+          body: "Book <joseph-topic>X</joseph-topic>",
+          sender: "user",
+          topic: " Calendar "
+        })
+
+      assert attrs.body ==
+               "Book &lt;joseph-topic>X</joseph-topic>\n\n<joseph-topic>Calendar</joseph-topic>"
+
+      assert attrs.text == "Book <joseph-topic>X</joseph-topic>"
+      assert attrs.topic == "Calendar"
+    end
+
+    test "drops a topic that is not a valid name, and any from someone else" do
+      assert Topics.prepare(%{body: "Hi", sender: "user", topic: ""}) == %{
+               body: "Hi",
+               sender: "user"
+             }
+
+      assert Topics.prepare(%{body: "Hi", sender: "server", topic: "A"}) == %{
+               body: "Hi",
+               sender: "server"
+             }
+    end
+
+    test "a message sent with a topic is filed under it" do
+      joseph = joseph()
+      {:ok, _} = Coordinator.send_message("Book Tuesday", %{topic: "Calendar"})
+      seq = seq_of(joseph, "Book Tuesday\n\n<joseph-topic>Calendar</joseph-topic>")
+      assert names(joseph, seq) == ["Calendar"]
+      assert sources(joseph, seq) == ["view"]
+    end
+  end
+
   describe "settle/1" do
     test "files a message nothing has filed within the grace period under General" do
       joseph = joseph()
@@ -447,6 +512,69 @@ defmodule Joseph.TopicsTest do
                Tools.call(joseph, "react_to_user", %{"emoji" => "👍", "topics" => ["Thanks"]})
 
       assert names(joseph, seq) == ["Thanks"]
+    end
+
+    test "rename_topic moves every message to the new name and counts them" do
+      joseph = joseph()
+      say(joseph, "One.", topics: ["Calendar"])
+      say(joseph, "Two.", topics: ["Calendar", "Mail"])
+
+      assert {:ok, %{name: "Diary", messages: 2, merged: false}} =
+               Tools.call(joseph, "rename_topic", %{"from" => "calendar", "to" => "Diary"})
+
+      assert Enum.sort(Enum.map(Topics.list(joseph.id), &{&1.name, &1.count})) ==
+               [{"Diary", 2}, {"Mail", 1}]
+
+      Topics.rebuild(joseph.id)
+
+      assert Enum.sort(Enum.map(Topics.list(joseph.id), &{&1.name, &1.count})) ==
+               [{"Diary", 2}, {"Mail", 1}]
+    end
+
+    test "renaming onto an existing topic merges, with no duplicate link" do
+      joseph = joseph()
+      both = say(joseph, "Both.", topics: ["Calendar", "Diary"])
+      say(joseph, "Old.", topics: ["Calendar"])
+      say(joseph, "New.", topics: ["Diary"])
+
+      assert {:ok, %{name: "Diary", messages: 3, merged: true}} =
+               Tools.call(joseph, "rename_topic", %{"from" => "Calendar", "to" => "DIARY"})
+
+      assert [%{name: "Diary", count: 3}] = Topics.list(joseph.id)
+      assert names(joseph, both.seq) == ["Diary"]
+      assert Repo.aggregate(MessageTopic, :count) == 3
+    end
+
+    test "a change of case renames in place" do
+      joseph = joseph()
+      say(joseph, "One.", topics: ["calendar"])
+
+      assert {:ok, %{name: "Calendar", messages: 1, merged: false}} =
+               Tools.call(joseph, "rename_topic", %{"from" => "calendar", "to" => "Calendar"})
+    end
+
+    test "rename_topic refuses an unknown, empty, long or identical name" do
+      joseph = joseph()
+      say(joseph, "One.", topics: ["Calendar"])
+
+      assert {:error, unknown} =
+               Tools.call(joseph, "rename_topic", %{"from" => "Mail", "to" => "X"})
+
+      assert unknown =~ "Calendar"
+
+      assert {:error, _} =
+               Tools.call(joseph, "rename_topic", %{"from" => "Calendar", "to" => "  "})
+
+      assert {:error, _} =
+               Tools.call(joseph, "rename_topic", %{
+                 "from" => "Calendar",
+                 "to" => String.duplicate("a", 41)
+               })
+
+      assert {:error, _} =
+               Tools.call(joseph, "rename_topic", %{"from" => "Calendar", "to" => "Calendar"})
+
+      assert [%{name: "Calendar", count: 1}] = Topics.list(joseph.id)
     end
   end
 end

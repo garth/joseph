@@ -283,6 +283,11 @@ defmodule Joseph.Tasks do
     opts |> Keyword.put(:kinds, @task_kinds) |> Sessions.list_sessions()
   end
 
+  @doc "How many tasks each group of the list holds, for the options `count_tasks/1` takes."
+  def group_counts(opts \\ []) do
+    opts |> Keyword.put(:kinds, @task_kinds) |> Sessions.group_counts()
+  end
+
   @doc "How many tasks `list_tasks/1` would list with the same options."
   def count_tasks(opts \\ []) do
     opts |> Keyword.put(:kinds, @task_kinds) |> Sessions.count_sessions()
@@ -550,8 +555,9 @@ defmodule Joseph.Tasks do
   `topics` names the topics the message is filed under, one to
   `Joseph.Topics.max_per_message/0` of them. Left out, they are worked out
   (`Joseph.Topics.for_notify/3`), so every message has at least one. The
-  event holds them as `topics`, and the user messages the message answers
-  as `answers`, which are filed under the same topics. A name that is not
+  event holds them as `topics`, with `topics_source` saying where they
+  came from, and the user messages the message answers as `answers`,
+  which are filed under the same topics. A name that is not
   allowed is refused with `{:error, message}` and nothing is recorded.
   """
   def notify_user(
@@ -564,12 +570,13 @@ defmodule Joseph.Tasks do
       when is_binary(message) do
     with {:ok, options} <- Joseph.Reactions.options(reactions),
          %{projects: projects, tasks: tasks} = Projects.tags(caller, about),
-         {:ok, topics, answers} <- Joseph.Topics.for_notify(caller, topics, tasks) do
+         {:ok, topics, answers, source} <- Joseph.Topics.for_notify(caller, topics, tasks) do
       payload = %{
         message: message,
         projects: projects,
         tasks: tasks,
         topics: topics,
+        topics_source: source,
         answers: answers
       }
 

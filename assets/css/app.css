@@ -15,6 +15,9 @@
    The heroicons installation itself is managed by your mix.exs */
 @plugin "../vendor/heroicons";
 
+/* Icons of our own, from assets/icons: "app-#{NAME}" classes. */
+@plugin "../vendor/app_icons";
+
 /* daisyUI Tailwind Plugin. You can update this file by fetching the latest version with:
    curl -sLO https://github.com/saadeghi/daisyui/releases/latest/download/daisyui.js
    Make sure to look at the daisyUI changelog: https://daisyui.com/docs/changelog/ */
@@ -208,6 +211,24 @@ body::before {
 @media (min-width: 40rem) {
   :root { --app-gutter: 1rem; }
 }
+
+/* daisyUI's own fields (the days box on the settings page) draw their focus
+   outline from none to solid, which cannot fade. Until focus they carry a
+   transparent outline of the same width and offset, so that its colour
+   fades in and out like the glass fields' ring. This is outside the
+   layers, so it must not match a focused field, or it would hide daisyUI's
+   outline. */
+:is(.input, .select, .textarea) {
+  transition: outline-color var(--glass-focus-speed, 140ms) var(--glass-focus-ease, ease-out);
+}
+:is(.input, .select, .textarea):not(:focus, :focus-within) {
+  outline: 2px solid transparent;
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.input, .select, .textarea) { transition: none; }
+}
+
 @layer components {
   .app-bar {
     position: sticky;
@@ -381,51 +402,82 @@ body::before {
 }
 html:has(.markdown-viewer[open]) { overflow: hidden; }
 
-/* The colours of projects (Joseph.Projects), numbered as that module
-   numbers them. They mark the left edge of a task and of a message from
-   Joseph, so they keep clear of the colours a status has: blue, green,
-   yellow and red. Project 5's indigo lies between the two hues of the
-   accent's lavender-to-blue gradient, but it marks only an edge and the
-   accent fills whole messages. Each is lighter in dark mode. */
+/* The colours of topics (Joseph.Topics), numbered as that module numbers
+   them: a conversation's first twelve topics take them in this order, so
+   neighbours in the list are far apart in hue or lightness. Each keeps at
+   least 3 to 1 against a message and a task card in its theme, so an edge
+   or a dot can be told from the glass it is on; the topic's name is always
+   written beside it as well. Lighter in dark mode. --topic-none is the
+   neutral grey of no topic, or General alone. */
 :root {
-  --project-1: oklch(0.68 0.17 50);
-  --project-2: oklch(0.62 0.11 185);
-  --project-3: oklch(0.62 0.21 340);
-  --project-4: oklch(0.62 0.14 115);
-  --project-5: oklch(0.55 0.19 277);
-  --project-6: oklch(0.7 0.13 228);
-  --project-7: oklch(0.5 0.08 55);
-  --project-8: oklch(0.74 0.12 15);
-  --project-none: light-dark(rgb(60 60 90 / 0.35), rgb(255 255 255 / 0.3));
+  --topic-1: oklch(0.6 0.15 50);     /* orange */
+  --topic-2: oklch(0.56 0.1 182);    /* teal */
+  --topic-3: oklch(0.58 0.21 340);   /* magenta */
+  --topic-4: oklch(0.62 0.13 118);   /* olive */
+  --topic-5: oklch(0.52 0.19 277);   /* indigo */
+  --topic-6: oklch(0.6 0.12 240);    /* sky */
+  --topic-7: oklch(0.47 0.07 60);    /* brown */
+  --topic-8: oklch(0.6 0.15 12);     /* rose */
+  --topic-9: oklch(0.52 0.13 155);   /* green */
+  --topic-10: oklch(0.52 0.2 310);   /* purple */
+  --topic-11: oklch(0.6 0.12 85);    /* gold */
+  --topic-12: oklch(0.45 0.15 28);   /* brick */
+  --topic-none: light-dark(rgb(60 60 90 / 0.35), rgb(255 255 255 / 0.3));
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --project-1: oklch(0.78 0.14 50);
-    --project-2: oklch(0.8 0.1 185);
-    --project-3: oklch(0.74 0.17 340);
-    --project-4: oklch(0.78 0.13 115);
-    --project-5: oklch(0.7 0.15 277);
-    --project-6: oklch(0.8 0.1 228);
-    --project-7: oklch(0.62 0.07 55);
-    --project-8: oklch(0.85 0.08 15);
+    --topic-1: oklch(0.78 0.14 50);
+    --topic-2: oklch(0.8 0.1 182);
+    --topic-3: oklch(0.74 0.17 340);
+    --topic-4: oklch(0.84 0.15 118);
+    --topic-5: oklch(0.68 0.15 277);
+    --topic-6: oklch(0.82 0.09 240);
+    --topic-7: oklch(0.63 0.07 60);
+    --topic-8: oklch(0.83 0.09 12);
+    --topic-9: oklch(0.72 0.15 155);
+    --topic-10: oklch(0.72 0.17 310);
+    --topic-11: oklch(0.88 0.12 88);
+    --topic-12: oklch(0.64 0.14 28);
   }
 }
 
-/* The edge of a task or a message in its project's colour: the left edge,
-   or the right one with project-bar-end (Joseph's messages). The element's
-   style sets --project-bar to a gradient: one colour, or a band for each
-   project when there are several. Without it the edge is grey. It is drawn
-   as a background, which follows the rounded corners and can hold more
-   than one colour. Every bar is --project-bar-width wide, so a message's
-   and a task card's stay the same. */
-:root { --project-bar-width: 4px; }
-.project-bar {
-  background-image: var(--project-bar, linear-gradient(var(--project-none), var(--project-none)));
+/* The edge of a task or a message in its topic's colour: the left edge,
+   or the right one with topic-bar-end (Joseph's messages). The element's
+   style sets --topic-bar to the colour; without it the edge is grey. It
+   is drawn as a background, which follows the rounded corners. Every bar
+   is --topic-bar-width wide, so a message's and a task card's stay the
+   same. */
+:root { --topic-bar-width: 4px; }
+.topic-bar {
+  --_topic-bar: var(--topic-bar, var(--topic-none));
+  background-image: linear-gradient(var(--_topic-bar), var(--_topic-bar));
   background-position: left;
-  background-size: var(--project-bar-width) 100%;
+  background-size: var(--topic-bar-width) 100%;
   background-repeat: no-repeat;
 }
-.project-bar-end { background-position: right; }
+.topic-bar-end { background-position: right; }
+/* The user's own message is filled with the accent, which is a background
+   image too, so its edge goes over the gradient, with a hairline in the
+   accent's ink between them: a lavender or blue topic would melt into the
+   accent without it. */
+.topic-bar.topic-bar-on-accent {
+  background-image:
+    linear-gradient(to right,
+      var(--_topic-bar) var(--topic-bar-width),
+      var(--glass-accent-ink) var(--topic-bar-width) calc(var(--topic-bar-width) + 1.5px),
+      transparent calc(var(--topic-bar-width) + 1.5px)),
+    var(--glass-accent-image);
+  background-position: left, 0 0;
+  background-size: 100% 100%, 100% 100%;
+}
+/* A topic's dot, beside its name. */
+.topic-dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  flex-shrink: 0;
+  border-radius: 9999px;
+  background-color: var(--topic-bar, var(--topic-none));
+}
 
 /* Safari on an iPhone zooms the page when a field with text smaller than
    16px takes the focus, and does not zoom back. On a touch screen every
@@ -1091,6 +1143,49 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
 }
 @media (forced-colors: active) {
   .usage-panel { border: 1px solid CanvasText; }
+}
+
+/* The topic picker (JosephWeb.DashboardLive): the list the topic button
+   in the conversation's toolbar opens. Like the usage panel it is fixed
+   to the page outside the toolbar, whose glass would clip it. It drops
+   down under the button at every width, as a select list does: the
+   TopicPicker hook (assets/js/topic_picker.js) writes --topics-top,
+   --topics-left and --topics-max-height on <html> from the button and
+   the visible part of the window, so its left edge is the button's but
+   it never comes closer than the gutter to either side, and it never
+   runs past the bottom of the window. The options scroll inside it. */
+.topic-picker {
+  position: fixed;
+  top: var(--topics-top, var(--app-bar-space));
+  left: var(--topics-left, var(--app-gutter-left));
+  width: min(20rem, calc(100vw - var(--app-gutter-left) - var(--app-gutter-right)));
+  max-height: var(--topics-max-height, min(28rem, 70dvh));
+  /* Moves nothing, since the panel is fixed: the hook reads it as the
+     room to keep clear under the list, the home indicator included. */
+  margin-bottom: var(--app-foot-space);
+  transform-origin: top left;
+}
+.topic-option {
+  display: flex;
+  min-height: 2.75rem;
+  align-items: center;
+  gap: 0.625rem;
+  border-radius: 0.75rem;
+  padding: 0 0.75rem;
+  font-size: 0.875rem;
+  color: var(--glass-ink);
+  outline: none;
+}
+.topic-option:hover, .topic-option:focus-visible { background-color: var(--glass-fill-hover); }
+.topic-option:focus-visible { box-shadow: inset 0 0 0 2px var(--glass-accent); }
+.topic-option[aria-selected="true"] { font-weight: 600; color: var(--glass-accent); }
+@keyframes topics-drop { from { opacity: 0; transform: translateY(-0.375rem) scale(0.97); } }
+@media (prefers-reduced-motion: no-preference) {
+  .topic-picker.flex { animation: topics-drop 160ms var(--glass-ease); }
+}
+@media (forced-colors: active) {
+  .topic-picker { border: 1px solid CanvasText; }
+  .topic-option[aria-selected="true"] { outline: 2px solid Highlight; }
 }
 
 /* The widgets overlay (JosephWeb.WidgetsComponent): like the usage panel,
