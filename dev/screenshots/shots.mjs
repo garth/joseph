@@ -57,7 +57,7 @@ const phone = {
 };
 
 async function shot(name, path, opts = {}, act) {
-  if (only && only !== name && !(['paging', 'topics', 'pager'].includes(only) && name.startsWith(`${only}-`))) return;
+  if (only && only !== name && !(['paging', 'topics', 'pager', 'groups'].includes(only) && name.startsWith(`${only}-`))) return;
   const context = await browser.newContext({
     storageState,
     timezoneId: 'Europe/London',
@@ -84,6 +84,33 @@ await shot('dashboard', '/');
 await shot('session', `/sessions/${PRICING_ID}`, {}, page => page.waitForTimeout(2000));
 await shot('schedules', '/schedules');
 await shot('memory', '/memory');
+// The grouped task list: the default view, a group closed and Archived
+// opened, on a wide screen and a phone. Taken only when asked for
+// (run.sh groups).
+if (only === 'groups') {
+  const wide = { viewport: { width: 1440, height: 1000 } };
+  const open = async page => {
+    await page.locator('#tasks-open').click();
+    await page.waitForTimeout(1200);
+  };
+  const bottom = async page => {
+    await page.locator('#tasks-scroll').evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await page.waitForTimeout(500);
+  };
+  const views = [
+    ['default', '/'],
+    ['finished-collapsed', '/?collapsed=finished'],
+    ['archived-expanded', '/?expanded=archived'],
+  ];
+  for (const [name, path] of views) {
+    await shot(`groups-desktop-${name}`, path, { ...wide, scheme: 'light' }, bottom);
+    await shot(`groups-phone-${name}`, path, { ...phone, scheme: 'light' }, async page => {
+      await open(page);
+      if (name === 'archived-expanded') await bottom(page);
+    });
+  }
+  await shot('groups-desktop-dark', '/?expanded=archived', { ...wide, scheme: 'dark' }, bottom);
+}
 // The task list on its first page while a task that waits for an answer is
 // on a later one. Taken only when asked for (run.sh paging), which seeds
 // enough tasks.
@@ -105,7 +132,7 @@ if (only === 'paging') {
     await shot(`paging-header-320-${scheme}`, '/', { ...phone, viewport: { width: 320, height: 640 }, scheme }, async page => {
       await open(page);
       const sizes = await page.evaluate(() =>
-        [...document.querySelectorAll('#tasks-panel header button, #tasks-panel header a, #tasks-close, #toggle-order, #toggle-archived')]
+        [...document.querySelectorAll('#tasks-panel header button, #tasks-panel header a, #tasks-close')]
           .map(el => ({ id: el.id, w: el.offsetWidth, h: el.offsetHeight })));
       console.log(JSON.stringify(sizes));
       const small = sizes.filter(b => b.id && (b.w < 44 || b.h < 44));
@@ -114,11 +141,9 @@ if (only === 'paging') {
       if (overflow) throw new Error('The page is wider than 320px');
     });
   }
-  // The same list grouped by status.
+  // The list is always grouped: the default view, a group closed and
+  // Archived opened, on a wide screen and a phone.
   const group = async page => {
-    // The choice is kept for every device, so an earlier shot may have made it.
-    if ((await page.locator('#toggle-order').getAttribute('aria-pressed')) !== 'true')
-      await page.locator('#toggle-order').click();
     await page.locator('#tasks h3').first().waitFor({ timeout: 5000 });
     await page.waitForTimeout(500);
   };

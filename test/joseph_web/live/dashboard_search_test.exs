@@ -106,27 +106,29 @@ defmodule JosephWeb.DashboardSearchTest do
     assert has_element?(view, "#tasks-range", "1 to 12 of 12")
   end
 
-  test "the archived toggle is respected and keeps the search", %{conn: conn} do
+  test "opening the archived group keeps the search", %{conn: conn} do
     live_task = create_session(%{name: "live report"})
     old = create_session(%{name: "old report"})
     archive(old)
 
     {:ok, view, _html} = live(conn, ~p"/?search=report")
     assert shown(view) == [live_task.id]
+    assert has_element?(view, "#tasks-group-archived-count", "1")
 
-    view |> element("#toggle-archived") |> render_click()
-    assert_patch(view, ~p"/?archived=1&search=report")
+    view |> element("#tasks-group-archived-toggle") |> render_click()
+    assert_patch(view, ~p"/?expanded=archived&search=report")
     assert Enum.sort(shown(view)) == Enum.sort([live_task.id, old.id])
     assert has_element?(view, ~s(#tasks-search-input[value="report"]))
 
     search(view, "old")
-    assert_patch(view, ~p"/?archived=1&search=old")
+    assert_patch(view, ~p"/?expanded=archived&search=old")
     assert shown(view) == [old.id]
 
-    view |> element("#toggle-archived") |> render_click()
+    view |> element("#tasks-group-archived-toggle") |> render_click()
     assert_patch(view, ~p"/?search=old")
     assert shown(view) == []
-    assert has_element?(view, "#tasks-no-match", "No tasks match “old”.")
+    refute has_element?(view, "#tasks-no-match")
+    assert has_element?(view, "#tasks-group-archived-count", "1")
   end
 
   test "no matches says so, not that there are no tasks", %{conn: conn} do

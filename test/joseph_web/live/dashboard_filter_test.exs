@@ -143,8 +143,8 @@ defmodule JosephWeb.DashboardFilterTest do
     archived = create_session(%{name: "old"})
     Repo.update_all(Session |> where(id: ^archived.id), set: [status: "archived"])
 
-    assert {:error, {:live_redirect, %{to: "/?archived=1"}}} =
-             live(conn, ~p"/?page=1&archived=1&task=#{archived.id}")
+    assert {:error, {:live_redirect, %{to: "/?expanded=archived"}}} =
+             live(conn, ~p"/?page=1&expanded=archived&task=#{archived.id}")
 
     # On a page already open, a patch puts the address right.
     {:ok, view, _html} = live(conn, ~p"/")
@@ -281,7 +281,13 @@ defmodule JosephWeb.DashboardFilterTest do
   test "a task that waits on another page is not hoisted, and the pager says so",
        %{conn: conn, coordinator: coordinator} do
     waiting = create_session(%{name: "needs you"})
-    for n <- 1..20, do: create_session(%{name: "task #{n}"})
+
+    for n <- 1..20 do
+      busy = create_session(%{name: "task #{n}"})
+      {:ok, _} = Sessions.set_status(busy.id, "starting")
+      {:ok, _} = Sessions.set_status(busy.id, "running")
+    end
+
     Repo.update_all(Session |> where(id: ^waiting.id), set: [attention: "stalled"])
     say(coordinator, "It needs you.", [waiting.id])
 

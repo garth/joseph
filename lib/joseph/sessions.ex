@@ -112,8 +112,9 @@ defmodule Joseph.Sessions do
   named workspace, whatever the case. `newer_than: session` keeps the
   sessions that the order given lists before it, so that counting them
   says where it stands. `order: :newest` lists
-  the newest first, and `order: :grouped` the active ones, then the queued, the paused
-  and then the finished (see `group/1`), each group newest first. `:limit` and `:offset` take one page of the list, which
+  the newest first, and `order: :grouped` the active ones, then the paused, the queued, the
+  finished and the archived (see `group/1`), each group newest first. `groups:` keeps the sessions of
+  the groups given. `:limit` and `:offset` take one page of the list, which
   the database cuts out, so a long list is never read whole.
   """
   def list_sessions(opts \\ []) do
@@ -138,40 +139,62 @@ defmodule Joseph.Sessions do
     Repo.all(query)
   end
 
+  @groups [:active, :paused, :queued, :finished, :archived]
+
+  @doc """
+  The groups the task list is divided into, in the order it lists them.
+  """
+  def groups, do: @groups
+
   @doc """
   The group a session is in when the list is grouped by status:
 
     * `:active`, starting or running
-    * `:queued`, waiting for a place to start
     * `:paused`, waiting for input, idle, or with an `attention` set: it
       waits for someone
-    * `:finished`, completed, failed, cancelled or archived
+    * `:queued`, waiting for a place to start
+    * `:finished`, completed, failed or cancelled
+    * `:archived`, archived: the last group
   """
-  def group(%Session{} = session),
-    do: Enum.at([:active, :queued, :paused, :finished], group_rank(session))
+  def group(%Session{} = session), do: Enum.at(@groups, group_rank(session))
 
-  defp group_rank(%Session{status: status})
-       when status in ~w(completed failed cancelled archived),
-       do: 3
+  defp group_rank(%Session{status: status, attention: attention}),
+    do: group_rank(status, not is_nil(attention))
 
-  defp group_rank(%Session{status: status}) when status in ~w(waiting_input idle), do: 2
-  defp group_rank(%Session{attention: attention}) when not is_nil(attention), do: 2
-  defp group_rank(%Session{status: "queued"}), do: 1
-  defp group_rank(%Session{}), do: 0
+  defp group_rank("archived", _attention?), do: 4
+  defp group_rank(status, _attention?) when status in ~w(completed failed cancelled), do: 3
+  defp group_rank(status, _attention?) when status in ~w(waiting_input idle), do: 1
+  defp group_rank(_status, true), do: 1
+  defp group_rank("queued", _attention?), do: 2
+  defp group_rank(_status, _attention?), do: 0
 
   # The same ranking in SQL, for ordering a list of any length. Keep it in
-  # step with `group_rank/1`.
+  # step with `group_rank/2`.
   defp group_rank_sql do
     dynamic(
       [s],
       fragment(
-        "CASE WHEN ? IN ('completed','failed','cancelled','archived') THEN 3 WHEN ? IN ('waiting_input','idle') OR ? IS NOT NULL THEN 2 WHEN ? = 'queued' THEN 1 ELSE 0 END",
+        "CASE WHEN ? = 'archived' THEN 4 WHEN ? IN ('completed','failed','cancelled') THEN 3 WHEN ? IN ('waiting_input','idle') OR ? IS NOT NULL THEN 1 WHEN ? = 'queued' THEN 2 ELSE 0 END",
+        s.status,
         s.status,
         s.status,
         s.attention,
         s.status
       )
     )
+  end
+
+  @doc """
+  How many sessions each group holds, as a map of every group to its count,
+  for the options `list_sessions/1` takes (the `:groups` option aside).
+  """
+  def group_counts(opts \\ []) do
+    opts
+    |> Keyword.delete(:groups)
+    |> count_by_status()
+    |> Enum.reduce(Map.new(@groups, &{&1, 0}), fn {status, attention?, count}, acc ->
+      Map.update!(acc, Enum.at(@groups, group_rank(status, attention?)), &(&1 + count))
+    end)
   end
 
   @doc """
@@ -204,6 +227,17 @@ defmodule Joseph.Sessions do
     query = if status = opts[:status], do: where(query, [s], s.status == ^status), else: query
 
     query = if id = opts[:id], do: where(query, [s], s.id == ^id), else: query
+
+    # Only the sessions in these groups (see `group/1`).
+    query =
+      case opts[:groups] do
+        nil ->
+          query
+
+        groups ->
+          ranks = for group <- groups, do: Enum.find_index(@groups, &(&1 == group))
+          where(query, ^dynamic(^group_rank_sql() in ^ranks))
+      end
 
     # The sessions that `order: :newest` lists before this one.
     query =
