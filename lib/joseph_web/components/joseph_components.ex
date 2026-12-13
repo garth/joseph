@@ -535,8 +535,7 @@ defmodule JosephWeb.JosephComponents do
   end
 
   @doc """
-  The model alone, such as `opus 5.5`, for the conversation toolbar, whose
-  tooltip carries `settings_label/1`. A model the harness has not reported
+  The model alone, such as `opus 5.5`, for the conversation toolbar. A model the harness has not reported
   yet falls back to the harness's name, and a session with no harness gives
   `nil`.
   """
@@ -546,6 +545,13 @@ defmodule JosephWeb.JosephComponents do
     model = known(session.model_in_use) || known(session.model)
     (model && short_model(model)) || harness
   end
+
+  @doc """
+  The effort a session runs with, as `short_settings_label/1` words it, or
+  `nil` when none is known. The conversation toolbar shows it from `sm` up.
+  """
+  def effort_label(%{harness: nil}), do: nil
+  def effort_label(session), do: known(session.effort_in_use) || known(session.effort)
 
   defp known(value) when value in [nil, "", "default"], do: nil
   defp known(value), do: value
