@@ -490,7 +490,10 @@ defmodule Joseph.Sessions.CrashBudget do
   # The agent may still be running in its terminal, with nobody left to
   # hear from it.
   defp stop_harness(session) do
-    with {:ok, adapter} <- Harness.fetch(session.harness), do: adapter.stop(session)
+    with {:ok, adapter} <- Harness.fetch(session.harness),
+         {:error, reason} <- adapter.stop(session) do
+      Logger.warning("Could not stop the agent of #{session.id}: #{inspect(reason)}")
+    end
   rescue
     error ->
       Logger.warning("Could not stop the agent of #{session.id}: #{Exception.message(error)}")
