@@ -29,6 +29,14 @@ defmodule JosephWeb.DashboardPagingTest do
 
   defp ids(tasks), do: Enum.map(tasks, & &1.id)
 
+  # Queued tasks are yellow in the pager (as on the phone's tasks button),
+  # so a test about one task's colour cancels the others first.
+  defp cancel_all_but(tasks, keep) do
+    for task <- tasks, task.id not in Enum.map(keep, & &1.id) do
+      {:ok, _} = Sessions.cancel(task.id)
+    end
+  end
+
   test "a short list has one page and no way to turn it", %{conn: conn} do
     tasks = tasks(3)
     {:ok, view, _html} = live(conn, ~p"/")
@@ -151,6 +159,7 @@ defmodule JosephWeb.DashboardPagingTest do
   test "a task that waits on another page colours the pager, and nothing else", %{conn: conn} do
     tasks = tasks(25)
     old = List.last(tasks)
+    cancel_all_but(tasks, [old])
     {:ok, _} = Sessions.set_status(old.id, "starting")
     {:ok, _} = Sessions.set_status(old.id, "running")
 
@@ -174,7 +183,7 @@ defmodule JosephWeb.DashboardPagingTest do
     refute has_element?(view, ~s|a#tasks-next[data-tone]|)
     refute has_element?(view, "#tasks-next .pager-dot")
 
-    # Page 1 is behind: its tasks are queued, which is neither colour.
+    # Page 1 is behind: its tasks are cancelled, which is neither colour.
     refute has_element?(view, ~s|a#tasks-previous[data-tone]|)
 
     {:ok, _} = Sessions.set_status(old.id, "running")
@@ -186,6 +195,7 @@ defmodule JosephWeb.DashboardPagingTest do
     tasks = tasks(45)
     first = List.first(tasks)
     last = List.last(tasks)
+    cancel_all_but(tasks, [first, last])
 
     # Newest first: page 1 holds `first`, page 3 holds `last`.
     {:ok, _} = Sessions.set_status(first.id, "starting")
@@ -208,7 +218,7 @@ defmodule JosephWeb.DashboardPagingTest do
     assert has_element?(view, ~s|a#tasks-previous[data-tone="paused"]|)
     assert has_element?(view, ~s|a#tasks-next[data-tone="paused"]|)
 
-    # A finished task is neither colour, and nor is a queued one.
+    # A finished task is neither colour.
     {:ok, _} = Sessions.set_status(last.id, "running")
     {:ok, _} = Sessions.set_status(last.id, "completed")
     refute has_element?(view, ~s|a#tasks-next[data-tone]|)
@@ -244,5 +254,39 @@ defmodule JosephWeb.DashboardPagingTest do
 
     assert shown(view) == tasks |> Enum.drop(1) |> ids()
     assert has_element?(view, "#tasks-range", "1 to 20 of 20")
+  end
+
+  test "Previous has its dot after the words and Next before them", %{conn: conn} do
+    tasks = tasks(45)
+    cancel_all_but(tasks, [List.first(tasks), List.last(tasks)])
+
+    for task <- [List.first(tasks), List.last(tasks)] do
+      {:ok, _} = Sessions.set_status(task.id, "starting")
+      {:ok, _} = Sessions.set_status(task.id, "running")
+      {:ok, _} = Tasks.request_input(Sessions.get_session(task.id), "Which?")
+    end
+
+    {:ok, view, _html} = live(conn, ~p"/?page=2")
+    assert has_element?(view, "a#tasks-previous > span.pager-dot:last-child")
+    refute has_element?(view, "a#tasks-previous > span.pager-dot:first-child")
+    assert has_element?(view, "a#tasks-next > span.pager-dot:first-child")
+  end
+
+  test "a queued or starting task is yellow, as on the phone's tasks button", %{conn: conn} do
+    tasks = tasks(25)
+    old = List.last(tasks)
+    cancel_all_but(tasks, [old])
+    {:ok, view, _html} = live(conn, ~p"/")
+    # Queued: the tasks button's dot is pending (yellow), and so is Next.
+    assert has_element?(view, "#tasks-state[data-state=pending]")
+    assert has_element?(view, ~s|a#tasks-next[data-tone="paused"]|)
+
+    {:ok, _} = Sessions.set_status(old.id, "starting")
+    assert has_element?(view, "#tasks-state[data-state=pending]")
+    assert has_element?(view, ~s|a#tasks-next[data-tone="paused"]|)
+
+    {:ok, _} = Sessions.set_status(old.id, "running")
+    assert has_element?(view, "#tasks-state[data-state=running]")
+    assert has_element?(view, ~s|a#tasks-next[data-tone="running"]|)
   end
 end
