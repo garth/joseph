@@ -383,7 +383,7 @@ if (only === 'arrange') {
     });
   }
   const textSelectors = [
-    '#widgets-arrange span', '#widgets-head p', '#widgets-arrange-help', '.widget-confirm .glass-btn',
+    '#widgets-arrange span', '#widgets-arrange-help', '.widget-confirm .glass-btn',
     '.widget-tools .glass-btn:not(.glass-btn-icon)', '[id$="-confirm-text"]',
     '.widgets-folded-toggle > span:not(.glass-chip)', '.widgets-folded-row .min-w-0',
     '.widgets-folded-row .glass-btn', '.widget-card h3',
