@@ -66,9 +66,19 @@ defmodule Joseph.MCP.WidgetToolsTest do
     Enum.map(tools, & &1["name"])
   end
 
-  test "Joseph has the widget tools and a worker has none", %{coordinator: c, worker: w} do
-    assert @names -- tool_names(c) == []
-    assert Enum.filter(tool_names(w), &(&1 in @names)) == []
+  test "Joseph has the widget tools and a worker only reads and asks", %{
+    coordinator: c,
+    worker: w
+  } do
+    assert (@names ++ ["apply_widget_request"]) -- tool_names(c) == []
+    refute "request_widget_change" in tool_names(c)
+
+    assert Enum.filter(tool_names(w), &(&1 in @names)) == ["widget_schema", "get_widget"]
+    assert "request_widget_change" in tool_names(w)
+    refute "apply_widget_request" in tool_names(w)
+
+    assert %{"error" => %{"message" => "Unknown tool: apply_widget_request"}} =
+             call(w, "apply_widget_request", %{"request" => "x", "decision" => "apply"})
 
     assert %{"error" => %{"message" => "Unknown tool: create_widget"}} =
              call(w, "create_widget", %{"id" => "x", "spec" => @spec_json})

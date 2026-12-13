@@ -29,6 +29,14 @@ defmodule Joseph.Widgets do
   over one is refused, never trimmed. So is a write holding anything that
   `Joseph.Transcript.redact/1` would change.
 
+  Every write takes two options besides its own. `dry_run: true` makes
+  every check the write would make, under the folder's lock, and writes
+  nothing: it is how a task's request (`Joseph.Widgets.Requests`) is
+  checked when it is made. `min_interval: true` refuses the write with
+  `{:rate_limited, seconds}` when the widget was written less than
+  `write_interval` seconds ago (one a second by default), which holds the
+  writes that come from tasks to that rate.
+
   Each change is broadcast on the `widgets` topic as `{:widget_changed,
   id}`. The server also keeps when a widget last changed and when the
   user last opened the overlay (`marks/0`), as preferences, so that the
@@ -56,11 +64,14 @@ defmodule Joseph.Widgets do
     max_depth: 6,
     max_series_bytes: 1024 * 1024,
     max_widget_bytes: 8 * 1024 * 1024,
-    max_total_bytes: 200 * 1024 * 1024
+    max_total_bytes: 200 * 1024 * 1024,
+    max_request_bytes: 256 * 1024,
+    max_requests_per_minute: 10,
+    write_interval: 1
   ]
 
   @doc "The limits in force: `config :joseph, :widgets` over the defaults."
-  def limits, do: Keyword.merge(@defaults, Application.get_env(:joseph, :widgets, []))
+  def limits, do: Keyword.merge(@defaults, Application.get_env(:joseph, :widgets) || [])
 
   defp limit(key), do: Keyword.fetch!(limits(), key)
 
@@ -217,9 +228,13 @@ defmodule Joseph.Widgets do
               requested_by: opts[:by]
             }
 
-            with {:ok, widget} <- write_spec(widget),
-                 {:ok, widget} <- write_data(widget) do
-              changed(widget, now)
+            if opts[:dry_run] do
+              check_spec_size(widget)
+            else
+              with {:ok, widget} <- write_spec(widget),
+                   {:ok, widget} <- write_data(widget) do
+                changed(widget, now)
+              end
             end
         end
       end)
@@ -241,6 +256,7 @@ defmodule Joseph.Widgets do
          :ok <- check_secret(spec, opts[:notes]) do
       locked(fn ->
         with {:ok, widget} <- get_good(id),
+             :ok <- check_rate(widget, now, opts),
              :ok <- check_version(widget, opts[:version]),
              {:ok, values, gone} <- keep_data(widget, spec, opts[:drop_data] == true) do
           widget = %{
@@ -253,13 +269,18 @@ defmodule Joseph.Widgets do
           }
 
           dropped? = values != widget.values
-          Enum.each(gone, &remove_series_file(widget.id, &1))
-          widget = %{widget | series: Map.drop(widget.series, gone)}
 
-          with {:ok, widget} <- write_spec(widget),
-               {:ok, widget} <-
-                 if(dropped?, do: write_data(%{widget | values: values}), else: {:ok, widget}) do
-            changed(widget, now)
+          if opts[:dry_run] do
+            check_spec_size(widget)
+          else
+            Enum.each(gone, &remove_series_file(widget.id, &1))
+            widget = %{widget | series: Map.drop(widget.series, gone)}
+
+            with {:ok, widget} <- write_spec(widget),
+                 {:ok, widget} <-
+                   if(dropped?, do: write_data(%{widget | values: values}), else: {:ok, widget}) do
+              changed(widget, now)
+            end
           end
         end
       end)
@@ -290,6 +311,7 @@ defmodule Joseph.Widgets do
     with :ok <- check_error(error) do
       locked(fn ->
         with {:ok, widget} <- get_good(id),
+             :ok <- check_rate(widget, now, opts),
              {:ok, values} <- check_values(values || %{}, widget),
              {:ok, points} <- check_points(series, widget),
              :ok <- check_secret(Map.values(values) ++ [error]) do
@@ -313,9 +335,14 @@ defmodule Joseph.Widgets do
           }
 
           with :ok <- check_sizes(widget, Map.keys(changed_series)),
+               :ok <- check_data_size(widget),
+               :ok <- if(opts[:dry_run], do: :dry_run, else: :ok),
                :ok <- write_series(widget, Map.keys(changed_series)),
                {:ok, widget} <- write_data(widget) do
             changed(widget, now)
+          else
+            :dry_run -> {:ok, widget}
+            error -> error
           end
         end
       end)
@@ -333,6 +360,7 @@ defmodule Joseph.Widgets do
 
     locked(fn ->
       with {:ok, widget} <- get_good(id),
+           :ok <- check_rate(widget, now, opts),
            {:ok, values} <- check_values(Map.new(names || [], &{&1, nil}), widget),
            {:ok, cuts} <- check_cuts(series || [], widget) do
         changed_series =
@@ -348,9 +376,13 @@ defmodule Joseph.Widgets do
             updated_by: opts[:by]
         }
 
-        with :ok <- write_series(widget, Map.keys(changed_series)),
-             {:ok, widget} <- write_data(widget) do
-          changed(widget, now)
+        if opts[:dry_run] do
+          {:ok, widget}
+        else
+          with :ok <- write_series(widget, Map.keys(changed_series)),
+               {:ok, widget} <- write_data(widget) do
+            changed(widget, now)
+          end
         end
       end
     end)
@@ -624,32 +656,56 @@ defmodule Joseph.Widgets do
   end
 
   defp write_spec(%Widget{} = widget) do
-    text = Widget.to_file(widget)
-    max = limit(:max_spec_bytes)
-
-    cond do
-      byte_size(text) > max ->
-        {:error,
-         {:limit, "widget.md of #{widget.id} would be #{byte_size(text)} bytes of #{max} allowed"}}
-
-      true ->
-        with {:ok, _path} <- Vault.write(:widgets, widget.id <> "/widget.md", text) do
-          write_index()
-          {:ok, widget}
-        end
+    with {:ok, widget} <- check_spec_size(widget),
+         {:ok, _path} <- Vault.write(:widgets, widget.id <> "/widget.md", Widget.to_file(widget)) do
+      write_index()
+      {:ok, widget}
     end
   end
 
+  defp check_spec_size(%Widget{} = widget) do
+    size = byte_size(Widget.to_file(widget))
+    max = limit(:max_spec_bytes)
+
+    if size > max,
+      do:
+        {:error, {:limit, "widget.md of #{widget.id} would be #{size} bytes of #{max} allowed"}},
+      else: {:ok, widget}
+  end
+
   defp write_data(%Widget{} = widget) do
-    text = Widget.data_file(widget)
+    with :ok <- check_data_size(widget),
+         {:ok, _path} <-
+           Vault.write(:widgets, widget.id <> "/data.json", Widget.data_file(widget)),
+         do: {:ok, widget}
+  end
+
+  defp check_data_size(%Widget{} = widget) do
+    size = byte_size(Widget.data_file(widget))
     max = limit(:max_data_bytes)
 
-    if byte_size(text) > max do
-      {:error,
-       {:limit, "data.json of #{widget.id} would be #{byte_size(text)} bytes of #{max} allowed"}}
-    else
-      with {:ok, _path} <- Vault.write(:widgets, widget.id <> "/data.json", text),
-           do: {:ok, widget}
+    if size > max,
+      do:
+        {:error, {:limit, "data.json of #{widget.id} would be #{size} bytes of #{max} allowed"}},
+      else: :ok
+  end
+
+  # With `:min_interval`, a write that comes within `write_interval`
+  # seconds of the widget's last one is refused, with the seconds to wait.
+  # The times are those in its files, kept to the second, so this holds
+  # across a restart and for every path that writes.
+  defp check_rate(widget, now, opts) do
+    interval = limit(:write_interval)
+
+    last =
+      [widget.updated_at, widget.modified]
+      |> Enum.reject(&is_nil/1)
+      |> Enum.max(DateTime, fn -> nil end)
+
+    cond do
+      opts[:min_interval] != true or interval <= 0 or last == nil -> :ok
+      DateTime.diff(now, last) >= interval -> :ok
+      true -> {:error, {:rate_limited, max(interval - max(DateTime.diff(now, last), 0), 1)}}
     end
   end
 
