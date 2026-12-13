@@ -503,6 +503,72 @@ defmodule Joseph.Widgets.Spec do
 
   def instant(_text, _zone), do: nil
 
+  @doc """
+  The values a spec's body binds to a line of text (an image's `alt` or
+  `caption`), as `%{name => {max, field}}`. A value given for one is held
+  to what the line itself would be (`check_bound_lines/2`), since a value
+  can be any string of up to #{@max_string} characters.
+  """
+  def line_bindings(%{"body" => body}), do: line_bindings(body, %{})
+  def line_bindings(_spec), do: %{}
+
+  defp line_bindings(%{"type" => type} = node, acc) when is_map_key(@nodes, type) do
+    Enum.reduce(@nodes[type].fields, acc, fn
+      {key, :nodes}, acc ->
+        node |> Map.get(key, []) |> List.wrap() |> Enum.reduce(acc, &line_bindings/2)
+
+      {key, {:line, max}}, acc ->
+        case node[key] do
+          %{"$value" => name} when is_binary(name) ->
+            Map.update(acc, name, {max, key}, fn {other, field} ->
+              {min(max, other), if(key == "alt", do: key, else: field)}
+            end)
+
+          _ ->
+            acc
+        end
+
+      _field, acc ->
+        acc
+    end)
+  end
+
+  defp line_bindings(_node, acc), do: acc
+
+  @doc """
+  Checks the `values` being set that `spec` binds to a line of text: each
+  must be a line (no line breaks or control characters) of at most its
+  line's length, and one bound to an `alt` must not be blank. Returns a
+  list of problems.
+  """
+  def check_bound_lines(values, spec) when is_map(values) do
+    bindings = line_bindings(spec)
+
+    for {name, value} <- values,
+        is_binary(value),
+        {max, field} <- [bindings[name]],
+        message = bound_line_problem(value, max, field),
+        do: problem("/values/#{name}", message)
+  end
+
+  def check_bound_lines(_values, _spec), do: []
+
+  defp bound_line_problem(value, max, field) do
+    cond do
+      String.length(value) > max ->
+        "this value is an image's #{field}, which takes at most #{max} characters"
+
+      String.match?(value, ~r/[\x00-\x1f\x7f]/) ->
+        "this value is an image's #{field}, a line of text with no line breaks"
+
+      field == "alt" and String.trim(value) == "" ->
+        "this value is an image's alt, which says what the picture shows, so it cannot be blank"
+
+      true ->
+        nil
+    end
+  end
+
   @doc "Points sorted by time, with the last one given for each time kept."
   def tidy(points) do
     points
@@ -696,7 +762,12 @@ defmodule Joseph.Widgets.Spec do
   defp check_field({:line, _max}, %{"$value" => _} = binding, path, slots),
     do: check_field({:value, ~w(string)}, binding, path, slots)
 
-  defp check_field({:line, max}, value, path, _slots), do: text(value, max, path)
+  defp check_field({:line, max}, value, path, _slots) do
+    case text(value, max, path) do
+      [] -> blank_line(value, path)
+      problems -> problems
+    end
+  end
 
   defp check_field(:image, %{"$value" => _} = binding, path, slots),
     do: check_field({:value, ~w(string)}, binding, path, slots)
@@ -975,6 +1046,14 @@ defmodule Joseph.Widgets.Spec do
       true ->
         []
     end
+  end
+
+  # A line may be empty, which for alt says the picture only decorates,
+  # but not only spaces, which a screen reader reads as nothing.
+  defp blank_line(value, path) do
+    if value != "" and String.trim(value) == "",
+      do: [problem(path, "this cannot be only spaces; give the words, or \"\"")],
+      else: []
   end
 
   defp enum(value, choices, path) do

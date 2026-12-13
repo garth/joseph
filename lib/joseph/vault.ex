@@ -29,6 +29,8 @@ defmodule Joseph.Vault do
 
   alias Joseph.Paths
 
+  require Logger
+
   @folders ~w(coordinator repos workspaces artefacts schedules inbox digests dictation widgets)a
 
   def folders, do: @folders
@@ -71,7 +73,7 @@ defmodule Joseph.Vault do
   """
   def write(folder, relative, content) do
     with {:ok, path} <- resolve(folder, relative) do
-      locked(folder, fn -> put(path, &File.write(&1, content)) end)
+      locked(folder, fn -> put(path, &File.write(&1, content, [:exclusive])) end)
     end
   end
 
@@ -84,6 +86,204 @@ defmodule Joseph.Vault do
       locked(folder, fn -> put(path, &copy_file(source, &1)) end)
     end
   end
+
+  @doc """
+  Makes several changes to the files of a vault folder as one: either
+  every change is made or, when one fails, none is. `changes` is a list
+  of `{relative, content}`, where `content` is the iodata to put in the
+  file or `:delete` to remove it; a file to remove that is not there is
+  no change. Returns `:ok`, `{:error, :invalid_path}` or `{:error, {:file,
+  path, reason}}`.
+
+  Every new file is written beside its target first. Then, in the order
+  given, each file to replace is kept under a second name (a hard link,
+  so that the file never goes missing while it is replaced), each new one
+  is renamed into place and each file to remove is renamed aside. A
+  failure on the way puts every file back as it was and removes what was
+  written. Only once all are in place are the kept copies removed; one
+  that cannot be is left beside its file (`.<name>.<random>.old`), for the
+  caller to sweep and count. Put the file that describes the others last,
+  as `data.json` is put after a widget's pictures and series, so that a
+  crash part way leaves it describing the files as they were.
+
+  Each path is checked for links again under the folder's lock, just
+  before the change. Erlang has no `openat` or `renameat`, so a folder on
+  the way swapped for a link after that check is not caught; the
+  temporary files are created with `O_EXCL`, so none is written through a
+  link.
+  """
+  def commit(folder, changes) when folder in @folders and is_list(changes) do
+    locked(folder, fn ->
+      with {:ok, resolved} <- resolve_changes(folder, changes),
+           {:ok, staged} <- stage(resolved) do
+        case swap(staged, []) do
+          {:ok, done} ->
+            finish(done)
+
+          {:error, reason, done, left} ->
+            undo(done)
+            for {_path, temporary} <- left, is_binary(temporary), do: File.rm(temporary)
+            {:error, reason}
+        end
+      end
+    end)
+  end
+
+  # Each change's path, the last change to a path winning.
+  defp resolve_changes(folder, changes) do
+    changes
+    |> Enum.reverse()
+    |> Enum.uniq_by(&elem(&1, 0))
+    |> Enum.reverse()
+    |> Enum.reduce_while({:ok, []}, fn {relative, content}, {:ok, acc} ->
+      case resolve(folder, relative) do
+        {:ok, path} -> {:cont, {:ok, [{path, content} | acc]}}
+        error -> {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, resolved} -> {:ok, Enum.reverse(resolved)}
+      error -> error
+    end
+  end
+
+  # Every new file written beside its target, as `{path, temporary}`; a
+  # removal stays `{path, :delete}`.
+  defp stage(resolved) do
+    Enum.reduce_while(resolved, {:ok, []}, fn
+      {path, :delete}, {:ok, acc} ->
+        {:cont, {:ok, [{path, :delete} | acc]}}
+
+      {path, content}, {:ok, acc} ->
+        temporary = beside(path, "tmp")
+
+        with :ok <- File.mkdir_p(Path.dirname(path)),
+             :ok <- File.write(temporary, content, [:exclusive]) do
+          {:cont, {:ok, [{path, temporary} | acc]}}
+        else
+          {:error, reason} ->
+            File.rm(temporary)
+            for {_path, staged} <- acc, is_binary(staged), do: File.rm(staged)
+            {:halt, {:error, {:file, path, reason}}}
+        end
+    end)
+    |> case do
+      {:ok, staged} -> {:ok, Enum.reverse(staged)}
+      error -> error
+    end
+  end
+
+  # Puts each change in place, in order. `done` records how to undo each.
+  defp swap([], done), do: {:ok, done}
+
+  defp swap([{path, change} | rest] = left, done) do
+    case swap_one(path, change) do
+      {:ok, nil} -> swap(rest, done)
+      {:ok, step} -> swap(rest, [step | done])
+      {:error, reason} -> {:error, {:file, path, reason}, done, left}
+    end
+  end
+
+  defp swap_one(path, :delete) do
+    case File.lstat(path) do
+      {:error, :enoent} ->
+        {:ok, nil}
+
+      {:ok, %File.Stat{type: :directory}} ->
+        {:error, :eisdir}
+
+      {:ok, _stat} ->
+        old = beside(path, "old")
+
+        with :ok <- File.rename(path, old), do: {:ok, {:removed, path, old}}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp swap_one(path, temporary) do
+    case File.lstat(path) do
+      {:error, :enoent} ->
+        with :ok <- File.rename(temporary, path), do: {:ok, {:created, path}}
+
+      {:ok, %File.Stat{type: :directory}} ->
+        {:error, :eisdir}
+
+      {:ok, %File.Stat{type: type}} ->
+        old = beside(path, "old")
+
+        # A hard link keeps the file under its name until the rename
+        # replaces it; where there are none, it is renamed aside.
+        kept =
+          with {:error, _} <- if(type == :regular, do: File.ln(path, old), else: {:error, :link}),
+               :ok <- File.rename(path, old),
+               do: :renamed
+
+        case kept do
+          {:error, reason} ->
+            {:error, reason}
+
+          how ->
+            case File.rename(temporary, path) do
+              :ok ->
+                {:ok, {:replaced, path, old}}
+
+              # Linked, the file is still in place under its name, so only
+              # the second name goes; renamed aside, it comes back.
+              {:error, reason} ->
+                if how == :renamed, do: restore(old, path), else: File.rm(old)
+                {:error, reason}
+            end
+        end
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp undo(done) do
+    Enum.each(done, fn
+      {:created, path} -> unless File.rm(path) == :ok, do: undo_failed(path)
+      {:replaced, path, old} -> restore(old, path)
+      {:removed, path, old} -> restore(old, path)
+    end)
+  end
+
+  defp restore(old, path) do
+    unless File.rename(old, path) == :ok, do: undo_failed(path)
+  end
+
+  defp undo_failed(path),
+    do: Logger.error("A vault change could not be undone at #{inspect(path)}")
+
+  # The kept copies go once every change is in place.
+  defp finish(done) do
+    for {kind, path, old} <- done, kind in [:replaced, :removed] do
+      case File.rm(old) do
+        :ok ->
+          :ok
+
+        {:error, reason} ->
+          Logger.warning(
+            "The old copy of #{inspect(path)} could not be removed: #{inspect(reason)}"
+          )
+      end
+    end
+
+    :ok
+  end
+
+  defp beside(path, kind),
+    do: Path.join(Path.dirname(path), ".#{Path.basename(path)}.#{random()}.#{kind}")
+
+  @doc """
+  Whether `name` is one of the files `write/3` and `commit/2` leave beside
+  a target while they work, which a crash or a failed removal can leave
+  behind.
+  """
+  def leftover?(name) when is_binary(name),
+    do: Regex.match?(~r/\A\..+\.[A-Za-z0-9_-]{8}\.(tmp|old)\z/, name)
 
   @doc """
   Runs `fun` as the only writer to a vault folder, and returns what it

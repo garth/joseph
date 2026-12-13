@@ -102,10 +102,11 @@ defmodule Joseph.MCP.WidgetTools do
       description:
         "For set_data and append_data: pictures for image nodes, by name (such as " <>
           "radar.png), each a PNG, JPEG, WebP or GIF file in your own files area, as a path " <>
-          "in it (radar.png) or its address; null removes one. At most " <>
-          "#{div(Joseph.Widgets.limits()[:max_image_bytes], 1024 * 1024)} MB and " <>
+          "in it (radar.png) or its address, with no query or fragment; null removes one. " <>
+          "At most #{div(Joseph.Widgets.limits()[:max_image_bytes], 1024 * 1024)} MB and " <>
           "#{Joseph.Widgets.limits()[:max_image_side]} pixels a side. The file is copied " <>
-          "into the widget when the request is applied, so leave it in place until then.",
+          "into the widget when the request is applied, and must then be as it was when " <>
+          "you asked, so leave it in place and unchanged until then.",
       additionalProperties: %{type: ["string", "null"]}
     },
     error: %{
@@ -901,7 +902,8 @@ defmodule Joseph.MCP.WidgetTools do
       "refused: it looks like it holds a password, token or key, and secrets are never kept " <>
         "in a widget. Leave the secret out"
 
-  def message({:file, path, reason}), do: "#{path}: #{inspect(reason)}"
+  def message({:file, path, reason}),
+    do: "file: #{path} could not be changed (#{inspect(reason)}), so nothing was"
 
   def message({:invalid_request, problems}), do: "invalid_request:\n" <> problems(problems)
 

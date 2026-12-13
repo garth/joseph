@@ -133,6 +133,11 @@ defmodule Joseph.Widgets.Widget do
   @doc """
   Reads `widget.md`. Returns `{:ok, widget}` with no data yet, or
   `{:error, problems}`.
+
+  The file may have been changed by hand or come back from a backup, so
+  it is held to what a write is: a spec string, the notes or the server's
+  fields that `Joseph.Secrets.secret?/2` objects to refuse the whole file,
+  with a problem that does not repeat it.
   """
   def parse(id, text, limits \\ []) do
     with {:ok, front, rest} <- split(text),
@@ -141,7 +146,8 @@ defmodule Joseph.Widgets.Widget do
          {:ok, layout} <- decode(json),
          {:ok, fed_by} <- fed_by(fields["fed_by"]),
          spec = Map.merge(Map.take(fields, @spec_keys), layout),
-         {:ok, spec} <- Spec.validate(spec, limits) do
+         {:ok, spec} <- Spec.validate(spec, limits),
+         :ok <- no_secret(strings(spec) ++ [notes | Map.values(fields)]) do
       {:ok,
        %__MODULE__{
          id: id,
@@ -155,6 +161,29 @@ defmodule Joseph.Widgets.Widget do
        }}
     end
   end
+
+  defp no_secret(strings) do
+    if strings |> Enum.filter(&is_binary/1) |> Enum.uniq() |> Enum.any?(&secret?/1),
+      do:
+        {:error,
+         [
+           %{
+             path: "widget.md",
+             message:
+               "it holds what looks like a password, token or key, so the widget is not " <>
+                 "shown; take it out of the file"
+           }
+         ]},
+      else: :ok
+  end
+
+  defp secret?(text), do: Joseph.Secrets.secret?(text)
+
+  @doc "Every string in a spec, its keys included, each to be checked alone."
+  def strings(value) when is_binary(value), do: [value]
+  def strings(%{} = map), do: Enum.flat_map(map, fn {k, v} -> [k | strings(v)] end)
+  def strings(list) when is_list(list), do: Enum.flat_map(list, &strings/1)
+  def strings(_value), do: []
 
   defp fed_by(nil), do: {:ok, nil}
 
@@ -266,6 +295,11 @@ defmodule Joseph.Widgets.Widget do
   Puts the data from the text of `data.json` into a widget. A value that
   the spec no longer declares, or that is not of its type, is left out and
   named among the widget's problems; the rest is kept.
+
+  As a write is, each value is checked for a secret with its name beside
+  it, and so are the card's message and who last set the data: one that
+  `Joseph.Secrets.secret?/2` objects to is left out and named, never
+  repeated.
   """
   def put_data(%__MODULE__{} = widget, nil), do: widget
 
@@ -278,21 +312,28 @@ defmodule Joseph.Widgets.Widget do
         {kept, problems} =
           Enum.reduce(values, {%{}, []}, fn {name, value}, {kept, problems} ->
             case Spec.validate_values(%{name => value}, declared) do
-              {:ok, ok} -> {Map.merge(kept, ok), problems}
-              {:error, more} -> {kept, problems ++ more}
+              {:ok, ok} ->
+                if secret_value?(name, value),
+                  do: {kept, problems ++ [withheld("/values/#{name}")]},
+                  else: {Map.merge(kept, ok), problems}
+
+              {:error, more} ->
+                {kept, problems ++ more}
             end
           end)
 
         {images, image_problems} = images(data["images"])
-        problems = problems ++ image_problems
+        {error, error_problems} = text_field(data, "error")
+        {updated_by, by_problems} = text_field(data, "updated_by")
+        problems = problems ++ image_problems ++ error_problems ++ by_problems
 
         %{
           widget
           | values: Map.reject(kept, fn {_k, v} -> is_nil(v) end),
             images: images,
             updated_at: instant(text_or_nil(data["updated_at"])),
-            updated_by: text_or_nil(data["updated_by"]),
-            error: text_or_nil(data["error"]),
+            updated_by: updated_by,
+            error: error,
             problems: widget.problems ++ Enum.map(problems, &%{&1 | path: "data.json" <> &1.path})
         }
 
@@ -323,6 +364,26 @@ defmodule Joseph.Widgets.Widget do
 
   defp text_or_nil(value) when is_binary(value), do: value
   defp text_or_nil(_value), do: nil
+
+  # A value checked as a write checks it: as JSON with its name beside it.
+  defp secret_value?(_name, nil), do: false
+
+  defp secret_value?(name, value) do
+    case Jason.encode(%{name => value}) do
+      {:ok, json} -> secret?(json)
+      {:error, _} -> true
+    end
+  end
+
+  defp text_field(data, key) do
+    case text_or_nil(data[key]) do
+      nil -> {nil, []}
+      text -> if secret_value?(key, text), do: {nil, [withheld("/" <> key)]}, else: {text, []}
+    end
+  end
+
+  defp withheld(path),
+    do: %{path: path, message: "it looks like a password, token or key, so it is not shown"}
 
   @doc "The text of a series' CSV file."
   def series_file(points) do
