@@ -8,36 +8,56 @@ defmodule Joseph.Widgets.Requests do
   `widget_requests` in `complete_task`. A request names the widget and the
   operation (`create`, `update`, `delete`, `set_data`, `append_data` or
   `remove_data`) with the fields that operation takes, and may give a
-  `reason` and a `key`. `check/1` checks it when it is made, with every
-  check the write itself would make (`Joseph.Widgets`' `dry_run`), so the
+  `reason` and a `key`. It is checked when it is made: first what costs
+  little (its shape, size, reason and key, whether it repeats an earlier
+  one, and the task's requests a minute), then, with every check the write
+  itself would make, by a dry run (`Joseph.Widgets`' `dry_run`), so the
   task hears at once what is wrong. One that passes is recorded as a
   `widget_requested` event in the task's own log, which holds the request
   and is the only copy of its data, and gets an id, `<task id>.<random>`.
+  It also holds the widget's `identity/1` as it was (`target`), and a
+  decision applies the request only to that widget: one deleted and made
+  again, restored or given a new spec since refuses it.
 
   Joseph hears of a request in a `widget_request` report, which holds a
   summary (`summary/1`) and never the data, or, for those in
-  `complete_task`, in the `task_completed` report's `widget_requests`
-  (`for_report/1`). It calls `apply_widget_request`, which is `decide/5`:
-  the stored request is applied as it is, applied with Joseph's edits, or
-  rejected, and the decision is a `widget_request_decided` event in the
-  task's log. A change is also a `widget_changed` event in Joseph's log,
-  with the request and the task, never the data; a rejection is a
-  `widget_request_decided` event there. A request is decided once, under a
-  lock of its own, so two calls at once cannot both apply it.
+  `complete_task`, in the report that ends the task (`for_report/1`). The
+  reports go to Joseph's session whoever started the task, since only
+  Joseph decides. A report that cannot be delivered is an error for the
+  task, which repeats the request to send it again. Joseph calls
+  `apply_widget_request`, which is `decide/5`: the stored request is
+  applied as it is, applied with Joseph's edits, or rejected.
+
+  A decision is made under a lock of the request's own, so two calls at
+  once cannot both make one. It is first marked in the task's log
+  (`widget_request_deciding`); then the write and its record in Joseph's
+  log (`widget_changed`, or `widget_request_decided` for a rejection) are
+  made together in Joseph's own session process, only while that
+  conversation is open (`Joseph.Sessions.while_open/2`), so a reset
+  between Joseph's call and the write leaves nothing written and nothing
+  claimed. A copy goes in the task's log (`widget_request_decided`), where
+  decisions are looked up; if it is missing, the mark leads to the record
+  in Joseph's log, which is copied then. None of these holds the data.
 
   Limits (`Joseph.Widgets.limits/0`): `max_request_bytes` (256 KB) for
   one request as JSON, `max_requests_per_minute` (10) for each task,
   counted from its log in its session's process so that calls made at once
-  cannot pass it, and `write_interval` (a second) between writes to one
-  widget that come from a task. A request that holds anything
-  `Joseph.Secrets.secret?/2` objects to is refused, as Joseph's own
-  writes are. A task repeating a request (the same `key`, or with no key
-  the same request) gets the first one back and nothing new is recorded.
+  cannot pass it, `@max_batch` (10) requests in one `complete_task`, and
+  `write_interval` (a second) between writes to one widget that come from
+  a task. A request that holds anything `Joseph.Secrets.secret?/2`
+  objects to is refused, as Joseph's own writes are. A task repeating a
+  request (the same `key`, or with no key the same request) gets the first
+  one back and nothing new is recorded. Keys are kept only as a hash.
+
+  The requests in `complete_task` are all checked before any is recorded
+  (`prepare_all/2`), and recorded in the same call to the task's process
+  that completes it (`commit_all/2`), so a completion refused for input
+  the task has not read leaves no request and no write behind.
 
   A widget's feeder (phase 3). Joseph may name a schedule in a widget's
   `fed_by`, which no task can set. A `set_data` or `append_data` request
   from a task that schedule fired is then applied at once, without Joseph,
-  when every one of these holds (`feeder/1`, and `fed_by` checked again
+  when every one of these holds (`feeder/1`, and all of it checked again
   under the widgets lock as the write is made, with `only_if`):
 
     * the request is made in the task's own process (`while_open/2`), so
@@ -46,8 +66,13 @@ defmodule Joseph.Widgets.Requests do
       is `schedule/<id>`
     * that schedule exists, starts a new session and is not paused
     * the task is the schedule's latest run (`last_session_id` in its
-      `Joseph.Schedules.State`), not an older one still running
+      `Joseph.Schedules.State`), started by the schedule's file as it is
+      now (`last_session_version`), not an older run still going, nor a
+      run of a schedule since replaced, or deleted and made again
     * the widget's `fed_by` is that schedule
+
+  Changing, pausing, deleting or running a schedule is done under the
+  same lock (`Joseph.Widgets.exclusive/1`).
 
   Such a request is recorded as a `widget_requested` event with `applied:
   true`, the version and who wrote it, never the data, and is held to
@@ -86,7 +111,9 @@ defmodule Joseph.Widgets.Requests do
   }
   @required %{"create" => ["spec"], "update" => ["spec"]}
   @max_reason 300
-  @max_key 200
+  @max_reason_bytes 1200
+  @max_key_bytes 200
+  @max_batch 10
 
   @doc "The operations a request may name."
   def ops, do: @ops
@@ -94,8 +121,8 @@ defmodule Joseph.Widgets.Requests do
   @doc "The fields each operation takes, besides `widget`, `op`, `reason` and `key`."
   def fields, do: @fields
 
-  @doc "How many requests `complete_task` takes at once."
-  def max_batch, do: Widgets.limits()[:max_requests_per_minute]
+  @doc "How many requests `complete_task` takes at once, whatever the limit a minute."
+  def max_batch, do: @max_batch
 
   # Checking -------------------------------------------------------------------
 
@@ -106,17 +133,42 @@ defmodule Joseph.Widgets.Requests do
   an error: `{:invalid_request, problems}`, the errors of
   `Joseph.Widgets`' writes, `{:limit, text}` or `:secret`.
   """
-  def check(args, task_id) when is_map(args) do
+  def check(args, task_id) do
+    with {:ok, request, reason, _key} <- prepare(args),
+         {:ok, _target} <- dry_run(request, task_id),
+         do: {:ok, request, reason}
+  end
+
+  # What costs nothing: the shape, the size, the reason and the key.
+  defp prepare(args) when is_map(args) do
     with {:ok, request} <- shape(args),
          :ok <- check_size(request),
          {:ok, reason} <- check_reason(args["reason"]),
-         {:ok, _widget} <- run(request, dry_run: true, image_scope: {:task, task_id}) do
-      {:ok, request, reason}
+         {:ok, key} <- check_key(args["key"]) do
+      {:ok, request, reason, key(key, request, reason)}
     end
   end
 
-  def check(_args, _task_id),
-    do: {:error, {:invalid_request, [problem("", "expected an object")]}}
+  defp prepare(_args), do: {:error, {:invalid_request, [problem("", "expected an object")]}}
+
+  # The dry run, which makes every check the write would make, the images
+  # it names read from the task's own files area. Returns the widget's
+  # identity as it stands, which a decision must find again (nil for a
+  # new widget).
+  defp dry_run(request, task_id) do
+    case run(request, dry_run: true, image_scope: {:task, task_id}) do
+      {:ok, widget} -> {:ok, target(request, widget)}
+      error -> error
+    end
+  end
+
+  defp target(%{"op" => "create"}, _widget), do: nil
+
+  # A dry run of an update gives the widget as it would be, a version on.
+  defp target(%{"op" => "update"}, %Widgets.Widget{} = widget),
+    do: Widgets.identity(%{widget | version: widget.version - 1})
+
+  defp target(_request, %Widgets.Widget{} = widget), do: Widgets.identity(widget)
 
   defp shape(args) do
     args = Map.reject(args, fn {_key, value} -> is_nil(value) end)
@@ -201,9 +253,15 @@ defmodule Joseph.Widgets.Requests do
 
   defp check_reason(reason) when is_binary(reason) do
     cond do
-      String.length(reason) > @max_reason ->
+      String.length(reason) > @max_reason or byte_size(reason) > @max_reason_bytes ->
         {:error,
-         {:invalid_request, [problem("/reason", "at most #{@max_reason} characters are allowed")]}}
+         {:invalid_request,
+          [
+            problem(
+              "/reason",
+              "at most #{@max_reason} characters (#{@max_reason_bytes} bytes) are allowed"
+            )
+          ]}}
 
       Joseph.Secrets.secret?(reason) ->
         {:error, :secret}
@@ -218,6 +276,18 @@ defmodule Joseph.Widgets.Requests do
 
   defp check_reason(_reason),
     do: {:error, {:invalid_request, [problem("/reason", "expected text")]}}
+
+  defp check_key(nil), do: {:ok, nil}
+
+  defp check_key(key) when is_binary(key) do
+    if byte_size(key) <= @max_key_bytes,
+      do: {:ok, if(String.trim(key) == "", do: nil, else: key)},
+      else:
+        {:error,
+         {:invalid_request, [problem("/key", "at most #{@max_key_bytes} bytes are allowed")]}}
+  end
+
+  defp check_key(_key), do: {:error, {:invalid_request, [problem("/key", "expected text")]}}
 
   defp problem(path, message), do: %{path: path, message: message}
 
@@ -244,7 +314,10 @@ defmodule Joseph.Widgets.Requests do
   end
 
   defp run(%{"op" => "delete", "widget" => id}, opts) do
-    result = if opts[:dry_run], do: Widgets.get(id), else: Widgets.delete(id)
+    result =
+      if opts[:dry_run],
+        do: Widgets.get(id),
+        else: Widgets.delete(id, Keyword.take(opts, [:identity, :min_interval]))
 
     case result do
       {:error, :not_found} -> {:error, {:not_found, id}}
@@ -289,99 +362,180 @@ defmodule Joseph.Widgets.Requests do
   # Recording ------------------------------------------------------------------
 
   @doc """
-  Checks a request from `caller`, a task, and records it. With `report:
-  true` (the default) Joseph is sent a `widget_request` report; `false` is
-  for the requests in `complete_task`, which go in its report. Returns
-  `{:ok, %{request: id, widget: id, op: op, summary: text, status:
-  "sent"}}`, the first request's result for a repeat, or an error, which
-  adds `{:rate_limited, seconds}` for a task over its requests a minute
-  and `:closed` for a session that has closed.
+  Checks a request from `caller`, a task, records it and tells Joseph of
+  it in a `widget_request` report. Returns `{:ok, %{request: id, widget:
+  id, op: op, summary: text, status: "sent"}}` (or `"applied"`, with the
+  version, for a feeder's data), the first request's result for a repeat,
+  which also sends its report again while it waits for Joseph, or an
+  error, which adds `{:rate_limited, seconds}` for a task over its
+  requests a minute, `:closed` for a session that has closed and
+  `{:not_delivered, id}` for a request kept that Joseph could not be told
+  of.
   """
-  def submit(%Session{} = caller, args, opts \\ []) do
-    with {:ok, request, reason} <- check(args, caller.id) do
-      record(caller, request, reason, key(args["key"], request, reason), opts)
+  def submit(%Session{} = caller, args) do
+    with {:ok, request, reason, key} <- prepare(args) do
+      case earlier(caller.id, key) do
+        %{} = payload ->
+          repeated(caller, payload)
+
+        nil ->
+          with :ok <- check_pace(caller.id, 1),
+               {:ok, target} <- dry_run(request, caller.id) do
+            record(caller, %{request: request, reason: reason, key: key, target: target})
+          end
+      end
     end
   end
 
   @doc """
-  Checks the requests given in `complete_task`, and then records each
-  without a report of its own. Every one is checked before any is
-  recorded, and a problem with any of them refuses them all:
+  Checks the requests given in `complete_task`, before anything is
+  recorded or written: at most `max_batch/0`, each as `submit/2` checks
+  one, and those that do not repeat an earlier request within the task's
+  requests a minute. Returns `{:ok, batch}`, for `commit_all/2`, or
   `{:error, {:widget_requests, [{index, reason}]}}`.
   """
-  def submit_all(_caller, nil), do: {:ok, []}
-  def submit_all(_caller, []), do: {:ok, []}
+  def prepare_all(_caller, nil), do: {:ok, []}
+  def prepare_all(_caller, []), do: {:ok, []}
 
-  def submit_all(%Session{} = caller, list) when is_list(list) do
-    max = max_batch()
+  def prepare_all(%Session{} = caller, list) when is_list(list) do
+    if length(list) > @max_batch do
+      {:error,
+       {:widget_requests, [{nil, {:limit, "at most #{@max_batch} requests go in one report"}}]}}
+    else
+      prepared =
+        list
+        |> Enum.with_index()
+        |> Enum.map(fn {args, i} ->
+          case prepare(args) do
+            {:ok, request, reason, key} ->
+              {i, {:ok, %{index: i, request: request, reason: reason, key: key}}}
 
-    checked =
-      list
-      |> Enum.with_index()
-      |> Enum.map(fn {args, i} -> {i, args, check(args, caller.id)} end)
-
-    failed = for {i, _args, {:error, reason}} <- checked, do: {i, reason}
-
-    cond do
-      length(list) > max ->
-        {:error,
-         {:widget_requests, [{nil, {:limit, "at most #{max} requests go in one report"}}]}}
-
-      failed != [] ->
-        {:error, {:widget_requests, failed}}
-
-      true ->
-        Enum.reduce_while(checked, {:ok, []}, fn {i, args, {:ok, request, reason}}, {:ok, done} ->
-          case record(caller, request, reason, key(args["key"], request, reason), report: false) do
-            {:ok, result} -> {:cont, {:ok, [result | done]}}
-            {:error, reason} -> {:halt, {:error, {:widget_requests, [{i, reason}]}}}
+            error ->
+              {i, error}
           end
         end)
-        |> case do
-          {:ok, done} -> {:ok, Enum.reverse(done)}
-          error -> error
+
+      with [] <- for({i, {:error, reason}} <- prepared, do: {i, reason}),
+           items = for({_i, {:ok, item}} <- prepared, do: item),
+           fresh = fresh(caller, items),
+           :ok <- batch_pace(caller.id, fresh) do
+        checked =
+          Enum.map(items, fn item ->
+            if item in fresh,
+              do: {item, dry_run(item.request, caller.id)},
+              else: {item, {:ok, :repeat}}
+          end)
+
+        case for({item, {:error, reason}} <- checked, do: {item.index, reason}) do
+          [] ->
+            {:ok, for({item, {:ok, target}} <- checked, do: Map.put(item, :target, target))}
+
+          failed ->
+            {:error, {:widget_requests, failed}}
         end
+      else
+        failed when is_list(failed) -> {:error, {:widget_requests, failed}}
+        {:error, reason} -> {:error, {:widget_requests, [{nil, reason}]}}
+      end
     end
   end
 
-  def submit_all(_caller, _other),
+  def prepare_all(_caller, _other),
     do:
       {:error, {:widget_requests, [{nil, {:invalid_request, [problem("", "expected a list")]}}]}}
+
+  # The items that repeat no earlier request, nor one before them in the
+  # same list.
+  defp fresh(caller, items) do
+    {fresh, _keys} =
+      Enum.reduce(items, {[], MapSet.new()}, fn item, {fresh, keys} ->
+        if MapSet.member?(keys, item.key) or earlier(caller.id, item.key),
+          do: {fresh, MapSet.put(keys, item.key)},
+          else: {[item | fresh], MapSet.put(keys, item.key)}
+      end)
+
+    Enum.reverse(fresh)
+  end
+
+  defp batch_pace(session_id, fresh), do: check_pace(session_id, length(fresh))
+
+  @doc """
+  Records a batch from `prepare_all/2`, in the task's own process, as
+  part of the call that completes it (`Joseph.Sessions.set_status/4`).
+  A feeder's data is written now; the rest is kept for Joseph, with no
+  report of its own. Returns `{:ok, events}`, or `{:error, reason,
+  events}` when a write fails part way: the events then record only the
+  writes made before it, so nothing written goes unrecorded and no request
+  is left for Joseph from a completion that did not happen.
+  """
+  def commit_all(%Session{} = caller, batch) do
+    fresh = fresh(caller, batch)
+
+    case check_pace(caller.id, length(fresh)) do
+      :ok ->
+        Enum.reduce_while(fresh, {:ok, []}, fn item, {:ok, done} ->
+          case feed_or_keep(caller, Map.put(item, :report, false)) do
+            {:ok, payload} ->
+              {:cont, {:ok, [{payload, event(caller, payload)} | done]}}
+
+            {:error, reason} ->
+              applied = for {%{"applied" => true}, event} <- done, do: event
+              {:halt, {:error, {:widget_requests, [{item.index, reason}]}, Enum.reverse(applied)}}
+          end
+        end)
+        |> case do
+          {:ok, done} -> {:ok, done |> Enum.reverse() |> Enum.map(&elem(&1, 1))}
+          error -> error
+        end
+
+      {:error, reason} ->
+        {:error, {:widget_requests, [{nil, reason}]}, []}
+    end
+  end
+
+  defp event(caller, payload),
+    do: %{type: "widget_requested", sender: "session/" <> caller.id, payload: payload}
 
   # The count, the repeat and the record are made in the task's own
   # process, which takes one call at a time and nothing once the session
   # has closed.
-  defp record(caller, request, reason, key, opts) do
-    report? = Keyword.get(opts, :report, true)
-
+  defp record(caller, item) do
     result =
       Sessions.while_open(caller.id, fn ->
-        case earlier(caller.id, key) do
+        case earlier(caller.id, item.key) do
           %{} = payload ->
             {:error, {:earlier, payload}}
 
           nil ->
-            with :ok <- check_pace(caller.id),
-                 {:ok, payload} <- feed_or_keep(caller, request, reason, key, report?) do
-              {:ok, payload,
-               %{type: "widget_requested", sender: "session/" <> caller.id, payload: payload}}
+            with :ok <- check_pace(caller.id, 1),
+                 {:ok, payload} <- feed_or_keep(caller, Map.put(item, :report, true)) do
+              {:ok, payload, event(caller, payload)}
             end
         end
       end)
 
     case result do
-      {:ok, %{"applied" => true} = payload} ->
-        {:ok, answer(payload)}
+      {:ok, %{"applied" => true} = payload} -> {:ok, answer(payload)}
+      {:ok, payload} -> report(caller, payload)
+      {:error, {:earlier, payload}} -> repeated(caller, payload)
+      error -> error
+    end
+  end
 
-      {:ok, payload} ->
-        if report?, do: Tasks.report_widget_request(caller, reported(payload))
-        {:ok, answer(payload)}
+  # A repeat gets the first answer. A request still waiting for Joseph is
+  # reported again, which reaches a Joseph that did not get it the first
+  # time and changes nothing for one that did.
+  defp repeated(caller, payload) do
+    if payload["report"] == true and is_nil(payload["applied"]) and
+         is_nil(decided(caller.id, payload["id"])),
+       do: report(caller, payload),
+       else: {:ok, answer(payload)}
+  end
 
-      {:error, {:earlier, payload}} ->
-        {:ok, answer(payload)}
-
-      error ->
-        error
+  defp report(caller, payload) do
+    case Tasks.report_widget_request(caller, reported(payload)) do
+      :ok -> {:ok, answer(payload)}
+      {:error, _reason} -> {:error, {:not_delivered, payload["id"]}}
     end
   end
 
@@ -407,14 +561,15 @@ defmodule Joseph.Widgets.Requests do
   end
 
   # A feeder's data is written now; anything else is kept for Joseph.
-  defp feed_or_keep(caller, request, reason, key, report?) do
+  defp feed_or_keep(caller, %{request: request} = item) do
     base = %{
       "id" => new_id(caller.id),
       "widget" => request["widget"],
       "op" => request["op"],
-      "reason" => reason,
-      "key" => key,
+      "reason" => item.reason,
+      "key" => item.key,
       "summary" => summary(request),
+      "bytes" => byte_size(Jason.encode!(request)),
       "from" => from(caller)
     }
 
@@ -429,7 +584,8 @@ defmodule Joseph.Widgets.Requests do
          })}
 
       :ask ->
-        {:ok, Map.merge(base, %{"request" => request, "report" => report?})}
+        {:ok,
+         Map.merge(base, %{"request" => request, "target" => item.target, "report" => item.report})}
 
       {:error, _reason} = error ->
         error
@@ -438,15 +594,20 @@ defmodule Joseph.Widgets.Requests do
 
   defp feed(caller, %{"op" => op} = request) when op in ["set_data", "append_data"] do
     case feeder(caller) do
-      {:ok, schedule} ->
-        fed? = fn widget ->
-          if widget.fed_by == schedule, do: :ok, else: {:error, :not_fed_by}
+      {:ok, schedule, version} ->
+        # All of it again under the widgets' lock, as the write is made.
+        still? = fn widget ->
+          cond do
+            widget.fed_by != schedule -> {:error, :not_fed_by}
+            current_run(schedule, caller.id) != {:ok, version} -> {:error, :not_fed_by}
+            true -> :ok
+          end
         end
 
         case run(request,
                updated_by: "schedule #{schedule}",
                min_interval: true,
-               only_if: fed?,
+               only_if: still?,
                image_scope: {:task, caller.id}
              ) do
           {:ok, written} -> {:applied, written, schedule}
@@ -462,19 +623,30 @@ defmodule Joseph.Widgets.Requests do
   defp feed(_caller, _request), do: :ask
 
   @doc """
-  The schedule whose current run `caller` is, as `{:ok, id}`, or `:ask`.
-  Everything is read again here, not taken from `caller`: the session
-  must be an open worker that the scheduler started for that schedule,
-  the schedule must exist, start a new session each time and not be
-  paused, and the session must be its latest run.
+  The schedule whose current run `caller` is, as `{:ok, id, version}`,
+  with the version of the schedule's file, or `:ask`. Everything is read
+  again here, not taken from `caller`: the session must be an open worker
+  that the scheduler started for that schedule, the schedule must exist,
+  start a new session each time and not be paused, and the session must
+  be its latest run, started by the file as it is now.
   """
   def feeder(%Session{id: id}) do
     with %Session{kind: "worker", origin: "schedule/" <> schedule} = session <-
            Sessions.get_session(id),
          false <- Session.closed?(session),
-         %Schedule{action: "new-session", paused: false} <- Joseph.Schedules.get(schedule),
-         %State{last_session_id: ^id} <- Repo.get(State, schedule) do
-      {:ok, schedule}
+         {:ok, version} <- current_run(schedule, id) do
+      {:ok, schedule, version}
+    else
+      _ -> :ask
+    end
+  end
+
+  defp current_run(schedule, id) do
+    with %Schedule{action: "new-session", paused: false, version: version} <-
+           Joseph.Schedules.get(schedule),
+         %State{last_session_id: ^id, last_session_version: ^version} <-
+           Repo.get(State, schedule) do
+      {:ok, version}
     else
       _ -> :ask
     end
@@ -492,18 +664,29 @@ defmodule Joseph.Widgets.Requests do
     }
   end
 
+  @doc """
+  A `widget_requested` event's payload as anyone but its task's process
+  may see it, in `get_task` for one: the request's id, widget, operation,
+  summary, size and state, never its data, reason or key.
+  """
+  def public_payload(%{} = payload) do
+    payload
+    |> Map.take(["id", "widget", "op", "summary", "bytes", "applied", "version", "by", "from"])
+    |> Map.put_new_lazy("bytes", fn ->
+      if is_map(payload["request"]), do: byte_size(Jason.encode!(payload["request"]))
+    end)
+  end
+
   defp new_id(session_id),
     do: session_id <> "." <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
 
-  # A key the task gave, or one made from the request itself, so that a
-  # task repeating a call whose answer it lost records nothing new.
-  defp key(given, request, reason) when is_binary(given) and given != "" do
-    if String.length(given) <= @max_key,
-      do: "key:" <> given,
-      else: key(nil, request, reason)
-  end
+  # A key the task gave, kept only as a hash, or one made from the request
+  # itself, so that a task repeating a call whose answer it lost records
+  # nothing new.
+  defp key(given, _request, _reason) when is_binary(given),
+    do: "key:" <> Base.encode16(:crypto.hash(:sha256, given), case: :lower)
 
-  defp key(_given, request, reason) do
+  defp key(nil, request, reason) do
     digest = :crypto.hash(:sha256, canonical(%{"request" => request, "reason" => reason}))
     "hash:" <> Base.encode16(digest, case: :lower)
   end
@@ -534,7 +717,10 @@ defmodule Joseph.Widgets.Requests do
     )
   end
 
-  defp check_pace(session_id) do
+  # Whether `count` more requests fit the task's requests a minute.
+  defp check_pace(_session_id, 0), do: :ok
+
+  defp check_pace(session_id, count) do
     max = Widgets.limits()[:max_requests_per_minute]
     now = DateTime.utc_now()
     since = DateTime.add(now, -60, :second)
@@ -550,11 +736,18 @@ defmodule Joseph.Widgets.Requests do
           select: e.inserted_at
       )
 
-    if length(times) < max do
-      :ok
-    else
-      oldest = List.last(times)
-      {:error, {:rate_limited, max(60 - DateTime.diff(now, oldest), 1)}}
+    cond do
+      length(times) + count <= max ->
+        :ok
+
+      # More than a minute's worth at once can never fit.
+      count > max ->
+        {:error, {:limit, "at most #{max} requests a minute are allowed, and these are #{count}"}}
+
+      true ->
+        # The time the oldest that must go out of the minute has to wait.
+        oldest = Enum.at(times, max - count)
+        {:error, {:rate_limited, max(60 - DateTime.diff(now, oldest), 1)}}
     end
   end
 
@@ -577,8 +770,11 @@ defmodule Joseph.Widgets.Requests do
   `changes` (fields of the request's operation, which take the place of
   the task's), or `"reject"`, with an optional `reason`. Returns `{:ok,
   result}`, the first decision's result again for a repeat of it, or an
-  error: `{:no_request, id}`, `{:already_decided, decision}`, or what the
-  write gives, in which case nothing is decided and Joseph may try again.
+  error: `{:no_request, id}`, `{:already_decided, decision}`,
+  `{:widget_changed, id}` when the widget is not the one the request was
+  made for, `:conversation_ended` when Joseph's session closed first, or
+  what the write gives. On an error nothing is written or decided, and
+  Joseph may try again.
   """
   def decide(%Session{} = joseph, id, decision, changes \\ nil, reason \\ nil) do
     with :ok <- check_decision(decision, changes),
@@ -609,7 +805,7 @@ defmodule Joseph.Widgets.Requests do
   end
 
   defp decide_locked(joseph, task, payload, decision, changes, reason) do
-    case decided(task.id, payload["id"]) || applied(payload) do
+    case decided(task.id, payload["id"]) || applied(payload) || reconciled(task, payload) do
       %{"decision" => earlier} = done ->
         if earlier == past(decision),
           do: {:ok, Map.put(done["result"] || %{}, "already_decided", true)},
@@ -637,57 +833,97 @@ defmodule Joseph.Widgets.Requests do
 
   defp applied(_payload), do: nil
 
+  # A decision recorded in Joseph's log whose copy never reached the
+  # task's: the marks in the task's log say whose log to look in. It is
+  # copied now.
+  defp reconciled(task, payload) do
+    task.id
+    |> deciders(payload["id"])
+    |> Enum.find_value(fn joseph_id ->
+      case recorded(joseph_id, payload["id"]) do
+        %{"decision" => decision, "result" => result} = record ->
+          copy(task, joseph_id, payload, decision, record["reason"], result)
+          %{"decision" => decision, "result" => result}
+
+        _ ->
+          nil
+      end
+    end)
+  end
+
   defp past("apply"), do: "applied"
   defp past("edit"), do: "edited"
   defp past("reject"), do: "rejected"
 
-  defp carry_out(joseph, task, payload, "reject", _changes, reason) do
-    result = %{
-      "request" => payload["id"],
-      "widget" => payload["widget"],
-      "op" => payload["op"],
-      "decision" => "rejected"
-    }
-
-    note(joseph, task, payload, "rejected", reason, result, nil)
-    {:ok, result}
+  defp carry_out(joseph, task, payload, decision, changes, reason) do
+    with {:ok, request} <- edited(payload["request"], decision, changes),
+         {:ok, _mark} <- mark(joseph, task, payload, decision),
+         {:ok, result} <-
+           in_conversation(joseph, task, payload, request, decision, changes, reason) do
+      copy(task, joseph.id, payload, result["decision"], reason, result)
+      {:ok, result}
+    end
   end
 
-  defp carry_out(joseph, task, payload, decision, changes, reason) do
-    stored = payload["request"]
+  # The write and its record in Joseph's log, made together in Joseph's
+  # session process, and only while that conversation is open.
+  defp in_conversation(joseph, task, payload, request, decision, changes, reason) do
+    result =
+      Sessions.while_open(joseph.id, fn ->
+        with {:ok, result} <- write(task, payload, request, decision, changes) do
+          {:ok, result, record_event(joseph, task, payload, reason, result)}
+        end
+      end)
 
-    with {:ok, request} <- edited(stored, decision, changes),
-         {:ok, written} <-
-           run(request,
-             requested_by: requester(task),
-             updated_by: "Joseph, for #{payload["from"]}",
-             min_interval: true,
-             image_scope: {:task, task.id}
+    case result do
+      {:error, :closed} -> {:error, :conversation_ended}
+      other -> other
+    end
+  end
+
+  defp write(_task, payload, _request, "reject", _changes) do
+    {:ok,
+     %{
+       "request" => payload["id"],
+       "widget" => payload["widget"],
+       "op" => payload["op"],
+       "decision" => "rejected"
+     }}
+  end
+
+  defp write(task, payload, request, decision, changes) do
+    identity = if payload["target"], do: [identity: payload["target"]], else: []
+
+    with {:ok, written} <-
+           run(
+             request,
+             [
+               requested_by: requester(task),
+               updated_by: "Joseph, for #{payload["from"]}",
+               min_interval: true,
+               image_scope: {:task, task.id}
+             ] ++ identity
            ) do
-      version = version(written)
-
-      result =
-        %{
-          "request" => payload["id"],
-          "widget" => payload["widget"],
-          "op" => payload["op"],
-          "decision" => past(decision),
-          "version" => version
-        }
-        |> then(fn r ->
-          if decision == "edit", do: Map.put(r, "edited", Enum.sort(Map.keys(changes))), else: r
-        end)
-        |> then(fn r ->
-          if payload["op"] == "delete", do: Map.put(r, "moved_to", written), else: r
-        end)
-
-      note(joseph, task, payload, past(decision), reason, result, version)
-      {:ok, result}
+      {:ok,
+       %{
+         "request" => payload["id"],
+         "widget" => payload["widget"],
+         "op" => payload["op"],
+         "decision" => past(decision),
+         "version" => version(written)
+       }
+       |> then(fn r ->
+         if decision == "edit", do: Map.put(r, "edited", Enum.sort(Map.keys(changes))), else: r
+       end)
+       |> then(fn r ->
+         if payload["op"] == "delete", do: Map.put(r, "moved_to", written), else: r
+       end)}
     end
   end
 
   # The request with Joseph's edits, checked again as a whole. The widget
   # and the operation stay the task's.
+  defp edited(_stored, "reject", _changes), do: {:ok, nil}
   defp edited(stored, "apply", _changes), do: {:ok, stored}
 
   defp edited(stored, "edit", changes) do
@@ -713,31 +949,30 @@ defmodule Joseph.Widgets.Requests do
   defp requester(%Session{origin: "schedule/" <> _ = origin}), do: origin
   defp requester(%Session{id: id}), do: "session/" <> id
 
-  # The decision goes in the task's log, where it is looked up, and in
-  # Joseph's: a `widget_changed` event for a change, as for Joseph's own
-  # writes, and a `widget_request_decided` event for a rejection. Neither
-  # holds the data.
-  defp note(joseph, task, payload, decision, reason, result, version) do
+  # Before anything is written, the task's log says that Joseph's session
+  # is deciding the request, so that its record can be found from there.
+  defp mark(joseph, task, payload, decision) do
     Sessions.append_event(task.id, %{
-      type: "widget_request_decided",
+      type: "widget_request_deciding",
       sender: "session/" <> joseph.id,
-      payload: %{
-        request: payload["id"],
-        widget: payload["widget"],
-        op: payload["op"],
-        decision: decision,
-        reason: reason,
-        version: version,
-        result: result
-      }
+      payload: %{request: payload["id"], decision: decision, joseph: joseph.id}
     })
+  end
+
+  # The record in Joseph's log: a `widget_changed` event for a change, as
+  # for Joseph's own writes, and a `widget_request_decided` event for a
+  # rejection. Neither holds the data.
+  defp record_event(joseph, task, payload, reason, result) do
+    decision = result["decision"]
 
     {type, extra} =
       if decision == "rejected",
-        do: {"widget_request_decided", %{decision: decision, reason: reason}},
-        else: {"widget_changed", %{decision: decision, version: version, result: result}}
+        do: {"widget_request_decided", %{decision: decision, reason: reason, result: result}},
+        else:
+          {"widget_changed",
+           %{decision: decision, reason: reason, version: result["version"], result: result}}
 
-    Sessions.append_event(joseph.id, %{
+    %{
       type: type,
       sender: "session/" <> joseph.id,
       payload:
@@ -747,6 +982,24 @@ defmodule Joseph.Widgets.Requests do
           request: payload["id"],
           task: task.id
         })
+    }
+  end
+
+  # The copy in the task's log, where decisions are looked up. Should it
+  # fail, the mark leads to Joseph's record, and it is copied then.
+  defp copy(task, joseph_id, payload, decision, reason, result) do
+    Sessions.append_event(task.id, %{
+      type: "widget_request_decided",
+      sender: "session/" <> joseph_id,
+      payload: %{
+        request: payload["id"],
+        widget: payload["widget"],
+        op: payload["op"],
+        decision: decision,
+        reason: reason,
+        version: result["version"],
+        result: result
+      }
     })
   end
 
@@ -776,6 +1029,32 @@ defmodule Joseph.Widgets.Requests do
       from e in Event,
         where:
           e.session_id == ^session_id and e.type == "widget_request_decided" and
+            fragment("json_extract(?, '$.request') = ?", e.payload, ^id),
+        order_by: [desc: e.seq],
+        limit: 1,
+        select: e.payload
+    )
+  end
+
+  # The sessions of Joseph's that began deciding the request.
+  defp deciders(session_id, id) do
+    Repo.all(
+      from e in Event,
+        where:
+          e.session_id == ^session_id and e.type == "widget_request_deciding" and
+            fragment("json_extract(?, '$.request') = ?", e.payload, ^id),
+        order_by: [desc: e.seq],
+        select: fragment("json_extract(?, '$.joseph')", e.payload)
+    )
+    |> Enum.uniq()
+  end
+
+  defp recorded(joseph_id, id) do
+    Repo.one(
+      from e in Event,
+        where:
+          e.session_id == ^joseph_id and
+            e.type in ["widget_changed", "widget_request_decided"] and
             fragment("json_extract(?, '$.request') = ?", e.payload, ^id),
         order_by: [desc: e.seq],
         limit: 1,

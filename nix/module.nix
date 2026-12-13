@@ -323,9 +323,9 @@ in
         default = "/var/lib/joseph/vault";
         description = ''
           The vault: what is worth keeping (named workspaces, artefacts,
-          schedules, Joseph's memory, and dictation's glossary and the
-          words it has learned), each kind in a folder of its own. Point a sync
-          or backup tool at it.
+          schedules, Joseph's memory, widgets, and dictation's glossary and
+          the words it has learned), each kind in a folder of its own. Point
+          a sync or backup tool at it.
         '';
       };
       config = mkOption {
@@ -555,8 +555,9 @@ in
           How Copilot workers run. `allow-tools` lets them use every tool and
           address without asking, and asks before they reach a file outside
           their working directory, the system's temporary folder, their
-          files folder, the folders of the files attached to their messages
-          and, in a linked git worktree, the worktree's own git folder. These
+          files folder, the folders of the files attached to the messages
+          they have been given and, in a linked git worktree, the
+          worktree's own git folder. These
           are Copilot's checks of the paths a tool names, not a sandbox: a
           shell command can still reach what the server's user can.
           `allow-all` asks about
@@ -793,7 +794,8 @@ in
         attached to a message; and `JOSEPH_WIDGETS_MAX_COUNT` (100),
         `JOSEPH_WIDGETS_MAX_SERIES_MB` (1), `JOSEPH_WIDGETS_MAX_WIDGET_MB`
         (8) and `JOSEPH_WIDGETS_MAX_TOTAL_MB` (200), the limits on
-        widgets.
+        widgets; and `JOSEPH_USAGE` (`0` turns plan usage off) and the
+        `JOSEPH_USAGE_*` timings in minutes. docs/setup.md lists them all.
       '';
     };
   };

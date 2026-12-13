@@ -657,6 +657,73 @@ defmodule Joseph.HistoryTest do
       assert {:ok, %{hits: [_], complete: true}} = History.search("written")
     end
 
+    test "cannot vouch for an older conversation that wrote while a newer one was open", %{
+      session: first
+    } do
+      # An older release could leave two conversations open at once. The
+      # second wrote, then the first, which was still open, and both ended.
+      second =
+        Repo.insert!(%Joseph.Sessions.Session{
+          kind: "coordinator",
+          name: "coordinator",
+          origin: "server",
+          harness: "claude-code",
+          status: "idle",
+          conversation: 2
+        })
+
+      # Written straight to the logs, so the first's process starts afresh.
+      :ok = GenServer.stop(Sessions.Server.via(first.id), :shutdown)
+      now = DateTime.utc_now()
+      late_event(second, "user_notified", %{"message" => "needle in the second"}, now)
+
+      late_event(
+        first,
+        "user_notified",
+        %{"message" => "needle in the first, written later"},
+        DateTime.add(now, 1, :second)
+      )
+
+      {:ok, _} = Sessions.cancel(first.id)
+      {:ok, _} = Sessions.cancel(second.id)
+
+      # Neither message came after its own conversation ended, but the
+      # first's came after the second began, so its place is not known.
+      assert {:ok,
+              %{hits: [%{conversation: 2}], complete: false, unsearched: [1], misplaced: [1]}} =
+               History.search("needle", limit: 1)
+
+      # A conversation that did not overlap the next is vouched for.
+      assert {:ok, %{hits: [_], complete: true}} = History.search("second")
+    end
+
+    test "reads late messages within the budget, and counts them", %{session: first} do
+      say(first, "needle in the first")
+      second = reset()
+      say(second, "needle in the second")
+      say(second, "needle again in the second")
+
+      # The two hits it wants are in the second conversation.
+      assert {:ok, %{hits: [_], complete: true, scanned: base}} =
+               History.search("needle", limit: 1)
+
+      # An older release let the first take messages after it ended.
+      later = DateTime.add(DateTime.utc_now(), 5, :second)
+      for n <- 1..30, do: late_event(first, "user_notified", %{"message" => "Hay #{n}"}, later)
+
+      # Those are read, and counted, to know that none of them is a hit.
+      assert {:ok, %{hits: [_], complete: true, scanned: scanned}} =
+               History.search("needle", limit: 1)
+
+      assert scanned >= base + 30
+
+      # A budget that runs out before the end of them says so.
+      assert {:ok, %{complete: false, unsearched: [1], misplaced: [], scanned: scanned}} =
+               History.search("needle", limit: 1, scan_events: base + 10)
+
+      assert scanned <= base + 10
+    end
+
     test "stops as soon as it has the hits it wants", %{session: session} do
       for n <- 1..300, do: say(session, "needle #{n}")
 
