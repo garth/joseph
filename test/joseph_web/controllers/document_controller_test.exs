@@ -105,6 +105,28 @@ defmodule JosephWeb.DocumentControllerTest do
     refute Map.has_key?(body, "html")
   end
 
+  test "a document whose HTML would be too large is offered as it is", %{
+    conn: conn,
+    session: session,
+    dir: dir
+  } do
+    previous = Application.get_env(:joseph, :documents)
+    Application.put_env(:joseph, :documents, max_html_bytes: 50_000)
+    on_exit(fn -> Application.put_env(:joseph, :documents, previous) end)
+
+    # A few kilobytes of text that would render into megabytes.
+    long = String.duplicate("x", 5_000)
+    text = String.duplicate("[a][r] ", 500) <> "\n\n[r]: https://example.com/#{long}\n"
+    File.write!(Path.join(dir, "refs.md"), text)
+
+    body = conn |> get("/documents/#{session.id}/refs.md") |> json_response(413)
+
+    assert body["error"] == "too_large"
+    assert body["rendered"] == true
+    assert body["raw"] == "/files/#{session.id}/refs.md"
+    refute Map.has_key?(body, "html")
+  end
+
   test "a file that is not text says so", %{conn: conn, session: session, dir: dir} do
     File.write!(Path.join(dir, "binary.md"), <<0xFF, 0xFE, 0x00, 0x01>>)
     body = conn |> get("/documents/#{session.id}/binary.md") |> json_response(422)

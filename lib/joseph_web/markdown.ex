@@ -32,15 +32,34 @@ defmodule JosephWeb.Markdown do
   # that a heading can never take the id of something in the app.
   @anchor "md-"
 
-  @doc "Renders `text` as HTML, marked safe for a template."
-  def to_html(text) when is_binary(text) do
-    html =
-      case EarmarkParser.as_ast(text, gfm: true, breaks: true) do
-        {:ok, ast, _messages} -> render(ast, %{})
-        {:error, ast, _messages} -> render(ast, %{})
-      end
+  # The key of a render's budget in the process dictionary (`within/2`).
+  @budget {__MODULE__, :budget}
 
-    {:safe, html}
+  # How much a render may write from the text, in bytes, before it stops.
+  # A reference link names its address once and may use it any number of
+  # times, so a short text could otherwise come out as gigabytes. The
+  # budget is counted as the text and addresses are written, so a render
+  # stops as soon as it is spent. What a render adds round them (the tags)
+  # grows with the number of elements, which the size of the text bounds.
+  @message_budget 2_000_000
+
+  @doc """
+  Renders `text` as HTML, marked safe for a template. A text that would
+  come out too large is shown as it was written.
+  """
+  def to_html(text) when is_binary(text) do
+    rendered =
+      within(@message_budget, fn ->
+        case EarmarkParser.as_ast(text, gfm: true, breaks: true) do
+          {:ok, ast, _messages} -> render(ast, %{})
+          {:error, ast, _messages} -> render(ast, %{})
+        end
+      end)
+
+    case rendered do
+      {:ok, html} -> {:safe, html}
+      :too_large -> {:safe, ["<p>", escape(text), "</p>"]}
+    end
   rescue
     # A text the parser cannot take is shown as it is.
     _error -> {:safe, ["<p>", escape(text), "</p>"]}
@@ -51,30 +70,59 @@ defmodule JosephWeb.Markdown do
   @doc """
   Renders a Markdown document from a task's files area, whose address on
   this server is `path` (`/files/<session id>/<path>`, encoded as in a
-  link). Gives `%{html: html, title: title}`, with `title` the text of the
-  first heading, or nil when there is none.
+  link). Gives `{:ok, %{html: html, title: title}}`, with `title` the text
+  of the first heading, or nil when there is none, or `{:error,
+  :too_large}` when the HTML would be over `max_bytes` (four megabytes
+  unless given). The render stops as soon as it is over.
 
   A relative link or picture is taken from the document's folder and kept
   only while it stays in the same task's files. A link to a heading of the
   document itself (`#heading`, or the document's own name with one) goes to
   that heading's anchor.
   """
-  def document(text, path) when is_binary(text) and is_binary(path) do
-    ast =
-      case EarmarkParser.as_ast(text, gfm: true, breaks: false) do
-        {:ok, ast, _messages} -> ast
-        {:error, ast, _messages} -> ast
-      end
+  def document(text, path, max_bytes \\ 4 * 1024 * 1024)
+      when is_binary(text) and is_binary(path) and is_integer(max_bytes) do
+    rendered =
+      within(max_bytes, fn ->
+        ast =
+          case EarmarkParser.as_ast(text, gfm: true, breaks: false) do
+            {:ok, ast, _messages} -> ast
+            {:error, ast, _messages} -> ast
+          end
 
-    {ast, _seen} = anchor_headings(ast, %{})
-    context = %{doc: where(path)}
+        {ast, _seen} = anchor_headings(ast, %{})
+        context = %{doc: where(path)}
+        %{html: render(ast, context), title: first_heading(ast)}
+      end)
 
-    %{
-      html: ast |> render(context) |> IO.iodata_to_binary(),
-      title: first_heading(ast)
-    }
+    with {:ok, %{html: html} = document} <- rendered,
+         true <- IO.iodata_length(html) <= max_bytes do
+      {:ok, %{document | html: IO.iodata_to_binary(html)}}
+    else
+      _ -> {:error, :too_large}
+    end
   rescue
-    _error -> %{html: IO.iodata_to_binary(["<pre>", escape(text), "</pre>"]), title: nil}
+    _error ->
+      html = IO.iodata_to_binary(["<pre>", escape(text), "</pre>"])
+
+      if byte_size(html) <= max_bytes,
+        do: {:ok, %{html: html, title: nil}},
+        else: {:error, :too_large}
+  end
+
+  # Runs a render with `bytes` to spend on what it writes from the text
+  # (`escape/1` counts it): `{:ok, result}`, or `:too_large` once it is
+  # spent.
+  defp within(bytes, render) do
+    previous = Process.put(@budget, bytes)
+
+    try do
+      {:ok, render.()}
+    catch
+      :throw, {@budget, :spent} -> :too_large
+    after
+      if previous == nil, do: Process.delete(@budget), else: Process.put(@budget, previous)
+    end
   end
 
   # Where a document is: its names, its task's session ID and its folder
@@ -472,5 +520,21 @@ defmodule JosephWeb.Markdown do
     end
   end
 
-  defp escape(text), do: text |> Phoenix.HTML.html_escape() |> Phoenix.HTML.safe_to_string()
+  # Everything a render writes from the text goes through here, so this is
+  # where its budget is counted. The text is never shorter escaped, so one
+  # too long is refused before it is escaped.
+  defp escape(text) do
+    spend(byte_size(text))
+    escaped = text |> Phoenix.HTML.html_escape() |> Phoenix.HTML.safe_to_string()
+    spend(byte_size(escaped) - byte_size(text))
+    escaped
+  end
+
+  defp spend(bytes) do
+    case Process.get(@budget) do
+      nil -> :ok
+      left when left >= bytes -> Process.put(@budget, left - bytes)
+      _left -> throw({@budget, :spent})
+    end
+  end
 end

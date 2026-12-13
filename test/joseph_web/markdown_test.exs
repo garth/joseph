@@ -248,7 +248,10 @@ defmodule JosephWeb.MarkdownTest do
     @id "0b0c4f0e-6a56-4f0e-9d0c-3d1f8a1b2c3d"
     @path "/files/#{@id}/plans/plan.md"
 
-    defp doc(text), do: Markdown.document(text, @path)
+    defp doc(text) do
+      {:ok, document} = Markdown.document(text, @path)
+      document
+    end
 
     test "is rendered with its first heading as the title" do
       %{html: html, title: title} =
@@ -354,6 +357,42 @@ defmodule JosephWeb.MarkdownTest do
       refute html =~ "<script"
       refute html =~ "<img"
       refute html =~ ~s(onerror=")
+    end
+  end
+
+  describe "a reference link used many times" do
+    @id "0b0c4f0e-6a56-4f0e-9d0c-3d1f8a1b2c3d"
+
+    # About 22 KB of text whose links name a 10 KB address 2,000 times:
+    # tens of megabytes of HTML if nothing stops it.
+    defp bomb(definition) do
+      String.duplicate("![a][r] [b][r]\n", 1_000) <> "\n[r]: " <> definition <> "\n"
+    end
+
+    test "stops a document's render when the HTML would be too large" do
+      long = String.duplicate("x", 10_000)
+
+      for definition <- ["/files/#{@id}/#{long}.png", "https://example.com/#{long}"] do
+        assert {:error, :too_large} = Markdown.document(bomb(definition), "/files/#{@id}/a.md")
+      end
+
+      # Within the budget it renders.
+      assert {:ok, %{html: html}} =
+               Markdown.document(bomb("https://example.com/x"), "/files/#{@id}/a.md")
+
+      assert html =~ ~s(<a href="https://example.com/x")
+
+      assert {:error, :too_large} =
+               Markdown.document(bomb("https://example.com/x"), "/files/#{@id}/a.md", 10_000)
+    end
+
+    test "shows a message as it was written when its HTML would be too large" do
+      text = bomb("https://example.com/" <> String.duplicate("x", 10_000))
+      out = html(text)
+
+      refute out =~ "<a "
+      assert out =~ "[r]: https://example.com/xxx"
+      assert byte_size(out) < 2 * byte_size(text)
     end
   end
 
