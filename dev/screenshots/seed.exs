@@ -364,6 +364,18 @@ past.(day + 400, day, [
    %{projects: ["website"]}}
 ])
 
+# run.sh paging: sixty finished tasks newer than the one that waits for
+# an answer, so that it sits on a later page of the list.
+if System.get_env("SEED_PAGING") do
+  for n <- 1..60 do
+    if rem(n, 15) == 0 do
+      task.("Demo task #{n}", "running", nil, 29 - n * 0.4, nil, %{})
+    else
+      task.("Demo task #{n}", "completed", nil, 29 - n * 0.4, 28.9 - n * 0.4, %{})
+    end
+  end
+end
+
 File.write!(Path.join(run_dir, "ids.env"), """
 COORDINATOR_ID=#{coord_id}
 PRICING_ID=#{pricing}
@@ -786,6 +798,152 @@ if System.get_env("WIDGETS_CHARTS") do
       series: %{"deep" => night.(1.4, 0.3, 0), "rem" => night.(1.7, 0.35, 1), "light" => night.(3.9, 0.5, 2)},
       by: "schedule sleep-refresh"
     )
+end
+
+# For `run.sh images`: widgets that show pictures, drawn here as PNGs (a
+# made-up landscape and a made-up rain map), so that nothing is fetched.
+if System.get_env("WIDGETS_IMAGES") do
+  chunk = fn type, data ->
+    <<byte_size(data)::32>> <> type <> data <> <<:erlang.crc32(type <> data)::32>>
+  end
+
+  png = fn width, height, pixel ->
+    rows =
+      for y <- 0..(height - 1), into: <<>> do
+        <<0>> <>
+          for(x <- 0..(width - 1), into: <<>>, do: (fn {r, g, b} -> <<r, g, b>> end).(pixel.(x, y)))
+      end
+
+    <<0x89, "PNG\r\n", 0x1A, "\n">> <>
+      chunk.("IHDR", <<width::32, height::32, 8, 2, 0, 0, 0>>) <>
+      chunk.("IDAT", :zlib.compress(rows)) <> chunk.("IEND", "")
+  end
+
+  mix = fn {r1, g1, b1}, {r2, g2, b2}, t ->
+    t = min(max(t, 0.0), 1.0)
+    {round(r1 + (r2 - r1) * t), round(g1 + (g2 - g1) * t), round(b1 + (b2 - b1) * t)}
+  end
+
+  # Hills under an evening sky, with a low sun.
+  landscape =
+    png.(480, 320, fn x, y ->
+      far = 190 + 22 * :math.sin(x / 47) + 9 * :math.sin(x / 13)
+      near = 238 + 28 * :math.sin(x / 71 + 1.7) + 6 * :math.sin(x / 19)
+      sun = :math.sqrt(:math.pow(x - 340, 2) + :math.pow(y - 150, 2))
+
+      cond do
+        y > near -> mix.({76, 122, 72}, {38, 70, 44}, (y - near) / 80)
+        y > far -> mix.({124, 142, 168}, {92, 118, 132}, (y - far) / 60)
+        sun < 26 -> {255, 222, 160}
+        sun < 34 -> mix.({255, 214, 150}, {246, 176, 128}, (sun - 26) / 8)
+        true -> mix.({58, 92, 168}, {246, 176, 128}, y / 200)
+      end
+    end)
+
+  # A made-up rain map: a pale land, a coast and bands of rain.
+  radar =
+    png.(320, 320, fn x, y ->
+      coast = 80 + 30 * :math.sin(y / 40)
+      rain = :math.sin((x + y) / 28) + :math.sin((x - 2 * y) / 45)
+
+      base = if x < coast, do: {196, 222, 236}, else: {226, 232, 214}
+
+      cond do
+        rain > 1.5 -> {38, 72, 170}
+        rain > 1.1 -> {72, 120, 210}
+        rain > 0.8 -> mix.(base, {128, 170, 230}, 0.7)
+        true -> base
+      end
+    end)
+
+  {:ok, _} =
+    Widgets.create(
+      "garden-view",
+      %{
+        "title" => "Garden camera",
+        "icon" => "hero-camera",
+        "size" => "full",
+        "data" => %{"values" => %{"taken" => "instant"}},
+        "body" => %{
+          "type" => "stack",
+          "children" => [
+            %{
+              "type" => "image",
+              "source" => "view.png",
+              "alt" => "Hills under an evening sky, with the sun low on the right",
+              "caption" => "The view from the back of the garden"
+            },
+            %{
+              "type" => "timestamp",
+              "label" => "Taken",
+              "value" => %{"$value" => "taken"},
+              "style" => "relative"
+            }
+          ]
+        }
+      },
+      by: "joseph",
+      notes: "A made-up picture for the screenshots."
+    )
+
+  Widgets.set_data("garden-view", %{"taken" => later.(-35) |> DateTime.to_iso8601()},
+    images: %{"view.png" => {:bytes, landscape}},
+    by: "schedule garden-camera"
+  )
+
+  {:ok, _} =
+    Widgets.create(
+      "rain-radar",
+      %{
+        "title" => "Rain radar",
+        "icon" => "hero-cloud",
+        "data" => %{"values" => %{"radar" => "string", "state" => "string"}},
+        "body" => %{
+          "type" => "stack",
+          "children" => [
+            %{
+              "type" => "image",
+              "source" => %{"$value" => "radar"},
+              "alt" => "Rain map of the coast, with bands of heavy rain to the east",
+              "caption" => "Darker blue is heavier rain",
+              "aspect" => "1:1",
+              "fit" => "cover"
+            },
+            %{
+              "type" => "status",
+              "label" => "Now",
+              "value" => %{"$value" => "state"},
+              "tones" => %{"dry" => "ok", "showers" => "warn", "heavy rain" => "bad"}
+            }
+          ]
+        }
+      },
+      by: "joseph"
+    )
+
+  Widgets.set_data("rain-radar", %{"radar" => "latest.png", "state" => "showers"},
+    images: %{"latest.png" => {:bytes, radar}},
+    by: "schedule rain-radar"
+  )
+
+  {:ok, _} =
+    Widgets.create(
+      "rain-later",
+      %{
+        "title" => "Rain at six",
+        "icon" => "hero-cloud",
+        "data" => %{"values" => %{"radar" => "string"}},
+        "body" => %{
+          "type" => "image",
+          "source" => %{"$value" => "radar"},
+          "alt" => "Rain map for six o'clock",
+          "height" => "s"
+        }
+      },
+      by: "joseph"
+    )
+
+  {:ok, _} = Widgets.arrange([{:order, ["garden-view", "rain-radar", "rain-later"]}], by: "user")
 end
 
 # Seen, so that the README's pictures have no dot on the widgets button.
