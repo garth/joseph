@@ -39,6 +39,7 @@ import {UsagePanel} from "./usage_panel"
 import {TopicPicker} from "./topic_picker"
 import {WidgetsArrange, WidgetsPanel, WidgetTime} from "./widgets"
 import {watchAndroid} from "./android"
+import {keepAwake} from "./wake_lock"
 import {cardFocusTarget} from "./card_focus"
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
@@ -107,6 +108,7 @@ window.addEventListener("phx:tasks:acted", ({detail}) => {
 // Keep every page above the on-screen keyboard.
 watchViewport()
 watchAndroid()
+keepAwake()
 
 // The service worker shows notifications and makes Joseph installable.
 window.addEventListener("load", () => registerServiceWorker())
