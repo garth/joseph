@@ -39,7 +39,10 @@ defmodule Joseph.Topics.Classifier do
   import Ecto.Query
 
   @min_words 4
-  @timeout 5_000
+  # Measured on 13 December 2026 against joseph-llm (Qwen3.5-4B) on the
+  # Radeon 680M: about 6 s for an answer. The guess is late by design, so
+  # it may take its time.
+  @timeout 15_000
 
   @doc "The fewest words a message needs to be guessed at."
   def min_words, do: @min_words
@@ -92,10 +95,12 @@ defmodule Joseph.Topics.Classifier do
          false <- guessed?(session_id, event.seq),
          text = event.payload["text"] || event.payload["body"],
          true <- enough_words?(text),
-         names = Enum.map(Topics.list(session_id), & &1.name),
-         true <- names != [],
+         topics = Topics.list(session_id),
+         true <- topics != [],
+         names = Enum.map(topics, & &1.name),
          in_view = event.payload["topic"],
-         {by, {topics, sure}} <- guess(text, names, in_view, recent(session_id, event.seq)),
+         {by, {topics, sure}} <-
+           guess(text, names, in_view, latest(session_id, topics, event.seq)),
          {:ok, written} <-
            Sessions.append_event(session_id, %{
              type: "topic_guessed",
@@ -134,27 +139,31 @@ defmodule Joseph.Topics.Classifier do
     )
   end
 
-  # The two messages before this one, for the model's sake.
-  defp recent(session_id, seq) do
-    Repo.all(
-      from e in Event,
-        where:
-          e.session_id == ^session_id and e.seq < ^seq and
-            (e.type == "user_notified" or (e.type == "input_queued" and e.sender == "user")),
-        order_by: [desc: e.seq],
-        limit: 2,
-        select: e.payload
-    )
-    |> Enum.reverse()
-    |> Enum.map(&(&1["message"] || &1["text"] || &1["body"] || ""))
-    |> Enum.map(&String.slice(&1, 0, 300))
+  # The start of the latest message under each topic before this one, by
+  # name, which tells the model what the topic is about: a name alone was
+  # too little for it, and it answered none to most messages.
+  defp latest(session_id, topics, seq) do
+    seqs = for %{last_seq: last} <- topics, is_integer(last), last != seq, do: last
+
+    texts =
+      Repo.all(
+        from e in Event,
+          where: e.session_id == ^session_id and e.seq in ^seqs,
+          select: {e.seq, e.payload}
+      )
+      |> Map.new(fn {seq, payload} ->
+        text = payload["message"] || payload["text"] || payload["body"] || ""
+        {seq, text |> String.split() |> Enum.join(" ") |> String.slice(0, 160)}
+      end)
+
+    Map.new(topics, &{&1.name, Map.get(texts, &1.last_seq, "")})
   end
 
   # `{by, {topics, sure}}`, or nil when there is no guess.
-  defp guess(text, names, in_view, recent) do
+  defp guess(text, names, in_view, latest) do
     case backend() do
       "local" ->
-        case local(text, names, in_view, recent) do
+        case local(text, names, in_view, latest) do
           {:ok, guess} ->
             {"local", guess}
 
@@ -194,19 +203,20 @@ defmodule Joseph.Topics.Classifier do
     |> String.trim()
   end
 
-  @system "You sort the messages of a conversation into its topics. Given the conversation's " <>
-            "topics, the topic the user is reading if any, the last two messages and the user's " <>
-            "new message, choose the topic the new message belongs to, or none when it starts " <>
-            "something none of the topics covers. A short reply that carries on the topic being " <>
-            "read belongs to it. Set sure to false when you cannot tell. " <>
-            ~s(Reply with JSON only: {"topic": "<name or none>", "sure": true or false}.)
+  @system "Classify a chat message into one of the listed topics. Each topic has a name and " <>
+            "the last thing said about it. Answer with the topic the message is about. Answer " <>
+            "none only if the message is clearly about something no topic covers. If the " <>
+            "message is a short reply with no subject of its own, answer the topic being read. " <>
+            "sure is true when the message plainly matches. Reply with JSON only."
 
-  defp local(text, names, in_view, recent) do
+  @doc false
+  # Public for trying the prompt by hand against a real model.
+  def local(text, names, in_view, latest) do
     user =
-      "Topics: #{Enum.map_join(names, "; ", &~s("#{&1}"))}\n" <>
-        "Topic being read: #{if(in_view, do: ~s("#{in_view}"), else: "none, all topics are shown")}\n" <>
-        "Last messages: #{Enum.map_join(recent, " / ", &~s("#{&1}"))}\n" <>
-        "New message: #{String.slice(text, 0, 1_000)}"
+      "Topics:\n" <>
+        Enum.map_join(names, "\n", &"- #{&1}: #{Map.get(latest, &1, "")}") <>
+        "\nTopic being read: #{in_view || "none"}\n" <>
+        "Message: #{String.slice(text, 0, 1_000)}"
 
     schema = %{
       type: "object",
