@@ -1971,6 +1971,7 @@ defmodule JosephWeb.DashboardLive do
     # The messages an event files under topics are drawn again first, so
     # that a question the view now shows comes before its answer.
     socket = refile(socket, id, refiled(event))
+    socket = renamed(socket, event)
 
     # While filtered, a message about something else is counted and not
     # shown.
@@ -1987,9 +1988,15 @@ defmodule JosephWeb.DashboardLive do
       end
 
     socket =
-      if event.type in ["user_notified", "topics_set", "reacted_to_user", "input_queued"],
-        do: load_topics(socket),
-        else: socket
+      if event.type in [
+           "user_notified",
+           "topics_set",
+           "reacted_to_user",
+           "input_queued",
+           "topic_renamed"
+         ],
+         do: load_topics(socket),
+         else: socket
 
     socket = drift_check(socket, id, event)
 
@@ -1999,6 +2006,36 @@ defmodule JosephWeb.DashboardLive do
   end
 
   defp coordinator_event(socket, _event), do: socket
+
+  # A renamed or merged topic changes the filter in view: its name, or its
+  # place when it merged into another, and the messages it shows.
+  defp renamed(
+         %{assigns: %{coordinator: %Session{id: id}, topic: topic}} = socket,
+         %{type: "topic_renamed", payload: payload}
+       )
+       when topic != nil do
+    current =
+      Topics.get(id, topic.id) ||
+        Enum.find(Topics.list(id), &(Topics.key(&1.name) == Topics.key(payload["to"] || "")))
+
+    socket =
+      case current do
+        nil -> assign(socket, :topic, nil)
+        %{id: new_id, name: name} -> assign(socket, :topic, %{id: new_id, name: name})
+      end
+
+    socket = load_coordinator(socket)
+
+    if current != nil and current.id == topic.id do
+      socket
+    else
+      %{page: page, show_archived?: archived?, search: search} = socket.assigns
+      filter = if current, do: {:topic, current.id}
+      push_patch(socket, to: tasks_path(page, archived?, search, filter), replace: true)
+    end
+  end
+
+  defp renamed(socket, _event), do: socket
 
   # A reaction changes a message that is already in the conversation, so
   # that message is drawn again where it stands, with the topics the
