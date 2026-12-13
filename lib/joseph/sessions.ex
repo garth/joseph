@@ -298,10 +298,21 @@ defmodule Joseph.Sessions do
   while the session has inputs that are `queued` or `sent`. Those inputs
   are returned for the caller to show to the agent and become `delivered`,
   so the next attempt succeeds unless more have arrived.
+
+  `before`, a function, runs in the session's process once the move is
+  sure to be allowed and just before it is made, for work that must
+  happen only with it, such as the widget requests of `complete_task`
+  (`Joseph.Widgets.Requests.commit_all/2`). It returns `{:ok, events}`,
+  which are written with the change of status, or `{:error, reason,
+  events}`, when the events are written alone, the status stays as it was
+  and the answer is `{:error, reason}`.
   """
-  def set_status(session_id, status, meta \\ %{}) do
-    call(session_id, {:set_status, status, meta})
-  end
+  def set_status(session_id, status, meta \\ %{}, before \\ nil)
+
+  def set_status(session_id, status, meta, nil), do: call(session_id, {:set_status, status, meta})
+
+  def set_status(session_id, status, meta, before) when is_function(before, 0),
+    do: call(session_id, {:set_status, status, meta, before}, 15_000)
 
   @doc """
   Records `url` as the session's pull request, with a `pr_recorded` event.
