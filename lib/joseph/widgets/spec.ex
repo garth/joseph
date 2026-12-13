@@ -25,6 +25,8 @@ defmodule Joseph.Widgets.Spec do
   `size` filled in.
   """
 
+  alias Joseph.Widgets.Bucket
+
   @value_types ~w(number string boolean instant markdown)
   @tones ~w(ok warn bad info neutral)
   @formats ~w(number integer percent duration bytes currency)
@@ -83,6 +85,8 @@ defmodule Joseph.Widgets.Spec do
   #                        "points": true | false}]
   #   :references        [{"value": number, "label": text}]
   #   :axis              {"min": number, "max": number, "unit": text}
+  #   :bucket            {"every": a duration, "op": one of Bucket.ops/0}; see
+  #                      Joseph.Widgets.Bucket
   @label {:text, 60}
   @unit {:text, 16}
 
@@ -131,7 +135,8 @@ defmodule Joseph.Widgets.Spec do
           "last to in the last tone, which may leave to out. Without segments the whole " <>
           "filled part takes the tone of the highest threshold reached, or over past max. " <>
           "A value past max stretches the bar, up to twice max, with a tick at max, so " <>
-          "that how far over it is shows.",
+          "that how far over it is shows. style ring draws it as a circle and gauge as an " <>
+          "open arc, with the same sections, marks and words; the bar is the default.",
       # Fields that cannot be given together, with the reason.
       conflicts: [
         {"segments", "thresholds", "segments colour the bar by section, so thresholds go"},
@@ -146,6 +151,7 @@ defmodule Joseph.Widgets.Spec do
         "currency" => :currency,
         "unit" => @unit,
         "show" => {:enum, ~w(value percent remaining)},
+        "style" => {:enum, ~w(bar ring gauge)},
         "over" => {:enum, @tones},
         "thresholds" => :thresholds,
         "marks" => :marks,
@@ -183,6 +189,7 @@ defmodule Joseph.Widgets.Spec do
         "series" => :series,
         "label" => @label,
         "window" => :duration,
+        "bucket" => :bucket,
         "show_last" => {:enum, [true, false]},
         "target" => {:value, ~w(number)},
         "format" => {:enum, @formats},
@@ -194,16 +201,25 @@ defmodule Joseph.Widgets.Spec do
     "chart" => %{
       required: ["series"],
       doc:
-        "A chart of up to #{@max_chart_series} series over time, as lines or bars. window " <>
+        "A chart of up to #{@max_chart_series} series over time, as lines, bars or areas " <>
+          "(a line filled down to the axis). stack true piles the series on one another, " <>
+          "for areas or bars; a series with no point at a time counts as 0 there, so it " <>
+          "suits bucketed series. bucket gathers each series' points into periods of the " <>
+          "clock in the widget's tz and draws one figure for each, such as daily totals of " <>
+          "meal entries; a period with no points has no bar. window " <>
           "keeps the points from that long before now (a point either side is kept so a " <>
           "line runs to the edge). A series with points true gets a dot at each reading (a " <>
-          "line chart only, and not once it has more than #{@max_marker_points} points showing). " <>
-          "A series drawn dashed suits a target trend: two points, " <>
+          "line or area chart only, and not once it has more than #{@max_marker_points} points " <>
+          "showing). A series drawn dashed suits a target trend: two points, " <>
           "the start and the goal. reference draws a horizontal line at a value, such as " <>
           "a daily target.",
+      # A field that only some values of another field allow.
+      needs: [{"stack", true, "kind", ~w(area bar), "only areas and bars stack"}],
       fields: %{
         "series" => :chart_series,
-        "kind" => {:enum, ~w(line bar)},
+        "kind" => {:enum, ~w(line bar area)},
+        "stack" => {:enum, [true, false]},
+        "bucket" => :bucket,
         "label" => @label,
         "window" => :duration,
         "y" => :axis,
@@ -558,6 +574,7 @@ defmodule Joseph.Widgets.Spec do
     unknown_keys(node, ["type" | Map.keys(fields)], path) ++
       required(node, required, path) ++
       conflicts(node, Map.get(spec, :conflicts, []), path) ++
+      needs(node, Map.get(spec, :needs, []), path) ++
       Enum.flat_map(fields, fn {key, kind} ->
         if Map.has_key?(node, key),
           do: check_field(kind, node[key], path <> "/" <> key, slots),
@@ -729,6 +746,22 @@ defmodule Joseph.Widgets.Spec do
   defp check_field(:axis, _axis, path, _slots),
     do: [problem(path, ~s(expected {"min": a number, "max": a number, "unit": text}))]
 
+  defp check_field(:bucket, %{} = bucket, path, slots) do
+    unknown_keys(bucket, ["every", "op"], path) ++
+      required(bucket, ["every", "op"], path) ++
+      if(Map.has_key?(bucket, "every"),
+        do: bucket_every(bucket["every"], path <> "/every", slots),
+        else: []
+      ) ++
+      if(Map.has_key?(bucket, "op"),
+        do: enum(bucket["op"], Bucket.ops(), path <> "/op"),
+        else: []
+      )
+  end
+
+  defp check_field(:bucket, _bucket, path, _slots),
+    do: [problem(path, ~s(expected {"every": a length of time such as 1d, "op": "sum"}))]
+
   defp check_field({:integer, min, max}, value, path, _slots) do
     if is_integer(value) and value in min..max,
       do: [],
@@ -849,6 +882,25 @@ defmodule Joseph.Widgets.Spec do
   defp check_field(:segments, _list, path, _slots),
     do: [problem(path, "expected a list of 1 to #{@max_segments} segments")]
 
+  defp bucket_every(every, path, slots) do
+    cond do
+      check_top(:duration, every, path, slots) != [] ->
+        check_top(:duration, every, path, slots)
+
+      Bucket.every?(every) ->
+        []
+
+      true ->
+        [
+          problem(
+            path,
+            "a bucket of seconds, minutes or hours must divide a day evenly, such as 15m, " <>
+              "1h or 6h; use days (1d) or weeks (1w) for longer"
+          )
+        ]
+    end
+  end
+
   # A line of text: no control characters, at most `max` characters.
   defp text(value, max, path) do
     cond do
@@ -884,6 +936,18 @@ defmodule Joseph.Widgets.Spec do
   defp conflicts(node, pairs, path) do
     for {a, b, why} <- pairs, Map.has_key?(node, a), Map.has_key?(node, b) do
       problem(path <> "/" <> b, "#{b} cannot be given with #{a}: #{why}")
+    end
+  end
+
+  defp needs(node, rules, path) do
+    for {key, value, other, allowed, why} <- rules,
+        node[key] == value,
+        node[other] not in allowed do
+      problem(
+        path <> "/" <> other,
+        "#{key} #{Jason.encode!(value)} needs #{other} " <>
+          Enum.join(allowed, " or ") <> ": #{why}"
+      )
     end
   end
 
@@ -1098,17 +1162,18 @@ defmodule Joseph.Widgets.Spec do
         |> Map.put("type", %{"const" => type})
     }
 
-    case Map.get(node, :conflicts, []) do
-      [] ->
-        schema
+    rules =
+      Enum.map(Map.get(node, :conflicts, []), fn {a, b, _why} ->
+        %{"not" => %{"required" => [a, b]}}
+      end) ++
+        Enum.map(Map.get(node, :needs, []), fn {key, value, other, allowed, _why} ->
+          %{
+            "if" => %{"required" => [key], "properties" => %{key => %{"const" => value}}},
+            "then" => %{"required" => [other], "properties" => %{other => %{"enum" => allowed}}}
+          }
+        end)
 
-      pairs ->
-        Map.put(
-          schema,
-          "allOf",
-          Enum.map(pairs, fn {a, b, _why} -> %{"not" => %{"required" => [a, b]}} end)
-        )
-    end
+    if rules == [], do: schema, else: Map.put(schema, "allOf", rules)
   end
 
   defp schema(:nodes),
@@ -1158,7 +1223,7 @@ defmodule Joseph.Widgets.Spec do
           "points" => %{
             "type" => "boolean",
             "description" =>
-              "true draws a dot at each point of this series on a line chart (default " <>
+              "true draws a dot at each point of this series on a line or area chart (default " <>
                 "false). Dots are left out of a series with more than #{@max_marker_points} " <>
                 "points showing, and have no effect on bars."
           }
@@ -1188,6 +1253,25 @@ defmodule Joseph.Widgets.Spec do
         "min" => schema({:value, ~w(number)}),
         "max" => schema({:value, ~w(number)}),
         "unit" => schema({:text, 16})
+      }
+    }
+  end
+
+  defp schema(:bucket) do
+    %{
+      "type" => "object",
+      "additionalProperties" => false,
+      "required" => ["every", "op"],
+      "description" =>
+        "Gather the points into periods of the clock in the widget's tz and draw one " <>
+          "figure for each, such as daily totals of meal entries: " <>
+          ~s({"every": "1d", "op": "sum"}) <>
+          ". every is a length of time: days (1d) and weeks (1w, from Monday) run from " <>
+          "midnight to midnight, and seconds, minutes or hours must divide a day (15m, 1h, " <>
+          "6h). op is sum, avg, min, max, last (the latest reading) or count (how many).",
+      "properties" => %{
+        "every" => schema(:duration),
+        "op" => %{"enum" => Bucket.ops()}
       }
     }
   end
