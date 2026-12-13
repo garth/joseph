@@ -57,7 +57,7 @@ const phone = {
 };
 
 async function shot(name, path, opts = {}, act) {
-  if (only && only !== name && !(['paging', 'topics'].includes(only) && name.startsWith(`${only}-`))) return;
+  if (only && only !== name && !(['paging', 'topics', 'pager'].includes(only) && name.startsWith(`${only}-`))) return;
   const context = await browser.newContext({
     storageState,
     timezoneId: 'Europe/London',
@@ -714,6 +714,24 @@ if (only === 'headers') {
         await page.close();
       }
       await context.close();
+    }
+  }
+}
+
+// Close-ups of the task list's pager on the middle page, with tasks that run
+// or wait on both sides. Taken only when asked for (run.sh pager), which seeds
+// them.
+if (only === 'pager') {
+  for (const scheme of ['light', 'dark']) {
+    for (const [tag, opts] of [['desktop', { viewport: { width: 1440, height: 1000 } }], ['phone', phone]]) {
+      await shot(`pager-${tag}-${scheme}`, '/?page=2', { ...opts, scheme }, async page => {
+        if (tag === 'phone') {
+          await page.locator('#tasks-open').screenshot({ path: join(RAW_DIR, `pager-toggle-${scheme}.png`) });
+          await page.locator('#tasks-open').click();
+        }
+        await page.waitForTimeout(1200);
+        await page.locator('#tasks-pager').screenshot({ path: join(RAW_DIR, `pager-close-${tag}-${scheme}.png`) });
+      });
     }
   }
 }
