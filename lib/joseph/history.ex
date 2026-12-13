@@ -913,15 +913,17 @@ defmodule Joseph.History do
   does not grow with the archive. `complete: false` says it stopped there
   first, so that a conversation it had not finished could still hold a
   hit the answer would show or count, and `unsearched` gives the
-  numbers of those conversations, newest first. It also says that a
-  conversation older than one with a hit holds a hit written after it
-  ended, whose place among the later hits is not known; that
+  numbers of those conversations, newest first; `unfinished` lists them
+  apart. It also says that a conversation older than one with a hit
+  holds a hit written after it ended, or once a later conversation had
+  begun, whose place among the later hits is not known; that
   conversation is in `unsearched` too, and in `misplaced`, and searched
   alone (`:conversation`) it gives its hits in the order they were
-  written.
+  written. A conversation can be in both lists. Looking for such hits
+  reads events too, within the same limit, and counts them.
 
-  Returns `{:ok, %{hits:, more:, complete:, unsearched:, misplaced:,
-  scanned:}}`,
+  Returns `{:ok, %{hits:, more:, complete:, unsearched:, unfinished:,
+  misplaced:, scanned:}}`,
   where `scanned` is how many events it read, or `{:error, :not_found}`
   when `:conversation` names no conversation. Each hit is a map with
   `:conversation` (its number), `:seq`, `:at`, `:from`, `:text` (the
@@ -939,7 +941,16 @@ defmodule Joseph.History do
         {:error, :too_many_words}
 
       words == [] ->
-        {:ok, %{hits: [], more: false, complete: true, unsearched: [], misplaced: [], scanned: 0}}
+        {:ok,
+         %{
+           hits: [],
+           more: false,
+           complete: true,
+           unsearched: [],
+           unfinished: [],
+           misplaced: [],
+           scanned: 0
+         }}
 
       true ->
         with {:ok, conversations} <- to_search(opts) do
@@ -958,13 +969,15 @@ defmodule Joseph.History do
           }
 
           {hits, unfinished, scanned} = scan(conversations, scan, [], 0)
-          misplaced = misplaced(conversations, hits, scan)
 
-          unsearched =
-            (unfinished ++ misplaced)
-            |> Enum.map(& &1.number)
-            |> Enum.uniq()
-            |> Enum.sort(:desc)
+          {misplaced, unchecked, scanned} =
+            misplaced(conversations, hits, %{scan | budget: scan.budget - scanned}, scanned)
+
+          numbers = fn list ->
+            list |> Enum.map(& &1.number) |> Enum.uniq() |> Enum.sort(:desc)
+          end
+
+          unsearched = numbers.(unfinished ++ misplaced ++ unchecked)
 
           {:ok,
            %{
@@ -972,7 +985,8 @@ defmodule Joseph.History do
              more: length(hits) > limit,
              complete: unsearched == [],
              unsearched: unsearched,
-             misplaced: misplaced |> Enum.map(& &1.number) |> Enum.uniq() |> Enum.sort(:desc),
+             unfinished: numbers.(unfinished ++ unchecked),
+             misplaced: numbers.(misplaced),
              scanned: scanned
            }}
         end
@@ -1013,42 +1027,127 @@ defmodule Joseph.History do
   end
 
   # The conversations older than the newest one with a hit that hold a hit
-  # written after they ended. The server refuses such a write now (see
-  # `Joseph.Sessions.Server`), but an older release let one in, even after
-  # a later conversation had begun. Where it falls among the later
-  # conversations' messages could only be told by the clock, so the
-  # search cannot vouch for its order, or for an answer that stopped
-  # before reaching it, and names the conversation as one it did not
-  # finish. Searched alone, its hits are in the order they were written.
+  # whose place among the later conversations' messages is not known. The
+  # server refuses such a write now (see `Joseph.Sessions.Server` and
+  # `Joseph.Sessions.create_session/1`), but an older release let a
+  # conversation take messages after it ended, and let two conversations
+  # be open at once, so that an older one could write after a newer one
+  # had begun. Where such a message falls among the later conversations'
+  # messages could only be told by the clock, so the search cannot vouch
+  # for its order, or for an answer that stopped before reaching it, and
+  # names the conversation as one it did not finish. Searched alone, its
+  # hits are in the order they were written.
   #
-  # Such writes come after the event that closed the conversation, at the
-  # end of its log, so each conversation's are found by reading its log
-  # back from the end to that event.
-  defp misplaced(conversations, hits, scan) do
+  # Those messages are at the end of a conversation's log: after the event
+  # that closed it, or written once the next conversation had begun. The
+  # first are found without the clock. The second can only be told by it,
+  # so a clock that was set forward between the two could hide one; one
+  # set back only makes the search say it is incomplete when it was not.
+  # Each such tail is read from the end of the log down, within what is
+  # left of the search's budget of events, and counted in `scanned`; one
+  # the budget does not reach is returned as unchecked. Returns the
+  # misplaced conversations, the unchecked ones and the count.
+  defp misplaced(conversations, hits, scan, scanned) do
     newest = hits |> Enum.map(& &1.conversation) |> Enum.max(fn -> 0 end)
-    older = for c <- conversations, c.number < newest, do: c
 
-    if older == [] do
-      []
-    else
-      numbers = Map.new(older, &{&1.id, &1.number})
-      ids = Map.keys(numbers)
+    case for c <- conversations, c.number < newest, do: c do
+      [] -> {[], [], scanned}
+      older -> older |> tails(scan.budget) |> check_tails(%{scan | wanted: 1}, [], [], scanned)
+    end
+  end
 
-      from(e in Event,
-        join: s in Session,
-        on: s.id == e.session_id,
-        where: s.id in ^ids and s.status in ^Session.closed_statuses(),
-        where:
-          e.seq >
+  # Each conversation with a tail of messages that may be out of place,
+  # with `floor`, the last event before that tail, and `exact`, false when
+  # the floor is only where the budget runs out.
+  defp tails(older, budget) do
+    tops = Map.new(older, &{&1.id, &1})
+    ids = Map.keys(tops)
+
+    from(s in Session,
+      where: s.id in ^ids,
+      select: %{
+        id: s.id,
+        status: s.status,
+        close:
+          fragment(
+            "(SELECT c.seq FROM events AS c WHERE c.session_id = ? AND c.type = 'status_changed' AND json_extract(c.payload, '$.to') IN ('completed', 'failed', 'cancelled') AND coalesce(json_extract(c.payload, '$.from'), '') NOT IN ('completed', 'failed', 'cancelled', 'archived') ORDER BY c.seq DESC LIMIT 1)",
+            s.id
+          ),
+        top_at:
+          type(
             fragment(
-              "(SELECT c.seq FROM events AS c WHERE c.session_id = ? AND c.type = 'status_changed' AND json_extract(c.payload, '$.to') IN ('completed', 'failed', 'cancelled') AND coalesce(json_extract(c.payload, '$.from'), '') NOT IN ('completed', 'failed', 'cancelled', 'archived') ORDER BY c.seq DESC LIMIT 1)",
+              "(SELECT e.inserted_at FROM events AS e WHERE e.session_id = ? ORDER BY e.seq DESC LIMIT 1)",
               s.id
-            )
+            ),
+            :utc_datetime_usec
+          ),
+        next_start:
+          type(
+            fragment(
+              "(SELECT n.created_at FROM sessions AS n WHERE n.kind = 'coordinator' AND n.conversation > ? ORDER BY n.conversation LIMIT 1)",
+              s.conversation
+            ),
+            :utc_datetime_usec
+          )
+      }
+    )
+    |> Repo.all()
+    |> Enum.flat_map(fn row ->
+      conversation = tops[row.id]
+      closed? = row.status in Session.closed_statuses() and is_integer(row.close)
+      cap = if closed?, do: row.close, else: conversation.top
+
+      if cap >= conversation.top and not later?(row.top_at, row.next_start),
+        do: [],
+        else: [tail(conversation, cap, row.next_start, budget)]
+    end)
+    |> Enum.sort_by(& &1.number, :desc)
+  end
+
+  defp later?(%DateTime{} = at, %DateTime{} = start), do: DateTime.compare(at, start) != :lt
+  defp later?(_at, _start), do: false
+
+  # The tail of `conversation`'s log above the last event at or below
+  # `cap` written before the next conversation began, looked for among
+  # the newest `budget` events.
+  defp tail(conversation, cap, next_start, budget) do
+    window = max(conversation.top - max(budget, 0), 0)
+
+    query =
+      from(e in Event,
+        where: e.session_id == ^conversation.id and e.seq > ^window and e.seq <= ^cap,
+        select: max(e.seq)
       )
-      |> masked_hits(scan)
-      |> Repo.all()
-      |> Enum.filter(&(hit(&1, numbers[elem(&1, 0).session_id], scan) != []))
-      |> Enum.map(&%{number: numbers[elem(&1, 0).session_id]})
+
+    query = if next_start, do: where(query, [e], e.inserted_at < ^next_start), else: query
+
+    case Repo.one(query) do
+      nil -> Map.merge(conversation, %{floor: window, exact: window == 0})
+      floor -> Map.merge(conversation, %{floor: floor, exact: true})
+    end
+  end
+
+  defp check_tails([], _scan, misplaced, unchecked, scanned),
+    do: {Enum.reverse(misplaced), Enum.reverse(unchecked), scanned}
+
+  defp check_tails(tails, %{budget: budget}, misplaced, unchecked, scanned) when budget <= 0,
+    do: {Enum.reverse(misplaced), Enum.reverse(unchecked, tails), scanned}
+
+  defp check_tails([tail | rest], scan, misplaced, unchecked, scanned) do
+    low = max(tail.top - scan.budget, tail.floor)
+
+    case read_down(tail, low, tail.top, scan, [], scan.page) do
+      {:done, _hits, at} ->
+        read = tail.top - at + 1
+        scan = %{scan | budget: scan.budget - read}
+        check_tails(rest, scan, [tail | misplaced], unchecked, scanned + read)
+
+      {:read, _hits} ->
+        read = tail.top - low
+        scan = %{scan | budget: scan.budget - read}
+        finished? = low == tail.floor and tail.exact
+        unchecked = if finished?, do: unchecked, else: [tail | unchecked]
+        check_tails(rest, scan, misplaced, unchecked, scanned + read)
     end
   end
 

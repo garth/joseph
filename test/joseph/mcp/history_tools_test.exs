@@ -304,7 +304,25 @@ defmodule Joseph.MCP.HistoryToolsTest do
     assert {:error, "there is no conversation 9" <> _} =
              call(second, "search_conversations", %{"query" => "x", "conversation" => 9})
 
-    assert {:ok, %{unsearched: []}} =
+    assert {:ok, %{unsearched: [], unfinished: [], misplaced: []}} =
              call(second, "search_conversations", %{"query" => "nothing like it"})
+  end
+
+  test "search_conversations says why it is incomplete", %{session: first} do
+    say(first, "needle in the first")
+    second = reset()
+    say(second, "needle in the second")
+
+    # An older release let the first conversation write after the reset.
+    Joseph.Repo.insert!(%Sessions.Event{
+      session_id: first.id,
+      seq: Joseph.History.last_seq(first.id) + 1,
+      type: "user_notified",
+      sender: "server",
+      payload: %{"message" => "needle written late"}
+    })
+
+    assert {:ok, %{complete: false, unsearched: [1], misplaced: [1], unfinished: []}} =
+             call(second, "search_conversations", %{"query" => "needle", "limit" => 1})
   end
 end

@@ -441,6 +441,39 @@ defmodule JosephWeb.HistoryLiveTest do
     assert has_element?(view, "#history-search-in-1")
   end
 
+  test "a search that stopped at its limit says so, even where it also met a late message", %{
+    conn: conn,
+    session: first
+  } do
+    say(first, "needle in the first")
+    second = reset()
+    say(second, "needle in the second")
+
+    # An older release let the first conversation write after the reset: a
+    # hit, then five messages that are not.
+    for text <- ["needle written late" | Enum.map(1..5, &"Hay #{&1}")] do
+      Joseph.Repo.insert!(%Sessions.Event{
+        session_id: first.id,
+        seq: Joseph.History.last_seq(first.id) + 1,
+        type: "user_notified",
+        sender: "server",
+        payload: %{"message" => text}
+      })
+    end
+
+    # Enough to read the second conversation and the first's late messages,
+    # and the event that ended it, and no further.
+    budget = Joseph.History.last_seq(second.id) + 7
+    Application.put_env(:joseph, :history_scan_events, budget)
+    on_exit(fn -> Application.delete_env(:joseph, :history_scan_events) end)
+
+    Masks.sweep()
+    {:ok, view, _html} = live(conn, ~p"/history?q=needle")
+    assert has_element?(view, "#history-search-partial", "The search stopped")
+    assert has_element?(view, "#history-search-partial", "to go further back")
+    assert has_element?(view, "#history-search-in-1")
+  end
+
   defp subscribers do
     for {pid, _value} <- Registry.lookup(Joseph.PubSub, "sessions"), do: pid
   end
