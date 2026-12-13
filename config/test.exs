@@ -84,6 +84,7 @@ config :joseph, :schedules, poll_interval: nil, tick: nil
 # Tests check widgets for stale data themselves (Joseph.Widgets.Stale.check/1).
 config :joseph, :widget_stale_check, nil
 config :joseph, :topic_settle_check, nil
+config :joseph, :topic_backfill, check: nil
 # Tests guess at topics themselves (Joseph.Topics.Classifier.run/2).
 config :joseph, :topic_classifier, "off"
 

@@ -51,8 +51,16 @@ defmodule Joseph.Topics.BackfillTest do
   defp names(joseph, seq),
     do: joseph.id |> Topics.of_messages([seq]) |> Map.get(seq, []) |> Enum.map(& &1.name)
 
-  describe "start/1" do
-    test "sends Joseph the unfiled messages, masked, and files by a task's topics at once", %{
+  # Late enough that the conversation is quiet, past the grace period and
+  # past the wait between batches.
+  defp later(minutes \\ 180), do: DateTime.add(DateTime.utc_now(), minutes, :minute)
+
+  defp end_turn(joseph, text \\ "Filed.") do
+    :ok = Sessions.signal(joseph.id, "turn_ended", %{"last_assistant_message" => text})
+  end
+
+  describe "run/1" do
+    test "sends Joseph the unsorted messages, masked, and files by a task's topics at once", %{
       joseph: joseph
     } do
       task = running_session(%{parent_id: joseph.id})
@@ -65,21 +73,23 @@ defmodule Joseph.Topics.BackfillTest do
       answer = old_message(joseph, :joseph, "Noted.")
       Masks.sweep()
 
-      assert {:ok, %{filed: 1, asked: 2}} = Backfill.start(joseph)
+      # Two unsorted messages are too few until the conversation has been
+      # quiet for half an hour.
+      assert {:skip, :too_few} = Backfill.run(later(10))
+      assert backfills(joseph) == []
+
+      assert {:ok, %{filed: 1, asked: 2}} = Backfill.run(later())
       assert names(joseph, by_task) == ["Fitness log"]
 
       assert [batch] = backfills(joseph)
-      assert %{"batch" => 1, "of" => 1, "topics" => ["Fitness log"]} = batch
+      assert %{"left" => 0, "topics" => ["Fitness log"]} = batch
       assert Enum.map(batch["messages"], & &1["seq"]) == [question, answer]
 
       assert [%{"from" => "user", "text" => text}, %{"from" => "joseph", "text" => "Noted."}] =
                batch["messages"]
 
       assert text == "My token is [redacted]"
-
-      # A repeat while the batch waits sends nothing new.
-      assert {:ok, %{asked: 2}} = Backfill.start(joseph)
-      assert [_] = backfills(joseph)
+      refute batch["message"] =~ "notify_user"
     end
 
     test "sends a message with no masked copy as not yet checked, never as written", %{
@@ -87,27 +97,95 @@ defmodule Joseph.Topics.BackfillTest do
     } do
       old_message(joseph, :user, "My token is ghp_8KqN2vXyZ4mT7pLw9RcJ3fHs6DbGe1UoAi5Y")
 
-      assert {:ok, %{asked: 1}} = Backfill.start(joseph)
+      assert {:ok, %{asked: 1}} = Backfill.run(later())
       assert [%{"messages" => [%{"text" => text}]}] = backfills(joseph)
       assert text == Masks.pending()
     end
 
-    test "leaves out what Joseph or the user filed, and sends batches of fifty", %{
-      joseph: joseph
-    } do
-      for n <- 1..60, do: old_message(joseph, :user, "Message number #{n}")
+    test "sends at once when ten are waiting, the newest fifty in one batch", %{joseph: joseph} do
+      seqs = for n <- 1..60, do: old_message(joseph, :user, "Message number #{n}")
       {:ok, _} = Joseph.Tasks.notify_user(joseph, "Filed.", nil, nil, ["Calendar"])
 
-      assert {:ok, %{asked: 60}} = Backfill.start(joseph)
-      assert [%{"of" => 2} = first, second] = backfills(joseph)
-      assert length(first["messages"]) == 50
-      assert length(second["messages"]) == 10
+      assert {:ok, %{asked: 50}} = Backfill.run(later(5))
+      assert [%{"left" => 10, "messages" => messages}] = backfills(joseph)
+      assert Enum.map(messages, & &1["seq"]) == Enum.take(seqs, -50)
     end
 
-    test "with everything filed, sends nothing", %{joseph: joseph} do
+    test "leaves out what Joseph, the user or a topic view filed, and new messages", %{
+      joseph: joseph
+    } do
+      seq = old_message(joseph, :user, "Sent in a view")
+      files = [%{seq: seq, topics: ["Fitness"], source: "view"}]
+      {:ok, _} = Sessions.append_event(joseph.id, %{type: "topics_set", payload: %{files: files}})
       {:ok, _} = Joseph.Tasks.notify_user(joseph, "Filed.", nil, nil, ["Calendar"])
-      assert {:ok, %{filed: 0, asked: 0}} = Backfill.start(joseph)
-      assert backfills(joseph) == []
+      assert {:skip, :nothing} = Backfill.run(later())
+
+      # A message younger than the grace period is left for Joseph's answer.
+      old_message(joseph, :user, "Just now")
+      now = DateTime.add(DateTime.utc_now(), 3, :minute)
+      Application.put_env(:joseph, :topic_backfill, check: nil, quiet: 0)
+      on_exit(fn -> Application.put_env(:joseph, :topic_backfill, check: nil) end)
+      Application.put_env(:joseph, :topic_grace, :timer.minutes(10))
+      on_exit(fn -> Application.delete_env(:joseph, :topic_grace) end)
+      assert {:skip, :nothing} = Backfill.run(now)
+    end
+
+    test "files a General default and Settle's filing again", %{joseph: joseph} do
+      # Joseph's message with no topics and nothing to take them from.
+      {:ok, said} = Joseph.Tasks.notify_user(joseph, "Hello.")
+      assert said.payload["topics"] == ["General"]
+      assert said.payload["topics_source"] == "default"
+
+      user = old_message(joseph, :user, "Unanswered")
+      Topics.settle(DateTime.add(DateTime.utc_now(), 3, :minute))
+      assert names(joseph, user) == ["General"]
+
+      assert {:ok, %{asked: 2}} = Backfill.run(later())
+      assert [%{"messages" => messages}] = backfills(joseph)
+      assert Enum.map(messages, & &1["seq"]) == [said.seq, user]
+    end
+
+    test "never interrupts a turn, and waits for a quiet conversation", %{joseph: joseph} do
+      for n <- 1..12, do: old_message(joseph, :user, "Message number #{n}")
+
+      {:ok, _} = Sessions.send_input(joseph.id, %{body: "A report", sender: "server"})
+      assert Sessions.get_session(joseph.id).status == "running"
+      assert {:skip, :busy} = Backfill.run(later())
+
+      end_turn(joseph)
+      assert {:skip, :not_quiet} = Backfill.run(DateTime.utc_now())
+      assert {:ok, _} = Backfill.run(later())
+    end
+
+    test "sends one batch in fifteen minutes and never the same message twice", %{
+      joseph: joseph
+    } do
+      for n <- 1..12, do: old_message(joseph, :user, "Message number #{n}")
+      assert {:ok, %{asked: 12}} = Backfill.run(later(5))
+      end_turn(joseph)
+
+      for n <- 1..12, do: old_message(joseph, :user, "More number #{n}")
+      Masks.sweep()
+      assert {:skip, :too_soon} = Backfill.run(later(10))
+
+      # Joseph filed none of the first batch; only the new ones go.
+      assert {:ok, %{asked: 12}} = Backfill.run(later(60 * 4))
+      assert [_, second] = backfills(joseph)
+      assert Enum.all?(second["messages"], &String.starts_with?(&1["text"], "More"))
+    end
+
+    test "a turn that began with a batch passes nothing on to the user", %{joseph: joseph} do
+      for n <- 1..12, do: old_message(joseph, :user, "Message number #{n}")
+      assert {:ok, _} = Backfill.run(later())
+      end_turn(joseph, "All filed.")
+
+      refute Enum.any?(Sessions.list_events(joseph.id), &(&1.type == "user_notified"))
+    end
+
+    test "only the conversation in use", %{joseph: joseph} do
+      for n <- 1..12, do: old_message(joseph, :user, "Message number #{n}")
+      {:ok, _} = Sessions.cancel(joseph.id, %{reason: "new conversation"})
+      assert {:skip, :no_conversation} = Backfill.run(later())
     end
   end
 
