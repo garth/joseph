@@ -211,6 +211,24 @@ body::before {
 @media (min-width: 40rem) {
   :root { --app-gutter: 1rem; }
 }
+
+/* daisyUI's own fields (the days box on the settings page) draw their focus
+   outline from none to solid, which cannot fade. Until focus they carry a
+   transparent outline of the same width and offset, so that its colour
+   fades in and out like the glass fields' ring. This is outside the
+   layers, so it must not match a focused field, or it would hide daisyUI's
+   outline. */
+:is(.input, .select, .textarea) {
+  transition: outline-color var(--glass-focus-speed, 140ms) var(--glass-focus-ease, ease-out);
+}
+:is(.input, .select, .textarea):not(:focus, :focus-within) {
+  outline: 2px solid transparent;
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.input, .select, .textarea) { transition: none; }
+}
+
 @layer components {
   .app-bar {
     position: sticky;
