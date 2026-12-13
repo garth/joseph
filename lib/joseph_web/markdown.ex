@@ -32,18 +32,44 @@ defmodule JosephWeb.Markdown do
   # that a heading can never take the id of something in the app.
   @anchor "md-"
 
-  @doc "Renders `text` as HTML, marked safe for a template."
-  def to_html(text) when is_binary(text) do
-    html =
-      case EarmarkParser.as_ast(text, gfm: true, breaks: true) do
-        {:ok, ast, _messages} -> render(ast, %{})
-        {:error, ast, _messages} -> render(ast, %{})
-      end
+  # The key of a render's budget in the process dictionary (`within/3`).
+  @budget {__MODULE__, :budget}
+  # The count of task list items in a render, for their ids.
+  @tasks {__MODULE__, :tasks}
 
-    {:safe, html}
-  rescue
-    # A text the parser cannot take is shown as it is.
-    _error -> {:safe, ["<p>", escape(text), "</p>"]}
+  # How much a render may write from the text, in bytes, before it stops.
+  # A reference link names its address once and may use it any number of
+  # times, so a short text could otherwise come out as gigabytes. The
+  # budget is counted as the text and addresses are written, so a render
+  # stops as soon as it is spent. What a render adds round them (the tags)
+  # grows with the number of elements, which the size of the text bounds.
+  @message_budget 2_000_000
+
+  # How long a render may take, in milliseconds, and how large its heap may
+  # grow, in words. EarmarkParser takes time that grows with the square of
+  # the number of links in one paragraph: two thousand take it seconds, so
+  # a document of a megabyte could keep it busy for minutes.
+  @message_timeout 2_000
+  @render_heap 32 * 1024 * 1024
+
+  @doc """
+  Renders `text` as HTML, marked safe for a template. A text that would
+  come out too large, or take too long, is shown as it was written.
+  """
+  def to_html(text) when is_binary(text) do
+    rendered =
+      within(@message_budget, @message_timeout, fn ->
+        case EarmarkParser.as_ast(text, gfm: true, breaks: true) do
+          {:ok, ast, _messages} -> render(ast, %{ids: :erlang.phash2(text)})
+          {:error, ast, _messages} -> render(ast, %{ids: :erlang.phash2(text)})
+        end
+      end)
+
+    case rendered do
+      {:ok, html} -> {:safe, html}
+      # A text the parser cannot take is shown as it is.
+      _too_large_or_failed -> {:safe, ["<p>", escape(text), "</p>"]}
+    end
   end
 
   def to_html(_text), do: {:safe, ""}
@@ -51,30 +77,99 @@ defmodule JosephWeb.Markdown do
   @doc """
   Renders a Markdown document from a task's files area, whose address on
   this server is `path` (`/files/<session id>/<path>`, encoded as in a
-  link). Gives `%{html: html, title: title}`, with `title` the text of the
-  first heading, or nil when there is none.
+  link). Gives `{:ok, %{html: html, title: title}}`, with `title` the text
+  of the first heading, or nil when there is none, or `{:error,
+  :too_large}` when the HTML would be over `:max_bytes` (four megabytes
+  unless given) or the render takes longer than `:timeout` (five seconds).
+  The render stops as soon as it is over either.
 
   A relative link or picture is taken from the document's folder and kept
   only while it stays in the same task's files. A link to a heading of the
   document itself (`#heading`, or the document's own name with one) goes to
   that heading's anchor.
   """
-  def document(text, path) when is_binary(text) and is_binary(path) do
-    ast =
-      case EarmarkParser.as_ast(text, gfm: true, breaks: false) do
-        {:ok, ast, _messages} -> ast
-        {:error, ast, _messages} -> ast
-      end
+  def document(text, path, opts \\ []) when is_binary(text) and is_binary(path) do
+    max_bytes = Keyword.get(opts, :max_bytes, 4 * 1024 * 1024)
 
-    {ast, _seen} = anchor_headings(ast, %{})
-    context = %{doc: %{path: path, root: root(path)}}
+    rendered =
+      within(max_bytes, Keyword.get(opts, :timeout, 5_000), fn ->
+        ast =
+          case EarmarkParser.as_ast(text, gfm: true, breaks: false) do
+            {:ok, ast, _messages} -> ast
+            {:error, ast, _messages} -> ast
+          end
 
-    %{
-      html: ast |> render(context) |> IO.iodata_to_binary(),
-      title: first_heading(ast)
-    }
-  rescue
-    _error -> %{html: IO.iodata_to_binary(["<pre>", escape(text), "</pre>"]), title: nil}
+        {ast, _seen} = anchor_headings(ast, %{})
+        context = %{doc: where(path), ids: :erlang.phash2(text)}
+        html = render(ast, context)
+        if IO.iodata_length(html) > max_bytes, do: throw({@budget, :spent})
+        %{html: IO.iodata_to_binary(html), title: first_heading(ast)}
+      end)
+
+    case rendered do
+      {:ok, document} ->
+        {:ok, document}
+
+      :too_large ->
+        {:error, :too_large}
+
+      :failed ->
+        html = IO.iodata_to_binary(["<pre>", escape(text), "</pre>"])
+
+        if byte_size(html) <= max_bytes,
+          do: {:ok, %{html: html, title: nil}},
+          else: {:error, :too_large}
+    end
+  end
+
+  # Runs a render in a process of its own, with `bytes` to spend on what it
+  # writes from the text (`escape/1` counts it), `timeout` milliseconds and
+  # a heap of `@render_heap` words. Gives `{:ok, result}`, `:too_large`
+  # when it reached a limit, or `:failed` when it raised.
+  defp within(bytes, timeout, render) do
+    {pid, ref} =
+      spawn_monitor(fn ->
+        Process.flag(:max_heap_size, %{size: @render_heap, kill: true, error_logger: false})
+        Process.put(@budget, bytes)
+        Process.put(@tasks, 0)
+
+        result =
+          try do
+            {:ok, render.()}
+          catch
+            :throw, {@budget, :spent} -> :too_large
+            kind, _reason when kind in [:error, :exit] -> :failed
+          end
+
+        exit({:rendered, result})
+      end)
+
+    receive do
+      {:DOWN, ^ref, :process, ^pid, reason} -> rendered(reason)
+    after
+      timeout ->
+        Process.exit(pid, :kill)
+
+        receive do
+          {:DOWN, ^ref, :process, ^pid, reason} -> rendered(reason)
+        end
+    end
+  end
+
+  # A render that was killed, by its heap limit or its time, was too large.
+  defp rendered({:rendered, result}), do: result
+  defp rendered(_killed), do: :too_large
+
+  # Where a document is: its names, its task's session ID and its folder
+  # as a path, for the relative addresses in it.
+  defp where(path) do
+    case resolve_path(path) do
+      {:ok, ["files", session_id, _ | _] = segments} ->
+        %{segments: segments, session: session_id, folder: Regex.replace(~r{[^/]*\z}, path, "")}
+
+      _ ->
+        %{segments: nil, session: nil, folder: nil}
+    end
   end
 
   defp render(nodes, context) when is_list(nodes), do: Enum.map(nodes, &render(&1, context))
@@ -89,10 +184,14 @@ defmodule JosephWeb.Markdown do
   defp render({"li", _attrs, children, _meta}, context) do
     case task(children) do
       {done, rest} ->
+        {label, rest} = task_label(rest, context)
+
         [
           ~s(<li class="task"><input type="checkbox" disabled),
-          if(done, do: ~s( checked aria-label="Done"), else: ~s( aria-label="Not done")),
+          if(done, do: " checked", else: ""),
+          label_attribute(label, done),
           "> ",
+          render_label(label, context),
           render(rest, context),
           "</li>"
         ]
@@ -190,6 +289,46 @@ defmodule JosephWeb.Markdown do
 
   defp task(_children), do: nil
 
+  # A task's box is named by the item's words: the paragraph that holds
+  # them in a loose list, or the words and inline elements before any
+  # block in a tight one. They get an id for `aria-labelledby`, made from
+  # a hash of the whole text and the item's place in it. Two items can
+  # share an id only in two copies of the same text, where the words are
+  # the same; and no heading's anchor has a capital letter, so none can
+  # take it.
+  defp task_label([{"p", attrs, children, meta} | rest], context),
+    do: {{:block, task_id(context), {"p", attrs, children, meta}}, rest}
+
+  defp task_label(nodes, context) do
+    {words, rest} = Enum.split_while(nodes, &inline?/1)
+
+    if Enum.all?(words, &(is_binary(&1) and String.trim(&1) == "")),
+      do: {nil, words ++ rest},
+      else: {{:inline, task_id(context), words}, rest}
+  end
+
+  defp inline?(text) when is_binary(text), do: true
+  defp inline?({tag, _attrs, _children, _meta}), do: tag not in @blocks
+  defp inline?(_other), do: false
+
+  defp task_id(context) do
+    count = Process.get(@tasks, 0)
+    Process.put(@tasks, count + 1)
+    "mdTask-#{Map.get(context, :ids, 0)}-#{count}"
+  end
+
+  defp label_attribute(nil, true), do: ~s( aria-label="Done")
+  defp label_attribute(nil, false), do: ~s( aria-label="Not done")
+  defp label_attribute({_kind, id, _nodes}, _done), do: [~s( aria-labelledby="), id, ~s(")]
+
+  defp render_label(nil, _context), do: []
+
+  defp render_label({:inline, id, words}, context),
+    do: [~s(<span id="), id, ~s(">), render(words, context), "</span>"]
+
+  defp render_label({:block, id, {"p", _attrs, children, _meta}}, context),
+    do: [~s(<p id="), id, ~s(">), render(children, context), "</p>"]
+
   defp external_link(href, inner) do
     [
       ~s(<a href="),
@@ -285,7 +424,7 @@ defmodule JosephWeb.Markdown do
 
   defp locate(address, _context) do
     cond do
-      file = own_file(address) -> {:file, file, nil}
+      file = own_file(address) -> file
       link = safe_link(address) -> {:external, link}
       true -> nil
     end
@@ -293,67 +432,122 @@ defmodule JosephWeb.Markdown do
 
   # A relative address in a document, taken from the document's folder.
   # One that climbs out of the task's files is dropped; a path from the top
-  # of this server is judged as one in a message is.
-  defp relative(%URI{path: path} = uri, doc) do
-    merged = URI.merge(URI.parse("http://document" <> doc.path), uri)
-
-    fragment =
-      if merged.fragment in [nil, ""], do: nil, else: @anchor <> slug(URI.decode(merged.fragment))
+  # of this server is judged as one in a message is. The path is resolved
+  # here, as a browser would resolve it, and what goes out is the result.
+  defp relative(%URI{path: path, fragment: fragment}, doc) do
+    path = path || ""
+    anchor = anchor(fragment)
+    absolute? = String.starts_with?(path, "/")
 
     cond do
-      merged.path == doc.path and fragment != nil ->
-        {:anchor, fragment}
+      path == "" ->
+        if anchor, do: {:anchor, anchor}
 
-      String.starts_with?(path || "", "/") ->
-        with file when is_binary(file) <- own_file(merged.path), do: {:file, file, fragment}
-
-      String.starts_with?(merged.path, doc.root) ->
-        with file when is_binary(file) <- own_file(merged.path), do: {:file, file, fragment}
+      doc.segments == nil ->
+        nil
 
       true ->
-        nil
+        with {:ok, segments} <- resolve_path(if(absolute?, do: path, else: doc.folder <> path)) do
+          cond do
+            segments == doc.segments and anchor != nil -> {:anchor, anchor}
+            absolute? or in_task?(segments, doc) -> file_at(segments, anchor)
+            true -> nil
+          end
+        end
     end
   end
 
-  # `/files/<session id>/`, the top of the files area a document is in.
-  defp root(path) do
-    case String.split(path, "/", parts: 4) do
-      ["", "files", session_id, _rest] -> "/files/" <> session_id <> "/"
-      _ -> path
-    end
-  end
+  defp in_task?(["files", session_id, _ | _], %{session: session_id}), do: true
+  defp in_task?(_segments, _doc), do: false
 
   # The address of a file in a task's files area, as a path on this
   # server, or nil. An address on the app's own host is cut down to its
   # path, so that it works by whichever name the browser reached the app.
-  defp own_file(nil), do: nil
-
   defp own_file(address) do
     uri = URI.parse(String.trim(address))
     own_host? = uri.host == nil or uri.host == JosephWeb.Endpoint.config(:url)[:host]
 
     with true <- own_host? and uri.scheme in [nil, "http", "https"],
-         "/files/" <> rest <- uri.path || "",
-         [session_id, _file | _] <- String.split(rest, "/"),
-         {:ok, _} <- Ecto.UUID.cast(session_id),
-         false <- String.contains?(rest, "..") do
-      uri.path
+         "/" <> _ <- uri.path || "",
+         {:ok, segments} <- resolve_path(uri.path) do
+      file_at(segments, anchor(uri.fragment))
     else
       _ -> nil
     end
   end
 
+  # A file of a task's files area, by its names, as `{:file, path,
+  # anchor}`: the path written out afresh, each name encoded, so that what
+  # the browser is given is what was checked.
+  defp file_at(["files", session_id, _ | _] = segments, anchor) do
+    case Joseph.Files.session_id(session_id) do
+      {:ok, _id} -> {:file, encode_path(segments), anchor}
+      :error -> nil
+    end
+  end
+
+  defp file_at(_segments, _anchor), do: nil
+
+  # The names of an absolute path as a browser resolves it: each decoded,
+  # and `.` and `..` taken out as RFC 3986 and the URL standard say,
+  # however they were written (`%2e%2e` and `.%2E` are `..` to a
+  # browser). `:error` for a path that climbs above the top, ends in a
+  # folder, or holds a name a files area cannot have: an empty one, or one
+  # with `/`, a backslash or NUL in it. A browser reads a backslash as `/`.
+  defp resolve_path("/" <> path) do
+    if String.contains?(path, "\\"), do: :error, else: resolve_names(String.split(path, "/"), [])
+  end
+
+  defp resolve_path(_path), do: :error
+
+  defp resolve_names([name], names) do
+    case percent_decode(name) do
+      folder when folder in ["", ".", ".."] -> :error
+      name -> if plain_name?(name), do: {:ok, Enum.reverse([name | names])}, else: :error
+    end
+  end
+
+  defp resolve_names([name | rest], names) do
+    case {percent_decode(name), names} do
+      {".", _} -> resolve_names(rest, names)
+      {"..", []} -> :error
+      {"..", [_ | up]} -> resolve_names(rest, up)
+      {"", _} -> :error
+      {name, _} -> if plain_name?(name), do: resolve_names(rest, [name | names]), else: :error
+    end
+  end
+
+  defp plain_name?(name), do: not String.contains?(name, ["/", "\\", <<0>>])
+
+  # As a browser decodes a path: `%` and two hex digits are a byte, and a
+  # `%` without them stays as it is.
+  defp percent_decode(text),
+    do:
+      Regex.replace(~r/%([0-9A-Fa-f]{2})/, text, fn _, hex -> <<String.to_integer(hex, 16)>> end)
+
+  defp encode_path(segments),
+    do:
+      "/" <>
+        Enum.map_join(segments, "/", &URI.encode(&1, fn char -> URI.char_unreserved?(char) end))
+
+  # A link's `#` part, as the anchor of a heading in a document.
+  defp anchor(fragment) when fragment in [nil, ""], do: nil
+
+  defp anchor(fragment) do
+    words = percent_decode(fragment)
+    if String.valid?(words), do: @anchor <> slug(words)
+  end
+
   # Gives each heading its anchor, from its words as GitHub makes them, so
   # that the links a document was written with work. A slug met before
-  # gets `-1`, `-2` and so on.
+  # gets `-1`, `-2` and so on, skipping any taken already, as GitHub's
+  # slugger does: `Part-1`, `Part` and `Part` are `part-1`, `part` and
+  # `part-2`.
   defp anchor_headings(nodes, seen) when is_list(nodes),
     do: Enum.map_reduce(nodes, seen, &anchor_headings/2)
 
   defp anchor_headings({tag, attrs, children, meta}, seen) when tag in @headings do
-    base = children |> plain_text() |> slug()
-    count = Map.get(seen, base, 0)
-    anchor = if count == 0, do: base, else: "#{base}-#{count}"
-    seen = seen |> Map.put(base, count + 1) |> Map.update(anchor, 1, & &1)
+    {anchor, seen} = children |> plain_text() |> slug() |> unique(seen)
     {{tag, attrs, children, Map.put(meta, :anchor, @anchor <> anchor)}, seen}
   end
 
@@ -364,18 +558,36 @@ defmodule JosephWeb.Markdown do
 
   defp anchor_headings(other, seen), do: {other, seen}
 
-  defp first_heading(nodes) do
-    Enum.find_value(nodes, fn
-      {tag, _attrs, children, _meta} when tag in @headings ->
-        case children |> plain_text() |> String.trim() do
-          "" -> nil
-          title -> String.slice(title, 0, 200)
-        end
-
-      _ ->
-        nil
-    end)
+  # `seen` holds every slug given and, for each one met again, the last
+  # number tried after it.
+  defp unique(base, seen) do
+    case Map.fetch(seen, base) do
+      {:ok, count} -> numbered(base, count + 1, seen)
+      :error -> {base, Map.put(seen, base, 0)}
+    end
   end
+
+  defp numbered(base, count, seen) do
+    candidate = "#{base}-#{count}"
+
+    if Map.has_key?(seen, candidate),
+      do: numbered(base, count + 1, seen),
+      else: {candidate, seen |> Map.put(base, count) |> Map.put(candidate, 0)}
+  end
+
+  # The words of the document's first heading, wherever it is: one inside
+  # a quote or a list counts too.
+  defp first_heading(nodes) when is_list(nodes), do: Enum.find_value(nodes, &first_heading/1)
+
+  defp first_heading({tag, _attrs, children, _meta}) when tag in @headings do
+    case children |> plain_text() |> String.trim() do
+      "" -> nil
+      title -> String.slice(title, 0, 200)
+    end
+  end
+
+  defp first_heading({_tag, _attrs, children, _meta}), do: first_heading(children)
+  defp first_heading(_other), do: nil
 
   defp plain_text(nodes) when is_list(nodes), do: Enum.map_join(nodes, &plain_text/1)
   defp plain_text(text) when is_binary(text), do: text
@@ -404,5 +616,21 @@ defmodule JosephWeb.Markdown do
     end
   end
 
-  defp escape(text), do: text |> Phoenix.HTML.html_escape() |> Phoenix.HTML.safe_to_string()
+  # Everything a render writes from the text goes through here, so this is
+  # where its budget is counted. The text is never shorter escaped, so one
+  # too long is refused before it is escaped.
+  defp escape(text) do
+    spend(byte_size(text))
+    escaped = text |> Phoenix.HTML.html_escape() |> Phoenix.HTML.safe_to_string()
+    spend(byte_size(escaped) - byte_size(text))
+    escaped
+  end
+
+  defp spend(bytes) do
+    case Process.get(@budget) do
+      nil -> :ok
+      left when left >= bytes -> Process.put(@budget, left - bytes)
+      _left -> throw({@budget, :spent})
+    end
+  end
 end

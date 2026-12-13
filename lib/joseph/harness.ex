@@ -87,8 +87,12 @@ defmodule Joseph.Harness do
   @doc "Pauses the current turn."
   @callback interrupt(Session.t()) :: :ok | {:error, term()}
 
-  @doc "Ends the agent's process. Stopping one that has gone is not an error."
-  @callback stop(Session.t()) :: :ok
+  @doc """
+  Ends the agent's process. Stopping one that has gone is not an error.
+  `:ok` means the process has gone for certain; `{:error, reason}` that it
+  may still run, or that the harness could not tell.
+  """
+  @callback stop(Session.t()) :: :ok | {:error, term()}
 
   @doc """
   Whether the agent's process is there: `:exited` only when it has gone

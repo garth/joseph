@@ -9,8 +9,8 @@ defmodule Joseph.Topics do
   topic keeps the spelling it was first written with. There is no
   lifecycle: topics are never renamed, merged or archived. The caps are
   `max_name/0` characters for a name, `max_per_message/0` topics on a
-  message and `max_per_conversation/0` in a conversation, and a name that
-  `Joseph.Transcript.redact/1` would change is refused.
+  message and `max_per_conversation/0` in a conversation, and a name in
+  which `Joseph.Secrets.secret?/2` finds a secret is refused.
 
   ## Filing
 
@@ -104,7 +104,7 @@ defmodule Joseph.Topics do
       String.match?(name, ~r/[\p{C}]/u) ->
         {:error, "the topic #{inspect(name)} holds a control or invisible character"}
 
-      Joseph.Transcript.redact(name) != name ->
+      Joseph.Secrets.secret?(name) ->
         {:error, "a topic's name must not hold anything like a password, token or key"}
 
       true ->

@@ -422,7 +422,7 @@ defmodule Joseph.Memory do
       byte_size(content) > limit ->
         {:error, {:too_large, file, limit}}
 
-      Joseph.Transcript.redact(content) != content ->
+      Joseph.Secrets.secret?(content) ->
         {:error, :secret}
 
       file != @index and problem(content) ->

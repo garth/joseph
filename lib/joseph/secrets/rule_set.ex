@@ -1,0 +1,221 @@
+defmodule Joseph.Secrets.RuleSet do
+  @moduledoc """
+  The rules `Joseph.Secrets` runs, compiled once and kept in
+  `:persistent_term`: the gitleaks rules from `priv/secrets/gitleaks.json`
+  (see `dev/secrets/update.sh`) and Joseph's own (`Joseph.Secrets.Rules`).
+
+  Gitleaks rules are taken as gitleaks v8.30.1's detector applies them,
+  with these differences:
+
+    * A rule scoped to file paths is left out, since a text has no path.
+      So is an allowlist that needs a path or a commit to match.
+    * 101 patterns begin with `[\\w.-]{0,50}?` (five of them twice), a lazy
+      prefix that only widens the match to take in the name before the
+      keyword. Go's RE2 runs it in linear time, but PCRE tries it again at
+      every start position, up to 50 times (2,500 for the doubled ones).
+      It is removed. The rest of each pattern does not depend on it, so
+      the capture groups, and so the secret, are the same; only the match
+      starts later. An allowlist that is matched against the whole match
+      gets the name back: up to 50 characters of `[\\w.-]` before it, for
+      each prefix removed.
+
+  Every rule's keywords are casefolded, and one pass of all of them over
+  the casefolded text (`:binary.matches/2`, Aho-Corasick) says which rules
+  can match. That pass reports matches that do not overlap, so a keyword
+  inside another that was reported is counted as found too, and the few
+  keywords that can begin inside another one and run past its end are
+  looked for one by one.
+  """
+
+  @key {__MODULE__, :set}
+
+  # Bumped by hand when a change to how rules are applied, outside the
+  # rules themselves, changes what is masked.
+  @logic 1
+
+  alias Joseph.Secrets.Rule
+
+  @doc "The compiled rule set, loading it on first use."
+  def get do
+    case :persistent_term.get(@key, nil) do
+      nil ->
+        set = load()
+        :persistent_term.put(@key, set)
+        set
+
+      set ->
+        set
+    end
+  end
+
+  @doc "The rule set's version: a hash of the rules and of how they are applied."
+  def version, do: get().version
+
+  @doc "Drops the compiled set, so the next `get/0` loads it again (for tests)."
+  def reset, do: :persistent_term.erase(@key)
+
+  @doc "The path of the gitleaks rules in JSON."
+  def gitleaks_path, do: Application.app_dir(:joseph, "priv/secrets/gitleaks.json")
+
+  defp load do
+    raw = File.read!(gitleaks_path())
+    config = Jason.decode!(raw)
+    definitions = Joseph.Secrets.Rules.definitions()
+
+    rules =
+      Enum.flat_map(config["rules"], &gitleaks_rule/1) ++ Enum.map(definitions, &joseph_rule/1)
+
+    keywords = rules |> Enum.flat_map(& &1.keywords) |> Enum.uniq()
+    indexed = Enum.with_index(rules)
+
+    %{
+      rules: List.to_tuple(rules),
+      always: for({%{keywords: []}, i} <- indexed, do: i),
+      by_keyword:
+        Enum.reduce(indexed, %{}, fn {rule, i}, acc ->
+          Enum.reduce(rule.keywords, acc, &Map.update(&2, &1, [i], fn list -> [i | list] end))
+        end),
+      keywords: :binary.compile_pattern(keywords),
+      contained: contained(keywords),
+      prone: prone(keywords),
+      global: config |> Map.get("allowlist", %{}) |> allowlist() |> List.wrap(),
+      name: compile!(Joseph.Secrets.Rules.name_pattern()),
+      header: compile!(Joseph.Secrets.Rules.header_pattern()),
+      scheme: compile!(Joseph.Secrets.Rules.scheme_pattern()),
+      names_own: compile!(Joseph.Secrets.Rules.names_own()),
+      empty_values: compile!(Joseph.Secrets.Rules.empty_values()),
+      version: version(raw, definitions)
+    }
+  end
+
+  defp version(raw, definitions) do
+    :crypto.hash(
+      :sha256,
+      [
+        raw,
+        :erlang.term_to_binary(definitions, [:deterministic, minor_version: 2]),
+        Integer.to_string(@logic)
+      ]
+    )
+    |> Base.encode16(case: :lower)
+    |> binary_part(0, 16)
+  end
+
+  @prefix "[\\w.-]{0,50}?"
+
+  defp gitleaks_rule(%{"regex" => source} = rule) when is_binary(source) do
+    if Map.has_key?(rule, "path") do
+      []
+    else
+      prefixes = length(String.split(source, @prefix)) - 1
+
+      [
+        %Rule{
+          id: rule["id"],
+          source: :gitleaks,
+          regex: compile!(String.replace(source, @prefix, "")),
+          secret_group: rule["secretGroup"],
+          entropy: rule["entropy"],
+          prefix: 50 * prefixes,
+          keywords: rule |> Map.get("keywords", []) |> Enum.map(&fold/1) |> Enum.uniq(),
+          allowlists:
+            rule |> Map.get("allowlists", []) |> Enum.flat_map(&List.wrap(allowlist(&1)))
+        }
+      ]
+    end
+  end
+
+  defp gitleaks_rule(_path_only), do: []
+
+  defp joseph_rule(definition) do
+    regex = compile!(definition.regex)
+    {:namelist, names} = :re.inspect(regex, :namelist)
+
+    %Rule{
+      id: definition.id,
+      source: :joseph,
+      regex: regex,
+      names: names,
+      secret: definition.secret,
+      extend: definition[:extend],
+      require: definition[:require] && compile!(definition.require),
+      allow: definition[:allow],
+      keywords: Enum.map(definition.keywords, &fold/1),
+      marker: definition[:marker] || :plain
+    }
+  end
+
+  # An allowlist as gitleaks applies it to a finding, or nil when it can
+  # never apply to a text: one that needs a path or a commit to match
+  # (condition AND), or that has only paths and commits.
+  defp allowlist(%{} = list) do
+    regexes = list |> Map.get("regexes", []) |> Enum.map(&compile!/1)
+    stopwords = list |> Map.get("stopwords", []) |> Enum.map(&String.downcase/1)
+    needs_more? = list["paths"] not in [nil, []] or list["commits"] not in [nil, []]
+    condition = if list["condition"] == "AND", do: :and, else: :or
+
+    cond do
+      regexes == [] and stopwords == [] ->
+        nil
+
+      condition == :and and needs_more? ->
+        nil
+
+      true ->
+        %{
+          target: target(list["regexTarget"]),
+          regexes: regexes,
+          stopwords: stopwords,
+          condition: condition
+        }
+    end
+  end
+
+  defp target("match"), do: :match
+  defp target("line"), do: :line
+  defp target(_secret), do: :secret
+
+  defp compile!(source) do
+    case :re.compile(source, [:unicode]) do
+      {:ok, regex} ->
+        regex
+
+      {:error, reason} ->
+        raise ArgumentError, "bad pattern #{inspect(source)}: #{inspect(reason)}"
+    end
+  end
+
+  @doc "`text` casefolded, as keywords are matched."
+  def fold(text) do
+    if ascii?(text),
+      do: String.downcase(text, :ascii),
+      else: text |> :string.casefold() |> IO.chardata_to_string()
+  end
+
+  defp ascii?(text), do: not Regex.match?(~r/[^\x00-\x7F]/, text)
+
+  # For each keyword, the other keywords inside it, which are in the text
+  # whenever it is.
+  defp contained(keywords) do
+    for k <- keywords, into: %{} do
+      {k, for(o <- keywords, o != k, String.contains?(k, o), do: o)}
+    end
+  end
+
+  # The keywords that can begin inside another one and run past its end,
+  # which a pass that reports no overlapping matches can miss.
+  defp prone(keywords) do
+    for b <- keywords,
+        Enum.any?(keywords, fn a -> a != b and overlaps?(a, b) end),
+        do: b
+  end
+
+  # Whether a proper end of `a` is a proper beginning of `b`.
+  defp overlaps?(a, b) do
+    longest = min(byte_size(a), byte_size(b)) - 1
+
+    Enum.any?(1..longest//1, fn n ->
+      binary_part(a, byte_size(a) - n, n) == binary_part(b, 0, n)
+    end)
+  end
+end

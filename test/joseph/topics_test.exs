@@ -65,7 +65,7 @@ defmodule Joseph.TopicsTest do
       assert message =~ "40 characters"
       assert {:ok, _} = Topics.normalise(String.duplicate("a", 40))
       assert {:error, _} = Topics.normalise("Topic​filter")
-      assert {:error, message} = Topics.normalise("ghp_abcdefghijklmnopqrstuvwxyz0123456789")
+      assert {:error, message} = Topics.normalise("ghp_8KqN2vXyZ4mT7pLw9RcJ3fHs6DbGe1UoAi5Y")
       assert message =~ "password, token or key"
       assert {:error, _} = Topics.normalise(42)
     end

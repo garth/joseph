@@ -215,6 +215,44 @@ defmodule JosephWeb.WidgetsArrangeTest do
              )
   end
 
+  test "only the widget awaiting confirmation can be deleted", %{conn: conn} do
+    view = open_arranging(conn)
+
+    # Straight to the confirmation, and for another widget than the one
+    # asked about: nothing goes.
+    act(view, "confirm_delete", %{"id" => "beta"})
+    assert cards(view) == ~w(alpha beta gamma)
+
+    act(view, "delete", %{"id" => "beta"})
+    act(view, "confirm_delete", %{"id" => "gamma"})
+    assert cards(view) == ~w(alpha beta gamma)
+    assert text(view, "#widgets-status") =~ "Choose Delete on Gamma first"
+    assert {:ok, _} = Widgets.get("gamma")
+  end
+
+  test "a device logged out since the page opened changes nothing", %{conn: conn, device: device} do
+    view = open_arranging(conn)
+    act(view, "delete", %{"id" => "beta"})
+
+    # Revoked in the database, before its page has been closed.
+    device
+    |> Ecto.Changeset.change(revoked_at: DateTime.utc_now())
+    |> Joseph.Repo.update!()
+
+    act(view, "confirm_delete", %{"id" => "beta"})
+    act(view, "move", %{"id" => "gamma", "dir" => "up"})
+    act(view, "hide", %{"id" => "alpha"})
+
+    assert text(view, "#widgets-status") =~ "logged out"
+    assert {:ok, _} = Widgets.get("beta")
+
+    assert Enum.map(Widgets.list(), &{&1.id, &1.hidden}) == [
+             {"alpha", false},
+             {"beta", false},
+             {"gamma", false}
+           ]
+  end
+
   test "hiding tells Joseph nothing", %{conn: conn} do
     joseph = running_session(%{kind: "coordinator", name: "coordinator"})
     view = open_arranging(conn)

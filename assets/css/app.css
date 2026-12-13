@@ -762,6 +762,24 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
   }
 }
 
+/* The pager's Previous and Next buttons take the colour of the tasks that
+   lie that way: a task that waits for the user is the colour of its chip
+   (warning), a running one the colour of the running chip (info). A dot
+   beside the words and the button's label say it too. */
+.pager-btn[data-tone="paused"] { color: var(--glass-warning); }
+.pager-btn[data-tone="running"] { color: var(--glass-info); }
+.pager-dot {
+  width: 0.4rem;
+  height: 0.4rem;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+}
+.pager-btn[data-tone="running"] .pager-dot { animation: glass-pulse 1.6s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .pager-btn[data-tone="running"] .pager-dot { animation: none; }
+}
+
 /* The dot on the button that opens the tasks panel: where the tasks stand,
    in the colours of their status chips (glass.css). Pending is the colour
    of a task that waits for the user, running is the colour of a running
