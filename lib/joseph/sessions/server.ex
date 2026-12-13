@@ -888,7 +888,8 @@ defmodule Joseph.Sessions.Server do
          in_use?(state.session) and not said_enough?(state) do
       tags = Joseph.Projects.tags(state.session, nil)
       # Its topics are worked out as for a message that names none.
-      {:ok, topics, answers} = Joseph.Topics.for_notify(state.session, nil, tags.tasks)
+      {:ok, topics, answers, topics_source} =
+        Joseph.Topics.for_notify(state.session, nil, tags.tasks)
 
       {_event, state} =
         transact(
@@ -902,6 +903,7 @@ defmodule Joseph.Sessions.Server do
               projects: tags.projects,
               tasks: tags.tasks,
               topics: topics,
+              topics_source: topics_source,
               answers: answers
             }
           })
@@ -1116,17 +1118,25 @@ defmodule Joseph.Sessions.Server do
       nil ->
         true
 
-      {seq, _type, sender, _payload} ->
-        answers =
-          if sender == "user",
-            do: ["user_notified", "reacted_to_user"],
-            else: ["user_notified"]
-
-        Repo.exists?(
-          from e in Event,
-            where: e.session_id == ^id and e.type in ^answers and e.seq > ^seq
-        )
+      # The server's automatic sorting into topics asks for no answer, and
+      # what Joseph writes after filing is not for the user. A message the
+      # user types in during that turn begins a turn of its own.
+      {seq, _type, sender, payload} ->
+        (sender == "server" and Joseph.Topics.Backfill.backfill_body?(payload["body"])) or
+          answered?(id, seq, sender)
     end
+  end
+
+  defp answered?(id, seq, sender) do
+    answers =
+      if sender == "user",
+        do: ["user_notified", "reacted_to_user"],
+        else: ["user_notified"]
+
+    Repo.exists?(
+      from e in Event,
+        where: e.session_id == ^id and e.type in ^answers and e.seq > ^seq
+    )
   end
 
   # The latest event that begins a turn, found by reading the input events

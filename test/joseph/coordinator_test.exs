@@ -169,6 +169,12 @@ defmodule Joseph.CoordinatorTest do
                "set in the app's settings included."
 
     assert instructions =~ "The defaults are the claude-code harness, model fable"
+
+    # Topics are broad areas of work, and sorting into them needs no one to ask.
+    assert instructions =~ "It is clearly wider than a task and is reused across many tasks"
+    assert instructions =~ "only when the user starts on a genuinely new area"
+    assert instructions =~ "It needs no answer and the user is not told about it."
+    refute instructions =~ "the user asked to sort"
   end
 
   describe "a reply written in the terminal" do

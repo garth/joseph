@@ -47,6 +47,7 @@ defmodule Joseph.Application do
         usage() ++
         widget_stale() ++
         topic_settle() ++
+        topic_backfill() ++
         [JosephWeb.Endpoint]
 
     # The children are independent of one another, so one that stops is
@@ -110,6 +111,16 @@ defmodule Joseph.Application do
     case Application.get_env(:joseph, :topic_settle_check, 30_000) do
       nil -> []
       every -> [{Joseph.Topics.Settle, every}]
+    end
+  end
+
+  # The conversation in use is sorted into topics when there is enough to
+  # sort and Joseph is idle (`Joseph.Topics.Backfill`). Tests run it
+  # themselves.
+  defp topic_backfill do
+    case Joseph.Topics.Backfill.setting(:check) do
+      nil -> []
+      every -> [{Joseph.Topics.AutoBackfill, every}]
     end
   end
 
