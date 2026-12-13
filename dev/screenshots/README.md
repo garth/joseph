@@ -56,6 +56,13 @@ phone, as `widgets-charts-*`. Those pictures are not in the README; set
 `SCREENSHOTS_OUT` (and `SCREENSHOTS_KEEP=1` for the PNGs) to put them
 somewhere else.
 
+`run.sh images` seeds three widgets with pictures, which the seed draws as
+PNGs itself (a made-up landscape in its own shape with a caption, a made-up
+rain map in a square frame bound to a value, and a frame with no picture
+yet), and photographs them alone in the overlay, light and dark, on a desktop
+and a phone, as `widgets-images-*`. It fails if a picture does not load or
+runs past its card. Those pictures are not in the README either.
+
 Three names run checks and not only photographs: `run.sh toggle` taps the
 header's widgets and usage buttons on a desktop and a phone and fails if an
 open panel does not close and stay closed, and `run.sh layout` puts one
