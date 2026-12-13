@@ -770,6 +770,11 @@ if (only === 'topics') {
     if (sizes.some(h => h < 44)) throw new Error('Topic options under 44px: ' + JSON.stringify(sizes));
   };
   for (const scheme of ['light', 'dark']) {
+    await shot(`topics-all-desktop-${scheme}`, '/', { ...wide, scheme }, async page => {
+      const shown = await page.evaluate(() =>
+        document.querySelector('#topic-picker-current').offsetWidth > 0);
+      if (!shown) throw new Error('All topics is not shown as text on the topic button');
+    });
     await shot(`topics-open-desktop-${scheme}`, '/', { ...wide, scheme }, openPicker);
     await shot(`topics-filtered-desktop-${scheme}`, '/', { ...wide, scheme }, async page => {
       await choose(page);
@@ -800,6 +805,18 @@ if (only === 'topics') {
         return bar.scrollWidth - bar.clientWidth;
       });
       if (overflow > 0) throw new Error(`The header overflows by ${overflow}px at 320px`);
+      // All topics shows as text beside the icon, and the model label
+      // gives way before it is cut.
+      const text = await page.evaluate(() => {
+        const name = document.querySelector('#topic-picker-current');
+        const label = document.querySelector('#coordinator-settings');
+        return {
+          shown: name.offsetWidth > 0 && name.textContent.trim() === 'All topics',
+          cut: name.scrollWidth > name.clientWidth && !!label && label.clientWidth > 0
+        };
+      });
+      if (!text.shown) throw new Error('All topics is not shown as text on the topic button');
+      if (text.cut) throw new Error('All topics is cut while the model label still shows at 320px');
     });
     await shot(`topics-filtered-320-${scheme}`, '/', { ...phone, viewport: { width: 320, height: 640 }, scheme }, async page => {
       await choose(page);
