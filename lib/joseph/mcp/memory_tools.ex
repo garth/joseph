@@ -43,7 +43,8 @@ defmodule Joseph.MCP.MemoryTools do
           "what you have learnt about the repository called name, with its own " <>
           "MEMORY.md; every task on that repository is given that index and can read " <>
           "the files. There are no other folders. A file name is letters, digits, ., _ " <>
-          "and -, ending in .md. Commands: view (a folder lists its files with each " <>
+          "and -, beginning with a letter or a digit and ending in .md. Commands: view " <>
+          "(a folder lists its files with each " <>
           "one's type and description; a file shows its lines, numbered, optionally " <>
           "only view_range [first, last], with -1 for the end), create (writes " <>
           "file_text as the whole file, new or replaced), str_replace (old_str must " <>
@@ -309,12 +310,23 @@ defmodule Joseph.MCP.MemoryTools do
   # come between the two: a call let in just before a reset changes
   # nothing once the conversation has ended, and the log of an ended
   # conversation takes no record.
+  #
+  # The text a change brings is checked for secrets here first, in the
+  # caller, so that a text that holds one costs Joseph's session process
+  # nothing; `Joseph.Memory.write/3` checks the whole file again there.
   defp changed(caller, command, args) do
-    case Sessions.while_open(caller.id, fn -> change(caller, command, args) end) do
-      {:error, :closed} -> {:error, "this conversation has ended, so nothing was changed"}
-      other -> other
+    if Enum.any?(["file_text", "new_str", "insert_text"], &secret_in?(args[&1])) do
+      {:error, :secret}
+    else
+      case Sessions.while_open(caller.id, fn -> change(caller, command, args) end) do
+        {:error, :closed} -> {:error, "this conversation has ended, so nothing was changed"}
+        other -> other
+      end
     end
   end
+
+  defp secret_in?(text) when is_binary(text), do: Joseph.Secrets.secret?(text)
+  defp secret_in?(_other), do: false
 
   defp change(caller, "create", args) do
     with {:ok, {:file, scope, file}} <- file_target(args["path"], caller),

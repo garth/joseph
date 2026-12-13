@@ -5,6 +5,7 @@ defmodule Joseph.Topics.BackfillTest do
 
   alias Joseph.Coordinator
   alias Joseph.Harness.Fake
+  alias Joseph.History.Masks
   alias Joseph.MCP.Tools
   alias Joseph.Sessions
   alias Joseph.Sessions.Event
@@ -58,10 +59,11 @@ defmodule Joseph.Topics.BackfillTest do
       Topics.tag_task(task.id, ["Fitness log"])
 
       question =
-        old_message(joseph, :user, "My token is ghp_abcdefghijklmnopqrstuvwxyz0123456789")
+        old_message(joseph, :user, "My token is ghp_8KqN2vXyZ4mT7pLw9RcJ3fHs6DbGe1UoAi5Y")
 
       by_task = old_message(joseph, :joseph, "Logged the run.", %{tasks: [task.id]})
       answer = old_message(joseph, :joseph, "Noted.")
+      Masks.sweep()
 
       assert {:ok, %{filed: 1, asked: 2}} = Backfill.start(joseph)
       assert names(joseph, by_task) == ["Fitness log"]
@@ -69,12 +71,25 @@ defmodule Joseph.Topics.BackfillTest do
       assert [batch] = backfills(joseph)
       assert %{"batch" => 1, "of" => 1, "topics" => ["Fitness log"]} = batch
       assert Enum.map(batch["messages"], & &1["seq"]) == [question, answer]
-      assert [%{"from" => "user", "text" => text}, %{"from" => "joseph"}] = batch["messages"]
-      refute text =~ "ghp_"
+
+      assert [%{"from" => "user", "text" => text}, %{"from" => "joseph", "text" => "Noted."}] =
+               batch["messages"]
+
+      assert text == "My token is [redacted]"
 
       # A repeat while the batch waits sends nothing new.
       assert {:ok, %{asked: 2}} = Backfill.start(joseph)
       assert [_] = backfills(joseph)
+    end
+
+    test "sends a message with no masked copy as not yet checked, never as written", %{
+      joseph: joseph
+    } do
+      old_message(joseph, :user, "My token is ghp_8KqN2vXyZ4mT7pLw9RcJ3fHs6DbGe1UoAi5Y")
+
+      assert {:ok, %{asked: 1}} = Backfill.start(joseph)
+      assert [%{"messages" => [%{"text" => text}]}] = backfills(joseph)
+      assert text == Masks.pending()
     end
 
     test "leaves out what Joseph or the user filed, and sends batches of fifty", %{

@@ -65,11 +65,16 @@ defmodule Joseph.Schedules do
          do: put(schedule, text)
   end
 
+  # A change to a schedule can take away a run's right to feed a widget
+  # (`Joseph.Widgets.Requests.feeder/1`), so it is made under the widgets'
+  # lock: once it is read, no feeder write that missed it is in flight.
   defp put(schedule, text) do
-    with {:ok, _path} <- Vault.write(:schedules, schedule.id <> ".md", text) do
-      Store.reload()
-      {:ok, schedule}
-    end
+    Joseph.Widgets.exclusive(fn ->
+      with {:ok, _path} <- Vault.write(:schedules, schedule.id <> ".md", text) do
+        Store.reload()
+        {:ok, schedule}
+      end
+    end)
   end
 
   @doc """
@@ -136,14 +141,21 @@ defmodule Joseph.Schedules do
   end
 
   @doc """
-  Removes the schedule `id` and its file. Returns `:ok`,
+  Removes the schedule `id`, its file and what the scheduler knew of it
+  (`Joseph.Schedules.State`), so that a schedule made again under the
+  same id inherits none of it, its latest run least of all. Returns `:ok`,
   `{:error, :not_found}` or `{:error, {:file, path, reason}}`.
   """
   def delete(id) when is_binary(id) do
     with true <- Schedule.valid_id?(id),
          {:ok, path} <- Vault.resolve(:schedules, id <> ".md") do
-      result = Vault.locked(:schedules, fn -> File.rm(path) end)
-      Store.reload()
+      result =
+        Joseph.Widgets.exclusive(fn ->
+          result = Vault.locked(:schedules, fn -> File.rm(path) end)
+          Store.reload()
+          if result in [:ok, {:error, :enoent}], do: Joseph.Repo.delete_all(state_query(id))
+          result
+        end)
 
       case result do
         :ok -> :ok
@@ -153,6 +165,11 @@ defmodule Joseph.Schedules do
     else
       _ -> {:error, :not_found}
     end
+  end
+
+  defp state_query(id) do
+    import Ecto.Query, only: [from: 2]
+    from s in Joseph.Schedules.State, where: s.id == ^id
   end
 
   @doc """
