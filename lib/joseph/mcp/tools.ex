@@ -429,6 +429,26 @@ defmodule Joseph.MCP.Tools do
       inputSchema: %{type: "object", properties: %{}}
     },
     %{
+      name: "rename_topic",
+      roles: [:coordinator],
+      description:
+        "Rename a topic of this conversation, when the user asks. Every message filed " <>
+          "under `from` moves to `to`. If `to` is already a topic, the two merge: no " <>
+          "message is left under `from`, and one filed under both keeps a single link. " <>
+          "Returns the topic's name and how many messages are filed under it now.",
+      inputSchema: %{
+        type: "object",
+        properties: %{
+          from: %{type: "string", description: "The topic to rename, as list_topics gives it."},
+          to: %{
+            type: "string",
+            description: "The new name, 40 characters at most. An existing topic's name merges."
+          }
+        },
+        required: ["from", "to"]
+      }
+    },
+    %{
       name: "tag_messages",
       roles: [:coordinator],
       description:
@@ -854,6 +874,11 @@ defmodule Joseph.MCP.Tools do
 
   defp run(caller, "tag_messages", args) do
     with {:ok, result} <- Joseph.Topics.Backfill.tag(caller, args["messages"]),
+         do: {:ok, {:topics, result}}
+  end
+
+  defp run(caller, "rename_topic", args) do
+    with {:ok, result} <- Joseph.Topics.rename(caller, args["from"], args["to"]),
          do: {:ok, {:topics, result}}
   end
 
