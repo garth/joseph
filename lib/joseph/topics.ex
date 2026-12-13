@@ -480,6 +480,18 @@ defmodule Joseph.Topics do
     :ok
   end
 
+  # A sure guess files the message, as the weakest source but the default,
+  # so it takes only a message nothing stronger has filed.
+  def project(%Event{type: "topic_guessed", session_id: id, payload: payload}) do
+    names = strings(payload["topics"])
+    seq = payload["seq"]
+
+    if payload["sure"] == true and names != [] and is_integer(seq),
+      do: file(id, seq, names, "classifier")
+
+    :ok
+  end
+
   def project(_event), do: :ok
 
   @doc """
@@ -494,7 +506,13 @@ defmodule Joseph.Topics do
       from(e in Event,
         where:
           e.session_id == ^session_id and
-            e.type in ["user_notified", "reacted_to_user", "input_queued", "topics_set"],
+            e.type in [
+              "user_notified",
+              "reacted_to_user",
+              "input_queued",
+              "topics_set",
+              "topic_guessed"
+            ],
         order_by: e.seq
       )
       |> Repo.all()
@@ -606,6 +624,39 @@ defmodule Joseph.Topics do
   @doc "Adds the topic `prepare/1` kept to the payload of an `input_queued` event."
   def payload(payload, %{topic: topic}) when is_binary(topic), do: Map.put(payload, :topic, topic)
   def payload(payload, _attrs), do: payload
+
+  ## The user's choice
+
+  @doc """
+  Files the user's message `seq` of the conversation `session_id` under
+  the topic `name`, as the user's choice, which nothing but another
+  choice of theirs replaces: Switch and Keep here in the dashboard's drift
+  prompt. `device` is recorded with it. Returns `{:ok, event}` or
+  `{:error, reason}`.
+  """
+  def choose(session_id, seq, name, device \\ nil) do
+    with {:ok, name} <- normalise(name),
+         {:ok, [name]} <- resolve(session_id, [name]),
+         true <- user_message?(session_id, seq) || {:error, "not a message from the user"} do
+      Sessions.append_event(session_id, %{
+        type: "topics_set",
+        sender: "user",
+        device: device,
+        payload: %{files: [%{seq: seq, topics: [name], source: "user"}]}
+      })
+    end
+  end
+
+  defp user_message?(session_id, seq) when is_integer(seq) do
+    Repo.exists?(
+      from e in Event,
+        where:
+          e.session_id == ^session_id and e.seq == ^seq and e.type == "input_queued" and
+            e.sender == "user"
+    )
+  end
+
+  defp user_message?(_session_id, _seq), do: false
 
   ## Settling
 

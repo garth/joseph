@@ -290,6 +290,17 @@ if config_env() != :test do
     end
   end
 
+  # The quick guess at the topic of a message from the user
+  # (Joseph.Topics.Classifier): local, words or off. Without it, local when
+  # JOSEPH_LLM_URL names the local model and words otherwise.
+  case System.get_env("JOSEPH_TOPIC_CLASSIFIER") do
+    value when value in ["local", "words", "off"] ->
+      config :joseph, :topic_classifier, value
+
+    _ ->
+      :ok
+  end
+
   # Dictation (docs/dictation.md). JOSEPH_WHISPER_URL is whisper-server's
   # address on loopback; without it there is no microphone button.
   # services.joseph.dictation in the NixOS module sets all of these.
