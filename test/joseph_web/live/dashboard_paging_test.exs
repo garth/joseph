@@ -148,7 +148,8 @@ defmodule JosephWeb.DashboardPagingTest do
     refute has_element?(view, "#task-#{elsewhere.id}")
   end
 
-  test "a task that waits for someone is shown on every page", %{conn: conn} do
+  test "a task that waits for someone stays in order, and a notice says where it is",
+       %{conn: conn} do
     tasks = tasks(25)
     old = List.last(tasks)
     {:ok, _} = Sessions.set_status(old.id, "starting")
@@ -157,19 +158,25 @@ defmodule JosephWeb.DashboardPagingTest do
     {:ok, view, _html} = live(conn, ~p"/")
     refute has_element?(view, "#tasks-waiting")
 
-    # It is on the second page, so the first one lists it at the top.
+    # It is on the second page: the first one keeps its tasks in order and
+    # a notice says how many need the user, what for and where.
     {:ok, _} = Tasks.request_input(Sessions.get_session(old.id), "Which branch?")
-    assert has_element?(view, "#tasks-waiting #waiting-#{old.id}", "waiting")
-    assert has_element?(view, "#tasks-attention", "1")
+    assert shown(view) == tasks |> Enum.take(20) |> ids()
     refute has_element?(view, "#task-#{old.id}")
+    assert has_element?(view, "#tasks-attention", "1")
+    assert has_element?(view, "#tasks-waiting-title", "1 task needs you, on page 2")
+    assert has_element?(view, "#tasks-waiting-kinds", "1 asking a question")
+    # The only "Page n of m" is the pager's.
+    refute has_element?(view, "#tasks-waiting", "Page 1 of")
+    assert has_element?(view, "#tasks-pager", "Page 1 of 2")
 
-    # On its own page it is in its place and not listed twice.
-    view |> element("a#tasks-next") |> render_click()
+    view |> element("a#tasks-waiting-go") |> render_click()
+    assert_patch(view, ~p"/?page=2")
     assert has_element?(view, "#task-#{old.id}", "waiting")
     refute has_element?(view, "#tasks-waiting")
 
     view |> element("a#tasks-previous") |> render_click()
-    assert has_element?(view, "#waiting-#{old.id}")
+    assert has_element?(view, "#tasks-waiting")
 
     {:ok, _} = Sessions.set_status(old.id, "running")
     refute has_element?(view, "#tasks-waiting")
