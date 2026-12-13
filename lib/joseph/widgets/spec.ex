@@ -54,6 +54,13 @@ defmodule Joseph.Widgets.Spec do
   @slot ~r/\A[a-z][a-z0-9_]{0,31}\z/
   @duration ~r/\A([1-9][0-9]{0,3})([smhdw])\z/
   @currency ~r/\A[A-Z]{3}\z/
+  # What a line of text cannot hold: control characters (C0, DEL and C1)
+  # and line breaks, the Unicode line and paragraph separators among them.
+  @not_in_line ~r/[\x00-\x1f\x7f-\x9f\x{2028}\x{2029}]/u
+  # Text that shows nothing: spaces, format characters such as U+200B and
+  # U+FEFF, and the characters drawn blank (U+2800, the Hangul fillers,
+  # the combining grapheme joiner, variation selectors and the like).
+  @blank ~r/\A[\s\p{Zs}\p{Cf}\x{034F}\x{115F}\x{1160}\x{17B4}\x{17B5}\x{180B}-\x{180F}\x{2800}\x{3164}\x{FE00}-\x{FE0F}\x{FFA0}\x{E0100}-\x{E01EF}]*\z/u
 
   @max_children 20
   @max_slots 50
@@ -507,6 +514,73 @@ defmodule Joseph.Widgets.Spec do
 
   def instant(_text, _zone), do: nil
 
+  @doc """
+  The values a spec's body binds to a line of text (an image's `alt` or
+  `caption`), as `%{name => {max, field}}`. A value given for one is held
+  to what the line itself would be (`check_bound_lines/2`), since a value
+  can be any string of up to #{@max_string} characters.
+  """
+  def line_bindings(%{"body" => body}), do: line_bindings(body, %{})
+  def line_bindings(_spec), do: %{}
+
+  defp line_bindings(%{"type" => type} = node, acc) when is_map_key(@nodes, type) do
+    Enum.reduce(@nodes[type].fields, acc, fn
+      {key, :nodes}, acc ->
+        node |> Map.get(key, []) |> List.wrap() |> Enum.reduce(acc, &line_bindings/2)
+
+      {key, {:line, max}}, acc ->
+        case node[key] do
+          %{"$value" => name} when is_binary(name) ->
+            Map.update(acc, name, {max, key}, fn {other, field} ->
+              {min(max, other), if(key == "alt", do: key, else: field)}
+            end)
+
+          _ ->
+            acc
+        end
+
+      _field, acc ->
+        acc
+    end)
+  end
+
+  defp line_bindings(_node, acc), do: acc
+
+  @doc """
+  Checks the `values` being set that `spec` binds to a line of text: each
+  must be a line (no line breaks or control characters) of at most its
+  line's length, and one bound to an `alt` must not be blank. Returns a
+  list of problems.
+  """
+  def check_bound_lines(values, spec) when is_map(values) do
+    bindings = line_bindings(spec)
+
+    for {name, value} <- values,
+        is_binary(value),
+        {max, field} <- [bindings[name]],
+        message = bound_line_problem(value, max, field),
+        do: problem("/values/#{name}", message)
+  end
+
+  def check_bound_lines(_values, _spec), do: []
+
+  defp bound_line_problem(value, max, field) do
+    cond do
+      String.length(value) > max ->
+        "this value is an image's #{field}, which takes at most #{max} characters"
+
+      String.match?(value, @not_in_line) ->
+        "this value is an image's #{field}, a line of text with no line breaks"
+
+      field == "alt" and blank?(value) ->
+        "this value is an image's alt, which says what the picture shows, so it cannot " <>
+          "be blank or only invisible characters"
+
+      true ->
+        nil
+    end
+  end
+
   @doc "Points sorted by time, with the last one given for each time kept."
   def tidy(points) do
     points
@@ -708,7 +782,12 @@ defmodule Joseph.Widgets.Spec do
   defp check_field({:line, _max}, %{"$value" => _} = binding, path, slots),
     do: check_field({:value, ~w(string)}, binding, path, slots)
 
-  defp check_field({:line, max}, value, path, _slots), do: text(value, max, path)
+  defp check_field({:line, max}, value, path, _slots) do
+    case text(value, max, path) do
+      [] -> blank_line(value, path)
+      problems -> problems
+    end
+  end
 
   defp check_field(:image, %{"$value" => _} = binding, path, slots),
     do: check_field({:value, ~w(string)}, binding, path, slots)
@@ -981,13 +1060,34 @@ defmodule Joseph.Widgets.Spec do
       String.length(value) > max ->
         [problem(path, "at most #{max} characters are allowed")]
 
-      String.match?(value, ~r/[\x00-\x1f\x7f]/) ->
+      String.match?(value, @not_in_line) ->
         [problem(path, "a line of text cannot hold control characters or line breaks")]
 
       true ->
         []
     end
   end
+
+  # A line may be empty, which for alt says the picture only decorates,
+  # but not only spaces or invisible characters, which a screen reader
+  # reads as nothing and the needs of `alt` would not see as empty.
+  defp blank_line(value, path) do
+    if value != "" and blank?(value),
+      do: [
+        problem(
+          path,
+          "this cannot be only spaces or invisible characters; give the words, or \"\""
+        )
+      ],
+      else: []
+  end
+
+  @doc """
+  Whether `text` shows nothing: it is empty, or holds only spaces,
+  invisible characters (U+200B, U+FEFF and the other format characters)
+  and characters drawn blank (U+2800, U+3164 and the like).
+  """
+  def blank?(text) when is_binary(text), do: Regex.match?(@blank, text)
 
   defp enum(value, choices, path) do
     if value in choices,
@@ -1347,7 +1447,11 @@ defmodule Joseph.Widgets.Spec do
 
   # A line of text, as `text/3` checks it: no control characters.
   defp schema({:text, max}),
-    do: %{"type" => "string", "maxLength" => max, "pattern" => "^[^\\u0000-\\u001F\\u007F]*$"}
+    do: %{
+      "type" => "string",
+      "maxLength" => max,
+      "pattern" => "^[^\\u0000-\\u001F\\u007F-\\u009F\\u2028\\u2029]*$"
+    }
 
   defp schema({:line, max}),
     do: %{"anyOf" => [schema({:text, max}), %{"$ref" => "#/$defs/binding"}]}

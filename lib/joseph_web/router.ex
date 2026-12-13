@@ -26,6 +26,16 @@ defmodule JosephWeb.Router do
     plug :fetch_device
   end
 
+  # A widget's picture, which a browser asks for with image types in
+  # Accept. It has what :browser gives a response but the HTML-only
+  # `accepts`, which would answer such a request 406.
+  pipeline :browser_media do
+    plug :fetch_session
+    plug :protect_from_forgery
+    plug :put_secure_browser_headers
+    plug :fetch_device
+  end
+
   pipeline :api do
     plug :accepts, ["json"]
   end
@@ -48,7 +58,6 @@ defmodule JosephWeb.Router do
     delete "/logout", LoginController, :delete
     get "/files/:session_id/*path", FilesController, :show
     get "/uploads/:id/:name", UploadsController, :show
-    get "/widgets/:id/images/:name", WidgetImageController, :show
     # Usage is a panel over every page now; the old page's address opens
     # it over the dashboard.
     get "/usage", UsageController, :show
@@ -70,6 +79,12 @@ defmodule JosephWeb.Router do
       live "/history", HistoryLive
       live "/history/:number", HistoryLive
     end
+  end
+
+  scope "/", JosephWeb do
+    pipe_through [:browser_media, :require_device]
+
+    get "/widgets/:id/images/:name", WidgetImageController, :show
   end
 
   scope "/", JosephWeb do

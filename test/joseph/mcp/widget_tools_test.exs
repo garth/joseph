@@ -221,8 +221,31 @@ defmodule Joseph.MCP.WidgetToolsTest do
     events = Sessions.list_events(c.id)
     refute inspect(events) =~ key
 
-    assert [%{payload: %{"key" => "key:" <> _}}] =
+    assert [%{payload: %{"key" => "hmac:" <> _ = kept}}] =
              for(e <- events, e.type == "widget_changed", do: e)
+
+    # Not a plain hash, which a key that can be guessed could be found
+    # from by trying.
+    refute inspect(events) =~ Base.encode16(:crypto.hash(:sha256, key), case: :lower)
+    assert kept == Joseph.Widgets.Requests.hash_key(key)
+  end
+
+  test "a key kept as a plain hash by an earlier release still gets its first result",
+       %{coordinator: c} do
+    {:ok, _} = Widgets.create("ci", @spec_json)
+    legacy = "key:" <> Base.encode16(:crypto.hash(:sha256, "old-key"), case: :lower)
+
+    {:ok, _} =
+      Sessions.append_event(c.id, %{
+        type: "widget_changed",
+        sender: "session/#{c.id}",
+        payload: %{widget: "ci", op: "delete", key: legacy, result: %{"deleted" => "earlier"}}
+      })
+
+    assert {:ok, %{"deleted" => "earlier"}} =
+             call(c, "delete_widget", %{"id" => "ci", "key" => "old-key"})
+
+    assert {:ok, _} = Widgets.get("ci")
   end
 
   test "a version that is not a whole number is refused, not ignored", %{coordinator: c} do
@@ -397,7 +420,7 @@ defmodule Joseph.MCP.WidgetToolsTest do
                for(e <- Sessions.list_events(c.id), e.type == "widget_changed", do: e)
 
       assert sender == "session/#{c.id}"
-      assert %{"op" => "arrange", "widget" => "fitness", "key" => "key:" <> _} = payload
+      assert %{"op" => "arrange", "widget" => "fitness", "key" => "hmac:" <> _} = payload
     end
 
     test "bad arguments are refused and change nothing", %{c: c} do

@@ -125,12 +125,11 @@ defmodule Joseph.FilesTest do
     # A hard link made after the file was looked at is caught on the open file.
     File.write!(Path.join(dir, "c.txt"), "c")
 
-    link = fn path, modes ->
+    link = fn path ->
       File.ln!(path, Path.join(secret, "c-elsewhere"))
-      :file.open(path, modes)
     end
 
-    assert :error = Files.open(session.id, ["c.txt"], open: link)
+    assert :error = Files.open(session.id, ["c.txt"], before_open: link)
   end
 
   test "a session folder that is a link is neither listed nor served", %{dir: dir} do
@@ -151,15 +150,14 @@ defmodule Joseph.FilesTest do
     File.mkdir_p!(Path.join(dir, "sub"))
     File.write!(Path.join(dir, "sub/key"), "harmless")
 
-    swap = fn path, modes ->
+    swap = fn _path ->
       File.rename!(Path.join(dir, "sub"), Path.join(dir, "sub-real"))
       File.ln_s!(secret, Path.join(dir, "sub"))
-      :file.open(path, modes)
     end
 
     # The swap lands between the look at each name and the open, and the
     # open follows the link out.
-    assert :error = Files.open(session.id, ["sub", "key"], open: swap)
+    assert :error = Files.open(session.id, ["sub", "key"], before_open: swap)
   end
 
   test "a file swapped for a link after the check is caught on the open file", %{
@@ -169,33 +167,31 @@ defmodule Joseph.FilesTest do
     secret = outside_folder()
     File.write!(Path.join(dir, "key"), "harmless")
 
-    swap = fn path, modes ->
+    swap = fn _path ->
       File.rm!(Path.join(dir, "key"))
       File.ln_s!(Path.join(secret, "key"), Path.join(dir, "key"))
-      :file.open(path, modes)
     end
 
-    assert :error = Files.open(session.id, ["key"], open: swap)
+    assert :error = Files.open(session.id, ["key"], before_open: swap)
 
     # Even a link to another file of the same folder.
     File.rm!(Path.join(dir, "key"))
     File.write!(Path.join(dir, "key"), "harmless")
     File.write!(Path.join(dir, "other"), "other")
 
-    swap_inside = fn path, modes ->
+    swap_inside = fn _path ->
       File.rm!(Path.join(dir, "key"))
       File.ln_s!("other", Path.join(dir, "key"))
-      :file.open(path, modes)
     end
 
-    assert :error = Files.open(session.id, ["key"], open: swap_inside)
+    assert :error = Files.open(session.id, ["key"], before_open: swap_inside)
   end
 
   test "with no /proc, a swap is caught by looking at the path again", %{
     session: session,
     dir: dir
   } do
-    key = {Files, :proc_fd}
+    key = {Joseph.VerifiedFile, :proc_fd}
     previous = :persistent_term.get(key, nil)
     :persistent_term.put(key, false)
 
@@ -210,23 +206,21 @@ defmodule Joseph.FilesTest do
     File.write!(Path.join(dir, "sub/key"), "harmless")
     assert {:ok, "harmless"} = read(session.id, ["sub", "key"])
 
-    swap = fn path, modes ->
+    swap = fn _path ->
       File.rename!(Path.join(dir, "sub"), Path.join(dir, "sub-real"))
       File.ln_s!(secret, Path.join(dir, "sub"))
-      :file.open(path, modes)
     end
 
-    assert :error = Files.open(session.id, ["sub", "key"], open: swap)
+    assert :error = Files.open(session.id, ["sub", "key"], before_open: swap)
 
     File.write!(Path.join(dir, "key"), "harmless")
 
-    replace = fn path, modes ->
+    replace = fn _path ->
       File.write!(Path.join(dir, "new"), "new")
       File.rename!(Path.join(dir, "new"), Path.join(dir, "key"))
-      :file.open(path, modes)
     end
 
-    assert :error = Files.open(session.id, ["key"], open: replace)
+    assert :error = Files.open(session.id, ["key"], before_open: replace)
   end
 
   test "what is read comes from the file opened, never the path again", %{

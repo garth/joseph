@@ -138,6 +138,38 @@ defmodule Joseph.MCP.WidgetRequestsTest do
       assert length(reports(c)) == 2
     end
 
+    test "a key is kept as an HMAC, and one kept as a plain hash still matches",
+         %{worker: w} do
+      assert {:ok, %{"request" => id}} = request(w, Map.put(@append, "key", "k1"))
+      assert [%{payload: %{"key" => kept}}] = events(w, "widget_requested")
+      assert kept == Requests.hash_key("k1")
+      assert "hmac:" <> _ = kept
+      refute kept =~ Base.encode16(:crypto.hash(:sha256, "k1"), case: :lower)
+
+      # As an earlier release kept a key.
+      legacy = "key:" <> Base.encode16(:crypto.hash(:sha256, "k2"), case: :lower)
+
+      {:ok, _} =
+        Sessions.append_event(w.id, %{
+          type: "widget_requested",
+          sender: "session/" <> w.id,
+          payload: %{
+            "id" => w.id <> ".earlier",
+            "widget" => "calories",
+            "op" => "append_data",
+            "key" => legacy,
+            "summary" => "append_data to calories",
+            "applied" => true,
+            "version" => 1
+          }
+        })
+
+      assert {:ok, %{"request" => earlier}} = request(w, Map.put(@append, "key", "k2"))
+      assert earlier == w.id <> ".earlier"
+      refute earlier == id
+      assert length(events(w, "widget_requested")) == 2
+    end
+
     test "a malformed request is refused at once and nothing is kept",
          %{worker: w, coordinator: c} do
       cases = [

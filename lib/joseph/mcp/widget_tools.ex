@@ -102,10 +102,11 @@ defmodule Joseph.MCP.WidgetTools do
       description:
         "For set_data and append_data: pictures for image nodes, by name (such as " <>
           "radar.png), each a PNG, JPEG, WebP or GIF file in your own files area, as a path " <>
-          "in it (radar.png) or its address; null removes one. At most " <>
-          "#{div(Joseph.Widgets.limits()[:max_image_bytes], 1024 * 1024)} MB and " <>
+          "in it (radar.png) or its address, with no query or fragment; null removes one. " <>
+          "At most #{div(Joseph.Widgets.limits()[:max_image_bytes], 1024 * 1024)} MB and " <>
           "#{Joseph.Widgets.limits()[:max_image_side]} pixels a side. The file is copied " <>
-          "into the widget when the request is applied, so leave it in place until then.",
+          "into the widget when the request is applied, and must then be as it was when " <>
+          "you asked, so leave it in place and unchanged until then.",
       additionalProperties: %{type: ["string", "null"]}
     },
     error: %{
@@ -848,12 +849,12 @@ defmodule Joseph.MCP.WidgetTools do
   # is refused, since that write may have been made. The log keeps the
   # key only as a hash.
   defp keyed(caller, name, args, key) do
-    hashed = Requests.hash_key(key)
+    [hashed | _] = forms = Requests.key_forms(key)
 
     :global.trans(
       {{__MODULE__, caller.id, hashed}, self()},
       fn ->
-        case outcome(caller, hashed, key) do
+        case outcome(caller, forms ++ [key]) do
           {:done, result} ->
             {:ok, result}
 
@@ -875,16 +876,17 @@ defmodule Joseph.MCP.WidgetTools do
   end
 
   # What became of the last call with this key: its result, a mark with no
-  # outcome yet, or nothing (none, or one refused). Events written before
-  # keys were hashed hold the key as it was given.
-  defp outcome(caller, hashed, key) do
+  # outcome yet, or nothing (none, or one refused). `forms` are what the
+  # log may hold for the key: as `Requests.hash_key/1` makes it, as the
+  # plain hash an earlier release kept, and as it was given, in events
+  # written before keys were hashed.
+  defp outcome(caller, forms) do
     Repo.one(
       from e in Event,
         where:
           e.session_id == ^caller.id and
             e.type in ["widget_changed", "widget_changing", "widget_change_failed"] and
-            (fragment("json_extract(?, '$.key')", e.payload) == ^hashed or
-               fragment("json_extract(?, '$.key')", e.payload) == ^key),
+            fragment("json_extract(?, '$.key')", e.payload) in ^forms,
         order_by: [desc: e.seq],
         limit: 1,
         select: {e.type, e.payload}
@@ -1003,15 +1005,28 @@ defmodule Joseph.MCP.WidgetTools do
   def message({:unreadable_data, id, problem}),
     do:
       "unreadable_data: data.json of #{id} cannot be read (#{problem}), so nothing was " <>
-        "written: a write would replace the values it holds. Tell the user, who can repair " <>
-        "the file, or delete the widget, which keeps the file in the deleted copy, and make " <>
-        "it again"
+        "written: a write would replace the values it holds. The server clears away what " <>
+        "its own writes leave behind before it looks, so this is not one of those, and " <>
+        "trying again will not help. You can replace the spec with update_widget, which " <>
+        "leaves data.json alone; to start the data again, delete the widget, which keeps " <>
+        "the file in the deleted copy, and make it again. Tell the user only if what it " <>
+        "held matters"
+
+  def message({:unreadable_spec, id, problem}),
+    do:
+      "unreadable_spec: widget.md of #{id} cannot be read (#{problem}), so nothing was " <>
+        "changed: what it holds is unknown, so it is not repaired or written over. Delete " <>
+        "the widget, which keeps its files in the deleted copy, and make it again, or tell " <>
+        "the user, who can repair the file"
 
   def message(:outcome_unknown),
     do:
-      "outcome_unknown: an earlier call with this key was cut off before its outcome was " <>
-        "recorded, so the change may or may not have been made. Read the widget with " <>
-        "get_widget, and if the change is still wanted, call again with a new key"
+      "outcome_unknown: the change was not seen through: either an earlier call with this " <>
+        "key was cut off before its outcome was recorded, or this call waited too long for " <>
+        "its turn (another write to the widgets held it up), and the change may still be " <>
+        "made. Call again with the same key in a few seconds: once the outcome is recorded " <>
+        "you get it. If this answer comes again, read the widget with get_widget, and if the " <>
+        "change is still wanted, call with a new key"
 
   def message(:not_recorded),
     do: "not_recorded: the change could not be recorded in the log, so it was not made"
@@ -1043,7 +1058,8 @@ defmodule Joseph.MCP.WidgetTools do
       "refused: it looks like it holds a password, token or key, and secrets are never kept " <>
         "in a widget. Leave the secret out"
 
-  def message({:file, path, reason}), do: "#{path}: #{inspect(reason)}"
+  def message({:file, path, reason}),
+    do: "file: #{path} could not be changed (#{inspect(reason)}), so nothing was"
 
   def message({:invalid_request, problems}), do: "invalid_request:\n" <> problems(problems)
 
