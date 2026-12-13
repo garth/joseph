@@ -1021,7 +1021,7 @@ defmodule JosephWeb.DashboardLive do
       title={@text}
       phx-click={toggle_topics()}
       class={[
-        "glass-btn glass-btn-quiet relative mr-1 inline-flex min-h-9 min-w-0 max-w-[9rem] items-center gap-1 rounded-full px-2.5 text-xs font-medium sm:max-w-[16rem]",
+        "glass-btn glass-btn-quiet relative mr-1 inline-flex min-h-9 min-w-0 max-w-[9rem] shrink-0 items-center gap-1 rounded-full px-2.5 text-xs font-medium sm:max-w-[16rem]",
         @filtered? && "text-primary"
       ]}
     >
