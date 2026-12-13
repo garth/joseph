@@ -71,7 +71,7 @@ Topics and projects are separate: a message keeps its project's colour bar whate
 - New messages under other topics are counted on the picker button.
 - The task filter and the topic filter are one or the other: choosing a task clears the topic and choosing a topic clears the task.
 - Empty state: "No messages about *name* yet", with a button back to All topics.
-- Phone: below `sm` the button is a funnel icon alone (filled while a topic is chosen), with the name in its `aria-label`, since a name cut to three letters said nothing; a bar under the header names the topic, opens the list and clears the filter. The list opens as a sheet from the bottom over a scrim.
+- Phone: below `sm` the button is a funnel icon alone (filled while a topic is chosen), with the name in its `aria-label`, since a name cut to three letters said nothing; a bar under the header names the topic, opens the list and clears the filter. The list opened as a sheet from the bottom over a scrim; it now drops down under the button at every width, as a select list does.
 - Accessibility: `aria-haspopup="listbox"` and `aria-expanded` on the button; a listbox with `aria-selected`, arrow keys, Home, End and type-ahead; Esc closes it and the focus goes back to the button. A change of filter is read out in `#conversation-filter-status`.
 
 ## Drift check (phase 3)

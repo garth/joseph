@@ -1088,10 +1088,9 @@ defmodule JosephWeb.DashboardLive do
 
   # The list the button opens: All topics, then this conversation's topics,
   # the most recently used first, with their counts and a dot on one that
-  # has news. It is fixed to the page outside the header, whose glass would
-  # cut it off; the TopicPicker hook places it under the button on a wide
-  # screen, and on a phone it is a sheet from the bottom over a scrim. The
-  # JS commands that open and close it are kept by LiveView across
+  # has news. It is fixed to the page outside the toolbar, whose glass
+  # would cut it off, and the TopicPicker hook drops it down under the
+  # button at every width, phones included. The JS commands that open and close it are kept by LiveView across
   # redraws, so a count that changes does not close it.
   attr :topic, :map, default: nil
   attr :task, :map, default: nil
@@ -1103,25 +1102,22 @@ defmodule JosephWeb.DashboardLive do
   defp topic_panel(assigns) do
     ~H"""
     <div
-      id="topic-picker-scrim"
-      class="glass-scrim fixed inset-0 z-40 hidden sm:!hidden"
-      phx-click={close_topics()}
-      aria-hidden="true"
-    />
-    <div
       id="topic-picker-panel"
       phx-hook="TopicPicker"
       data-anchor="topic-picker-toggle"
       class="topic-picker glass glass-sheet z-50 hidden flex-col overflow-hidden rounded-2xl"
     >
-      <p id="topic-picker-title" class="px-4 pb-1 pt-3 text-xs font-semibold text-ink-muted">
+      <p
+        id="topic-picker-title"
+        class="shrink-0 px-4 pb-1 pt-3 text-xs font-semibold text-ink-muted"
+      >
         Topics in this conversation
       </p>
       <ul
         id="topic-picker"
         role="listbox"
         aria-labelledby="topic-picker-title"
-        class="max-h-[min(24rem,60dvh)] overflow-y-auto px-1.5 pb-1.5"
+        class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-1.5 pb-1.5"
       >
         <li role="none">
           <.link
@@ -1129,7 +1125,7 @@ defmodule JosephWeb.DashboardLive do
             role="option"
             aria-selected={to_string(@topic == nil and @task == nil)}
             patch={@all_path}
-            phx-click={close_topics(true)}
+            phx-click={close_topics()}
             class="topic-option"
           >
             <.icon name="app-tags" class="size-4 shrink-0 text-ink-faint" />
@@ -1145,7 +1141,7 @@ defmodule JosephWeb.DashboardLive do
             role="option"
             aria-selected={to_string(@topic != nil and @topic.id == topic.id)}
             patch={@topic_path.(topic.id)}
-            phx-click={close_topics(true)}
+            phx-click={close_topics()}
             class="topic-option"
           >
             <span
@@ -1179,21 +1175,18 @@ defmodule JosephWeb.DashboardLive do
     %JS{}
     |> JS.toggle_class("hidden", to: "#topic-picker-panel")
     |> JS.toggle_class("flex", to: "#topic-picker-panel")
-    |> JS.toggle_class("hidden", to: "#topic-picker-scrim")
     |> JS.toggle_attribute({"aria-expanded", "true", "false"}, to: "#topic-picker-toggle")
     |> JS.dispatch("joseph:topics-toggled", to: "#topic-picker-panel")
   end
 
-  # Closes the list, and with `focus?` gives the focus back to the button.
-  defp close_topics(focus? \\ false) do
-    js =
-      %JS{}
-      |> JS.add_class("hidden", to: "#topic-picker-panel")
-      |> JS.remove_class("flex", to: "#topic-picker-panel")
-      |> JS.add_class("hidden", to: "#topic-picker-scrim")
-      |> JS.set_attribute({"aria-expanded", "false"}, to: "#topic-picker-toggle")
-
-    if focus?, do: JS.focus(js, to: "#topic-picker-toggle"), else: js
+  # Closes the list once an option is chosen and gives the focus back to
+  # the button. Escape and a click outside are the TopicPicker hook's.
+  defp close_topics do
+    %JS{}
+    |> JS.add_class("hidden", to: "#topic-picker-panel")
+    |> JS.remove_class("flex", to: "#topic-picker-panel")
+    |> JS.set_attribute({"aria-expanded", "false"}, to: "#topic-picker-toggle")
+    |> JS.focus(to: "#topic-picker-toggle")
   end
 
   # The drift prompt, above the message box: the message just sent in this
