@@ -68,6 +68,7 @@ defmodule JosephWeb.DashboardGroupingTest do
     assert listed(view) == [t.f2.id, t.a2.id, t.p1.id, t.a1.id, t.f1.id]
     refute has_element?(view, "#tasks h3")
     assert has_element?(view, ~s|#toggle-order[aria-pressed="false"]|)
+    assert has_element?(view, "#toggle-order .app-venn")
   end
 
   test "grouping by status gives active, paused and finished, each newest first",
@@ -185,5 +186,47 @@ defmodule JosephWeb.DashboardGroupingTest do
 
     assert Enum.map(Sessions.list_sessions(order: :grouped), &Sessions.group/1) ==
              [:active, :active, :queued, :paused, :finished, :finished]
+  end
+
+  test "the address carries the grouping and a clean one follows the saved choice", %{conn: conn} do
+    mixed()
+    {:ok, view, _html} = live(conn, ~p"/")
+    refute has_element?(view, "#tasks h3")
+
+    view |> element("#toggle-order") |> render_click()
+    assert_patch(view, ~p"/?grouped=1")
+    assert has_element?(view, "#tasks-group-finished")
+
+    # A reloaded or shared link keeps the grouping, whatever is saved.
+    Preferences.put_task_order(:time)
+    {:ok, shared, _html} = live(conn, ~p"/?grouped=1")
+    assert has_element?(shared, ~s|#toggle-order[aria-pressed="true"]|)
+    assert has_element?(shared, "#tasks-group-finished")
+
+    # Without it the saved choice stands, and `grouped=0` overrides it.
+    Preferences.put_task_order(:status)
+    {:ok, bare, _html} = live(conn, ~p"/")
+    assert has_element?(bare, "#tasks-group-finished")
+    {:ok, flat, _html} = live(conn, ~p"/?grouped=0")
+    refute has_element?(flat, "#tasks h3")
+
+    flat |> element("#toggle-order") |> render_click()
+    assert_patch(flat, ~p"/?grouped=1")
+  end
+
+  test "the grouping stays through the archive filter and a change of the address", %{conn: conn} do
+    mixed()
+    {:ok, view, _html} = live(conn, ~p"/?grouped=1")
+
+    assert view |> element("#toggle-archived") |> render() =~ "grouped=1"
+    view |> element("#toggle-archived") |> render_click()
+    assert_patch(view, ~p"/?archived=1&grouped=1")
+    assert has_element?(view, "#tasks-group-finished")
+
+    # Back to a link with no grouping, and the list follows the address.
+    render_patch(view, ~p"/?grouped=0")
+    refute has_element?(view, "#tasks h3")
+    render_patch(view, ~p"/?grouped=1")
+    assert has_element?(view, "#tasks-group-finished")
   end
 end
