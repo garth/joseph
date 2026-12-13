@@ -77,6 +77,11 @@ the chosen topic, Escape does not give it back to the button, an option is
 under 44 pixels tall on a phone, or the header overflows at 320 pixels.
 Those pictures are not in the README.
 
+`run.sh topic-colours` photographs the conversation and the task list
+coloured by topic, light and dark, on a desktop, a phone and a phone with
+the task sheet open, as `topic-colours-*`. Those pictures are not in the
+README.
+
 Some names run checks and not only photographs: `run.sh toggle` taps the
 header's widgets and usage buttons on a desktop and a phone and fails if an
 open panel does not close and stay closed, and `run.sh layout` puts one
