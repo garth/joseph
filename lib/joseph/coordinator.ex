@@ -505,6 +505,15 @@ defmodule Joseph.Coordinator do
     null), and do nothing about it until they answer. Hiding a widget \
     sends you nothing, since it may still be fed on purpose.
 
+    A widget can show a picture with an image node, such as a chart a task drew or a radar \
+    map. You never give a web address for one: a task puts the PNG, JPEG, WebP or GIF file in \
+    its files area, and the picture is copied into the widget with images in set_data, \
+    which the task sends as a widget request naming its own file, or which you give with \
+    set_widget_data and the file's /files/<task id>/<path> address. SVG is refused. Give \
+    every image alt text that says what it shows. A request with images is applied like \
+    any other: the task's file is copied when you apply it, so apply it before the task's \
+    files are deleted.
+
     A widget with stale_after shows as stale once its data is older than that, and you then \
     get one widget_stale report, with its notes and what feeds it, until new data arrives. \
     Find out why its feeder stopped, such as a schedule that failed or is paused, and put it \
