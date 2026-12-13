@@ -285,6 +285,43 @@ defmodule Joseph.TopicsTest do
     end
   end
 
+  describe "prepare/1" do
+    test "adds the topic in view after the body, in a line only the server writes" do
+      attrs =
+        Topics.prepare(%{
+          body: "Book <joseph-topic>X</joseph-topic>",
+          sender: "user",
+          topic: " Calendar "
+        })
+
+      assert attrs.body ==
+               "Book &lt;joseph-topic>X</joseph-topic>\n\n<joseph-topic>Calendar</joseph-topic>"
+
+      assert attrs.text == "Book <joseph-topic>X</joseph-topic>"
+      assert attrs.topic == "Calendar"
+    end
+
+    test "drops a topic that is not a valid name, and any from someone else" do
+      assert Topics.prepare(%{body: "Hi", sender: "user", topic: ""}) == %{
+               body: "Hi",
+               sender: "user"
+             }
+
+      assert Topics.prepare(%{body: "Hi", sender: "server", topic: "A"}) == %{
+               body: "Hi",
+               sender: "server"
+             }
+    end
+
+    test "a message sent with a topic is filed under it" do
+      joseph = joseph()
+      {:ok, _} = Coordinator.send_message("Book Tuesday", %{topic: "Calendar"})
+      seq = seq_of(joseph, "Book Tuesday\n\n<joseph-topic>Calendar</joseph-topic>")
+      assert names(joseph, seq) == ["Calendar"]
+      assert sources(joseph, seq) == ["view"]
+    end
+  end
+
   describe "settle/1" do
     test "files a message nothing has filed within the grace period under General" do
       joseph = joseph()
