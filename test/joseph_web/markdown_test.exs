@@ -274,6 +274,17 @@ defmodule JosephWeb.MarkdownTest do
       assert html =~ ~s(<h1 id="md-hello-world">)
       assert html =~ ~s(<h2 id="md-hello-world-1">)
       assert html =~ ~s(<h2 id="md-hello-world-2">)
+
+      # A number already taken by a heading of its own is skipped.
+      %{html: html} = doc("# Part-1\n\n## Part\n\n## Part\n\n## Part")
+      ids = Regex.scan(~r/ id="([^"]+)"/, html, capture: :all_but_first) |> List.flatten()
+      assert ids == ["md-part-1", "md-part", "md-part-2", "md-part-3"]
+    end
+
+    test "the title is the first heading, even inside a quote or a list" do
+      assert doc("> # Quoted title\n\nText.\n\n# Later").title == "Quoted title"
+      assert doc("- ## In a list\n\n# Later").title == "In a list"
+      assert doc("> just a quote").title == nil
     end
 
     test "links to its own headings go to their anchors" do
