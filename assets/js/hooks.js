@@ -836,9 +836,11 @@ export const ZonePicker = {
   },
 }
 
-// The search in the tasks panel's header. The magnifying glass turns into
-// the search box at once, in the browser, so that the box takes the focus
-// inside the tap: a phone shows its keyboard only then. The server is told,
+// The search in the tasks panel's header. The magnifying glass opens the
+// search box in the browser, so that the box takes the focus inside the
+// tap: a phone shows its keyboard only then. Setting data-open is all it
+// takes, and CSS grows the box out of the glass (and shrinks it back on
+// closing), with the field visible from the start of the way in. The server is told,
 // and draws the header the same way from then on. Closing, by the button or
 // Escape, empties the box, tells the server (which shows the whole list
 // again) and gives the focus back to the magnifying glass. Escape is taken
