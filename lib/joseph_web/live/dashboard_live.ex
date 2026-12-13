@@ -54,6 +54,8 @@ defmodule JosephWeb.DashboardLive do
       |> assign(:form, message_form())
       |> assign(:page, nil)
       |> assign(:show_archived?, false)
+      |> assign(:task_order, Joseph.Preferences.task_order())
+      |> assign(:page_groups, %{})
       |> assign(:search, "")
       |> assign(:search_open?, false)
       |> assign(:filter, nil)
@@ -61,8 +63,7 @@ defmodule JosephWeb.DashboardLive do
       |> assign(:filter_status, "")
       |> assign(:task_action_status, "")
       |> assign(:last_card_action, nil)
-      |> stream_configure(:tasks, dom_id: &("task-" <> &1.session.id))
-      |> stream_configure(:waiting, dom_id: &("waiting-" <> &1.session.id))
+      |> stream_configure(:tasks, dom_id: &task_dom_id/1)
       |> stream(:messages, [])
       # The messages are read in handle_params, which knows the filter.
       |> load_coordinator(false)
@@ -172,13 +173,8 @@ defmodule JosephWeb.DashboardLive do
   defp refresh_cards(socket, filters) do
     for %{id: id} <- filters, session = Sessions.get_session(id), reduce: socket do
       socket ->
-        socket =
-          if MapSet.member?(socket.assigns.page_ids, id),
-            do: stream_insert(socket, :tasks, card(session, socket)),
-            else: socket
-
-        if MapSet.member?(socket.assigns.waiting_ids, id),
-          do: stream_insert(socket, :waiting, card(session, socket)),
+        if MapSet.member?(socket.assigns.page_ids, id),
+          do: stream_insert(socket, :tasks, card(session, socket)),
           else: socket
     end
   end
@@ -586,8 +582,9 @@ defmodule JosephWeb.DashboardLive do
                     </button>
                   </div>
                 </.form>
-                <%!-- The words say what a press does. While the search is
-                open there is only room for the box. --%>
+                <%!-- Icon only, to leave room for the order button. The label is
+                for screen readers and the tooltip. A pressed button is also
+                drawn with a ring, so the state is not colour alone. --%>
                 <.link
                   id="toggle-archived"
                   patch={tasks_path(1, not @show_archived?, @search, filter_id(@filter))}
@@ -596,18 +593,36 @@ defmodule JosephWeb.DashboardLive do
                   }
                   title={if @show_archived?, do: "Hide archived tasks", else: "Show archived tasks"}
                   class={[
-                    "glass-btn glass-btn-quiet shrink-0 gap-1.5 px-2.5 text-xs",
-                    @show_archived? && "bg-fill text-primary"
+                    "glass-btn glass-btn-quiet glass-btn-icon shrink-0",
+                    @show_archived? && "bg-fill text-primary ring-2 ring-inset ring-primary"
                   ]}
                 >
                   <.icon
                     name={if @show_archived?, do: "hero-archive-box-solid", else: "hero-archive-box"}
                     class="size-5"
                   />
-                  <span class="group-data-[open]/search:hidden">
-                    {if @show_archived?, do: "Hide archived", else: "Show archived"}
-                  </span>
                 </.link>
+                <%!-- Newest first, or grouped as active, paused and finished.
+                One choice for every device. --%>
+                <button
+                  type="button"
+                  id="toggle-order"
+                  phx-click="set_task_order"
+                  phx-value-order={if @task_order == :status, do: "time", else: "status"}
+                  aria-pressed={to_string(@task_order == :status)}
+                  aria-label="Group tasks by status"
+                  title={
+                    if @task_order == :status,
+                      do: "Grouped by status; press to order by time",
+                      else: "Ordered by time; press to group by status"
+                  }
+                  class={[
+                    "glass-btn glass-btn-quiet glass-btn-icon shrink-0",
+                    @task_order == :status && "bg-fill text-primary ring-2 ring-inset ring-primary"
+                  ]}
+                >
+                  <.icon name="hero-queue-list" class="size-5" />
+                </button>
                 <button
                   type="button"
                   id="tasks-close"
@@ -628,19 +643,30 @@ defmodule JosephWeb.DashboardLive do
               id="tasks-scroll"
               class="under-scroll space-y-2 pl-2 pr-[calc(0.5rem+env(safe-area-inset-right))] lg:-mx-2 lg:pr-2"
             >
-              <%!-- Tasks that wait for someone and are not on the page below. --%>
-              <div :if={@waiting_count > 0} id="tasks-waiting" class="space-y-2">
-                <h3 class="glass-strip text-warning normal-case tracking-normal">
-                  Waiting for someone, on other pages
+              <%!-- Tasks that need the user and are on another page. The list
+              keeps its order: this says how many, what for and where, and
+              takes the reader to the nearest page. --%>
+              <section
+                :if={@waiting_count > 0}
+                id="tasks-waiting"
+                aria-labelledby="tasks-waiting-title"
+                class="glass-strip flex-col items-stretch gap-0.5 !rounded-2xl normal-case tracking-normal"
+              >
+                <h3 id="tasks-waiting-title" class="font-semibold text-warning">
+                  {waiting_title(@waiting_count, @waiting_pages)}
                 </h3>
-                <div id="tasks-waiting-list" phx-update="stream" class="space-y-2">
-                  <.task_card :for={{id, task} <- @streams.waiting} id={id} task={task} />
-                </div>
-                <%!-- Marks where the page itself begins. --%>
-                <h3 class="glass-strip normal-case tracking-normal">
-                  Page {@page} of {@page_count}
-                </h3>
-              </div>
+                <p id="tasks-waiting-kinds" class="text-ink-muted">
+                  {@waiting_kinds}
+                </p>
+                <.link
+                  id="tasks-waiting-go"
+                  patch={tasks_path(hd(@waiting_pages), @show_archived?, @search, filter_id(@filter))}
+                  class="glass-btn glass-btn-quiet mt-1 flex min-h-10 w-full text-xs"
+                >
+                  Go to page {hd(@waiting_pages)}
+                  <.icon name="hero-arrow-right-mini" class="size-4" />
+                </.link>
+              </section>
               <%!-- New tasks belong on the first page. On a later one the list
               stays as the reader has it, and this says what has come. --%>
               <.link
@@ -681,7 +707,16 @@ defmodule JosephWeb.DashboardLive do
                 >
                   No tasks yet.
                 </div>
-                <.task_card :for={{id, task} <- @streams.tasks} id={id} task={task} />
+                <%= for {id, item} <- @streams.tasks do %>
+                  <h3
+                    :if={Map.has_key?(item, :heading)}
+                    id={id}
+                    class="glass-strip normal-case tracking-normal"
+                  >
+                    {group_title(item.heading)}
+                  </h3>
+                  <.task_card :if={Map.has_key?(item, :session)} id={id} task={item} />
+                <% end %>
               </div>
             </div>
 
@@ -1229,6 +1264,33 @@ defmodule JosephWeb.DashboardLive do
   @impl true
   # The browser sends the text of the box and clears it once it has the
   # answer, so the text is in the database before it leaves the box.
+  # The choice between the newest first and the groups by status is the
+  # user's, kept for every device, and starts the list again at its first
+  # page.
+  def handle_event("set_task_order", %{"order" => order}, socket)
+      when order in ["time", "status"] do
+    order = if order == "status", do: :status, else: :time
+    Joseph.Preferences.put_task_order(order)
+
+    socket =
+      socket
+      |> assign(:task_order, order)
+      |> assign(:page, 1)
+      |> load_tasks()
+      |> assign(:task_action_status, order_status(order))
+      |> push_patch(
+        to:
+          tasks_path(
+            1,
+            socket.assigns.show_archived?,
+            socket.assigns.search,
+            filter_id(socket.assigns.filter)
+          )
+      )
+
+    {:noreply, socket}
+  end
+
   def handle_event("stash_draft", %{"body" => body}, socket) when is_binary(body) do
     case Drafts.stash(body, socket.assigns.current_device.id) do
       {:ok, _draft} ->
@@ -1549,7 +1611,12 @@ defmodule JosephWeb.DashboardLive do
         searching? = socket.assigns.search != ""
         gone? = not listed?(socket, session)
 
+        grouped? = socket.assigns.task_order == :status
+
         cond do
+          # With the list grouped, a change of status can move a task to
+          # another group, and so to another page: read the page again.
+          grouped? and not gone? and type == "status_changed" -> load_tasks(socket)
           # A new task a search does not find changes only the numbers.
           type == "session_created" and gone? -> count_tasks(socket)
           # The list has a task more or a task fewer. The first page, and
@@ -1621,7 +1688,7 @@ defmodule JosephWeb.DashboardLive do
 
     tasks =
       Tasks.list_tasks(
-        filter ++ [order: :newest, limit: @per_page, offset: (page - 1) * @per_page]
+        filter ++ [order: order_option(socket), limit: @per_page, offset: (page - 1) * @per_page]
       )
 
     # The cards' addresses carry the page, so it is set before they are made.
@@ -1629,15 +1696,43 @@ defmodule JosephWeb.DashboardLive do
 
     socket
     |> assign(:page_ids, MapSet.new(tasks, & &1.id))
+    |> assign(:page_groups, Map.new(tasks, &{&1.id, Sessions.group(&1)}))
     |> assign(:shown_count, length(tasks))
     |> assign(:new_count, 0)
-    |> stream(:tasks, tasks(tasks, socket), reset: true)
+    |> stream(:tasks, tasks |> tasks(socket) |> with_headings(socket), reset: true)
     |> count_tasks(listed)
   end
 
   defp count_tasks(socket) do
     count_tasks(socket, Tasks.count_tasks(list_filter(socket)))
   end
+
+  # The order the list is read in: the newest first, or grouped by status.
+  defp group_title(:active), do: "Active"
+  defp group_title(:paused), do: "Paused"
+  defp group_title(:finished), do: "Finished"
+
+  defp order_status(:status), do: "Tasks grouped by status: active, paused, finished."
+  defp order_status(:time), do: "Tasks ordered by time, newest first."
+
+  defp order_option(%{assigns: %{task_order: :status}}), do: :grouped
+  defp order_option(_socket), do: :newest
+
+  defp task_dom_id(%{heading: group}), do: "tasks-group-#{group}"
+  defp task_dom_id(%{session: session}), do: "task-" <> session.id
+
+  # With the list grouped, a heading goes in front of the first task of
+  # each group on the page. Headings are items of the stream too, so a
+  # change of page replaces them with the cards.
+  defp with_headings(items, %{assigns: %{task_order: :status}}) do
+    items
+    |> Enum.chunk_by(&Sessions.group(&1.session))
+    |> Enum.flat_map(fn [first | _] = chunk ->
+      [%{heading: Sessions.group(first.session)} | chunk]
+    end)
+  end
+
+  defp with_headings(items, _socket), do: items
 
   # What the list holds: archived tasks or not, and the tasks a search
   # finds.
@@ -1659,16 +1754,52 @@ defmodule JosephWeb.DashboardLive do
       |> Tasks.list_tasks()
       |> Enum.reject(&MapSet.member?(socket.assigns.page_ids, &1.id))
 
+    # The page each of them is on: the tasks listed before it, counted.
+    pages =
+      waiting
+      |> Enum.map(fn session ->
+        before =
+          Tasks.count_tasks(
+            [newer_than: session, order: order_option(socket)] ++ list_filter(socket)
+          )
+
+        div(before, @per_page) + 1
+      end)
+      |> Enum.uniq()
+      |> Enum.sort_by(fn page -> {abs(page - socket.assigns.page), page} end)
+
     socket
-    |> assign(:waiting_ids, MapSet.new(waiting, & &1.id))
     |> assign(:listed_count, listed)
     |> assign(:page_count, max(ceil(listed / @per_page), 1))
     |> assign(:task_count, Tasks.count_tasks())
     |> assign(:task_summary, summary)
     |> assign(:attention_count, summary.needs_you)
     |> assign(:waiting_count, length(waiting))
-    |> stream(:waiting, tasks(waiting, socket), reset: true)
+    |> assign(:waiting_pages, pages)
+    |> assign(:waiting_kinds, waiting_kinds(waiting))
   end
+
+  @doc false
+  def waiting_title(1, [page]), do: "1 task needs you, on page #{page}"
+  def waiting_title(n, [page]), do: "#{n} tasks need you, on page #{page}"
+
+  def waiting_title(n, pages),
+    do: "#{n} tasks need you, on pages #{pages |> Enum.sort() |> Enum.join(", ")}"
+
+  # What the tasks that wait are waiting for, in words:
+  # "1 asking a question, 1 waiting at a prompt".
+  @doc false
+  def waiting_kinds(sessions) do
+    sessions
+    |> Enum.frequencies_by(&waiting_kind/1)
+    |> Enum.sort_by(fn {kind, _} -> kind end)
+    |> Enum.map_join(", ", fn {kind, n} -> "#{n} #{kind}" end)
+  end
+
+  defp waiting_kind(%{status: "waiting_input"}), do: "asking a question"
+  defp waiting_kind(%{attention: "blocked"}), do: "waiting at a prompt"
+  defp waiting_kind(%{attention: "turn_failed"}), do: "stopped on an error"
+  defp waiting_kind(_session), do: "stopped or gone quiet"
 
   # The address of the dashboard with the list and the conversation as
   # given: the page of tasks, whether archived ones are shown, the search
