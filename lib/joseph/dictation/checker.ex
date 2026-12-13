@@ -129,8 +129,7 @@ defmodule Joseph.Dictation.Checker do
   @doc """
   Sends `body`, a chat completion request, to the local model and returns
   `{:ok, content}` or `{:error, reason}` (`:nan`, `:engine_failed`,
-  `:engine_down`, `:not_enabled`). Topics' quick guess
-  (`Joseph.Topics.Classifier`) uses it too.
+  `:engine_down`, `:not_enabled`).
   """
   def complete(body, timeout) do
     config = Dictation.config()

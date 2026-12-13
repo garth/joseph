@@ -149,6 +149,10 @@ Even while you are away, a device that has the news on screen is not notified: t
 - On an iPhone or iPad, first add Joseph to the Home Screen (Share, then Add to Home Screen, with "Open as Web App" switched on where the sheet offers it), log the installed app in with the short code from `joseph login`, and turn notifications on from there.
 - The server needs to reach the browser makers' push services on the internet.
 
+### Keeping the screen awake
+
+While Joseph is open and on screen, the web app asks the browser to keep the screen from sleeping (the Screen Wake Lock API). The browser drops the request whenever the page is hidden, so the app asks again when you come back. A browser that lacks the API, or refuses, is left alone with no message. On an iPhone or iPad the installed Home Screen app needs iOS 18.4 or later; before that, Safari honoured the request in a tab but not in the installed app. There is no switch for it.
+
 Any browser that supports it offers to install Joseph as an app.
 
 On a phone Joseph uses the whole screen: the conversation and the task list scroll right up under the status bar and down to the bottom edge, under the glass of the header and the message box. On an iPhone this needs the app to be added to the Home Screen after the change that brought it (December 2026). iOS reads how the app treats the status bar only when it is added, so an app added before then has to be removed from the Home Screen and added again. In the light theme the status bar's white text sits on a dark strip. The Android app (below) does the same under clear status and navigation bars, whose icons turn dark in the light theme. In the web app installed from Chrome on Android the page stops below the status bar, which is painted the page's own lavender or dark purple to look like the iPhone's; it takes the colour from the page each time it loads.
@@ -831,7 +835,6 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_DICTATION_CORRECTION` | `off`, `matcher` or `local` (the default): how a dictation is corrected. `local` with no `JOSEPH_LLM_URL` is `off`. |
 | `JOSEPH_DICTATION_CLAUDE` | `true` turns on the pass through Claude, which is not built yet. Off by default. |
 | `JOSEPH_DICTATION_MAX_SECONDS` | The longest dictation, in seconds. `120` by default. |
-| `JOSEPH_TOPIC_CLASSIFIER` | The quick guess at the topic of a message from the user, which files a message sent under All topics before Joseph answers and lets the dashboard ask whether a message sent in a topic belongs to another: `local` (the local model at `JOSEPH_LLM_URL`), `words` (a match of the topic names in the message) or `off`. Without it, `local` when `JOSEPH_LLM_URL` is set and `words` otherwise. With `services.joseph`, set it in `services.joseph.environment`. |
 | `JOSEPH_COORDINATOR` | `0` stops Joseph's agent from starting with the server. The variable keeps an earlier name for Joseph. |
 | `JOSEPH_CODEX` | `0` or `false` never offers Codex as a harness. Otherwise it is offered when `codex` is on the `PATH` or `JOSEPH_CODEX_COMMAND` names it. |
 | `JOSEPH_CODEX_COMMAND` | The Codex command. |

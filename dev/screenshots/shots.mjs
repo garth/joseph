@@ -891,18 +891,24 @@ if (only === 'topics') {
       await openPicker(page);
     });
     await shot(`topics-filtered-phone-${scheme}`, '/', { ...phone, scheme }, choose);
-    // The drift prompt: a message sent under Pricing page that names
-    // another topic, which the word match (the isolated server has no
-    // local model) guesses at a moment later.
-    const drift = async page => {
+    // The unseen dot: a message sent from another page in All topics
+    // arrives with no topic while Pricing page is in view, so it stays
+    // out of the view and puts a dot on the topic button.
+    const unseen = async page => {
       await choose(page);
-      await page.locator('#message-body').fill('How is the recipes merge going?');
-      await page.locator('#message-send').click();
-      await page.locator('#topic-drift').waitFor({ timeout: 8000 });
-      await page.waitForTimeout(600);
+      const other = await page.context().newPage();
+      await other.goto(new URL('/', page.url()).href);
+      await other.locator('#message-body').fill('How is the recipes merge going?');
+      await other.locator('#message-send').click();
+      await other.waitForTimeout(800);
+      await other.close();
+      await page.locator('#topic-picker-unseen').waitFor({ timeout: 8000 });
+      const label = await page.locator('#topic-picker-toggle').getAttribute('aria-label');
+      if (!label.includes('new messages in other topics')) throw new Error(`The button says: ${label}`);
+      await page.waitForTimeout(400);
     };
-    await shot(`topics-drift-desktop-${scheme}`, '/', { ...wide, scheme }, drift);
-    await shot(`topics-drift-phone-${scheme}`, '/', { ...phone, scheme }, drift);
+    await shot(`topics-unseen-desktop-${scheme}`, '/', { ...wide, scheme }, unseen);
+    await shot(`topics-unseen-phone-${scheme}`, '/', { ...phone, scheme }, unseen);
     await shot(`topics-all-320-${scheme}`, '/', { ...phone, viewport: { width: 320, height: 640 }, scheme }, async page => {
       const overflow = await page.evaluate(() => {
         const bar = document.querySelector('#conversation-top header');

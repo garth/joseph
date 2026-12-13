@@ -214,14 +214,32 @@ defmodule Joseph.TopicsTest do
       assert sources(joseph, seq) == ["joseph"]
     end
 
-    test "take every topic of the answers in a turn, three at most" do
+    test "a later message of the turn with topics of its own leaves an answered one alone" do
       joseph = joseph()
-      seq = user_says(joseph, "How are the calendar and the filter?")
+      seq = user_says(joseph, "How is the calendar?")
       say(joseph, "The calendar is fine.", topics: ["Calendar"])
-      say(joseph, "The filter is planned.", topics: ["Topic filter", "Joseph"])
-      say(joseph, "And one more.", topics: ["Fitness app"])
 
-      assert names(joseph, seq) == ["Calendar", "Topic filter", "Joseph"]
+      # Later in the same turn, about other work: a report from a task, say.
+      other = say(joseph, "The gym plan is done.", topics: ["Fitness"])
+      assert other.payload["answers"] == []
+
+      task = running_session(%{name: "groceries", parent_id: joseph.id})
+      Topics.tag_task(task.id, ["Errands"])
+      about = say(joseph, "Groceries are ordered.", about: [task.id])
+      assert about.payload["answers"] == []
+      assert names(joseph, about.seq) == ["Errands"]
+
+      assert names(joseph, seq) == ["Calendar"]
+    end
+
+    test "a later message with no topics of its own still answers the turn's question" do
+      joseph = joseph()
+      seq = user_says(joseph, "How is the calendar?")
+      say(joseph, "The calendar is fine.", topics: ["Calendar"])
+      more = say(joseph, "And Friday is free too.")
+
+      assert more.payload["answers"] == [seq]
+      assert names(joseph, more.seq) == ["Calendar"]
     end
 
     test "Joseph's answer replaces a weaker guess, and the user's choice stays" do
@@ -341,12 +359,20 @@ defmodule Joseph.TopicsTest do
              }
     end
 
-    test "a message sent with a topic is filed under it" do
+    test "a message sent with a topic is not filed under it, nor is its answer" do
       joseph = joseph()
       {:ok, _} = Coordinator.send_message("Book Tuesday", %{topic: "Calendar"})
       seq = seq_of(joseph, "Book Tuesday\n\n<joseph-topic>Calendar</joseph-topic>")
-      assert names(joseph, seq) == ["Calendar"]
-      assert sources(joseph, seq) == ["view"]
+      assert Sessions.get_event(joseph.id, seq).payload["topic"] == "Calendar"
+      assert names(joseph, seq) == []
+
+      # Nor does its answer inherit the view: with nothing else to go on it
+      # is General until sorted.
+      answer = say(joseph, "Booked.")
+      assert answer.payload["answers"] == [seq]
+      assert names(joseph, answer.seq) == ["General"]
+      assert sources(joseph, answer.seq) == ["default"]
+      assert sources(joseph, seq) == ["default"]
     end
   end
 
@@ -475,7 +501,7 @@ defmodule Joseph.TopicsTest do
       end
 
       before = rows.()
-      assert {seq, "Calendar", "joseph"} in before
+      assert {seq, "Topic filter", "joseph"} in before
       assert :ok = Topics.rebuild(joseph.id)
       assert rows.() == before
     end
