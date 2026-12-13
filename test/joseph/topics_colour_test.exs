@@ -52,14 +52,14 @@ defmodule Joseph.TopicsColourTest do
       assert colours(joseph) == %{"General" => nil, "Fitness" => 1}
     end
 
-    test "a topic made by the user's message in a topic view gets one too" do
+    test "a message sent in a topic view makes no topic and takes no colour" do
       joseph = joseph()
       say(joseph, "Calendar.", ["Calendar"])
 
       {:ok, _input} =
         Sessions.send_input(joseph.id, %{body: "And mail?", sender: "user", topic: "Mail"})
 
-      assert colours(joseph) == %{"Calendar" => 1, "Mail" => 2}
+      assert colours(joseph) == %{"Calendar" => 1}
     end
 
     test "rebuild/1 gives every topic the colour it had" do

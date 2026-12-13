@@ -18,12 +18,13 @@ defmodule Joseph.Topics do
   `notify_user`, or else the topics of the tasks it names, or of the user
   messages it answers, or else `default/0` (`for_notify/3`), each worked
   out one with the source it came from (`topics_source`). A message
-  from the user gets its topics later, since classifying it may take a
-  while: from the view it was sent in, from Joseph's answer (each
+  from the user gets its topics later, from Joseph: from its answer (each
   `user_notified` records the user messages it `answers`, and files them
-  under its own topics), from a reaction of Joseph's, and, when nothing
-  has filed it within `grace/0`, from `settle/1`, which files it under
-  `default/0`.
+  under its own topics), from a reaction of Joseph's or from
+  `Joseph.Topics.Backfill`, and, when nothing has filed it within
+  `grace/0`, from `settle/1`, which files it under `default/0`. The topic
+  view a message was sent in never files it: Joseph's agent is told the
+  topic only as a hint (`prepare/1`).
 
   Each filing has a `source`, and a stronger source replaces the weaker
   tags of a message while a weaker one never replaces a stronger
@@ -38,9 +39,8 @@ defmodule Joseph.Topics do
   takes no events, takes no topics either, and `rebuild/1` writes a
   conversation's rows again from its log. The events are `user_notified`
   (`topics`, `answers` and `topics_source`), `reacted_to_user` (`topics` and
-  `topics_source`), `input_queued` from the user (`topic`, when it was
-  sent in a topic view) and `topics_set` (`files`, each with `seq`,
-  `topics` and `source`).
+  `topics_source`) and `topics_set` (`files`, each with `seq`, `topics`
+  and `source`).
 
   A task's topics are kept by name in `task_topics`, since a task can
   outlive the conversation that started it.
@@ -77,6 +77,8 @@ defmodule Joseph.Topics do
   # How far back `settle/1` looks for user messages nothing has filed.
   @settle_window :timer.hours(1)
 
+  # Nothing files as `classifier` or `view` any more, but older events of
+  # Joseph's carry them as `topics_source`, so they keep their rank.
   @sources ~w(default classifier view joseph user)
 
   # How many colours topics are drawn in: `--topic-1` to `--topic-12` in
@@ -216,36 +218,37 @@ defmodule Joseph.Topics do
   list) they are worked out: the topics of the tasks `task_ids` names,
   as `joseph`, else those of the user messages it answers, as the
   strongest source those messages were filed by, else `default/0` as
-  `default`. So a guess is never filed as if Joseph had chosen it: it
-  cannot move an answered message out of the view it was sent in, and
+  `default`. So a guess is never filed as if Joseph had chosen it, and
   the automatic sorting (`Joseph.Topics.Backfill`) still picks it up.
-  `answers` is `answered/1`.
+
+  `answers` is `answered/1` for a message whose topics come from the
+  messages it answers. A message with topics of its own, Joseph's or its
+  tasks', answers only the user's messages that reached the agent after
+  Joseph's previous message: one that comes later in a long turn, about
+  another task, does not take the user's question, already answered, to
+  its own topics.
   """
   def for_notify(%Session{id: id}, names, task_ids) do
-    answers = answered(id)
+    {fresh, turn} = turn_answers(id)
 
-    case names do
-      [_ | _] ->
-        with {:ok, names} <- resolve(id, names), do: {:ok, names, answers, "joseph"}
+    case {names, task_names(task_ids || [])} do
+      {[_ | _], _tasks} ->
+        with {:ok, names} <- resolve(id, names), do: {:ok, names, fresh, "joseph"}
 
-      _none ->
-        {names, source} = fallback(id, task_ids, answers)
+      {_none, [_ | _] = tasks} ->
+        {names, source} = fallback(id, tasks, "joseph")
+        {:ok, names, fresh, source}
+
+      {_none, []} ->
+        answers = if fresh == [], do: turn, else: fresh
+        tags = id |> of_messages(answers) |> Map.values() |> List.flatten()
+        source = tags |> Enum.map(& &1.source) |> Enum.max_by(&rank/1, fn -> "default" end)
+        {names, source} = fallback(id, Enum.map(tags, & &1.name), source)
         {:ok, names, answers, source}
     end
   end
 
-  defp fallback(id, task_ids, answers) do
-    {inferred, source} =
-      case task_names(task_ids || []) do
-        [] ->
-          tags = id |> of_messages(answers) |> Map.values() |> List.flatten()
-          source = tags |> Enum.map(& &1.source) |> Enum.max_by(&rank/1, fn -> "default" end)
-          {Enum.map(tags, & &1.name), source}
-
-        names ->
-          {names, "joseph"}
-      end
-
+  defp fallback(id, inferred, source) do
     inferred = inferred |> Enum.uniq_by(&key/1) |> Enum.take(@max_per_message)
 
     case inferred != [] and resolve(id, inferred) do
@@ -298,6 +301,16 @@ defmodule Joseph.Topics do
   reaction the user chose is an answer and no message, so it is left out.
   """
   def answered(session_id) do
+    case turn_answers(session_id) do
+      {[], turn} -> turn
+      {fresh, _turn} -> fresh
+    end
+  end
+
+  # The user messages of the current turn that reached the agent after
+  # Joseph's previous message, and all of the turn's, as `input_queued`
+  # seqs.
+  defp turn_answers(session_id) do
     inputs =
       Repo.all(
         from e in Event,
@@ -326,13 +339,12 @@ defmodule Joseph.Topics do
 
     turn = started ++ typed_in
     last = last_notified(session_id)
+    fresh = Enum.filter(turn, fn {seq, _input_seq} -> seq > last end)
+    {queued_of(session_id, fresh), queued_of(session_id, turn)}
+  end
 
-    turn
-    |> Enum.filter(fn {seq, _input_seq} -> seq > last end)
-    |> case do
-      [] -> turn
-      fresh -> fresh
-    end
+  defp queued_of(session_id, inputs) do
+    inputs
     |> Enum.map(&elem(&1, 1))
     |> Enum.filter(&is_integer/1)
     |> then(&queued_events(session_id, &1))
@@ -606,33 +618,12 @@ defmodule Joseph.Topics do
     :ok
   end
 
-  def project(%Event{type: "input_queued", sender: "user", session_id: id, seq: seq} = event) do
-    case event.payload do
-      %{"topic" => topic} when is_binary(topic) -> file(id, seq, [topic], "view")
-      _ -> :ok
-    end
-
-    :ok
-  end
-
   def project(%Event{type: "topics_set", session_id: id, payload: payload}) do
     for %{"seq" => seq, "topics" => names} = filing <- List.wrap(payload["files"]),
         is_integer(seq) do
       source = if filing["source"] in @sources, do: filing["source"], else: "user"
       file(id, seq, strings(names), source)
     end
-
-    :ok
-  end
-
-  # A sure guess files the message, as the weakest source but the default,
-  # so it takes only a message nothing stronger has filed.
-  def project(%Event{type: "topic_guessed", session_id: id, payload: payload}) do
-    names = strings(payload["topics"])
-    seq = payload["seq"]
-
-    if payload["sure"] == true and names != [] and is_integer(seq),
-      do: file(id, seq, names, "classifier")
 
     :ok
   end
@@ -762,9 +753,7 @@ defmodule Joseph.Topics do
             e.type in [
               "user_notified",
               "reacted_to_user",
-              "input_queued",
               "topics_set",
-              "topic_guessed",
               "topic_renamed"
             ],
         order_by: e.seq
@@ -892,9 +881,12 @@ defmodule Joseph.Topics do
   Adds the topic a message from the user was sent in to what the agent is
   given, after `Joseph.Attachments.prepare/1`: a `<joseph-topic>` line
   after the body, which only the server writes, since any
-  `<joseph-topic` in the text is made to begin `&lt;`. The `input_queued`
-  event keeps the topic as `topic` (`payload/2`), which files the message
-  under it. A topic that is not a valid name is dropped.
+  `<joseph-topic` in the text is made to begin `&lt;`. It is a hint for
+  Joseph's agent, which chooses the topics of its answer, and so of the
+  message, itself: the view never files a message. The `input_queued`
+  event keeps the topic as `topic` (`payload/2`), which the dashboard
+  uses to show the user a message they sent in a view before Joseph has
+  filed it. A topic that is not a valid name is dropped.
   """
   def prepare(%{body: body, sender: "user"} = attrs) when is_binary(body) do
     escaped = escape(body)
@@ -922,39 +914,6 @@ defmodule Joseph.Topics do
   @doc "Adds the topic `prepare/1` kept to the payload of an `input_queued` event."
   def payload(payload, %{topic: topic}) when is_binary(topic), do: Map.put(payload, :topic, topic)
   def payload(payload, _attrs), do: payload
-
-  ## The user's choice
-
-  @doc """
-  Files the user's message `seq` of the conversation `session_id` under
-  the topic `name`, as the user's choice, which nothing but another
-  choice of theirs replaces: Switch and Keep here in the dashboard's drift
-  prompt. `device` is recorded with it. Returns `{:ok, event}` or
-  `{:error, reason}`.
-  """
-  def choose(session_id, seq, name, device \\ nil) do
-    with {:ok, name} <- normalise(name),
-         {:ok, [name]} <- resolve(session_id, [name]),
-         true <- user_message?(session_id, seq) || {:error, "not a message from the user"} do
-      Sessions.append_event(session_id, %{
-        type: "topics_set",
-        sender: "user",
-        device: device,
-        payload: %{files: [%{seq: seq, topics: [name], source: "user"}]}
-      })
-    end
-  end
-
-  defp user_message?(session_id, seq) when is_integer(seq) do
-    Repo.exists?(
-      from e in Event,
-        where:
-          e.session_id == ^session_id and e.seq == ^seq and e.type == "input_queued" and
-            e.sender == "user"
-    )
-  end
-
-  defp user_message?(_session_id, _seq), do: false
 
   ## Settling
 

@@ -2,6 +2,8 @@
 
 Garth's idea, 13 December 2026: one conversation with Joseph often carries several threads at once, and it gets hard to follow. Each message, the user's and Joseph's, is filed under one or more topics, and a picker in the conversation's toolbar filters the conversation to one topic. When the user writes something in a filtered view that seems to belong elsewhere, the app asks whether to clear the filter or switch to the other topic.
 
+**Changed after phase 4, 13 December 2026.** Garth: "Messages should not be automatically classified based on the topic the user is viewing." So the `view` filing of phase 2, the quick guess (`classifier`) and the drift check of phase 3 are gone. A message from the user takes its topics from Joseph's answer (or a reaction, or `tag_messages` in the backfill), wherever it was sent; the `<joseph-topic>` line stays, as a hint for Joseph. In a topic view the user's own message shows at once and stays while nothing has filed it, and only messages filed under the topic appear, new ones included. Messages that arrive in other topics, or with none yet, put a dot on the topic button in place of a count, cleared by choosing their topic or All topics. A report on other work later in a long turn no longer takes the user's question with it into its topics. The sections below are the plan as it was, and `docs/design-spec.md` says what is built.
+
 Garth's answer to the first draft of this plan: "topics do not need to be tracked or removed. Every message has one or more topics. The topic filter only shows topics in the current joseph session. when resetting the topics are cleared." And on backfill: "only the current conversation needs to be backfilled". This version follows those answers.
 
 ## What exists today

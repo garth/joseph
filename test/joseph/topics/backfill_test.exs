@@ -111,11 +111,11 @@ defmodule Joseph.Topics.BackfillTest do
       assert Enum.map(messages, & &1["seq"]) == Enum.take(seqs, -50)
     end
 
-    test "leaves out what Joseph, the user or a topic view filed, and new messages", %{
+    test "leaves out what Joseph or the user filed, and new messages", %{
       joseph: joseph
     } do
-      seq = old_message(joseph, :user, "Sent in a view")
-      files = [%{seq: seq, topics: ["Fitness"], source: "view"}]
+      seq = old_message(joseph, :user, "Filed by the user")
+      files = [%{seq: seq, topics: ["Fitness"], source: "user"}]
       {:ok, _} = Sessions.append_event(joseph.id, %{type: "topics_set", payload: %{files: files}})
       {:ok, _} = Joseph.Tasks.notify_user(joseph, "Filed.", nil, nil, ["Calendar"])
       assert {:skip, :nothing} = Backfill.run(later())
