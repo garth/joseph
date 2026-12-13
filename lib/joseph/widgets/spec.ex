@@ -292,6 +292,10 @@ defmodule Joseph.Widgets.Spec do
   def id?(id) when is_binary(id), do: Regex.match?(@id, id)
   def id?(_id), do: false
 
+  @doc "Whether `name` may name a value or a series."
+  def slot?(name) when is_binary(name), do: Regex.match?(@slot, name)
+  def slot?(_name), do: false
+
   @doc """
   A duration such as `30m` or `2h` in seconds, or `nil`. The units are
   `s`, `m`, `h`, `d` and `w`.
@@ -522,7 +526,10 @@ defmodule Joseph.Widgets.Spec do
   def literal?(value, "instant"),
     do: is_binary(value) and match?({:ok, _at, _offset}, DateTime.from_iso8601(value))
 
-  def literal?(value, "markdown"), do: is_binary(value) and byte_size(value) <= @max_markdown
+  # Counted in characters, as the JSON Schema's maxLength counts them.
+  def literal?(value, "markdown"),
+    do: is_binary(value) and String.length(value) <= @max_markdown
+
   def literal?(_value, _type), do: false
 
   # The slots a spec declares, as far as they are well formed. A bad one
@@ -565,17 +572,22 @@ defmodule Joseph.Widgets.Spec do
       else: [problem(path, "expected a length of time such as 30m, 2h or 1d")]
   end
 
+  # `values` and `series` may be left out, but one given must be an
+  # object, null included, as the JSON Schema says.
   defp check_top(:data, %{} = data, path, _slots) do
     unknown_keys(data, ["values", "series"], path) ++
-      check_series_declared(data["series"], path <> "/series") ++
-      case data["values"] do
-        nil ->
+      case Map.fetch(data, "series") do
+        :error -> []
+        {:ok, series} -> check_series_declared(series, path <> "/series")
+      end ++
+      case Map.fetch(data, "values") do
+        :error ->
           []
 
-        %{} = values when map_size(values) > @max_slots ->
+        {:ok, %{} = values} when map_size(values) > @max_slots ->
           [problem(path <> "/values", "at most #{@max_slots} values may be declared")]
 
-        %{} = values ->
+        {:ok, %{} = values} ->
           Enum.flat_map(values, fn {name, type} ->
             slot_path = path <> "/values/" <> name
 
@@ -597,7 +609,7 @@ defmodule Joseph.Widgets.Spec do
             end
           end)
 
-        _other ->
+        {:ok, _other} ->
           [problem(path <> "/values", "expected an object of name to type")]
       end
   end
@@ -1027,8 +1039,6 @@ defmodule Joseph.Widgets.Spec do
     end
   end
 
-  defp check_series_declared(nil, _path), do: []
-
   defp check_series_declared(%{} = series, path) when map_size(series) > @max_series,
     do: [problem(path, "at most #{@max_series} series may be declared")]
 
@@ -1204,7 +1214,7 @@ defmodule Joseph.Widgets.Spec do
       "description" =>
         "Values by name, each of the type the spec declares: number, string (at most " <>
           "#{@max_string} characters), boolean, instant (ISO 8601 with an offset) or " <>
-          "markdown (at most #{div(@max_markdown, 1024)} KB). null removes a value.",
+          "markdown (at most #{@max_markdown} characters). null removes a value.",
       "additionalProperties" => %{"type" => ["number", "string", "boolean", "null"]}
     }
   end
@@ -1335,7 +1345,9 @@ defmodule Joseph.Widgets.Spec do
     }
   end
 
-  defp schema({:text, max}), do: %{"type" => "string", "maxLength" => max}
+  # A line of text, as `text/3` checks it: no control characters.
+  defp schema({:text, max}),
+    do: %{"type" => "string", "maxLength" => max, "pattern" => "^[^\\u0000-\\u001F\\u007F]*$"}
 
   defp schema({:line, max}),
     do: %{"anyOf" => [schema({:text, max}), %{"$ref" => "#/$defs/binding"}]}

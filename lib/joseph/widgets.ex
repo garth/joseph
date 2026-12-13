@@ -138,23 +138,39 @@ defmodule Joseph.Widgets do
   they were made. Each carries the user's `width` and `hidden`. A widget
   whose files cannot be read has `spec: nil` and its `problems`.
   """
-  def list, do: Layout.place(layout(), by_age())
+  def list, do: Layout.place(layout(), Enum.map(heads_by_age(), &load_files/1))
 
-  defp by_age do
+  @doc """
+  `widgets`, as `list/0` gave them, put in the user's order again after a
+  change to the arrangement, without reading their files.
+  """
+  def arranged(widgets) when is_list(widgets) do
+    widgets
+    |> Enum.map(&%{&1 | width: nil, hidden: false})
+    |> Enum.sort_by(&age/1)
+    |> then(&Layout.place(layout(), &1))
+  end
+
+  # Every widget's `widget.md` alone, in the order they were made: enough
+  # to know which there are, to order them and to index them, without
+  # their data and series.
+  defp heads_by_age do
     case File.ls(dir()) do
       {:ok, names} ->
         names
         |> Enum.filter(&Spec.id?/1)
-        |> Enum.map(&read/1)
+        |> Enum.map(&read_head/1)
         |> Enum.reject(&is_nil/1)
-        |> Enum.sort_by(&{&1.created && DateTime.to_unix(&1.created), &1.id})
+        |> Enum.sort_by(&age/1)
 
       {:error, _reason} ->
         []
     end
   end
 
-  defp live_ids, do: Enum.map(by_age(), & &1.id)
+  defp age(widget), do: {widget.created && DateTime.to_unix(widget.created), widget.id}
+
+  defp live_ids, do: Enum.map(heads_by_age(), & &1.id)
 
   @doc """
   The user's arrangement, from `layout.json` (`Joseph.Widgets.Layout`).
@@ -184,26 +200,18 @@ defmodule Joseph.Widgets do
     end
   end
 
-  defp read(id) do
+  defp read(id), do: id |> read_head() |> load_files()
+
+  # A widget's `widget.md` alone. One whose spec fails the checks has
+  # `spec: nil`, its problems, and what its front matter still says of it.
+  defp read_head(id) do
     with {:ok, folder} <- Vault.resolve(:widgets, id),
          {:ok, %File.Stat{type: :directory}} <- File.lstat(folder) do
       case read_text(Path.join(folder, "widget.md"), limit(:max_spec_bytes)) do
         {:ok, text} ->
           case Widget.parse(id, text, limits()) do
-            {:ok, widget} ->
-              data =
-                case read_text(Path.join(folder, "data.json"), limit(:max_data_bytes)) do
-                  {:ok, data} -> data
-                  {:error, _} -> nil
-                end
-
-              widget
-              |> Widget.put_data(data)
-              |> read_series(folder)
-              |> read_images(folder)
-
-            {:error, problems} ->
-              %Widget{id: id, problems: problems}
+            {:ok, widget} -> widget
+            {:error, problems} -> Widget.put_head(%Widget{id: id, problems: problems}, text)
           end
 
         {:error, :enoent} ->
@@ -217,11 +225,44 @@ defmodule Joseph.Widgets do
     end
   end
 
-  defp read_series(widget, folder) do
-    Enum.reduce(widget.spec["data"]["series"], widget, fn {name, _about}, widget ->
-      path = Path.join([folder, "series", name <> ".csv"])
+  # The data, series and images of a widget whose spec has been read.
+  defp load_files(%Widget{spec: %{}} = widget),
+    do: widget |> read_data() |> read_series() |> read_images()
 
-      case read_text(path, limit(:max_series_bytes)) do
+  defp load_files(other), do: other
+
+  # A data.json that is there but cannot be read (too big, not UTF-8, not
+  # a JSON object, a link) is named and marked, so that no write replaces
+  # the values it holds with only those the write gives.
+  defp read_data(widget) do
+    case read_file(widget.id, "data.json", limit(:max_data_bytes)) do
+      {:ok, text} ->
+        Widget.put_data(widget, text)
+
+      {:error, :enoent} ->
+        widget
+
+      {:error, reason} ->
+        %{
+          widget
+          | data_problem: reason,
+            problems: widget.problems ++ [%{path: "data.json", message: reason}]
+        }
+    end
+  end
+
+  # A file in a widget's folder, with every folder on the way checked for
+  # links as `Vault.resolve/2` does, not only the file.
+  defp read_file(id, relative, max) do
+    case Vault.resolve(:widgets, id <> "/" <> relative) do
+      {:ok, path} -> read_text(path, max)
+      {:error, _} -> {:error, "the path passes through a link, and links are not followed"}
+    end
+  end
+
+  defp read_series(widget) do
+    Enum.reduce(widget.spec["data"]["series"], widget, fn {name, _about}, widget ->
+      case read_file(widget.id, "series/#{name}.csv", limit(:max_series_bytes)) do
         {:ok, text} ->
           Widget.put_series(widget, name, text)
 
@@ -240,14 +281,14 @@ defmodule Joseph.Widgets do
 
   # An image data.json describes must be there, a regular file of the
   # size described; one that is not is left out and named.
-  defp read_images(widget, folder) do
+  defp read_images(widget) do
     Enum.reduce(widget.images, widget, fn {name, meta}, widget ->
       bytes = meta["bytes"]
 
-      case File.lstat(Path.join([folder, "images", name])) do
-        {:ok, %File.Stat{type: :regular, size: ^bytes}} ->
-          widget
-
+      with {:ok, path} <- Vault.resolve(:widgets, "#{widget.id}/images/#{name}"),
+           {:ok, %File.Stat{type: :regular, size: ^bytes}} <- File.lstat(path) do
+        widget
+      else
         _ ->
           %{
             widget
@@ -363,7 +404,7 @@ defmodule Joseph.Widgets do
               else
                 with {:ok, widget} <- write_spec(widget),
                      {:ok, widget} <- write_data(widget) do
-                  changed(widget, now)
+                  changed(widget, opts)
                 end
               end
             end
@@ -374,31 +415,42 @@ defmodule Joseph.Widgets do
 
   @doc """
   Replaces a widget's spec, and its notes when `:notes` is given. With
-  `:version`, the widget must still be at that version, or the answer is
-  `{:conflict, version}`. A spec that drops a value the widget holds, or
-  changes its type, is refused (`{:drops_data, names}`) unless
-  `drop_data: true`, which then removes those values. `:fed_by` replaces
-  the schedule that feeds it, and `nil` clears it; left out, it stays.
+  `:version`, a whole number above 0, the widget must still be at that
+  version, or the answer is `{:conflict, version}`; anything else given
+  as the version is refused (`{:invalid_version, given}`), never taken as
+  none. A spec that drops a value the widget holds, or changes its type,
+  is refused (`{:drops_data, names}`) unless `drop_data: true`, which
+  then removes those values. `:fed_by` replaces the schedule that feeds
+  it, and `nil` clears it; left out, it stays.
+
+  It also repairs a widget whose `widget.md` fails the checks: the new
+  spec takes the place of the old, the version, notes and the rest of the
+  front matter that can still be read are carried on, and what the data
+  holds is checked against the new spec, so that a value it does not
+  declare, or not with that type, or a series file it does not declare,
+  is lost only with `drop_data: true`.
   """
   def update(id, spec, opts \\ []) do
     now = now(opts)
 
-    with {:ok, spec} <- check_spec(spec),
+    with :ok <- check_version_given(opts[:version]),
+         {:ok, spec} <- check_spec(spec),
          :ok <- check_notes(opts[:notes]),
          :ok <- check_secret(spec, opts[:notes]) do
       locked(fn ->
-        with {:ok, widget} <- get_good(id),
+        with {:ok, widget} <- get(id),
              :ok <- check_identity(widget, opts),
              :ok <- check_rate(written_at(widget), opts),
              :ok <- check_version(widget, opts[:version]),
-             {:ok, values, gone} <- keep_data(widget, spec, opts[:drop_data] == true) do
-          dropped? = values != widget.values
-
+             {:ok, widget, values, gone, dropped?} <-
+               keep_data(widget, spec, opts[:drop_data] == true),
+             :ok <- if(dropped?, do: check_data(widget), else: :ok) do
           widget = %{
             widget
             | spec: spec,
               notes: opts[:notes] || widget.notes,
-              version: widget.version + 1,
+              version: (widget.version || 0) + 1,
+              created: widget.created || now,
               modified: now,
               requested_by: opts[:by] || widget.requested_by,
               fed_by: Keyword.get(opts, :fed_by, widget.fed_by),
@@ -416,7 +468,7 @@ defmodule Joseph.Widgets do
                {:ok, widget} <- write_spec(widget),
                {:ok, widget} <- if(dropped?, do: write_data(widget), else: {:ok, widget}),
                :ok <- remove_series_files(widget.id, gone) do
-            changed(widget, now)
+            changed(widget, opts)
           else
             :dry_run -> {:ok, widget}
             error -> error
@@ -460,6 +512,7 @@ defmodule Joseph.Widgets do
          :ok <- check_secret_values(values, error) do
       locked(fn ->
         with {:ok, widget} <- get_good(id),
+             :ok <- check_data(widget),
              :ok <- check_identity(widget, opts),
              :ok <- only_if(widget, opts),
              :ok <- check_rate(written_at(widget), opts),
@@ -494,7 +547,7 @@ defmodule Joseph.Widgets do
                :ok <- write_images(widget, images),
                {:ok, widget} <- write_data(widget) do
             remove_images(widget, images)
-            changed(widget, now)
+            changed(widget, opts)
           else
             :dry_run -> {:ok, widget}
             error -> error
@@ -531,13 +584,17 @@ defmodule Joseph.Widgets do
 
   defp remove_locked(id, names, series, now, opts) do
     with {:ok, widget} <- get_good(id),
+         :ok <- check_data(widget),
          :ok <- check_identity(widget, opts),
          :ok <- check_rate(written_at(widget), opts),
          {:ok, values} <- check_values(names, widget),
          {:ok, cuts} <- check_cuts(series || [], widget) do
+      # Each cut takes its points from what the cuts before it left, so
+      # two ranges of one series both go.
       changed_series =
-        Map.new(cuts, fn {name, from, to} ->
-          {name, Enum.reject(widget.series[name], &inside?(&1, from, to))}
+        Enum.reduce(cuts, %{}, fn {name, from, to}, acc ->
+          points = Map.get(acc, name, widget.series[name])
+          Map.put(acc, name, Enum.reject(points, &inside?(&1, from, to)))
         end)
 
       widget = %{
@@ -553,7 +610,7 @@ defmodule Joseph.Widgets do
       else
         with :ok <- write_series(widget, Map.keys(changed_series)),
              {:ok, widget} <- write_data(widget) do
-          changed(widget, now)
+          changed(widget, opts)
         end
       end
     end
@@ -950,7 +1007,7 @@ defmodule Joseph.Widgets do
               case get_good(id) do
                 {:ok, widget} ->
                   widget = %{widget | version: widget.version + 1, modified: now}
-                  with {:ok, widget} <- write_spec(widget), do: changed(widget, now)
+                  with {:ok, widget} <- write_spec(widget), do: changed(widget, opts)
 
                 # A copy whose files no longer pass is back all the same,
                 # and shows with its problems.
@@ -1095,7 +1152,7 @@ defmodule Joseph.Widgets do
       with {:ok, layout} <- result,
            {:ok, _layout} <- write_layout(%{layout | updated_at: now, updated_by: opts[:by]}) do
         write_index()
-        if opts[:by] not in [nil, "user"], do: put_mark("widgets.changed_at", now)
+        if opts[:by] not in [nil, "user"], do: put_mark("widgets.changed_at", mark_at(opts))
         broadcast(:widgets_arranged)
         if opts[:by] not in [nil, "user"], do: broadcast({:widget_marks, marks()})
         {:ok, list()}
@@ -1225,8 +1282,8 @@ defmodule Joseph.Widgets do
     end
   end
 
-  defp changed(widget, now) do
-    put_mark("widgets.changed_at", now)
+  defp changed(widget, opts) do
+    put_mark("widgets.changed_at", mark_at(opts))
     broadcast({:widget_changed, widget.id})
     broadcast({:widget_marks, marks()})
     {:ok, widget}
@@ -1273,13 +1330,30 @@ defmodule Joseph.Widgets do
   defp check_error(_error),
     do: {:error, {:invalid_data, [%{path: "/error", message: "expected text or null"}]}}
 
+  # A version that is given must be one: a whole number above 0. Anything
+  # else would otherwise be taken as none, and turn the check off.
+  defp check_version_given(nil), do: :ok
+  defp check_version_given(version) when is_integer(version) and version > 0, do: :ok
+  defp check_version_given(version), do: {:error, {:invalid_version, version}}
+
   defp check_version(_widget, nil), do: :ok
   defp check_version(%Widget{version: version}, version), do: :ok
   defp check_version(%Widget{version: version}, _given), do: {:error, {:conflict, version}}
 
-  # The values a new spec still declares with the same type, and the
-  # series with points that it no longer declares. Losing any needs
-  # drop_data.
+  # A write that would put data.json in place of one that cannot be read
+  # is refused, since it would replace the values the file holds with
+  # those it is given. Moving the widget aside (`delete/2`) keeps the file.
+  defp check_data(%Widget{data_problem: nil}), do: :ok
+
+  defp check_data(%Widget{id: id, data_problem: problem}),
+    do: {:error, {:unreadable_data, id, problem}}
+
+  # The widget, the values a new spec still declares with the same type,
+  # the series that it no longer declares, and whether data.json has to be
+  # written again without some values. Losing any value, or a series with
+  # points, needs drop_data.
+  defp keep_data(%Widget{spec: nil} = widget, spec, drop?), do: repair_data(widget, spec, drop?)
+
   defp keep_data(widget, spec, drop?) do
     declared = spec["data"]["values"]
 
@@ -1294,8 +1368,59 @@ defmodule Joseph.Widgets do
     lost_names = Enum.map(lost, &elem(&1, 0)) ++ Enum.reject(gone, &(widget.series[&1] == []))
 
     cond do
-      lost_names == [] or drop? -> {:ok, Map.new(kept), gone}
+      lost_names == [] or drop? -> {:ok, widget, Map.new(kept), gone, lost != []}
       true -> {:error, {:drops_data, Enum.sort(lost_names)}}
+    end
+  end
+
+  # A widget whose spec fails the checks has no old spec to compare with,
+  # so its files are read as the new spec declares them: a value data.json
+  # holds that the new spec does not declare, or not with that type, and a
+  # series file it does not declare, are what would be lost.
+  defp repair_data(widget, spec, drop?) do
+    fixed = load_files(%{widget | spec: spec, problems: []})
+    lost_values = stored_values(widget.id) -- Map.keys(fixed.values)
+    gone = series_files(widget.id) -- Map.keys(spec["data"]["series"])
+    lost_series = Enum.filter(gone, &series_points?(widget.id, &1))
+
+    cond do
+      (lost_values == [] and lost_series == []) or drop? ->
+        {:ok, fixed, fixed.values, gone, lost_values != []}
+
+      true ->
+        {:error, {:drops_data, Enum.sort(lost_values ++ lost_series)}}
+    end
+  end
+
+  # The names of the values data.json holds, whatever spec declares them.
+  defp stored_values(id) do
+    with {:ok, text} <- read_file(id, "data.json", limit(:max_data_bytes)),
+         {:ok, %{"values" => %{} = values}} <- Jason.decode(text) do
+      for {name, value} <- values, value != nil, do: name
+    else
+      _ -> []
+    end
+  end
+
+  # The series a widget's folder holds files for.
+  defp series_files(id) do
+    with {:ok, folder} <- Vault.resolve(:widgets, id <> "/series"),
+         {:ok, names} <- File.ls(folder) do
+      for name <- names,
+          String.ends_with?(name, ".csv"),
+          series = String.replace_suffix(name, ".csv", ""),
+          Spec.slot?(series),
+          do: series
+    else
+      _ -> []
+    end
+  end
+
+  defp series_points?(id, name) do
+    case read_file(id, "series/#{name}.csv", limit(:max_series_bytes)) do
+      {:ok, text} -> Widget.put_series(%Widget{}, name, text).series[name] != []
+      {:error, :enoent} -> false
+      {:error, _} -> true
     end
   end
 
@@ -1334,6 +1459,10 @@ defmodule Joseph.Widgets do
 
   defp now(opts), do: (opts[:now] || DateTime.utc_now()) |> DateTime.truncate(:second)
 
+  # The marks keep the time to the microsecond, unlike the files: a change
+  # made in the second the user looked must still count as one not seen.
+  defp mark_at(opts), do: opts[:now] || DateTime.utc_now()
+
   defp broadcast(message), do: Phoenix.PubSub.broadcast(Joseph.PubSub, @topic, message)
 
   # The index ----------------------------------------------------------------
@@ -1342,7 +1471,7 @@ defmodule Joseph.Widgets do
   # It is written again whole after each change to the set or a layout.
   defp write_index do
     lines =
-      for %Widget{spec: spec} = widget <- list(), spec != nil do
+      for %Widget{spec: spec} = widget <- heads(), spec != nil do
         about = if spec["description"], do: ": " <> spec["description"], else: ""
         hidden = if widget.hidden, do: " (hidden)", else: ""
         fed = if widget.fed_by, do: " (fed by the schedule #{widget.fed_by})", else: ""
@@ -1432,33 +1561,7 @@ defmodule Joseph.Widgets do
   defp cut_text(_other, _max), do: nil
 
   # Every widget's `widget.md` alone, in the user's order.
-  defp heads do
-    heads =
-      case File.ls(dir()) do
-        {:ok, names} ->
-          names
-          |> Enum.filter(&Spec.id?/1)
-          |> Enum.map(&read_head/1)
-          |> Enum.reject(&is_nil/1)
-          |> Enum.sort_by(&{&1.created && DateTime.to_unix(&1.created), &1.id})
-
-        {:error, _reason} ->
-          []
-      end
-
-    Layout.place(layout(), heads)
-  end
-
-  defp read_head(id) do
-    with {:ok, folder} <- Vault.resolve(:widgets, id),
-         {:ok, %File.Stat{type: :directory}} <- File.lstat(folder),
-         {:ok, text} <- read_text(Path.join(folder, "widget.md"), limit(:max_spec_bytes)),
-         {:ok, widget} <- Widget.parse(id, text, limits()) do
-      widget
-    else
-      _ -> nil
-    end
-  end
+  defp heads, do: Layout.place(layout(), heads_by_age())
 
   # The marks for the header ---------------------------------------------------
 
@@ -1488,11 +1591,29 @@ defmodule Joseph.Widgets do
   def unseen?(%{changed_at: changed, seen_at: seen}), do: DateTime.compare(changed, seen) == :gt
 
   @doc """
-  Records that the user has looked at the widgets now, and tells every
-  page. Returns the marks.
+  Records that the user has seen the widgets as they were at `at` (now,
+  when the overlay opens and reads them afresh), and tells every page.
+  Returns the marks. The mark never goes back: a page that closes passes
+  the last change it drew, which may be older than a look on another
+  device. Times are kept to the microsecond, so that a change in the same
+  second as a look is not taken as seen.
   """
-  def mark_seen(now \\ DateTime.utc_now()) do
-    put_mark("widgets.seen_at", DateTime.truncate(now, :second))
+  def mark_seen(at \\ DateTime.utc_now())
+
+  def mark_seen(nil), do: marks()
+
+  def mark_seen(%DateTime{} = at) do
+    case marks() do
+      %{seen_at: %DateTime{} = seen} = marks ->
+        if DateTime.compare(at, seen) == :gt, do: put_seen(at), else: marks
+
+      _marks ->
+        put_seen(at)
+    end
+  end
+
+  defp put_seen(at) do
+    put_mark("widgets.seen_at", at)
     marks = marks()
     broadcast({:widget_marks, marks})
     marks

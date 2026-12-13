@@ -10,6 +10,9 @@ import { chromium, firefox, webkit } from 'playwright-core';
 const here = fileURLToPath(new URL('.', import.meta.url));
 const { BASE_URL, LOGIN_URL, PRICING_ID, RAW_DIR, FILES_DIR } = process.env;
 const only = process.argv[2];
+// A widget card's DOM id, as JosephWeb.WidgetComponents.dom_id/1 makes it:
+// the widget's id with _ for each -, which keeps ids from two widgets apart.
+const dom = id => `widget-${id.replaceAll('-', '_')}`;
 
 // CHROMIUM_PATH names the browser; otherwise the newest Chromium that
 // `npx playwright install chromium` put in ~/.cache/ms-playwright.
@@ -560,24 +563,24 @@ if (only === 'arrange') {
 
     // The confirmation of a delete, on the second card.
     const second = await page.locator('#widgets-grid > article').nth(1).getAttribute('data-widget');
-    await page.locator(`#widget-${second}-delete`).click();
-    await page.locator(`#widget-${second}-keep`).waitFor();
+    await page.locator(`#${dom(second)}-delete`).click();
+    await page.locator(`#${dom(second)}-keep`).waitFor();
     await page.waitForTimeout(300);
-    if (await page.evaluate(id => document.activeElement?.id !== `widget-${id}-keep`, second))
+    if (await page.evaluate(want => document.activeElement?.id !== want, `${dom(second)}-keep`))
       problems.push(`${label}: the focus did not go to Keep`);
-    await page.locator(`#widget-${second}-confirm`).scrollIntoViewIfNeeded();
+    await page.locator(`#${dom(second)}-confirm`).scrollIntoViewIfNeeded();
     await page.screenshot({ path: join(RAW_DIR, `widgets-arrange-confirm-${label}.png`) });
     const topRatios = await contrast(page, textSelectors);
-    await page.locator(`#widget-${second}-keep`).click();
+    await page.locator(`#${dom(second)}-keep`).click();
     await page.waitForTimeout(300);
 
     // Hide the third card and delete the last, then open both lists.
     const ids = await page.locator('#widgets-grid > article').evaluateAll(els => els.map(el => el.dataset.widget));
     const [hide, gone] = [ids[2], ids[ids.length - 1]];
-    await page.locator(`#widget-${hide}-hide`).click();
+    await page.locator(`#${dom(hide)}-hide`).click();
     await page.locator('#widgets-hidden-toggle').waitFor();
-    await page.locator(`#widget-${gone}-delete`).click();
-    await page.locator(`#widget-${gone}-confirm-delete`).click();
+    await page.locator(`#${dom(gone)}-delete`).click();
+    await page.locator(`#${dom(gone)}-confirm-delete`).click();
     await page.locator('#widgets-deleted-toggle').waitFor();
     await page.locator('#widgets-hidden-toggle').click();
     await page.locator('#widgets-deleted-toggle').click();
@@ -596,10 +599,10 @@ if (only === 'arrange') {
     console.log(`Contrast ${label}: ${ratios.length} texts, lowest ${lowest.ratio.toFixed(2)} to 1 (${lowest.sel} "${lowest.text}")`);
 
     // Undo: show and restore.
-    await page.locator(`#widget-${hide}-show`).click();
-    await page.locator(`#widget-${hide}-hide`).waitFor();
-    await page.locator(`#widget-${gone}-restore`).click();
-    await page.locator(`#widget-${gone}-hide`).waitFor();
+    await page.locator(`#${dom(hide)}-show`).click();
+    await page.locator(`#${dom(hide)}-hide`).waitFor();
+    await page.locator(`#${dom(gone)}-restore`).click();
+    await page.locator(`#${dom(gone)}-hide`).waitFor();
 
     if (!opts.mobile) {
       // The focus order from the panel's title, with the keyboard alone.
@@ -614,29 +617,29 @@ if (only === 'arrange') {
       }
       console.log(`Focus order ${label}: ${order.join(' → ')}`);
       const first = ids[0];
-      const want = ['widgets-arrange', 'widgets-close', `widget-${first}-ask`, `widget-${first}-up`, `widget-${first}-down`, `widget-${first}-width`, `widget-${first}-hide`, `widget-${first}-delete`];
+      const want = ['widgets-arrange', 'widgets-close', `${dom(first)}-ask`, `${dom(first)}-up`, `${dom(first)}-down`, `${dom(first)}-width`, `${dom(first)}-hide`, `${dom(first)}-delete`];
       if (want.some((id, i) => order[i] !== id)) problems.push(`${label}: focus order ${order.slice(0, 8).join(', ')}`);
 
       // A move with the keyboard keeps the focus and is announced.
       const before = await page.locator('#widgets-grid > article').evaluateAll(els => els.map(el => el.dataset.widget));
-      await page.locator(`#widget-${before[1]}-up`).focus();
+      await page.locator(`#${dom(before[1])}-up`).focus();
       await page.keyboard.press('Enter');
       await page.waitForTimeout(600);
       const after = await page.locator('#widgets-grid > article').evaluateAll(els => els.map(el => el.dataset.widget));
       const focused = await page.evaluate(() => document.activeElement?.id);
       const said = (await page.locator('#widgets-status').textContent()).trim();
       console.log(`Keyboard move ${label}: ${before.join(',')} → ${after.join(',')}; focus ${focused}; said "${said}"`);
-      if (after[0] !== before[1] || focused !== `widget-${before[1]}-up` || !/now 1 of/.test(said))
+      if (after[0] !== before[1] || focused !== `${dom(before[1])}-up` || !/now 1 of/.test(said))
         problems.push(`${label}: the keyboard move did not keep the focus or say so`);
       await page.keyboard.press('Enter');
       await page.waitForTimeout(500);
       const again = (await page.locator('#widgets-status').textContent()).trim();
       if (!/already first/.test(again)) problems.push(`${label}: no word at the top: "${again}"`);
-      await page.locator(`#widget-${before[1]}-down`).click();
+      await page.locator(`#${dom(before[1])}-down`).click();
       await page.waitForTimeout(500);
 
       // A drag by the grip, with the mouse.
-      await page.dragAndDrop(`#widget-${before[0]} [data-drag-handle]`, `#widget-${before[2]}`, {
+      await page.dragAndDrop(`#${dom(before[0])} [data-drag-handle]`, `#${dom(before[2])}`, {
         targetPosition: { x: 40, y: 200 },
       });
       await page.waitForTimeout(700);
@@ -648,7 +651,7 @@ if (only === 'arrange') {
         const now = await page.locator('#widgets-grid > article').evaluateAll(els => els.map(el => el.dataset.widget));
         const at = now.indexOf(before[i]);
         for (let k = at; k > i; k--) {
-          await page.locator(`#widget-${before[i]}-up`).click();
+          await page.locator(`#${dom(before[i])}-up`).click();
           await page.waitForTimeout(250);
         }
       }

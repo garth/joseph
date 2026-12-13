@@ -38,7 +38,9 @@ defmodule Joseph.Widgets.Widget do
   `data.json` holds `values`, `updated_at`, `updated_by` and `error`, and
   `images` once the widget has any: each image's name with its `type`,
   `bytes`, `width`, `height` and `sha256` (`Joseph.Widgets.Images`). The
-  image itself is `images/<name>`, beside it.
+  image itself is `images/<name>`, beside it. A `data.json` that is there
+  but cannot be read sets `data_problem`, and `Joseph.Widgets` then
+  refuses every write that would replace it.
 
   `width` and `hidden` are the user's arrangement from `layout.json`
   (`Joseph.Widgets.Layout`), never part of these files: `width` is `nil`
@@ -71,6 +73,7 @@ defmodule Joseph.Widgets.Widget do
     updated_at: nil,
     updated_by: nil,
     error: nil,
+    data_problem: nil,
     problems: [],
     width: nil,
     hidden: false
@@ -153,6 +156,41 @@ defmodule Joseph.Widgets.Widget do
          requested_by: fields["requested_by"],
          fed_by: fed_by
        }}
+    end
+  end
+
+  @doc """
+  Puts into a widget whose `widget.md` fails the checks what can still be
+  read of it: the server's fields in the front matter and the notes. An
+  update that repairs the spec carries them on, and the widget keeps its
+  `identity`. A field that cannot be read is left as it is.
+  """
+  def put_head(%__MODULE__{} = widget, text) do
+    with {:ok, front, rest} <- split(text),
+         {:ok, fields} <- front_matter(front) do
+      notes =
+        case json_block(rest) do
+          {:ok, _json, notes} -> notes
+          _ -> widget.notes
+        end
+
+      fed_by =
+        case fed_by(fields["fed_by"]) do
+          {:ok, fed_by} -> fed_by
+          _ -> nil
+        end
+
+      %{
+        widget
+        | notes: notes,
+          version: integer(fields["version"]) || 1,
+          created: instant(fields["created"]),
+          modified: instant(fields["modified"]),
+          requested_by: fields["requested_by"],
+          fed_by: fed_by
+      }
+    else
+      _ -> widget
     end
   end
 
@@ -299,7 +337,8 @@ defmodule Joseph.Widgets.Widget do
       _other ->
         %{
           widget
-          | problems:
+          | data_problem: "data.json is not a JSON object",
+            problems:
               widget.problems ++ [%{path: "data.json", message: "data.json is not a JSON object"}]
         }
     end
@@ -380,18 +419,26 @@ defmodule Joseph.Widgets.Widget do
   defp parse_point(line) do
     with [t, v] <- String.split(line, ","),
          {:ok, at, _offset} <- DateTime.from_iso8601(String.trim(t)),
-         {v, ""} <- Float.parse(String.trim(v)) do
-      {:ok, {DateTime.truncate(at, :second), whole(v, String.trim(line))}}
+         {:ok, v} <- value(String.trim(v)) do
+      {:ok, {DateTime.truncate(at, :second), v}}
     else
       _ -> :error
     end
   end
 
-  # A value written without a point is kept as a whole number.
-  defp whole(v, line) do
-    if String.contains?(line |> String.split(",") |> List.last(), [".", "e", "E"]),
-      do: v,
-      else: trunc(v)
+  # A value written without a point or an exponent is a whole number, read
+  # as one, so that it comes back exactly as it was written, however large:
+  # through a float, 9007199254740993 would come back one less.
+  defp value(text) do
+    parsed =
+      if String.contains?(text, [".", "e", "E"]),
+        do: Float.parse(text),
+        else: Integer.parse(text)
+
+    case parsed do
+      {v, ""} -> {:ok, v}
+      _ -> :error
+    end
   end
 
   @doc "When the widget last changed: its layout or its data, whichever is later."

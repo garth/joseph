@@ -11,12 +11,14 @@ defmodule JosephWeb.WidgetsComponent do
   it. The button, Esc, a click outside it and its close button open and
   close it, and the `WidgetsPanel` hook (`assets/js/widgets.js`) moves the
   focus into it when it opens and back to the button when it closes. The
-  widgets are read only while it is open.
+  widgets are read only while it is open, and a change to one widget reads
+  that widget alone.
 
   The button carries a dot while a widget has changed since the user last
   looked (`Joseph.Widgets.marks/0`). That is kept for the user, not for
   the browser, so a look on one device clears the dot on all of them.
-  Opening and closing the overlay both count as a look. The dot is not
+  Opening and closing the overlay both count as a look, a close only at
+  the last change the overlay drew. The dot is not
   the only sign: the button's label says it too, and a polite live region
   says so once when the dot appears. While the overlay is open, a card
   that changed since the look before carries a "Changed" chip.
@@ -49,7 +51,7 @@ defmodule JosephWeb.WidgetsComponent do
   alias Joseph.Widgets.{UserActions, Widget}
 
   import JosephWeb.JosephComponents, only: [elapsed: 1]
-  import JosephWeb.WidgetComponents, only: [card: 1]
+  import JosephWeb.WidgetComponents, only: [card: 1, dom_id: 1]
 
   @id "widgets-menu"
   @tick :timer.minutes(1)
@@ -129,7 +131,7 @@ defmodule JosephWeb.WidgetsComponent do
           open(socket)
 
         assigns[:changed] && socket.assigns.open ->
-          load(socket)
+          reload(socket, assigns.changed)
 
         assigns[:marks] ->
           put_marks(socket, assigns.marks)
@@ -187,7 +189,7 @@ defmodule JosephWeb.WidgetsComponent do
             true -> "#{title(socket, id)} moved #{dir}, now #{at} of #{count}."
           end
 
-        socket |> say(text) |> focus("#widget-#{id}-#{dir}")
+        socket |> say(text) |> focus("##{dom_id(id)}-#{dir}")
       end)
 
     {:noreply, socket}
@@ -201,7 +203,7 @@ defmodule JosephWeb.WidgetsComponent do
 
         socket
         |> say("#{title(socket, id)} moved, now #{at} of #{count}.")
-        |> focus("#widget-#{id}")
+        |> focus("#" <> dom_id(id))
       end)
 
     {:noreply, socket}
@@ -216,7 +218,7 @@ defmodule JosephWeb.WidgetsComponent do
             do: "now wide, across both columns on a wide screen",
             else: "now half width on a wide screen"
 
-        socket |> say("#{title(socket, id)} is #{words}.") |> focus("#widget-#{id}-width")
+        socket |> say("#{title(socket, id)} is #{words}.") |> focus("##{dom_id(id)}-width")
       end)
 
     {:noreply, socket}
@@ -240,7 +242,7 @@ defmodule JosephWeb.WidgetsComponent do
 
         socket
         |> say("#{title(socket, id)} shown, at #{at} of #{count}.")
-        |> focus("#widget-#{id}")
+        |> focus("#" <> dom_id(id))
       end)
 
     {:noreply, socket}
@@ -250,11 +252,11 @@ defmodule JosephWeb.WidgetsComponent do
     {:noreply,
      socket
      |> assign(:confirm, id)
-     |> focus("#widget-#{id}-keep")}
+     |> focus("##{dom_id(id)}-keep")}
   end
 
   def handle_event("keep", %{"id" => id}, socket) do
-    {:noreply, socket |> assign(:confirm, nil) |> focus("#widget-#{id}-delete")}
+    {:noreply, socket |> assign(:confirm, nil) |> focus("##{dom_id(id)}-delete")}
   end
 
   # Only the widget that is waiting for its confirmation is deleted, by a
@@ -297,7 +299,7 @@ defmodule JosephWeb.WidgetsComponent do
           socket
           |> load()
           |> say("#{name} restored.")
-          |> focus("#widget-#{id}")
+          |> focus("#" <> dom_id(id))
 
         {:error, {:exists, _}} ->
           socket |> load() |> say("A widget #{id} is in use already, so it cannot be restored.")
@@ -401,9 +403,16 @@ defmodule JosephWeb.WidgetsComponent do
     |> tick()
   end
 
+  # A close is a look at the widgets as the overlay last drew them: up to
+  # the last change this page has had word of, not up to now, since a
+  # change whose word is still on its way here was never drawn.
   defp close(socket) do
     if socket.assigns.timer, do: Process.cancel_timer(socket.assigns.timer)
-    marks = if socket.assigns.open, do: Widgets.mark_seen(), else: socket.assigns.marks
+
+    marks =
+      if socket.assigns.open,
+        do: Widgets.mark_seen(socket.assigns.marks && socket.assigns.marks.changed_at),
+        else: socket.assigns.marks
 
     socket
     |> assign(
@@ -425,6 +434,30 @@ defmodule JosephWeb.WidgetsComponent do
       now: DateTime.utc_now(),
       zone: elem(Joseph.Schedules.Zone.of_user(), 0)
     )
+  end
+
+  # Word of a change, while open. A change to one widget that is shown
+  # reads that widget alone, in its place, and a change to the arrangement
+  # puts the widgets in their new order without reading their files. Only
+  # a widget that came or went reads them all again, with the deleted ones.
+  defp reload(socket, :layout) do
+    assign(socket, widgets: Widgets.arranged(socket.assigns.widgets), now: DateTime.utc_now())
+  end
+
+  defp reload(socket, id) when is_binary(id) do
+    widgets = socket.assigns.widgets
+
+    with %Widget{} = old <- Enum.find(widgets, &(&1.id == id)),
+         {:ok, widget} <- Widgets.get(id) do
+      widget = %{widget | width: old.width, hidden: old.hidden}
+
+      assign(socket,
+        widgets: Enum.map(widgets, &if(&1.id == id, do: widget, else: &1)),
+        now: DateTime.utc_now()
+      )
+    else
+      _ -> load(socket)
+    end
   end
 
   defp put_marks(socket, nil), do: socket
@@ -591,7 +624,7 @@ defmodule JosephWeb.WidgetsComponent do
                   <:actions>
                     <button
                       type="button"
-                      id={"widget-#{widget.id}-ask"}
+                      id={"#{dom_id(widget.id)}-ask"}
                       aria-label={"Ask Joseph about #{name(widget)}"}
                       title="Ask Joseph about this"
                       phx-click={JS.push("ask", value: %{id: widget.id}, target: @myself)}
@@ -638,7 +671,7 @@ defmodule JosephWeb.WidgetsComponent do
                   <span class="min-w-0 flex-1 truncate">{name(widget)}</span>
                   <button
                     type="button"
-                    id={"widget-#{widget.id}-show"}
+                    id={"#{dom_id(widget.id)}-show"}
                     aria-label={"Show #{name(widget)}"}
                     phx-click={JS.push("show", value: %{id: widget.id}, target: @myself)}
                     class="glass-btn"
@@ -672,7 +705,7 @@ defmodule JosephWeb.WidgetsComponent do
                   </span>
                   <button
                     type="button"
-                    id={"widget-#{gone.id}-restore"}
+                    id={"#{dom_id(gone.id)}-restore"}
                     aria-label={"Restore #{gone.title || gone.id}"}
                     phx-click={JS.push("restore", value: %{id: gone.id}, target: @myself)}
                     class="glass-btn"
@@ -707,18 +740,18 @@ defmodule JosephWeb.WidgetsComponent do
   defp arrange_tools(%{confirm: true} = assigns) do
     ~H"""
     <div
-      id={"widget-#{@widget.id}-confirm"}
+      id={"#{dom_id(@widget.id)}-confirm"}
       role="group"
-      aria-labelledby={"widget-#{@widget.id}-confirm-text"}
+      aria-labelledby={"#{dom_id(@widget.id)}-confirm-text"}
       class="widget-tools widget-confirm"
     >
-      <p id={"widget-#{@widget.id}-confirm-text"} class="min-w-0 flex-1 text-sm">
+      <p id={"#{dom_id(@widget.id)}-confirm-text"} class="min-w-0 flex-1 text-sm">
         Delete <strong>{name(@widget)}</strong>? You can restore it from Deleted.
       </p>
       <div class="flex gap-1.5">
         <button
           type="button"
-          id={"widget-#{@widget.id}-keep"}
+          id={"#{dom_id(@widget.id)}-keep"}
           phx-click={JS.push("keep", value: %{id: @widget.id}, target: @myself)}
           class="glass-btn"
         >
@@ -726,8 +759,8 @@ defmodule JosephWeb.WidgetsComponent do
         </button>
         <button
           type="button"
-          id={"widget-#{@widget.id}-confirm-delete"}
-          aria-describedby={"widget-#{@widget.id}-confirm-text"}
+          id={"#{dom_id(@widget.id)}-confirm-delete"}
+          aria-describedby={"#{dom_id(@widget.id)}-confirm-text"}
           phx-click={JS.push("confirm_delete", value: %{id: @widget.id}, target: @myself)}
           class="glass-btn glass-btn-danger"
         >
@@ -744,7 +777,7 @@ defmodule JosephWeb.WidgetsComponent do
 
     ~H"""
     <div
-      id={"widget-#{@widget.id}-tools"}
+      id={"#{dom_id(@widget.id)}-tools"}
       role="group"
       aria-label={"Arrange #{@name}"}
       class="widget-tools"
@@ -760,7 +793,7 @@ defmodule JosephWeb.WidgetsComponent do
       </span>
       <button
         type="button"
-        id={"widget-#{@widget.id}-up"}
+        id={"#{dom_id(@widget.id)}-up"}
         aria-label={"Move #{@name} up"}
         title="Move up"
         aria-disabled={@first && "true"}
@@ -771,7 +804,7 @@ defmodule JosephWeb.WidgetsComponent do
       </button>
       <button
         type="button"
-        id={"widget-#{@widget.id}-down"}
+        id={"#{dom_id(@widget.id)}-down"}
         aria-label={"Move #{@name} down"}
         title="Move down"
         aria-disabled={@last && "true"}
@@ -782,7 +815,7 @@ defmodule JosephWeb.WidgetsComponent do
       </button>
       <button
         type="button"
-        id={"widget-#{@widget.id}-width"}
+        id={"#{dom_id(@widget.id)}-width"}
         aria-pressed={to_string(@full)}
         aria-label={"Wide, #{@name}"}
         title="Wide: take both columns on a wide screen"
@@ -801,7 +834,7 @@ defmodule JosephWeb.WidgetsComponent do
       </button>
       <button
         type="button"
-        id={"widget-#{@widget.id}-hide"}
+        id={"#{dom_id(@widget.id)}-hide"}
         aria-label={"Hide #{@name}"}
         title="Hide"
         phx-click={JS.push("hide", value: %{id: @widget.id}, target: @myself)}
@@ -811,7 +844,7 @@ defmodule JosephWeb.WidgetsComponent do
       </button>
       <button
         type="button"
-        id={"widget-#{@widget.id}-delete"}
+        id={"#{dom_id(@widget.id)}-delete"}
         aria-label={"Delete #{@name}"}
         title="Delete"
         phx-click={JS.push("delete", value: %{id: @widget.id}, target: @myself)}
