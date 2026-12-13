@@ -513,5 +513,68 @@ defmodule Joseph.TopicsTest do
 
       assert names(joseph, seq) == ["Thanks"]
     end
+
+    test "rename_topic moves every message to the new name and counts them" do
+      joseph = joseph()
+      say(joseph, "One.", topics: ["Calendar"])
+      say(joseph, "Two.", topics: ["Calendar", "Mail"])
+
+      assert {:ok, %{name: "Diary", messages: 2, merged: false}} =
+               Tools.call(joseph, "rename_topic", %{"from" => "calendar", "to" => "Diary"})
+
+      assert Enum.sort(Enum.map(Topics.list(joseph.id), &{&1.name, &1.count})) ==
+               [{"Diary", 2}, {"Mail", 1}]
+
+      Topics.rebuild(joseph.id)
+
+      assert Enum.sort(Enum.map(Topics.list(joseph.id), &{&1.name, &1.count})) ==
+               [{"Diary", 2}, {"Mail", 1}]
+    end
+
+    test "renaming onto an existing topic merges, with no duplicate link" do
+      joseph = joseph()
+      both = say(joseph, "Both.", topics: ["Calendar", "Diary"])
+      say(joseph, "Old.", topics: ["Calendar"])
+      say(joseph, "New.", topics: ["Diary"])
+
+      assert {:ok, %{name: "Diary", messages: 3, merged: true}} =
+               Tools.call(joseph, "rename_topic", %{"from" => "Calendar", "to" => "DIARY"})
+
+      assert [%{name: "Diary", count: 3}] = Topics.list(joseph.id)
+      assert names(joseph, both.seq) == ["Diary"]
+      assert Repo.aggregate(MessageTopic, :count) == 3
+    end
+
+    test "a change of case renames in place" do
+      joseph = joseph()
+      say(joseph, "One.", topics: ["calendar"])
+
+      assert {:ok, %{name: "Calendar", messages: 1, merged: false}} =
+               Tools.call(joseph, "rename_topic", %{"from" => "calendar", "to" => "Calendar"})
+    end
+
+    test "rename_topic refuses an unknown, empty, long or identical name" do
+      joseph = joseph()
+      say(joseph, "One.", topics: ["Calendar"])
+
+      assert {:error, unknown} =
+               Tools.call(joseph, "rename_topic", %{"from" => "Mail", "to" => "X"})
+
+      assert unknown =~ "Calendar"
+
+      assert {:error, _} =
+               Tools.call(joseph, "rename_topic", %{"from" => "Calendar", "to" => "  "})
+
+      assert {:error, _} =
+               Tools.call(joseph, "rename_topic", %{
+                 "from" => "Calendar",
+                 "to" => String.duplicate("a", 41)
+               })
+
+      assert {:error, _} =
+               Tools.call(joseph, "rename_topic", %{"from" => "Calendar", "to" => "Calendar"})
+
+      assert [%{name: "Calendar", count: 1}] = Topics.list(joseph.id)
+    end
   end
 end

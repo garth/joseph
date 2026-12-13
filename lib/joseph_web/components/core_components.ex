@@ -433,6 +433,13 @@ defmodule JosephWeb.CoreComponents do
     """
   end
 
+  # An icon of our own, from assets/icons (see the README there).
+  def icon(%{name: "app-" <> _} = assigns) do
+    ~H"""
+    <span class={[@name, @class]} />
+    """
+  end
+
   ## JS Commands
 
   def show(js \\ %JS{}, selector) do
