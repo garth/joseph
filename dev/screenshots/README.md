@@ -49,13 +49,20 @@ Other settings: `SCREENSHOTS_OUT` writes the WebP files somewhere other than
 `docs/screenshots/`, and `SCREENSHOTS_KEEP=1` keeps the temporary folder,
 with the server's log and the raw PNGs, for a look afterwards.
 
-Two names run checks and not only photographs: `run.sh toggle` taps the
+Three names run checks and not only photographs: `run.sh toggle` taps the
 header's widgets and usage buttons on a desktop and a phone and fails if an
 open panel does not close and stay closed, and `run.sh layout` puts one
 full-width widget alone in the overlay and fails if its footer is covered or
 the body scrolls with everything fitting. `LAYOUT_ENGINES=webkit,firefox`
 adds those browsers when Playwright has them. Its pictures,
 `widgets-single-*`, stay in the temporary folder (`SCREENSHOTS_KEEP=1`).
+`run.sh arrange` photographs the widgets' Arrange mode in both themes on a
+desktop and a phone (`widgets-arrange-*`, with a delete being confirmed and
+with the Hidden and Deleted lists open), and fails if the focus order from the
+keyboard is wrong, a move made with the keyboard loses the focus or is not
+announced, a drag moves nothing, or any text in Arrange mode is below 4.5 to 1,
+measured from the screenshot's pixels. It puts back what it changed. Its
+pictures are not in the README, so give it a `SCREENSHOTS_OUT` of its own.
 
 ## The pictures
 

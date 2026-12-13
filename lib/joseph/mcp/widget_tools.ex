@@ -3,7 +3,7 @@ defmodule Joseph.MCP.WidgetTools do
   Joseph's tools for widgets (`Joseph.Widgets`): `widget_schema`,
   `create_widget`, `update_widget`, `delete_widget`, `restore_widget`,
   `set_widget_data`, `append_widget_data`, `remove_widget_data`,
-  `list_widgets` and `get_widget`. `Joseph.MCP.Tools`
+  `arrange_widgets`, `list_widgets` and `get_widget`. `Joseph.MCP.Tools`
   lists them with the others and passes their calls here.
 
   Only Joseph has them; tasks get read tools and requests in a later
@@ -213,10 +213,51 @@ defmodule Joseph.MCP.WidgetTools do
       }
     },
     %{
+      name: "arrange_widgets",
+      roles: [:coordinator],
+      description:
+        "Change how the widgets are arranged in the overlay: their order, the width of " <>
+          "each (half or full) and which are hidden. This is the user's layout, which they " <>
+          "also change themselves in the overlay's Arrange mode, so change it only when " <>
+          "they ask you to. order puts the widgets it names first, in that order, and the " <>
+          "rest after them in the order they had. Each item of widgets sets width (half, " <>
+          "full, or null for the size the spec suggests) and hidden, each only when given. " <>
+          "A hidden widget is not shown but keeps its data. The result is every widget in " <>
+          "the new order with its width and whether it is hidden.",
+      inputSchema: %{
+        type: "object",
+        properties: %{
+          order: %{
+            type: "array",
+            items: %{type: "string"},
+            description: "Widget ids, to come first in this order."
+          },
+          widgets: %{
+            type: "array",
+            items: %{
+              type: "object",
+              properties: %{
+                id: @id,
+                width: %{
+                  type: ["string", "null"],
+                  enum: ["half", "full", nil],
+                  description: "half, full, or null for the size the spec suggests."
+                },
+                hidden: %{type: "boolean"}
+              },
+              required: ["id"]
+            }
+          },
+          key: @key
+        }
+      }
+    },
+    %{
       name: "list_widgets",
       roles: [:coordinator],
       description:
-        "List the widgets: each one's id, title, version, when its data was last set and by " <>
+        "List the widgets in the order the user sees them: each one's id, title, version, " <>
+          "width (half or full), whether the user hid it, when its data was last set and by " <>
           "whom, whether it is stale, and any problems with its files (a widget whose files " <>
           "fail the checks is shown to the user as a card listing them until they are put " <>
           "right).",
@@ -246,7 +287,7 @@ defmodule Joseph.MCP.WidgetTools do
   def names, do: Enum.map(@definitions, & &1.name)
 
   @changes ~w(create_widget update_widget delete_widget restore_widget set_widget_data
-              append_widget_data remove_widget_data)
+              append_widget_data remove_widget_data arrange_widgets)
 
   @doc "Runs a widget tool for `caller`. Returns `{:ok, result}` or `{:error, message}`."
   def run(%Session{} = caller, name, args) when name in @changes do
@@ -259,7 +300,7 @@ defmodule Joseph.MCP.WidgetTools do
       _ ->
         case change(name, args) do
           {:ok, result, version} ->
-            record(caller, name, args["id"], version, key, result)
+            record(caller, name, widget_ref(name, args), version, key, result)
             {:ok, result}
 
           {:error, reason} ->
@@ -298,6 +339,8 @@ defmodule Joseph.MCP.WidgetTools do
              id: widget.id,
              title: widget.spec && widget.spec["title"],
              version: widget.version,
+             width: Widget.width(widget),
+             hidden: widget.hidden,
              updated_at: widget.updated_at,
              updated_by: widget.updated_by,
              stale: Widget.stale?(widget, now),
@@ -403,6 +446,71 @@ defmodule Joseph.MCP.WidgetTools do
     end
   end
 
+  defp change("arrange_widgets", args) do
+    with {:ok, changes} <- arrange_changes(args),
+         {:ok, widgets} <- Widgets.arrange(changes, by: "Joseph") do
+      {:ok, %{widgets: Enum.map(widgets, &placed/1)}, nil}
+    end
+  end
+
+  # The changes arrange_widgets asks for, as Joseph.Widgets.arrange/2
+  # takes them: the order first, then each widget's settings.
+  defp arrange_changes(args) do
+    order =
+      case args["order"] do
+        nil -> {:ok, []}
+        ids when is_list(ids) -> {:ok, [{:order, ids}]}
+        _ -> {:error, {:invalid_layout, "order is a list of widget ids"}}
+      end
+
+    settings =
+      case args["widgets"] || [] do
+        items when is_list(items) ->
+          Enum.reduce_while(items, {:ok, []}, fn
+            %{"id" => id} = item, {:ok, acc} when is_binary(id) ->
+              changes =
+                for {name, key} <- [{"width", :width}, {"hidden", :hidden}],
+                    Map.has_key?(item, name),
+                    into: %{},
+                    do: {key, item[name]}
+
+              {:cont, {:ok, acc ++ [{:set, id, changes}]}}
+
+            _item, _acc ->
+              {:halt, {:error, {:invalid_layout, "each item of widgets needs an id"}}}
+          end)
+
+        _ ->
+          {:error, {:invalid_layout, "widgets is a list of objects with an id"}}
+      end
+
+    with {:ok, order} <- order, {:ok, settings} <- settings do
+      if order == [] and settings == [],
+        do: {:error, {:invalid_layout, "give order, widgets or both"}},
+        else: {:ok, order ++ settings}
+    end
+  end
+
+  defp placed(widget) do
+    %{
+      id: widget.id,
+      title: widget.spec && widget.spec["title"],
+      width: Widget.width(widget),
+      chosen_width: widget.width,
+      hidden: widget.hidden
+    }
+  end
+
+  defp widget_ref("arrange_widgets", args) do
+    ids =
+      List.wrap(if is_list(args["order"]), do: args["order"]) ++
+        for(%{"id" => id} <- List.wrap(if is_list(args["widgets"]), do: args["widgets"]), do: id)
+
+    ids |> Enum.filter(&is_binary/1) |> Enum.uniq() |> Enum.join(",")
+  end
+
+  defp widget_ref(_name, args), do: args["id"]
+
   # How full the widget is after a write, so that Joseph can see a limit
   # coming.
   defp sizes(widget) do
@@ -471,13 +579,16 @@ defmodule Joseph.MCP.WidgetTools do
       sender: "session/#{caller.id}",
       payload: %{
         widget: id,
-        op: String.replace_suffix(name, "_widget", "") |> String.replace("_widget_", "_"),
+        op: op(name),
         version: version,
         key: key,
         result: result
       }
     })
   end
+
+  defp op("arrange_widgets"), do: "arrange"
+  defp op(name), do: String.replace_suffix(name, "_widget", "") |> String.replace("_widget_", "_")
 
   defp text(value) when is_binary(value), do: if(String.trim(value) == "", do: nil, else: value)
   defp text(_value), do: nil
@@ -514,6 +625,11 @@ defmodule Joseph.MCP.WidgetTools do
         "widget holds: #{Enum.join(names, ", ")}. Give drop_data true to remove them"
 
   defp message({:limit, text}), do: "limit: " <> text
+
+  defp message({:invalid_layout, text}), do: "invalid_layout: " <> text
+
+  defp message({:hidden, id}),
+    do: "hidden: #{id} is hidden, so it has no place to move to. Show it first"
 
   defp message(:secret),
     do:

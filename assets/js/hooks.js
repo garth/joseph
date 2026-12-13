@@ -1,6 +1,7 @@
 // Small hooks for the dashboard and session pages.
 
 import {searchKey, matchZones} from "./zone_search"
+import {withAsk} from "./widget_arrange"
 
 // Keeps a scrolling list at its end as items arrive, unless the reader
 // has scrolled back to look at something. It also stays at its end when
@@ -386,6 +387,17 @@ export const Composer = {
     this.resized.observe(this.el)
 
     this.handleEvent("composer:clear", () => this.set(""))
+
+    // "Ask Joseph about this" on a widget (assets/js/widgets.js) puts a
+    // line that names it here, after anything already typed. Nothing is
+    // sent.
+    this.el.addEventListener("joseph:insert", event => {
+      this.set(withAsk(this.el.value, event.detail.text))
+      this.el.focus()
+      const end = this.el.value.length
+      this.el.setSelectionRange(end, end)
+      this.el.scrollTop = this.el.scrollHeight
+    })
 
     const kept = this.el.value === "" ? this.kept() : null
     if (kept) this.set(kept)

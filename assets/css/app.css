@@ -1091,10 +1091,12 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
   width: min(56rem, calc(100vw - var(--app-gutter-left) - var(--app-gutter-right)));
   max-height: calc(100dvh - var(--app-bar-space) - 1rem);
   /* The panel itself never scrolls: the header (.widgets-head) stays put
-     and only the cards (.widgets-body) scroll under it. */
+     and only the cards (.widgets-body) scroll under it. clip, unlike
+     hidden, also stops a focus or scrollIntoView from scrolling it. */
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  overflow: clip;
 }
 .widgets-head {
   flex: none;
@@ -1175,6 +1177,103 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
   padding: 1rem;
   box-shadow: inset 0 0 0 1px var(--glass-line);
 }
+/* Arrange mode: the buttons on each card sit in a well under its header.
+   A card can take the focus (for after a move), and shows it with the
+   accent's outline. Move up at the top and move down at the bottom stay
+   in the page, aria-disabled, so the focus is not lost, and are drawn
+   faint. "Wide" is a toggle (aria-pressed), shown pressed by a
+   tick and a ring as well as a fill, never by colour alone. */
+.widget-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+  margin-top: 0.75rem;
+  padding: 0.375rem;
+  border-radius: var(--glass-radius-m);
+  background-color: var(--glass-well);
+}
+.widget-tools .glass-btn { min-height: 2.25rem; padding: 0 0.7rem; font-size: 0.8125rem; gap: 0.3rem; }
+.widget-tools .glass-btn-icon { width: 2.25rem; padding: 0; }
+@media (pointer: coarse) {
+  .widget-tools .glass-btn { min-height: 2.75rem; }
+  .widget-tools .glass-btn-icon { width: 2.75rem; }
+}
+/* Wide only matters where there are two columns. */
+@media (width < 48rem) {
+  .widget-tools .widget-width { display: none; }
+}
+.widget-confirm { padding: 0.5rem 0.5rem 0.5rem 0.75rem; }
+.widget-tools .glass-btn[aria-disabled="true"] { opacity: 0.45; cursor: default; transform: none; }
+.widget-tools .glass-btn.widget-pressed {
+  background-color: var(--glass-fill-hover);
+  box-shadow: inset 0 0 0 2px var(--glass-accent);
+}
+.widget-card:focus-visible, .widget-card:focus { outline: 2px solid var(--glass-accent); outline-offset: 2px; }
+.widget-card:focus:not(:focus-visible) { outline: none; }
+.widget-ask { margin: -0.25rem -0.375rem -0.25rem 0; }
+/* The grip to drag a card by: only for a fine pointer, since a drag on a
+   touch screen fights the scroll. The hint in the help line goes with it. */
+.widget-drag, .widgets-drag-hint { display: none; }
+@media (pointer: fine) {
+  .widget-drag {
+    display: inline-grid;
+    place-items: center;
+    width: 1.75rem;
+    height: 2.5rem;
+    border-radius: var(--glass-radius-s);
+    color: var(--glass-ink-muted);
+    cursor: grab;
+  }
+  .widget-drag:hover { color: var(--glass-ink); background-color: var(--glass-fill); }
+  .widgets-drag-hint { display: inline; }
+}
+.widget-card.widget-dragging { opacity: 0.5; }
+/* Where a dragged card will land: a bar in the accent on that side of the
+   card under the pointer. */
+.widget-card[data-drop] { position: relative; }
+.widget-card[data-drop]::after {
+  content: "";
+  position: absolute;
+  border-radius: 999px;
+  background-color: var(--glass-accent);
+}
+.widget-card[data-drop-axis="y"]::after { left: 0; right: 0; height: 4px; }
+.widget-card[data-drop-axis="y"][data-drop="before"]::after { top: -0.5rem; }
+.widget-card[data-drop-axis="y"][data-drop="after"]::after { bottom: -0.5rem; }
+.widget-card[data-drop-axis="x"]::after { top: 0; bottom: 0; width: 4px; }
+.widget-card[data-drop-axis="x"][data-drop="before"]::after { left: -0.5rem; }
+.widget-card[data-drop-axis="x"][data-drop="after"]::after { right: -0.5rem; }
+
+/* The folded Hidden and Deleted lists at the end of Arrange mode. */
+.widgets-folded { margin-top: 1.25rem; }
+.widgets-folded-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.5rem;
+  padding: 0 0.5rem;
+  border-radius: var(--glass-radius-s);
+  font-weight: 600;
+  color: var(--glass-ink);
+}
+.widgets-folded-toggle:hover { background-color: var(--glass-fill); }
+.widgets-folded-toggle:focus-visible { outline: 2px solid var(--glass-accent); outline-offset: 2px; }
+@media (pointer: coarse) { .widgets-folded-toggle { min-height: 2.75rem; } }
+.widgets-folded-row {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  padding: 0.5rem 0.5rem 0.5rem 0.875rem;
+  border-radius: var(--glass-radius-m);
+  font-size: 0.875rem;
+  box-shadow: inset 0 0 0 1px var(--glass-line);
+}
+@media (forced-colors: active) {
+  .widget-tools, .widgets-folded-row { border: 1px solid CanvasText; }
+  .widget-card[data-drop]::after { background-color: Highlight; }
+}
+
 /* A card whose data is older than it should be fades a little; the clock
    and the word Stale in its footer say why. */
 .widget-card[data-stale] > :not(footer) { opacity: 0.72; }
