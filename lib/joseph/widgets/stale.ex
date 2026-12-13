@@ -133,10 +133,10 @@ defmodule Joseph.Widgets.Stale do
     }
   end
 
-  # The schedule that feeds the widget, when the widget names one. Older
-  # widgets, and every widget before feeder schedules were built, have
-  # none, and the notes say where the data comes from.
-  defp fed_by(widget), do: Map.get(widget, :fed_by) || widget.spec["fed_by"]
+  # The schedule that feeds the widget: `fed_by` in widget.md's front
+  # matter, which only Joseph sets. Older widgets have none, and their
+  # notes say where the data comes from.
+  defp fed_by(%Widget{fed_by: fed_by}), do: fed_by
 
   defp reported do
     Repo.all(
