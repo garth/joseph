@@ -15,8 +15,9 @@ defmodule JosephWeb.DocumentController do
 
   A file that is not Markdown, or is missing, is a 404. One over the size
   limit (`config :joseph, :documents, max_bytes:`, a megabyte) is a 413,
-  and so is one whose HTML would be over `max_html_bytes` (four megabytes;
-  `rendered: true` in the answer). One that is not UTF-8 text, or that
+  and so is one whose HTML would be over `max_html_bytes` (four megabytes)
+  or whose render takes longer than `render_timeout` (five seconds), with
+  `rendered: true` in the answer. One that is not UTF-8 text, or that
   holds a NUL, is a 422. Each still gives the addresses, so the viewer can
   offer the file as it is.
   """
@@ -60,7 +61,8 @@ defmodule JosephWeb.DocumentController do
         about = Map.put(about, :size, byte_size(text))
 
         with true <- text?(text),
-             {:ok, %{html: html, title: title}} <- Markdown.document(text, address, max_html()) do
+             {:ok, %{html: html, title: title}} <-
+               Markdown.document(text, address, max_bytes: max_html(), timeout: render_timeout()) do
           json(conn, Map.merge(about, %{html: html, title: title}))
         else
           false ->
@@ -98,4 +100,7 @@ defmodule JosephWeb.DocumentController do
 
   defp max_html,
     do: Application.get_env(:joseph, :documents, [])[:max_html_bytes] || 4 * 1024 * 1024
+
+  defp render_timeout,
+    do: Application.get_env(:joseph, :documents, [])[:render_timeout] || 5_000
 end

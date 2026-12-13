@@ -220,19 +220,35 @@ defmodule JosephWeb.MarkdownTest do
     end
   end
 
-  test "a task list shows boxes that cannot be changed" do
-    out = html("- [x] done\n- [ ] to do\n- [not a box]")
+  test "a task list shows boxes that cannot be changed, each named by its words" do
+    text = "- [x] done\n- [ ] to **do** later\n  - [ ] nested\n- [not a box]"
+    out = html(text)
+    prefix = "mdTask-#{:erlang.phash2(text)}"
 
     assert out =~
-             ~s(<li class="task"><input type="checkbox" disabled checked aria-label="Done"> done</li>)
+             ~s(<li class="task"><input type="checkbox" disabled checked aria-labelledby="#{prefix}-0"> <span id="#{prefix}-0">done</span></li>)
 
+    # The words before a nested list name the box; the list is not part of
+    # its name.
     assert out =~
-             ~s(<li class="task"><input type="checkbox" disabled aria-label="Not done"> to do</li>)
+             ~s(<li class="task"><input type="checkbox" disabled aria-labelledby="#{prefix}-1"> <span id="#{prefix}-1">to <strong>do</strong> later</span><ul>)
 
+    assert out =~ ~s(aria-labelledby="#{prefix}-2"> <span id="#{prefix}-2">nested</span>)
     assert out =~ "<li>[not a box]</li>"
 
-    assert html("1. [X] loose\n\n2. [ ] items") =~
-             ~s(<li class="task"><input type="checkbox" disabled checked aria-label="Done"> <p>loose</p></li>)
+    loose = "1. [X] loose\n\n2. [ ] items"
+    prefix = "mdTask-#{:erlang.phash2(loose)}"
+
+    assert html(loose) =~
+             ~s(<li class="task"><input type="checkbox" disabled checked aria-labelledby="#{prefix}-0"> <p id="#{prefix}-0">loose</p></li>)
+
+    # A box with no words keeps a name of its own.
+    assert html("- [x] \n- [ ] b") =~ ~s(aria-label="Done")
+
+    # Each id is given once, and the same in every render of the text.
+    ids = Regex.scan(~r/ id="([^"]+)"/, out, capture: :all_but_first) |> List.flatten()
+    assert ids == Enum.uniq(ids)
+    assert html(text) == out
   end
 
   test "a table keeps its columns' alignment, as a class" do
@@ -375,9 +391,11 @@ defmodule JosephWeb.MarkdownTest do
     @id "0b0c4f0e-6a56-4f0e-9d0c-3d1f8a1b2c3d"
 
     # About 22 KB of text whose links name a 10 KB address 2,000 times:
-    # tens of megabytes of HTML if nothing stops it.
+    # tens of megabytes of HTML if nothing stops it. Each line is a
+    # paragraph, since the parser's time grows with the square of the
+    # links in one.
     defp bomb(definition) do
-      String.duplicate("![a][r] [b][r]\n", 1_000) <> "\n[r]: " <> definition <> "\n"
+      String.duplicate("![a][r] [b][r]\n\n", 1_000) <> "[r]: " <> definition <> "\n"
     end
 
     test "stops a document's render when the HTML would be too large" do
@@ -394,7 +412,20 @@ defmodule JosephWeb.MarkdownTest do
       assert html =~ ~s(<a href="https://example.com/x")
 
       assert {:error, :too_large} =
-               Markdown.document(bomb("https://example.com/x"), "/files/#{@id}/a.md", 10_000)
+               Markdown.document(bomb("https://example.com/x"), "/files/#{@id}/a.md",
+                 max_bytes: 10_000
+               )
+    end
+
+    test "stops a render that takes too long" do
+      # Two thousand links in one paragraph take the parser seconds.
+      text = String.duplicate("[b][r] ", 2_000) <> "\n\n[r]: https://example.com/x\n"
+
+      {time, result} =
+        :timer.tc(fn -> Markdown.document(text, "/files/#{@id}/a.md", timeout: 100) end)
+
+      assert result == {:error, :too_large}
+      assert time < 1_000_000
     end
 
     test "shows a message as it was written when its HTML would be too large" do
@@ -402,8 +433,12 @@ defmodule JosephWeb.MarkdownTest do
       out = html(text)
 
       refute out =~ "<a "
+      refute out =~ "<img"
       assert out =~ "[r]: https://example.com/xxx"
       assert byte_size(out) < 2 * byte_size(text)
+
+      # The same text with a short address is rendered.
+      assert html(bomb("https://example.com/x")) =~ ~s(<a href="https://example.com/x")
     end
   end
 
