@@ -476,10 +476,11 @@ defmodule JosephWeb.DashboardTopicsTest do
 
       {:ok, view, _html} = live(conn, ~p"/?topic=#{calendar}")
 
-      assert query(href(view, "#toggle-archived")) == %{
-               "archived" => "1",
-               "topic" => "#{calendar}"
-             }
+      session = create_session(%{name: "done"})
+      {:ok, _} = Sessions.cancel(session.id)
+      {:ok, view, _html} = live(conn, ~p"/?topic=#{calendar}")
+      view |> element("#tasks-group-finished-toggle") |> render_click()
+      assert_patch(view, ~p"/?collapsed=finished&topic=#{calendar}")
     end
   end
 end
