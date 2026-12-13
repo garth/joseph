@@ -60,7 +60,7 @@ Joseph's answer is what counts. Joseph already reads every message with the whol
 
 `start_task` takes `topics`. Without it, a task takes the topics of the user messages the turn answers. A `notify_user` that names a task with no topics gives the task the message's topics. A later message about the task, with no `topics` of its own, takes the task's.
 
-Topics and projects are separate: a message keeps its project's colour bar whatever its topics, and no topic is made for a repository.
+Topics and projects are separate, and no topic is made for a repository. Messages and tasks were coloured by project when this plan was written; they are coloured by topic now (see "Colours" under Conversation topics in the design spec).
 
 ## The picker and the filter (phase 2)
 

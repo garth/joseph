@@ -297,20 +297,23 @@ defmodule JosephWeb.JosephComponents do
   """
   attr :event, :map, required: true
   attr :session_name, :string, default: nil
-  attr :project, :string, default: nil
+  attr :topics, :list, default: [], doc: "the task's topics, each with `name` and `colour`"
 
   def permission(assigns) do
-    assigns = assign(assigns, :key, "#{assigns.event.session_id}-#{assigns.event.seq}")
+    assigns =
+      assigns
+      |> assign(:key, "#{assigns.event.session_id}-#{assigns.event.seq}")
+      |> assign(:colour, Joseph.Topics.colour(assigns.topics))
 
     ~H"""
     <div
       id={"permission-#{@key}"}
-      data-project={@project}
-      title={project_title(@project)}
-      style={project_bar_style(@project)}
+      data-colour={@colour}
+      title={topic_title(@topics)}
+      style={topic_bar_style(@colour)}
       class={[
         "glass glass-card glass-warm space-y-2.5 p-3.5",
-        @project && "project-bar pl-4.5"
+        @colour && "topic-bar pl-4.5"
       ]}
     >
       <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm font-semibold">
@@ -427,55 +430,42 @@ defmodule JosephWeb.JosephComponents do
   end
 
   @doc """
-  The style that gives an element with the `project-bar` class its left
-  edge in the colours of `projects`: a project's name, a list of names, or
-  `nil`. One project is one colour. Several share the edge in equal bands,
-  from the top, and no more than four are shown. With no project there is
-  no style, and the edge is grey.
+  The style that gives an element with the `topic-bar` class its edge in
+  topic colour number `colour` (`Joseph.Topics.colour/1`). With none
+  (`nil`) there is no style, and the edge is the neutral grey.
   """
-  def project_bar_style(nil), do: nil
-  def project_bar_style([]), do: nil
-  def project_bar_style(name) when is_binary(name), do: project_bar_style([name])
+  def topic_bar_style(colour) when is_integer(colour), do: "--topic-bar: #{topic_colour(colour)}"
+  def topic_bar_style(_colour), do: nil
 
-  def project_bar_style(names) when is_list(names) do
-    colours = names |> Enum.map(&project_colour/1) |> Enum.uniq() |> Enum.take(4)
-    share = 100 / length(colours)
-
-    bands =
-      colours
-      |> Enum.with_index()
-      |> Enum.map_join(", ", fn {colour, index} ->
-        "#{colour} #{Float.round(index * share, 2)}% #{Float.round((index + 1) * share, 2)}%"
-      end)
-
-    "--project-bar: linear-gradient(to bottom, #{bands})"
-  end
-
-  @doc "The CSS colour of the project called `name`."
-  def project_colour(name), do: "var(--project-#{Joseph.Projects.colour(name)})"
+  @doc "The CSS colour of topic colour number `colour`, or the neutral one for `nil`."
+  def topic_colour(colour) when is_integer(colour), do: "var(--topic-#{colour})"
+  def topic_colour(_colour), do: "var(--topic-none)"
 
   @doc """
-  What says in words which projects an element's colours stand for, as a
-  `title`: `Project: joseph`. `nil` when there are none.
+  What says in words which topics an element's colour stands for, as a
+  `title`: `Topic: Fitness`. Takes names or maps with `name`, and gives
+  `nil` when there are none.
   """
-  def project_title(nil), do: nil
-  def project_title([]), do: nil
-  def project_title(name) when is_binary(name), do: "Project: #{name}"
-  def project_title([name]), do: project_title(name)
-  def project_title(names), do: "Projects: #{Enum.join(names, ", ")}"
+  def topic_title(nil), do: nil
+  def topic_title([]), do: nil
+  def topic_title([%{name: _} | _] = topics), do: topic_title(Enum.map(topics, & &1.name))
+  def topic_title([name]), do: "Topic: #{name}"
+  def topic_title(names) when is_list(names), do: "Topics: #{Enum.join(names, ", ")}"
 
-  @doc "A project's name beside a dot in its colour."
-  attr :name, :string, required: true
+  @doc "A topic's name beside a dot in its colour."
+  attr :topic, :map, required: true, doc: "a map with `name` and `colour`"
+  attr :id, :string, default: nil
 
-  def project(assigns) do
+  def topic_tag(assigns) do
     ~H"""
     <span
-      data-project={@name}
-      title={project_title(@name)}
+      id={@id}
+      data-topic={@topic.name}
+      data-colour={@topic.colour}
       class="inline-flex min-w-0 items-center gap-1"
     >
-      <span class="size-2 shrink-0 rounded-full" style={"background-color: #{project_colour(@name)}"} />
-      <span class="truncate">{@name}</span>
+      <span class="topic-dot" style={topic_bar_style(@topic.colour)} />
+      <span class="truncate">{@topic.name}</span>
     </span>
     """
   end

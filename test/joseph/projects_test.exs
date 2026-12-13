@@ -66,45 +66,6 @@ defmodule Joseph.ProjectsTest do
     end
   end
 
-  describe "colour/1" do
-    test "is the same every time and within the palette" do
-      for name <- ["app", "site", "research/espresso", "something else"] do
-        colour = Projects.colour(name)
-        assert colour in 1..Projects.colours()
-        assert Projects.colour(name) == colour
-      end
-    end
-
-    test "does not depend on the repositories for a name that collides with none" do
-      colour = Projects.colour("notes")
-      Application.put_env(:joseph, :repos, %{})
-      free = Projects.colour("notes")
-      Application.put_env(:joseph, :repos, %{"app" => "/nowhere/app", "site" => "/nowhere/site"})
-
-      # Either it kept its own colour, or a repository had it and it moved on.
-      assert colour == free or free in [Projects.colour("app"), Projects.colour("site")]
-    end
-
-    test "gives listed repositories different colours, as far as the colours go" do
-      names = for n <- 1..Projects.colours(), do: "repo-#{n}"
-      Application.put_env(:joseph, :repos, Map.new(names, &{&1, "/nowhere/" <> &1}))
-
-      colours = Enum.map(names, &Projects.colour/1)
-      assert Enum.sort(colours) == Enum.to_list(1..Projects.colours())
-
-      # Another name still gets a colour when every one is taken.
-      assert Projects.colour("one more") in 1..Projects.colours()
-    end
-
-    test "keeps another name off a listed repository's colour while one is free" do
-      taken = [Projects.colour("app"), Projects.colour("site")]
-
-      for n <- 1..40 do
-        refute Projects.colour("workspace-#{n}") in taken
-      end
-    end
-  end
-
   describe "about/1" do
     test "takes task IDs, task names and project names" do
       task = task_in("app", %{name: "fix-login"})

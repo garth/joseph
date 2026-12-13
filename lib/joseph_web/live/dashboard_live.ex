@@ -73,6 +73,7 @@ defmodule JosephWeb.DashboardLive do
       |> assign(:filter, nil)
       |> assign(:topic, nil)
       |> assign(:topics, [])
+      |> assign(:card_topics, %{})
       |> assign(:unread_topics, MapSet.new())
       |> assign(:shown_ids, MapSet.new())
       |> assign(:pinned, MapSet.new())
@@ -115,7 +116,7 @@ defmodule JosephWeb.DashboardLive do
     was_view = view_key(socket.assigns)
     # A topic and a task are one or the other: with both, the topic stays.
     topic = filter_topic(params["topic"], socket.assigns.coordinator)
-    filter = if topic, do: nil, else: filter_task(params["task"])
+    filter = if topic, do: nil, else: filter_task(params["task"], socket.assigns.coordinator)
 
     socket =
       socket
@@ -167,27 +168,35 @@ defmodule JosephWeb.DashboardLive do
   defp toolbar_status?(%{attention: attention}) when is_binary(attention), do: true
   defp toolbar_status?(%{status: status}), do: status not in ~w(idle starting running)
 
-  defp filter_task(id) when is_binary(id) do
+  defp filter_task(id, coordinator) when is_binary(id) do
     with {:ok, id} <- Ecto.UUID.cast(id),
          %Session{kind: kind, status: status} = session
          when kind != "coordinator" and status != "archived" <- Sessions.get_session(id) do
       %{
         id: session.id,
         name: session_title(session),
-        project: Joseph.Projects.of(session)
+        topics: task_topics(session.id, coordinator)
       }
     else
       _ -> nil
     end
   end
 
-  defp filter_task(_id), do: nil
+  defp filter_task(_id, _coordinator), do: nil
+
+  # A task's topics, with the colours the conversation in use gives them.
+  defp task_topics(task_id, coordinator) do
+    [task_id] |> Topics.of_tasks(coordinator_id(coordinator)) |> Map.get(task_id, [])
+  end
+
+  defp coordinator_id(%Session{id: id}), do: id
+  defp coordinator_id(_none), do: nil
 
   # The topic named by the address, if it is one of the conversation in use.
   defp filter_topic(id, %Session{id: session_id}) when is_binary(id) do
     with {id, ""} <- Integer.parse(id),
          %Topics.Topic{} = topic <- Topics.get(session_id, id) do
-      %{id: topic.id, name: topic.name}
+      %{id: topic.id, name: topic.name, colour: topic.colour}
     else
       _ -> nil
     end
@@ -587,10 +596,10 @@ defmodule JosephWeb.DashboardLive do
             <div class="pointer-events-auto -m-1 max-h-[40dvh] space-y-2 overflow-y-auto overscroll-contain p-1">
               <h2 class="glass-strip">Needs your decision</h2>
               <.permission
-                :for={{event, name, project} <- @permissions}
+                :for={{event, name, topics} <- @permissions}
                 event={event}
                 session_name={name}
-                project={project}
+                topics={topics}
               />
             </div>
           </section>
@@ -1061,10 +1070,14 @@ defmodule JosephWeb.DashboardLive do
         @filtered? && "text-primary"
       ]}
     >
-      <.icon
-        name={if(@filtered?, do: "hero-tag-solid", else: "app-tags")}
-        class="size-4 shrink-0"
-      />
+      <%!-- The tag of a topic in view is in the topic's colour. --%>
+      <span
+        id="topic-picker-icon"
+        class="inline-flex shrink-0"
+        style={@topic && @topic[:colour] && "color: #{topic_colour(@topic.colour)}"}
+      >
+        <.icon name={if(@filtered?, do: "hero-tag-solid", else: "app-tags")} class="size-4" />
+      </span>
       <span id="topic-picker-current" class="truncate">
         {@text}
       </span>
@@ -1156,6 +1169,12 @@ defmodule JosephWeb.DashboardLive do
               data-news={to_string(MapSet.member?(@unread, topic.id))}
               aria-hidden="true"
             />
+            <span
+              id={"topic-option-#{topic.id}-colour"}
+              class="topic-dot"
+              style={topic_bar_style(topic.colour)}
+              aria-hidden="true"
+            />
             <span class="flex-1 truncate">{topic.name}</span>
             <span class="text-[11px] tabular-nums text-ink-muted">
               <span class="sr-only">{if(MapSet.member?(@unread, topic.id), do: "new messages, ")}</span>{topic.count}<span class="sr-only">{if(
@@ -1245,8 +1264,8 @@ defmodule JosephWeb.DashboardLive do
 
   defp put_drift_status(socket, text), do: assign(socket, :drift_status, text)
 
-  # The bar above a filtered conversation: the task's name on its project's
-  # colour, the way to its session, and the control that shows the whole
+  # The bar above a filtered conversation: the task's name, with its
+  # topic's colour on the edge, the way to its session, and the control that shows the whole
   # conversation again, with the count of messages that came meanwhile
   # about other things. Clearing puts the focus on the messages, since the
   # control itself goes.
@@ -1259,9 +1278,10 @@ defmodule JosephWeb.DashboardLive do
     <div
       id="conversation-filter"
       data-task={@filter.id}
-      title={project_title(@filter.project)}
-      style={project_bar_style(@filter.project)}
-      class="project-bar glass flex min-h-12 items-center gap-1 rounded-2xl py-1 pl-4.5 pr-2"
+      data-colour={Topics.colour(@filter.topics)}
+      title={topic_title(@filter.topics)}
+      style={topic_bar_style(Topics.colour(@filter.topics))}
+      class="topic-bar glass flex min-h-12 items-center gap-1 rounded-2xl py-1 pl-4.5 pr-2"
     >
       <.icon name="hero-funnel-mini" class="size-4 shrink-0 text-primary" />
       <p class="min-w-0 flex-1 truncate pl-1 text-xs">
@@ -1321,10 +1341,10 @@ defmodule JosephWeb.DashboardLive do
     <div
       id={@id}
       data-task-card
-      data-project={@task.project}
-      title={project_title(@task.project)}
-      style={project_bar_style(@task.project)}
-      class="project-bar glass glass-card group grid grid-cols-[minmax(0,1fr)_auto]"
+      data-colour={@task.colour}
+      title={topic_title(@task.topics)}
+      style={topic_bar_style(@task.colour)}
+      class="topic-bar glass glass-card group grid grid-cols-[minmax(0,1fr)_auto]"
     >
       <.link
         id={"#{@id}-link"}
@@ -1358,15 +1378,17 @@ defmodule JosephWeb.DashboardLive do
           </p>
           <.status status={@task.session.status} attention={@task.session.attention} />
         </div>
+        <%!-- The topics, which say what the edge's colour is. --%>
+        <p
+          :if={@task.colour}
+          id={"#{@id}-topics"}
+          class="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-2.5 text-xs font-medium text-ink-muted"
+        >
+          <span class="sr-only">Topics:</span>
+          <.topic_tag :for={topic <- @task.topics} topic={topic} />
+        </p>
         <p class="mt-1.5 flex items-center gap-1.5 truncate text-xs text-ink-muted">
-          <%!-- The folder is in the project's colour, which the
-          name beside it explains. --%>
-          <span
-            class="inline-flex shrink-0"
-            style={@task.project && "color: #{project_colour(@task.project)}"}
-          >
-            <.icon name="hero-folder-mini" class="size-3.5" />
-          </span>
+          <.icon name="hero-folder-mini" class="size-3.5 shrink-0" />
           <span class="truncate">{@task.workspace || "no workspace"}</span>
           <%!-- How long the task has run or took, then when it started. A
           task that has not started says so and shows when it was created.
@@ -1944,6 +1966,11 @@ defmodule JosephWeb.DashboardLive do
     {:noreply, socket}
   end
 
+  # The events of Joseph's session that can file a message or make, rename
+  # or merge a topic.
+  @topic_events ~w(user_notified topics_set reacted_to_user input_queued topic_renamed
+                   topic_guessed)
+
   # A new session for Joseph replaces the conversation; events of the current one
   # add to it.
   defp coordinator_event(socket, %{type: "session_created", payload: %{"kind" => "coordinator"}}),
@@ -1975,16 +2002,12 @@ defmodule JosephWeb.DashboardLive do
           add_message(socket, enrich(message, event, Topics.of_messages(id, [event.seq])))
       end
 
+    # The topics' counts and colours, and the colours of the tasks, follow
+    # every event that can file a message or make, rename or merge a topic.
     socket =
-      if event.type in [
-           "user_notified",
-           "topics_set",
-           "reacted_to_user",
-           "input_queued",
-           "topic_renamed"
-         ],
-         do: load_topics(socket),
-         else: socket
+      if event.type in @topic_events,
+        do: socket |> load_topics() |> recolour_tasks(),
+        else: socket
 
     socket = drift_check(socket, id, event)
 
@@ -1994,6 +2017,37 @@ defmodule JosephWeb.DashboardLive do
   end
 
   defp coordinator_event(socket, _event), do: socket
+
+  # Draws again the cards whose topics or colours have changed, and the
+  # filter's bar and the permission requests, which show a task's colour
+  # too. A topic's colour is kept in its row, so a card changes only when
+  # a topic of its task is made, renamed or merged, or the task is given
+  # its first topics.
+  defp recolour_tasks(socket) do
+    conversation = coordinator_id(socket.assigns.coordinator)
+    ids = MapSet.to_list(socket.assigns.page_ids)
+    now = Topics.of_tasks(ids, conversation)
+    was = socket.assigns.card_topics
+
+    socket =
+      for id <- ids,
+          Map.get(now, id, []) != Map.get(was, id, []),
+          %Session{} = session <- [Sessions.get_session(id)],
+          reduce: assign(socket, :card_topics, now) do
+        socket -> stream_insert(socket, :tasks, card(session, socket))
+      end
+
+    socket =
+      case socket.assigns.filter do
+        %{id: id} = filter ->
+          assign(socket, :filter, %{filter | topics: task_topics(id, socket.assigns.coordinator)})
+
+        nil ->
+          socket
+      end
+
+    if socket.assigns.permissions != [], do: load_permissions(socket), else: socket
+  end
 
   # A renamed or merged topic changes the filter in view: its name, or its
   # place when it merged into another, and the messages it shows.
@@ -2008,8 +2062,11 @@ defmodule JosephWeb.DashboardLive do
 
     socket =
       case current do
-        nil -> assign(socket, :topic, nil)
-        %{id: new_id, name: name} -> assign(socket, :topic, %{id: new_id, name: name})
+        nil ->
+          assign(socket, :topic, nil)
+
+        %{id: new_id, name: name} = current ->
+          assign(socket, :topic, %{id: new_id, name: name, colour: current.colour})
       end
 
     socket = load_coordinator(socket)
@@ -2025,6 +2082,9 @@ defmodule JosephWeb.DashboardLive do
     end
   end
 
+  # Outside a topic view a rename or a merge changes the names above
+  # Joseph's messages, and a merge the colour of the messages it moves.
+  defp renamed(socket, %{type: "topic_renamed"}), do: load_coordinator(socket)
   defp renamed(socket, _event), do: socket
 
   # A reaction changes a message that is already in the conversation, so
@@ -2049,6 +2109,7 @@ defmodule JosephWeb.DashboardLive do
       |> assign(:topic, nil)
       |> assign(:unread_topics, MapSet.new())
       |> load_coordinator()
+      |> recolour_tasks()
 
     if had_topic? do
       %{page: page, collapsed: collapsed, search: search} =
@@ -2070,6 +2131,14 @@ defmodule JosephWeb.DashboardLive do
         seq = filing["seq"] || filing[:seq],
         is_integer(seq),
         do: seq
+  end
+
+  # A sure guess files the user's message unless something stronger has.
+  defp refiled(%{type: "topic_guessed", payload: payload}) do
+    case {field(payload, "sure"), field(payload, "seq")} do
+      {true, seq} when is_integer(seq) -> [seq]
+      _ -> []
+    end
   end
 
   defp refiled(_event), do: []
@@ -2331,12 +2400,15 @@ defmodule JosephWeb.DashboardLive do
     # and the headings need the size of each group.
     socket = socket |> assign(:page, page) |> assign(:group_counts, group_counts(socket))
 
+    cards = tasks(tasks, socket)
+
     socket
     |> assign(:page_ids, MapSet.new(tasks, & &1.id))
     |> assign(:page_groups, Map.new(tasks, &{&1.id, Sessions.group(&1)}))
+    |> assign(:card_topics, Map.new(cards, &{&1.session.id, &1.topics}))
     |> assign(:shown_count, length(tasks))
     |> assign(:new_count, 0)
-    |> stream(:tasks, tasks |> tasks(socket) |> with_headings(socket), reset: true)
+    |> stream(:tasks, with_headings(cards, socket), reset: true)
     |> count_tasks(listed)
   end
 
@@ -2667,7 +2739,7 @@ defmodule JosephWeb.DashboardLive do
     permissions =
       for event <- Sessions.open_permissions() do
         session = Sessions.get_session(event.session_id)
-        {event, session_title(session), Joseph.Projects.of(session)}
+        {event, session_title(session), task_topics(session.id, socket.assigns.coordinator)}
       end
 
     assign(socket, :permissions, permissions)
@@ -2694,7 +2766,8 @@ defmodule JosephWeb.DashboardLive do
   # (the user's) and the user's messages it answers (Joseph's).
   defp enrich(message, event, filed) do
     Map.merge(message, %{
-      topics: for(topic <- Map.get(filed, message.id, []), do: Map.take(topic, [:id, :name])),
+      topics:
+        for(topic <- Map.get(filed, message.id, []), do: Map.take(topic, [:id, :name, :colour])),
       sent_in: if(message.who == :user, do: event.payload["topic"]),
       answers:
         if(message.who == :joseph,
@@ -2711,16 +2784,23 @@ defmodule JosephWeb.DashboardLive do
 
   # What the message shows of its topics in `view`: under a topic, the
   # names of the topics of a message shown there that is filed elsewhere.
+  # Otherwise the topics above a message of Joseph's (`labels`), which say
+  # what its colour is, unless General is all it has.
   defp for_view(%{who: who} = message, {:topic, topic}) when who != :marker do
     elsewhere =
       if Enum.any?(message.topics, &(&1.id == topic.id)),
         do: [],
         else: Enum.map(message.topics, & &1.name)
 
-    Map.put(message, :elsewhere, elsewhere)
+    Map.merge(message, %{elsewhere: elsewhere, labels: []})
   end
 
-  defp for_view(message, _view), do: Map.put(message, :elsewhere, [])
+  defp for_view(%{topics: topics} = message, _view) do
+    labels = if Topics.colour(topics), do: topics, else: []
+    Map.merge(message, %{elsewhere: [], labels: labels})
+  end
+
+  defp for_view(message, _view), do: Map.merge(message, %{elsewhere: [], labels: []})
 
   defp messages_label(nil), do: nil
   defp messages_label({:topic, topic}), do: "Messages in the topic #{topic.name}"
@@ -2732,7 +2812,12 @@ defmodule JosephWeb.DashboardLive do
     ids = Enum.map(sessions, & &1.id)
     notes = Sessions.latest_progress(ids)
     began = ids |> Enum.filter(&running?(sessions, &1)) |> Sessions.turns_began()
-    Enum.map(sessions, &task(&1, notes[&1.id], began[&1.id], socket))
+    topics = Topics.of_tasks(ids, coordinator_id(socket.assigns.coordinator))
+
+    Enum.map(
+      sessions,
+      &task(&1, notes[&1.id], began[&1.id], Map.get(topics, &1.id, []), socket)
+    )
   end
 
   defp running?(sessions, id), do: Enum.any?(sessions, &(&1.id == id and &1.status == "running"))
@@ -2744,7 +2829,7 @@ defmodule JosephWeb.DashboardLive do
   # address its card leads to: the filter by the task, or none when it is
   # the filter already. The address keeps the page, the archived tasks and
   # the search as they are.
-  defp task(%Session{} = session, note, turn_began, socket) do
+  defp task(%Session{} = session, note, turn_began, topics, socket) do
     workspace = Workspaces.get(session.workspace_id)
 
     %{page: page, collapsed: collapsed, search: search, filter: filter} =
@@ -2755,7 +2840,8 @@ defmodule JosephWeb.DashboardLive do
     %{
       session: session,
       workspace: workspace_label(workspace),
-      project: Joseph.Projects.of(workspace),
+      topics: topics,
+      colour: Topics.colour(topics),
       note: if(progress_note?(session, note), do: note),
       quiet_since: quiet_since(session, note, turn_began),
       active?: active?,
