@@ -25,6 +25,11 @@ defmodule Joseph.Widgets do
   The folder is read when asked; nothing polls it yet. A widget whose
   files fail the checks is listed with its problems and no spec.
 
+  The user's arrangement (order, width, hidden) is `layout.json` in the
+  same folder (`Joseph.Widgets.Layout`), changed with `arrange/2` from the
+  overlay's Arrange mode or Joseph's `arrange_widgets` tool, and `list/0`
+  gives the widgets in that order.
+
   Limits are under `config :joseph, :widgets` (`limits/0`), and a write
   over one is refused, never trimmed. So is a write holding anything that
   `Joseph.Transcript.redact/1` would change.
@@ -38,7 +43,7 @@ defmodule Joseph.Widgets do
   writes that come from tasks to that rate.
 
   Each change is broadcast on the `widgets` topic as `{:widget_changed,
-  id}`. The server also keeps when a widget last changed and when the
+  id}`, and each change to the arrangement as `:widgets_arranged`. The server also keeps when a widget last changed and when the
   user last opened the overlay (`marks/0`), as preferences, so that the
   header's button can show changes not yet seen on every device; those go
   out as `{:widget_marks, marks}`.
@@ -49,10 +54,14 @@ defmodule Joseph.Widgets do
   alias Joseph.Preferences.Preference
   alias Joseph.Repo
   alias Joseph.Vault
-  alias Joseph.Widgets.{Spec, Widget}
+  alias Joseph.Widgets.{Layout, Spec, Widget}
+
+  require Logger
 
   @topic "widgets"
   @index "WIDGETS.md"
+  @layout "layout.json"
+  @max_layout_bytes 64 * 1024
   @deleted ".deleted"
 
   @defaults [
@@ -84,10 +93,14 @@ defmodule Joseph.Widgets do
   # Reading ----------------------------------------------------------------
 
   @doc """
-  Every widget, in the order they were made. A widget whose files cannot
-  be read has `spec: nil` and its `problems`.
+  Every widget, hidden ones included, in the user's order (`layout/0`):
+  first those the layout names, in its order, then the rest in the order
+  they were made. Each carries the user's `width` and `hidden`. A widget
+  whose files cannot be read has `spec: nil` and its `problems`.
   """
-  def list do
+  def list, do: Layout.place(layout(), by_age())
+
+  defp by_age do
     case File.ls(dir()) do
       {:ok, names} ->
         names
@@ -98,6 +111,28 @@ defmodule Joseph.Widgets do
 
       {:error, _reason} ->
         []
+    end
+  end
+
+  defp live_ids, do: Enum.map(by_age(), & &1.id)
+
+  @doc """
+  The user's arrangement, from `layout.json` (`Joseph.Widgets.Layout`).
+  With no file, or one that cannot be read, it is empty, and the widgets
+  show in the order they were made.
+  """
+  def layout do
+    with {:ok, path} <- Vault.resolve(:widgets, @layout),
+         {:ok, text} <- read_text(path, @max_layout_bytes),
+         {:ok, layout} <- Layout.parse(text) do
+      layout
+    else
+      {:error, :enoent} ->
+        %Layout{}
+
+      {:error, reason} ->
+        Logger.warning("The widgets' layout.json is passed over: #{inspect(reason)}")
+        %Layout{}
     end
   end
 
@@ -559,6 +594,7 @@ defmodule Joseph.Widgets do
            {:ok, to} <- Vault.resolve(:widgets, where),
            :ok <- File.mkdir_p(Path.dirname(to)),
            :ok <- File.rename(from, to) do
+        show_again(id)
         write_index()
         broadcast({:widget_changed, id})
         {:ok, where}
@@ -642,6 +678,140 @@ defmodule Joseph.Widgets do
     case Regex.run(~r/-(\d{8}T\d{6}Z)(?:-(\d+))?\z/, name) do
       [_, stamp] -> {stamp, 0}
       [_, stamp, n] -> {stamp, String.to_integer(n)}
+    end
+  end
+
+  @doc """
+  The widgets that have a deleted copy and none in use, the most recently
+  deleted first: `%{id, title, deleted_at, where}`, with `title` `nil`
+  when the copy's files fail the checks. `restore/2` brings one back.
+  """
+  def deleted do
+    live = MapSet.new(live_ids())
+
+    deleted_names()
+    |> Enum.group_by(fn {id, _name} -> id end, fn {_id, name} -> name end)
+    |> Enum.reject(fn {id, _names} -> MapSet.member?(live, id) end)
+    |> Enum.map(fn {id, names} ->
+      name = Enum.max_by(names, &deleted_order/1)
+      where = Path.join(@deleted, name)
+      {stamp, _} = deleted_order(name)
+
+      %{
+        id: id,
+        title: deleted_title(id, where),
+        deleted_at: deleted_at(stamp),
+        where: where
+      }
+    end)
+    |> Enum.sort_by(&{&1.deleted_at && DateTime.to_unix(&1.deleted_at), &1.id}, :desc)
+  end
+
+  # Each deleted copy as {id, folder name}.
+  defp deleted_names do
+    case File.ls(Path.join(dir(), @deleted)) do
+      {:ok, names} ->
+        for name <- names,
+            [_, id] <- [Regex.run(~r/\A([a-z0-9][a-z0-9-]*?)-\d{8}T\d{6}Z(?:-\d+)?\z/, name)],
+            Spec.id?(id),
+            do: {id, name}
+
+      _ ->
+        []
+    end
+  end
+
+  defp deleted_title(id, where) do
+    with {:ok, folder} <- Vault.resolve(:widgets, where),
+         {:ok, text} <- read_text(Path.join(folder, "widget.md"), limit(:max_spec_bytes)),
+         {:ok, widget} <- Widget.parse(id, text, limits()) do
+      widget.spec["title"]
+    else
+      _ -> nil
+    end
+  end
+
+  defp deleted_at(stamp) do
+    case Regex.run(~r/\A(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z\z/, stamp) do
+      [_, y, mo, d, h, mi, se] ->
+        case DateTime.from_iso8601("#{y}-#{mo}-#{d}T#{h}:#{mi}:#{se}Z") do
+          {:ok, at, _} -> at
+          _ -> nil
+        end
+
+      _ ->
+        nil
+    end
+  end
+
+  # Arranging ----------------------------------------------------------------
+
+  @doc """
+  Changes the user's arrangement in `layout.json`: each of `changes`, in
+  order, as `Joseph.Widgets.Layout.arrange/3` takes them, under the
+  folder's lock, so that two pages arranging at once each see the
+  other's change. Returns `{:ok, widgets}`, every widget in the new order
+  as `list/0` gives them, or the first error: `{:not_found, id}`,
+  `{:hidden, id}` (a hidden widget cannot be moved) or `{:invalid_layout,
+  text}`, and then nothing is written.
+
+  `opts`: `:by`, who arranged (`"user"` or `"Joseph"`), and `:now`. A
+  change Joseph makes sets the mark for changes not seen, as any other
+  change of Joseph's does; the user's own does not. Arranging changes no
+  widget's spec or version.
+  """
+  def arrange(changes, opts \\ []) when is_list(changes) do
+    now = now(opts)
+
+    locked(fn ->
+      live = live_ids()
+
+      result =
+        Enum.reduce_while(changes, {:ok, layout()}, fn change, {:ok, layout} ->
+          case Layout.arrange(layout, live, change) do
+            {:ok, layout} -> {:cont, {:ok, layout}}
+            error -> {:halt, error}
+          end
+        end)
+
+      with {:ok, layout} <- result,
+           {:ok, _layout} <- write_layout(%{layout | updated_at: now, updated_by: opts[:by]}) do
+        write_index()
+        if opts[:by] not in [nil, "user"], do: put_mark("widgets.changed_at", now)
+        broadcast(:widgets_arranged)
+        if opts[:by] not in [nil, "user"], do: broadcast({:widget_marks, marks()})
+        {:ok, list()}
+      end
+    end)
+  end
+
+  # The layout keeps entries for widgets there are and for deleted ones
+  # that can be restored; the rest are dropped.
+  defp write_layout(layout) do
+    keep = MapSet.new(live_ids() ++ Enum.map(deleted_names(), &elem(&1, 0)))
+    layout = Layout.prune(layout, &MapSet.member?(keep, &1))
+
+    with {:ok, _path} <- Vault.write(:widgets, @layout, Layout.encode(layout)),
+         do: {:ok, layout}
+  end
+
+  # A deleted widget keeps its place and width in the layout, but comes
+  # back shown when it is restored.
+  defp show_again(id) do
+    layout = layout()
+
+    case Layout.entry_for(layout, id) do
+      %{hidden: true} ->
+        entries =
+          Enum.map(layout.entries, fn
+            %{id: ^id} = entry -> %{entry | hidden: false}
+            entry -> entry
+          end)
+
+        Vault.write(:widgets, @layout, Layout.encode(%{layout | entries: entries}))
+
+      _ ->
+        :ok
     end
   end
 
@@ -827,12 +997,13 @@ defmodule Joseph.Widgets do
     lines =
       for %Widget{spec: spec} = widget <- list(), spec != nil do
         about = if spec["description"], do: ": " <> spec["description"], else: ""
+        hidden = if widget.hidden, do: " (hidden)", else: ""
         fed = if widget.fed_by, do: " (fed by the schedule #{widget.fed_by})", else: ""
-        "- [#{spec["title"]}](#{widget.id}/widget.md)#{about}#{fed}"
+        "- [#{spec["title"]}](#{widget.id}/widget.md)#{hidden}#{about}#{fed}"
       end
 
     text =
-      "# Widgets\n\nOne line for each widget, kept by the server.\n\n" <>
+      "# Widgets\n\nOne line for each widget, in the user's order, kept by the server.\n\n" <>
         Enum.join(lines, "\n") <> if(lines == [], do: "", else: "\n")
 
     Vault.write(:widgets, @index, text)

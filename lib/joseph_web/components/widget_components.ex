@@ -28,12 +28,21 @@ defmodule JosephWeb.WidgetComponents do
     default: "Etc/UTC",
     doc: "the zone for dates on charts, unless the spec has tz"
 
+  attr :arranging, :boolean,
+    default: false,
+    doc: "in the overlay's Arrange mode: the card can take the focus and be dragged"
+
+  slot :actions, doc: "buttons at the end of the card's header"
+  slot :tools, doc: "the Arrange mode's buttons, under the header"
+
   def card(%{widget: %Widget{spec: nil}} = assigns) do
     ~H"""
     <article
       id={"widget-#{@widget.id}"}
       class="widget-card glass-solid"
-      data-size="full"
+      data-size={Widget.width(@widget)}
+      data-widget={@widget.id}
+      tabindex={@arranging && "-1"}
       aria-labelledby={"widget-#{@widget.id}-title"}
     >
       <header class="flex items-center gap-2">
@@ -41,7 +50,9 @@ defmodule JosephWeb.WidgetComponents do
         <h3 id={"widget-#{@widget.id}-title"} class="min-w-0 flex-1 truncate font-semibold">
           {@widget.id}
         </h3>
+        {render_slot(@actions)}
       </header>
+      {render_slot(@tools)}
       <p class="mt-2 text-sm text-ink-muted">
         This widget's files do not pass the checks, so it cannot be shown. Ask Joseph to fix it.
       </p>
@@ -77,8 +88,10 @@ defmodule JosephWeb.WidgetComponents do
     <article
       id={@base}
       class={["widget-card glass-solid", @stale && "widget-stale"]}
-      data-size={@spec["size"]}
+      data-size={Widget.width(@widget)}
+      data-widget={@widget.id}
       data-stale={@stale && "true"}
+      tabindex={@arranging && "-1"}
       aria-labelledby={"#{@base}-title"}
     >
       <header class="flex items-start gap-2.5">
@@ -101,7 +114,9 @@ defmodule JosephWeb.WidgetComponents do
         >
           <.icon name="hero-sparkles-mini" class="size-3.5" /> Changed
         </span>
+        {render_slot(@actions)}
       </header>
+      {render_slot(@tools)}
 
       <p
         :if={@widget.error}

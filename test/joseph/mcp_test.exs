@@ -74,8 +74,8 @@ defmodule Joseph.MCPTest do
                   create_schedule list_schedules pause_schedule delete_schedule
                   list_conversations read_conversation search_conversations memory
                   widget_schema create_widget update_widget delete_widget restore_widget
-                  set_widget_data append_widget_data remove_widget_data list_widgets get_widget
-                  apply_widget_request)
+                  set_widget_data append_widget_data remove_widget_data arrange_widgets
+                  list_widgets get_widget apply_widget_request)
     end
 
     test "a worker gets reporting tools, and reads and asks for widgets", %{worker: worker} do

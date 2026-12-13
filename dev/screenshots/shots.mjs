@@ -297,6 +297,226 @@ if (!only || only === 'toggle') {
   }
 }
 
+// `shots.mjs arrange` photographs the widgets overlay's Arrange mode in
+// both themes on a desktop and a phone (widgets-arrange-*, and with the
+// Hidden and Deleted lists open, widgets-arrange-folded-*), and checks it:
+// the focus order from the keyboard, a move made with the keyboard (the
+// focus stays on the button and the live region says where the card went),
+// a drag with the mouse, and the contrast of the text in Arrange mode,
+// measured from the screenshot's pixels, since axe cannot read colours
+// on glass. It undoes what it changed. Not part of the README.
+if (only === 'arrange') {
+  const problems = [];
+  const luminance = ([r, g, b]) => {
+    const f = v => ((v /= 255) <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+  };
+  // Each element's text colour, then the pixels under its text with every
+  // colour in the panel made transparent: the 5th percentile of the ratios.
+  async function contrast(page, selectors) {
+    const items = await page.evaluate(sels => {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 1;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      const rgba = colour => {
+        ctx.clearRect(0, 0, 1, 1);
+        ctx.fillStyle = colour;
+        ctx.fillRect(0, 0, 1, 1);
+        return [...ctx.getImageData(0, 0, 1, 1).data];
+      };
+      const out = [];
+      for (const sel of sels) {
+        for (const el of document.querySelectorAll(sel)) {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          const r = range.getBoundingClientRect();
+          if (!r.width || !r.height || !el.textContent.trim() || el.closest('.sr-only')) continue;
+          // Only text on screen and on top: a card scrolled under the
+          // header would be measured against the header.
+          const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+          if (!hit || !(el.contains(hit) || hit.contains(el))) continue;
+          out.push({
+            sel,
+            text: el.textContent.trim().replace(/\s+/g, ' ').slice(0, 40),
+            colour: rgba(getComputedStyle(el).color),
+            box: { x: r.x, y: r.y, w: r.width, h: r.height },
+          });
+        }
+      }
+      return out;
+    }, selectors);
+    await page.evaluate(() => document.activeElement?.blur());
+    await page.mouse.move(0, 0);
+    const style = await page.addStyleTag({
+      content: '#widgets-panel, #widgets-panel * { color: transparent !important; text-shadow: none !important; caret-color: transparent !important; }',
+    });
+    await page.waitForTimeout(150);
+    const png = (await page.screenshot()).toString('base64');
+    await style.evaluate(node => node.remove());
+    const dpr = await page.evaluate(() => devicePixelRatio);
+    const samples = await page.evaluate(async ({ png, items, dpr }) => {
+      const img = new Image();
+      img.src = 'data:image/png;base64,' + png;
+      await img.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = img.width;
+      canvas.height = img.height;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(img, 0, 0);
+      return items.map(item => {
+        const { x, y, w, h } = item.box;
+        const data = ctx.getImageData(Math.round(x * dpr), Math.round(y * dpr), Math.max(1, Math.round(w * dpr)), Math.max(1, Math.round(h * dpr))).data;
+        const pixels = [];
+        for (let i = 0; i < data.length; i += 16) pixels.push([data[i], data[i + 1], data[i + 2]]);
+        return pixels;
+      });
+    }, { png, items, dpr });
+    return items.map((item, i) => {
+      const [fr, fg, fb, fa] = item.colour;
+      const a = fa / 255;
+      const ratios = samples[i].map(bg => {
+        const text = [fr * a + bg[0] * (1 - a), fg * a + bg[1] * (1 - a), fb * a + bg[2] * (1 - a)];
+        const [l1, l2] = [luminance(text), luminance(bg)].sort((p, q) => q - p);
+        return (l1 + 0.05) / (l2 + 0.05);
+      }).sort((p, q) => p - q);
+      return { ...item, ratio: ratios[Math.floor(ratios.length * 0.05)] };
+    });
+  }
+  const textSelectors = [
+    '#widgets-arrange span', '#widgets-head p', '#widgets-arrange-help', '.widget-confirm .glass-btn',
+    '.widget-tools .glass-btn:not(.glass-btn-icon)', '[id$="-confirm-text"]',
+    '.widgets-folded-toggle > span:not(.glass-chip)', '.widgets-folded-row .min-w-0',
+    '.widgets-folded-row .glass-btn', '.widget-card h3',
+  ];
+  const variants = [
+    ['desktop-light', { scheme: 'light' }],
+    ['desktop-dark', { scheme: 'dark' }],
+    ['phone-dark', phone],
+    ['phone-light', { ...phone, scheme: 'light' }],
+  ];
+  for (const [label, opts] of variants) {
+    const context = await browser.newContext({
+      storageState, timezoneId: 'Europe/London', locale: 'en-GB',
+      colorScheme: opts.scheme || 'light', viewport: opts.viewport || { width: 1440, height: 1000 },
+      deviceScaleFactor: opts.dpr || 1, isMobile: !!opts.mobile, hasTouch: !!opts.mobile,
+    });
+    const page = await context.newPage();
+    await page.goto(BASE_URL + '/');
+    await page.waitForTimeout(2000);
+    await page.locator('#widgets-toggle').click();
+    await page.locator('#widgets-panel').waitFor();
+    await page.locator('#widgets-arrange').click();
+    await page.locator('#widgets-arrange-help').waitFor();
+    await page.waitForTimeout(600);
+    await page.evaluate(() => document.activeElement?.blur());
+    await page.screenshot({ path: join(RAW_DIR, `widgets-arrange-${label}.png`) });
+
+    // The confirmation of a delete, on the second card.
+    const second = await page.locator('#widgets-grid > article').nth(1).getAttribute('data-widget');
+    await page.locator(`#widget-${second}-delete`).click();
+    await page.locator(`#widget-${second}-keep`).waitFor();
+    await page.waitForTimeout(300);
+    if (await page.evaluate(id => document.activeElement?.id !== `widget-${id}-keep`, second))
+      problems.push(`${label}: the focus did not go to Keep`);
+    await page.locator(`#widget-${second}-confirm`).scrollIntoViewIfNeeded();
+    await page.screenshot({ path: join(RAW_DIR, `widgets-arrange-confirm-${label}.png`) });
+    const topRatios = await contrast(page, textSelectors);
+    await page.locator(`#widget-${second}-keep`).click();
+    await page.waitForTimeout(300);
+
+    // Hide the third card and delete the last, then open both lists.
+    const ids = await page.locator('#widgets-grid > article').evaluateAll(els => els.map(el => el.dataset.widget));
+    const [hide, gone] = [ids[2], ids[ids.length - 1]];
+    await page.locator(`#widget-${hide}-hide`).click();
+    await page.locator('#widgets-hidden-toggle').waitFor();
+    await page.locator(`#widget-${gone}-delete`).click();
+    await page.locator(`#widget-${gone}-confirm-delete`).click();
+    await page.locator('#widgets-deleted-toggle').waitFor();
+    await page.locator('#widgets-hidden-toggle').click();
+    await page.locator('#widgets-deleted-toggle').click();
+    await page.waitForTimeout(400);
+    await page.locator('#widgets-body').evaluate(el => (el.scrollTop = el.scrollHeight));
+    await page.waitForTimeout(400);
+    await page.evaluate(() => document.activeElement?.blur());
+    await page.screenshot({ path: join(RAW_DIR, `widgets-arrange-folded-${label}.png`) });
+    const ratios = [...topRatios, ...(await contrast(page, textSelectors))];
+
+    await page.locator('#widgets-body').evaluate(el => (el.scrollTop = 0));
+    for (const r of ratios) {
+      if (r.ratio < 4.5) problems.push(`${label}: ${r.sel} "${r.text}" is ${r.ratio.toFixed(2)} to 1`);
+    }
+    const lowest = ratios.reduce((m, r) => (r.ratio < m.ratio ? r : m), ratios[0]);
+    console.log(`Contrast ${label}: ${ratios.length} texts, lowest ${lowest.ratio.toFixed(2)} to 1 (${lowest.sel} "${lowest.text}")`);
+
+    // Undo: show and restore.
+    await page.locator(`#widget-${hide}-show`).click();
+    await page.locator(`#widget-${hide}-hide`).waitFor();
+    await page.locator(`#widget-${gone}-restore`).click();
+    await page.locator(`#widget-${gone}-hide`).waitFor();
+
+    if (!opts.mobile) {
+      // The focus order from the panel's title, with the keyboard alone.
+      await page.locator('#widgets-title').focus();
+      const order = [];
+      for (let i = 0; i < 12; i++) {
+        await page.keyboard.press('Tab');
+        order.push(await page.evaluate(() => {
+          const el = document.activeElement;
+          return el.id || el.getAttribute('aria-label') || el.tagName;
+        }));
+      }
+      console.log(`Focus order ${label}: ${order.join(' → ')}`);
+      const first = ids[0];
+      const want = ['widgets-arrange', 'widgets-close', `widget-${first}-ask`, `widget-${first}-up`, `widget-${first}-down`, `widget-${first}-width`, `widget-${first}-hide`, `widget-${first}-delete`];
+      if (want.some((id, i) => order[i] !== id)) problems.push(`${label}: focus order ${order.slice(0, 8).join(', ')}`);
+
+      // A move with the keyboard keeps the focus and is announced.
+      const before = await page.locator('#widgets-grid > article').evaluateAll(els => els.map(el => el.dataset.widget));
+      await page.locator(`#widget-${before[1]}-up`).focus();
+      await page.keyboard.press('Enter');
+      await page.waitForTimeout(600);
+      const after = await page.locator('#widgets-grid > article').evaluateAll(els => els.map(el => el.dataset.widget));
+      const focused = await page.evaluate(() => document.activeElement?.id);
+      const said = (await page.locator('#widgets-status').textContent()).trim();
+      console.log(`Keyboard move ${label}: ${before.join(',')} → ${after.join(',')}; focus ${focused}; said "${said}"`);
+      if (after[0] !== before[1] || focused !== `widget-${before[1]}-up` || !/now 1 of/.test(said))
+        problems.push(`${label}: the keyboard move did not keep the focus or say so`);
+      await page.keyboard.press('Enter');
+      await page.waitForTimeout(500);
+      const again = (await page.locator('#widgets-status').textContent()).trim();
+      if (!/already first/.test(again)) problems.push(`${label}: no word at the top: "${again}"`);
+      await page.locator(`#widget-${before[1]}-down`).click();
+      await page.waitForTimeout(500);
+
+      // A drag by the grip, with the mouse.
+      await page.dragAndDrop(`#widget-${before[0]} [data-drag-handle]`, `#widget-${before[2]}`, {
+        targetPosition: { x: 40, y: 200 },
+      });
+      await page.waitForTimeout(700);
+      const dragged = await page.locator('#widgets-grid > article').evaluateAll(els => els.map(el => el.dataset.widget));
+      console.log(`Drag ${label}: ${before.join(',')} → ${dragged.join(',')}`);
+      if (dragged.join() === before.join()) problems.push(`${label}: the drag moved nothing`);
+      // Put it back.
+      for (let i = 0; i < before.length; i++) {
+        const now = await page.locator('#widgets-grid > article').evaluateAll(els => els.map(el => el.dataset.widget));
+        const at = now.indexOf(before[i]);
+        for (let k = at; k > i; k--) {
+          await page.locator(`#widget-${before[i]}-up`).click();
+          await page.waitForTimeout(250);
+        }
+      }
+    }
+    await context.close();
+    console.log(`Took widgets-arrange-${label}`);
+  }
+  if (problems.length) {
+    console.error(problems.join('\n'));
+    process.exitCode = 1;
+  } else {
+    console.log('Arrange checks ok');
+  }
+}
+
 // The History page: the list of conversations and an earlier one, in both
 // themes on a desktop and a phone.
 await shot('history', '/history');
