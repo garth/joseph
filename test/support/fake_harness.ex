@@ -58,10 +58,7 @@ defmodule Joseph.Harness.Fake do
   def interrupt(session), do: record(:interrupt, session, nil)
 
   @impl true
-  def stop(session) do
-    record(:stop, session, nil)
-    :ok
-  end
+  def stop(session), do: record(:stop, session, nil)
 
   @impl true
   def status(_session) do
