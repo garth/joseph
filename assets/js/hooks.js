@@ -2,6 +2,7 @@
 
 import {searchKey, matchZones} from "./zone_search"
 import {withAsk} from "./widget_arrange"
+import {viewers} from "./viewers"
 
 // Keeps a scrolling list at its end as items arrive, unless the reader
 // has scrolled back to look at something. It also stays at its end when
@@ -504,8 +505,8 @@ export const Composer = {
 // The dialog is a native modal one: the browser keeps the focus inside it
 // and the page behind out of reach. Its parent has phx-update="ignore", so
 // a change from the server leaves it open. It closes by its button, by
-// Escape and by a click on the dark part, and the focus goes back to the
-// link that opened it. Escape is taken before LiveView hears of it, so
+// Escape, by a click on the dark part and by the Android app's Back button
+// (viewers.js), and the focus goes back to the link that opened it. Escape is taken before LiveView hears of it, so
 // that it closes only the picture and not the tasks panel as well.
 //
 // The buttons at the sides and the left and right arrow keys step through
@@ -573,6 +574,7 @@ export const ImageViewer = {
       this.opener = link
       show(link)
       dialog.showModal()
+      viewers.opened(this.viewer)
     }
     document.addEventListener("click", this.open)
 
@@ -582,6 +584,7 @@ export const ImageViewer = {
       const opener = this.opener
       this.opener = null
       this.current = null
+      viewers.closed(this.viewer)
       image.removeAttribute("src")
       if (opener && opener.isConnected) opener.focus({preventScroll: true})
     }
@@ -589,6 +592,7 @@ export const ImageViewer = {
       dialog.close()
       closed()
     }
+    this.viewer = {close}
 
     // The browser lets Tab leave a modal dialog for its own toolbar. Here it
     // goes round the dialog's controls.
@@ -630,6 +634,7 @@ export const ImageViewer = {
     document.removeEventListener("click", this.open)
     window.removeEventListener("keydown", this.keys, true)
     if (this.dialog.open) this.dialog.close()
+    viewers.closed(this.viewer)
   },
 }
 
