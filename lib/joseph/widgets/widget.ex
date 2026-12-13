@@ -31,6 +31,11 @@ defmodule Joseph.Widgets.Widget do
 
   `data.json` holds `values`, `updated_at`, `updated_by` and `error`.
 
+  `width` and `hidden` are the user's arrangement from `layout.json`
+  (`Joseph.Widgets.Layout`), never part of these files: `width` is `nil`
+  while the user has not chosen one, and `width/1` then gives the spec's
+  `size`.
+
   Each series is `series/<name>.csv`: the header `t,v`, then one point to a
   line, sorted by time, with `t` in UTC (`2026-12-11T00:00:00Z,1840`). A
   line that cannot be read is skipped and named, with its number, among the
@@ -55,7 +60,9 @@ defmodule Joseph.Widgets.Widget do
     updated_at: nil,
     updated_by: nil,
     error: nil,
-    problems: []
+    problems: [],
+    width: nil,
+    hidden: false
   ]
 
   @doc "The text of `widget.md` for a widget."
@@ -348,6 +355,16 @@ defmodule Joseph.Widgets.Widget do
     |> Enum.reject(&is_nil/1)
     |> Enum.max(DateTime, fn -> nil end)
   end
+
+  @doc """
+  The width the card is drawn at: the user's choice from the layout, or
+  else the size the spec suggests, or `full` for a widget whose files fail
+  the checks.
+  """
+  def width(%__MODULE__{width: width}) when width in ["half", "full"], do: width
+  def width(%__MODULE__{spec: %{"size" => size}}) when size in ["half", "full"], do: size
+  def width(%__MODULE__{spec: nil}), do: "full"
+  def width(%__MODULE__{}), do: "half"
 
   @doc "Whether the data is older than the spec's `stale_after`."
   def stale?(%__MODULE__{spec: spec, updated_at: %DateTime{} = at}, now) do

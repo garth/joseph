@@ -20,7 +20,8 @@ defmodule Joseph.MCP.WidgetToolsTest do
   }
 
   @names ~w(widget_schema create_widget update_widget delete_widget restore_widget
-            set_widget_data append_widget_data remove_widget_data list_widgets get_widget)
+            set_widget_data append_widget_data remove_widget_data arrange_widgets list_widgets
+            get_widget)
 
   setup do
     stop_sessions_on_exit()
@@ -221,5 +222,85 @@ defmodule Joseph.MCP.WidgetToolsTest do
              ~w(ok warn bad info neutral)
 
     assert notes =~ "percent (a fraction"
+  end
+
+  describe "arrange_widgets" do
+    setup %{coordinator: c} do
+      for {id, i} <- Enum.with_index(~w(ci fitness news)) do
+        {:ok, _} =
+          Widgets.create(id, Map.put(@spec_json, "title", id),
+            now: DateTime.add(~U[2026-12-13 09:00:00Z], i * 60)
+          )
+      end
+
+      %{c: c}
+    end
+
+    test "sets the order, widths and hidden, and lists them in that order", %{c: c} do
+      assert {:ok, %{"widgets" => widgets}} =
+               call(c, "arrange_widgets", %{
+                 "order" => ["news"],
+                 "widgets" => [
+                   %{"id" => "ci", "width" => "full"},
+                   %{"id" => "fitness", "hidden" => true}
+                 ],
+                 "key" => "arr-1"
+               })
+
+      assert Enum.map(widgets, &{&1["id"], &1["width"], &1["hidden"]}) == [
+               {"news", "half", false},
+               {"ci", "full", false},
+               {"fitness", "half", true}
+             ]
+
+      assert {:ok, %{"widgets" => listed}} = call(c, "list_widgets", %{})
+
+      assert Enum.map(listed, &{&1["id"], &1["width"], &1["hidden"]}) ==
+               Enum.map(widgets, &{&1["id"], &1["width"], &1["hidden"]})
+
+      # A width of null goes back to the size the spec suggests.
+      {:ok, %{"widgets" => widgets}} =
+        call(c, "arrange_widgets", %{"widgets" => [%{"id" => "ci", "width" => nil}]})
+
+      assert %{"width" => "half", "chosen_width" => nil} = Enum.find(widgets, &(&1["id"] == "ci"))
+    end
+
+    test "a retry with the same key changes nothing, and each change is logged", %{c: c} do
+      args = %{"order" => ["fitness"], "key" => "arr-2"}
+      assert {:ok, first} = call(c, "arrange_widgets", args)
+
+      # The user moves things meanwhile; the retry does not undo it.
+      {:ok, _} = Widgets.arrange([{:order, ~w(news)}], by: "user")
+      assert {:ok, ^first} = call(c, "arrange_widgets", args)
+      assert hd(Widgets.list()).id == "news"
+
+      assert [%{payload: payload, sender: sender}] =
+               for(e <- Sessions.list_events(c.id), e.type == "widget_changed", do: e)
+
+      assert sender == "session/#{c.id}"
+      assert %{"op" => "arrange", "widget" => "fitness", "key" => "arr-2"} = payload
+    end
+
+    test "bad arguments are refused and change nothing", %{c: c} do
+      assert {:error, "invalid_layout: give order, widgets or both"} =
+               call(c, "arrange_widgets", %{})
+
+      assert {:error, "not_found: there is no widget \"nope\""} =
+               call(c, "arrange_widgets", %{"order" => ["nope"]})
+
+      assert {:error, "invalid_layout: width is half, full or null"} =
+               call(c, "arrange_widgets", %{"widgets" => [%{"id" => "ci", "width" => "wide"}]})
+
+      assert {:error, "invalid_layout: each item of widgets needs an id"} =
+               call(c, "arrange_widgets", %{"widgets" => [%{"width" => "full"}]})
+
+      assert Enum.map(Widgets.list(), & &1.id) == ~w(ci fitness news)
+      refute File.exists?(Path.join(Widgets.dir(), "layout.json"))
+    end
+
+    test "a worker cannot arrange", %{worker: w} do
+      assert %{"error" => %{"message" => "Unknown tool: arrange_widgets"}} =
+               call(w, "arrange_widgets", %{"order" => ["ci"]})
+    end
   end
 end
