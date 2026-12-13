@@ -1,6 +1,6 @@
 # Masking secrets in Joseph's history: plan
 
-A proposal for Garth's approval, 13 December 2026, on the branch `history-masking-redesign`. Nothing here is built yet.
+Garth approved this plan on 13 December 2026 with every recommendation below. It is built in two pull requests: #137 (the scanner, branch `history-masking-redesign`) and the one stacked on it (the masked copies, branch `history-masking-redesign-2`). Notes marked "As built" say where the build differs from the proposal.
 
 ## Where we are
 
@@ -115,7 +115,7 @@ There is no fragment parser. A text that is not one whole document is scanned as
 
 ### Replacement
 
-Every finding's span is replaced by `[redacted]` (`[private key redacted]` for a key); overlapping spans are merged first. A text grows by at most ten bytes for each finding. In a JSON document encoded again, a replaced number gains two quotes, which nesting escapes again; the three-level cap keeps that to a few bytes a finding, so the eight-level growth from 1,031 to 1,552 bytes cannot happen (deeper strings are scanned as text and not re-encoded). Masking is idempotent.
+Every finding's span is replaced by `[redacted]` (`[private key redacted]` for a key); overlapping spans are merged first. A text grows by at most the length of a marker for each finding. In a JSON document encoded again, a replaced number gains two quotes, which nesting escapes again; the three-level cap keeps that to a few bytes a finding, so the eight-level growth from 1,031 to 1,552 bytes cannot happen (deeper strings are scanned as text and not re-encoded). As built, masking a masked text again leaves an ordinary text as it is, but random tests found contrived texts where one rule's marker changes how another reads the line, so nothing relies on it.
 
 ## 3. Bounds
 
@@ -137,7 +137,7 @@ The current redactor took 3.9, 15.4 and 60.6 ms on the dotted-name inputs of 680
 
 ## 4. Backfill and rule changes
 
-The migration (`20261227090000_create_event_masks.exs`) only creates the table. The masker's sweep does the rest: at boot, and once an hour as a safety net, it walks Joseph's conversations newest first and, in each, the events of masked types newest first, 200 at a time, that have no row or a row from another `version`. It masks them outside any transaction and upserts each batch in a short one. Newest first means the conversation before the current one, which Joseph is told to read at the start, is done within the first second. The service database is 21 MB in all, so the whole backfill should take seconds.
+The migration (`20261229090000_create_event_masks.exs`; as built, since #136 took `20261227090000`) only creates the table. The masker's sweep does the rest: at boot, and once an hour as a safety net, it walks Joseph's conversations newest first and, in each, the events of masked types newest first, 200 at a time, that have no row or a row from another `version`. It masks them outside any transaction and upserts each batch in a short one. Newest first means the conversation before the current one, which Joseph is told to read at the start, is done within the first second. The service database is 21 MB in all, so the whole backfill should take seconds.
 
 A change to the rules or the projection changes `version`, so the next boot re-masks everything the same way.
 
@@ -149,7 +149,7 @@ Until an event has a row of the current version, agent reads fail closed: its te
 
 ## 6. Search
 
-Search for agents reads only `event_masks`. `folded` is `fold/1` of the masked text, so a word matches exactly when `instr(folded, fold(word)) > 0` for every word. That is the same test `hit/3` makes in Elixir now, done in SQL, so a page of rows returns only hits and nothing has to be decoded to be checked. Everything that guards the raw-text prefilter goes: the `LIKE` patterns, the ASCII-only and backslash checks and the marker-overlap test. The stored memory note about raw `LIKE` no longer applies, since no raw text is read. What stays the same: newest first by conversation and then `seq`, the 50,000-event budget counted by `seq` as now, `complete`, `unsearched`, `misplaced`, `until:`, eight words at most and full case folding. The misplaced check becomes one SQL query that returns only hits, and the events it covers are counted in `scanned`. Snippets are cut from the masked text.
+Search for agents reads only `event_masks`. `folded` is `fold/1` of the masked text, so a word matches exactly when `instr(folded, fold(word)) > 0` for every word. That is the same test `hit/3` makes in Elixir now, done in SQL, so a page of rows returns only hits and nothing has to be decoded to be checked. Everything that guards the raw-text prefilter goes: the `LIKE` patterns, the ASCII-only and backslash checks and the marker-overlap test. The stored memory note about raw `LIKE` no longer applies, since no raw text is read. What stays the same: newest first by conversation and then `seq`, the 50,000-event budget counted by `seq` as now, `complete`, `unsearched`, `misplaced`, `until:`, eight words at most and full case folding. The misplaced check reads the masked copies too. As built, counting its reads in `scanned` is left to PR #131, which reworks that check. Snippets are cut from the masked text.
 
 I recommend the History page search the masked copy too, so there is one search. A word that is only inside a secret then finds nothing on the page either. The results still show the raw message, as the page does everywhere. The alternative is to keep the page's raw search, which keeps the prefilter code that this change otherwise deletes.
 
@@ -163,7 +163,7 @@ I recommend the History page search the masked copy too, so there is one search.
 | `read_task_log` entries (`Transcript.present/2`) and the screen (`Tasks`) | masks at read time | masks at read time with the new scanner, withheld on failure |
 | `Copilot.Catalogue` (an error it logs) | masks | masks |
 
-`Joseph.Transcript.redact/1` goes and the callers call `Joseph.Secrets` directly. There is one scanner and one rule set, so a write is refused exactly when masking would change it. Memory's check moves before `while_open/2`, so the scan runs in the caller and not in Joseph's session process (the review's point about delaying a reset). The memory and widget tests and their wording will change with the rules: some texts refused now will pass, and some will be refused that pass now.
+`Joseph.Transcript.redact/1` goes and the callers call `Joseph.Secrets` directly. There is one scanner and one rule set, so a write is refused exactly when masking would change it. As built, the text a memory change brings is checked before `while_open/2`, in the caller, and the whole file once more inside Joseph's session process, where a file is 16 KB at most (the review's point about delaying a reset). The memory and widget tests and their wording will change with the rules: some texts refused now will pass, and some will be refused that pass now.
 
 ## 8. What it guarantees and what it does not
 
@@ -209,4 +209,4 @@ Each passes `env -u PHX_SERVER mix precommit`. Neither is merged by me.
 4. The History page searches the masked copy too (recommended), or keeps its raw search.
 5. Withhold a whole string over 1 MB or past the deadline (recommended).
 6. Drop the array-neighbour rule and keep the `name`/`key` with `value` pairing (recommended).
-7. Scope: the last review's findings that are not about masking (boot discarding a failed cancel of a leftover conversation, a reset leaving the old agent running, internal writes to a closed log, the order of overlapping legacy conversations, `misplaced` dropped by the MCP tool and the History page hiding the budget warning) stay out of this work, for a separate task. Only the misplaced check's budget is fixed here, because the search is rewritten anyway.
+7. Scope: the last review's findings that are not about masking (boot discarding a failed cancel of a leftover conversation, a reset leaving the old agent running, internal writes to a closed log, the order of overlapping legacy conversations, `misplaced` dropped by the MCP tool and the History page hiding the budget warning) stay out of this work, for a separate task. As built, those findings, the misplaced check's budget included, are in PR #131.
