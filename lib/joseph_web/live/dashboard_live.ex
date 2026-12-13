@@ -341,9 +341,10 @@ defmodule JosephWeb.DashboardLive do
               <span
                 :if={@coordinator && @coordinator.harness}
                 id="coordinator-settings"
-                class="ml-1 hidden truncate text-xs text-ink-faint sm:inline"
+                title={settings_label(@coordinator)}
+                class="ml-1 min-w-0 truncate text-xs text-ink-faint"
               >
-                {settings_label(@coordinator)}
+                {short_settings_label(@coordinator)}
               </span>
               <button
                 :if={@coordinator}
