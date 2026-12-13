@@ -43,7 +43,8 @@ defmodule Joseph.MCP.MemoryTools do
           "what you have learnt about the repository called name, with its own " <>
           "MEMORY.md; every task on that repository is given that index and can read " <>
           "the files. There are no other folders. A file name is letters, digits, ., _ " <>
-          "and -, ending in .md. Commands: view (a folder lists its files with each " <>
+          "and -, beginning with a letter or a digit and ending in .md. Commands: view " <>
+          "(a folder lists its files with each " <>
           "one's type and description; a file shows its lines, numbered, optionally " <>
           "only view_range [first, last], with -1 for the end), create (writes " <>
           "file_text as the whole file, new or replaced), str_replace (old_str must " <>

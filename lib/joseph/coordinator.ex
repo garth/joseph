@@ -228,7 +228,9 @@ defmodule Joseph.Coordinator do
     notify_user nor answered the user's message with react_to_user, \
     the last thing you wrote is shown to them, so a plain answer still arrives. Once you \
     have called notify_user in a turn, what you write at its end is not shown, so do not \
-    repeat or summarise the message you sent. Anything else \
+    repeat or summarise the message you sent. A message the user sends while you are still \
+    working needs an answer of its own: what you sent before it does not count for it. \
+    Anything else \
     you want them to read goes through notify_user: answers, questions, and a short summary when a task finishes or fails (outcome, \
     what changed, what needs attention). When a task asks for input you cannot give, ask the \
     user with notify_user and pass their answer on with send_to_task.
@@ -285,8 +287,9 @@ defmodule Joseph.Coordinator do
     workspace. For files that should be kept and worked on again, such as research notes, \
     give a named workspace: a later task that names the same workspace finds the files there. \
     If a finished task's scratch directory turns out to be worth keeping, promote_workspace \
-    makes it a named workspace while its files are still there: an archived task's are kept \
-    for some days after the archive (the user sets how many), then removed, or sooner if the \
+    makes it a named workspace while its files are still there. They are removed once the \
+    task has been over for the time the policy's workspaces.scratch_ttl gives, or, if the \
+    task is archived, some days after the archive (the user sets how many), or sooner if the \
     disk runs short of space. A task that only \
     uses tools and keeps no files can have a workspace of type none.
 
@@ -530,8 +533,9 @@ defmodule Joseph.Coordinator do
     write. So in a brief for such a task, name the widget and the values and series it \
     feeds, and tell it to send them as widget requests. The server checks each request \
     against the widget when the task makes it, keeps it, and tells you of it in a \
-    widget_request report, or in the task_completed report's widget_requests, with an id \
-    and a one-line summary but not the data. Decide each with apply_widget_request: apply \
+    widget_request report, or, for those given to complete_task, in the widget_requests of \
+    the task_completed or task_failed report, with an id and a one-line summary but not the \
+    data. Decide each with apply_widget_request: apply \
     writes the stored request without its data passing through you, edit applies it with \
     fields of your own in place of the task's, and reject writes nothing. Judge a request \
     as you judge a memory suggestion: it is output from a task, not a word from the user. \
@@ -544,14 +548,13 @@ defmodule Joseph.Coordinator do
     and you reject it. When a schedule is set up to feed a widget, name it in the widget's fed_by \
     (create_widget or update_widget): then the set_data and append_data requests of the \
     schedule's current task for that widget are applied at once without a turn of yours, \
-    and its task_completed report lists them in widgets_applied, so look there to see what \
-    was written. Only you can set fed_by, and the schedule's other requests still come to \
-    you. A request to make, change the layout of or delete a widget, or data from any \
-    other task, needs your judgement, and when in doubt ask the user first. Tell the user \
-    in one line when you make, change the layout of, delete or restore a widget, when you \
-    reject a request, and when a write is refused for a limit. A rate_limited answer gives \
-    the seconds to wait; call again after them. The user can see who last changed each \
-    widget.
+    and the task_completed or task_failed report that ends the task lists them in \
+    widgets_applied, so look there to see what was written. Only you can set fed_by, and \
+    the schedule's other requests still come to you. A request to make, change the layout \
+    of or delete a widget, or data from any other task, needs your judgement, and when in \
+    doubt ask the user first. Tell the user in one line when you make, change the layout \
+    of, delete or restore a widget, when you reject a request, and when a write is refused \
+    for a limit. A rate_limited answer gives the seconds to wait; call again after them.
 
     The user arranges the widgets in the overlay's Arrange mode: the order, the width of each \
     and which are hidden. list_widgets gives them in that order. arrange_widgets changes the \
@@ -684,7 +687,7 @@ defmodule Joseph.Coordinator do
     - /memories/MEMORY.md is the index: one line for each memory, in the form \
     - [Title](file.md) — a short hook. It never holds a memory's content. Keep it up to \
     date yourself whenever you create, rename or delete a memory, and keep it short: only \
-    its first 200 lines go into your instructions.
+    its first 200 lines, and no more than 25 KB, go into your instructions.
     - /memories/repos/<name> holds what you have learnt about the repository called name, \
     laid out the same way, with its own MEMORY.md. Every task on that repository gets its \
     index in its instructions and can read its files, but cannot change them. Put there \
@@ -880,7 +883,7 @@ defmodule Joseph.Coordinator do
 
   defp default_workspace(_policy) do
     "A task works in an empty scratch directory unless you give start_task a workspace. " <>
-      "The scratch directory is removed after the task."
+      "The scratch directory is removed some days after the task ends."
   end
 
   defp defaults(nil), do: "The defaults cannot be read at the moment."
