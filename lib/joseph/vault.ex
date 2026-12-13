@@ -49,7 +49,8 @@ defmodule Joseph.Vault do
 
   `relative` has to stay inside the folder. A path with an empty, `.` or
   `..` part is refused, and so is one that passes through a link, since a
-  link could lead anywhere the server's user can write.
+  link could lead anywhere the server's user can write. The folder itself
+  counts: if it is a link, nothing in it resolves.
   """
   def resolve(folder, relative) when folder in @folders and is_binary(relative) do
     root = location(folder)
@@ -151,11 +152,10 @@ defmodule Joseph.Vault do
     segment not in ["", ".", ".."] and not String.contains?(segment, ["\\", <<0>>])
   end
 
-  # Whatever already exists on the way down, and the target itself, must
-  # not be a link.
+  # Whatever already exists on the way down, from the folder itself to the
+  # target, must not be a link.
   defp no_links?(root, segments) do
-    segments
-    |> Enum.scan(root, &Path.join(&2, &1))
+    [root | Enum.scan(segments, root, &Path.join(&2, &1))]
     |> Enum.all?(fn path ->
       case File.lstat(path) do
         {:ok, %File.Stat{type: :symlink}} -> false

@@ -140,6 +140,109 @@ defmodule Joseph.MCP.WidgetToolsTest do
     assert length(for %{type: "widget_changed"} <- Sessions.list_events(c.id), do: 1) == 2
   end
 
+  test "a change let in just before the conversation ended writes nothing", %{coordinator: c} do
+    {:ok, _} = Sessions.cancel(c.id, %{reason: "new conversation"})
+
+    # As if Joseph.MCP.Tools had checked the caller just before the reset.
+    assert {:error, message} =
+             Joseph.MCP.WidgetTools.run(c, "create_widget", %{"id" => "ci", "spec" => @spec_json})
+
+    assert message =~ "conversation_ended"
+    assert Widgets.list() == []
+  end
+
+  test "calls with the same key at once make the change once", %{coordinator: c} do
+    {:ok, _} = Widgets.create("ci", @spec_json)
+    spec = put_in(@spec_json, ["title"], "CI on main")
+    args = %{"id" => "ci", "spec" => spec, "key" => "rename"}
+
+    results =
+      1..8
+      |> Task.async_stream(fn _ -> Joseph.MCP.WidgetTools.run(c, "update_widget", args) end,
+        max_concurrency: 8,
+        timeout: :infinity
+      )
+      |> Enum.map(fn {:ok, result} -> result end)
+
+    # The first call's result, and the same again, as the log keeps it,
+    # for every other.
+    assert Enum.all?(results, &match?({:ok, %{}}, &1))
+    assert results |> Enum.map(&Jason.encode!(elem(&1, 1))) |> Enum.uniq() |> length() == 1
+
+    assert {:ok, %{version: 2}} = Widgets.get("ci")
+    assert length(for %{type: "widget_changed"} <- Sessions.list_events(c.id), do: 1) == 1
+  end
+
+  test "a call cut off before its record leaves the key refused, not applied twice", %{
+    coordinator: c
+  } do
+    {:ok, _} = Widgets.create("ci", @spec_json)
+
+    # What a call that wrote and then lost its session process leaves: its
+    # mark, with nothing after it.
+    {:ok, _} =
+      Sessions.append_event(c.id, %{
+        type: "widget_changing",
+        payload: %{widget: "ci", op: "update", key: Joseph.Widgets.Requests.hash_key("cut")}
+      })
+
+    spec = put_in(@spec_json, ["title"], "CI on main")
+
+    assert {:error, message} =
+             call(c, "update_widget", %{"id" => "ci", "spec" => spec, "key" => "cut"})
+
+    assert message =~ "outcome_unknown"
+    assert {:ok, %{version: 1}} = Widgets.get("ci")
+
+    # A new key goes ahead.
+    assert {:ok, %{"version" => 2}} =
+             call(c, "update_widget", %{"id" => "ci", "spec" => spec, "key" => "cut-2"})
+  end
+
+  test "a refused call can be made again with its key", %{coordinator: c} do
+    bad = put_in(@spec_json, ["body", "value"], %{"$value" => "sate"})
+    assert {:error, _} = call(c, "create_widget", %{"id" => "ci", "spec" => bad, "key" => "k"})
+
+    assert {:ok, %{"version" => 1}} =
+             call(c, "create_widget", %{"id" => "ci", "spec" => @spec_json, "key" => "k"})
+
+    types =
+      for %{type: "widget_" <> _ = type} <- Sessions.list_events(c.id), do: type
+
+    assert types == ~w(widget_changing widget_change_failed widget_changing widget_changed)
+  end
+
+  test "the log keeps a key only as a hash", %{coordinator: c} do
+    key = "fitness-2026-12-13-weigh-in"
+
+    assert {:ok, _} =
+             call(c, "create_widget", %{"id" => "ci", "spec" => @spec_json, "key" => key})
+
+    events = Sessions.list_events(c.id)
+    refute inspect(events) =~ key
+
+    assert [%{payload: %{"key" => "key:" <> _}}] =
+             for(e <- events, e.type == "widget_changed", do: e)
+  end
+
+  test "a version that is not a whole number is refused, not ignored", %{coordinator: c} do
+    {:ok, _} = Widgets.create("ci", @spec_json)
+    spec = put_in(@spec_json, ["title"], "CI on main")
+
+    for version <- ["1", 0, 1.0, %{}] do
+      assert {:error, "invalid_version: " <> _} =
+               call(c, "update_widget", %{"id" => "ci", "spec" => spec, "version" => version})
+    end
+
+    assert {:ok, %{version: 1, spec: %{"title" => "CI on master"}}} = Widgets.get("ci")
+
+    assert {:error, "conflict: " <> _} =
+             call(c, "update_widget", %{"id" => "ci", "spec" => spec, "version" => 3})
+
+    assert {:ok, %{"version" => 2}} =
+             call(c, "update_widget", %{"id" => "ci", "spec" => spec, "version" => 1})
+  end
+
   test "problems come back with their paths", %{coordinator: c} do
     bad = put_in(@spec_json, ["body", "value"], %{"$value" => "sate"})
     assert {:error, message} = call(c, "create_widget", %{"id" => "ci", "spec" => bad})
@@ -205,6 +308,12 @@ defmodule Joseph.MCP.WidgetToolsTest do
                "data" => "full",
                "since" => "2026-12-11T00:00:00Z"
              })
+
+    # A since that names no time is refused, not read as no bound.
+    for since <- ["yesterday", "2026-13-01", 20_261_211] do
+      assert {:error, "invalid_since: " <> _} =
+               call(c, "get_widget", %{"id" => "ci", "data" => "full", "since" => since})
+    end
 
     assert {:ok, %{"series" => %{"minutes" => %{"points" => 1}}}} =
              call(c, "remove_widget_data", %{
@@ -288,7 +397,7 @@ defmodule Joseph.MCP.WidgetToolsTest do
                for(e <- Sessions.list_events(c.id), e.type == "widget_changed", do: e)
 
       assert sender == "session/#{c.id}"
-      assert %{"op" => "arrange", "widget" => "fitness", "key" => "arr-2"} = payload
+      assert %{"op" => "arrange", "widget" => "fitness", "key" => "key:" <> _} = payload
     end
 
     test "bad arguments are refused and change nothing", %{c: c} do

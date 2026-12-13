@@ -683,13 +683,19 @@ defmodule Joseph.Widgets.Requests do
   # A key the task gave, kept only as a hash, or one made from the request
   # itself, so that a task repeating a call whose answer it lost records
   # nothing new.
-  defp key(given, _request, _reason) when is_binary(given),
-    do: "key:" <> Base.encode16(:crypto.hash(:sha256, given), case: :lower)
+  defp key(given, _request, _reason) when is_binary(given), do: hash_key(given)
 
   defp key(nil, request, reason) do
     digest = :crypto.hash(:sha256, canonical(%{"request" => request, "reason" => reason}))
     "hash:" <> Base.encode16(digest, case: :lower)
   end
+
+  @doc """
+  An idempotency key as the logs keep it: a hash, never the key itself,
+  which an agent may have made from anything, data included.
+  """
+  def hash_key(key) when is_binary(key),
+    do: "key:" <> Base.encode16(:crypto.hash(:sha256, key), case: :lower)
 
   defp canonical(%{} = map) do
     pairs =

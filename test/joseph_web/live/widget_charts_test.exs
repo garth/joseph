@@ -38,7 +38,7 @@ defmodule JosephWeb.WidgetChartsTest do
 
   test "the fitness tracker draws its progress, stat, status and chart", %{conn: conn} do
     {:ok, %{examples: [fitness | _]}} = Joseph.MCP.WidgetTools.run(nil, "widget_schema", %{})
-    {:ok, _} = Widgets.create("fitness", fitness.spec)
+    {:ok, _} = Widgets.create("fitness", Map.put(fitness.spec, "tz", "Etc/UTC"))
 
     weights =
       for {d, v} <- [{20, 84.1}, {7, 83.0}, {3, 82.8}, {0, 82.4}], do: %{"t" => day(d), "v" => v}
@@ -47,7 +47,7 @@ defmodule JosephWeb.WidgetChartsTest do
       Widgets.set_data("fitness", fitness.values,
         series: %{
           "weight" => weights,
-          "target" => [%{"t" => day(120), "v" => 86}, %{"t" => "2099-03-01", "v" => 78}]
+          "target" => [%{"t" => day(120), "v" => 86}, %{"t" => day(-78), "v" => 78}]
         }
       )
 
@@ -71,13 +71,26 @@ defmodule JosephWeb.WidgetChartsTest do
              "#{chart} svg path.widget-chart-line[data-series=\"2\"][data-line=\"dashed\"]"
            )
 
-    assert attr(view, "#{chart} [role=img]", "aria-label") == [
-             "Chart over 90 days. Weight: from 84.1 kg to 82.4 kg; Target: from 86.0 kg to 78.0 kg."
-           ]
+    # The target runs on past today, so it is told, and drawn, as it is
+    # where the window's edges cut it: about 84.8 kg 90 days ago and 81.2
+    # today, not 78 in 78 days.
+    assert [label] = attr(view, "#{chart} [role=img]", "aria-label")
+
+    assert label =~
+             ~r/^Chart over 90 days\. Weight: from 84\.1 kg to 82\.4 kg; Target: from 84\.\d kg to 81\.\d kg\.$/
+
+    # The window ends today, whatever the target's last point.
+    assert view |> panel() |> LazyHTML.query("#{chart} .widget-chart-x span") |> Enum.count() == 3
+
+    assert text(view, "#{chart} .widget-chart-x span:last-child") ==
+             Calendar.strftime(DateTime.utc_now(), "%-d %b")
 
     assert text(view, "#{chart} .widget-legend") =~ "Target"
     assert text(view, "#{chart} table caption") =~ "the points"
-    assert view |> panel() |> LazyHTML.query("#{chart} table tbody tr") |> Enum.count() == 6
+
+    # The table lists the points in the window: the four weights, and no
+    # target point, since both lie outside it.
+    assert view |> panel() |> LazyHTML.query("#{chart} table tbody tr") |> Enum.count() == 4
   end
 
   test "a bar chart has a labelled reference line", %{conn: conn} do
@@ -185,8 +198,9 @@ defmodule JosephWeb.WidgetChartsTest do
       assert d
     end
 
-    test "a line spans the window, keeping the point before it so it runs to the edge" do
-      points = [{~U[2026-11-01 00:00:00Z], 90}, {~U[2026-12-05 12:00:00Z], 80}, {@now, 70}]
+    test "a line spans the window, cut at the left edge at the value it has there" do
+      # From 90 on 1 Nov to 80 at the window's start, 5 Dec 12:00, and on.
+      points = [{~U[2026-11-01 00:00:00Z], 90}, {~U[2026-12-09 00:00:00Z], 76}, {@now, 70}]
 
       chart =
         WidgetChart.build([%{points: points, index: 1, line: "solid"}],
@@ -195,11 +209,105 @@ defmodule JosephWeb.WidgetChartsTest do
         )
 
       [%{d: d}] = chart.lines
-      # The first point lies before the left edge, at a negative x.
-      assert d =~ ~r/^M-\d/
+      # It begins at the left edge, not off it, and ends at the right.
+      assert d =~ ~r/^M0\.0 /
       assert d =~ ~r/L1000\.0 1000\.0$/
-      # The range covers 70 to 80 in round steps.
-      assert Enum.map(chart.y_ticks, &elem(&1, 1)) == [80, 77.5, 75, 72.5, 70]
+      # The range covers the value at the edge (about 77.3) down to 70.
+      assert Enum.map(chart.y_ticks, &elem(&1, 1)) == [78, 76, 74, 72, 70]
+    end
+
+    test "a point after now neither stretches the window nor leaves the plot" do
+      # A target trend from 86 on 1 Oct to 78 on 1 Mar, drawn over 90 days.
+      target = [{~U[2026-10-01 00:00:00Z], 86}, {~U[2027-03-01 00:00:00Z], 78}]
+
+      chart =
+        WidgetChart.build([%{points: target, index: 1, line: "dashed"}],
+          now: @now,
+          window: 90 * 86_400
+        )
+
+      [%{d: d}] = chart.lines
+      [{0, from}, {500, _}, {1000, to}] = chart.x_ticks
+      assert DateTime.compare(from, DateTime.add(@now, -90 * 86_400)) == :eq
+      assert DateTime.compare(to, @now) == :eq
+
+      # Two points: 1 Oct, inside the window, and the right edge, where
+      # the line is cut, each inside the plot.
+      assert [[x1, y1], [x2, y2]] =
+               Regex.scan(~r/[ML](-?[\d.]+) (-?[\d.]+)/, d, capture: :all_but_first)
+
+      assert String.to_float(x1) > 0 and x2 == "1000.0"
+      assert Enum.all?([y1, y2], &(String.to_float(&1) >= 0 and String.to_float(&1) <= 1000))
+
+      # The y axis is about the window's values, not 78 on 1 Mar.
+      assert Enum.min(Enum.map(chart.y_ticks, &elem(&1, 1))) > 80
+
+      # Without a window, the chart spans the points, future ones included.
+      chart = WidgetChart.build([%{points: target, index: 1, line: "dashed"}], now: @now)
+      assert [{0, ~U[2026-10-01 00:00:00Z]}, _, {1000, ~U[2027-03-01 00:00:00Z]}] = chart.x_ticks
+    end
+
+    test "bars below zero stand on a zero line at the top" do
+      points = [{~U[2026-12-10 00:00:00Z], -1000}, {~U[2026-12-11 00:00:00Z], -2000}]
+
+      chart =
+        WidgetChart.build([%{points: points, index: 1, line: "solid"}], now: @now, kind: "bar")
+
+      assert hd(chart.y_ticks) == {0.0, 0}
+      assert [%{y: y1, height: h1}, %{y: y2, height: h2}] = chart.bars
+      assert {y1, y2} == {0.0, 0.0}
+      assert h2 == 2 * h1
+    end
+
+    test "the axis labels are found in a few steps whatever the figures" do
+      for values <- [
+            [1.0e20, 1.0e20 + 16_384],
+            [1.0e20, 1.0e20],
+            [-1.7e308, 1.7e308],
+            [10 ** 400, 1],
+            [0.1, 0.1 + 1.0e-15]
+          ] do
+        points =
+          values |> Enum.with_index() |> Enum.map(fn {v, i} -> {DateTime.add(@now, -i), v} end)
+
+        task =
+          Task.async(fn ->
+            WidgetChart.build([%{points: Enum.reverse(points), index: 1, line: "solid"}],
+              now: @now
+            )
+          end)
+
+        assert {:ok, chart} = Task.yield(task, 2000) || Task.shutdown(task)
+        assert length(chart.y_ticks) in 2..12
+      end
+    end
+
+    test "a long series is thinned to what a plot shows, keeping its peaks" do
+      points =
+        for i <- 0..39_999 do
+          {DateTime.add(@now, -40_000 * 60 + i * 60), if(i == 12_345, do: 500, else: rem(i, 7))}
+        end
+
+      %{lines: [%{d: d}]} =
+        WidgetChart.build([%{points: points, index: 1, line: "solid"}], now: @now)
+
+      drawn = d |> String.split(~r/[ML]/, trim: true) |> length()
+      assert drawn <= 400
+      # The one peak, 500 among figures of 0 to 6, is still drawn.
+      ys =
+        ~r/[ML][\d.]+ ([\d.]+)/
+        |> Regex.scan(d, capture: :all_but_first)
+        |> Enum.map(fn [y] -> String.to_float(y) end)
+
+      assert Enum.min(ys) < 500
+
+      bars =
+        WidgetChart.build([%{points: Enum.take(points, -1000), index: 1, line: "solid"}],
+          now: @now,
+          kind: "bar"
+        )
+
+      assert length(bars.bars) == 400
     end
 
     test "bars start at zero and sit in one slot each" do

@@ -185,6 +185,58 @@ defmodule Joseph.WidgetSeriesTest do
       refute File.exists?(Path.join(dir, "weight/series/target.csv"))
     end
 
+    test "two ranges of one series in one call both go" do
+      {:ok, _} =
+        Widgets.set_data("weight", %{},
+          series: %{"weight" => for(d <- 10..14, do: %{"t" => "2026-12-#{d}", "v" => d})}
+        )
+
+      {:ok, _} =
+        Widgets.remove_data("weight", [], [
+          %{"name" => "weight", "from" => "2026-12-10", "to" => "2026-12-10"},
+          %{"name" => "weight", "from" => "2026-12-13", "to" => "2026-12-14"}
+        ])
+
+      {:ok, w} = Widgets.get("weight")
+      assert Enum.map(w.series["weight"], &elem(&1, 1)) == [11, 12]
+    end
+
+    test "a whole number comes back exactly as it was written, however large", %{dir: dir} do
+      big = 9_007_199_254_740_993
+
+      {:ok, _} =
+        Widgets.set_data("weight", %{},
+          series: %{
+            "weight" => [%{"t" => "2026-12-10", "v" => big}, %{"t" => "2026-12-11", "v" => 2.5}]
+          }
+        )
+
+      assert File.read!(Path.join(dir, "weight/series/weight.csv")) =~ ",9007199254740993\n"
+
+      {:ok, w} = Widgets.get("weight")
+      assert Enum.map(w.series["weight"], &elem(&1, 1)) == [big, 2.5]
+    end
+
+    test "a series folder that is a link is not followed", %{dir: dir} do
+      outside = Path.join(dir, "../outside-series")
+      File.mkdir_p!(outside)
+      File.write!(Path.join(outside, "weight.csv"), "t,v\n2026-12-10T00:00:00Z,99\n")
+      File.ln_s!(outside, Path.join(dir, "weight/series"))
+
+      {:ok, w} = Widgets.get("weight")
+      assert w.series["weight"] == []
+      assert %{message: message} = Enum.find(w.problems, &(&1.path == "series/weight.csv"))
+      assert message =~ "link"
+
+      # Nor is it written through.
+      assert {:error, _} =
+               Widgets.append_data("weight", %{}, %{
+                 "weight" => [%{"t" => "2026-12-11", "v" => 1}]
+               })
+
+      assert File.read!(Path.join(outside, "weight.csv")) == "t,v\n2026-12-10T00:00:00Z,99\n"
+    end
+
     test "a bad line in a series file is skipped and named", %{dir: dir} do
       File.mkdir_p!(Path.join(dir, "weight/series"))
 
