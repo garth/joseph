@@ -9,9 +9,13 @@ them again.
 From the repository root:
 
 ```sh
-dev/screenshots/run.sh              # all twenty-three
+dev/screenshots/run.sh              # all twenty-seven, and two checks
 dev/screenshots/run.sh session      # one, by name
 ```
+
+A run with no name also runs the `layout` and `toggle` checks described
+below, and writes the `widgets-single-*` pictures of `layout` beside the
+others.
 
 The script:
 
@@ -23,8 +27,8 @@ The script:
    the session page has a terminal to show;
 4. starts `mix phx.server`, logs in with `bin/joseph login`, and photographs
    each page with `shots.mjs`;
-5. turns the PNGs into WebP with `cwebp` and writes them to
-   `docs/screenshots/`;
+5. turns every PNG it took into WebP with `cwebp` and writes them to
+   `docs/screenshots/`, so commit only the ones the README uses;
 6. stops the server (by the PID listening on its port) and its tmux server,
    and removes the temporary folder.
 
@@ -63,13 +67,14 @@ yet), and photographs them alone in the overlay, light and dark, on a desktop
 and a phone, as `widgets-images-*`. It fails if a picture does not load or
 runs past its card. Those pictures are not in the README either.
 
-Three names run checks and not only photographs: `run.sh toggle` taps the
+Some names run checks and not only photographs: `run.sh toggle` taps the
 header's widgets and usage buttons on a desktop and a phone and fails if an
 open panel does not close and stay closed, and `run.sh layout` puts one
 full-width widget alone in the overlay and fails if its footer is covered or
 the body scrolls with everything fitting. `LAYOUT_ENGINES=webkit,firefox`
 adds those browsers when Playwright has them. Its pictures,
-`widgets-single-*`, stay in the temporary folder (`SCREENSHOTS_KEEP=1`).
+`widgets-single-*`, go to the output folder with the rest, and the raw PNGs
+stay in the temporary folder with `SCREENSHOTS_KEEP=1`.
 `run.sh arrange` photographs the widgets' Arrange mode in both themes on a
 desktop and a phone (`widgets-arrange-*`, with a delete being confirmed and
 with the Hidden and Deleted lists open), and fails if the focus order from the
@@ -77,6 +82,22 @@ keyboard is wrong, a move made with the keyboard loses the focus or is not
 announced, a drag moves nothing, or any text in Arrange mode is below 4.5 to 1,
 measured from the screenshot's pixels. It puts back what it changed. Its
 pictures are not in the README, so give it a `SCREENSHOTS_OUT` of its own.
+
+`run.sh paging` seeds more tasks than one page holds, with a task that waits
+for an answer on a later page, and photographs the task list on its first
+page (`paging-*`): on a desktop and a phone in both themes, the list alone
+(`paging-list-desktop-light`), the list grouped by status
+(`paging-grouped-*`), and the list's header at 320 pixels
+(`paging-header-320-*`), where it fails if a button is under 44 pixels
+square or the page is wider than the screen.
+
+Two more names take pictures for a check by eye after a change, and neither
+set is in the README: `run.sh headers` photographs the phone header alone at
+280, 320, 360 and 430 pixels wide, and at 320 with the text one and a half
+times larger, on the dashboard and the settings page, and prints how far the
+header overflows (`header-*`); `run.sh bubbles` photographs the conversation
+with the user's bubbles before and after the change to the accent gradient
+(`bubbles-*`).
 
 ## The pictures
 
