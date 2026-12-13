@@ -66,6 +66,10 @@ defmodule JosephWeb.DashboardLive do
       |> assign(:unread_topics, MapSet.new())
       |> assign(:shown_ids, MapSet.new())
       |> assign(:pinned, MapSet.new())
+      |> assign(:drift, nil)
+      |> assign(:drift_seen, MapSet.new())
+      |> assign(:drift_muted, %{})
+      |> assign(:drift_status, "")
       |> assign(:hidden_count, 0)
       |> assign(:filter_status, "")
       |> assign(:task_action_status, "")
@@ -124,7 +128,9 @@ defmodule JosephWeb.DashboardLive do
       if listing? and not first?, do: push_event(socket, "tasks:page", %{}), else: socket
 
     socket =
-      if first? or was_view != view_key(socket.assigns), do: filtered(socket), else: socket
+      if first? or was_view != view_key(socket.assigns),
+        do: socket |> assign(:drift, nil) |> filtered(),
+        else: socket
 
     # A task or a topic that cannot be filtered by is taken out of the
     # address, and so is a task beside a topic.
@@ -488,6 +494,10 @@ defmodule JosephWeb.DashboardLive do
                 Start Joseph
               </.action>
             </div>
+
+            <.drift_prompt :if={@drift} drift={@drift} />
+            <%!-- Read out when the user answers the drift prompt. --%>
+            <p id="topic-drift-status" role="status" class="sr-only">{@drift_status}</p>
 
             <%!-- The stash button sits inside the box after the paperclip.
             Its place is kept while one of its buttons shows. When none does
@@ -1139,6 +1149,59 @@ defmodule JosephWeb.DashboardLive do
     if focus?, do: JS.focus(js, to: "#topic-picker-toggle"), else: js
   end
 
+  # The drift prompt, above the message box: the message just sent in this
+  # topic seems to belong to another one, or to none. Its words are read
+  # out as it appears; it takes no focus.
+  attr :drift, :map, required: true
+
+  defp drift_prompt(assigns) do
+    ~H"""
+    <div
+      id="topic-drift"
+      data-seq={@drift.seq}
+      class="glass flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-2xl px-3.5 py-2 text-xs"
+    >
+      <.icon name="hero-arrows-right-left-mini" class="size-4 shrink-0 text-primary" />
+      <p id="topic-drift-text" aria-live="polite" class="min-w-0 flex-1 text-ink">
+        <%= if @drift.suggestion == :new do %>
+          That message doesn't sound like <strong>{@drift.topic.name}</strong>.
+        <% else %>
+          That message sounds like <strong>{@drift.suggestion.name}</strong>.
+        <% end %>
+      </p>
+      <div class="flex flex-wrap items-center gap-1.5">
+        <button
+          :if={@drift.suggestion != :new}
+          type="button"
+          id="topic-drift-switch"
+          phx-click="drift_switch"
+          class="glass-btn glass-btn-primary min-h-9 rounded-full px-3 text-xs"
+        >
+          Switch to {@drift.suggestion.name}
+        </button>
+        <button
+          type="button"
+          id="topic-drift-all"
+          phx-click="drift_all"
+          class="glass-btn min-h-9 rounded-full px-3 text-xs"
+        >
+          Show all topics
+        </button>
+        <button
+          type="button"
+          id="topic-drift-keep"
+          phx-click="drift_keep"
+          class="glass-btn glass-btn-quiet min-h-9 rounded-full px-3 text-xs"
+        >
+          Keep here
+        </button>
+      </div>
+    </div>
+    """
+  end
+
+  defp put_drift_status(socket, text), do: assign(socket, :drift_status, text)
+
   # On a phone, the bar under the header that names the topic in view,
   # since the picker's button there is an icon alone: a tap on the name
   # opens the list, and the control beside it shows every topic again, with
@@ -1657,6 +1720,50 @@ defmodule JosephWeb.DashboardLive do
     end
   end
 
+  # The drift prompt's three answers. Switch and Keep here file the message
+  # as the user's choice, which nothing but another choice replaces.
+  def handle_event(
+        "drift_switch",
+        _params,
+        %{assigns: %{drift: %{suggestion: %{} = to}}} = socket
+      ) do
+    %{drift: drift, coordinator: coordinator} = socket.assigns
+    Topics.choose(coordinator.id, drift.seq, to.name, socket.assigns.current_device.id)
+    %{page: page, show_archived?: archived?, search: search} = socket.assigns
+
+    {:noreply,
+     socket
+     |> assign(:drift, nil)
+     |> push_patch(to: tasks_path(page, archived?, search, {:topic, to.id}))}
+  end
+
+  def handle_event("drift_all", _params, socket) do
+    %{page: page, show_archived?: archived?, search: search} = socket.assigns
+
+    {:noreply,
+     socket |> assign(:drift, nil) |> push_patch(to: tasks_path(page, archived?, search))}
+  end
+
+  def handle_event("drift_keep", _params, %{assigns: %{drift: %{} = drift}} = socket) do
+    Topics.choose(
+      socket.assigns.coordinator.id,
+      drift.seq,
+      drift.topic.name,
+      socket.assigns.current_device.id
+    )
+
+    until = System.monotonic_time(:second) + 30 * 60
+
+    {:noreply,
+     socket
+     |> assign(:drift, nil)
+     |> update(:drift_muted, &Map.put(&1, drift.topic.id, until))
+     |> put_drift_status("Kept in #{drift.topic.name}.")}
+  end
+
+  def handle_event(event, _params, socket) when event in ["drift_switch", "drift_keep"],
+    do: {:noreply, socket}
+
   def handle_event("send", %{"message" => %{"body" => body}}, socket) do
     # A browser may send a line break as a carriage return and a line feed.
     # The line breaks inside the message are kept. White space around it is
@@ -1697,7 +1804,11 @@ defmodule JosephWeb.DashboardLive do
           {:noreply, socket}
 
         {_sent_or_failed, socket} ->
-          {:noreply, socket |> assign(:form, message_form()) |> push_event("composer:clear", %{})}
+          {:noreply,
+           socket
+           |> assign(:form, message_form())
+           |> assign(:drift, nil)
+           |> push_event("composer:clear", %{})}
       end
     end
   end
@@ -1878,6 +1989,8 @@ defmodule JosephWeb.DashboardLive do
         do: load_topics(socket),
         else: socket
 
+    socket = drift_check(socket, id, event)
+
     if event.type in ["status_changed", "settings_in_use"],
       do: load_coordinator(socket, false),
       else: socket
@@ -2012,6 +2125,84 @@ defmodule JosephWeb.DashboardLive do
       |> update(:shown_count_messages, &(&1 + 1))
     else
       update(socket, :hidden_count, &(&1 + 1))
+    end
+  end
+
+  # The drift check: while a topic is in view, a message the user sent in
+  # it that seems to belong elsewhere gets a prompt above the message box,
+  # which offers to switch to that topic, to show all topics, or to keep
+  # the message here. It comes from two signals, both after the message is
+  # drawn: the quick guess (`Joseph.Topics.Classifier`, a `topic_guessed`
+  # event) naming another topic or none, surely, and Joseph's answer
+  # filing the message under topics that leave this one out. One prompt for
+  # a message at most, none for a message of fewer than four words, and
+  # none for half an hour in a topic after Keep here there.
+  defp drift_check(%{assigns: %{topic: %{} = topic}} = socket, session_id, event) do
+    case event do
+      %{type: "topic_guessed", payload: %{"seq" => seq, "sure" => true} = payload} ->
+        in_view? =
+          is_binary(payload["in_view"]) and
+            Topics.key(payload["in_view"]) == Topics.key(topic.name)
+
+        suggestion =
+          case payload["topics"] do
+            [] ->
+              :new
+
+            [name | _] when is_binary(name) ->
+              if Topics.key(name) != Topics.key(topic.name), do: name
+
+            _ ->
+              nil
+          end
+
+        if in_view? and suggestion, do: prompt(socket, session_id, seq, suggestion), else: socket
+
+      %{type: "user_notified", payload: payload} ->
+        answered =
+          Enum.filter(List.wrap(payload["answers"]), &MapSet.member?(socket.assigns.pinned, &1))
+
+        filed = Topics.of_messages(session_id, answered)
+
+        Enum.reduce(answered, socket, fn seq, socket ->
+          topics = Map.get(filed, seq, [])
+
+          if topics != [] and Enum.all?(topics, &(&1.source == "joseph")) and
+               not Enum.any?(topics, &(&1.id == topic.id)),
+             do: prompt(socket, session_id, seq, hd(topics).name),
+             else: socket
+        end)
+
+      _ ->
+        socket
+    end
+  end
+
+  defp drift_check(socket, _session_id, _event), do: socket
+
+  defp prompt(socket, session_id, seq, suggestion) do
+    %{topic: topic, drift_seen: seen, drift_muted: muted, topics: topics} = socket.assigns
+    # The monotonic clock can be below zero, so no time is not 0.
+    muted? =
+      case Map.fetch(muted, topic.id) do
+        {:ok, until} -> until > System.monotonic_time(:second)
+        :error -> false
+      end
+
+    suggestion =
+      case suggestion do
+        :new -> :new
+        name -> Enum.find(topics, &(Topics.key(&1.name) == Topics.key(name)))
+      end
+
+    with false <- MapSet.member?(seen, seq) or muted? or suggestion == nil,
+         %{} = event <- Sessions.get_event(session_id, seq),
+         true <- Topics.Classifier.enough_words?(event.payload["text"] || event.payload["body"]) do
+      socket
+      |> assign(:drift, %{seq: seq, topic: topic, suggestion: suggestion})
+      |> update(:drift_seen, &MapSet.put(&1, seq))
+    else
+      _ -> socket
     end
   end
 

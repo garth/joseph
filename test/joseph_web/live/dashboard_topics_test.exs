@@ -297,6 +297,142 @@ defmodule JosephWeb.DashboardTopicsTest do
     end
   end
 
+  describe "the drift check" do
+    setup %{coordinator: coordinator} do
+      say(coordinator, "Your calendar is clear.", ["Calendar"])
+      say(coordinator, "The filter is planned.", ["Topic filter"])
+      end_turn(coordinator)
+
+      %{
+        calendar: topic_id(coordinator, "Calendar"),
+        filter: topic_id(coordinator, "Topic filter")
+      }
+    end
+
+    defp send_here(view, text) do
+      view |> form("#message-form", message: %{body: text}) |> render_submit()
+    end
+
+    # What the quick guess (Joseph.Topics.Classifier) writes.
+    defp guessed(coordinator, seq, topics, in_view, sure \\ true) do
+      {:ok, _} =
+        Sessions.append_event(coordinator.id, %{
+          type: "topic_guessed",
+          payload: %{seq: seq, topics: topics, sure: sure, in_view: in_view, by: "words"}
+        })
+    end
+
+    test "a sure guess of another topic offers to switch to it", %{
+      conn: conn,
+      coordinator: coordinator,
+      calendar: calendar,
+      filter: filter
+    } do
+      {:ok, view, _html} = live(conn, ~p"/?topic=#{calendar}")
+      send_here(view, "How is the topic filter coming along?")
+      seq = seq_of(coordinator, "How is the topic filter coming along?")
+      refute has_element?(view, "#topic-drift")
+
+      guessed(coordinator, seq, ["Topic filter"], "Calendar")
+      assert has_element?(view, "#topic-drift-text", "sounds like Topic filter")
+
+      view |> element("#topic-drift-switch") |> render_click()
+      assert_patch(view, ~p"/?topic=#{filter}")
+      refute has_element?(view, "#topic-drift")
+      assert shown?(view, "How is the topic filter coming along?")
+
+      assert [%{name: "Topic filter", source: "user"}] =
+               Topics.of_messages(coordinator.id, [seq])[seq]
+    end
+
+    test "a guess of none offers all topics, and Keep here files it and quiets the topic", %{
+      conn: conn,
+      coordinator: coordinator,
+      calendar: calendar
+    } do
+      {:ok, view, _html} = live(conn, ~p"/?topic=#{calendar}")
+      send_here(view, "Order more coffee beans please")
+      seq = seq_of(coordinator, "Order more coffee beans please")
+
+      guessed(coordinator, seq, [], "Calendar")
+      assert has_element?(view, "#topic-drift-text", "doesn't sound like Calendar")
+      refute has_element?(view, "#topic-drift-switch")
+
+      view |> element("#topic-drift-keep") |> render_click()
+      refute has_element?(view, "#topic-drift")
+      assert has_element?(view, "#topic-drift-status", "Kept in Calendar")
+
+      assert [%{name: "Calendar", source: "user"}] =
+               Topics.of_messages(coordinator.id, [seq])[seq]
+
+      # Quiet in this topic for a while.
+      send_here(view, "And some oat milk as well")
+      guessed(coordinator, seq_of(coordinator, "And some oat milk as well"), [], "Calendar")
+      refute has_element?(view, "#topic-drift")
+    end
+
+    test "Joseph's answer filing the message elsewhere offers to switch", %{
+      conn: conn,
+      coordinator: coordinator,
+      calendar: calendar
+    } do
+      {:ok, view, _html} = live(conn, ~p"/?topic=#{calendar}")
+      send_here(view, "Please start the gym plan today")
+      say(coordinator, "Started the gym plan.", ["Fitness"])
+
+      assert has_element?(view, "#topic-drift-text", "sounds like Fitness")
+      view |> element("#topic-drift-all") |> render_click()
+      assert_patch(view, ~p"/")
+      refute has_element?(view, "#topic-drift")
+    end
+
+    test "says nothing for a short message, an unsure guess, or the topic in view", %{
+      conn: conn,
+      coordinator: coordinator,
+      calendar: calendar
+    } do
+      {:ok, view, _html} = live(conn, ~p"/?topic=#{calendar}")
+
+      send_here(view, "ok, the filter")
+      guessed(coordinator, seq_of(coordinator, "ok, the filter"), ["Topic filter"], "Calendar")
+      refute has_element?(view, "#topic-drift")
+
+      send_here(view, "maybe the topic filter instead")
+      seq = seq_of(coordinator, "maybe the topic filter instead")
+      guessed(coordinator, seq, ["Topic filter"], "Calendar", false)
+      refute has_element?(view, "#topic-drift")
+
+      send_here(view, "is my calendar free on Friday")
+
+      guessed(
+        coordinator,
+        seq_of(coordinator, "is my calendar free on Friday"),
+        ["Calendar"],
+        "Calendar"
+      )
+
+      refute has_element?(view, "#topic-drift")
+    end
+
+    test "goes when the user sends again, and never comes twice for a message", %{
+      conn: conn,
+      coordinator: coordinator,
+      calendar: calendar
+    } do
+      {:ok, view, _html} = live(conn, ~p"/?topic=#{calendar}")
+      send_here(view, "How is the topic filter coming along?")
+      seq = seq_of(coordinator, "How is the topic filter coming along?")
+      guessed(coordinator, seq, ["Topic filter"], "Calendar")
+      assert has_element?(view, "#topic-drift")
+
+      send_here(view, "Never mind that")
+      refute has_element?(view, "#topic-drift")
+
+      say(coordinator, "The filter is nearly done.", ["Topic filter"])
+      refute has_element?(view, "#topic-drift")
+    end
+  end
+
   describe "with the task filter" do
     test "the two are one or the other", %{conn: conn, coordinator: coordinator} do
       task = running_session(%{name: "gym plan", parent_id: coordinator.id})

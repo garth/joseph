@@ -829,6 +829,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_DICTATION_CORRECTION` | `off`, `matcher` or `local` (the default): how a dictation is corrected. `local` with no `JOSEPH_LLM_URL` is `off`. |
 | `JOSEPH_DICTATION_CLAUDE` | `true` turns on the pass through Claude, which is not built yet. Off by default. |
 | `JOSEPH_DICTATION_MAX_SECONDS` | The longest dictation, in seconds. `120` by default. |
+| `JOSEPH_TOPIC_CLASSIFIER` | The quick guess at the topic of a message from the user, which files a message sent under All topics before Joseph answers and lets the dashboard ask whether a message sent in a topic belongs to another: `local` (the local model at `JOSEPH_LLM_URL`), `words` (a match of the topic names in the message) or `off`. Without it, `local` when `JOSEPH_LLM_URL` is set and `words` otherwise. With `services.joseph`, set it in `services.joseph.environment`. |
 | `JOSEPH_COORDINATOR` | `0` stops Joseph's agent from starting with the server. The variable keeps an earlier name for Joseph. |
 | `JOSEPH_CODEX` | `0` or `false` never offers Codex as a harness. Otherwise it is offered when `codex` is on the `PATH` or `JOSEPH_CODEX_COMMAND` names it. |
 | `JOSEPH_CODEX_COMMAND` | The Codex command. |
