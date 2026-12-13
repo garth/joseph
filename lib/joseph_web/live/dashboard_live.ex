@@ -1709,7 +1709,7 @@ defmodule JosephWeb.DashboardLive do
 
   # The order the list is read in: the newest first, or grouped by status.
   defp group_title(:active), do: "Active"
-  defp group_title(:paused), do: "Paused: waiting for someone"
+  defp group_title(:paused), do: "Paused"
   defp group_title(:finished), do: "Finished"
 
   defp order_status(:status), do: "Tasks grouped by status: active, paused, finished."
