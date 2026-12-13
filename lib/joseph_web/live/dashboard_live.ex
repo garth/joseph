@@ -616,73 +616,103 @@ defmodule JosephWeb.DashboardLive do
               so the box can take the focus inside the tap (a phone only shows
               its keyboard then), and tells the server, which draws it the
               same way from then on. The box beside it shows or hides the
-              archived tasks. --%>
+              archived tasks.
+
+              The search box grows out of the magnifying glass: one box,
+              anchored where the button sits, widens over the heading while
+              the field fades in, and the glass, drawn once at the box's left
+              edge, travels with it. Closing runs the same the other way.
+              Only CSS moves it (ease-out to open, ease-in to close), and the
+              row the box lives in keeps its width, so the buttons beside it
+              never move. The field turns visible at once on the way in, so
+              the hook can focus it in the same tap, and stays visible until
+              it has faded on the way out. --%>
               <div
                 id="tasks-header"
                 phx-hook="TaskSearch"
                 data-open={@search_open? && "true"}
-                class="group/search glass flex min-h-13 items-center gap-0.5 rounded-2xl py-1 pl-4 pr-1.5 data-[open]:pl-1.5"
+                class="group/search glass flex min-h-13 items-center gap-0.5 rounded-2xl py-1 px-1.5"
               >
-                <h2
-                  id="tasks-heading"
-                  tabindex="-1"
-                  class="flex flex-1 items-center gap-2 text-xs font-bold uppercase tracking-wider text-ink-muted outline-none group-data-[open]/search:hidden"
-                >
-                  Tasks <span id="task-count" class="tabular-nums">{@task_count}</span>
-                </h2>
-                <button
-                  type="button"
-                  id="tasks-search-open"
-                  aria-label="Search tasks"
-                  aria-controls="tasks-search"
-                  aria-expanded={to_string(@search_open?)}
-                  title="Search tasks"
-                  class="glass-btn glass-btn-quiet glass-btn-icon shrink-0 group-data-[open]/search:hidden"
-                >
-                  <.icon name="hero-magnifying-glass" class="size-5" />
-                </button>
-                <.form
-                  for={@search_form}
-                  id="tasks-search"
-                  role="search"
-                  phx-change="search"
-                  phx-submit="search"
-                  class="hidden min-w-0 flex-1 group-data-[open]/search:block"
-                >
-                  <label for="tasks-search-input" class="sr-only">Search tasks</label>
-                  <div class="relative">
-                    <.icon
-                      name="hero-magnifying-glass-mini"
-                      class="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-ink-faint"
-                    />
-                    <input
-                      type="search"
-                      id="tasks-search-input"
-                      name={@search_form[:text].name}
-                      value={@search_form[:text].value}
-                      phx-debounce="250"
-                      maxlength="100"
-                      autocomplete="off"
-                      autocapitalize="off"
-                      spellcheck="false"
-                      enterkeyhint="search"
-                      placeholder="Name, repository or branch"
-                      class="glass-input h-10 rounded-full pl-9 pr-10 pointer-coarse:h-11 [&::-webkit-search-cancel-button]:appearance-none"
-                    />
+                <div id="tasks-search-row" class="relative flex min-w-0 flex-1 self-stretch">
+                  <h2
+                    id="tasks-heading"
+                    tabindex="-1"
+                    class={[
+                      "flex flex-1 items-center gap-2 pl-2.5 pr-12 text-xs font-bold uppercase tracking-wider text-ink-muted outline-none",
+                      "transition-opacity duration-150 ease-in motion-reduce:duration-0",
+                      "group-data-[open]/search:invisible group-data-[open]/search:opacity-0 group-data-[open]/search:ease-out",
+                      "group-data-[open]/search:transition-[opacity,visibility]"
+                    ]}
+                  >
+                    Tasks <span id="task-count" class="tabular-nums">{@task_count}</span>
+                  </h2>
+                  <div
+                    id="tasks-search-box"
+                    class={[
+                      "absolute right-0 top-1/2 size-10 -translate-y-1/2 pointer-coarse:size-11",
+                      "transition-[width] duration-220 ease-in motion-reduce:duration-0",
+                      "group-data-[open]/search:w-full group-data-[open]/search:ease-out"
+                    ]}
+                  >
                     <button
                       type="button"
-                      id="tasks-search-close"
-                      aria-label="Close the search"
-                      title="Close the search"
+                      id="tasks-search-open"
+                      aria-label="Search tasks"
+                      aria-controls="tasks-search"
+                      aria-expanded={to_string(@search_open?)}
+                      title="Search tasks"
+                      class="peer/opener glass-btn glass-btn-quiet glass-btn-icon absolute inset-y-0 left-0 group-data-[open]/search:invisible"
+                    ></button>
+                    <.form
+                      for={@search_form}
+                      id="tasks-search"
+                      role="search"
+                      phx-change="search"
+                      phx-submit="search"
                       class={[
-                        "absolute inset-y-0 right-0 grid w-10 cursor-pointer place-items-center rounded-r-full text-ink-muted transition",
-                        "hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary"
+                        "invisible absolute inset-0 opacity-0",
+                        "transition-[opacity,visibility] duration-220 ease-in motion-reduce:duration-0",
+                        "group-data-[open]/search:visible group-data-[open]/search:opacity-100 group-data-[open]/search:ease-out",
+                        "group-data-[open]/search:transition-opacity"
                       ]}
                     >
-                      <.icon name="hero-x-mark-mini" class="size-4" />
-                    </button>
+                      <label for="tasks-search-input" class="sr-only">Search tasks</label>
+                      <input
+                        type="search"
+                        id="tasks-search-input"
+                        name={@search_form[:text].name}
+                        value={@search_form[:text].value}
+                        phx-debounce="250"
+                        maxlength="100"
+                        autocomplete="off"
+                        autocapitalize="off"
+                        spellcheck="false"
+                        enterkeyhint="search"
+                        placeholder="Name, repository or branch"
+                        class="glass-input h-full rounded-full pl-10 pr-10 pointer-coarse:pl-11 [&::-webkit-search-cancel-button]:appearance-none"
+                      />
+                      <button
+                        type="button"
+                        id="tasks-search-close"
+                        aria-label="Close the search"
+                        title="Close the search"
+                        class={[
+                          "absolute inset-y-0 right-0 grid w-10 cursor-pointer place-items-center rounded-r-full text-ink-muted transition",
+                          "hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary"
+                        ]}
+                      >
+                        <.icon name="hero-x-mark-mini" class="size-4" />
+                      </button>
+                    </.form>
+                    <%!-- The one magnifying glass: the button's while closed,
+                    the field's while open. It sits at the box's left edge, so
+                    it slides as the box widens. --%>
+                    <.icon
+                      name="hero-magnifying-glass"
+                      class="pointer-events-none absolute left-2.5 top-1/2 size-5 -translate-y-1/2 pointer-coarse:left-3 text-ink-muted transition-colors duration-220 peer-hover/opener:text-ink motion-reduce:duration-0 group-data-[open]/search:text-ink-faint"
+                    />
                   </div>
-                </.form>
+                </div>
                 <%!-- Icon only, to leave room for the order button. The label is
                 for screen readers and the tooltip. A pressed button is also
                 drawn with a ring, so the state is not colour alone. --%>

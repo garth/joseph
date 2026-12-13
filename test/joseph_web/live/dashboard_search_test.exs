@@ -58,6 +58,35 @@ defmodule JosephWeb.DashboardSearchTest do
     assert has_element?(view, "#tasks-search-status", "")
   end
 
+  # The box grows out of the magnifying glass and shrinks back into it, so
+  # the button, the field and the one glass share a box in a row of their
+  # own, and the field is hidden without display: none, which could not be
+  # animated. The buttons beside it stay outside that row.
+  test "the search opens and closes in one box beside fixed buttons", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    assert has_element?(view, "#tasks-search-row #tasks-search-box #tasks-search-open")
+    assert has_element?(view, "#tasks-search-box #tasks-search #tasks-search-input")
+    assert has_element?(view, "#tasks-search-box > .hero-magnifying-glass")
+    refute has_element?(view, "#tasks-search-row #toggle-archived")
+    refute has_element?(view, "#tasks-search-row #toggle-order")
+    refute has_element?(view, "#tasks-search.hidden")
+    assert has_element?(view, ~s(#tasks-search-open[aria-expanded="false"]))
+
+    render_hook(view, "open_search", %{})
+
+    assert has_element?(
+             view,
+             ~s(#tasks-header[data-open] #tasks-search-open[aria-expanded="true"])
+           )
+
+    refute has_element?(view, "#tasks-search.hidden")
+
+    render_hook(view, "close_search", %{})
+    refute has_element?(view, "#tasks-header[data-open]")
+    assert has_element?(view, ~s(#tasks-search-open[aria-expanded="false"]))
+  end
+
   test "it finds the repository and the branch", %{conn: conn} do
     workspace =
       Repo.insert!(%Workspace{type: "repo", repo: "site", branch: "fix-menu", path: "/nowhere"})
