@@ -101,8 +101,11 @@ class MainActivity : ComponentActivity() {
         if (granted) request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) else request.deny()
     }
 
+    /** Whether the page said a viewer is open over it (the document or image viewer). */
+    private var viewersOpen = false
+
     private val back = object : OnBackPressedCallback(false) {
-        override fun handleOnBackPressed() = web.goBack()
+        override fun handleOnBackPressed() = goBack()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -220,9 +223,12 @@ class MainActivity : ComponentActivity() {
     }
 
     // What the page says: "hello" when it has loaded and again when a
-    // message box is ready, "taken" when it has a share's contents, and
+    // message box is ready, "taken" when it has a share's contents,
     // "watch-release" when it has lost a touch that is still going on (a
-    // hold on the microphone) and wants to hear when it ends.
+    // hold on the microphone) and wants to hear when it ends, "viewers"
+    // when a viewer opens over it or the last one closes, and
+    // "back-unhandled" when it was asked to close a viewer and none was
+    // open by then.
     private fun heard(data: String?, reply: JavaScriptReplyProxy) {
         val message = try {
             JSONObject(data ?: return)
@@ -239,7 +245,39 @@ class MainActivity : ComponentActivity() {
                 page = reply
                 web.watchRelease()
             }
+            "viewers" -> {
+                page = reply
+                viewersOpen = message.optBoolean("open")
+                updateBack()
+            }
+            "back-unhandled" -> if (web.canGoBack()) web.goBack() else leave()
         }
+    }
+
+    // Back closes the viewer open over the page first: the page closes the
+    // topmost one and says again if another is still open. See Back.
+    private fun goBack() {
+        val open = viewersOpen && page != null
+        when (Back.step(open, web.canGoBack())) {
+            Back.Step.CLOSE_VIEWER -> {
+                viewersOpen = false
+                updateBack()
+                page?.postMessage(JSONObject().put("type", "back").toString())
+            }
+            Back.Step.PREVIOUS_PAGE -> web.goBack()
+            Back.Step.LEAVE -> leave()
+        }
+    }
+
+    // What Android does with Back when the app does not take it.
+    private fun leave() {
+        back.isEnabled = false
+        onBackPressedDispatcher.onBackPressed()
+        updateBack()
+    }
+
+    private fun updateBack() {
+        back.isEnabled = Back.taken(viewersOpen && page != null, web.canGoBack())
     }
 
     // The touch the page watched has ended.
@@ -305,8 +343,10 @@ class MainActivity : ComponentActivity() {
         override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
             failed = false
             if (url != null && server.destination(url) == Destination.APP) wanted = url
-            // The page that said hello is going away.
+            // The page that said hello is going away, with any viewer.
             page = null
+            viewersOpen = false
+            updateBack()
         }
 
         override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
@@ -323,7 +363,7 @@ class MainActivity : ComponentActivity() {
         }
 
         override fun doUpdateVisitedHistory(view: WebView, url: String?, reload: Boolean) {
-            back.isEnabled = view.canGoBack()
+            updateBack()
         }
 
         // The system may stop the WebView's own process to free memory.

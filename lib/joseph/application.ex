@@ -15,6 +15,9 @@ defmodule Joseph.Application do
       {DNSCluster, query: Application.get_env(:joseph, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: Joseph.PubSub},
       JosephWeb.Presence,
+      # Masks the history as it is written, so it starts before any
+      # session does. Off in tests, which sweep themselves.
+      Joseph.History.Masker,
       {Registry, keys: :unique, name: Joseph.Terminal.Registry},
       {DynamicSupervisor, name: Joseph.Terminal.Supervisor, strategy: :one_for_one},
       {Registry, keys: :unique, name: Joseph.Dictation.Registry},

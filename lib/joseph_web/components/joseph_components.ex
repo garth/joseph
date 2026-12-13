@@ -717,6 +717,9 @@ defmodule JosephWeb.JosephComponents do
   def archive_failure(_action, :unavailable),
     do: "The task did not answer in time. Try again in a moment."
 
+  def archive_failure(_action, {:harness_not_stopped, _reason}),
+    do: "The task's agent could not be stopped, so the task is still open. Try again in a moment."
+
   def archive_failure(action, _reason),
     do: "The task could not be #{past(action)}. Try again in a moment."
 

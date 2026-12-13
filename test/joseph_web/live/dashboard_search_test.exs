@@ -150,7 +150,7 @@ defmodule JosephWeb.DashboardSearchTest do
     assert shown(view) == [match.id]
   end
 
-  test "the notice of waiting tasks follows the search", %{conn: conn} do
+  test "the pager colours follow the search", %{conn: conn} do
     for n <- 1..21, do: create_session(%{name: "filler #{n}"})
     {:ok, waiting} = Sessions.create_session(%{kind: "worker", name: "waiting report"})
     {:ok, waiting_other} = Sessions.create_session(%{kind: "worker", name: "waiting other"})
@@ -161,16 +161,16 @@ defmodule JosephWeb.DashboardSearchTest do
       {:ok, _} = Tasks.request_input(Sessions.get_session(task.id), "Which?")
     end
 
+    # They are the newest, so they are before page 2.
     {:ok, view, _html} = live(conn, ~p"/?page=2")
-    assert has_element?(view, "#tasks-waiting-title", "2 tasks need you")
-    refute has_element?(view, "#waiting-#{waiting.id}")
+    assert has_element?(view, ~s|a#tasks-previous[data-tone="paused"]|)
 
     search(view, "report")
-    refute has_element?(view, "#tasks-waiting")
+    refute has_element?(view, ~s|#tasks-previous[data-tone]|)
     assert shown(view) == [waiting.id]
 
     search(view, "filler")
-    refute has_element?(view, "#tasks-waiting")
+    refute has_element?(view, ~s|#tasks-previous[data-tone]|)
   end
 
   test "live updates while searching", %{conn: conn} do
