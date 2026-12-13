@@ -89,7 +89,10 @@ page (`paging-*`): on a desktop and a phone in both themes, the list alone
 (`paging-list-desktop-light`), the list grouped by status
 (`paging-grouped-*`), and the list's header at 320 pixels
 (`paging-header-320-*`), where it fails if a button is under 44 pixels
-square or the page is wider than the screen.
+square or the page is wider than the screen. To photograph the pager's
+colours by hand, seed with `SEED_PAGER=1`: 45 tasks over three pages, with
+tasks that wait and tasks that run on both sides of the middle page
+(`SEED_PAGER=blue` leaves no task waiting for the user, for the blue buttons).
 
 Two more names take pictures for a check by eye after a change, and neither
 set is in the README: `run.sh headers` photographs the phone header alone at
