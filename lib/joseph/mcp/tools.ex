@@ -13,6 +13,7 @@ defmodule Joseph.MCP.Tools do
   alias Joseph.MCP.MemoryTools
   alias Joseph.Sessions.{Event, Input, Session}
   alias Joseph.Tasks
+  alias Joseph.Widgets.Requests
   alias Joseph.Workspaces
   alias Joseph.Workspaces.Workspace
 
@@ -729,10 +730,12 @@ defmodule Joseph.MCP.Tools do
      )}
   end
 
-  defp run(_caller, "get_task", args) do
+  # Like a task's log, a task is read by Joseph's session in use and by
+  # the sessions it descends from.
+  defp run(caller, "get_task", args) do
     count = if is_integer(args["events"]) and args["events"] >= 0, do: args["events"]
 
-    with {:ok, task, events} <- Tasks.get_task(args["task_id"], events: count) do
+    with {:ok, task, events} <- Tasks.get_task(args["task_id"], events: count, caller: caller) do
       {:ok, task, events, Joseph.Sessions.list_inputs(task.id)}
     end
   end
@@ -986,6 +989,11 @@ defmodule Joseph.MCP.Tools do
     %{name: name, mode: mode, lanes: lanes, default_lane: default}
   end
 
+  # A widget request's data stays in its task's log: an event shows only
+  # what it is and how big (`Joseph.Widgets.Requests.public_payload/1`).
+  defp event(%Event{type: "widget_requested", payload: payload} = e),
+    do: %{event(%{e | type: nil}) | type: e.type, payload: Requests.public_payload(payload)}
+
   defp event(%Event{} = e),
     do: Map.take(e, [:seq, :type, :sender, :device, :payload, :inserted_at])
 
@@ -998,6 +1006,9 @@ defmodule Joseph.MCP.Tools do
 
   defp message(:not_yours),
     do: "you may read the log of a task you started, or of one of its tasks, and no other"
+
+  defp message({:not_yours, :task}),
+    do: "you may read a task you started, or one of its tasks, and no other"
 
   defp message({:invalid_pr_url, url}),
     do: "pr_url must be the http or https address of a pull request, not #{inspect(url)}"
