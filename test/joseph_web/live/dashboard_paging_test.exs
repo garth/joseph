@@ -31,11 +31,6 @@ defmodule JosephWeb.DashboardPagingTest do
 
   # Queued tasks are yellow in the pager (as on the phone's tasks button),
   # so a test about one task's colour cancels the others first.
-  defp cancel_all_but(tasks, keep) do
-    for task <- tasks, task.id not in Enum.map(keep, & &1.id) do
-      {:ok, _} = Sessions.cancel(task.id)
-    end
-  end
 
   test "a short list has one page and no way to turn it", %{conn: conn} do
     tasks = tasks(3)
@@ -141,38 +136,64 @@ defmodule JosephWeb.DashboardPagingTest do
     refute has_element?(view, "#tasks-new")
   end
 
-  test "a task that changes stays where it is on the page", %{conn: conn} do
+  defp running(name) do
+    session = create_session(%{name: name})
+    {:ok, _} = Sessions.set_status(session.id, "starting")
+    {:ok, _} = Sessions.set_status(session.id, "running")
+    session
+  end
+
+  defp waiting(name) do
+    session = running(name)
+    {:ok, _} = Tasks.request_input(Sessions.get_session(session.id), "Which?")
+    session
+  end
+
+  defp finished(name) do
+    session = create_session(%{name: name})
+    {:ok, _} = Sessions.cancel(session.id)
+    session
+  end
+
+  test "a task that changes group leaves a page that is not its own as it was", %{conn: conn} do
     tasks = tasks(25)
     {:ok, view, _html} = live(conn, ~p"/?page=2")
     page = tasks |> Enum.drop(20) |> ids()
-    on_page = Enum.at(tasks, 22)
     elsewhere = Enum.at(tasks, 3)
 
-    {:ok, _} = Sessions.set_status(on_page.id, "starting")
+    # It joins the Active group, which is on page 1; page 2 still holds the
+    # same tasks, as the Queued ones before it were as many.
     {:ok, _} = Sessions.set_status(elsewhere.id, "starting")
 
     assert shown(view) == page
-    assert has_element?(view, "#task-#{on_page.id}", "starting")
     refute has_element?(view, "#task-#{elsewhere.id}")
   end
 
-  test "a task that waits on another page colours the pager, and nothing else", %{conn: conn} do
-    tasks = tasks(25)
-    old = List.last(tasks)
-    cancel_all_but(tasks, [old])
-    {:ok, _} = Sessions.set_status(old.id, "starting")
-    {:ok, _} = Sessions.set_status(old.id, "running")
+  test "a task that runs on another page colours Next blue, and Previous too", %{conn: conn} do
+    for n <- 1..21, do: running("busy #{n}")
 
     {:ok, view, _html} = live(conn, ~p"/")
-    refute has_element?(view, "#tasks-waiting")
-    # It runs, on page 2: Next is blue, with a dot and words.
+    # The 21st is on page 2: Next is blue, with a dot and words.
     assert has_element?(view, ~s|a#tasks-next[data-tone="running"][aria-label*="running"]|)
     assert has_element?(view, "a#tasks-next .pager-dot")
-
-    # It asks a question: Next turns yellow. The list keeps its order.
-    {:ok, _} = Tasks.request_input(Sessions.get_session(old.id), "Which branch?")
-    assert shown(view) == tasks |> Enum.take(20) |> ids()
     refute has_element?(view, "#tasks-waiting")
+
+    view |> element("a#tasks-next") |> render_click()
+    assert_patch(view, ~p"/?page=2")
+    refute has_element?(view, ~s|a#tasks-next[data-tone]|)
+    assert has_element?(view, ~s|a#tasks-previous[data-tone="running"]|)
+  end
+
+  test "a task that waits on another page turns Next yellow, and yellow beats blue",
+       %{conn: conn} do
+    for n <- 1..20, do: running("busy #{n}")
+    old = running("old")
+    {:ok, view, _html} = live(conn, ~p"/")
+    assert has_element?(view, ~s|a#tasks-next[data-tone="running"]|)
+
+    # It asks a question: it moves to Paused, after every Active task, and
+    # Next turns yellow. The first page keeps its tasks.
+    {:ok, _} = Tasks.request_input(Sessions.get_session(old.id), "Which branch?")
     assert has_element?(view, "#tasks-attention", "1")
     assert has_element?(view, ~s|a#tasks-next[data-tone="paused"][aria-label*="waiting for you"]|)
     assert has_element?(view, ~s|a#tasks-next[title*="waiting for you"]|)
@@ -181,51 +202,64 @@ defmodule JosephWeb.DashboardPagingTest do
     assert_patch(view, ~p"/?page=2")
     assert has_element?(view, "#task-#{old.id}", "waiting")
     refute has_element?(view, ~s|a#tasks-next[data-tone]|)
-    refute has_element?(view, "#tasks-next .pager-dot")
+    assert has_element?(view, "h3#tasks-group-paused")
 
-    # Page 1 is behind: its tasks are cancelled, which is neither colour.
-    refute has_element?(view, ~s|a#tasks-previous[data-tone]|)
-
+    # Answered, it runs again and Next is blue.
     {:ok, _} = Sessions.set_status(old.id, "running")
     {:ok, view, _html} = live(conn, ~p"/")
     assert has_element?(view, ~s|a#tasks-next[data-tone="running"]|)
   end
 
   test "on a middle page both buttons show what lies that way", %{conn: conn} do
-    tasks = tasks(45)
-    first = List.first(tasks)
-    last = List.last(tasks)
-    cancel_all_but(tasks, [first, last])
-
-    # Newest first: page 1 holds `first`, page 3 holds `last`.
-    {:ok, _} = Sessions.set_status(first.id, "starting")
-    {:ok, _} = Sessions.set_status(first.id, "running")
-    {:ok, _} = Tasks.request_input(Sessions.get_session(first.id), "Which?")
-    {:ok, _} = Sessions.set_status(last.id, "starting")
-    {:ok, _} = Sessions.set_status(last.id, "running")
+    for n <- 1..5, do: running("busy #{n}")
+    for n <- 1..15, do: waiting("asks #{n}")
+    for n <- 1..20, do: finished("done #{n}")
+    last = finished("last")
+    {:ok, _} = Sessions.cancel(last.id)
 
     {:ok, view, _html} = live(conn, ~p"/?page=2")
+    assert has_element?(view, "#tasks-range", "21 to 40 of 41")
 
+    # Page 1 holds Active and Paused tasks: yellow beats blue.
     assert has_element?(
              view,
              ~s|a#tasks-previous[data-tone="paused"][aria-label*="waiting for you"]|
            )
 
-    assert has_element?(view, ~s|a#tasks-next[data-tone="running"][aria-label*="running"]|)
-
-    # Waiting tasks both ways: yellow both sides, and yellow beats blue.
-    {:ok, _} = Tasks.request_input(Sessions.get_session(last.id), "Which?")
-    assert has_element?(view, ~s|a#tasks-previous[data-tone="paused"]|)
-    assert has_element?(view, ~s|a#tasks-next[data-tone="paused"]|)
-
-    # A finished task is neither colour.
-    {:ok, _} = Sessions.set_status(last.id, "running")
-    {:ok, _} = Sessions.set_status(last.id, "completed")
+    # Page 3 holds a finished task: neither colour.
     refute has_element?(view, ~s|a#tasks-next[data-tone]|)
-    assert has_element?(view, ~s|a#tasks-previous[data-tone="paused"]|)
   end
 
-  test "showing archived tasks is in the address and starts at the first page", %{conn: conn} do
+  test "Previous has its dot after the words and Next before them", %{conn: conn} do
+    # Page 1 and page 3 each hold something that waits: 20 waiting tasks, 20
+    # to separate them (Active ones come first, so they are the middle).
+    for n <- 1..20, do: running("busy #{n}")
+    for n <- 1..21, do: waiting("asks #{n}")
+
+    {:ok, view, _html} = live(conn, ~p"/?page=2")
+    assert has_element?(view, "a#tasks-previous > span.pager-dot:last-child")
+    refute has_element?(view, "a#tasks-previous > span.pager-dot:first-child")
+    assert has_element?(view, "a#tasks-next > span.pager-dot:first-child")
+  end
+
+  test "a queued or starting task is yellow, as on the phone's tasks button", %{conn: conn} do
+    for n <- 1..20, do: running("busy #{n}")
+    old = create_session(%{name: "queued"})
+    {:ok, view, _html} = live(conn, ~p"/")
+    # Queued: the tasks button's dot is pending (yellow), and so is Next.
+    assert has_element?(view, "#tasks-state[data-state=pending]")
+    assert has_element?(view, ~s|a#tasks-next[data-tone="paused"]|)
+
+    {:ok, _} = Sessions.set_status(old.id, "starting")
+    assert has_element?(view, "#tasks-state[data-state=pending]")
+    assert has_element?(view, ~s|a#tasks-next[data-tone="running"]|)
+
+    {:ok, _} = Sessions.set_status(old.id, "running")
+    assert has_element?(view, "#tasks-state[data-state=running]")
+    assert has_element?(view, ~s|a#tasks-next[data-tone="running"]|)
+  end
+
+  test "opening the archived group is in the address and starts at the first page", %{conn: conn} do
     tasks = tasks(22)
     archived = Enum.at(tasks, 5)
     {:ok, _} = Sessions.cancel(archived.id)
@@ -233,15 +267,17 @@ defmodule JosephWeb.DashboardPagingTest do
 
     {:ok, view, _html} = live(conn, ~p"/?page=2")
     assert has_element?(view, "#tasks-range", "21 to 21 of 21")
+    assert has_element?(view, "#tasks-group-archived-toggle[aria-expanded=false]")
+    refute has_element?(view, "#task-#{archived.id}")
 
-    view |> element("#toggle-archived") |> render_click()
-    assert_patch(view, ~p"/?archived=1")
+    view |> element("#tasks-group-archived-toggle") |> render_click()
+    assert_patch(view, ~p"/?expanded=archived")
     assert has_element?(view, "#tasks-range", "1 to 20 of 22")
-    assert has_element?(view, "#task-#{archived.id}", "archived")
 
     view |> element("a#tasks-next") |> render_click()
-    assert_patch(view, ~p"/?page=2&archived=1")
+    assert_patch(view, ~p"/?page=2&expanded=archived")
     assert has_element?(view, "#tasks-range", "21 to 22 of 22")
+    assert has_element?(view, "#task-#{archived.id}", "archived")
   end
 
   test "archiving a task on the page takes it away and brings the next one up", %{conn: conn} do
@@ -254,39 +290,5 @@ defmodule JosephWeb.DashboardPagingTest do
 
     assert shown(view) == tasks |> Enum.drop(1) |> ids()
     assert has_element?(view, "#tasks-range", "1 to 20 of 20")
-  end
-
-  test "Previous has its dot after the words and Next before them", %{conn: conn} do
-    tasks = tasks(45)
-    cancel_all_but(tasks, [List.first(tasks), List.last(tasks)])
-
-    for task <- [List.first(tasks), List.last(tasks)] do
-      {:ok, _} = Sessions.set_status(task.id, "starting")
-      {:ok, _} = Sessions.set_status(task.id, "running")
-      {:ok, _} = Tasks.request_input(Sessions.get_session(task.id), "Which?")
-    end
-
-    {:ok, view, _html} = live(conn, ~p"/?page=2")
-    assert has_element?(view, "a#tasks-previous > span.pager-dot:last-child")
-    refute has_element?(view, "a#tasks-previous > span.pager-dot:first-child")
-    assert has_element?(view, "a#tasks-next > span.pager-dot:first-child")
-  end
-
-  test "a queued or starting task is yellow, as on the phone's tasks button", %{conn: conn} do
-    tasks = tasks(25)
-    old = List.last(tasks)
-    cancel_all_but(tasks, [old])
-    {:ok, view, _html} = live(conn, ~p"/")
-    # Queued: the tasks button's dot is pending (yellow), and so is Next.
-    assert has_element?(view, "#tasks-state[data-state=pending]")
-    assert has_element?(view, ~s|a#tasks-next[data-tone="paused"]|)
-
-    {:ok, _} = Sessions.set_status(old.id, "starting")
-    assert has_element?(view, "#tasks-state[data-state=pending]")
-    assert has_element?(view, ~s|a#tasks-next[data-tone="paused"]|)
-
-    {:ok, _} = Sessions.set_status(old.id, "running")
-    assert has_element?(view, "#tasks-state[data-state=running]")
-    assert has_element?(view, ~s|a#tasks-next[data-tone="running"]|)
   end
 end
