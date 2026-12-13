@@ -364,6 +364,18 @@ past.(day + 400, day, [
    %{projects: ["website"]}}
 ])
 
+# run.sh paging: sixty finished tasks newer than the one that waits for
+# an answer, so that it sits on a later page of the list.
+if System.get_env("SEED_PAGING") do
+  for n <- 1..60 do
+    if rem(n, 15) == 0 do
+      task.("Demo task #{n}", "running", nil, 29 - n * 0.4, nil, %{})
+    else
+      task.("Demo task #{n}", "completed", nil, 29 - n * 0.4, 28.9 - n * 0.4, %{})
+    end
+  end
+end
+
 File.write!(Path.join(run_dir, "ids.env"), """
 COORDINATOR_ID=#{coord_id}
 PRICING_ID=#{pricing}
