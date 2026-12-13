@@ -441,6 +441,7 @@ defmodule Joseph.ProgressWatchTest do
          %{coordinator: coordinator} do
       joseph = Joseph.Coordinator.instructions()
       assert joseph =~ "task_progress_batch or task_no_progress"
+      assert joseph =~ "widget_request, when a task asked for a widget change"
       assert joseph =~ "A task_progress_batch report holds a task's routine notes"
       assert joseph =~ "one short line"
       assert joseph =~ "or nothing if the notes add nothing"
