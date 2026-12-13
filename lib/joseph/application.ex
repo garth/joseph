@@ -15,10 +15,15 @@ defmodule Joseph.Application do
       {DNSCluster, query: Application.get_env(:joseph, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: Joseph.PubSub},
       JosephWeb.Presence,
+      # Masks the history as it is written, so it starts before any
+      # session does. Off in tests, which sweep themselves.
+      Joseph.History.Masker,
       {Registry, keys: :unique, name: Joseph.Terminal.Registry},
       {DynamicSupervisor, name: Joseph.Terminal.Supervisor, strategy: :one_for_one},
       {Registry, keys: :unique, name: Joseph.Dictation.Registry},
       {Task.Supervisor, name: Joseph.Dictation.TaskSupervisor},
+      # The quick guesses at the topics of the user's messages.
+      {Task.Supervisor, name: Joseph.Topics.TaskSupervisor},
       Joseph.Dictation.GPU,
       Joseph.ServerStatus,
       Joseph.Auth.Throttle,
@@ -41,6 +46,7 @@ defmodule Joseph.Application do
         scheduler() ++
         usage() ++
         widget_stale() ++
+        topic_settle() ++
         [JosephWeb.Endpoint]
 
     # The children are independent of one another, so one that stops is
@@ -95,6 +101,15 @@ defmodule Joseph.Application do
     case Application.get_env(:joseph, :widget_stale_check, 60_000) do
       nil -> []
       every -> [{Joseph.Widgets.Stale, every}]
+    end
+  end
+
+  # Messages nothing has filed under a topic are given the default one
+  # this often. Tests settle them themselves.
+  defp topic_settle do
+    case Application.get_env(:joseph, :topic_settle_check, 30_000) do
+      nil -> []
+      every -> [{Joseph.Topics.Settle, every}]
     end
   end
 

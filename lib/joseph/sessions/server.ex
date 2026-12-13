@@ -728,6 +728,7 @@ defmodule Joseph.Sessions.Server do
             idempotency_key: input.idempotency_key
           })
           |> Joseph.Attachments.payload(attrs)
+          |> Joseph.Topics.payload(attrs)
       })
 
     {input, %{state | next_input_seq: input.seq + 1}}
@@ -886,6 +887,8 @@ defmodule Joseph.Sessions.Server do
     if is_binary(text) and String.trim(text) != "" and not Session.closed?(state.session) and
          in_use?(state.session) and not said_enough?(state) do
       tags = Joseph.Projects.tags(state.session, nil)
+      # Its topics are worked out as for a message that names none.
+      {:ok, topics, answers} = Joseph.Topics.for_notify(state.session, nil, tags.tasks)
 
       {_event, state} =
         transact(
@@ -897,7 +900,9 @@ defmodule Joseph.Sessions.Server do
               message: text,
               source: "reply",
               projects: tags.projects,
-              tasks: tags.tasks
+              tasks: tags.tasks,
+              topics: topics,
+              answers: answers
             }
           })
         )
@@ -2401,6 +2406,10 @@ defmodule Joseph.Sessions.Server do
 
   defp insert_event!(state, attrs) do
     event = state.session.id |> Event.changeset(state.next_seq, attrs) |> Repo.insert!()
+
+    # The topics a message of Joseph's conversation is filed under are
+    # written with the event that files it (see `Joseph.Topics`).
+    if state.session.kind == "coordinator", do: Joseph.Topics.project(event)
 
     {event,
      %{

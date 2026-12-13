@@ -4,6 +4,7 @@ defmodule JosephWeb.HistoryLiveTest do
   import Phoenix.LiveViewTest
 
   alias Joseph.Coordinator
+  alias Joseph.History.Masks
   alias Joseph.Reactions
   alias Joseph.Sessions
   alias Joseph.Tasks
@@ -352,6 +353,8 @@ defmodule JosephWeb.HistoryLiveTest do
     tell("Check the photo backup")
     second = reset()
     hit = say(second, "The photo backup ran at 04:10.")
+    # The page searches the masked copies, which the masker makes.
+    Masks.sweep()
 
     {:ok, view, _html} = live(conn, ~p"/history")
 
@@ -385,6 +388,7 @@ defmodule JosephWeb.HistoryLiveTest do
     for n <- 1..10, do: say(first, "Hay #{n}")
     second = reset()
     for n <- 1..10, do: say(second, "Hay #{n}")
+    Masks.sweep()
 
     Application.put_env(:joseph, :history_scan_events, 5)
     on_exit(fn -> Application.delete_env(:joseph, :history_scan_events) end)
@@ -429,6 +433,7 @@ defmodule JosephWeb.HistoryLiveTest do
       payload: %{"message" => "needle written late"}
     })
 
+    Masks.sweep()
     {:ok, view, _html} = live(conn, ~p"/history?q=needle")
     assert has_element?(view, "#history-search-misplaced", "conversation 1")
     assert has_element?(view, "#history-search-partial", "to see its messages in order")
@@ -462,6 +467,7 @@ defmodule JosephWeb.HistoryLiveTest do
     Application.put_env(:joseph, :history_scan_events, budget)
     on_exit(fn -> Application.delete_env(:joseph, :history_scan_events) end)
 
+    Masks.sweep()
     {:ok, view, _html} = live(conn, ~p"/history?q=needle")
     assert has_element?(view, "#history-search-partial", "The search stopped")
     assert has_element?(view, "#history-search-partial", "to go further back")

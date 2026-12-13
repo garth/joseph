@@ -122,7 +122,7 @@ defmodule Joseph.Harness.Copilot.Catalogue do
   def reason({:error, {kind, _detail}}) when is_atom(kind), do: inspect(kind)
 
   def reason({:ok, [{:error, message}]}) when is_binary(message) do
-    masked = message |> Joseph.Transcript.redact() |> String.slice(0, 200)
+    masked = message |> Joseph.Secrets.masked() |> String.slice(0, 200)
     "the server said: " <> inspect(masked)
   end
 
