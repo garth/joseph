@@ -112,7 +112,7 @@ defmodule Joseph.Sessions do
   named workspace, whatever the case. `newer_than: session` keeps the
   sessions that the order given lists before it, so that counting them
   says where it stands. `order: :newest` lists
-  the newest first, and `order: :grouped` the active ones, then the paused
+  the newest first, and `order: :grouped` the active ones, then the queued, the paused
   and then the finished (see `group/1`), each group newest first. `:limit` and `:offset` take one page of the list, which
   the database cuts out, so a long list is never read whole.
   """
@@ -141,30 +141,35 @@ defmodule Joseph.Sessions do
   @doc """
   The group a session is in when the list is grouped by status:
 
-    * `:active`, queued, starting or running
+    * `:active`, starting or running
+    * `:queued`, waiting for a place to start
     * `:paused`, waiting for input, idle, or with an `attention` set: it
       waits for someone
     * `:finished`, completed, failed, cancelled or archived
   """
-  def group(%Session{} = session), do: Enum.at([:active, :paused, :finished], group_rank(session))
+  def group(%Session{} = session),
+    do: Enum.at([:active, :queued, :paused, :finished], group_rank(session))
 
   defp group_rank(%Session{status: status})
        when status in ~w(completed failed cancelled archived),
-       do: 2
+       do: 3
 
-  defp group_rank(%Session{status: status}) when status in ~w(waiting_input idle), do: 1
-  defp group_rank(%Session{attention: attention}) when not is_nil(attention), do: 1
+  defp group_rank(%Session{status: status}) when status in ~w(waiting_input idle), do: 2
+  defp group_rank(%Session{attention: attention}) when not is_nil(attention), do: 2
+  defp group_rank(%Session{status: "queued"}), do: 1
   defp group_rank(%Session{}), do: 0
 
-  # The same ranking in SQL, for ordering a list of any length.
+  # The same ranking in SQL, for ordering a list of any length. Keep it in
+  # step with `group_rank/1`.
   defp group_rank_sql do
     dynamic(
       [s],
       fragment(
-        "CASE WHEN ? IN ('completed','failed','cancelled','archived') THEN 2 WHEN ? IN ('waiting_input','idle') OR ? IS NOT NULL THEN 1 ELSE 0 END",
+        "CASE WHEN ? IN ('completed','failed','cancelled','archived') THEN 3 WHEN ? IN ('waiting_input','idle') OR ? IS NOT NULL THEN 2 WHEN ? = 'queued' THEN 1 ELSE 0 END",
         s.status,
         s.status,
-        s.attention
+        s.attention,
+        s.status
       )
     )
   end
@@ -223,6 +228,10 @@ defmodule Joseph.Sessions do
         _none ->
           query
       end
+
+    # Not yet finished: active, queued or paused.
+    query =
+      if opts[:unfinished], do: where(query, ^dynamic(^group_rank_sql() < 3)), else: query
 
     query =
       if opts[:attention],

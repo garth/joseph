@@ -347,10 +347,19 @@ first_past =
      %{projects: ["homelab"]}},
     {3 * day + 190, :user, "Great, thanks!", %{}},
     {3 * day + 120, :joseph, "Should the backup also cover the music folder?",
-     %{projects: ["homelab"], reactions: [%{emoji: "👍", label: "Yes"}, %{emoji: "👎", label: "No"}]}}
+     %{
+       projects: ["homelab"],
+       reactions: [%{emoji: "👍", label: "Yes"}, %{emoji: "👎", label: "No"}]
+     }}
   ])
 
-ev.(first_past, "input_queued", ago.(3 * day + 100), %{body: "{}", reaction: %{message: 6, emoji: "👍", label: "Yes"}}, "user")
+ev.(
+  first_past,
+  "input_queued",
+  ago.(3 * day + 100),
+  %{body: "{}", reaction: %{message: 6, emoji: "👍", label: "Yes"}},
+  "user"
+)
 
 past.(day + 400, day, [
   {day + 390, :user, "What did the photo backup cost in disk space this week?", %{}},
@@ -374,6 +383,48 @@ if System.get_env("SEED_PAGING") do
       task.("Demo task #{n}", "completed", nil, 29 - n * 0.4, 28.9 - n * 0.4, %{})
     end
   end
+end
+
+# run.sh pager: 45 tasks over three pages, with tasks that wait and tasks
+# that run on both sides of the middle page.
+if System.get_env("SEED_PAGER") do
+  states = %{
+    3 => {if(System.get_env("SEED_PAGER") == "blue", do: "running", else: "waiting_input"), %{}},
+    9 => {"running", %{}},
+    27 => {"running", %{}},
+    43 => {if(System.get_env("SEED_PAGER") == "blue", do: "running", else: "waiting_input"), %{}},
+    44 => {"running", %{}}
+  }
+
+  for n <- 1..45 do
+    {status, extra} = Map.get(states, n, {"completed", %{}})
+    start = 10 + n * 0.4
+
+    id =
+      task.(
+        "Pager task #{n}",
+        status,
+        nil,
+        start,
+        (status == "completed" && start - 0.2) || nil,
+        extra
+      )
+
+    # A running task needs an agent in tmux, or the server finds it gone.
+    if status == "running" do
+      File.write!(Path.join(run_dir, "running.txt"), id <> "\n", [:append])
+    end
+  end
+end
+
+# The blue-only picture has no task that waits for the user.
+if System.get_env("SEED_PAGER") == "blue" do
+  import Ecto.Query
+
+  Repo.update_all(
+    from(s in Session, where: not like(s.name, "Pager task%") and s.kind == "worker"),
+    set: [status: "completed", attention: nil]
+  )
 end
 
 File.write!(Path.join(run_dir, "ids.env"), """
@@ -443,20 +494,38 @@ usage = fn harness, source, observed, windows, extra ->
   )
 end
 
-usage.("claude-code", "usage_api", 6, [
-  {"model:fable:10080", "Fable weekly", 10_080, 82.0, 76 * 60},
-  {"model:opus:10080", "Opus weekly", 10_080, 23.0, 76 * 60}
-], %{account: "demo-claude", plan: "Max 20x"})
+usage.(
+  "claude-code",
+  "usage_api",
+  6,
+  [
+    {"model:fable:10080", "Fable weekly", 10_080, 82.0, 76 * 60},
+    {"model:opus:10080", "Opus weekly", 10_080, 23.0, 76 * 60}
+  ],
+  %{account: "demo-claude", plan: "Max 20x"}
+)
 
-usage.("claude-code", "status_line", 1, [
-  {"five_hour", "5-hour", 300, 34.0, 130},
-  {"seven_day", "Weekly", 10_080, 58.0, 76 * 60}
-], %{})
+usage.(
+  "claude-code",
+  "status_line",
+  1,
+  [
+    {"five_hour", "5-hour", 300, 34.0, 130},
+    {"seven_day", "Weekly", 10_080, 58.0, 76 * 60}
+  ],
+  %{}
+)
 
-usage.("codex", "app_server", 3, [
-  {"five_hour", "5-hour", 300, 12.0, 241},
-  {"seven_day", "Weekly", 10_080, 47.0, 97 * 60}
-], %{account: "demo-codex", plan: "Plus", allowed: true})
+usage.(
+  "codex",
+  "app_server",
+  3,
+  [
+    {"five_hour", "5-hour", 300, 12.0, 241},
+    {"seven_day", "Weekly", 10_080, 47.0, 97 * 60}
+  ],
+  %{account: "demo-codex", plan: "Plus", allowed: true}
+)
 
 # Widgets, as Joseph would have made them: a fitness tracker, a fortnight of
 # calories, the website's CI and a countdown. The figures are invented.
@@ -580,7 +649,9 @@ eaten = [2210, 2450, 1980, 2290, 2105, 2600, 2380, 2190, 2050, 2320, 2240, 1960,
   Widgets.set_data("calories-fortnight", %{"aim" => 2300},
     series: %{
       "daily" =>
-        eaten |> Enum.with_index() |> Enum.map(fn {v, i} -> %{"t" => day_start.(13 - i), "v" => v} end)
+        eaten
+        |> Enum.with_index()
+        |> Enum.map(fn {v, i} -> %{"t" => day_start.(13 - i), "v" => v} end)
     },
     by: "schedule fitness-refresh"
   )
@@ -745,7 +816,8 @@ if System.get_env("WIDGETS_CHARTS") do
     for d <- 13..0//-1,
         d != 5,
         {hour, base} <- [{8, 420}, {13, 640}, {19, 760}, {21, 180}],
-        at = now |> DateTime.to_date() |> Date.add(-d) |> NaiveDateTime.new!(Time.new!(hour, 15, 0)),
+        at =
+          now |> DateTime.to_date() |> Date.add(-d) |> NaiveDateTime.new!(Time.new!(hour, 15, 0)),
         [utc | _] = Joseph.Schedules.Zone.instants(at, "Europe/London"),
         DateTime.compare(utc, now) == :lt do
       %{"t" => DateTime.to_iso8601(utc), "v" => base + round(:math.sin(d * 1.7 + hour) * 120)}
@@ -790,12 +862,19 @@ if System.get_env("WIDGETS_CHARTS") do
 
   night = fn base, spread, phase ->
     for d <- 20..0//-1,
-        do: %{"t" => day_start.(d), "v" => Float.round(base + :math.sin(d * 0.9 + phase) * spread, 1)}
+        do: %{
+          "t" => day_start.(d),
+          "v" => Float.round(base + :math.sin(d * 0.9 + phase) * spread, 1)
+        }
   end
 
   {:ok, _} =
     Widgets.set_data("sleep", %{},
-      series: %{"deep" => night.(1.4, 0.3, 0), "rem" => night.(1.7, 0.35, 1), "light" => night.(3.9, 0.5, 2)},
+      series: %{
+        "deep" => night.(1.4, 0.3, 0),
+        "rem" => night.(1.7, 0.35, 1),
+        "light" => night.(3.9, 0.5, 2)
+      },
       by: "schedule sleep-refresh"
     )
 end
@@ -811,7 +890,11 @@ if System.get_env("WIDGETS_IMAGES") do
     rows =
       for y <- 0..(height - 1), into: <<>> do
         <<0>> <>
-          for(x <- 0..(width - 1), into: <<>>, do: (fn {r, g, b} -> <<r, g, b>> end).(pixel.(x, y)))
+          for(
+            x <- 0..(width - 1),
+            into: <<>>,
+            do: (fn {r, g, b} -> <<r, g, b>> end).(pixel.(x, y))
+          )
       end
 
     <<0x89, "PNG\r\n", 0x1A, "\n">> <>
