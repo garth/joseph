@@ -17,13 +17,27 @@
 //
 // As with the image viewer, the dialog is a native modal one in an element
 // with phx-update="ignore". It closes by its button, by Escape, by a click
-// on the dimmed page beside it and by the browser (a phone's back gesture),
-// and the focus goes back to the link that opened it. The browser history
-// is left alone, as the image viewer leaves it. Escape is taken before
-// LiveView hears of it, and while the image viewer is open over this one
-// the keys are that viewer's.
+// on the dimmed page beside it, by the browser (a phone's back gesture)
+// and by the Android app's Back button (viewers.js), and the focus goes
+// back to the link that opened it. The browser history is left alone, as
+// the image viewer leaves it. Escape is taken before LiveView hears of
+// it, and while the image viewer is open over this one the keys are that
+// viewer's.
+
+import {viewers} from "./viewers.js"
 
 const DOCUMENT_LINKS = "a.file-markdown"
+
+// A part of an address, decoded, or as it stands when it cannot be: a
+// browser keeps a % that begins no escape (100%.md), and
+// decodeURIComponent throws on it.
+export function safeDecode(text) {
+  try {
+    return decodeURIComponent(text)
+  } catch (_error) {
+    return text
+  }
+}
 
 // The address the rendered document comes from, for the address of the
 // file (`/files/<session id>/<path>`), or null for anything else.
@@ -39,7 +53,7 @@ export function documentAddress(href, base) {
   if (!match || !/\.(md|markdown)$/i.test(match[2])) return null
   return {
     address: `/documents/${match[1]}/${match[2]}`,
-    anchor: url.hash.length > 1 ? decodeURIComponent(url.hash.slice(1)) : null,
+    anchor: url.hash.length > 1 ? safeDecode(url.hash.slice(1)) : null,
   }
 }
 
@@ -73,6 +87,29 @@ export function failureMessage(status, body) {
 
 // The focusable controls of the dialog, in order, for the Tab trap.
 const FOCUSABLE = "a[href], button:not([disabled]), [tabindex]:not([tabindex='-1'])"
+
+// Bits of Node.compareDocumentPosition.
+const PRECEDING = 2
+const FOLLOWING = 4
+
+// Where Tab, or Shift+Tab with `backwards`, takes the focus from `active`,
+// going round `stops`, the dialog's controls in document order. The focus
+// may be on something that is not a stop, such as a heading the viewer
+// moved to: Tab then goes to the first stop after it in the document, and
+// past the last one back to the first.
+export function nextStop(stops, active, backwards) {
+  if (stops.length === 0) return null
+  const at = stops.indexOf(active)
+  if (at !== -1) return stops[(at + (backwards ? stops.length - 1 : 1)) % stops.length]
+  if (active && typeof active.compareDocumentPosition === "function") {
+    if (backwards) {
+      const before = stops.filter(stop => active.compareDocumentPosition(stop) & PRECEDING)
+      return before.length > 0 ? before[before.length - 1] : stops[stops.length - 1]
+    }
+    return stops.find(stop => active.compareDocumentPosition(stop) & FOLLOWING) || stops[0]
+  }
+  return backwards ? stops[stops.length - 1] : stops[0]
+}
 
 export const MarkdownViewer = {
   mounted() {
@@ -127,7 +164,7 @@ export const MarkdownViewer = {
 
     const load = async (link, target) => {
       reset()
-      const fileName = decodeURIComponent(link.pathname.split("/").pop() || "")
+      const fileName = safeDecode(link.pathname.split("/").pop() || "")
       title.textContent = fileName || "Document"
       name.hidden = true
       raw.href = link.pathname
@@ -179,6 +216,7 @@ export const MarkdownViewer = {
       if (!dialog.open) {
         this.opener = link
         dialog.showModal()
+        viewers.opened(this.viewer)
       }
       // A link in the document is about to go with it.
       scroll.focus({preventScroll: true})
@@ -191,6 +229,7 @@ export const MarkdownViewer = {
     const closed = () => {
       const opener = this.opener
       this.opener = null
+      viewers.closed(this.viewer)
       reset()
       if (opener && opener.isConnected) opener.focus({preventScroll: true})
     }
@@ -198,6 +237,7 @@ export const MarkdownViewer = {
       dialog.close()
       closed()
     }
+    this.viewer = {close}
 
     // The image viewer may be open over this one, from a picture in the
     // document; then the keys are its own.
@@ -213,15 +253,17 @@ export const MarkdownViewer = {
         close()
       } else if (event.key === "Tab") {
         // The browser lets Tab leave a modal dialog for its own toolbar.
-        // Here it goes round the dialog's controls and the document's links.
+        // Here it goes round the dialog's controls and the document's
+        // links, from wherever the focus is: a heading the viewer moved to
+        // is not a stop itself, and may come after the last one.
         const stops = [...dialog.querySelectorAll(FOCUSABLE)].filter(
           element => !element.closest("[hidden]") && element.getClientRects().length > 0,
         )
-        if (stops.length === 0) return
-        const edge = event.shiftKey ? stops[0] : stops[stops.length - 1]
-        if (document.activeElement !== edge && dialog.contains(document.activeElement)) return
+        const active = dialog.contains(document.activeElement) ? document.activeElement : null
+        const next = nextStop(stops, active, event.shiftKey)
+        if (!next) return
         event.preventDefault()
-        stops[event.shiftKey ? stops.length - 1 : 0].focus()
+        next.focus()
       }
     }
     window.addEventListener("keydown", this.keys, true)
@@ -244,7 +286,7 @@ export const MarkdownViewer = {
       const anchor = event.target.closest("a.doc-anchor")
       if (anchor) {
         event.preventDefault()
-        goTo(decodeURIComponent(anchor.hash.slice(1)))
+        goTo(safeDecode(anchor.hash.slice(1)))
       }
     })
 
@@ -259,5 +301,6 @@ export const MarkdownViewer = {
     window.removeEventListener("keydown", this.keys, true)
     if (this.request) this.request.abort()
     if (this.dialog.open) this.dialog.close()
+    viewers.closed(this.viewer)
   },
 }

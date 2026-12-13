@@ -16,7 +16,7 @@ Garth's answer to the first draft of this plan: "topics do not need to be tracke
 
 A topic is a name inside one conversation, the session of Joseph's in use. A reset starts a new session, so it starts with no topics, and nothing carries over. The picker shows only the topics of the conversation in use. Earlier conversations keep their topics as stored rows, since that is simplest, but nothing shows them yet.
 
-There is no lifecycle: no archiving, no renaming or merging, no sweep. The only limits are sane caps: a name is 1 to 40 characters on one line, a message has three topics at most, and a conversation has 50 at most. A name that `Joseph.Transcript.redact/1` would change is refused, so a token or a password cannot become a topic name. Names are matched without regard to case (`:string.casefold/1`), so "topic filter" and "Topic filter" are one topic, written as it was first written.
+There is no lifecycle: no archiving, no renaming or merging, no sweep. The only limits are sane caps: a name is 1 to 40 characters on one line, a message has three topics at most, and a conversation has 50 at most. A name in which `Joseph.Secrets.secret?/2` finds a secret is refused, so a token or a password cannot become a topic name. Names are matched without regard to case (`:string.casefold/1`), so "topic filter" and "Topic filter" are one topic, written as it was first written.
 
 ## Data
 
@@ -87,7 +87,7 @@ Both arrive after the message is on the screen, the quick check within a few sec
 
 ## Backfill (phase 4, as built; Garth: "only the current conversation needs to be backfilled")
 
-The conversation in use only. A button in the picker, "Sort this conversation into topics", sends Joseph a `topic_backfill` input with the conversation's messages that have no `joseph` or `user` topic, the last 200 at most, each as its `seq`, who wrote it and its first 200 characters, masked with `redact/1`, in batches of 50. Joseph answers with `tag_messages` (seq to topic names), written as `topics_set` events. About 4,000 to 5,000 tokens a batch. Messages naming tasks that have topics are filed from those first, without Joseph.
+The conversation in use only. A button in the picker, "Sort this conversation into topics", sends Joseph a `topic_backfill` input with the conversation's messages that have no `joseph` or `user` topic, the last 200 at most, each as its `seq`, who wrote it and the first 200 characters of its masked copy (`Joseph.History.Masks`; a message not yet masked is sent as `[not yet checked for secrets]`), in batches of 50. Joseph answers with `tag_messages` (seq to topic names), written as `topics_set` events. About 4,000 to 5,000 tokens a batch. Messages naming tasks that have topics are filed from those first, without Joseph.
 
 ## Joseph's instructions
 
@@ -95,13 +95,13 @@ A section beside the one on projects (`Joseph.Coordinator`): a topic is a thread
 
 ## Privacy
 
-Topic names are text the user sees and the server stores, refused when `redact/1` would change them. They are written only by Joseph or the user, never taken from a task's output. The local model's prompt never leaves the machine. Topic names do not go into push notifications.
+Topic names are text the user sees and the server stores, refused when `Joseph.Secrets.secret?/2` finds a secret in them. They are written only by Joseph or the user, never taken from a task's output. The local model's prompt never leaves the machine. Topic names do not go into push notifications.
 
 ## Phases
 
 One pull request each against `master`, stacked while they wait for review.
 
-1. The server side: the migration, `Joseph.Topics` (resolve, caps, redaction check, projection, rebuild, counts, the General fallback after two minutes), `topics` on `notify_user`, `react_to_user` and `start_task`, `answers` on `user_notified`, task topics, `list_topics`, Joseph's instructions, the design spec. Done when a message gets the topics named, or the fallbacks, and always one; the user messages it answers get them too, replacing weaker guesses; caps and the redaction check refuse with clear errors and nothing sent; a closed conversation takes no topics; rebuild gives the same rows; tests for each and `mix precommit` passes.
+1. The server side: the migration, `Joseph.Topics` (resolve, caps, secret check, projection, rebuild, counts, the General fallback after two minutes), `topics` on `notify_user`, `react_to_user` and `start_task`, `answers` on `user_notified`, task topics, `list_topics`, Joseph's instructions, the design spec. Done when a message gets the topics named, or the fallbacks, and always one; the user messages it answers get them too, replacing weaker guesses; caps and the redaction check refuse with clear errors and nothing sent; a closed conversation takes no topics; rebuild gives the same rows; tests for each and `mix precommit` passes.
 2. The picker and the filter, with `view` filing at send and the line telling Joseph the topic in view. Done when choosing a topic shows only its messages, from both sides, through a reload; a message sent in the view appears in it; messages elsewhere count on the button; keyboard and screen reader as above; screenshots in light and dark on desktop and phone.
 3. The drift check, with the word match and the local model. Done when a message Joseph files elsewhere gets the prompt once; the three choices do what they say; Keep here quiets the view; a model that is down or slow (over 5 s) leaves the word match.
 4. Backfill of the conversation in use. Done when the button files only untagged messages, in batches, and nothing outside the conversation in use.

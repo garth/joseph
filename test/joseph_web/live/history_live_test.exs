@@ -4,6 +4,7 @@ defmodule JosephWeb.HistoryLiveTest do
   import Phoenix.LiveViewTest
 
   alias Joseph.Coordinator
+  alias Joseph.History.Masks
   alias Joseph.Reactions
   alias Joseph.Sessions
   alias Joseph.Tasks
@@ -352,6 +353,8 @@ defmodule JosephWeb.HistoryLiveTest do
     tell("Check the photo backup")
     second = reset()
     hit = say(second, "The photo backup ran at 04:10.")
+    # The page searches the masked copies, which the masker makes.
+    Masks.sweep()
 
     {:ok, view, _html} = live(conn, ~p"/history")
 
@@ -385,6 +388,7 @@ defmodule JosephWeb.HistoryLiveTest do
     for n <- 1..10, do: say(first, "Hay #{n}")
     second = reset()
     for n <- 1..10, do: say(second, "Hay #{n}")
+    Masks.sweep()
 
     Application.put_env(:joseph, :history_scan_events, 5)
     on_exit(fn -> Application.delete_env(:joseph, :history_scan_events) end)
@@ -429,10 +433,44 @@ defmodule JosephWeb.HistoryLiveTest do
       payload: %{"message" => "needle written late"}
     })
 
+    Masks.sweep()
     {:ok, view, _html} = live(conn, ~p"/history?q=needle")
     assert has_element?(view, "#history-search-misplaced", "conversation 1")
     assert has_element?(view, "#history-search-partial", "to see its messages in order")
     refute has_element?(view, "#history-search-partial", "The search stopped")
+    assert has_element?(view, "#history-search-in-1")
+  end
+
+  test "a search that stopped at its limit says so, even where it also met a late message", %{
+    conn: conn,
+    session: first
+  } do
+    say(first, "needle in the first")
+    second = reset()
+    say(second, "needle in the second")
+
+    # An older release let the first conversation write after the reset: a
+    # hit, then five messages that are not.
+    for text <- ["needle written late" | Enum.map(1..5, &"Hay #{&1}")] do
+      Joseph.Repo.insert!(%Sessions.Event{
+        session_id: first.id,
+        seq: Joseph.History.last_seq(first.id) + 1,
+        type: "user_notified",
+        sender: "server",
+        payload: %{"message" => text}
+      })
+    end
+
+    # Enough to read the second conversation and the first's late messages,
+    # and the event that ended it, and no further.
+    budget = Joseph.History.last_seq(second.id) + 7
+    Application.put_env(:joseph, :history_scan_events, budget)
+    on_exit(fn -> Application.delete_env(:joseph, :history_scan_events) end)
+
+    Masks.sweep()
+    {:ok, view, _html} = live(conn, ~p"/history?q=needle")
+    assert has_element?(view, "#history-search-partial", "The search stopped")
+    assert has_element?(view, "#history-search-partial", "to go further back")
     assert has_element?(view, "#history-search-in-1")
   end
 

@@ -148,8 +148,7 @@ defmodule JosephWeb.DashboardPagingTest do
     refute has_element?(view, "#task-#{elsewhere.id}")
   end
 
-  test "a task that waits for someone stays in order, and a notice says where it is",
-       %{conn: conn} do
+  test "a task that waits on another page colours the pager, and nothing else", %{conn: conn} do
     tasks = tasks(25)
     old = List.last(tasks)
     {:ok, _} = Sessions.set_status(old.id, "starting")
@@ -157,29 +156,63 @@ defmodule JosephWeb.DashboardPagingTest do
 
     {:ok, view, _html} = live(conn, ~p"/")
     refute has_element?(view, "#tasks-waiting")
+    # It runs, on page 2: Next is blue, with a dot and words.
+    assert has_element?(view, ~s|a#tasks-next[data-tone="running"][aria-label*="running"]|)
+    assert has_element?(view, "a#tasks-next .pager-dot")
 
-    # It is on the second page: the first one keeps its tasks in order and
-    # a notice says how many need the user, what for and where.
+    # It asks a question: Next turns yellow. The list keeps its order.
     {:ok, _} = Tasks.request_input(Sessions.get_session(old.id), "Which branch?")
     assert shown(view) == tasks |> Enum.take(20) |> ids()
-    refute has_element?(view, "#task-#{old.id}")
+    refute has_element?(view, "#tasks-waiting")
     assert has_element?(view, "#tasks-attention", "1")
-    assert has_element?(view, "#tasks-waiting-title", "1 task needs you, on page 2")
-    assert has_element?(view, "#tasks-waiting-kinds", "1 asking a question")
-    # The only "Page n of m" is the pager's.
-    refute has_element?(view, "#tasks-waiting", "Page 1 of")
-    assert has_element?(view, "#tasks-pager", "Page 1 of 2")
+    assert has_element?(view, ~s|a#tasks-next[data-tone="paused"][aria-label*="waiting for you"]|)
+    assert has_element?(view, ~s|a#tasks-next[title*="waiting for you"]|)
 
-    view |> element("a#tasks-waiting-go") |> render_click()
+    view |> element("a#tasks-next") |> render_click()
     assert_patch(view, ~p"/?page=2")
     assert has_element?(view, "#task-#{old.id}", "waiting")
-    refute has_element?(view, "#tasks-waiting")
+    refute has_element?(view, ~s|a#tasks-next[data-tone]|)
+    refute has_element?(view, "#tasks-next .pager-dot")
 
-    view |> element("a#tasks-previous") |> render_click()
-    assert has_element?(view, "#tasks-waiting")
+    # Page 1 is behind: its tasks are queued, which is neither colour.
+    refute has_element?(view, ~s|a#tasks-previous[data-tone]|)
 
     {:ok, _} = Sessions.set_status(old.id, "running")
-    refute has_element?(view, "#tasks-waiting")
+    {:ok, view, _html} = live(conn, ~p"/")
+    assert has_element?(view, ~s|a#tasks-next[data-tone="running"]|)
+  end
+
+  test "on a middle page both buttons show what lies that way", %{conn: conn} do
+    tasks = tasks(45)
+    first = List.first(tasks)
+    last = List.last(tasks)
+
+    # Newest first: page 1 holds `first`, page 3 holds `last`.
+    {:ok, _} = Sessions.set_status(first.id, "starting")
+    {:ok, _} = Sessions.set_status(first.id, "running")
+    {:ok, _} = Tasks.request_input(Sessions.get_session(first.id), "Which?")
+    {:ok, _} = Sessions.set_status(last.id, "starting")
+    {:ok, _} = Sessions.set_status(last.id, "running")
+
+    {:ok, view, _html} = live(conn, ~p"/?page=2")
+
+    assert has_element?(
+             view,
+             ~s|a#tasks-previous[data-tone="paused"][aria-label*="waiting for you"]|
+           )
+
+    assert has_element?(view, ~s|a#tasks-next[data-tone="running"][aria-label*="running"]|)
+
+    # Waiting tasks both ways: yellow both sides, and yellow beats blue.
+    {:ok, _} = Tasks.request_input(Sessions.get_session(last.id), "Which?")
+    assert has_element?(view, ~s|a#tasks-previous[data-tone="paused"]|)
+    assert has_element?(view, ~s|a#tasks-next[data-tone="paused"]|)
+
+    # A finished task is neither colour, and nor is a queued one.
+    {:ok, _} = Sessions.set_status(last.id, "running")
+    {:ok, _} = Sessions.set_status(last.id, "completed")
+    refute has_element?(view, ~s|a#tasks-next[data-tone]|)
+    assert has_element?(view, ~s|a#tasks-previous[data-tone="paused"]|)
   end
 
   test "showing archived tasks is in the address and starts at the first page", %{conn: conn} do

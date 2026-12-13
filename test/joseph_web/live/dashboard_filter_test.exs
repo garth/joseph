@@ -278,7 +278,7 @@ defmodule JosephWeb.DashboardFilterTest do
     assert_patch(view, ~p"/?page=2")
   end
 
-  test "a task that waits on another page is not hoisted, and a link goes to it",
+  test "a task that waits on another page is not hoisted, and the pager says so",
        %{conn: conn, coordinator: coordinator} do
     waiting = create_session(%{name: "needs you"})
     for n <- 1..20, do: create_session(%{name: "task #{n}"})
@@ -287,11 +287,10 @@ defmodule JosephWeb.DashboardFilterTest do
 
     {:ok, view, _html} = live(conn, ~p"/")
     refute has_element?(view, "#task-#{waiting.id}")
-    assert has_element?(view, "#tasks-waiting-title", "1 task needs you, on page 2")
+    assert has_element?(view, ~s|#tasks-next[data-tone="paused"]|)
 
-    view |> element("#tasks-waiting-go") |> render_click()
+    view |> element("#tasks-next") |> render_click()
     assert_patch(view, ~p"/?page=2")
-    refute has_element?(view, "#tasks-waiting")
 
     view |> element("#task-#{waiting.id}-link") |> render_click()
     assert_patch(view, ~p"/?page=2&task=#{waiting.id}")

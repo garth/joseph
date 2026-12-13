@@ -10,13 +10,17 @@ defmodule Joseph.Topics.Backfill do
   that name a task with topics take that task's topics at once. The rest
   go to Joseph in batches of `batch_size/0`, each a `topic_backfill`
   input from the server with each message's `seq`, who wrote it and the
-  start of its text, masked by `Joseph.Transcript.redact/1`. Joseph files
+  start of its text, taken from the message's masked copy
+  (`Joseph.History.Masks.swap/1`, masked whole before it is cut). A
+  message with no current copy goes as `Joseph.History.Masks.pending/0`,
+  never as written. Joseph files
   them with its `tag_messages` tool (`tag/2`), which takes only messages
   of the caller's own conversation that nothing stronger has filed.
   """
 
   import Ecto.Query
 
+  alias Joseph.History.Masks
   alias Joseph.Repo
   alias Joseph.Sessions
   alias Joseph.Sessions.{Event, Session}
@@ -115,7 +119,7 @@ defmodule Joseph.Topics.Backfill do
         of: count,
         topics: id |> Topics.list() |> Enum.map(& &1.name),
         messages:
-          for e <- batch do
+          for e <- Masks.swap(batch) do
             %{seq: e.seq, from: author(e), text: excerpt(e)}
           end,
         message:
@@ -133,9 +137,9 @@ defmodule Joseph.Topics.Backfill do
   defp author(%Event{type: "user_notified"}), do: "joseph"
   defp author(_event), do: "user"
 
+  # `payload` is the masked copy's (`body/4` swaps the batch first).
   defp excerpt(%Event{payload: payload}) do
     (payload["message"] || payload["text"] || payload["body"] || "")
-    |> Joseph.Transcript.redact()
     |> String.slice(0, @excerpt)
   end
 
