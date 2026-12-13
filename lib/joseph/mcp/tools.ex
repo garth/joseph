@@ -569,7 +569,9 @@ defmodule Joseph.MCP.Tools do
               "Requests to change widgets, each as request_widget_change takes it, such as " <>
                 "the figures a brief asks you to give a widget. Each is checked now: a " <>
                 "problem with any of them refuses the call, naming it, and nothing is " <>
-                "completed. Joseph gets them with your report and decides. At most 10."
+                "completed. Joseph gets them with your report and decides, except data for a " <>
+                "widget fed by the schedule that started you, which is applied at once. At " <>
+                "most 10."
           }
         },
         required: ["outcome"]

@@ -710,11 +710,25 @@ defmodule Joseph.Tasks do
 
   # The widget requests the task made in `complete_task`, which had no
   # report of their own, go to Joseph with the report that ends it: their
-  # ids and summaries, never their data (`Joseph.Widgets.Requests`).
+  # ids and summaries, never their data (`Joseph.Widgets.Requests`). So
+  # does what it wrote as a widget's feeder, which Joseph has not been
+  # told of.
   defp widget_requests(payload, caller) do
-    case Requests.for_report(caller.id) do
-      [] -> payload
-      requests -> Map.put(payload, :widget_requests, requests)
+    payload =
+      case Requests.for_report(caller.id) do
+        [] -> payload
+        requests -> Map.put(payload, :widget_requests, requests)
+      end
+
+    case Requests.applied_for_report(caller.id) do
+      {[], _more} ->
+        payload
+
+      {applied, 0} ->
+        Map.put(payload, :widgets_applied, applied)
+
+      {applied, more} ->
+        Map.merge(payload, %{widgets_applied: applied, widgets_applied_more: more})
     end
   end
 
