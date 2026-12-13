@@ -99,6 +99,40 @@ defmodule Joseph.FilesTest do
     assert :error = Files.open(session.id, ["folder", "key"])
   end
 
+  test "a hard link is neither listed nor served", %{session: session, dir: dir} do
+    # Beside the files location, so on the same file system.
+    secret =
+      Path.join(
+        Path.dirname(Joseph.Paths.get(:files)),
+        "joseph-hard-#{System.unique_integer([:positive])}"
+      )
+
+    File.mkdir_p!(secret)
+    File.write!(Path.join(secret, "key"), "private")
+    on_exit(fn -> File.rm_rf!(secret) end)
+
+    File.ln!(Path.join(secret, "key"), Path.join(dir, "notes.md"))
+    assert {:ok, %File.Stat{type: :regular, links: 2}} = File.lstat(Path.join(dir, "notes.md"))
+
+    assert Files.list(session.id) == []
+    assert :error = Files.open(session.id, ["notes.md"])
+
+    # Two names inside the folder are refused as well.
+    File.write!(Path.join(dir, "a.txt"), "a")
+    File.ln!(Path.join(dir, "a.txt"), Path.join(dir, "b.txt"))
+    assert :error = Files.open(session.id, ["a.txt"])
+
+    # A hard link made after the file was looked at is caught on the open file.
+    File.write!(Path.join(dir, "c.txt"), "c")
+
+    link = fn path, modes ->
+      File.ln!(path, Path.join(secret, "c-elsewhere"))
+      :file.open(path, modes)
+    end
+
+    assert :error = Files.open(session.id, ["c.txt"], open: link)
+  end
+
   test "a session folder that is a link is neither listed nor served", %{dir: dir} do
     secret = outside_folder()
     File.rm_rf!(dir)
