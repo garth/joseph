@@ -32,8 +32,10 @@ defmodule JosephWeb.Markdown do
   # that a heading can never take the id of something in the app.
   @anchor "md-"
 
-  # The key of a render's budget in the process dictionary (`within/2`).
+  # The key of a render's budget in the process dictionary (`within/3`).
   @budget {__MODULE__, :budget}
+  # The count of task list items in a render, for their ids.
+  @tasks {__MODULE__, :tasks}
 
   # How much a render may write from the text, in bytes, before it stops.
   # A reference link names its address once and may use it any number of
@@ -43,26 +45,31 @@ defmodule JosephWeb.Markdown do
   # grows with the number of elements, which the size of the text bounds.
   @message_budget 2_000_000
 
+  # How long a render may take, in milliseconds, and how large its heap may
+  # grow, in words. EarmarkParser takes time that grows with the square of
+  # the number of links in one paragraph: two thousand take it seconds, so
+  # a document of a megabyte could keep it busy for minutes.
+  @message_timeout 2_000
+  @render_heap 32 * 1024 * 1024
+
   @doc """
   Renders `text` as HTML, marked safe for a template. A text that would
-  come out too large is shown as it was written.
+  come out too large, or take too long, is shown as it was written.
   """
   def to_html(text) when is_binary(text) do
     rendered =
-      within(@message_budget, fn ->
+      within(@message_budget, @message_timeout, fn ->
         case EarmarkParser.as_ast(text, gfm: true, breaks: true) do
-          {:ok, ast, _messages} -> render(ast, %{})
-          {:error, ast, _messages} -> render(ast, %{})
+          {:ok, ast, _messages} -> render(ast, %{ids: :erlang.phash2(text)})
+          {:error, ast, _messages} -> render(ast, %{ids: :erlang.phash2(text)})
         end
       end)
 
     case rendered do
       {:ok, html} -> {:safe, html}
-      :too_large -> {:safe, ["<p>", escape(text), "</p>"]}
+      # A text the parser cannot take is shown as it is.
+      _too_large_or_failed -> {:safe, ["<p>", escape(text), "</p>"]}
     end
-  rescue
-    # A text the parser cannot take is shown as it is.
-    _error -> {:safe, ["<p>", escape(text), "</p>"]}
   end
 
   def to_html(_text), do: {:safe, ""}
@@ -72,18 +79,20 @@ defmodule JosephWeb.Markdown do
   this server is `path` (`/files/<session id>/<path>`, encoded as in a
   link). Gives `{:ok, %{html: html, title: title}}`, with `title` the text
   of the first heading, or nil when there is none, or `{:error,
-  :too_large}` when the HTML would be over `max_bytes` (four megabytes
-  unless given). The render stops as soon as it is over.
+  :too_large}` when the HTML would be over `:max_bytes` (four megabytes
+  unless given) or the render takes longer than `:timeout` (five seconds).
+  The render stops as soon as it is over either.
 
   A relative link or picture is taken from the document's folder and kept
   only while it stays in the same task's files. A link to a heading of the
   document itself (`#heading`, or the document's own name with one) goes to
   that heading's anchor.
   """
-  def document(text, path, max_bytes \\ 4 * 1024 * 1024)
-      when is_binary(text) and is_binary(path) and is_integer(max_bytes) do
+  def document(text, path, opts \\ []) when is_binary(text) and is_binary(path) do
+    max_bytes = Keyword.get(opts, :max_bytes, 4 * 1024 * 1024)
+
     rendered =
-      within(max_bytes, fn ->
+      within(max_bytes, Keyword.get(opts, :timeout, 5_000), fn ->
         ast =
           case EarmarkParser.as_ast(text, gfm: true, breaks: false) do
             {:ok, ast, _messages} -> ast
@@ -91,39 +100,65 @@ defmodule JosephWeb.Markdown do
           end
 
         {ast, _seen} = anchor_headings(ast, %{})
-        context = %{doc: where(path)}
-        %{html: render(ast, context), title: first_heading(ast)}
+        context = %{doc: where(path), ids: :erlang.phash2(text)}
+        html = render(ast, context)
+        if IO.iodata_length(html) > max_bytes, do: throw({@budget, :spent})
+        %{html: IO.iodata_to_binary(html), title: first_heading(ast)}
       end)
 
-    with {:ok, %{html: html} = document} <- rendered,
-         true <- IO.iodata_length(html) <= max_bytes do
-      {:ok, %{document | html: IO.iodata_to_binary(html)}}
-    else
-      _ -> {:error, :too_large}
-    end
-  rescue
-    _error ->
-      html = IO.iodata_to_binary(["<pre>", escape(text), "</pre>"])
+    case rendered do
+      {:ok, document} ->
+        {:ok, document}
 
-      if byte_size(html) <= max_bytes,
-        do: {:ok, %{html: html, title: nil}},
-        else: {:error, :too_large}
+      :too_large ->
+        {:error, :too_large}
+
+      :failed ->
+        html = IO.iodata_to_binary(["<pre>", escape(text), "</pre>"])
+
+        if byte_size(html) <= max_bytes,
+          do: {:ok, %{html: html, title: nil}},
+          else: {:error, :too_large}
+    end
   end
 
-  # Runs a render with `bytes` to spend on what it writes from the text
-  # (`escape/1` counts it): `{:ok, result}`, or `:too_large` once it is
-  # spent.
-  defp within(bytes, render) do
-    previous = Process.put(@budget, bytes)
+  # Runs a render in a process of its own, with `bytes` to spend on what it
+  # writes from the text (`escape/1` counts it), `timeout` milliseconds and
+  # a heap of `@render_heap` words. Gives `{:ok, result}`, `:too_large`
+  # when it reached a limit, or `:failed` when it raised.
+  defp within(bytes, timeout, render) do
+    {pid, ref} =
+      spawn_monitor(fn ->
+        Process.flag(:max_heap_size, %{size: @render_heap, kill: true, error_logger: false})
+        Process.put(@budget, bytes)
+        Process.put(@tasks, 0)
 
-    try do
-      {:ok, render.()}
-    catch
-      :throw, {@budget, :spent} -> :too_large
+        result =
+          try do
+            {:ok, render.()}
+          catch
+            :throw, {@budget, :spent} -> :too_large
+            kind, _reason when kind in [:error, :exit] -> :failed
+          end
+
+        exit({:rendered, result})
+      end)
+
+    receive do
+      {:DOWN, ^ref, :process, ^pid, reason} -> rendered(reason)
     after
-      if previous == nil, do: Process.delete(@budget), else: Process.put(@budget, previous)
+      timeout ->
+        Process.exit(pid, :kill)
+
+        receive do
+          {:DOWN, ^ref, :process, ^pid, reason} -> rendered(reason)
+        end
     end
   end
+
+  # A render that was killed, by its heap limit or its time, was too large.
+  defp rendered({:rendered, result}), do: result
+  defp rendered(_killed), do: :too_large
 
   # Where a document is: its names, its task's session ID and its folder
   # as a path, for the relative addresses in it.
@@ -149,10 +184,14 @@ defmodule JosephWeb.Markdown do
   defp render({"li", _attrs, children, _meta}, context) do
     case task(children) do
       {done, rest} ->
+        {label, rest} = task_label(rest, context)
+
         [
           ~s(<li class="task"><input type="checkbox" disabled),
-          if(done, do: ~s( checked aria-label="Done"), else: ~s( aria-label="Not done")),
+          if(done, do: " checked", else: ""),
+          label_attribute(label, done),
           "> ",
+          render_label(label, context),
           render(rest, context),
           "</li>"
         ]
@@ -249,6 +288,46 @@ defmodule JosephWeb.Markdown do
   end
 
   defp task(_children), do: nil
+
+  # A task's box is named by the item's words: the paragraph that holds
+  # them in a loose list, or the words and inline elements before any
+  # block in a tight one. They get an id for `aria-labelledby`, made from
+  # a hash of the whole text and the item's place in it. Two items can
+  # share an id only in two copies of the same text, where the words are
+  # the same; and no heading's anchor has a capital letter, so none can
+  # take it.
+  defp task_label([{"p", attrs, children, meta} | rest], context),
+    do: {{:block, task_id(context), {"p", attrs, children, meta}}, rest}
+
+  defp task_label(nodes, context) do
+    {words, rest} = Enum.split_while(nodes, &inline?/1)
+
+    if Enum.all?(words, &(is_binary(&1) and String.trim(&1) == "")),
+      do: {nil, words ++ rest},
+      else: {{:inline, task_id(context), words}, rest}
+  end
+
+  defp inline?(text) when is_binary(text), do: true
+  defp inline?({tag, _attrs, _children, _meta}), do: tag not in @blocks
+  defp inline?(_other), do: false
+
+  defp task_id(context) do
+    count = Process.get(@tasks, 0)
+    Process.put(@tasks, count + 1)
+    "mdTask-#{Map.get(context, :ids, 0)}-#{count}"
+  end
+
+  defp label_attribute(nil, true), do: ~s( aria-label="Done")
+  defp label_attribute(nil, false), do: ~s( aria-label="Not done")
+  defp label_attribute({_kind, id, _nodes}, _done), do: [~s( aria-labelledby="), id, ~s(")]
+
+  defp render_label(nil, _context), do: []
+
+  defp render_label({:inline, id, words}, context),
+    do: [~s(<span id="), id, ~s(">), render(words, context), "</span>"]
+
+  defp render_label({:block, id, {"p", _attrs, children, _meta}}, context),
+    do: [~s(<p id="), id, ~s(">), render(children, context), "</p>"]
 
   defp external_link(href, inner) do
     [
