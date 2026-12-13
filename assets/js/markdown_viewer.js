@@ -17,11 +17,14 @@
 //
 // As with the image viewer, the dialog is a native modal one in an element
 // with phx-update="ignore". It closes by its button, by Escape, by a click
-// on the dimmed page beside it and by the browser (a phone's back gesture),
-// and the focus goes back to the link that opened it. The browser history
-// is left alone, as the image viewer leaves it. Escape is taken before
-// LiveView hears of it, and while the image viewer is open over this one
-// the keys are that viewer's.
+// on the dimmed page beside it, by the browser (a phone's back gesture)
+// and by the Android app's Back button (viewers.js), and the focus goes
+// back to the link that opened it. The browser history is left alone, as
+// the image viewer leaves it. Escape is taken before LiveView hears of
+// it, and while the image viewer is open over this one the keys are that
+// viewer's.
+
+import {viewers} from "./viewers.js"
 
 const DOCUMENT_LINKS = "a.file-markdown"
 
@@ -213,6 +216,7 @@ export const MarkdownViewer = {
       if (!dialog.open) {
         this.opener = link
         dialog.showModal()
+        viewers.opened(this.viewer)
       }
       // A link in the document is about to go with it.
       scroll.focus({preventScroll: true})
@@ -225,6 +229,7 @@ export const MarkdownViewer = {
     const closed = () => {
       const opener = this.opener
       this.opener = null
+      viewers.closed(this.viewer)
       reset()
       if (opener && opener.isConnected) opener.focus({preventScroll: true})
     }
@@ -232,6 +237,7 @@ export const MarkdownViewer = {
       dialog.close()
       closed()
     }
+    this.viewer = {close}
 
     // The image viewer may be open over this one, from a picture in the
     // document; then the keys are its own.
@@ -295,5 +301,6 @@ export const MarkdownViewer = {
     window.removeEventListener("keydown", this.keys, true)
     if (this.request) this.request.abort()
     if (this.dialog.open) this.dialog.close()
+    viewers.closed(this.viewer)
   },
 }
