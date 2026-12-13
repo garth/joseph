@@ -37,7 +37,7 @@ defmodule JosephWeb.ReactionComponents do
 
   # A button is 44 pixels wide with 4 between buttons, the row is 8 pixels
   # in from the bubble's right edge, and it keeps 12 clear of the left edge
-  # and its project colour. The classes are written out whole for Tailwind.
+  # and its topic colour. The classes are written out whole for Tailwind.
   defp min_width(1), do: "min-w-16"
   defp min_width(2), do: "min-w-28"
   defp min_width(3), do: "min-w-40"
