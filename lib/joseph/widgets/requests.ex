@@ -44,8 +44,8 @@ defmodule Joseph.Widgets.Requests do
   counted from its log in its session's process so that calls made at once
   cannot pass it, `@max_batch` (10) requests in one `complete_task`, and
   `write_interval` (a second) between writes to one widget that come from
-  a task. A request that holds anything `Joseph.Transcript.redact/1`
-  would change is refused, as Joseph's own writes are. A task repeating a
+  a task. A request that holds anything `Joseph.Secrets.secret?/2`
+  objects to is refused, as Joseph's own writes are. A task repeating a
   request (the same `key`, or with no key the same request) gets the first
   one back and nothing new is recorded. Keys are kept only as a hash.
 
@@ -263,7 +263,7 @@ defmodule Joseph.Widgets.Requests do
             )
           ]}}
 
-      Joseph.Transcript.redact(reason) != reason ->
+      Joseph.Secrets.secret?(reason) ->
         {:error, :secret}
 
       String.trim(reason) == "" ->

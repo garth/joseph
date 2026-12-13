@@ -36,7 +36,6 @@ defmodule Joseph.Widgets.Stale do
   alias Joseph.Repo
   alias Joseph.Sessions
   alias Joseph.Sessions.Session
-  alias Joseph.Transcript
   alias Joseph.Widgets
   alias Joseph.Widgets.Widget
 
@@ -111,7 +110,7 @@ defmodule Joseph.Widgets.Stale do
 
   @doc "The report Joseph is sent for a stale widget at `now`."
   def payload(%Widget{} = widget, now) do
-    notes = widget.notes |> to_string() |> Transcript.redact() |> String.slice(0, @max_notes)
+    notes = widget.notes |> to_string() |> Joseph.Secrets.masked() |> String.slice(0, @max_notes)
 
     %{
       type: "widget_stale",
