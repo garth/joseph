@@ -57,7 +57,7 @@ const phone = {
 };
 
 async function shot(name, path, opts = {}, act) {
-  if (only && only !== name) return;
+  if (only && only !== name && !(only === 'paging' && name.startsWith('paging-'))) return;
   const context = await browser.newContext({
     storageState,
     timezoneId: 'Europe/London',
@@ -84,6 +84,55 @@ await shot('dashboard', '/');
 await shot('session', `/sessions/${PRICING_ID}`, {}, page => page.waitForTimeout(2000));
 await shot('schedules', '/schedules');
 await shot('memory', '/memory');
+// The task list on its first page while a task that waits for an answer is
+// on a later one. Taken only when asked for (run.sh paging), which seeds
+// enough tasks.
+if (only === 'paging') {
+  const wide = { viewport: { width: 1440, height: 1000 } };
+  await shot('paging-desktop-light', '/', { ...wide }, async page => {
+    await page.locator('#tasks-scroll').screenshot({ path: join(RAW_DIR, 'paging-list-desktop-light.png') });
+  });
+  await shot('paging-desktop-dark', '/', { ...wide, scheme: 'dark' });
+  const open = async page => {
+    await page.locator('#tasks-open').click();
+    await page.waitForTimeout(1200);
+  };
+  await shot('paging-phone-dark', '/', phone, open);
+  await shot('paging-phone-light', '/', { ...phone, scheme: 'light' }, open);
+  // The list's header at the narrowest width, with the buttons' sizes
+  // checked: every one must be at least 44 pixels square on a touch screen.
+  for (const scheme of ['light', 'dark']) {
+    await shot(`paging-header-320-${scheme}`, '/', { ...phone, viewport: { width: 320, height: 640 }, scheme }, async page => {
+      await open(page);
+      const sizes = await page.evaluate(() =>
+        [...document.querySelectorAll('#tasks-panel header button, #tasks-panel header a, #tasks-close, #toggle-order, #toggle-archived')]
+          .map(el => ({ id: el.id, w: el.offsetWidth, h: el.offsetHeight })));
+      console.log(JSON.stringify(sizes));
+      const small = sizes.filter(b => b.id && (b.w < 44 || b.h < 44));
+      if (small.length) throw new Error('Buttons under 44px: ' + JSON.stringify(small));
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth);
+      if (overflow) throw new Error('The page is wider than 320px');
+    });
+  }
+  // The same list grouped by status.
+  const group = async page => {
+    // The choice is kept for every device, so an earlier shot may have made it.
+    if ((await page.locator('#toggle-order').getAttribute('aria-pressed')) !== 'true')
+      await page.locator('#toggle-order').click();
+    await page.locator('#tasks h3').first().waitFor({ timeout: 5000 });
+    await page.waitForTimeout(500);
+  };
+  await shot('paging-grouped-desktop-light', '/', { ...wide }, group);
+  await shot('paging-grouped-desktop-dark', '/', { ...wide, scheme: 'dark' }, group);
+  await shot('paging-grouped-phone-dark', '/', phone, async page => {
+    await open(page);
+    await group(page);
+  });
+  await shot('paging-grouped-phone-light', '/', { ...phone, scheme: 'light' }, async page => {
+    await open(page);
+    await group(page);
+  });
+}
 await shot('phone', '/', phone);
 await shot('phone-tasks', '/', phone, async page => {
   await page.locator('#tasks-open').click();
@@ -456,7 +505,7 @@ if (only === 'arrange') {
     });
   }
   const textSelectors = [
-    '#widgets-arrange span', '#widgets-head p', '#widgets-arrange-help', '.widget-confirm .glass-btn',
+    '#widgets-arrange span', '#widgets-arrange-help', '.widget-confirm .glass-btn',
     '.widget-tools .glass-btn:not(.glass-btn-icon)', '[id$="-confirm-text"]',
     '.widgets-folded-toggle > span:not(.glass-chip)', '.widgets-folded-row .min-w-0',
     '.widgets-folded-row .glass-btn', '.widget-card h3',
