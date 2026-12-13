@@ -1872,7 +1872,8 @@ defmodule JosephWeb.DashboardLive do
 
   # The events of Joseph's session that can file a message or make, rename
   # or merge a topic.
-  @topic_events ~w(user_notified topics_set reacted_to_user input_queued topic_renamed)
+  @topic_events ~w(user_notified topics_set reacted_to_user input_queued topic_renamed
+                   topics_moved)
 
   # A new session for Joseph replaces the conversation; events of the current one
   # add to it.
@@ -2030,6 +2031,13 @@ defmodule JosephWeb.DashboardLive do
   defp refiled(%{type: "topics_set", payload: payload}) do
     for %{} = filing <- List.wrap(field(payload, "files")),
         seq = filing["seq"] || filing[:seq],
+        is_integer(seq),
+        do: seq
+  end
+
+  defp refiled(%{type: "topics_moved", payload: payload}) do
+    for %{} = move <- List.wrap(field(payload, "moves")),
+        seq = move["seq"] || move[:seq],
         is_integer(seq),
         do: seq
   end
