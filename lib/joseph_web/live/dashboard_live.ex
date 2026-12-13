@@ -329,7 +329,10 @@ defmodule JosephWeb.DashboardLive do
             class="under-top"
           >
             <%!-- On a narrow screen the two buttons are icons only, so that they
-            stay on one line. Their names are in aria-label and title. --%>
+            stay on one line. Their names are in aria-label and title. When
+            the bar is still short of room, the model label gives way before
+            the topic button (shrink-[1000]), so the topic's name stays
+            readable. --%>
             <header class="glass flex min-h-13 items-center gap-1 rounded-2xl py-1.5 pl-4 pr-2">
               <h1 class="sr-only">Conversation with Joseph</h1>
               <.topic_button
@@ -350,7 +353,7 @@ defmodule JosephWeb.DashboardLive do
                 :if={@coordinator && @coordinator.harness}
                 id="coordinator-settings"
                 title={settings_label(@coordinator)}
-                class="ml-1 min-w-0 truncate text-xs text-ink-faint"
+                class="ml-1 min-w-0 shrink-[1000] truncate text-xs text-ink-faint"
               >
                 {short_settings_label(@coordinator)}
               </span>
@@ -993,9 +996,8 @@ defmodule JosephWeb.DashboardLive do
   # status: the topic in view, or All topics, and the count of messages that
   # came meanwhile in other topics. While a task filters the conversation it
   # says so, since the two filters are one or the other. It is the one
-  # control at every width: the multiple-tags icon for All topics (a name
-  # only for screen readers), and the solid tag with the topic's name,
-  # truncated, with a tooltip. The list it opens has All topics to clear
+  # control at every width: the multiple-tags icon with "All topics", and
+  # the solid tag with the topic's name, both truncated, with a tooltip. The list it opens has All topics to clear
   # the filter.
   attr :topic, :map, default: nil
   attr :task, :map, default: nil
@@ -1027,7 +1029,7 @@ defmodule JosephWeb.DashboardLive do
         name={if(@filtered?, do: "hero-tag-solid", else: "app-tags")}
         class="size-4 shrink-0"
       />
-      <span id="topic-picker-current" class={["truncate", !@filtered? && "sr-only"]}>
+      <span id="topic-picker-current" class="truncate">
         {@text}
       </span>
       <span
