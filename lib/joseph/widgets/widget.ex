@@ -18,6 +18,7 @@ defmodule Joseph.Widgets.Widget do
       created: 2026-12-11T19:00:00Z
       modified: 2026-12-11T19:25:00Z
       requested_by: joseph
+      fed_by: calories-refresh
       ---
 
       ```json
@@ -28,6 +29,11 @@ defmodule Joseph.Widgets.Widget do
 
   A value in the front matter is written bare when that is safe and as a
   JSON string otherwise, which YAML reads the same.
+
+  `fed_by`, which only Joseph sets, names the schedule whose tasks may set
+  and append the widget's data without asking Joseph
+  (`Joseph.Widgets.Requests`). It is not part of the spec, so no spec a
+  task sends can carry it.
 
   `data.json` holds `values`, `updated_at`, `updated_by` and `error`.
 
@@ -45,7 +51,7 @@ defmodule Joseph.Widgets.Widget do
   alias Joseph.Widgets.Spec
 
   @spec_keys ~w(title description icon size tz stale_after)
-  @server_keys ~w(version created modified requested_by)
+  @server_keys ~w(version created modified requested_by fed_by)
 
   defstruct [
     :id,
@@ -54,6 +60,7 @@ defmodule Joseph.Widgets.Widget do
     :created,
     :modified,
     :requested_by,
+    :fed_by,
     notes: "",
     values: %{},
     series: %{},
@@ -95,6 +102,7 @@ defmodule Joseph.Widgets.Widget do
   defp front_value(widget, "created"), do: stamp(widget.created)
   defp front_value(widget, "modified"), do: stamp(widget.modified)
   defp front_value(widget, "requested_by"), do: widget.requested_by
+  defp front_value(widget, "fed_by"), do: widget.fed_by
 
   defp stamp(nil), do: nil
   defp stamp(%DateTime{} = at), do: at |> DateTime.truncate(:second) |> DateTime.to_iso8601()
@@ -127,6 +135,7 @@ defmodule Joseph.Widgets.Widget do
          {:ok, json, notes} <- json_block(rest),
          {:ok, fields} <- front_matter(front),
          {:ok, layout} <- decode(json),
+         {:ok, fed_by} <- fed_by(fields["fed_by"]),
          spec = Map.merge(Map.take(fields, @spec_keys), layout),
          {:ok, spec} <- Spec.validate(spec, limits) do
       {:ok,
@@ -137,9 +146,18 @@ defmodule Joseph.Widgets.Widget do
          version: integer(fields["version"]) || 1,
          created: instant(fields["created"]),
          modified: instant(fields["modified"]),
-         requested_by: fields["requested_by"]
+         requested_by: fields["requested_by"],
+         fed_by: fed_by
        }}
     end
+  end
+
+  defp fed_by(nil), do: {:ok, nil}
+
+  defp fed_by(id) do
+    if Joseph.Schedules.Schedule.valid_id?(id),
+      do: {:ok, id},
+      else: {:error, [%{path: "fed_by", message: "fed_by must be a schedule's ID"}]}
   end
 
   defp split(text) do

@@ -1376,6 +1376,55 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
   .widget-tick { background-color: CanvasText; box-shadow: none; }
 }
 
+/* A progress node drawn as a ring or a gauge: the same sections, tones and
+   ticks as the bar, round a dial (an SVG drawn to scale), with the share
+   of max in its middle and the words beside it. A section after the first
+   starts a little way on, so the track shows between two tones; past what
+   the dial can show, its end is drawn in dashes. */
+.widget-dial-node { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.875rem; }
+.widget-dial-node > div:last-child { min-width: 7.5rem; }
+.widget-dial { position: relative; flex: none; width: 5.5rem; }
+.widget-dial-node[data-style="gauge"] .widget-dial { width: 6.75rem; }
+.widget-dial > svg { display: block; width: 100%; height: auto; overflow: visible; }
+.widget-dial-track {
+  fill: none;
+  stroke: color-mix(in oklab, var(--glass-ink) 14%, transparent);
+  stroke-width: 12;
+}
+.widget-dial-fill { fill: none; stroke: var(--glass-accent); stroke-width: 12; }
+.widget-dial-fill[data-tone="ok"]   { stroke: var(--bar-ok); }
+.widget-dial-fill[data-tone="warn"] { stroke: var(--bar-warn); }
+.widget-dial-fill[data-tone="bad"]  { stroke: var(--bar-bad); }
+.widget-dial-fill[data-tone="info"] { stroke: var(--bar-info); }
+.widget-dial-fill[data-clip] { stroke-dasharray: 2.5 2.5; }
+.widget-dial-halo { stroke: var(--glass-solid); stroke-width: 6; stroke-linecap: round; }
+.widget-dial-tick { stroke: var(--glass-ink); stroke-width: 2.5; stroke-linecap: round; }
+.widget-dial-share {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: 1.0625rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.widget-dial-node[data-style="gauge"] .widget-dial-share { inset: 0 0 auto 0; height: 120%; }
+.widget-dial-marks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.125rem 0.75rem;
+  margin-top: 0.25rem;
+  font-size: 0.6875rem;
+  line-height: 1rem;
+}
+.widget-dial-marks > li { display: inline-flex; flex-wrap: wrap; column-gap: 0.25rem; }
+@media (forced-colors: active) {
+  .widget-dial-track { stroke: GrayText; }
+  .widget-dial-fill { stroke: Highlight; }
+  .widget-dial-tick { stroke: CanvasText; }
+  .widget-dial-halo { stroke: Canvas; }
+}
+
 /* Widget charts (JosephWeb.WidgetComponents, JosephWeb.WidgetChart). The
    series take --chart-1 to --chart-6, Catppuccin's blue, peach, green,
    mauve, teal and red, darkened in Latte where needed so that each reaches
@@ -1439,6 +1488,9 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
   stroke-linecap: round;
 }
 .widget-chart-bar { fill: var(--series); }
+/* An area's fill is a tint of its series under the series' line, which
+   carries the contrast; stacked, each band lies on the one below. */
+.widget-chart-area { fill: var(--series); fill-opacity: 0.22; }
 .widget-spark { height: 2rem; }
 .widget-legend {
   display: flex;
@@ -1451,9 +1503,14 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
 .widget-legend > li { display: inline-flex; align-items: center; gap: 0.375rem; }
 .widget-legend i { width: 1rem; border-top: 2.5px solid var(--series); }
 .widget-legend [data-line="dashed"] i { border-top-style: dashed; border-top-width: 2px; }
+.widget-chart[data-kind="area"] .widget-legend i {
+  height: 0.625rem;
+  background-color: color-mix(in oklab, var(--series) 22%, transparent);
+}
+.widget-chart[data-kind="bar"] .widget-legend i { width: 0.625rem; height: 0.625rem; border-top: 0; background-color: var(--series); }
 @media (forced-colors: active) {
   .widget-chart-line, .widget-chart-dots, .widget-chart-ref { stroke: CanvasText; }
-  .widget-chart-bar { fill: CanvasText; }
+  .widget-chart-bar, .widget-chart-area { fill: CanvasText; }
   .widget-legend i { border-top-color: CanvasText; }
 }
 

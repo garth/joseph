@@ -49,6 +49,13 @@ Other settings: `SCREENSHOTS_OUT` writes the WebP files somewhere other than
 `docs/screenshots/`, and `SCREENSHOTS_KEEP=1` keeps the temporary folder,
 with the server's log and the raw PNGs, for a look afterwards.
 
+`run.sh charts` seeds three more widgets (a ring and a gauge, meals logged
+one at a time drawn as daily totals, and nights of sleep as a stacked area)
+and photographs them alone in the overlay, light and dark, on a desktop and a
+phone, as `widgets-charts-*`. Those pictures are not in the README; set
+`SCREENSHOTS_OUT` (and `SCREENSHOTS_KEEP=1` for the PNGs) to put them
+somewhere else.
+
 Three names run checks and not only photographs: `run.sh toggle` taps the
 header's widgets and usage buttons on a desktop and a phone and fails if an
 open panel does not close and stay closed, and `run.sh layout` puts one

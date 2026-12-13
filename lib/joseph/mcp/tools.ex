@@ -561,6 +561,17 @@ defmodule Joseph.MCP.Tools do
                 "record, such as a quirk of its tests or build. One fact to an item, " <>
                 "with why it matters. Joseph decides what to keep in the repository's " <>
                 "memory. Leave it out when there is nothing worth keeping."
+          },
+          widget_requests: %{
+            type: "array",
+            items: Joseph.MCP.WidgetTools.request_schema(),
+            description:
+              "Requests to change widgets, each as request_widget_change takes it, such as " <>
+                "the figures a brief asks you to give a widget. Each is checked now: a " <>
+                "problem with any of them refuses the call, naming it, and nothing is " <>
+                "completed. Joseph gets them with your report and decides, except data for a " <>
+                "widget fed by the schedule that started you, which is applied at once. At " <>
+                "most 10."
           }
         },
         required: ["outcome"]
@@ -795,7 +806,8 @@ defmodule Joseph.MCP.Tools do
       needs_attention: args["needs_attention"] || [],
       pr_url: text(args["pr_url"]),
       unpushed_reason: text(args["unpushed_reason"]),
-      memory_suggestions: suggestions(args["memory_suggestions"])
+      memory_suggestions: suggestions(args["memory_suggestions"]),
+      widget_requests: args["widget_requests"]
     })
   end
 
@@ -980,6 +992,9 @@ defmodule Joseph.MCP.Tools do
   defp input(%Input{} = i), do: Map.take(i, [:seq, :state, :sender, :body, :idempotency_key])
 
   defp message(:not_found), do: "no such task"
+
+  defp message({:widget_requests, _failures} = reason),
+    do: Joseph.MCP.WidgetTools.message(reason)
 
   defp message(:not_yours),
     do: "you may read the log of a task you started, or of one of its tasks, and no other"
