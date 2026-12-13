@@ -1075,6 +1075,55 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
   .usage-panel { border: 1px solid CanvasText; }
 }
 
+/* The topic picker (JosephWeb.DashboardLive): the list the button beside
+   the Joseph icon opens. Like the usage panel it is fixed to the page
+   outside the header, whose glass would clip it. On a wide screen it
+   hangs under the button, where the TopicPicker hook
+   (assets/js/topic_picker.js) puts it with --topics-top and
+   --topics-left; on a phone it is a sheet from the bottom over a scrim
+   (#topic-picker-scrim), clear of the home indicator. */
+.topic-picker {
+  position: fixed;
+  top: var(--topics-top, var(--app-bar-space));
+  left: var(--topics-left, var(--app-gutter-left));
+  width: min(18rem, calc(100vw - var(--app-gutter-left) - var(--app-gutter-right)));
+}
+.topic-option {
+  display: flex;
+  min-height: 2.75rem;
+  align-items: center;
+  gap: 0.625rem;
+  border-radius: 0.75rem;
+  padding: 0 0.75rem;
+  font-size: 0.875rem;
+  color: var(--glass-ink);
+  outline: none;
+}
+.topic-option:hover, .topic-option:focus-visible { background-color: var(--glass-fill-hover); }
+.topic-option:focus-visible { box-shadow: inset 0 0 0 2px var(--glass-accent); }
+.topic-option[aria-selected="true"] { font-weight: 600; color: var(--glass-accent); }
+@media (width < 40rem) {
+  .topic-picker {
+    top: auto;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    width: auto;
+    border-radius: var(--glass-radius-l) var(--glass-radius-l) 0 0;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .topic-picker.flex { animation: glass-rise var(--glass-speed) var(--glass-ease); }
+}
+@media (prefers-reduced-motion: no-preference) and (width < 40rem) {
+  .topic-picker.flex { animation: usage-sheet-rise 240ms var(--glass-ease); }
+}
+@media (forced-colors: active) {
+  .topic-picker { border: 1px solid CanvasText; }
+  .topic-option[aria-selected="true"] { outline: 2px solid Highlight; }
+}
+
 /* The widgets overlay (JosephWeb.WidgetsComponent): like the usage panel,
    a sheet of the thickest glass at the end of <body>, but wide. On a wide
    screen it hangs under the header, centred over the page; on a phone it

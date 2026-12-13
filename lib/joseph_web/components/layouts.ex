@@ -41,6 +41,10 @@ defmodule JosephWeb.Layouts do
     doc: "which page of the menu this is, marked as the current one there"
 
   slot :actions, doc: "a page's own buttons, shown in the header after the settings link"
+
+  slot :beside_home,
+    doc: "what a page shows beside the Joseph icon, such as the dashboard's topic picker"
+
   slot :inner_block, required: true
 
   def app(assigns) do
@@ -87,7 +91,10 @@ defmodule JosephWeb.Layouts do
             id="nav-home"
             aria-label="Joseph, back to conversation"
             aria-current={@page == :home && "page"}
-            class="group mr-auto flex items-center gap-2 rounded-full font-semibold tracking-tight focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary"
+            class={[
+              "group flex shrink-0 items-center gap-2 rounded-full font-semibold tracking-tight focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-primary",
+              @beside_home == [] && "mr-auto"
+            ]}
           >
             <img
               src={~p"/icons/icon.svg"}
@@ -96,6 +103,9 @@ defmodule JosephWeb.Layouts do
             />
             <span class="hidden sm:inline">Joseph</span>
           </.link>
+          <div :if={@beside_home != []} class="mr-auto flex min-w-0 items-center">
+            {render_slot(@beside_home)}
+          </div>
           <%!-- The host's CPU and memory. --%>
           <.live_component module={JosephWeb.ServerStatusComponent} id="server-status" />
           <.link
