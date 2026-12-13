@@ -874,6 +874,25 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
   }
 }
 
+/* The dot on the topic button: messages in other topics, or in none yet,
+   that this page has not shown since the topic was chosen. It is the
+   accent with the same ring as the tasks dot. */
+.topic-unseen-dot {
+  background: var(--glass-accent);
+  box-shadow: 0 0 0 2px light-dark(#ffffff, #1e1e2e);
+  pointer-events: none;
+}
+@media (prefers-contrast: more) {
+  .topic-unseen-dot { box-shadow: 0 0 0 1px light-dark(#ffffff, #11111b), 0 0 0 2.5px var(--glass-rim); }
+}
+@media (forced-colors: active) {
+  .topic-unseen-dot {
+    forced-color-adjust: none;
+    background: CanvasText;
+    box-shadow: 0 0 0 2px Canvas;
+  }
+}
+
 /* A task's card. Beside the conversation it is glass that blurs the
    picture. In the sheet of a narrow screen it sits on the scrim, which
    has blurred the page already, and a phone would pay for every card
