@@ -21,16 +21,34 @@ defmodule JosephWeb.WidgetsComponent do
   says so once when the dot appears. While the overlay is open, a card
   that changed since the look before carries an "Updated" chip.
 
+  The Arrange button in the overlay's header turns on Arrange mode, where
+  each card has buttons to move it up or down, to make it wide (both
+  columns on a wide screen), to
+  hide it and to delete it (after a second press that confirms), and on a
+  desktop a grip to drag it by (the `WidgetsArrange` hook). Hidden and
+  deleted widgets are listed in folded sections at the end, with Show and
+  Restore. Every change goes through `Joseph.Widgets.UserActions`, which
+  writes `layout.json` or `.deleted/`, records it in Joseph's log, and
+  for a delete tells Joseph. After each change the server says what
+  happened in the polite live region `#widgets-status` and tells the hook
+  where the focus goes (`widgets:focus`), because a card that moves is
+  drawn again elsewhere. Each card's "Ask Joseph" button closes the
+  overlay and puts a line that names the widget in the conversation's
+  message box (`widgets:ask`, handled in `assets/js/widgets.js`), which
+  sends nothing by itself.
+
   `on_mount/4`, in the `:device` live_session, subscribes the page to the
-  widgets topic and passes changes on to the component, and opens the
+  widgets topic and passes changes on to the component, passes the
+  device's id on for the record of the user's changes, and opens the
   overlay when the address has `widgets=1`.
   """
 
   use JosephWeb, :live_component
 
   alias Joseph.Widgets
-  alias Joseph.Widgets.Widget
+  alias Joseph.Widgets.{UserActions, Widget}
 
+  import JosephWeb.JosephComponents, only: [elapsed: 1]
   import JosephWeb.WidgetComponents, only: [card: 1]
 
   @id "widgets-menu"
@@ -47,6 +65,12 @@ defmodule JosephWeb.WidgetsComponent do
   def on_mount(:default, params, _session, socket) do
     if connected?(socket) do
       Widgets.subscribe()
+
+      case socket.assigns[:current_device] do
+        %{id: device} -> send_update(__MODULE__, id: @id, device: device)
+        _ -> :ok
+      end
+
       if open_param?(params), do: send_update(__MODULE__, id: @id, open: true)
       {:cont, attach_hook(socket, :widgets_panel, :handle_info, &changed/2)}
     else
@@ -59,6 +83,11 @@ defmodule JosephWeb.WidgetsComponent do
 
   defp changed({:widget_changed, id}, socket) do
     send_update(__MODULE__, id: @id, changed: id)
+    {:halt, socket}
+  end
+
+  defp changed(:widgets_arranged, socket) do
+    send_update(__MODULE__, id: @id, changed: :layout)
     {:halt, socket}
   end
 
@@ -80,7 +109,13 @@ defmodule JosephWeb.WidgetsComponent do
        unseen: false,
        now: DateTime.utc_now(),
        zone: "Etc/UTC",
-       timer: nil
+       timer: nil,
+       device: nil,
+       arranging: false,
+       deleted: [],
+       confirm: nil,
+       sections: MapSet.new(),
+       status: nil
      )}
   end
 
@@ -121,6 +156,210 @@ defmodule JosephWeb.WidgetsComponent do
 
   def handle_event("close", _params, socket), do: {:noreply, close(socket)}
 
+  # Arrange mode ------------------------------------------------------------
+
+  def handle_event("arrange", _params, socket) do
+    {:noreply,
+     socket
+     |> assign(arranging: true, confirm: nil)
+     |> say(
+       "Arrange mode. Move, resize, hide or delete widgets with the buttons on each card. " <>
+         "Changes are saved at once."
+     )}
+  end
+
+  def handle_event("done", _params, socket) do
+    {:noreply, socket |> assign(arranging: false, confirm: nil) |> say("Done arranging.")}
+  end
+
+  def handle_event("move", %{"id" => id, "dir" => dir}, socket) when dir in ["up", "down"] do
+    direction = String.to_existing_atom(dir)
+    before = position(socket.assigns.widgets, id)
+
+    socket =
+      arrange(socket, [{:move, id, direction}], fn socket ->
+        {at, count} = position(socket.assigns.widgets, id)
+
+        text =
+          cond do
+            {at, count} == before and direction == :up -> "#{title(socket, id)} is already first."
+            {at, count} == before -> "#{title(socket, id)} is already last."
+            true -> "#{title(socket, id)} moved #{dir}, now #{at} of #{count}."
+          end
+
+        socket |> say(text) |> focus("#widget-#{id}-#{dir}")
+      end)
+
+    {:noreply, socket}
+  end
+
+  # From the drag hook: the place among the shown widgets, from 0.
+  def handle_event("move_to", %{"id" => id, "index" => index}, socket) when is_integer(index) do
+    socket =
+      arrange(socket, [{:move_to, id, index}], fn socket ->
+        {at, count} = position(socket.assigns.widgets, id)
+
+        socket
+        |> say("#{title(socket, id)} moved, now #{at} of #{count}.")
+        |> focus("#widget-#{id}")
+      end)
+
+    {:noreply, socket}
+  end
+
+  def handle_event("width", %{"id" => id, "width" => width}, socket)
+      when width in ["half", "full"] do
+    socket =
+      arrange(socket, [{:set, id, %{width: width}}], fn socket ->
+        words =
+          if width == "full",
+            do: "now wide, across both columns on a wide screen",
+            else: "now half width on a wide screen"
+
+        socket |> say("#{title(socket, id)} is #{words}.") |> focus("#widget-#{id}-width")
+      end)
+
+    {:noreply, socket}
+  end
+
+  def handle_event("hide", %{"id" => id}, socket) do
+    socket =
+      arrange(socket, [{:set, id, %{hidden: true}}], fn socket ->
+        socket
+        |> say("#{title(socket, id)} hidden. It is listed under Hidden, with Show.")
+        |> focus("#widgets-hidden-toggle")
+      end)
+
+    {:noreply, socket}
+  end
+
+  def handle_event("show", %{"id" => id}, socket) do
+    socket =
+      arrange(socket, [{:set, id, %{hidden: false}}], fn socket ->
+        {at, count} = position(socket.assigns.widgets, id)
+
+        socket
+        |> say("#{title(socket, id)} shown, at #{at} of #{count}.")
+        |> focus("#widget-#{id}")
+      end)
+
+    {:noreply, socket}
+  end
+
+  def handle_event("delete", %{"id" => id}, socket) do
+    {:noreply,
+     socket
+     |> assign(:confirm, id)
+     |> focus("#widget-#{id}-keep")}
+  end
+
+  def handle_event("keep", %{"id" => id}, socket) do
+    {:noreply, socket |> assign(:confirm, nil) |> focus("#widget-#{id}-delete")}
+  end
+
+  def handle_event("confirm_delete", %{"id" => id}, socket) do
+    name = title(socket, id)
+
+    socket =
+      case UserActions.delete(id, socket.assigns.device) do
+        {:ok, _where} ->
+          socket
+          |> assign(:confirm, nil)
+          |> load()
+          |> say("#{name} deleted, and Joseph has been told. Restore it from Deleted.")
+          |> focus("#widgets-deleted-toggle")
+
+        {:error, _reason} ->
+          socket |> assign(:confirm, nil) |> load() |> say("#{name} could not be deleted.")
+      end
+
+    {:noreply, socket}
+  end
+
+  def handle_event("restore", %{"id" => id}, socket) do
+    socket =
+      case UserActions.restore(id, socket.assigns.device) do
+        {:ok, widget} ->
+          name = (widget.spec && widget.spec["title"]) || id
+
+          socket
+          |> load()
+          |> say("#{name} restored.")
+          |> focus("#widget-#{id}")
+
+        {:error, {:exists, _}} ->
+          socket |> load() |> say("A widget #{id} is in use already, so it cannot be restored.")
+
+        {:error, _reason} ->
+          socket |> load() |> say("#{id} could not be restored.")
+      end
+
+    {:noreply, socket}
+  end
+
+  def handle_event("section", %{"section" => section}, socket)
+      when section in ["hidden", "deleted"] do
+    sections = socket.assigns.sections
+
+    sections =
+      if MapSet.member?(sections, section),
+        do: MapSet.delete(sections, section),
+        else: MapSet.put(sections, section)
+
+    {:noreply, assign(socket, :sections, sections)}
+  end
+
+  # "Ask Joseph about this": the overlay closes and the page puts a line
+  # naming the widget in the conversation's message box. Nothing is sent.
+  def handle_event("ask", %{"id" => id}, socket) do
+    text =
+      case title(socket, id) do
+        ^id -> "About the widget `#{id}`: "
+        name -> "About the widget `#{id}` (#{name}): "
+      end
+
+    {:noreply, socket |> close() |> push_event("widgets:ask", %{text: text})}
+  end
+
+  # Applies the user's changes; `after_fun` says what happened and where
+  # the focus goes, once the widgets are read again.
+  defp arrange(socket, changes, after_fun) do
+    case UserActions.arrange(changes, socket.assigns.device) do
+      {:ok, widgets} ->
+        socket |> assign(widgets: widgets, now: DateTime.utc_now()) |> after_fun.()
+
+      {:error, {:not_found, id}} ->
+        socket |> load() |> say("#{id} is no longer there.")
+
+      {:error, {:hidden, id}} ->
+        socket |> load() |> say("#{title(socket, id)} is hidden. Show it first.")
+
+      {:error, _reason} ->
+        socket |> load() |> say("That change could not be saved.")
+    end
+  end
+
+  # Where a shown widget is, counted from 1, and how many are shown.
+  defp position(widgets, id) do
+    shown = Enum.reject(widgets, & &1.hidden)
+    {(Enum.find_index(shown, &(&1.id == id)) || -1) + 1, length(shown)}
+  end
+
+  defp title(socket, id) do
+    case Enum.find(socket.assigns.widgets, &(&1.id == id)) do
+      %Widget{spec: %{"title" => title}} -> title
+      _ -> Enum.find_value(socket.assigns.deleted, id, &(&1.id == id && &1.title)) || id
+    end
+  end
+
+  # The live region is cleared and set in one change, which a screen
+  # reader may not hear when the same words come twice; a counter that is
+  # not read keeps each message apart.
+  defp say(socket, text),
+    do: assign(socket, :status, {text, System.unique_integer([:positive])})
+
+  defp focus(socket, selector), do: push_event(socket, "widgets:focus", %{to: selector})
+
   # A look: the cards that changed since the look before are marked, and
   # the dot goes on every device.
   defp open(socket) do
@@ -139,13 +378,22 @@ defmodule JosephWeb.WidgetsComponent do
     marks = if socket.assigns.open, do: Widgets.mark_seen(), else: socket.assigns.marks
 
     socket
-    |> assign(open: false, widgets: [], timer: nil)
+    |> assign(
+      open: false,
+      widgets: [],
+      deleted: [],
+      timer: nil,
+      arranging: false,
+      confirm: nil,
+      status: nil
+    )
     |> put_marks(marks)
   end
 
   defp load(socket) do
     assign(socket,
       widgets: Widgets.list(),
+      deleted: Widgets.deleted(),
       now: DateTime.utc_now(),
       zone: elem(Joseph.Schedules.Zone.of_user(), 0)
     )
@@ -183,7 +431,16 @@ defmodule JosephWeb.WidgetsComponent do
   def render(assigns) do
     # The dot shows only while the overlay is closed: an open overlay is
     # the news itself.
-    assigns = assign(assigns, :dot, assigns.unseen and not assigns.open)
+    shown = Enum.reject(assigns.widgets, & &1.hidden)
+
+    assigns =
+      assign(assigns,
+        dot: assigns.unseen and not assigns.open,
+        shown: shown,
+        count: length(shown),
+        hidden: Enum.filter(assigns.widgets, & &1.hidden),
+        can_arrange: assigns.widgets != [] or assigns.deleted != []
+      )
 
     ~H"""
     <div
@@ -219,6 +476,7 @@ defmodule JosephWeb.WidgetsComponent do
             aria-labelledby="widgets-title"
             phx-hook="WidgetsPanel"
             data-anchor="widgets-toggle"
+            data-arranging={@arranging && "true"}
             phx-click-away={JS.push("close", target: @myself)}
             class="widgets-panel glass glass-sheet"
           >
@@ -237,9 +495,24 @@ defmodule JosephWeb.WidgetsComponent do
                     Widgets
                   </h2>
                   <p class="text-xs font-medium uppercase tracking-[0.14em] text-ink-muted">
-                    Kept up to date by Joseph
+                    {if @arranging, do: "Arranging", else: "Kept up to date by Joseph"}
                   </p>
                 </div>
+                <button
+                  :if={@can_arrange}
+                  type="button"
+                  id="widgets-arrange"
+                  aria-pressed={to_string(@arranging)}
+                  title={if(@arranging, do: "Finish arranging", else: "Arrange the widgets")}
+                  phx-click={JS.push(if(@arranging, do: "done", else: "arrange"), target: @myself)}
+                  class={["glass-btn", @arranging && "glass-btn-primary"]}
+                >
+                  <.icon
+                    name={if(@arranging, do: "hero-check", else: "hero-arrows-up-down")}
+                    class="size-4"
+                  />
+                  <span>{if @arranging, do: "Done", else: "Arrange"}</span>
+                </button>
                 <button
                   type="button"
                   id="widgets-close"
@@ -251,28 +524,313 @@ defmodule JosephWeb.WidgetsComponent do
                   <.icon name="hero-x-mark" class="size-5" />
                 </button>
               </div>
+              <p id="widgets-status" class="sr-only" role="status" aria-live="polite">
+                <span :if={@status} id={"widgets-status-#{elem(@status, 1)}"}>
+                  {elem(@status, 0)}
+                </span>
+              </p>
             </header>
 
             <div id="widgets-body" class="widgets-body">
+              <p :if={@arranging} id="widgets-arrange-help" class="mb-3 text-sm text-ink-muted">
+                Move, resize, hide or delete widgets with the buttons on each card<span class="widgets-drag-hint">, or drag a card by its grip</span>. Changes are saved at once.
+              </p>
+
               <p :if={@widgets == []} id="widgets-empty" class="text-sm text-ink-muted">
                 No widgets yet. Ask Joseph for one, such as today's calories against a target, or
                 whether a build is passing.
               </p>
+              <p
+                :if={@widgets != [] and @shown == [] and not @arranging}
+                id="widgets-all-hidden"
+                class="text-sm text-ink-muted"
+              >
+                Every widget is hidden. Choose Arrange to show them again.
+              </p>
 
-              <div :if={@widgets != []} id="widgets-grid" class="widgets-grid">
+              <div
+                :if={@shown != []}
+                id="widgets-grid"
+                class="widgets-grid"
+                phx-hook={@arranging && "WidgetsArrange"}
+                data-target={"##{@id}"}
+              >
                 <.card
-                  :for={widget <- @widgets}
+                  :for={{widget, i} <- Enum.with_index(@shown)}
                   widget={widget}
                   now={@now}
                   zone={@zone}
                   fresh={fresh?(widget, @looked_at)}
-                />
+                  arranging={@arranging}
+                >
+                  <:actions>
+                    <button
+                      type="button"
+                      id={"widget-#{widget.id}-ask"}
+                      aria-label={"Ask Joseph about #{name(widget)}"}
+                      title="Ask Joseph about this"
+                      phx-click={JS.push("ask", value: %{id: widget.id}, target: @myself)}
+                      class="glass-btn glass-btn-quiet glass-btn-icon widget-ask"
+                    >
+                      <.icon name="hero-chat-bubble-oval-left-ellipsis" class="size-4.5" />
+                    </button>
+                  </:actions>
+                  <:tools :if={@arranging}>
+                    <.arrange_tools
+                      widget={widget}
+                      first={i == 0}
+                      last={i == @count - 1}
+                      confirm={@confirm == widget.id}
+                      myself={@myself}
+                    />
+                  </:tools>
+                </.card>
               </div>
+
+              <p
+                :if={not @arranging and @hidden != [] and @shown != []}
+                id="widgets-hidden-note"
+                class="mt-3 text-xs text-ink-muted"
+              >
+                {hidden_note(length(@hidden))}
+              </p>
+
+              <.folded
+                :if={@arranging and @hidden != []}
+                id="widgets-hidden"
+                section="hidden"
+                label="Hidden"
+                count={length(@hidden)}
+                open={MapSet.member?(@sections, "hidden")}
+                myself={@myself}
+              >
+                <li
+                  :for={widget <- @hidden}
+                  id={"widgets-hidden-#{widget.id}"}
+                  class="widgets-folded-row glass-solid"
+                >
+                  <.icon name="hero-eye-slash" class="size-4 shrink-0 text-ink-muted" />
+                  <span class="min-w-0 flex-1 truncate">{name(widget)}</span>
+                  <button
+                    type="button"
+                    id={"widget-#{widget.id}-show"}
+                    aria-label={"Show #{name(widget)}"}
+                    phx-click={JS.push("show", value: %{id: widget.id}, target: @myself)}
+                    class="glass-btn"
+                  >
+                    <.icon name="hero-eye" class="size-4" /> Show
+                  </button>
+                </li>
+              </.folded>
+
+              <.folded
+                :if={@arranging and @deleted != []}
+                id="widgets-deleted"
+                section="deleted"
+                label="Deleted"
+                count={length(@deleted)}
+                open={MapSet.member?(@sections, "deleted")}
+                myself={@myself}
+              >
+                <li
+                  :for={gone <- @deleted}
+                  id={"widgets-deleted-#{gone.id}"}
+                  class="widgets-folded-row glass-solid"
+                >
+                  <.icon name="hero-trash" class="size-4 shrink-0 text-ink-muted" />
+                  <span class="min-w-0 flex-1">
+                    <span class="block truncate">{gone.title || gone.id}</span>
+                    <span :if={gone.deleted_at} class="block text-xs text-ink-muted">
+                      Deleted
+                      <.elapsed id={"widgets-deleted-#{gone.id}-age"} from={gone.deleted_at} /> ago
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    id={"widget-#{gone.id}-restore"}
+                    aria-label={"Restore #{gone.title || gone.id}"}
+                    phx-click={JS.push("restore", value: %{id: gone.id}, target: @myself)}
+                    class="glass-btn"
+                  >
+                    <.icon name="hero-arrow-uturn-left" class="size-4" /> Restore
+                  </button>
+                </li>
+              </.folded>
             </div>
           </section>
         </div>
       </.portal>
     </div>
+    """
+  end
+
+  defp hidden_note(1), do: "1 widget is hidden. Choose Arrange to show it again."
+  defp hidden_note(n), do: "#{n} widgets are hidden. Choose Arrange to show them again."
+
+  defp name(%Widget{spec: %{"title" => title}}), do: title
+  defp name(%Widget{id: id}), do: id
+
+  attr :widget, Widget, required: true
+  attr :first, :boolean, required: true
+  attr :last, :boolean, required: true
+  attr :confirm, :boolean, required: true
+  attr :myself, :any, required: true
+
+  # The buttons on a card in Arrange mode. Move up and down stay in the
+  # page at either end, marked aria-disabled, so that the focus is not
+  # lost when a card reaches the top or the bottom.
+  defp arrange_tools(%{confirm: true} = assigns) do
+    ~H"""
+    <div
+      id={"widget-#{@widget.id}-confirm"}
+      role="group"
+      aria-labelledby={"widget-#{@widget.id}-confirm-text"}
+      class="widget-tools widget-confirm"
+    >
+      <p id={"widget-#{@widget.id}-confirm-text"} class="min-w-0 flex-1 text-sm">
+        Delete <strong>{name(@widget)}</strong>? You can restore it from Deleted.
+      </p>
+      <div class="flex gap-1.5">
+        <button
+          type="button"
+          id={"widget-#{@widget.id}-keep"}
+          phx-click={JS.push("keep", value: %{id: @widget.id}, target: @myself)}
+          class="glass-btn"
+        >
+          Keep
+        </button>
+        <button
+          type="button"
+          id={"widget-#{@widget.id}-confirm-delete"}
+          aria-describedby={"widget-#{@widget.id}-confirm-text"}
+          phx-click={JS.push("confirm_delete", value: %{id: @widget.id}, target: @myself)}
+          class="glass-btn glass-btn-danger"
+        >
+          <.icon name="hero-trash" class="size-4" /> Delete
+        </button>
+      </div>
+    </div>
+    """
+  end
+
+  defp arrange_tools(assigns) do
+    assigns =
+      assign(assigns, full: Widget.width(assigns.widget) == "full", name: name(assigns.widget))
+
+    ~H"""
+    <div
+      id={"widget-#{@widget.id}-tools"}
+      role="group"
+      aria-label={"Arrange #{@name}"}
+      class="widget-tools"
+    >
+      <span
+        class="widget-drag"
+        data-drag-handle
+        draggable="true"
+        title="Drag to move"
+        aria-hidden="true"
+      >
+        <.icon name="hero-bars-3" class="size-4" />
+      </span>
+      <button
+        type="button"
+        id={"widget-#{@widget.id}-up"}
+        aria-label={"Move #{@name} up"}
+        title="Move up"
+        aria-disabled={@first && "true"}
+        phx-click={JS.push("move", value: %{id: @widget.id, dir: "up"}, target: @myself)}
+        class="glass-btn glass-btn-icon"
+      >
+        <.icon name="hero-chevron-up" class="size-4.5" />
+      </button>
+      <button
+        type="button"
+        id={"widget-#{@widget.id}-down"}
+        aria-label={"Move #{@name} down"}
+        title="Move down"
+        aria-disabled={@last && "true"}
+        phx-click={JS.push("move", value: %{id: @widget.id, dir: "down"}, target: @myself)}
+        class="glass-btn glass-btn-icon"
+      >
+        <.icon name="hero-chevron-down" class="size-4.5" />
+      </button>
+      <button
+        type="button"
+        id={"widget-#{@widget.id}-width"}
+        aria-pressed={to_string(@full)}
+        aria-label={"Wide, #{@name}"}
+        title="Wide: take both columns on a wide screen"
+        phx-click={
+          JS.push("width",
+            value: %{id: @widget.id, width: if(@full, do: "half", else: "full")},
+            target: @myself
+          )
+        }
+        class={["glass-btn widget-width", @full && "widget-pressed"]}
+      >
+        <.icon
+          name={if(@full, do: "hero-check", else: "hero-arrows-right-left")}
+          class="size-4"
+        /> Wide
+      </button>
+      <button
+        type="button"
+        id={"widget-#{@widget.id}-hide"}
+        aria-label={"Hide #{@name}"}
+        title="Hide"
+        phx-click={JS.push("hide", value: %{id: @widget.id}, target: @myself)}
+        class="glass-btn ml-auto"
+      >
+        <.icon name="hero-eye-slash" class="size-4" /> Hide
+      </button>
+      <button
+        type="button"
+        id={"widget-#{@widget.id}-delete"}
+        aria-label={"Delete #{@name}"}
+        title="Delete"
+        phx-click={JS.push("delete", value: %{id: @widget.id}, target: @myself)}
+        class="glass-btn glass-btn-danger"
+      >
+        <.icon name="hero-trash" class="size-4" /> Delete
+      </button>
+    </div>
+    """
+  end
+
+  attr :id, :string, required: true
+  attr :section, :string, required: true
+  attr :label, :string, required: true
+  attr :count, :integer, required: true
+  attr :open, :boolean, required: true
+  attr :myself, :any, required: true
+  slot :inner_block, required: true
+
+  # A folded list at the end of the overlay: Hidden or Deleted.
+  defp folded(assigns) do
+    ~H"""
+    <section id={@id} class="widgets-folded" aria-labelledby={"#{@id}-toggle"}>
+      <h3>
+        <button
+          type="button"
+          id={"#{@id}-toggle"}
+          aria-expanded={to_string(@open)}
+          aria-controls={"#{@id}-list"}
+          phx-click={JS.push("section", value: %{section: @section}, target: @myself)}
+          class="widgets-folded-toggle"
+        >
+          <.icon
+            name="hero-chevron-right"
+            class={if(@open, do: "size-4 rotate-90", else: "size-4")}
+          />
+          <span>{@label}</span>
+          <span class="glass-chip">{@count}</span>
+        </button>
+      </h3>
+      <ul id={"#{@id}-list"} hidden={!@open} class="mt-2 space-y-2">
+        {render_slot(@inner_block)}
+      </ul>
+    </section>
     """
   end
 end
