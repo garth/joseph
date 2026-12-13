@@ -822,7 +822,7 @@ defmodule JosephWeb.DashboardLive do
                       phx-value-group={item.heading}
                       aria-expanded={to_string(not item.collapsed?)}
                       aria-controls="tasks"
-                      class="flex min-h-9 w-full items-center justify-between gap-2 rounded-[inherit] pr-3 pl-[0.8rem] text-left focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary"
+                      class="flex min-h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-[inherit] pr-3 pl-[0.8rem] text-left focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary"
                     >
                       <span>
                         {group_title(item.heading)}
