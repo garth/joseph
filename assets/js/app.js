@@ -96,7 +96,9 @@ window.addEventListener("phx:tasks:acted", ({detail}) => {
   const noted = cardAction?.id === detail.card ? cardAction : {id: detail.card}
   cardAction = null
   const byId = (id) => document.getElementById(id)
-  const shown = (el) => el.getClientRects().length > 0
+  // The search box and the heading it covers are hidden with visibility,
+  // which keeps their boxes, so a box alone does not make one shown.
+  const shown = (el) => el.getClientRects().length > 0 && getComputedStyle(el).visibility === "visible"
   window.requestAnimationFrame(() => {
     cardFocusTarget(detail, noted, byId, shown)?.focus()
   })
