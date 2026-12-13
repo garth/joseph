@@ -764,6 +764,18 @@ if (only === 'topics') {
       await tall(page);
     });
     await shot(`topics-filtered-phone-${scheme}`, '/', { ...phone, scheme }, choose);
+    // The drift prompt: a message sent under Pricing page that names
+    // another topic, which the word match (the isolated server has no
+    // local model) guesses at a moment later.
+    const drift = async page => {
+      await choose(page);
+      await page.locator('#message-body').fill('How is the recipes merge going?');
+      await page.locator('#message-send').click();
+      await page.locator('#topic-drift').waitFor({ timeout: 8000 });
+      await page.waitForTimeout(600);
+    };
+    await shot(`topics-drift-desktop-${scheme}`, '/', { ...wide, scheme }, drift);
+    await shot(`topics-drift-phone-${scheme}`, '/', { ...phone, scheme }, drift);
     await shot(`topics-filtered-320-${scheme}`, '/', { ...phone, viewport: { width: 320, height: 640 }, scheme }, async page => {
       await choose(page);
       const overflow = await page.evaluate(() => {

@@ -22,6 +22,8 @@ defmodule Joseph.Application do
       {DynamicSupervisor, name: Joseph.Terminal.Supervisor, strategy: :one_for_one},
       {Registry, keys: :unique, name: Joseph.Dictation.Registry},
       {Task.Supervisor, name: Joseph.Dictation.TaskSupervisor},
+      # The quick guesses at the topics of the user's messages.
+      {Task.Supervisor, name: Joseph.Topics.TaskSupervisor},
       Joseph.Dictation.GPU,
       Joseph.ServerStatus,
       Joseph.Auth.Throttle,
