@@ -440,11 +440,16 @@ defmodule JosephWeb.DashboardLiveTest do
     assert has_element?(
              view,
              "#coordinator-settings",
-             "claude-code · default model · default effort"
+             "claude-code"
            )
 
     :ok = Sessions.signal(session.id, "turn_ended", %{"effort" => "medium"})
-    assert has_element?(view, "#coordinator-settings", "effort medium (default)")
+    assert has_element?(view, "#coordinator-settings", "claude-code · medium")
+
+    assert has_element?(
+             view,
+             ~s|#coordinator-settings[title="claude-code · default model · effort medium (default)"]|
+           )
   end
 
   test "a task card shows its harness, with its model and effort in short", %{conn: conn} do
