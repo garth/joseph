@@ -78,6 +78,17 @@ defmodule JosephWeb.DocumentControllerTest do
     assert body == %{"error" => "not_found"}
   end
 
+  test "a hard link to a file elsewhere is not found", %{conn: conn, session: session, dir: dir} do
+    outside = Path.join(Path.dirname(Joseph.Paths.get(:files)), "joseph-hard-doc")
+    File.mkdir_p!(outside)
+    File.write!(Path.join(outside, "secret"), "# Private")
+    on_exit(fn -> File.rm_rf!(outside) end)
+    File.ln!(Path.join(outside, "secret"), Path.join(dir, "leak.md"))
+
+    assert conn |> get("/documents/#{session.id}/leak.md") |> json_response(404)
+    assert conn |> get("/files/#{session.id}/leak.md") |> response(404)
+  end
+
   test "a document over the limit is offered as it is", %{conn: conn, session: session, dir: dir} do
     previous = Application.get_env(:joseph, :documents)
     Application.put_env(:joseph, :documents, max_bytes: 100)

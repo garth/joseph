@@ -33,8 +33,9 @@ defmodule Joseph.Files do
   @doc """
   The files in the session's folder, as `%{path: path, size: bytes,
   modified: time}` with `path` relative to the folder, in order of path.
-  Links are left out, since they are not served, and a session folder
-  that is itself a link holds nothing.
+  Links are left out, since they are not served, and so is a file with
+  more than one name (a hard link). A session folder that is itself a
+  link holds nothing.
   """
   def list(session_id) do
     with {:ok, id} <- session_id(session_id),
@@ -53,7 +54,7 @@ defmodule Joseph.Files do
           path = Path.join(relative, name)
 
           case File.lstat(Path.join(root, path), time: :posix) do
-            {:ok, %File.Stat{type: :regular} = stat} ->
+            {:ok, %File.Stat{type: :regular, links: 1} = stat} ->
               [%{path: path, size: stat.size, modified: DateTime.from_unix!(stat.mtime)}]
 
             {:ok, %File.Stat{type: :directory}} ->
@@ -95,10 +96,12 @@ defmodule Joseph.Files do
   calling process, and only that process can read it.
 
   Only a regular file inside the folder is given. A session ID that is not
-  one as the server writes it, a path that climbs out with `..`, and a path
-  that passes through a link, the session's folder included, are refused:
-  an agent could otherwise publish any file the server's user can read by
-  linking to it.
+  one as the server writes it, a path that climbs out with `..`, a path
+  that passes through a link, the session's folder included, and a file
+  with more than one name are refused: an agent could otherwise publish
+  any file the server's user can read by linking to it. A hard link looks
+  like any other file, and on the same file system it can be another name
+  for a file anywhere, so a file has to have one name only.
 
   The checks are made on the open file, so nothing can change between the
   check and the read: whatever is read comes from the handle checked. The
@@ -183,13 +186,15 @@ defmodule Joseph.Files do
 
   # The file at `segments` under `root`, looked at name by name: `root`
   # itself and every folder on the way down have to be real folders, and
-  # the last name a regular file. Gives `{:ok, stat}` of the file.
+  # the last name a regular file with no other name. Gives `{:ok, stat}`
+  # of the file.
   defp walk(root, segments) do
     {folders, [name]} = Enum.split(segments, -1)
 
     with {:ok, %File.Stat{type: :directory}} <- File.lstat(root),
          {:ok, dir} <- folders(root, folders),
-         {:ok, %File.Stat{type: :regular} = stat} <- File.lstat(Path.join(dir, name)) do
+         {:ok, %File.Stat{type: :regular, links: 1} = stat} <-
+           File.lstat(Path.join(dir, name)) do
       {:ok, stat}
     else
       _ -> :error
@@ -207,10 +212,11 @@ defmodule Joseph.Files do
     end)
   end
 
-  # The open file has to be a regular file at exactly the place asked for.
+  # The open file has to be a regular file with one name, at exactly the
+  # place asked for.
   defp verify(fd, root, id, segments, before) do
     with {:ok, info} <- :file.read_file_info(fd, time: :posix),
-         %File.Stat{type: :regular} = stat <- File.Stat.from_record(info),
+         %File.Stat{type: :regular, links: 1} = stat <- File.Stat.from_record(info),
          true <- in_place?(opened_at(fd), stat, root, id, segments, before) do
       {:ok, stat}
     else
