@@ -32,7 +32,7 @@ defmodule Joseph.Widgets do
 
   Limits are under `config :joseph, :widgets` (`limits/0`), and a write
   over one is refused, never trimmed. So is a write holding anything that
-  `Joseph.Transcript.redact/1` would change.
+  `Joseph.Secrets.secret?/2` finds a secret in, or cannot scan in full.
 
   Every write takes two options besides its own. `dry_run: true` makes
   every check the write would make, under the folder's lock, and writes
@@ -975,7 +975,7 @@ defmodule Joseph.Widgets do
   defp check_secret(spec, notes), do: check_secret([notes | strings(spec)])
 
   defp check_secret(strings) do
-    if Enum.any?(strings, &(is_binary(&1) and Joseph.Transcript.redact(&1) != &1)),
+    if Enum.any?(strings, &(is_binary(&1) and Joseph.Secrets.secret?(&1))),
       do: {:error, :secret},
       else: :ok
   end

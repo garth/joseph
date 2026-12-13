@@ -30,7 +30,7 @@ defmodule Joseph.Widgets.Requests do
   counted from its log in its session's process so that calls made at once
   cannot pass it, and `write_interval` (a second) between writes to one
   widget that come from a task. A request that holds anything
-  `Joseph.Transcript.redact/1` would change is refused, as Joseph's own
+  `Joseph.Secrets.secret?/2` objects to is refused, as Joseph's own
   writes are. A task repeating a request (the same `key`, or with no key
   the same request) gets the first one back and nothing new is recorded.
 
@@ -191,7 +191,7 @@ defmodule Joseph.Widgets.Requests do
         {:error,
          {:invalid_request, [problem("/reason", "at most #{@max_reason} characters are allowed")]}}
 
-      Joseph.Transcript.redact(reason) != reason ->
+      Joseph.Secrets.secret?(reason) ->
         {:error, :secret}
 
       String.trim(reason) == "" ->

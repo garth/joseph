@@ -32,9 +32,10 @@ defmodule Joseph.History do
       (`compact_failed`)
 
   What goes to an agent (`read/2`, `search/2` with `masked: true`, and a
-  conversation's `masked_title`) has obvious secrets taken out
-  (`Joseph.Transcript.redact/1`) from every string it holds before it is
-  cut to size, and a search for an agent matches the masked text.
+  conversation's `masked_title`) has secrets taken out
+  (`Joseph.Secrets.masked/2`) from every string it holds before it is cut
+  to size, and a search for an agent matches the masked text. A string
+  that cannot be scanned in full is withheld.
 
   Nothing here reads a whole log or every conversation: a conversation is
   found by its number (`get/2`), a window is read by `seq` with a limit
@@ -46,6 +47,7 @@ defmodule Joseph.History do
 
   alias Joseph.Reactions
   alias Joseph.Repo
+  alias Joseph.Secrets
   alias Joseph.Sessions.{Event, Session}
   alias Joseph.Transcript
 
@@ -313,7 +315,7 @@ defmodule Joseph.History do
 
       event ->
         text = user_text(event)
-        {one_line(text, @title_chars), text |> Transcript.redact() |> one_line(@title_chars)}
+        {one_line(text, @title_chars), text |> Secrets.masked() |> one_line(@title_chars)}
     end
   end
 
@@ -706,7 +708,7 @@ defmodule Joseph.History do
              reports: reports?,
              reactions: reactions_for(conversation.id, [seq])
            ) do
-      text = Transcript.redact(entry.text)
+      text = Secrets.masked(entry.text)
 
       {:ok,
        %{
@@ -849,7 +851,7 @@ defmodule Joseph.History do
 
   # A string other than the text, masked, then cut.
   defp field(text) do
-    masked = Transcript.redact(to_string(text))
+    masked = Secrets.masked(to_string(text))
 
     if String.length(masked) > @max_field,
       do: String.slice(masked, 0, @max_field - 1) <> "…",
@@ -1102,7 +1104,7 @@ defmodule Joseph.History do
         do: {"joseph", to_string(event.payload["message"])},
         else: {"user", user_text(event)}
 
-    text = if scan.masked?, do: Transcript.redact(text), else: text
+    text = if scan.masked?, do: Secrets.masked(text), else: text
     folded = fold(text)
 
     if Enum.all?(scan.folded, &String.contains?(folded, &1)) do
@@ -1134,12 +1136,14 @@ defmodule Joseph.History do
   # A masked search matches the text with secrets replaced. A word that a
   # marker could have made, or that runs into one or the quotes round it,
   # is not narrowed at all, since the raw text does not hold it. Masking
-  # also decodes each JSON string it changes, so an escape such as
-  # `\u00e9` or `\u0063` can become a letter the raw text does not have:
-  # a text that holds a backslash is always matched in Elixir. With no
-  # backslash, the masked text is the raw text with parts replaced by
-  # markers, so nothing else can appear in it. So the SQL keeps every
-  # message the match would.
+  # also decodes a JSON document and prints it again when it changes it,
+  # so an escape such as `\u00e9` or `\u0063` can become a letter the raw
+  # text does not have, and a number can be written another way: a text
+  # that holds a backslash or begins a JSON document is always matched in
+  # Elixir, and so is one too long to scan, whose placeholder gives its
+  # length. Otherwise the masked text is the raw text with parts replaced
+  # by markers or placeholders, so nothing else can appear in it. So the
+  # SQL keeps every message the match would.
   defp filters(folded, masked?) do
     for word <- folded, not (masked? and marker_overlap?(word)) do
       if ascii?(word), do: {:like, "%" <> escape_like(word) <> "%"}, else: :not_ascii
@@ -1147,12 +1151,19 @@ defmodule Joseph.History do
   end
 
   @markers Enum.map(
-             ["[redacted]", ~s("[redacted]"), "[private key redacted]"],
+             [
+               "[redacted]",
+               ~s("[redacted]"),
+               "[private key redacted]",
+               Secrets.withheld(:error, ""),
+               "[withheld: too long to check for secrets (",
+               " characters)]"
+             ],
              &String.downcase/1
            )
 
   # Whether `word` could be found in a masked text only because of what
-  # `Joseph.Transcript.redact/1` put there: it is in a marker, holds one,
+  # `Joseph.Secrets.masked/2` put there: it is in a marker, holds one,
   # or begins or ends with part of one.
   defp marker_overlap?(word) do
     Enum.any?(@markers, fn marker ->
@@ -1185,11 +1196,22 @@ defmodule Joseph.History do
       end)
 
     if masked? do
+      # A text too long to scan is withheld whole, with its length in
+      # the placeholder, and a JSON document that masking changes is
+      # printed again, which can write a number another way, so both are
+      # matched in Elixir too.
       escaped =
         dynamic(
           [e],
           fragment(
-            "instr(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body')), char(92)) > 0",
+            "(instr(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body')), char(92)) > 0 OR length(CAST(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body')) AS BLOB)) > ? OR substr(ltrim(coalesce(json_extract(?, '$.message'), json_extract(?, '$.text'), json_extract(?, '$.body'))), 1, 1) IN ('{', '['))",
+            e.payload,
+            e.payload,
+            e.payload,
+            e.payload,
+            e.payload,
+            e.payload,
+            ^Secrets.max_bytes(),
             e.payload,
             e.payload,
             e.payload

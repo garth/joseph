@@ -157,7 +157,9 @@ defmodule Joseph.MCP.HistoryToolsTest do
   end
 
   test "list_conversations gives the title masked", %{session: first} do
-    {:ok, _} = Coordinator.send_message("Log in with GH_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123")
+    {:ok, _} =
+      Coordinator.send_message("Log in with GH_TOKEN=ghp_R7xK2mQ9vL4pZ8wN3jH6tY1cF5bD0sA2gE7u")
+
     say(first, "Done.")
     second = reset()
 
