@@ -454,8 +454,12 @@ defmodule JosephWeb.DashboardLiveTest do
            )
 
     :ok = Sessions.signal(session.id, "turn_ended", %{"effort" => "medium"})
-    refute has_element?(view, "#coordinator-settings", "medium")
-    refute has_element?(view, "#coordinator-settings", "·")
+
+    assert has_element?(
+             view,
+             "#coordinator-settings #coordinator-effort.hidden.sm\\:inline",
+             "medium"
+           )
 
     assert JosephWeb.JosephComponents.model_label(%{
              harness: "claude-code",
@@ -465,10 +469,7 @@ defmodule JosephWeb.DashboardLiveTest do
              effort_in_use: "medium"
            }) == "opus 5.5"
 
-    assert has_element?(
-             view,
-             ~s|#coordinator-settings[title="claude-code · default model · effort medium (default)"]|
-           )
+    refute has_element?(view, "#coordinator-settings[title]")
   end
 
   test "a task card shows its harness, with its model and effort in short", %{conn: conn} do

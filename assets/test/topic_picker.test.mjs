@@ -2,25 +2,54 @@ import {test} from "node:test"
 import assert from "node:assert/strict"
 import {placement, target} from "../js/topic_picker.js"
 
-test("hangs under the header bar with its left edge at the button's", () => {
+const margins = {left: 8, right: 8, bottom: 16}
+
+test("hangs under the toolbar with its left edge at the button's", () => {
   const place = placement({
     button: {bottom: 52, left: 120},
     bar: {bottom: 64},
-    width: 1440,
-    panelWidth: 288,
-    gutter: 16,
+    view: {width: 1440, bottom: 1000},
+    panelWidth: 320,
+    margins,
   })
-  assert.deepEqual(place, {top: 72, left: 120})
+  assert.deepEqual(place, {top: 70, left: 120, maxHeight: 448})
 })
 
-test("stays inside the window on both sides", () => {
+test("hangs under the button itself with no toolbar", () => {
+  const place = placement({
+    button: {bottom: 52, left: 120},
+    view: {width: 1440, bottom: 1000},
+    panelWidth: 320,
+    margins,
+  })
+  assert.equal(place.top, 58)
+})
+
+test("stays inside the window on both sides, as on a phone", () => {
+  const at = left =>
+    placement({button: {bottom: 52, left}, view: {width: 320, bottom: 640}, panelWidth: 304, margins}).left
+  assert.equal(at(4), 8)
+  assert.equal(at(16), 8)
+  const wider = left =>
+    placement({button: {bottom: 52, left}, view: {width: 390, bottom: 844}, panelWidth: 320, margins}).left
+  assert.equal(wider(24), 24)
+  assert.equal(wider(200), 62)
+})
+
+test("keeps clear of the bottom of the visible window", () => {
+  // A phone on its side: little height, so the options scroll inside.
+  const place = placement({
+    button: {bottom: 110, left: 60},
+    bar: {bottom: 118},
+    view: {width: 844, bottom: 390},
+    panelWidth: 320,
+    margins: {left: 47, right: 47, bottom: 29},
+  })
+  assert.deepEqual(place, {top: 124, left: 60, maxHeight: 237})
+  // Never so short that no option shows.
   assert.equal(
-    placement({button: {bottom: 52, left: 4}, width: 400, panelWidth: 288, gutter: 16}).left,
-    16,
-  )
-  assert.equal(
-    placement({button: {bottom: 52, left: 300}, width: 400, panelWidth: 288, gutter: 16}).left,
-    96,
+    placement({button: {bottom: 300, left: 10}, view: {width: 400, bottom: 320}, panelWidth: 300, margins}).maxHeight,
+    132,
   )
 })
 
