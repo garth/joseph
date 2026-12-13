@@ -56,17 +56,17 @@ defmodule JosephWeb.SessionLive do
     <Layouts.app flash={@flash}>
       <div class="space-y-4">
         <%!-- The header is a card of glass: the name and the buttons, then
-        the workspace, the times and the pull request. A session with a
-        project has the project's colour down its left edge. The workspace
-        line names the project. --%>
+        the workspace, the times and the pull request. A task with a topic
+        has the topic's colour down its left edge, as its card has, and the
+        topics are named under the status. --%>
         <header
           id="session-header"
-          data-project={@project}
-          title={project_title(@project)}
-          style={project_bar_style(@project)}
+          data-colour={@colour}
+          title={topic_title(@topics)}
+          style={topic_bar_style(@colour)}
           class={[
             "glass glass-card space-y-2.5 py-3.5 pr-3.5",
-            if(@project, do: "project-bar pl-5", else: "pl-3.5")
+            if(@colour, do: "topic-bar pl-5", else: "pl-3.5")
           ]}
         >
           <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -114,13 +114,20 @@ defmodule JosephWeb.SessionLive do
           </p>
 
           <p
+            :if={@colour}
+            id="session-topics"
+            class="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs font-medium text-ink-muted"
+          >
+            <span class="sr-only">Topics:</span>
+            <.topic_tag :for={topic <- @topics} topic={topic} />
+          </p>
+
+          <p
             :if={@workspace}
             id="workspace"
             class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-muted"
           >
-            <span class="inline-flex" style={@project && "color: #{project_colour(@project)}"}>
-              <.icon name="hero-folder-mini" class="size-4" />
-            </span>
+            <.icon name="hero-folder-mini" class="size-4 shrink-0" />
             <span class="font-semibold text-ink">{workspace_label(@workspace)}</span>
             <code
               :if={@workspace.path}
@@ -547,9 +554,24 @@ defmodule JosephWeb.SessionLive do
     |> assign(:note, latest_note(session))
     |> assign(:quiet_since, session_quiet_since(session))
     |> assign(:workspace, Workspaces.get(session.workspace_id))
-    |> assign(:project, Joseph.Projects.of(session))
+    |> assign_topics(session)
     |> assign(:permissions, Sessions.open_permissions(session.id))
     |> assign(:files, Joseph.Files.list(session.id))
+  end
+
+  # The task's topics, with the colours the conversation in use gives them.
+  defp assign_topics(socket, %Session{id: id}) do
+    conversation =
+      case Sessions.coordinator() do
+        %Session{id: conversation} -> conversation
+        nil -> nil
+      end
+
+    topics = [id] |> Joseph.Topics.of_tasks(conversation) |> Map.get(id, [])
+
+    socket
+    |> assign(:topics, topics)
+    |> assign(:colour, Joseph.Topics.colour(topics))
   end
 
   # The latest progress note of a session that is still open.

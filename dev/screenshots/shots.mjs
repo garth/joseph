@@ -675,6 +675,35 @@ await shot('phone-history-light', '/history', { ...phone, scheme: 'light' });
 await shot('phone-history-conversation', '/history/1', phone);
 await shot('phone-history-conversation-light', '/history/1', { ...phone, scheme: 'light' });
 
+// `run.sh topic-colours` photographs the conversation and the task list
+// coloured by topic, light and dark, on a desktop and a phone (with the
+// task sheet open as well), as `topic-colours-*`. Not part of the README.
+if (only === 'topic-colours') {
+  const sheet = async page => {
+    await page.locator('#tasks-open').click();
+    await page.waitForTimeout(1200);
+  };
+  for (const scheme of ['light', 'dark']) {
+    for (const [dev, o, act] of [
+      ['desktop', { viewport: { width: 1440, height: 1000 } }, null],
+      ['phone', { ...phone }, null],
+      ['phone-tasks', { ...phone }, sheet],
+    ]) {
+      const context = await browser.newContext({
+        storageState, timezoneId: 'Europe/London', locale: 'en-GB', colorScheme: scheme,
+        viewport: o.viewport, deviceScaleFactor: o.dpr || 1, isMobile: !!o.mobile, hasTouch: !!o.mobile,
+      });
+      const page = await context.newPage();
+      await page.goto(BASE_URL + '/');
+      await page.waitForTimeout(2500);
+      if (act) await act(page);
+      await page.screenshot({ path: join(RAW_DIR, `topic-colours-${dev}-${scheme}.png`) });
+      await context.close();
+      console.log(`Took topic-colours-${dev}-${scheme}`);
+    }
+  }
+}
+
 // `shots.mjs bubbles` photographs the conversation with the user's bubbles
 // before and after a change to the accent gradient: "before" puts the old
 // top-left stop back with a style tag. Not part of the README.

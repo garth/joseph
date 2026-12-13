@@ -44,6 +44,22 @@ defmodule Joseph.Topics do
 
   A task's topics are kept by name in `task_topics`, since a task can
   outlive the conversation that started it.
+
+  ## Colours
+
+  The web app draws each message and each task in the colour of its
+  topic. A topic gets one of `palette/0` colours, numbered from 1, when
+  the projection makes it (`new_colour/2`): the colour fewest of the
+  conversation's topics have, the lowest number on a tie. So the first
+  `palette/0` topics of a conversation all differ, the colours go round
+  again after that, and one a merge freed is used again first. The number
+  is kept in the topic's row. It comes from the order of the log alone,
+  so `rebuild/1` gives every topic the colour it had, with no event of
+  its own. `default/0` has none and is drawn in the neutral colour. A
+  rename keeps the colour, a merge keeps the colour of the topic merged
+  into, and a topic renamed from `default/0` gets one then. `colour/1`
+  is the colour of a message or a task: that of its first topic that has
+  one.
   """
 
   import Ecto.Query
@@ -63,6 +79,10 @@ defmodule Joseph.Topics do
 
   @sources ~w(default classifier view joseph user)
 
+  # How many colours topics are drawn in: `--topic-1` to `--topic-12` in
+  # `assets/css/app.css`.
+  @palette 12
+
   @doc "The most characters a topic's name may have."
   def max_name, do: @max_name
 
@@ -74,6 +94,17 @@ defmodule Joseph.Topics do
 
   @doc "The topic of a message nothing else files."
   def default, do: @default
+
+  @doc "How many colours topics are drawn in. They are numbered from 1."
+  def palette, do: @palette
+
+  @doc """
+  The colour a message or a task is drawn in, from its topics in order
+  (maps with `colour`): the colour of the first that has one, or `nil`
+  when none has, as with no topics or `default/0` alone.
+  """
+  def colour(topics) when is_list(topics), do: Enum.find_value(topics, &Map.get(&1, :colour))
+  def colour(_topics), do: nil
 
   @doc "How long a user message may wait for a topic before `settle/1` files it."
   def grace, do: Application.get_env(:joseph, :topic_grace, @grace)
@@ -351,17 +382,53 @@ defmodule Joseph.Topics do
   def of_task(task_id), do: task_names([task_id])
 
   @doc """
+  The topics of the tasks `task_ids` as the conversation
+  `conversation_id` has them, for drawing: a map from each task that has
+  any to a list of `%{name, colour}`, in the order the task was given
+  them. A name the conversation has no topic of has no colour, and
+  neither has any name when `conversation_id` is `nil`.
+  """
+  def of_tasks([], _conversation_id), do: %{}
+
+  def of_tasks(task_ids, nil) when is_list(task_ids) do
+    Repo.all(
+      from t in TaskTopic,
+        where: t.session_id in ^task_ids,
+        order_by: [asc: t.inserted_at, asc: t.key],
+        select: {t.session_id, %{name: t.name, colour: nil}}
+    )
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+  end
+
+  def of_tasks(task_ids, conversation_id) when is_list(task_ids) do
+    Repo.all(
+      from t in TaskTopic,
+        left_join: c in Topic,
+        on: c.session_id == ^conversation_id and c.key == t.key,
+        where: t.session_id in ^task_ids,
+        order_by: [asc: t.inserted_at, asc: t.key],
+        select: {t.session_id, %{name: coalesce(c.name, t.name), colour: c.colour}}
+    )
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+  end
+
+  @doc """
   Gives the task `task_id` the topics `names`, beside any it has. Names
-  that are not allowed are left out.
+  that are not allowed are left out. They read back in the order given,
+  so the first gives the task its colour.
   """
   def tag_task(task_id, names) when is_list(names) do
     now = DateTime.utc_now()
 
     rows =
       for name <- names, {:ok, name} <- [normalise(name)] do
-        %{session_id: task_id, name: name, key: key(name), inserted_at: now}
+        %{session_id: task_id, name: name, key: key(name)}
       end
       |> Enum.uniq_by(& &1.key)
+      |> Enum.with_index()
+      |> Enum.map(fn {row, index} ->
+        Map.put(row, :inserted_at, DateTime.add(now, index, :microsecond))
+      end)
 
     Repo.insert_all(TaskTopic, rows, on_conflict: :nothing)
     :ok
@@ -441,8 +508,8 @@ defmodule Joseph.Topics do
 
   @doc """
   The topics of the conversation `session_id`, the most recently used
-  first, each as `%{id, name, count, last_seq}`: `count` is how many
-  messages are filed under it and `last_seq` the newest of them.
+  first, each as `%{id, name, colour, count, last_seq}`: `count` is how
+  many messages are filed under it and `last_seq` the newest of them.
   """
   def list(session_id) do
     Repo.all(
@@ -452,7 +519,13 @@ defmodule Joseph.Topics do
         where: t.session_id == ^session_id,
         group_by: t.id,
         order_by: [desc: max(m.seq), desc: t.id],
-        select: %{id: t.id, name: t.name, count: count(m.seq), last_seq: max(m.seq)}
+        select: %{
+          id: t.id,
+          name: t.name,
+          colour: t.colour,
+          count: count(m.seq),
+          last_seq: max(m.seq)
+        }
     )
   end
 
@@ -464,7 +537,8 @@ defmodule Joseph.Topics do
 
   @doc """
   The topics of the messages `seqs` of the conversation `session_id`, as a
-  map from each `seq` that has any to a list of `%{id, name, source}`.
+  map from each `seq` that has any to a list of `%{id, name, colour,
+  source}`.
   """
   def of_messages(_session_id, []), do: %{}
 
@@ -475,7 +549,7 @@ defmodule Joseph.Topics do
         on: t.id == m.topic_id,
         where: m.session_id == ^session_id and m.seq in ^seqs,
         order_by: [asc: m.seq, asc: m.inserted_at, asc: t.id],
-        select: {m.seq, %{id: t.id, name: t.name, source: m.source}}
+        select: {m.seq, %{id: t.id, name: t.name, colour: t.colour, source: m.source}}
     )
     |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
   end
@@ -488,7 +562,7 @@ defmodule Joseph.Topics do
         on: t.id == m.topic_id,
         where: m.session_id == ^session_id,
         order_by: [asc: m.seq, asc: m.inserted_at, asc: t.id],
-        select: {m.seq, %{id: t.id, name: t.name, source: m.source}}
+        select: {m.seq, %{id: t.id, name: t.name, colour: t.colour, source: m.source}}
     )
     |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
   end
@@ -587,11 +661,27 @@ defmodule Joseph.Topics do
           Repo.delete!(source)
 
         _ ->
-          source |> Ecto.Changeset.change(name: to, key: to_key) |> Repo.update!()
+          source
+          |> Ecto.Changeset.change(
+            name: to,
+            key: to_key,
+            colour: renamed_colour(id, source, to_key)
+          )
+          |> Repo.update!()
       end
     end
 
     rename_task_rows(id, from_key, to)
+  end
+
+  # A rename keeps the topic's colour. A topic renamed to `default/0`
+  # gives its colour up, and one renamed from it takes one then.
+  defp renamed_colour(id, %Topic{colour: colour}, to_key) do
+    cond do
+      to_key == key(@default) -> nil
+      colour == nil -> new_colour(id, to_key)
+      true -> colour
+    end
   end
 
   defp merge_rows(id, from_id, to_id) do
@@ -718,6 +808,9 @@ defmodule Joseph.Topics do
     end
   end
 
+  # Each tag is a microsecond later than the one before, so a message's
+  # topics read back in the order they were given (`of_messages/2`), and
+  # the first, which gives the message its colour, stays first.
   defp insert_tags(session_id, seq, names, source, kept) do
     now = DateTime.utc_now()
     room = @max_per_message - length(kept)
@@ -728,25 +821,66 @@ defmodule Joseph.Topics do
       |> Enum.uniq()
       |> Enum.reject(&(&1 in kept))
       |> Enum.take(max(room, 0))
-      |> Enum.map(
-        &%{session_id: session_id, seq: seq, topic_id: &1, source: source, inserted_at: now}
-      )
+      |> Enum.with_index()
+      |> Enum.map(fn {topic_id, index} ->
+        %{
+          session_id: session_id,
+          seq: seq,
+          topic_id: topic_id,
+          source: source,
+          inserted_at: DateTime.add(now, index, :microsecond)
+        }
+      end)
 
     Repo.insert_all(MessageTopic, rows, on_conflict: :nothing)
     :ok
   end
 
+  # The topic of the conversation with the name's key, made with its colour
+  # when there is none. The session server writes one event at a time, so
+  # nothing can make the same topic between the read and the insert.
   defp topic_id!(session_id, name) do
     key = key(name)
-    now = DateTime.utc_now()
 
-    Repo.insert_all(
-      Topic,
-      [%{session_id: session_id, name: name, key: key, inserted_at: now}],
-      on_conflict: :nothing
-    )
+    case Repo.one(
+           from t in Topic, where: t.session_id == ^session_id and t.key == ^key, select: t.id
+         ) do
+      nil ->
+        topic = %Topic{
+          session_id: session_id,
+          name: name,
+          key: key,
+          colour: new_colour(session_id, key)
+        }
 
-    Repo.one!(from t in Topic, where: t.session_id == ^session_id and t.key == ^key, select: t.id)
+        Repo.insert!(topic).id
+
+      id ->
+        id
+    end
+  end
+
+  @doc """
+  The colour a new topic with the key `key` takes in the conversation
+  `session_id`: the one the fewest of its topics have, the lowest number
+  on a tie, or `nil` for `default/0`. It reads only the conversation's
+  topics, which the log alone decides, so a rebuild gives the same.
+  """
+  def new_colour(session_id, key) do
+    if key == key(@default) do
+      nil
+    else
+      used =
+        Repo.all(
+          from t in Topic,
+            where: t.session_id == ^session_id and not is_nil(t.colour),
+            group_by: t.colour,
+            select: {t.colour, count(t.id)}
+        )
+        |> Map.new()
+
+      Enum.min_by(1..@palette, &Map.get(used, &1, 0))
+    end
   end
 
   defp strings(list) when is_list(list), do: Enum.filter(list, &is_binary/1)
