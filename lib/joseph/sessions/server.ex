@@ -298,7 +298,10 @@ defmodule Joseph.Sessions.Server do
     end
   end
 
-  def handle_call({:set_status, to, meta}, _from, state) do
+  def handle_call({:set_status, to, meta}, from, state),
+    do: handle_call({:set_status, to, meta, nil}, from, state)
+
+  def handle_call({:set_status, to, meta, before}, _from, state) do
     from = state.session.status
 
     cond do
@@ -319,18 +322,26 @@ defmodule Joseph.Sessions.Server do
         reply({:error, {:unread_input, inputs}}, state)
 
       true ->
-        # A last look at what the agent ran with, before the session closes.
-        state = if to in Session.closed_statuses(), do: note_in_use(state, %{}), else: state
+        case run_before(before) do
+          {:ok, events} ->
+            # A last look at what the agent ran with, before the session closes.
+            state = if to in Session.closed_statuses(), do: note_in_use(state, %{}), else: state
 
-        {{session, lost}, state} =
-          transact(state, fn state ->
-            {lost, state} = if to == "failed", do: lose_inputs!(state, to), else: {[], state}
-            {session, state} = change_status!(state, to, meta)
-            {{session, lost}, state}
-          end)
+            {{session, lost}, state} =
+              transact(state, fn state ->
+                state = insert_events!(state, events)
+                {lost, state} = if to == "failed", do: lose_inputs!(state, to), else: {[], state}
+                {session, state} = change_status!(state, to, meta)
+                {{session, lost}, state}
+              end)
 
-        Joseph.Tasks.report_undelivered(session, lost, to)
-        reply({:ok, session}, maybe_deliver(state))
+            Joseph.Tasks.report_undelivered(session, lost, to)
+            reply({:ok, session}, maybe_deliver(state))
+
+          {:error, reason, events} ->
+            {_, state} = transact(state, &{nil, insert_events!(&1, events)})
+            reply({:error, reason}, state)
+        end
     end
   end
 
@@ -613,6 +624,22 @@ defmodule Joseph.Sessions.Server do
     error -> {:error, {:raised, Exception.message(error)}}
   catch
     kind, reason -> {:error, {kind, reason}}
+  end
+
+  # The work that goes with a change of status (`Joseph.Sessions.set_status/4`).
+  defp run_before(nil), do: {:ok, []}
+
+  defp run_before(fun) do
+    case guarded(fun) do
+      {:ok, events} when is_list(events) -> {:ok, events}
+      {:error, reason, events} when is_list(events) -> {:error, reason, events}
+      {:error, reason} -> {:error, reason, []}
+      other -> {:error, {:unexpected, other}, []}
+    end
+  end
+
+  defp insert_events!(state, events) do
+    Enum.reduce(events, state, fn attrs, state -> state |> insert_event!(attrs) |> elem(1) end)
   end
 
   defp reply(reply, %{session: %Session{status: "archived"}} = state) do
