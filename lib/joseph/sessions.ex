@@ -75,7 +75,7 @@ defmodule Joseph.Sessions do
 
   defp none_in_use(changeset) do
     with "coordinator" <- Ecto.Changeset.get_field(changeset, :kind),
-         %Session{} = open <- coordinator() do
+         %Session{} = open <- open_coordinators_query() |> limit(1) |> Repo.one() do
       {:error, {:coordinator_in_use, open}}
     else
       _ -> :ok
@@ -112,7 +112,7 @@ defmodule Joseph.Sessions do
   named workspace, whatever the case. `newer_than: session` keeps the
   sessions that the order given lists before it, so that counting them
   says where it stands. `order: :newest` lists
-  the newest first, and `order: :grouped` the active ones, then the paused
+  the newest first, and `order: :grouped` the active ones, then the queued, the paused
   and then the finished (see `group/1`), each group newest first. `:limit` and `:offset` take one page of the list, which
   the database cuts out, so a long list is never read whole.
   """
@@ -141,30 +141,35 @@ defmodule Joseph.Sessions do
   @doc """
   The group a session is in when the list is grouped by status:
 
-    * `:active`, queued, starting or running
+    * `:active`, starting or running
+    * `:queued`, waiting for a place to start
     * `:paused`, waiting for input, idle, or with an `attention` set: it
       waits for someone
     * `:finished`, completed, failed, cancelled or archived
   """
-  def group(%Session{} = session), do: Enum.at([:active, :paused, :finished], group_rank(session))
+  def group(%Session{} = session),
+    do: Enum.at([:active, :queued, :paused, :finished], group_rank(session))
 
   defp group_rank(%Session{status: status})
        when status in ~w(completed failed cancelled archived),
-       do: 2
+       do: 3
 
-  defp group_rank(%Session{status: status}) when status in ~w(waiting_input idle), do: 1
-  defp group_rank(%Session{attention: attention}) when not is_nil(attention), do: 1
+  defp group_rank(%Session{status: status}) when status in ~w(waiting_input idle), do: 2
+  defp group_rank(%Session{attention: attention}) when not is_nil(attention), do: 2
+  defp group_rank(%Session{status: "queued"}), do: 1
   defp group_rank(%Session{}), do: 0
 
-  # The same ranking in SQL, for ordering a list of any length.
+  # The same ranking in SQL, for ordering a list of any length. Keep it in
+  # step with `group_rank/1`.
   defp group_rank_sql do
     dynamic(
       [s],
       fragment(
-        "CASE WHEN ? IN ('completed','failed','cancelled','archived') THEN 2 WHEN ? IN ('waiting_input','idle') OR ? IS NOT NULL THEN 1 ELSE 0 END",
+        "CASE WHEN ? IN ('completed','failed','cancelled','archived') THEN 3 WHEN ? IN ('waiting_input','idle') OR ? IS NOT NULL THEN 2 WHEN ? = 'queued' THEN 1 ELSE 0 END",
         s.status,
         s.status,
-        s.attention
+        s.attention,
+        s.status
       )
     )
   end
@@ -224,6 +229,10 @@ defmodule Joseph.Sessions do
           query
       end
 
+    # Not yet finished: active, queued or paused.
+    query =
+      if opts[:unfinished], do: where(query, ^dynamic(^group_rank_sql() < 3)), else: query
+
     query =
       if opts[:attention],
         do: where(query, [s], s.status == "waiting_input" or not is_nil(s.attention)),
@@ -261,20 +270,42 @@ defmodule Joseph.Sessions do
 
   defp escape_like(text), do: String.replace(text, ["\\", "%", "_"], &("\\" <> &1))
 
-  @doc "Joseph's session that is in use, or `nil` if there is none."
-  def coordinator, do: open_coordinators_query() |> limit(1) |> Repo.one()
+  @doc """
+  Joseph's session that is in use, or `nil` if there is none: the newest
+  conversation, while it is open.
+
+  Only the newest can be in use. An older release could leave two open,
+  and `Joseph.Coordinator.ensure_started/0` ends every one but the
+  newest; one that cannot be ended then stays open beside it, and when
+  the newest ends it must not pass for the one in use, since its agent
+  still holds a token. A conversation is never in use again once a newer
+  one has begun, so a leftover never is.
+  """
+  def coordinator do
+    from(s in Session,
+      where: s.kind == "coordinator" and not is_nil(s.conversation),
+      order_by: [desc: s.conversation],
+      limit: 1
+    )
+    |> Repo.one()
+    |> case do
+      %Session{} = session -> if Session.closed?(session), do: nil, else: session
+      nil -> nil
+    end
+  end
 
   @doc """
-  Joseph's open sessions, oldest first. The first is the one in use. There
-  is one at most, since `create_session/1` refuses a second, unless an
-  older release left more: two starts at once could make two.
+  Joseph's open sessions, oldest first. The newest of all is the one in
+  use (`coordinator/0`). There is one at most, since `create_session/1`
+  refuses a second, unless an older release left more: two starts at once
+  could make two.
   """
   def open_coordinators, do: Repo.all(open_coordinators_query())
 
   defp open_coordinators_query do
     from s in Session,
       where: s.kind == "coordinator" and s.status not in ^Session.closed_statuses(),
-      order_by: [asc: s.created_at, asc: s.id]
+      order_by: [asc: s.conversation, asc: s.created_at, asc: s.id]
   end
 
   @doc """
@@ -410,7 +441,8 @@ defmodule Joseph.Sessions do
   @doc """
   Fills in the model and effort of closed sessions that never had them
   recorded, where the harness can still tell, which for Claude Code is for
-  as long as it keeps the transcript. Runs once when the application
+  as long as it keeps the transcript. Joseph's ended conversations are
+  left as they ended, since their logs take nothing more. Runs once when the application
   boots. A session the harness knows nothing about is left alone and
   costs one look. Returns how many sessions were filled in.
   """
@@ -420,7 +452,8 @@ defmodule Joseph.Sessions do
     Repo.all(
       from s in Session,
         where:
-          s.status in ^closed and not is_nil(s.harness) and not is_nil(s.native_session_id) and
+          s.status in ^closed and s.kind != "coordinator" and not is_nil(s.harness) and
+            not is_nil(s.native_session_id) and
             (is_nil(s.model_in_use) or is_nil(s.effort_in_use))
     )
     |> Enum.count(fn session ->

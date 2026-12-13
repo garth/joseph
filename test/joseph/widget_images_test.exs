@@ -380,6 +380,25 @@ defmodule Joseph.WidgetImagesTest do
       end
     end
 
+    test "a hard link, or a session ID not as the server writes it, is refused", %{task: task} do
+      outside = Path.join(Path.dirname(Joseph.Paths.get(:files)), "joseph-hard-image")
+      File.mkdir_p!(outside)
+
+      File.write!(
+        Path.join(outside, "secret.png"),
+        File.read!(Path.join(Files.dir(task.id), "radar.png"))
+      )
+
+      on_exit(fn -> File.rm_rf!(outside) end)
+      File.ln!(Path.join(outside, "secret.png"), Path.join(Files.dir(task.id), "leak.png"))
+
+      assert {:error, text} = Images.read_source("/files/#{task.id}/leak.png", :any, limits())
+      assert text =~ "no such file"
+
+      assert {:error, _} =
+               Images.read_source("/files/#{String.upcase(task.id)}/radar.png", :any, limits())
+    end
+
     test "a file over the limit is refused before it is read", %{task: task} do
       Application.put_env(:joseph, :widgets, max_image_bytes: 10)
       assert {:error, text} = Images.read_source("radar.png", {:task, task.id}, Widgets.limits())

@@ -105,6 +105,10 @@ defmodule JosephWeb.MarkdownTest do
         refute out =~ "file-open"
       end
 
+      # A heading named after # is where the viewer opens it.
+      assert html("[End](/files/#{@id}/notes.md#The-End)") =~
+               ~s(<a class="file-markdown" href="/files/#{@id}/notes.md#md-the-end")
+
       assert Markdown.document?("a/b.md")
       refute Markdown.document?("a/b.txt")
     end
@@ -158,6 +162,57 @@ defmodule JosephWeb.MarkdownTest do
       refute html("![see](javascript:alert(1))") =~ "javascript"
     end
 
+    test "a path is resolved as a browser would, however its dots are written" do
+      # A browser takes %2e%2e, .%2E and %2E. for .. in a path, so a check
+      # of the text as written would let these out of the files area.
+      for target <- [
+            "/files/#{@id}/%2e%2e/%2e%2e/settings",
+            "/files/#{@id}/.%2E/%2E./dashboard/live.md",
+            "/files/#{@id}/%2E%2E/%2e%2e/%2e%2e/x.png",
+            "/files/#{@id}/..%5c..%5csettings.md",
+            # Two backslashes in Markdown are one in the address.
+            "/files/#{@id}/..\\\\..\\\\settings.md",
+            "/files/#{@id}/sub/",
+            "/files/#{@id}/sub/..",
+            "/files/#{@id}//x.md"
+          ] do
+        out = html("[go](#{target}) ![pic](#{target})")
+        refute out =~ "<a ", target
+        refute out =~ "<img", target
+      end
+
+      # Dots that stay inside go, and what is written out is the path itself.
+      assert html("[n](/files/#{@id}/plans/%2e%2e/./notes.md)") =~
+               ~s(<a class="file-markdown" href="/files/#{@id}/notes.md")
+
+      other = Ecto.UUID.generate()
+
+      assert html("[o](/files/#{@id}/%2e%2e/#{other}/a.md)") =~
+               ~s(<a class="file-markdown" href="/files/#{other}/a.md")
+
+      assert html("[s](/files/#{@id}/résumé.md)") =~
+               ~s(<a class="file-markdown" href="/files/#{@id}/r%C3%A9sum%C3%A9.md")
+    end
+
+    test "a session ID is taken only as the server writes it" do
+      for id <- [String.upcase(@id), "aaaaaaaaaaaaaaaa", String.replace(@id, "-", "")] do
+        out = html("[go](/files/#{id}/notes.md) ![pic](/files/#{id}/x.png)")
+        refute out =~ "<a ", id
+        refute out =~ "<img", id
+      end
+    end
+
+    test "two dots inside a name are a name, and a lone % is a character" do
+      assert html("[d](/files/#{@id}/report..draft.md)") =~
+               ~s(<a class="file-markdown" href="/files/#{@id}/report..draft.md")
+
+      assert html("[p](/files/#{@id}/100%.md)") =~
+               ~s(<a class="file-markdown" href="/files/#{@id}/100%25.md")
+
+      assert html("[p](/files/#{@id}/100%25.md)") =~
+               ~s(<a class="file-markdown" href="/files/#{@id}/100%25.md")
+    end
+
     test "a file address on another host is an ordinary link" do
       out = html("[x](https://evil.example/files/#{@id}/build.zip)")
       refute out =~ "file-download"
@@ -165,19 +220,35 @@ defmodule JosephWeb.MarkdownTest do
     end
   end
 
-  test "a task list shows boxes that cannot be changed" do
-    out = html("- [x] done\n- [ ] to do\n- [not a box]")
+  test "a task list shows boxes that cannot be changed, each named by its words" do
+    text = "- [x] done\n- [ ] to **do** later\n  - [ ] nested\n- [not a box]"
+    out = html(text)
+    prefix = "mdTask-#{:erlang.phash2(text)}"
 
     assert out =~
-             ~s(<li class="task"><input type="checkbox" disabled checked aria-label="Done"> done</li>)
+             ~s(<li class="task"><input type="checkbox" disabled checked aria-labelledby="#{prefix}-0"> <span id="#{prefix}-0">done</span></li>)
 
+    # The words before a nested list name the box; the list is not part of
+    # its name.
     assert out =~
-             ~s(<li class="task"><input type="checkbox" disabled aria-label="Not done"> to do</li>)
+             ~s(<li class="task"><input type="checkbox" disabled aria-labelledby="#{prefix}-1"> <span id="#{prefix}-1">to <strong>do</strong> later</span><ul>)
 
+    assert out =~ ~s(aria-labelledby="#{prefix}-2"> <span id="#{prefix}-2">nested</span>)
     assert out =~ "<li>[not a box]</li>"
 
-    assert html("1. [X] loose\n\n2. [ ] items") =~
-             ~s(<li class="task"><input type="checkbox" disabled checked aria-label="Done"> <p>loose</p></li>)
+    loose = "1. [X] loose\n\n2. [ ] items"
+    prefix = "mdTask-#{:erlang.phash2(loose)}"
+
+    assert html(loose) =~
+             ~s(<li class="task"><input type="checkbox" disabled checked aria-labelledby="#{prefix}-0"> <p id="#{prefix}-0">loose</p></li>)
+
+    # A box with no words keeps a name of its own.
+    assert html("- [x] \n- [ ] b") =~ ~s(aria-label="Done")
+
+    # Each id is given once, and the same in every render of the text.
+    ids = Regex.scan(~r/ id="([^"]+)"/, out, capture: :all_but_first) |> List.flatten()
+    assert ids == Enum.uniq(ids)
+    assert html(text) == out
   end
 
   test "a table keeps its columns' alignment, as a class" do
@@ -193,7 +264,10 @@ defmodule JosephWeb.MarkdownTest do
     @id "0b0c4f0e-6a56-4f0e-9d0c-3d1f8a1b2c3d"
     @path "/files/#{@id}/plans/plan.md"
 
-    defp doc(text), do: Markdown.document(text, @path)
+    defp doc(text) do
+      {:ok, document} = Markdown.document(text, @path)
+      document
+    end
 
     test "is rendered with its first heading as the title" do
       %{html: html, title: title} =
@@ -216,6 +290,17 @@ defmodule JosephWeb.MarkdownTest do
       assert html =~ ~s(<h1 id="md-hello-world">)
       assert html =~ ~s(<h2 id="md-hello-world-1">)
       assert html =~ ~s(<h2 id="md-hello-world-2">)
+
+      # A number already taken by a heading of its own is skipped.
+      %{html: html} = doc("# Part-1\n\n## Part\n\n## Part\n\n## Part")
+      ids = Regex.scan(~r/ id="([^"]+)"/, html, capture: :all_but_first) |> List.flatten()
+      assert ids == ["md-part-1", "md-part", "md-part-2", "md-part-3"]
+    end
+
+    test "the title is the first heading, even inside a quote or a list" do
+      assert doc("> # Quoted title\n\nText.\n\n# Later").title == "Quoted title"
+      assert doc("- ## In a list\n\n# Later").title == "In a list"
+      assert doc("> just a quote").title == nil
     end
 
     test "links to its own headings go to their anchors" do
@@ -266,6 +351,24 @@ defmodule JosephWeb.MarkdownTest do
         refute html =~ "<img", target
       end
 
+      # Dots written with %2e are dots to a browser.
+      for target <- [
+            "%2e%2e/%2e%2e/#{other}/secret.md",
+            ".%2E/.%2e/.%2e/.%2e/settings",
+            "%2E%2E/%2E%2E/%2E%2E/x.png",
+            "..%2f..%2f#{other}%2fsecret.md"
+          ] do
+        %{html: html} = doc("[go](#{target}) ![pic](#{target})")
+        refute html =~ "<a ", target
+        refute html =~ "<img", target
+      end
+
+      assert doc("[n](%2E%2E/notes.md) ![c](./shots/./chart.png)").html =~
+               ~s(<a class="file-markdown" href="/files/#{@id}/notes.md")
+
+      assert doc("![c](./shots/./chart.png)").html =~
+               ~s(<img src="/files/#{@id}/plans/shots/chart.png")
+
       # A path from the top of the server is judged as in a message.
       assert doc("[other](/files/#{other}/a.md)").html =~
                ~s(<a class="file-markdown" href="/files/#{other}/a.md")
@@ -281,6 +384,61 @@ defmodule JosephWeb.MarkdownTest do
       refute html =~ "<script"
       refute html =~ "<img"
       refute html =~ ~s(onerror=")
+    end
+  end
+
+  describe "a reference link used many times" do
+    @id "0b0c4f0e-6a56-4f0e-9d0c-3d1f8a1b2c3d"
+
+    # About 22 KB of text whose links name a 10 KB address 2,000 times:
+    # tens of megabytes of HTML if nothing stops it. Each line is a
+    # paragraph, since the parser's time grows with the square of the
+    # links in one.
+    defp bomb(definition) do
+      String.duplicate("![a][r] [b][r]\n\n", 1_000) <> "[r]: " <> definition <> "\n"
+    end
+
+    test "stops a document's render when the HTML would be too large" do
+      long = String.duplicate("x", 10_000)
+
+      for definition <- ["/files/#{@id}/#{long}.png", "https://example.com/#{long}"] do
+        assert {:error, :too_large} = Markdown.document(bomb(definition), "/files/#{@id}/a.md")
+      end
+
+      # Within the budget it renders.
+      assert {:ok, %{html: html}} =
+               Markdown.document(bomb("https://example.com/x"), "/files/#{@id}/a.md")
+
+      assert html =~ ~s(<a href="https://example.com/x")
+
+      assert {:error, :too_large} =
+               Markdown.document(bomb("https://example.com/x"), "/files/#{@id}/a.md",
+                 max_bytes: 10_000
+               )
+    end
+
+    test "stops a render that takes too long" do
+      # Two thousand links in one paragraph take the parser seconds.
+      text = String.duplicate("[b][r] ", 2_000) <> "\n\n[r]: https://example.com/x\n"
+
+      {time, result} =
+        :timer.tc(fn -> Markdown.document(text, "/files/#{@id}/a.md", timeout: 100) end)
+
+      assert result == {:error, :too_large}
+      assert time < 1_000_000
+    end
+
+    test "shows a message as it was written when its HTML would be too large" do
+      text = bomb("https://example.com/" <> String.duplicate("x", 10_000))
+      out = html(text)
+
+      refute out =~ "<a "
+      refute out =~ "<img"
+      assert out =~ "[r]: https://example.com/xxx"
+      assert byte_size(out) < 2 * byte_size(text)
+
+      # The same text with a short address is rendered.
+      assert html(bomb("https://example.com/x")) =~ ~s(<a href="https://example.com/x")
     end
   end
 

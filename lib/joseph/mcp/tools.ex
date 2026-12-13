@@ -1170,6 +1170,10 @@ defmodule Joseph.MCP.Tools do
   defp message({:not_accepting_input, status}),
     do: "the task is #{status} and takes no more input"
 
+  defp message({:harness_not_stopped, reason}),
+    do:
+      "the task's agent could not be stopped (#{inspect(reason)}), so the task was not cancelled; try again"
+
   defp message(:conversation_ended),
     do: "this conversation has ended, so nothing more from it reaches the user"
 
