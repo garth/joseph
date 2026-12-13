@@ -78,6 +78,9 @@ config :joseph, :card_action_bounce_ms, 0
 # schedules themselves.
 config :joseph, :schedules, poll_interval: nil, tick: nil
 
+# Tests check widgets for stale data themselves (Joseph.Widgets.Stale.check/1).
+config :joseph, :widget_stale_check, nil
+
 # Tests take server status samples themselves.
 config :joseph, :server_status, interval: nil
 
