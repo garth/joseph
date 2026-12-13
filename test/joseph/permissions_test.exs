@@ -169,6 +169,13 @@ defmodule Joseph.PermissionsTest do
 
     assert Task.await(task) == {:error, :expired}
     assert status(session) == "cancelled"
+
+    # It expires before the session closes, so the closing is the last
+    # thing in the log.
+    assert %{payload: %{"reason" => "harness_stopped"}} =
+             Enum.find(Sessions.list_events(session.id), &(&1.type == "permission_expired"))
+
+    assert %{type: "status_changed", payload: %{"to" => "cancelled"}} = last_event(session)
   end
 
   test "a request nobody decides expires after the time allowed" do

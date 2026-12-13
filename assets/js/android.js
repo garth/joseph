@@ -4,7 +4,8 @@
 // browser there is no such object and nothing here does anything.
 //
 // It carries what another app shared to Joseph, which the app keeps until
-// a page takes it, and the end of a touch the page has lost.
+// a page takes it, the end of a touch the page has lost, and the Back
+// button, which closes a viewer before it leaves the page.
 //
 //   page -> app   {type: "hello"}       the page has loaded, or a message
 //                                       box has just been drawn
@@ -17,10 +18,21 @@
 //                                       going on (a hold on the microphone)
 //   app -> page   {type: "released"}    that touch has ended, or none was
 //                                       going on
+//   page -> app   {type: "viewers", open}
+//                                       whether a viewer (the document or
+//                                       image viewer) is open over the page,
+//                                       sent when that changes
+//   app -> page   {type: "back"}        Back was pressed while one was: the
+//                                       page closes the topmost viewer
+//   page -> app   {type: "back-unhandled"}
+//                                       none was open by then, so the app
+//                                       does what Back does otherwise
 //
 // A file's url is an address on this server that the app answers itself,
 // so the bytes come straight from the phone and are then uploaded like
 // any other attachment.
+
+import {viewers} from "./viewers.js"
 
 // Marks the app in the browser's name for itself. JosephWeb.Auth.device_name/1
 // looks for the same words.
@@ -114,8 +126,10 @@ export function watchAndroid() {
     }
     if (message && message.type === "share") take(message)
     if (message && message.type === "released") released()
+    if (message && message.type === "back" && !viewers.closeTop()) say({type: "back-unhandled"})
   }
   say({type: "hello"})
+  viewers.listen(open => say({type: "viewers", open}))
 }
 
 function released() {
