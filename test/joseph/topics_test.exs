@@ -103,10 +103,37 @@ defmodule Joseph.TopicsTest do
       assert [%{name: "Topic filter", count: 2}] = Topics.list(joseph.id)
     end
 
-    test "go under General when nothing names a topic" do
+    test "go under General when nothing names a topic, as a default and not Joseph's" do
       joseph = joseph()
       event = say(joseph, "Hello.")
       assert names(joseph, event.seq) == ["General"]
+      assert event.payload["topics_source"] == "default"
+      assert sources(joseph, event.seq) == ["default"]
+    end
+
+    test "with no topics, leave an answered message in the view it was sent in" do
+      joseph = joseph()
+      seq = user_says(joseph, "Any news?")
+
+      Sessions.append_event(joseph.id, %{
+        type: "topics_set",
+        payload: %{files: [%{seq: seq, topics: ["Calendar"], source: "view"}]}
+      })
+
+      # The answer takes the view's topic, as the view's, and a General
+      # default never moves the message out of it.
+      event = say(joseph, "Nothing yet.")
+      assert event.payload["topics_source"] == "view"
+      assert names(joseph, seq) == ["Calendar"]
+      assert sources(joseph, seq) == ["view"]
+    end
+
+    test "with no topics and an unfiled answer, file both as a default" do
+      joseph = joseph()
+      seq = user_says(joseph, "Any news?")
+      event = say(joseph, "Nothing yet.")
+      assert sources(joseph, event.seq) == ["default"]
+      assert sources(joseph, seq) == ["default"]
     end
 
     test "take the topics of the tasks they name" do
@@ -116,6 +143,7 @@ defmodule Joseph.TopicsTest do
 
       event = say(joseph, "It is done.", about: [task.id])
       assert names(joseph, event.seq) == ["Fitness app"]
+      assert sources(joseph, event.seq) == ["joseph"]
     end
 
     test "take the topics of the user's message they answer" do

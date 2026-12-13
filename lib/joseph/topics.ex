@@ -16,7 +16,8 @@ defmodule Joseph.Topics do
 
   Every message of Joseph's has at least one topic: the ones it names in
   `notify_user`, or else the topics of the tasks it names, or of the user
-  messages it answers, or else `default/0` (`for_notify/3`). A message
+  messages it answers, or else `default/0` (`for_notify/3`), each worked
+  out one with the source it came from (`topics_source`). A message
   from the user gets its topics later, since classifying it may take a
   while: from the view it was sent in, from Joseph's answer (each
   `user_notified` records the user messages it `answers`, and files them
@@ -36,7 +37,7 @@ defmodule Joseph.Topics do
   as the event (`project/1`). So a conversation that has ended, which
   takes no events, takes no topics either, and `rebuild/1` writes a
   conversation's rows again from its log. The events are `user_notified`
-  (`topics` and `answers`), `reacted_to_user` (`topics` and
+  (`topics`, `answers` and `topics_source`), `reacted_to_user` (`topics` and
   `topics_source`), `input_queued` from the user (`topic`, when it was
   sent in a topic view) and `topics_set` (`files`, each with `seq`,
   `topics` and `source`).
@@ -179,35 +180,46 @@ defmodule Joseph.Topics do
 
   @doc """
   The topics and the answered user messages of a message Joseph sends:
-  `{:ok, names, answers}` or `{:error, reason}`. `names` is what Joseph
-  gave, or when it gave none (`nil` or an empty list), the topics of the
-  tasks `task_ids` names, else those of the user messages it answers,
-  else `default/0`. `answers` is `answered/1`.
+  `{:ok, names, answers, source}` or `{:error, reason}`. `names` is what
+  Joseph gave, filed as `joseph`. When it gave none (`nil` or an empty
+  list) they are worked out: the topics of the tasks `task_ids` names,
+  as `joseph`, else those of the user messages it answers, as the
+  strongest source those messages were filed by, else `default/0` as
+  `default`. So a guess is never filed as if Joseph had chosen it: it
+  cannot move an answered message out of the view it was sent in, and
+  the automatic sorting (`Joseph.Topics.Backfill`) still picks it up.
+  `answers` is `answered/1`.
   """
   def for_notify(%Session{id: id}, names, task_ids) do
     answers = answered(id)
 
     case names do
       [_ | _] ->
-        with {:ok, names} <- resolve(id, names), do: {:ok, names, answers}
+        with {:ok, names} <- resolve(id, names), do: {:ok, names, answers, "joseph"}
 
       _none ->
-        {:ok, fallback(id, task_ids, answers), answers}
+        {names, source} = fallback(id, task_ids, answers)
+        {:ok, names, answers, source}
     end
   end
 
   defp fallback(id, task_ids, answers) do
-    inferred =
+    {inferred, source} =
       case task_names(task_ids || []) do
-        [] -> id |> of_messages(answers) |> Map.values() |> List.flatten() |> Enum.map(& &1.name)
-        names -> names
+        [] ->
+          tags = id |> of_messages(answers) |> Map.values() |> List.flatten()
+          source = tags |> Enum.map(& &1.source) |> Enum.max_by(&rank/1, fn -> "default" end)
+          {Enum.map(tags, & &1.name), source}
+
+        names ->
+          {names, "joseph"}
       end
-      |> Enum.uniq_by(&key/1)
-      |> Enum.take(@max_per_message)
+
+    inferred = inferred |> Enum.uniq_by(&key/1) |> Enum.take(@max_per_message)
 
     case inferred != [] and resolve(id, inferred) do
-      {:ok, names} -> names
-      _none_or_error -> [@default]
+      {:ok, [_ | _] = names} -> {names, source}
+      _none_or_error -> {[@default], "default"}
     end
   end
 
@@ -492,16 +504,19 @@ defmodule Joseph.Topics do
   """
   def project(%Event{type: "user_notified", session_id: id, seq: seq, payload: payload}) do
     names = strings(payload["topics"])
+    # Older events have no `topics_source`: Joseph's then.
+    source = if payload["topics_source"] in @sources, do: payload["topics_source"], else: "joseph"
 
     if names != [] do
-      file(id, seq, names, "joseph")
+      file(id, seq, names, source)
 
       for answer <- payload["answers"] || [],
           is_integer(answer),
-          do: file(id, answer, names, "joseph")
+          do: file(id, answer, names, source)
 
-      # A task the message names that has no topics yet takes the message's.
-      for task_id <- strings(payload["tasks"]), of_task(task_id) == [] do
+      # A task the message names that has no topics yet takes the message's,
+      # unless they are only the default.
+      for task_id <- strings(payload["tasks"]), source != "default", of_task(task_id) == [] do
         tag_task(task_id, names)
       end
     end
