@@ -58,6 +58,35 @@ defmodule JosephWeb.DashboardSearchTest do
     assert has_element?(view, "#tasks-search-status", "")
   end
 
+  # The box grows out of the magnifying glass and shrinks back into it, so
+  # the button, the field and the one glass share a box in a row of their
+  # own, and the field is hidden without display: none, which could not be
+  # animated. The buttons beside it stay outside that row.
+  test "the search opens and closes in one box beside fixed buttons", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    assert has_element?(view, "#tasks-search-row #tasks-search-box #tasks-search-open")
+    assert has_element?(view, "#tasks-search-box #tasks-search #tasks-search-input")
+    assert has_element?(view, "#tasks-search-box > .hero-magnifying-glass")
+    refute has_element?(view, "#tasks-search-row #toggle-archived")
+    refute has_element?(view, "#tasks-search-row #toggle-order")
+    refute has_element?(view, "#tasks-search.hidden")
+    assert has_element?(view, ~s(#tasks-search-open[aria-expanded="false"]))
+
+    render_hook(view, "open_search", %{})
+
+    assert has_element?(
+             view,
+             ~s(#tasks-header[data-open] #tasks-search-open[aria-expanded="true"])
+           )
+
+    refute has_element?(view, "#tasks-search.hidden")
+
+    render_hook(view, "close_search", %{})
+    refute has_element?(view, "#tasks-header[data-open]")
+    assert has_element?(view, ~s(#tasks-search-open[aria-expanded="false"]))
+  end
+
   test "it finds the repository and the branch", %{conn: conn} do
     workspace =
       Repo.insert!(%Workspace{type: "repo", repo: "site", branch: "fix-menu", path: "/nowhere"})
@@ -106,27 +135,29 @@ defmodule JosephWeb.DashboardSearchTest do
     assert has_element?(view, "#tasks-range", "1 to 12 of 12")
   end
 
-  test "the archived toggle is respected and keeps the search", %{conn: conn} do
+  test "opening the archived group keeps the search", %{conn: conn} do
     live_task = create_session(%{name: "live report"})
     old = create_session(%{name: "old report"})
     archive(old)
 
     {:ok, view, _html} = live(conn, ~p"/?search=report")
     assert shown(view) == [live_task.id]
+    assert has_element?(view, "#tasks-group-archived-count", "1")
 
-    view |> element("#toggle-archived") |> render_click()
-    assert_patch(view, ~p"/?archived=1&search=report")
+    view |> element("#tasks-group-archived-toggle") |> render_click()
+    assert_patch(view, ~p"/?expanded=archived&search=report")
     assert Enum.sort(shown(view)) == Enum.sort([live_task.id, old.id])
     assert has_element?(view, ~s(#tasks-search-input[value="report"]))
 
     search(view, "old")
-    assert_patch(view, ~p"/?archived=1&search=old")
+    assert_patch(view, ~p"/?expanded=archived&search=old")
     assert shown(view) == [old.id]
 
-    view |> element("#toggle-archived") |> render_click()
+    view |> element("#tasks-group-archived-toggle") |> render_click()
     assert_patch(view, ~p"/?search=old")
     assert shown(view) == []
-    assert has_element?(view, "#tasks-no-match", "No tasks match “old”.")
+    refute has_element?(view, "#tasks-no-match")
+    assert has_element?(view, "#tasks-group-archived-count", "1")
   end
 
   test "no matches says so, not that there are no tasks", %{conn: conn} do

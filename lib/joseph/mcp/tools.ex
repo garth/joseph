@@ -34,6 +34,14 @@ defmodule Joseph.MCP.Tools do
         "and nothing is done."
   }
 
+  # A list of topic names, as notify_user, react_to_user and start_task
+  # take them.
+  @topics %{
+    type: "array",
+    maxItems: 3,
+    items: %{type: "string", maxLength: 40}
+  }
+
   @tools [
     %{
       name: "start_task",
@@ -94,6 +102,14 @@ defmodule Joseph.MCP.Tools do
                 "user asks for more or less news of this task."
           },
           attachments: @attachments,
+          topics:
+            Map.put(
+              @topics,
+              :description,
+              "The topics of the conversation this work belongs to, as you name them in " <>
+                "notify_user. Left out, the task takes the topics of the message you are " <>
+                "answering, and your messages about it that give no topics take the task's."
+            ),
           workspace: %{
             type: "object",
             description:
@@ -334,6 +350,19 @@ defmodule Joseph.MCP.Tools do
                 "named here when they filter the conversation by task. Give an empty list " <>
                 "for a message about no project."
           },
+          topics:
+            Map.put(
+              @topics,
+              :description,
+              "The topics of this conversation the message belongs to, one to three. Give " <>
+                "them with every message. A topic is a broad area of work, wider than a " <>
+                "task and reused across many tasks, such as Joseph web app or Fitness. Use " <>
+                "a name you have already used in this conversation, written the same way; " <>
+                "a new name starts a new topic, for a genuinely new area only. The " <>
+                "user's messages this one answers are filed under the same topics. Left " <>
+                "out, the server takes the topics of the tasks in about, or of the message " <>
+                "you are answering, or General."
+            ),
           reactions: %{
             type: "array",
             maxItems: Joseph.Reactions.max_options(),
@@ -379,9 +408,71 @@ defmodule Joseph.MCP.Tools do
             description:
               "A single emoji, such as 👍. One with a skin tone or joined from several " <>
                 "counts as one. Anything else is refused."
-          }
+          },
+          topics:
+            Map.put(
+              @topics,
+              :description,
+              "The topics of this conversation the user's message belongs to, as for " <>
+                "notify_user. Give them when the reaction is your whole answer. Left out, " <>
+                "a message that has no topic yet takes those of your latest message."
+            )
         },
         required: ["emoji"]
+      }
+    },
+    %{
+      name: "list_topics",
+      roles: [:coordinator],
+      description:
+        "The topics of this conversation, the most recently used first, each with how " <>
+          "many messages are filed under it. Topics start afresh with each conversation. " <>
+          "The user picks one to read the conversation filtered to it.",
+      inputSchema: %{type: "object", properties: %{}}
+    },
+    %{
+      name: "rename_topic",
+      roles: [:coordinator],
+      description:
+        "Rename a topic of this conversation, when the user asks. Every message filed " <>
+          "under `from` moves to `to`. If `to` is already a topic, the two merge: no " <>
+          "message is left under `from`, and one filed under both keeps a single link. " <>
+          "Returns the topic's name and how many messages are filed under it now.",
+      inputSchema: %{
+        type: "object",
+        properties: %{
+          from: %{type: "string", description: "The topic to rename, as list_topics gives it."},
+          to: %{
+            type: "string",
+            description: "The new name, 40 characters at most. An existing topic's name merges."
+          }
+        },
+        required: ["from", "to"]
+      }
+    },
+    %{
+      name: "tag_messages",
+      roles: [:coordinator],
+      description:
+        "File messages of this conversation under topics, for a topic_backfill message " <>
+          "from the server, which sorts the conversation into topics in the background. " <>
+          "Give each message's seq, as the backfill lists it, and one to three topics, " <>
+          "reusing this conversation's topics where they fit. A message that you, the " <>
+          "user or its topic view have filed already is passed over. 50 messages at most " <>
+          "in one call.",
+      inputSchema: %{
+        type: "object",
+        properties: %{
+          messages: %{
+            type: "array",
+            maxItems: 50,
+            items: %{
+              type: "object",
+              properties: %{seq: %{type: "integer"}, topics: @topics},
+              required: ["seq", "topics"]
+            }
+          }
+        }
       }
     },
     %{
@@ -716,17 +807,10 @@ defmodule Joseph.MCP.Tools do
   end
 
   defp run(caller, "start_task", args) do
-    Tasks.delegate(caller, %{
-      brief: args["brief"],
-      name: args["name"],
-      harness: text(args["harness"]),
-      model: text(args["model"]),
-      effort: text(args["effort"]),
-      priority: if(is_integer(args["priority"]), do: args["priority"]),
-      progress: text(args["progress"]),
-      attachments: args["attachments"],
-      workspace: workspace_spec(args["workspace"])
-    })
+    case args["topics"] |> topic_names() |> task_topics() do
+      {:ok, topics} -> caller |> start_task(args) |> with_task_topics(caller, topics)
+      {:error, reason} -> {:error, reason <> ". Nothing was started."}
+    end
   end
 
   defp run(_caller, "list_tasks", args) do
@@ -778,11 +862,36 @@ defmodule Joseph.MCP.Tools do
   defp run(caller, "archive_task", args),
     do: Tasks.archive_task(caller, args["task_id"], opts(args))
 
-  defp run(caller, "notify_user", args),
-    do: Tasks.notify_user(caller, args["message"], args["about"], args["reactions"])
+  defp run(caller, "notify_user", args) do
+    Tasks.notify_user(
+      caller,
+      args["message"],
+      args["about"],
+      args["reactions"],
+      topic_names(args["topics"])
+    )
+  end
 
   defp run(caller, "react_to_user", args),
-    do: Joseph.Reactions.react_to_user(caller, args["emoji"])
+    do: Joseph.Reactions.react_to_user(caller, args["emoji"], topic_names(args["topics"]))
+
+  defp run(caller, "tag_messages", args) do
+    with {:ok, result} <- Joseph.Topics.Backfill.tag(caller, args["messages"]),
+         do: {:ok, {:topics, result}}
+  end
+
+  defp run(caller, "rename_topic", args) do
+    with {:ok, result} <- Joseph.Topics.rename(caller, args["from"], args["to"]),
+         do: {:ok, {:topics, result}}
+  end
+
+  defp run(caller, "list_topics", _args) do
+    topics =
+      for topic <- Joseph.Topics.list(caller.id),
+          do: %{name: topic.name, messages: topic.count}
+
+    {:ok, {:topics, %{topics: topics}}}
+  end
 
   defp run(_caller, "list_artefacts", args) do
     with {:ok, artefacts} <- Tasks.list_artefacts(args["task_id"]) do
@@ -852,6 +961,48 @@ defmodule Joseph.MCP.Tools do
   defp text(value) when is_binary(value), do: if(String.trim(value) == "", do: nil, else: value)
   defp text(_value), do: nil
 
+  defp start_task(caller, args) do
+    Tasks.delegate(caller, %{
+      brief: args["brief"],
+      name: args["name"],
+      harness: text(args["harness"]),
+      model: text(args["model"]),
+      effort: text(args["effort"]),
+      priority: if(is_integer(args["priority"]), do: args["priority"]),
+      progress: text(args["progress"]),
+      attachments: args["attachments"],
+      workspace: workspace_spec(args["workspace"])
+    })
+  end
+
+  # Topic names as given: one name alone counts as a list of one, and
+  # nothing at all as none.
+  defp topic_names(nil), do: nil
+  defp topic_names(name) when is_binary(name), do: [name]
+  defp topic_names(names), do: names
+
+  defp task_topics(nil), do: {:ok, nil}
+  defp task_topics([]), do: {:ok, nil}
+  defp task_topics(names), do: Joseph.Topics.check(names)
+
+  # A task that was started, queued or joined takes the topics given, or
+  # else those of the message Joseph is answering. One the policy turned
+  # back (ask) takes none.
+  defp with_task_topics({:ok, %{decision: decision, task: task}} = result, caller, topics)
+       when decision in ["started", "queued", "joined"] do
+    topics =
+      cond do
+        topics -> topics
+        caller.kind == "coordinator" -> Joseph.Topics.inherited(caller)
+        true -> []
+      end
+
+    if topics != [], do: Joseph.Topics.tag_task(task.id, topics)
+    result
+  end
+
+  defp with_task_topics(result, _caller, _topics), do: result
+
   defp workspace_spec(nil), do: nil
 
   defp workspace_spec(%{} = spec),
@@ -896,6 +1047,7 @@ defmodule Joseph.MCP.Tools do
   defp result({:ok, {:schedules, result}}), do: {:ok, result}
   defp result({:ok, {:history, result}}), do: {:ok, result}
   defp result({:ok, {:widgets, result}}), do: {:ok, result}
+  defp result({:ok, {:topics, result}}), do: {:ok, result}
   defp result({:ok, {:memory, text}}), do: {:ok, %{result: text}}
   defp result({:ok, {:repos, repos}}), do: {:ok, %{repos: Enum.map(repos, &repo/1)}}
   defp result({:ok, {:usage, usage}}), do: {:ok, usage}

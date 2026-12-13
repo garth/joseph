@@ -3,10 +3,14 @@ defmodule JosephWeb.DashboardLive do
   The front page: the conversation with Joseph, what is waiting for the
   user's decision, and the tasks.
 
-  The tasks are listed newest first, twenty to a page, and the database
-  cuts the page out. The page is in the address (`?page=2`, with
-  `archived=1` when archived tasks are shown, and `search=` with the text
-  of a search), so a reload or the back button comes back to it. A task
+  The tasks are listed in groups (Active, Paused, Queued, Finished and
+  Archived), each newest first, twenty to a page, and the database cuts the
+  page out. A group's header closes it or opens it again; a closed group's
+  tasks are not read. Every group is open but Archived. The page is in the
+  address (`?page=2`, with `collapsed=paused+finished` for the groups the
+  user closed, `expanded=archived` for Archived opened, and `search=` with
+  the text of a search), so a reload or the back button comes back to it,
+  and nothing about it is saved on the server. A task
   that waits for someone and is not on the page being read is listed above
   it, so paging hides none of those.
 
@@ -39,9 +43,15 @@ defmodule JosephWeb.DashboardLive do
   alias Joseph.Sessions
   alias Joseph.Sessions.Session
   alias Joseph.Tasks
+  alias Joseph.Topics
   alias Joseph.Workspaces
   alias Joseph.Workspaces.Workspace
   alias JosephWeb.AttachmentUploads
+
+  # The groups of the list by the names the address gives them. Archived
+  # starts closed.
+  @group_names Map.new(Sessions.groups(), &{Atom.to_string(&1), &1})
+  @collapsed_by_default MapSet.new([:archived])
 
   @impl true
   def mount(_params, _session, socket) do
@@ -53,13 +63,24 @@ defmodule JosephWeb.DashboardLive do
       |> assign(:page_title, "Dashboard")
       |> assign(:form, message_form())
       |> assign(:page, nil)
-      |> assign(:show_archived?, false)
-      |> assign(:task_order, Joseph.Preferences.task_order())
+      |> assign(:collapsed, @collapsed_by_default)
+      |> assign(:group_counts, %{})
+      |> assign(:matching_count, 0)
       |> assign(:page_groups, %{})
       |> assign(:pager_tones, %{before: nil, after: nil})
       |> assign(:search, "")
       |> assign(:search_open?, false)
       |> assign(:filter, nil)
+      |> assign(:topic, nil)
+      |> assign(:topics, [])
+      |> assign(:card_topics, %{})
+      |> assign(:unread_topics, MapSet.new())
+      |> assign(:shown_ids, MapSet.new())
+      |> assign(:pinned, MapSet.new())
+      |> assign(:drift, nil)
+      |> assign(:drift_seen, MapSet.new())
+      |> assign(:drift_muted, %{})
+      |> assign(:drift_status, "")
       |> assign(:hidden_count, 0)
       |> assign(:filter_status, "")
       |> assign(:task_action_status, "")
@@ -84,22 +105,27 @@ defmodule JosephWeb.DashboardLive do
   def handle_params(params, _uri, socket) do
     first? = socket.assigns.page == nil
     page = page_number(params["page"])
-    archived? = params["archived"] == "1"
+    collapsed = collapsed_groups(params)
     search = search_text(params["search"])
 
     listing? =
-      first? or page != socket.assigns.page or archived? != socket.assigns.show_archived? or
+      first? or page != socket.assigns.page or collapsed != socket.assigns.collapsed or
         search != socket.assigns.search
 
     was = socket.assigns.filter
-    filter = filter_task(params["task"])
+    was_view = view_key(socket.assigns)
+    # A topic and a task are one or the other: with both, the topic stays.
+    topic = filter_topic(params["topic"], socket.assigns.coordinator)
+    filter = if topic, do: nil, else: filter_task(params["task"], socket.assigns.coordinator)
 
     socket =
       socket
       |> assign(:page, page)
-      |> assign(:show_archived?, archived?)
+      |> assign(:collapsed, collapsed)
       |> assign_search(search)
       |> assign(:filter, filter)
+      |> assign(:topic, topic)
+      |> update(:unread_topics, &if(topic, do: MapSet.delete(&1, topic.id), else: &1))
 
     socket =
       cond do
@@ -112,14 +138,24 @@ defmodule JosephWeb.DashboardLive do
     socket =
       if listing? and not first?, do: push_event(socket, "tasks:page", %{}), else: socket
 
-    socket = if first? or filter_id(was) != filter_id(filter), do: filtered(socket), else: socket
-
-    # A task that cannot be filtered by is taken out of the address.
     socket =
-      if params["task"] && !filter,
+      if first? or was_view != view_key(socket.assigns),
+        do: socket |> assign(:drift, nil) |> filtered(),
+        else: socket
+
+    # A task or a topic that cannot be filtered by is taken out of the
+    # address, and so is a task beside a topic.
+    socket =
+      if (params["task"] && !filter) || (params["topic"] && !topic),
         do:
           push_patch(socket,
-            to: tasks_path(socket.assigns.page, archived?, search),
+            to:
+              tasks_path(
+                socket.assigns.page,
+                collapsed,
+                search,
+                conv_filter(socket.assigns)
+              ),
             replace: true
           ),
         else: socket
@@ -129,21 +165,60 @@ defmodule JosephWeb.DashboardLive do
 
   # The task named by the address, if it is one the conversation can be
   # filtered by: a task that exists and is not archived.
-  defp filter_task(id) when is_binary(id) do
+  defp toolbar_status?(%{attention: attention}) when is_binary(attention), do: true
+  defp toolbar_status?(%{status: status}), do: status not in ~w(idle starting running)
+
+  defp filter_task(id, coordinator) when is_binary(id) do
     with {:ok, id} <- Ecto.UUID.cast(id),
          %Session{kind: kind, status: status} = session
          when kind != "coordinator" and status != "archived" <- Sessions.get_session(id) do
       %{
         id: session.id,
         name: session_title(session),
-        project: Joseph.Projects.of(session)
+        topics: task_topics(session.id, coordinator)
       }
     else
       _ -> nil
     end
   end
 
-  defp filter_task(_id), do: nil
+  defp filter_task(_id, _coordinator), do: nil
+
+  # A task's topics, with the colours the conversation in use gives them.
+  defp task_topics(task_id, coordinator) do
+    [task_id] |> Topics.of_tasks(coordinator_id(coordinator)) |> Map.get(task_id, [])
+  end
+
+  defp coordinator_id(%Session{id: id}), do: id
+  defp coordinator_id(_none), do: nil
+
+  # The topic named by the address, if it is one of the conversation in use.
+  defp filter_topic(id, %Session{id: session_id}) when is_binary(id) do
+    with {id, ""} <- Integer.parse(id),
+         %Topics.Topic{} = topic <- Topics.get(session_id, id) do
+      %{id: topic.id, name: topic.name, colour: topic.colour}
+    else
+      _ -> nil
+    end
+  end
+
+  defp filter_topic(_id, _coordinator), do: nil
+
+  # What the conversation is filtered by: `{:topic, topic}`, `{:task,
+  # task}` or nothing.
+  defp view(%{topic: %{} = topic}), do: {:topic, topic}
+  defp view(%{filter: %{} = task}), do: {:task, task}
+  defp view(_assigns), do: nil
+
+  # The same, as a string that changes when the filter does: for the
+  # messages' data-filter, which ScrollBottom watches.
+  defp view_key(assigns) do
+    case view(assigns) do
+      {:topic, %{id: id}} -> "topic-#{id}"
+      {:task, %{id: id}} -> id
+      nil -> nil
+    end
+  end
 
   defp filter_id(nil), do: nil
   defp filter_id(%{id: id}), do: id
@@ -153,13 +228,13 @@ defmodule JosephWeb.DashboardLive do
   defp filtered(socket) do
     socket = socket |> assign(:hidden_count, 0) |> load_coordinator()
 
-    status =
-      case socket.assigns.filter do
-        nil ->
-          "Showing the whole conversation."
+    count = messages_count(socket.assigns.shown_count_messages)
 
-        filter ->
-          "Showing #{messages_count(socket.assigns.shown_count_messages)} about #{filter.name}."
+    status =
+      case view(socket.assigns) do
+        nil -> "Showing the whole conversation."
+        {:topic, topic} -> "Showing #{count} in the topic #{topic.name}."
+        {:task, filter} -> "Showing #{count} about #{filter.name}."
       end
 
     assign(socket, :filter_status, status)
@@ -249,6 +324,15 @@ defmodule JosephWeb.DashboardLive do
       and a bar below it (the "scrolling under the glass" rules in
       app.css). The Underlay hook measures what floats, and the lists are
       padded by as much. --%>
+      <.topic_panel
+        :if={@coordinator}
+        topic={@topic}
+        task={@filter}
+        topics={@topics}
+        unread={@unread_topics}
+        all_path={tasks_path(@page, @collapsed, @search)}
+        topic_path={&tasks_path(@page, @collapsed, @search, {:topic, &1})}
+      />
       <div
         id="dashboard"
         class="relative h-full min-h-0 lg:grid lg:grid-cols-[minmax(0,1fr)_24rem] lg:gap-4"
@@ -270,16 +354,36 @@ defmodule JosephWeb.DashboardLive do
             class="under-top"
           >
             <%!-- On a narrow screen the two buttons are icons only, so that they
-            stay on one line. Their names are in aria-label and title. --%>
+            stay on one line. Their names are in aria-label and title. When
+            the bar is still short of room, the model label gives way before
+            the topic button (shrink-[1000]), so the topic's name stays
+            readable. --%>
             <header class="glass flex min-h-13 items-center gap-1 rounded-2xl py-1.5 pl-4 pr-2">
               <h1 class="sr-only">Conversation with Joseph</h1>
-              <.status :if={@coordinator} status={@coordinator.status} />
+              <.topic_button
+                :if={@coordinator}
+                topic={@topic}
+                task={@filter}
+                hidden_count={@hidden_count}
+              />
+              <%!-- Idle, starting and running need no chip: the "Working" line above
+              the composer is the cue for a turn. Anything else, and a session
+              flagged as needing a look, still shows. --%>
+              <.status
+                :if={@coordinator && toolbar_status?(@coordinator)}
+                status={@coordinator.status}
+                attention={@coordinator.attention}
+              />
               <span
                 :if={@coordinator && @coordinator.harness}
                 id="coordinator-settings"
-                class="ml-1 hidden truncate text-xs text-ink-faint sm:inline"
+                class="ml-1 min-w-0 shrink-[1000] truncate text-xs text-ink-faint"
               >
-                {settings_label(@coordinator)}
+                {model_label(@coordinator)}<span
+                  :if={effort_label(@coordinator)}
+                  id="coordinator-effort"
+                  class="hidden sm:inline"
+                > · {effort_label(@coordinator)}</span>
               </span>
               <button
                 :if={@coordinator}
@@ -311,7 +415,7 @@ defmodule JosephWeb.DashboardLive do
               :if={@filter}
               filter={@filter}
               hidden_count={@hidden_count}
-              clear_path={tasks_path(@page, @show_archived?, @search)}
+              clear_path={tasks_path(@page, @collapsed, @search)}
             />
           </div>
           <%!-- Read out when the filter changes. --%>
@@ -325,8 +429,8 @@ defmodule JosephWeb.DashboardLive do
             phx-update="stream"
             phx-hook="ScrollBottom"
             data-jump="messages-jump"
-            data-filter={filter_id(@filter)}
-            aria-label={@filter && "Messages about #{@filter.name}"}
+            data-filter={view_key(assigns)}
+            aria-label={messages_label(view(assigns))}
             tabindex="-1"
             class="under-scroll -mx-2 space-y-3.5 overflow-y-auto px-2 outline-none"
           >
@@ -334,35 +438,55 @@ defmodule JosephWeb.DashboardLive do
               id="messages-empty"
               class="hidden h-full flex-col items-center justify-center text-center text-sm only:flex"
             >
-              <%= if @filter do %>
-                <%!-- Unlike an empty conversation, this says what is left out
-                and offers the way back to it. --%>
-                <div
-                  id="messages-empty-filtered"
-                  class="glass flex max-w-sm flex-col items-center gap-2 px-6 py-6 text-ink-muted"
-                >
-                  <.icon name="hero-funnel" class="size-7 text-ink-faint" />
-                  <p class="font-medium text-ink">No messages about this task yet</p>
-                  <p class="text-xs">
-                    Joseph's messages about it will appear here. Older messages that
-                    name no task are only in the whole conversation.
-                  </p>
-                  <.link
-                    id="messages-empty-clear"
-                    patch={tasks_path(@page, @show_archived?, @search)}
-                    phx-click={JS.focus(to: "#messages")}
-                    class="glass-btn mt-1 min-h-11 text-xs text-primary"
+              <%= cond do %>
+                <% @topic -> %>
+                  <div
+                    id="messages-empty-topic"
+                    class="glass flex max-w-sm flex-col items-center gap-2 px-6 py-6 text-ink-muted"
                   >
-                    Show the whole conversation
-                  </.link>
-                </div>
-              <% else %>
-                <div class="glass flex max-w-sm flex-col items-center gap-2 px-6 py-6 text-ink-muted">
-                  <.icon name="hero-chat-bubble-left-right" class="size-8 text-ink-faint" />
-                  <p>
-                    Tell Joseph what you want done. It hands the work to a task and reports back.
-                  </p>
-                </div>
+                    <.icon name="hero-tag" class="size-7 text-ink-faint" />
+                    <p class="font-medium text-ink">No messages in {@topic.name} yet</p>
+                    <p class="text-xs">
+                      Messages show here as soon as they are filed under this topic.
+                    </p>
+                    <.link
+                      id="messages-empty-topic-clear"
+                      patch={tasks_path(@page, @collapsed, @search)}
+                      phx-click={JS.focus(to: "#messages")}
+                      class="glass-btn mt-1 min-h-11 text-xs text-primary"
+                    >
+                      Show all topics
+                    </.link>
+                  </div>
+                <% @filter -> %>
+                  <%!-- Unlike an empty conversation, this says what is left out
+                and offers the way back to it. --%>
+                  <div
+                    id="messages-empty-filtered"
+                    class="glass flex max-w-sm flex-col items-center gap-2 px-6 py-6 text-ink-muted"
+                  >
+                    <.icon name="hero-funnel" class="size-7 text-ink-faint" />
+                    <p class="font-medium text-ink">No messages about this task yet</p>
+                    <p class="text-xs">
+                      Joseph's messages about it will appear here. Older messages that
+                      name no task are only in the whole conversation.
+                    </p>
+                    <.link
+                      id="messages-empty-clear"
+                      patch={tasks_path(@page, @collapsed, @search)}
+                      phx-click={JS.focus(to: "#messages")}
+                      class="glass-btn mt-1 min-h-11 text-xs text-primary"
+                    >
+                      Show the whole conversation
+                    </.link>
+                  </div>
+                <% true -> %>
+                  <div class="glass flex max-w-sm flex-col items-center gap-2 px-6 py-6 text-ink-muted">
+                    <.icon name="hero-chat-bubble-left-right" class="size-8 text-ink-faint" />
+                    <p>
+                      Tell Joseph what you want done. It hands the work to a task and reports back.
+                    </p>
+                  </div>
               <% end %>
             </div>
             <div
@@ -409,6 +533,10 @@ defmodule JosephWeb.DashboardLive do
                 Start Joseph
               </.action>
             </div>
+
+            <.drift_prompt :if={@drift} drift={@drift} />
+            <%!-- Read out when the user answers the drift prompt. --%>
+            <p id="topic-drift-status" role="status" class="sr-only">{@drift_status}</p>
 
             <%!-- The stash button sits inside the box after the paperclip.
             Its place is kept while one of its buttons shows. When none does
@@ -468,10 +596,10 @@ defmodule JosephWeb.DashboardLive do
             <div class="pointer-events-auto -m-1 max-h-[40dvh] space-y-2 overflow-y-auto overscroll-contain p-1">
               <h2 class="glass-strip">Needs your decision</h2>
               <.permission
-                :for={{event, name, project} <- @permissions}
+                :for={{event, name, topics} <- @permissions}
                 event={event}
                 session_name={name}
-                project={project}
+                topics={topics}
               />
             </div>
           </section>
@@ -516,114 +644,103 @@ defmodule JosephWeb.DashboardLive do
               so the box can take the focus inside the tap (a phone only shows
               its keyboard then), and tells the server, which draws it the
               same way from then on. The box beside it shows or hides the
-              archived tasks. --%>
+              archived tasks.
+
+              The search box grows out of the magnifying glass: one box,
+              anchored where the button sits, widens over the heading while
+              the field fades in, and the glass, drawn once at the box's left
+              edge, travels with it. Closing runs the same the other way.
+              Only CSS moves it (ease-out to open, ease-in to close), and the
+              row the box lives in keeps its width, so the buttons beside it
+              never move. The field turns visible at once on the way in, so
+              the hook can focus it in the same tap, and stays visible until
+              it has faded on the way out. --%>
               <div
                 id="tasks-header"
                 phx-hook="TaskSearch"
                 data-open={@search_open? && "true"}
-                class="group/search glass flex min-h-13 items-center gap-0.5 rounded-2xl py-1 pl-4 pr-1.5 data-[open]:pl-1.5"
+                class="group/search glass flex min-h-13 items-center gap-0.5 rounded-2xl py-1 px-1.5"
               >
-                <h2
-                  id="tasks-heading"
-                  tabindex="-1"
-                  class="flex flex-1 items-center gap-2 text-xs font-bold uppercase tracking-wider text-ink-muted outline-none group-data-[open]/search:hidden"
-                >
-                  Tasks <span id="task-count" class="tabular-nums">{@task_count}</span>
-                </h2>
-                <button
-                  type="button"
-                  id="tasks-search-open"
-                  aria-label="Search tasks"
-                  aria-controls="tasks-search"
-                  aria-expanded={to_string(@search_open?)}
-                  title="Search tasks"
-                  class="glass-btn glass-btn-quiet glass-btn-icon shrink-0 group-data-[open]/search:hidden"
-                >
-                  <.icon name="hero-magnifying-glass" class="size-5" />
-                </button>
-                <.form
-                  for={@search_form}
-                  id="tasks-search"
-                  role="search"
-                  phx-change="search"
-                  phx-submit="search"
-                  class="hidden min-w-0 flex-1 group-data-[open]/search:block"
-                >
-                  <label for="tasks-search-input" class="sr-only">Search tasks</label>
-                  <div class="relative">
-                    <.icon
-                      name="hero-magnifying-glass-mini"
-                      class="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-ink-faint"
-                    />
-                    <input
-                      type="search"
-                      id="tasks-search-input"
-                      name={@search_form[:text].name}
-                      value={@search_form[:text].value}
-                      phx-debounce="250"
-                      maxlength="100"
-                      autocomplete="off"
-                      autocapitalize="off"
-                      spellcheck="false"
-                      enterkeyhint="search"
-                      placeholder="Name, repository or branch"
-                      class="glass-input h-10 rounded-full pl-9 pr-10 pointer-coarse:h-11 [&::-webkit-search-cancel-button]:appearance-none"
-                    />
+                <div id="tasks-search-row" class="relative flex min-w-0 flex-1 self-stretch">
+                  <h2
+                    id="tasks-heading"
+                    tabindex="-1"
+                    class={[
+                      "flex flex-1 items-center gap-2 pl-2.5 pr-12 text-xs font-bold uppercase tracking-wider text-ink-muted outline-none",
+                      "transition-opacity duration-150 ease-in motion-reduce:duration-0",
+                      "group-data-[open]/search:invisible group-data-[open]/search:opacity-0 group-data-[open]/search:ease-out",
+                      "group-data-[open]/search:transition-[opacity,visibility]"
+                    ]}
+                  >
+                    Tasks <span id="task-count" class="tabular-nums">{@task_count}</span>
+                  </h2>
+                  <div
+                    id="tasks-search-box"
+                    class={[
+                      "absolute right-0 top-1/2 size-10 -translate-y-1/2 pointer-coarse:size-11",
+                      "transition-[width] duration-220 ease-in motion-reduce:duration-0",
+                      "group-data-[open]/search:w-full group-data-[open]/search:ease-out"
+                    ]}
+                  >
                     <button
                       type="button"
-                      id="tasks-search-close"
-                      aria-label="Close the search"
-                      title="Close the search"
+                      id="tasks-search-open"
+                      aria-label="Search tasks"
+                      aria-controls="tasks-search"
+                      aria-expanded={to_string(@search_open?)}
+                      title="Search tasks"
+                      class="peer/opener glass-btn glass-btn-quiet glass-btn-icon absolute inset-y-0 left-0 group-data-[open]/search:invisible"
+                    ></button>
+                    <.form
+                      for={@search_form}
+                      id="tasks-search"
+                      role="search"
+                      phx-change="search"
+                      phx-submit="search"
                       class={[
-                        "absolute inset-y-0 right-0 grid w-10 cursor-pointer place-items-center rounded-r-full text-ink-muted transition",
-                        "hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary"
+                        "invisible absolute inset-0 opacity-0",
+                        "transition-[opacity,visibility] duration-220 ease-in motion-reduce:duration-0",
+                        "group-data-[open]/search:visible group-data-[open]/search:opacity-100 group-data-[open]/search:ease-out",
+                        "group-data-[open]/search:transition-opacity"
                       ]}
                     >
-                      <.icon name="hero-x-mark-mini" class="size-4" />
-                    </button>
+                      <label for="tasks-search-input" class="sr-only">Search tasks</label>
+                      <input
+                        type="search"
+                        id="tasks-search-input"
+                        name={@search_form[:text].name}
+                        value={@search_form[:text].value}
+                        phx-debounce="250"
+                        maxlength="100"
+                        autocomplete="off"
+                        autocapitalize="off"
+                        spellcheck="false"
+                        enterkeyhint="search"
+                        placeholder="Name, repository or branch"
+                        class="glass-input h-full rounded-full pl-10 pr-10 pointer-coarse:pl-11 [&::-webkit-search-cancel-button]:appearance-none"
+                      />
+                      <button
+                        type="button"
+                        id="tasks-search-close"
+                        aria-label="Close the search"
+                        title="Close the search"
+                        class={[
+                          "absolute inset-y-0 right-0 grid w-10 cursor-pointer place-items-center rounded-r-full text-ink-muted transition",
+                          "hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary"
+                        ]}
+                      >
+                        <.icon name="hero-x-mark-mini" class="size-4" />
+                      </button>
+                    </.form>
+                    <%!-- The one magnifying glass: the button's while closed,
+                    the field's while open. It sits at the box's left edge, so
+                    it slides as the box widens. --%>
+                    <.icon
+                      name="hero-magnifying-glass"
+                      class="pointer-events-none absolute left-2.5 top-1/2 size-5 -translate-y-1/2 pointer-coarse:left-3 text-ink-muted transition-colors duration-220 peer-hover/opener:text-ink motion-reduce:duration-0 group-data-[open]/search:text-ink-faint"
+                    />
                   </div>
-                </.form>
-                <%!-- Icon only, to leave room for the order button. The label is
-                for screen readers and the tooltip. A pressed button is also
-                drawn with a ring, so the state is not colour alone. --%>
-                <.link
-                  id="toggle-archived"
-                  patch={tasks_path(1, not @show_archived?, @search, filter_id(@filter))}
-                  aria-label={
-                    if @show_archived?, do: "Hide archived tasks", else: "Show archived tasks"
-                  }
-                  title={if @show_archived?, do: "Hide archived tasks", else: "Show archived tasks"}
-                  class={[
-                    "glass-btn glass-btn-quiet glass-btn-icon shrink-0",
-                    @show_archived? && "bg-fill text-primary ring-2 ring-inset ring-primary"
-                  ]}
-                >
-                  <.icon
-                    name={if @show_archived?, do: "hero-archive-box-solid", else: "hero-archive-box"}
-                    class="size-5"
-                  />
-                </.link>
-                <%!-- Newest first, or grouped as active, paused and finished.
-                One choice for every device. --%>
-                <button
-                  type="button"
-                  id="toggle-order"
-                  phx-click="set_task_order"
-                  phx-value-order={if @task_order == :status, do: "time", else: "status"}
-                  aria-pressed={to_string(@task_order == :status)}
-                  aria-label="Group tasks by status"
-                  title={
-                    if @task_order == :status,
-                      do: "Grouped by status; press to order by time",
-                      else: "Ordered by time; press to group by status"
-                  }
-                  class={[
-                    "glass-btn glass-btn-quiet glass-btn-icon shrink-0",
-                    @task_order == :status && "bg-fill text-primary ring-2 ring-inset ring-primary"
-                  ]}
-                >
-                  <.icon name="hero-queue-list" class="size-5" />
-                </button>
+                </div>
                 <button
                   type="button"
                   id="tasks-close"
@@ -649,7 +766,7 @@ defmodule JosephWeb.DashboardLive do
               <.link
                 :if={@new_count > 0}
                 id="tasks-new"
-                patch={tasks_path(1, @show_archived?, @search, filter_id(@filter))}
+                patch={tasks_path(1, @collapsed, @search, conv_filter(assigns))}
                 class="glass-btn glass-btn-primary flex min-h-10 w-full text-xs"
               >
                 <.icon name="hero-arrow-up-mini" class="size-4" />
@@ -661,10 +778,10 @@ defmodule JosephWeb.DashboardLive do
               </p>
               <%!-- What a search found, read out as it changes. --%>
               <p id="tasks-search-status" role="status" class="sr-only">
-                {search_status(@search, @listed_count)}
+                {search_status(@search, @matching_count)}
               </p>
               <p
-                :if={@search != "" and @listed_count == 0}
+                :if={@search != "" and @matching_count == 0}
                 id="tasks-no-match"
                 class="glass glass-card glass-solid p-6 text-center text-sm break-words text-ink-muted"
               >
@@ -688,9 +805,27 @@ defmodule JosephWeb.DashboardLive do
                   <h3
                     :if={Map.has_key?(item, :heading)}
                     id={id}
-                    class="glass-strip normal-case tracking-normal"
+                    class={["glass-strip p-0 normal-case tracking-normal", group_tone(item.heading)]}
                   >
-                    {group_title(item.heading)}
+                    <%!-- The whole header is the button. --%>
+                    <button
+                      type="button"
+                      id={"#{id}-toggle"}
+                      phx-click="toggle_group"
+                      phx-value-group={item.heading}
+                      aria-expanded={to_string(not item.collapsed?)}
+                      aria-controls="tasks"
+                      class="flex min-h-9 w-full items-center justify-between gap-2 rounded-[inherit] pr-3 pl-[0.8rem] text-left focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary"
+                    >
+                      <span>
+                        {group_title(item.heading)}
+                        <span class="tabular-nums" id={"#{id}-count"}>{item.count}</span>
+                      </span>
+                      <.icon
+                        name="hero-chevron-down-mini"
+                        class={"size-4 shrink-0 transition-transform " <> if(item.collapsed?, do: "-rotate-90", else: "")}
+                      />
+                    </button>
                   </h3>
                   <.task_card :if={Map.has_key?(item, :session)} id={id} task={item} />
                 <% end %>
@@ -717,10 +852,16 @@ defmodule JosephWeb.DashboardLive do
                   id="tasks-previous"
                   to={
                     @page > 1 &&
-                      tasks_path(@page - 1, @show_archived?, @search, filter_id(@filter))
+                      tasks_path(
+                        @page - 1,
+                        @collapsed,
+                        @search,
+                        conv_filter(assigns)
+                      )
                   }
                   label={pager_label("Previous page, newer tasks", @pager_tones.before)}
                   tone={@pager_tones.before}
+                  dot={:after}
                 >
                   <.icon name="hero-chevron-left-mini" class="size-4" /> Previous
                 </.page_link>
@@ -734,7 +875,12 @@ defmodule JosephWeb.DashboardLive do
                   id="tasks-next"
                   to={
                     @page < @page_count &&
-                      tasks_path(@page + 1, @show_archived?, @search, filter_id(@filter))
+                      tasks_path(
+                        @page + 1,
+                        @collapsed,
+                        @search,
+                        conv_filter(assigns)
+                      )
                   }
                   label={pager_label("Next page, older tasks", @pager_tones.after)}
                   tone={@pager_tones.after}
@@ -891,8 +1037,235 @@ defmodule JosephWeb.DashboardLive do
     """
   end
 
-  # The bar above a filtered conversation: the task's name on its project's
-  # colour, the way to its session, and the control that shows the whole
+  # The topic picker's button, in the conversation's toolbar just before the
+  # status: the topic in view, or All topics, and the count of messages that
+  # came meanwhile in other topics. While a task filters the conversation it
+  # says so, since the two filters are one or the other. It is the one
+  # control at every width: the multiple-tags icon with "All topics", and
+  # the solid tag with the topic's name, both truncated, with a tooltip. The list it opens has All topics to clear
+  # the filter.
+  attr :topic, :map, default: nil
+  attr :task, :map, default: nil
+  attr :hidden_count, :integer, default: 0
+
+  defp topic_button(assigns) do
+    assigns =
+      assign(assigns,
+        text: topic_button_text(assigns.topic, assigns.task),
+        filtered?: assigns.topic != nil or assigns.task != nil
+      )
+
+    ~H"""
+    <button
+      type="button"
+      id="topic-picker-toggle"
+      aria-haspopup="listbox"
+      aria-controls="topic-picker"
+      aria-expanded="false"
+      aria-label={topic_button_label(@text, @topic && @hidden_count)}
+      title={@text}
+      phx-click={toggle_topics()}
+      class={[
+        "glass-btn glass-btn-quiet relative mr-1 inline-flex min-h-9 min-w-0 max-w-[9rem] shrink-0 items-center gap-1 rounded-full px-2.5 text-xs font-medium sm:max-w-[16rem]",
+        @filtered? && "text-primary"
+      ]}
+    >
+      <%!-- The tag of a topic in view is in the topic's colour. --%>
+      <span
+        id="topic-picker-icon"
+        class="inline-flex shrink-0"
+        style={@topic && @topic[:colour] && "color: #{topic_colour(@topic.colour)}"}
+      >
+        <.icon name={if(@filtered?, do: "hero-tag-solid", else: "app-tags")} class="size-4" />
+      </span>
+      <span id="topic-picker-current" class="truncate">
+        {@text}
+      </span>
+      <span
+        :if={@topic && @hidden_count > 0}
+        id="topic-picker-hidden"
+        aria-hidden="true"
+        class="absolute -right-1 -top-1 grid h-4 min-w-4 place-items-center rounded-full bg-primary px-1 text-[10px] font-semibold tabular-nums text-primary-content"
+      >
+        {@hidden_count}
+      </span>
+    </button>
+    """
+  end
+
+  defp topic_button_text(%{name: name}, _task), do: name
+  defp topic_button_text(nil, %{name: name}), do: "Task: #{name}"
+  defp topic_button_text(nil, nil), do: "All topics"
+
+  defp topic_button_label(text, count) when is_integer(count) and count > 0,
+    do: "Topic: #{text}, #{count} new in other topics. Choose a topic"
+
+  defp topic_button_label(text, _count), do: "Topic: #{text}. Choose a topic"
+
+  # The list the button opens: All topics, then this conversation's topics,
+  # the most recently used first, with their counts and a dot on one that
+  # has news. It is fixed to the page outside the toolbar, whose glass
+  # would cut it off, and the TopicPicker hook drops it down under the
+  # button at every width, phones included. The JS commands that open and close it are kept by LiveView across
+  # redraws, so a count that changes does not close it.
+  attr :topic, :map, default: nil
+  attr :task, :map, default: nil
+  attr :topics, :list, required: true
+  attr :unread, :any, required: true
+  attr :all_path, :string, required: true
+  attr :topic_path, :any, required: true
+
+  defp topic_panel(assigns) do
+    ~H"""
+    <div
+      id="topic-picker-panel"
+      phx-hook="TopicPicker"
+      data-anchor="topic-picker-toggle"
+      class="topic-picker glass glass-sheet z-50 hidden flex-col overflow-hidden rounded-2xl"
+    >
+      <p
+        id="topic-picker-title"
+        class="shrink-0 px-4 pb-1 pt-3 text-xs font-semibold text-ink-muted"
+      >
+        Topics in this conversation
+      </p>
+      <ul
+        id="topic-picker"
+        role="listbox"
+        aria-labelledby="topic-picker-title"
+        class="min-h-0 flex-1 overflow-y-auto overscroll-contain px-1.5 pb-1.5"
+      >
+        <li role="none">
+          <.link
+            id="topic-option-all"
+            role="option"
+            aria-selected={to_string(@topic == nil and @task == nil)}
+            patch={@all_path}
+            phx-click={close_topics()}
+            class="topic-option"
+          >
+            <.icon name="app-tags" class="size-4 shrink-0 text-ink-faint" />
+            <span class="flex-1 truncate">{if(@task,
+              do: "All topics (clear the task)",
+              else: "All topics"
+            )}</span>
+          </.link>
+        </li>
+        <li :for={topic <- @topics} role="none">
+          <.link
+            id={"topic-option-#{topic.id}"}
+            role="option"
+            aria-selected={to_string(@topic != nil and @topic.id == topic.id)}
+            patch={@topic_path.(topic.id)}
+            phx-click={close_topics()}
+            class="topic-option"
+          >
+            <span
+              class={[
+                "size-2 shrink-0 rounded-full",
+                if(MapSet.member?(@unread, topic.id), do: "bg-primary", else: "bg-transparent")
+              ]}
+              id={"topic-option-#{topic.id}-news"}
+              data-news={to_string(MapSet.member?(@unread, topic.id))}
+              aria-hidden="true"
+            />
+            <span
+              id={"topic-option-#{topic.id}-colour"}
+              class="topic-dot"
+              style={topic_bar_style(topic.colour)}
+              aria-hidden="true"
+            />
+            <span class="flex-1 truncate">{topic.name}</span>
+            <span class="text-[11px] tabular-nums text-ink-muted">
+              <span class="sr-only">{if(MapSet.member?(@unread, topic.id), do: "new messages, ")}</span>{topic.count}<span class="sr-only">{if(
+                topic.count == 1,
+                do: "message",
+                else: "messages"
+              )}</span>
+            </span>
+          </.link>
+        </li>
+      </ul>
+      <p :if={@topics == []} id="topic-picker-empty" class="px-4 pb-3 text-xs text-ink-muted">
+        No topics yet. Joseph files each message under one as the conversation goes on.
+      </p>
+    </div>
+    """
+  end
+
+  defp toggle_topics do
+    %JS{}
+    |> JS.toggle_class("hidden", to: "#topic-picker-panel")
+    |> JS.toggle_class("flex", to: "#topic-picker-panel")
+    |> JS.toggle_attribute({"aria-expanded", "true", "false"}, to: "#topic-picker-toggle")
+    |> JS.dispatch("joseph:topics-toggled", to: "#topic-picker-panel")
+  end
+
+  # Closes the list once an option is chosen and gives the focus back to
+  # the button. Escape and a click outside are the TopicPicker hook's.
+  defp close_topics do
+    %JS{}
+    |> JS.add_class("hidden", to: "#topic-picker-panel")
+    |> JS.remove_class("flex", to: "#topic-picker-panel")
+    |> JS.set_attribute({"aria-expanded", "false"}, to: "#topic-picker-toggle")
+    |> JS.focus(to: "#topic-picker-toggle")
+  end
+
+  # The drift prompt, above the message box: the message just sent in this
+  # topic seems to belong to another one, or to none. Its words are read
+  # out as it appears; it takes no focus.
+  attr :drift, :map, required: true
+
+  defp drift_prompt(assigns) do
+    ~H"""
+    <div
+      id="topic-drift"
+      data-seq={@drift.seq}
+      class="glass flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-2xl px-3.5 py-2 text-xs"
+    >
+      <.icon name="hero-arrows-right-left-mini" class="size-4 shrink-0 text-primary" />
+      <p id="topic-drift-text" aria-live="polite" class="min-w-0 flex-1 text-ink">
+        <%= if @drift.suggestion == :new do %>
+          That message doesn't sound like <strong>{@drift.topic.name}</strong>.
+        <% else %>
+          That message sounds like <strong>{@drift.suggestion.name}</strong>.
+        <% end %>
+      </p>
+      <div class="flex flex-wrap items-center gap-1.5">
+        <button
+          :if={@drift.suggestion != :new}
+          type="button"
+          id="topic-drift-switch"
+          phx-click="drift_switch"
+          class="glass-btn glass-btn-primary min-h-9 rounded-full px-3 text-xs"
+        >
+          Switch to {@drift.suggestion.name}
+        </button>
+        <button
+          type="button"
+          id="topic-drift-all"
+          phx-click="drift_all"
+          class="glass-btn min-h-9 rounded-full px-3 text-xs"
+        >
+          Show all topics
+        </button>
+        <button
+          type="button"
+          id="topic-drift-keep"
+          phx-click="drift_keep"
+          class="glass-btn glass-btn-quiet min-h-9 rounded-full px-3 text-xs"
+        >
+          Keep here
+        </button>
+      </div>
+    </div>
+    """
+  end
+
+  defp put_drift_status(socket, text), do: assign(socket, :drift_status, text)
+
+  # The bar above a filtered conversation: the task's name, with its
+  # topic's colour on the edge, the way to its session, and the control that shows the whole
   # conversation again, with the count of messages that came meanwhile
   # about other things. Clearing puts the focus on the messages, since the
   # control itself goes.
@@ -905,9 +1278,10 @@ defmodule JosephWeb.DashboardLive do
     <div
       id="conversation-filter"
       data-task={@filter.id}
-      title={project_title(@filter.project)}
-      style={project_bar_style(@filter.project)}
-      class="project-bar glass flex min-h-12 items-center gap-1 rounded-2xl py-1 pl-4.5 pr-2"
+      data-colour={Topics.colour(@filter.topics)}
+      title={topic_title(@filter.topics)}
+      style={topic_bar_style(Topics.colour(@filter.topics))}
+      class="topic-bar glass flex min-h-12 items-center gap-1 rounded-2xl py-1 pl-4.5 pr-2"
     >
       <.icon name="hero-funnel-mini" class="size-4 shrink-0 text-primary" />
       <p class="min-w-0 flex-1 truncate pl-1 text-xs">
@@ -967,10 +1341,10 @@ defmodule JosephWeb.DashboardLive do
     <div
       id={@id}
       data-task-card
-      data-project={@task.project}
-      title={project_title(@task.project)}
-      style={project_bar_style(@task.project)}
-      class="project-bar glass glass-card group grid grid-cols-[minmax(0,1fr)_auto]"
+      data-colour={@task.colour}
+      title={topic_title(@task.topics)}
+      style={topic_bar_style(@task.colour)}
+      class="topic-bar glass glass-card group grid grid-cols-[minmax(0,1fr)_auto]"
     >
       <.link
         id={"#{@id}-link"}
@@ -1004,15 +1378,17 @@ defmodule JosephWeb.DashboardLive do
           </p>
           <.status status={@task.session.status} attention={@task.session.attention} />
         </div>
+        <%!-- The topics, which say what the edge's colour is. --%>
+        <p
+          :if={@task.colour}
+          id={"#{@id}-topics"}
+          class="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-2.5 text-xs font-medium text-ink-muted"
+        >
+          <span class="sr-only">Topics:</span>
+          <.topic_tag :for={topic <- @task.topics} topic={topic} />
+        </p>
         <p class="mt-1.5 flex items-center gap-1.5 truncate text-xs text-ink-muted">
-          <%!-- The folder is in the project's colour, which the
-          name beside it explains. --%>
-          <span
-            class="inline-flex shrink-0"
-            style={@task.project && "color: #{project_colour(@task.project)}"}
-          >
-            <.icon name="hero-folder-mini" class="size-3.5" />
-          </span>
+          <.icon name="hero-folder-mini" class="size-3.5 shrink-0" />
           <span class="truncate">{@task.workspace || "no workspace"}</span>
           <%!-- How long the task has run or took, then when it started. A
           task that has not started says so and shows when it was created.
@@ -1217,6 +1593,7 @@ defmodule JosephWeb.DashboardLive do
   attr :to, :any, required: true
   attr :label, :string, required: true
   attr :tone, :atom, default: nil
+  attr :dot, :atom, values: [:before, :after], default: :before
   slot :inner_block, required: true
 
   defp page_link(assigns) do
@@ -1230,8 +1607,9 @@ defmodule JosephWeb.DashboardLive do
       data-tone={@tone}
       class="pager-btn glass-btn min-h-11 min-w-24 gap-1 text-xs"
     >
-      <span :if={@tone} class="pager-dot" aria-hidden="true"></span>
+      <span :if={@tone && @dot == :before} class="pager-dot" aria-hidden="true"></span>
       {render_slot(@inner_block)}
+      <span :if={@tone && @dot == :after} class="pager-dot" aria-hidden="true"></span>
     </.link>
     <span
       :if={!@to}
@@ -1247,31 +1625,25 @@ defmodule JosephWeb.DashboardLive do
   @impl true
   # The browser sends the text of the box and clears it once it has the
   # answer, so the text is in the database before it leaves the box.
-  # The choice between the newest first and the groups by status is the
-  # user's, kept for every device, and starts the list again at its first
-  # page.
-  def handle_event("set_task_order", %{"order" => order}, socket)
-      when order in ["time", "status"] do
-    order = if order == "status", do: :status, else: :time
-    Joseph.Preferences.put_task_order(order)
+  # A group of tasks is opened or closed by its header. The choice is in the
+  # address alone (`tasks_path/4`), so it is the device's, and the list
+  # starts again at its first page.
+  def handle_event("toggle_group", %{"group" => name}, socket) do
+    case Map.fetch(@group_names, name) do
+      {:ok, group} ->
+        collapsed =
+          if MapSet.member?(socket.assigns.collapsed, group),
+            do: MapSet.delete(socket.assigns.collapsed, group),
+            else: MapSet.put(socket.assigns.collapsed, group)
 
-    socket =
-      socket
-      |> assign(:task_order, order)
-      |> assign(:page, 1)
-      |> load_tasks()
-      |> assign(:task_action_status, order_status(order))
-      |> push_patch(
-        to:
-          tasks_path(
-            1,
-            socket.assigns.show_archived?,
-            socket.assigns.search,
-            filter_id(socket.assigns.filter)
-          )
-      )
+        {:noreply,
+         push_patch(socket,
+           to: tasks_path(1, collapsed, socket.assigns.search, conv_filter(socket.assigns))
+         )}
 
-    {:noreply, socket}
+      :error ->
+        {:noreply, socket}
+    end
   end
 
   def handle_event("stash_draft", %{"body" => body}, socket) when is_binary(body) do
@@ -1356,6 +1728,48 @@ defmodule JosephWeb.DashboardLive do
     end
   end
 
+  def handle_event(
+        "drift_switch",
+        _params,
+        %{assigns: %{drift: %{suggestion: %{} = to}}} = socket
+      ) do
+    %{drift: drift, coordinator: coordinator} = socket.assigns
+    Topics.choose(coordinator.id, drift.seq, to.name, socket.assigns.current_device.id)
+    %{page: page, collapsed: collapsed, search: search} = socket.assigns
+
+    {:noreply,
+     socket
+     |> assign(:drift, nil)
+     |> push_patch(to: tasks_path(page, collapsed, search, {:topic, to.id}))}
+  end
+
+  def handle_event("drift_all", _params, socket) do
+    %{page: page, collapsed: collapsed, search: search} = socket.assigns
+
+    {:noreply,
+     socket |> assign(:drift, nil) |> push_patch(to: tasks_path(page, collapsed, search))}
+  end
+
+  def handle_event("drift_keep", _params, %{assigns: %{drift: %{} = drift}} = socket) do
+    Topics.choose(
+      socket.assigns.coordinator.id,
+      drift.seq,
+      drift.topic.name,
+      socket.assigns.current_device.id
+    )
+
+    until = System.monotonic_time(:second) + 30 * 60
+
+    {:noreply,
+     socket
+     |> assign(:drift, nil)
+     |> update(:drift_muted, &Map.put(&1, drift.topic.id, until))
+     |> put_drift_status("Kept in #{drift.topic.name}.")}
+  end
+
+  def handle_event(event, _params, socket) when event in ["drift_switch", "drift_keep"],
+    do: {:noreply, socket}
+
   def handle_event("send", %{"message" => %{"body" => body}}, socket) do
     # A browser may send a line break as a carriage return and a line feed.
     # The line breaks inside the message are kept. White space around it is
@@ -1368,16 +1782,26 @@ defmodule JosephWeb.DashboardLive do
     else
       device = socket.assigns.current_device.id
 
-      send = fn attachments ->
-        Coordinator.send_message(text, %{device: device, attachments: attachments})
+      # A message sent while a topic is in view is filed under it, if the
+      # topic belongs to the conversation the message goes to.
+      send = fn session, attachments ->
+        topic =
+          with %{id: id} <- socket.assigns.topic,
+               %Topics.Topic{name: name} <- Topics.get(session.id, id),
+               do: name
+
+        Coordinator.send_message(text, %{device: device, attachments: attachments, topic: topic})
       end
 
       # The files are stored for the session the message goes to, which is
       # started first if it has gone.
       delivery =
         case Coordinator.ensure_started() do
-          {:ok, session} -> AttachmentUploads.deliver(socket, session.id, device, send)
-          {:error, reason} -> {:failed, put_flash(socket, :error, "Not sent: #{inspect(reason)}")}
+          {:ok, session} ->
+            AttachmentUploads.deliver(socket, session.id, device, &send.(session, &1))
+
+          {:error, reason} ->
+            {:failed, put_flash(socket, :error, "Not sent: #{inspect(reason)}")}
         end
 
       case delivery do
@@ -1386,7 +1810,11 @@ defmodule JosephWeb.DashboardLive do
           {:noreply, socket}
 
         {_sent_or_failed, socket} ->
-          {:noreply, socket |> assign(:form, message_form()) |> push_event("composer:clear", %{})}
+          {:noreply,
+           socket
+           |> assign(:form, message_form())
+           |> assign(:drift, nil)
+           |> push_event("composer:clear", %{})}
       end
     end
   end
@@ -1431,9 +1859,9 @@ defmodule JosephWeb.DashboardLive do
            to:
              tasks_path(
                1,
-               socket.assigns.show_archived?,
+               socket.assigns.collapsed,
                search,
-               filter_id(socket.assigns.filter)
+               conv_filter(socket.assigns)
              ),
            replace: true
          )}
@@ -1451,7 +1879,13 @@ defmodule JosephWeb.DashboardLive do
       else:
         {:noreply,
          push_patch(socket,
-           to: tasks_path(1, socket.assigns.show_archived?, "", filter_id(socket.assigns.filter)),
+           to:
+             tasks_path(
+               1,
+               socket.assigns.collapsed,
+               "",
+               conv_filter(socket.assigns)
+             ),
            replace: true
          )}
   end
@@ -1532,18 +1966,28 @@ defmodule JosephWeb.DashboardLive do
     {:noreply, socket}
   end
 
+  # The events of Joseph's session that can file a message or make, rename
+  # or merge a topic.
+  @topic_events ~w(user_notified topics_set reacted_to_user input_queued topic_renamed
+                   topic_guessed)
+
   # A new session for Joseph replaces the conversation; events of the current one
   # add to it.
   defp coordinator_event(socket, %{type: "session_created", payload: %{"kind" => "coordinator"}}),
-    do: socket |> assign(:hidden_count, 0) |> load_coordinator()
+    do: new_conversation(socket)
 
   defp coordinator_event(socket, %{type: "session_created", payload: %{kind: "coordinator"}}),
-    do: socket |> assign(:hidden_count, 0) |> load_coordinator()
+    do: new_conversation(socket)
 
   defp coordinator_event(
          %{assigns: %{coordinator: %Session{id: id}}} = socket,
          %{session_id: id} = event
        ) do
+    # The messages an event files under topics are drawn again first, so
+    # that a question the view now shows comes before its answer.
+    socket = refile(socket, id, refiled(event))
+    socket = renamed(socket, event)
+
     # While filtered, a message about something else is counted and not
     # shown.
     socket =
@@ -1555,10 +1999,17 @@ defmodule JosephWeb.DashboardLive do
           show_reaction(socket, id, reaction)
 
         {message, _} ->
-          if shown?(message, socket.assigns.filter),
-            do: stream_insert(socket, :messages, message),
-            else: update(socket, :hidden_count, &(&1 + 1))
+          add_message(socket, enrich(message, event, Topics.of_messages(id, [event.seq])))
       end
+
+    # The topics' counts and colours, and the colours of the tasks, follow
+    # every event that can file a message or make, rename or merge a topic.
+    socket =
+      if event.type in @topic_events,
+        do: socket |> load_topics() |> recolour_tasks(),
+        else: socket
+
+    socket = drift_check(socket, id, event)
 
     if event.type in ["status_changed", "settings_in_use"],
       do: load_coordinator(socket, false),
@@ -1567,18 +2018,298 @@ defmodule JosephWeb.DashboardLive do
 
   defp coordinator_event(socket, _event), do: socket
 
+  # Draws again the cards whose topics or colours have changed, and the
+  # filter's bar and the permission requests, which show a task's colour
+  # too. A topic's colour is kept in its row, so a card changes only when
+  # a topic of its task is made, renamed or merged, or the task is given
+  # its first topics.
+  defp recolour_tasks(socket) do
+    conversation = coordinator_id(socket.assigns.coordinator)
+    ids = MapSet.to_list(socket.assigns.page_ids)
+    now = Topics.of_tasks(ids, conversation)
+    was = socket.assigns.card_topics
+
+    socket =
+      for id <- ids,
+          Map.get(now, id, []) != Map.get(was, id, []),
+          %Session{} = session <- [Sessions.get_session(id)],
+          reduce: assign(socket, :card_topics, now) do
+        socket -> stream_insert(socket, :tasks, card(session, socket))
+      end
+
+    socket =
+      case socket.assigns.filter do
+        %{id: id} = filter ->
+          assign(socket, :filter, %{filter | topics: task_topics(id, socket.assigns.coordinator)})
+
+        nil ->
+          socket
+      end
+
+    if socket.assigns.permissions != [], do: load_permissions(socket), else: socket
+  end
+
+  # A renamed or merged topic changes the filter in view: its name, or its
+  # place when it merged into another, and the messages it shows.
+  defp renamed(
+         %{assigns: %{coordinator: %Session{id: id}, topic: topic}} = socket,
+         %{type: "topic_renamed", payload: payload}
+       )
+       when topic != nil do
+    current =
+      Topics.get(id, topic.id) ||
+        Enum.find(Topics.list(id), &(Topics.key(&1.name) == Topics.key(payload["to"] || "")))
+
+    socket =
+      case current do
+        nil ->
+          assign(socket, :topic, nil)
+
+        %{id: new_id, name: name} = current ->
+          assign(socket, :topic, %{id: new_id, name: name, colour: current.colour})
+      end
+
+    socket = load_coordinator(socket)
+
+    if current != nil and current.id == topic.id do
+      socket
+    else
+      %{page: page, collapsed: collapsed, search: search} =
+        socket.assigns
+
+      filter = if current, do: {:topic, current.id}
+      push_patch(socket, to: tasks_path(page, collapsed, search, filter), replace: true)
+    end
+  end
+
+  # Outside a topic view a rename or a merge changes the names above
+  # Joseph's messages, and a merge the colour of the messages it moves.
+  defp renamed(socket, %{type: "topic_renamed"}), do: load_coordinator(socket)
+  defp renamed(socket, _event), do: socket
+
   # A reaction changes a message that is already in the conversation, so
-  # that message is drawn again where it stands. One the filter hides
-  # stays hidden.
+  # that message is drawn again where it stands, with the topics the
+  # reaction may have filed it under.
   defp show_reaction(socket, session_id, {seq, reaction}) do
     with %{} = event <- Sessions.get_event(session_id, seq),
-         %{} = message <- message(event, %{seq => reaction}),
-         true <- shown?(message, socket.assigns.filter) do
-      stream_insert(socket, :messages, message)
+         %{} = message <- message(event, %{seq => reaction}) do
+      redraw(socket, enrich(message, event, Topics.of_messages(session_id, [seq])))
     else
       _ -> socket
     end
   end
+
+  # A new conversation begins with no topics, so a topic filter goes.
+  defp new_conversation(socket) do
+    had_topic? = socket.assigns.topic != nil
+
+    socket =
+      socket
+      |> assign(:hidden_count, 0)
+      |> assign(:topic, nil)
+      |> assign(:unread_topics, MapSet.new())
+      |> load_coordinator()
+      |> recolour_tasks()
+
+    if had_topic? do
+      %{page: page, collapsed: collapsed, search: search} =
+        socket.assigns
+
+      push_patch(socket, to: tasks_path(page, collapsed, search), replace: true)
+    else
+      socket
+    end
+  end
+
+  # The messages whose topics an event changed: the user's messages a
+  # message of Joseph's answers, and those a `topics_set` files.
+  defp refiled(%{type: "user_notified", payload: payload}),
+    do: for(seq <- field(payload, "answers") || [], is_integer(seq), do: seq)
+
+  defp refiled(%{type: "topics_set", payload: payload}) do
+    for %{} = filing <- List.wrap(field(payload, "files")),
+        seq = filing["seq"] || filing[:seq],
+        is_integer(seq),
+        do: seq
+  end
+
+  # A sure guess files the user's message unless something stronger has.
+  defp refiled(%{type: "topic_guessed", payload: payload}) do
+    case {field(payload, "sure"), field(payload, "seq")} do
+      {true, seq} when is_integer(seq) -> [seq]
+      _ -> []
+    end
+  end
+
+  defp refiled(_event), do: []
+
+  # A live event's payload has string keys, as one read from the database.
+  defp field(payload, key), do: payload[key]
+
+  defp refile(socket, _session_id, []), do: socket
+
+  defp refile(socket, session_id, seqs) do
+    reactions = Joseph.History.reactions_for(session_id, seqs)
+    topics = Topics.of_messages(session_id, seqs)
+
+    for seq <- seqs,
+        %{} = event <- [Sessions.get_event(session_id, seq)],
+        %{} = message <- [message(event, reactions)],
+        reduce: socket do
+      socket -> redraw(socket, enrich(message, event, topics))
+    end
+  end
+
+  # Draws a message that is already in the conversation again, as it now
+  # stands: in its place if it was shown and still is, taken out if the
+  # filter no longer shows it, and put in if it now does. One that comes
+  # into a filtered view before the last message shown has its place in
+  # the middle, which a stream cannot give it, so the conversation is read
+  # again.
+  defp redraw(socket, message) do
+    view = view(socket.assigns)
+    shown_ids = socket.assigns.shown_ids
+    now? = shown?(message, view, socket.assigns.pinned)
+    before? = MapSet.member?(shown_ids, message.id)
+
+    cond do
+      now? and before? ->
+        stream_insert(socket, :messages, for_view(message, view))
+
+      now? and Enum.all?(shown_ids, &(&1 < message.id)) ->
+        socket
+        |> stream_insert(:messages, for_view(message, view))
+        |> update(:shown_ids, &MapSet.put(&1, message.id))
+        |> update(:shown_count_messages, &(&1 + 1))
+
+      now? ->
+        load_coordinator(socket)
+
+      before? ->
+        socket
+        |> stream_delete(:messages, message)
+        |> update(:shown_ids, &MapSet.delete(&1, message.id))
+        |> update(:shown_count_messages, &max(&1 - 1, 0))
+
+      true ->
+        socket
+    end
+  end
+
+  # A new message: shown if the filter lets it through, and otherwise
+  # counted. A message the user sends in a topic view belongs to that view,
+  # and so does Joseph's answer to it. A message of Joseph's in another
+  # topic marks that topic as having news.
+  defp add_message(socket, message) do
+    view = view(socket.assigns)
+
+    socket =
+      if sent_here?(message, view),
+        do: update(socket, :pinned, &MapSet.put(&1, message.id)),
+        else: socket
+
+    socket =
+      case {view, message} do
+        {{:topic, topic}, %{who: :joseph, topics: topics}} ->
+          ids = for %{id: id} <- topics, id != topic.id, do: id
+          update(socket, :unread_topics, &MapSet.union(&1, MapSet.new(ids)))
+
+        _ ->
+          socket
+      end
+
+    if shown?(message, view, socket.assigns.pinned) do
+      socket
+      |> stream_insert(:messages, for_view(message, view))
+      |> update(:shown_ids, &MapSet.put(&1, message.id))
+      |> update(:shown_count_messages, &(&1 + 1))
+    else
+      update(socket, :hidden_count, &(&1 + 1))
+    end
+  end
+
+  # The drift check: while a topic is in view, a message the user sent in
+  # it that seems to belong elsewhere gets a prompt above the message box,
+  # which offers to switch to that topic, to show all topics, or to keep
+  # the message here. It comes from two signals, both after the message is
+  # drawn: the quick guess (`Joseph.Topics.Classifier`, a `topic_guessed`
+  # event) naming another topic or none, surely, and Joseph's answer
+  # filing the message under topics that leave this one out. One prompt for
+  # a message at most, none for a message of fewer than four words, and
+  # none for half an hour in a topic after Keep here there.
+  defp drift_check(%{assigns: %{topic: %{} = topic}} = socket, session_id, event) do
+    case event do
+      %{type: "topic_guessed", payload: %{"seq" => seq, "sure" => true} = payload} ->
+        in_view? =
+          is_binary(payload["in_view"]) and
+            Topics.key(payload["in_view"]) == Topics.key(topic.name)
+
+        suggestion =
+          case payload["topics"] do
+            [] ->
+              :new
+
+            [name | _] when is_binary(name) ->
+              if Topics.key(name) != Topics.key(topic.name), do: name
+
+            _ ->
+              nil
+          end
+
+        if in_view? and suggestion, do: prompt(socket, session_id, seq, suggestion), else: socket
+
+      %{type: "user_notified", payload: payload} ->
+        answered =
+          Enum.filter(List.wrap(payload["answers"]), &MapSet.member?(socket.assigns.pinned, &1))
+
+        filed = Topics.of_messages(session_id, answered)
+
+        Enum.reduce(answered, socket, fn seq, socket ->
+          topics = Map.get(filed, seq, [])
+
+          if topics != [] and Enum.all?(topics, &(&1.source == "joseph")) and
+               not Enum.any?(topics, &(&1.id == topic.id)),
+             do: prompt(socket, session_id, seq, hd(topics).name),
+             else: socket
+        end)
+
+      _ ->
+        socket
+    end
+  end
+
+  defp drift_check(socket, _session_id, _event), do: socket
+
+  defp prompt(socket, session_id, seq, suggestion) do
+    %{topic: topic, drift_seen: seen, drift_muted: muted, topics: topics} = socket.assigns
+    # The monotonic clock can be below zero, so no time is not 0.
+    muted? =
+      case Map.fetch(muted, topic.id) do
+        {:ok, until} -> until > System.monotonic_time(:second)
+        :error -> false
+      end
+
+    suggestion =
+      case suggestion do
+        :new -> :new
+        name -> Enum.find(topics, &(Topics.key(&1.name) == Topics.key(name)))
+      end
+
+    with false <- MapSet.member?(seen, seq) or muted? or suggestion == nil,
+         %{} = event <- Sessions.get_event(session_id, seq),
+         true <- Topics.Classifier.enough_words?(event.payload["text"] || event.payload["body"]) do
+      socket
+      |> assign(:drift, %{seq: seq, topic: topic, suggestion: suggestion})
+      |> update(:drift_seen, &MapSet.put(&1, seq))
+    else
+      _ -> socket
+    end
+  end
+
+  defp load_topics(%{assigns: %{coordinator: %Session{id: id}}} = socket),
+    do: assign(socket, :topics, Topics.list(id))
+
+  defp load_topics(socket), do: assign(socket, :topics, [])
 
   # The events that change what a task's card shows.
   @task_events ~w(session_created status_changed settings_in_use pr_recorded
@@ -1594,12 +2325,10 @@ defmodule JosephWeb.DashboardLive do
         searching? = socket.assigns.search != ""
         gone? = not listed?(socket, session)
 
-        grouped? = socket.assigns.task_order == :status
-
         cond do
-          # With the list grouped, a change of status can move a task to
-          # another group, and so to another page: read the page again.
-          grouped? and not gone? and type == "status_changed" -> load_tasks(socket)
+          # A change of status can move a task to another group, and so to
+          # another page: read the page again.
+          not gone? and type == "status_changed" -> load_tasks(socket)
           # A new task a search does not find changes only the numbers.
           type == "session_created" and gone? -> count_tasks(socket)
           # The list has a task more or a task fewer. The first page, and
@@ -1608,9 +2337,6 @@ defmodule JosephWeb.DashboardLive do
           type == "session_created" and first_page? -> load_tasks(socket)
           type == "session_created" -> socket |> update(:new_count, &(&1 + 1)) |> count_tasks()
           gone? and (on_page? or (first_page? and not searching?)) -> load_tasks(socket)
-          # A task taken out of the archive comes back to the first page
-          # of a list that had left it out.
-          unarchived?(event) and not on_page? and first_page? -> load_tasks(socket)
           gone? -> count_tasks(socket)
           # The task stays where it is on the page, with its news.
           on_page? -> socket |> stream_insert(:tasks, card(session, socket)) |> count_tasks()
@@ -1627,11 +2353,6 @@ defmodule JosephWeb.DashboardLive do
 
   defp task_event(socket, _event), do: socket
 
-  defp unarchived?(%{type: "status_changed", payload: payload}),
-    do: (payload["from"] || payload[:from]) == "archived"
-
-  defp unarchived?(_event), do: false
-
   # A task that is archived while the conversation is filtered by it stops
   # being the filter.
   defp filter_event(
@@ -1640,8 +2361,10 @@ defmodule JosephWeb.DashboardLive do
        ) do
     case Sessions.get_session(id) do
       %Session{status: "archived"} ->
-        %{page: page, show_archived?: archived?, search: search} = socket.assigns
-        push_patch(socket, to: tasks_path(page, archived?, search))
+        %{page: page, collapsed: collapsed, search: search} =
+          socket.assigns
+
+        push_patch(socket, to: tasks_path(page, collapsed, search))
 
       _ ->
         socket
@@ -1650,11 +2373,10 @@ defmodule JosephWeb.DashboardLive do
 
   defp filter_event(socket, _event), do: socket
 
-  # Whether the list, as it is filtered, holds the task. Without a search
-  # that is a question of whether it is archived; with one the database
-  # answers it.
+  # Whether the list, as it is filtered, holds the task: its group is open
+  # and the search finds it.
   defp listed?(%{assigns: %{search: ""}} = socket, session),
-    do: session.status != "archived" or socket.assigns.show_archived?
+    do: not MapSet.member?(socket.assigns.collapsed, Sessions.group(session))
 
   defp listed?(socket, session),
     do: Tasks.count_tasks([id: session.id] ++ list_filter(socket)) > 0
@@ -1671,18 +2393,22 @@ defmodule JosephWeb.DashboardLive do
 
     tasks =
       Tasks.list_tasks(
-        filter ++ [order: order_option(socket), limit: @per_page, offset: (page - 1) * @per_page]
+        filter ++ [order: :grouped, limit: @per_page, offset: (page - 1) * @per_page]
       )
 
-    # The cards' addresses carry the page, so it is set before they are made.
-    socket = assign(socket, :page, page)
+    # The cards' addresses carry the page, so it is set before they are made,
+    # and the headings need the size of each group.
+    socket = socket |> assign(:page, page) |> assign(:group_counts, group_counts(socket))
+
+    cards = tasks(tasks, socket)
 
     socket
     |> assign(:page_ids, MapSet.new(tasks, & &1.id))
     |> assign(:page_groups, Map.new(tasks, &{&1.id, Sessions.group(&1)}))
+    |> assign(:card_topics, Map.new(cards, &{&1.session.id, &1.topics}))
     |> assign(:shown_count, length(tasks))
     |> assign(:new_count, 0)
-    |> stream(:tasks, tasks |> tasks(socket) |> with_headings(socket), reset: true)
+    |> stream(:tasks, with_headings(cards, socket), reset: true)
     |> count_tasks(listed)
   end
 
@@ -1691,37 +2417,84 @@ defmodule JosephWeb.DashboardLive do
   end
 
   # The order the list is read in: the newest first, or grouped by status.
+  # The group titles for running and waiting tasks take the status chips' colours.
+  defp group_tone(:active), do: "text-[color:var(--glass-info)]"
+  defp group_tone(:paused), do: "text-[color:var(--glass-warning)]"
+  defp group_tone(_group), do: nil
+
   defp group_title(:active), do: "Active"
-  defp group_title(:queued), do: "Queued"
   defp group_title(:paused), do: "Paused"
+  defp group_title(:queued), do: "Queued"
   defp group_title(:finished), do: "Finished"
-
-  defp order_status(:status), do: "Tasks grouped by status: active, queued, paused, finished."
-  defp order_status(:time), do: "Tasks ordered by time, newest first."
-
-  defp order_option(%{assigns: %{task_order: :status}}), do: :grouped
-  defp order_option(_socket), do: :newest
+  defp group_title(:archived), do: "Archived"
 
   defp task_dom_id(%{heading: group}), do: "tasks-group-#{group}"
   defp task_dom_id(%{session: session}), do: "task-" <> session.id
 
-  # With the list grouped, a heading goes in front of the first task of
-  # each group on the page. Headings are items of the stream too, so a
-  # change of page replaces them with the cards.
-  defp with_headings(items, %{assigns: %{task_order: :status}}) do
-    items
-    |> Enum.chunk_by(&Sessions.group(&1.session))
-    |> Enum.flat_map(fn [first | _] = chunk ->
-      [%{heading: Sessions.group(first.session)} | chunk]
+  # A heading goes in front of the first task of each open group on the
+  # page, and a closed group has its heading alone. Headings are items of
+  # the stream too, so a change of page replaces them with the cards.
+  #
+  # A closed group's tasks are not in the list, so it takes the place the
+  # tasks before it end at: the page that holds the last of them, or the
+  # first page when none come before it.
+  defp with_headings(items, socket) do
+    %{collapsed: collapsed, group_counts: counts, page: page} = socket.assigns
+
+    shown =
+      items
+      |> Enum.chunk_by(&Sessions.group(&1.session))
+      |> Enum.flat_map(fn [first | _] = chunk ->
+        group = Sessions.group(first.session)
+        [{group, heading(group, counts, collapsed)} | Enum.map(chunk, &{group, &1})]
+      end)
+
+    closed =
+      for group <- Sessions.groups(),
+          MapSet.member?(collapsed, group),
+          Map.get(counts, group, 0) > 0,
+          closed_page(group, counts, collapsed) == page,
+          do: group
+
+    Enum.reduce(closed, shown, fn group, acc ->
+      rank = Enum.find_index(Sessions.groups(), &(&1 == group))
+      {before, rest} = Enum.split_while(acc, fn {g, _} -> group_rank(g) < rank end)
+      before ++ [{group, heading(group, counts, collapsed)}] ++ rest
     end)
+    |> Enum.map(&elem(&1, 1))
   end
 
-  defp with_headings(items, _socket), do: items
+  defp group_rank(group), do: Enum.find_index(Sessions.groups(), &(&1 == group))
 
-  # What the list holds: archived tasks or not, and the tasks a search
-  # finds.
+  defp heading(group, counts, collapsed) do
+    %{
+      heading: group,
+      count: Map.get(counts, group, 0),
+      collapsed?: MapSet.member?(collapsed, group)
+    }
+  end
+
+  # The page a closed group's heading is on: the one the tasks listed before
+  # it end on.
+  defp closed_page(group, counts, collapsed) do
+    before =
+      for g <- Sessions.groups(),
+          group_rank(g) < group_rank(group),
+          not MapSet.member?(collapsed, g),
+          reduce: 0,
+          do: (n -> n + Map.get(counts, g, 0))
+
+    max(ceil(before / @per_page), 1)
+  end
+
+  # What the list holds: the tasks of the open groups, archived ones
+  # included, and the tasks a search finds.
   defp list_filter(socket) do
-    [include_archived: socket.assigns.show_archived?, search: socket.assigns.search]
+    [
+      include_archived: true,
+      groups: Sessions.groups() -- MapSet.to_list(socket.assigns.collapsed),
+      search: socket.assigns.search
+    ]
   end
 
   # The numbers beside the list: how many tasks it has over all its pages,
@@ -1733,9 +2506,12 @@ defmodule JosephWeb.DashboardLive do
   # finds.
   defp count_tasks(socket, listed) do
     summary = Tasks.summary()
+    counts = group_counts(socket)
 
     socket
     |> assign(:listed_count, listed)
+    |> assign(:group_counts, counts)
+    |> assign(:matching_count, counts |> Map.values() |> Enum.sum())
     |> assign(:page_count, max(ceil(listed / @per_page), 1))
     |> assign(:task_count, Tasks.count_tasks())
     |> assign(:task_summary, summary)
@@ -1743,11 +2519,15 @@ defmodule JosephWeb.DashboardLive do
     |> assign(:pager_tones, pager_tones(socket))
   end
 
+  defp group_counts(socket) do
+    Tasks.group_counts(include_archived: true, search: socket.assigns.search)
+  end
+
   # What lies in each direction from this page, for the colour of the
   # Previous and Next buttons: `:paused` when a task that waits for the user
-  # (paused, in the list's own terms) is on any page that way, otherwise
-  # `:running` when an active one is, otherwise nil. Queued tasks count as
-  # neither: they wait for a place, not for the user, and are not running.
+  # or is queued or starting is on any page that way, otherwise `:running`
+  # when a running one is, otherwise nil. This is the rule of the dot on the
+  # phone's tasks button (`Joseph.Tasks.summary/0`), so that the two agree.
   # Only tasks not yet finished are looked at, and the page each is on is
   # worked out as the order puts it: the tasks listed before it, counted.
   @doc false
@@ -1756,16 +2536,18 @@ defmodule JosephWeb.DashboardLive do
     last = socket.assigns.page * @per_page
 
     tones =
-      [unfinished: true, search: socket.assigns.search, order: :newest]
+      [
+        unfinished: true,
+        groups: Keyword.fetch!(list_filter(socket), :groups),
+        search: socket.assigns.search
+      ]
       |> Tasks.list_tasks()
       |> Enum.reject(&MapSet.member?(socket.assigns.page_ids, &1.id))
       |> Enum.flat_map(fn session ->
-        tone = tone_of(Sessions.group(session))
+        tone = tone_of(session)
 
         position =
-          Tasks.count_tasks(
-            [newer_than: session, order: order_option(socket)] ++ list_filter(socket)
-          )
+          Tasks.count_tasks([newer_than: session, order: :grouped] ++ list_filter(socket))
 
         cond do
           is_nil(tone) -> []
@@ -1778,9 +2560,14 @@ defmodule JosephWeb.DashboardLive do
     %{before: strongest(tones, :before), after: strongest(tones, :after)}
   end
 
-  defp tone_of(:active), do: :running
-  defp tone_of(:paused), do: :paused
-  defp tone_of(_group), do: nil
+  # The same rule as the dot on the phone's tasks button
+  # (`Joseph.Tasks.summary/0`): a task that needs the user (waiting for
+  # input, or with an `attention`) or is queued or starting is `:paused`,
+  # yellow; one in a turn is `:running`, blue; any other is nil.
+  defp tone_of(%{attention: attention}) when not is_nil(attention), do: :paused
+  defp tone_of(%{status: status}) when status in ~w(waiting_input queued starting), do: :paused
+  defp tone_of(%{status: "running"}), do: :running
+  defp tone_of(_session), do: nil
 
   defp strongest(tones, side) do
     found = for {^side, tone} <- tones, do: tone
@@ -1802,18 +2589,61 @@ defmodule JosephWeb.DashboardLive do
   end
 
   # The address of the dashboard with the list and the conversation as
-  # given: the page of tasks, whether archived ones are shown, the search
-  # and the task the conversation is filtered by. Every link that changes
-  # one of them passes the others on, so none is lost.
-  defp tasks_path(page, archived?, search, task_id \\ nil) do
+  # given: the page of tasks, the groups that are closed, the search and the
+  # task the conversation is filtered by. Every link that changes one of
+  # them passes the others on, so none is lost.
+  # `filter` is what the conversation is filtered by: a task's ID, or
+  # `{:topic, id}`. The two are one or the other.
+  #
+  # Every group is open but Archived. The address names only the groups that
+  # are not as they are by default: `collapsed=active+paused` for the ones
+  # closed, `expanded=archived` for the one opened.
+  defp tasks_path(page, collapsed, search, filter \\ nil) do
     query =
       if(page > 1, do: [page: page], else: []) ++
-        if(archived?, do: [archived: 1], else: []) ++
+        group_query(:collapsed, MapSet.difference(collapsed, @collapsed_by_default)) ++
+        group_query(:expanded, MapSet.difference(@collapsed_by_default, collapsed)) ++
         if(search != "", do: [search: search], else: []) ++
-        if(task_id, do: [task: task_id], else: [])
+        case filter do
+          nil -> []
+          {:topic, id} -> [topic: id]
+          task_id -> [task: task_id]
+        end
 
     ~p"/?#{query}"
   end
+
+  defp group_query(key, groups) do
+    case Enum.filter(Sessions.groups(), &MapSet.member?(groups, &1)) do
+      [] -> []
+      listed -> [{key, Enum.map_join(listed, " ", &Atom.to_string/1)}]
+    end
+  end
+
+  # The groups that are closed, from the address: the defaults, with the
+  # ones `collapsed` names added and the ones `expanded` names taken out.
+  defp collapsed_groups(params) do
+    @collapsed_by_default
+    |> MapSet.union(group_list(params["collapsed"]))
+    |> MapSet.difference(group_list(params["expanded"]))
+  end
+
+  defp group_list(value) when is_binary(value) do
+    value
+    |> String.split([" ", ","], trim: true)
+    |> Enum.flat_map(fn name ->
+      case Map.fetch(@group_names, name) do
+        {:ok, group} -> [group]
+        :error -> []
+      end
+    end)
+    |> MapSet.new()
+  end
+
+  defp group_list(_value), do: MapSet.new()
+
+  defp conv_filter(%{topic: %{id: id}}), do: {:topic, id}
+  defp conv_filter(%{filter: filter}), do: filter_id(filter)
 
   defp search_status("", _listed), do: ""
   defp search_status(search, 0), do: "No tasks match “#{search}”."
@@ -1877,20 +2707,30 @@ defmodule JosephWeb.DashboardLive do
       coordinator == nil ->
         socket
         |> assign(:shown_count_messages, 0)
+        |> assign(:shown_ids, MapSet.new())
+        |> assign(:pinned, MapSet.new())
+        |> assign(:topics, [])
         |> stream(:messages, [], reset: true)
 
       true ->
         events = Sessions.list_events(coordinator.id)
         reactions = Reactions.of(events)
+        filed = Topics.of_conversation(coordinator.id)
+        view = view(socket.assigns)
 
-        messages =
+        all =
           for event <- events,
               message = message(event, reactions),
-              shown?(message, socket.assigns.filter),
-              do: message
+              do: enrich(message, event, filed)
+
+        pinned = for message <- all, sent_here?(message, view), into: MapSet.new(), do: message.id
+        messages = for message <- all, shown?(message, view, pinned), do: for_view(message, view)
 
         socket
         |> assign(:shown_count_messages, length(messages))
+        |> assign(:shown_ids, MapSet.new(messages, & &1.id))
+        |> assign(:pinned, pinned)
+        |> load_topics()
         |> stream(:messages, messages, reset: true)
     end
   end
@@ -1899,20 +2739,72 @@ defmodule JosephWeb.DashboardLive do
     permissions =
       for event <- Sessions.open_permissions() do
         session = Sessions.get_session(event.session_id)
-        {event, session_title(session), Joseph.Projects.of(session)}
+        {event, session_title(session), task_topics(session.id, socket.assigns.coordinator)}
       end
 
     assign(socket, :permissions, permissions)
   end
 
-  # Whether a message is shown with `filter` on: every message when there
-  # is no filter, and otherwise Joseph's messages about the task. A marker
-  # is about the whole conversation and is always shown, so a compaction
-  # started from a filtered view is seen to end.
-  defp shown?(_message, nil), do: true
-  defp shown?(%{who: :marker}, _filter), do: true
-  defp shown?(%{who: :joseph, tasks: tasks}, %{id: id}), do: id in tasks
-  defp shown?(_message, _filter), do: false
+  # Whether a message is shown in `view`: every message when there is no
+  # filter. Under a task, Joseph's messages about the task. Under a topic,
+  # the messages filed under it, the user's messages sent while it was in
+  # view (`pinned`) and Joseph's answers to those, wherever Joseph filed
+  # them, since hiding the answer to what was just asked would be
+  # confusing. A marker is about the whole conversation and is always
+  # shown, so a compaction started from a filtered view is seen to end.
+  defp shown?(_message, nil, _pinned), do: true
+  defp shown?(%{who: :marker}, _view, _pinned), do: true
+  defp shown?(%{who: :joseph, tasks: tasks}, {:task, %{id: id}}, _pinned), do: id in tasks
+  defp shown?(_message, {:task, _task}, _pinned), do: false
+
+  defp shown?(message, {:topic, %{id: id}}, pinned) do
+    Enum.any?(message.topics, &(&1.id == id)) or MapSet.member?(pinned, message.id) or
+      (message.who == :joseph and Enum.any?(message.answers, &MapSet.member?(pinned, &1)))
+  end
+
+  # A message with the topics it is filed under, the topic it was sent in
+  # (the user's) and the user's messages it answers (Joseph's).
+  defp enrich(message, event, filed) do
+    Map.merge(message, %{
+      topics:
+        for(topic <- Map.get(filed, message.id, []), do: Map.take(topic, [:id, :name, :colour])),
+      sent_in: if(message.who == :user, do: event.payload["topic"]),
+      answers:
+        if(message.who == :joseph,
+          do: Enum.filter(List.wrap(event.payload["answers"]), &is_integer/1),
+          else: []
+        )
+    })
+  end
+
+  defp sent_here?(%{who: :user, sent_in: name}, {:topic, topic}) when is_binary(name),
+    do: Topics.key(name) == Topics.key(topic.name)
+
+  defp sent_here?(_message, _view), do: false
+
+  # What the message shows of its topics in `view`: under a topic, the
+  # names of the topics of a message shown there that is filed elsewhere.
+  # Otherwise the topics above a message of Joseph's (`labels`), which say
+  # what its colour is, unless General is all it has.
+  defp for_view(%{who: who} = message, {:topic, topic}) when who != :marker do
+    elsewhere =
+      if Enum.any?(message.topics, &(&1.id == topic.id)),
+        do: [],
+        else: Enum.map(message.topics, & &1.name)
+
+    Map.merge(message, %{elsewhere: elsewhere, labels: []})
+  end
+
+  defp for_view(%{topics: topics} = message, _view) do
+    labels = if Topics.colour(topics), do: topics, else: []
+    Map.merge(message, %{elsewhere: [], labels: labels})
+  end
+
+  defp for_view(message, _view), do: Map.merge(message, %{elsewhere: [], labels: []})
+
+  defp messages_label(nil), do: nil
+  defp messages_label({:topic, topic}), do: "Messages in the topic #{topic.name}"
+  defp messages_label({:task, task}), do: "Messages about #{task.name}"
 
   # What the cards of `sessions` show. The latest progress notes are read
   # in one query for all of them.
@@ -1920,7 +2812,12 @@ defmodule JosephWeb.DashboardLive do
     ids = Enum.map(sessions, & &1.id)
     notes = Sessions.latest_progress(ids)
     began = ids |> Enum.filter(&running?(sessions, &1)) |> Sessions.turns_began()
-    Enum.map(sessions, &task(&1, notes[&1.id], began[&1.id], socket))
+    topics = Topics.of_tasks(ids, coordinator_id(socket.assigns.coordinator))
+
+    Enum.map(
+      sessions,
+      &task(&1, notes[&1.id], began[&1.id], Map.get(topics, &1.id, []), socket)
+    )
   end
 
   defp running?(sessions, id), do: Enum.any?(sessions, &(&1.id == id and &1.status == "running"))
@@ -1932,20 +2829,24 @@ defmodule JosephWeb.DashboardLive do
   # address its card leads to: the filter by the task, or none when it is
   # the filter already. The address keeps the page, the archived tasks and
   # the search as they are.
-  defp task(%Session{} = session, note, turn_began, socket) do
+  defp task(%Session{} = session, note, turn_began, topics, socket) do
     workspace = Workspaces.get(session.workspace_id)
-    %{page: page, show_archived?: archived?, search: search, filter: filter} = socket.assigns
+
+    %{page: page, collapsed: collapsed, search: search, filter: filter} =
+      socket.assigns
+
     active? = filter_id(filter) == session.id
 
     %{
       session: session,
       workspace: workspace_label(workspace),
-      project: Joseph.Projects.of(workspace),
+      topics: topics,
+      colour: Topics.colour(topics),
       note: if(progress_note?(session, note), do: note),
       quiet_since: quiet_since(session, note, turn_began),
       active?: active?,
       files: files(session, workspace),
-      filter_path: tasks_path(page, archived?, search, if(active?, do: nil, else: session.id))
+      filter_path: tasks_path(page, collapsed, search, if(active?, do: nil, else: session.id))
     }
   end
 

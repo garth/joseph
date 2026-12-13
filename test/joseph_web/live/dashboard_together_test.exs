@@ -50,10 +50,10 @@ defmodule JosephWeb.DashboardTogetherTest do
 
   test "a card's filter link keeps the search and the archived tasks", %{conn: conn} do
     task = create_session(%{name: "weekly report"})
-    {:ok, view, _html} = live(conn, ~p"/?archived=1&search=report")
+    {:ok, view, _html} = live(conn, ~p"/?expanded=archived&search=report")
 
     assert query(href(view, "#task-#{task.id}-link")) ==
-             %{"archived" => "1", "search" => "report", "task" => task.id}
+             %{"expanded" => "archived", "search" => "report", "task" => task.id}
 
     view |> element("#task-#{task.id}-link") |> render_click()
 
@@ -64,10 +64,10 @@ defmodule JosephWeb.DashboardTogetherTest do
     assert has_element?(view, "#tasks-search-status", "1 task matches “report”.")
 
     assert query(href(view, "#task-#{task.id}-link")) ==
-             %{"archived" => "1", "search" => "report"}
+             %{"expanded" => "archived", "search" => "report"}
 
     assert query(href(view, "#conversation-filter-clear")) ==
-             %{"archived" => "1", "search" => "report"}
+             %{"expanded" => "archived", "search" => "report"}
   end
 
   test "searching and closing the search keep the task filter", %{conn: conn} do
@@ -91,7 +91,7 @@ defmodule JosephWeb.DashboardTogetherTest do
     assert has_element?(view, "#conversation-filter[data-task='#{task.id}']")
   end
 
-  test "the pager and the archive toggle keep the search and the filter", %{conn: conn} do
+  test "the pager and a group toggle keep the search and the filter", %{conn: conn} do
     tasks = for n <- 1..21, do: create_session(%{name: "report #{n}"})
     task = List.last(tasks)
     {:ok, view, _html} = live(conn, ~p"/?search=report&task=#{task.id}")
@@ -99,8 +99,9 @@ defmodule JosephWeb.DashboardTogetherTest do
     assert query(href(view, "#tasks-next")) ==
              %{"page" => "2", "search" => "report", "task" => task.id}
 
-    assert query(href(view, "#toggle-archived")) ==
-             %{"archived" => "1", "search" => "report", "task" => task.id}
+    view |> element("#tasks-group-queued-toggle") |> render_click()
+    assert_patch(view, ~p"/?collapsed=queued&search=report&task=#{task.id}")
+    {:ok, view, _html} = live(conn, ~p"/?search=report&task=#{task.id}")
 
     view |> element("#tasks-next") |> render_click()
     assert has_element?(view, "#conversation-filter[data-task='#{task.id}']")
