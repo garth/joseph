@@ -101,16 +101,9 @@ defmodule JosephWeb.Layouts do
           </.link>
           <%!-- The host's CPU and memory. --%>
           <.live_component module={JosephWeb.ServerStatusComponent} id="server-status" />
-          <.link
-            navigate={~p"/history"}
-            id="nav-history"
-            title="History"
-            aria-current={@page == :history && "page"}
-            class="glass-btn glass-btn-quiet glass-btn-icon hidden sm:inline-flex"
-          >
-            <.icon name="hero-chat-bubble-left-right" class="size-5" />
-            <span class="sr-only">History</span>
-          </.link>
+          <%!-- The widgets button, which opens the widgets over the page and
+          carries a dot while one has changed since the user last looked. --%>
+          <.live_component module={JosephWeb.WidgetsComponent} id="widgets-menu" />
           <%!-- The schedules link, with the next firing beside the clock. --%>
           <.live_component module={JosephWeb.NextScheduleComponent} id="next-schedule" />
           <.link
@@ -122,9 +115,16 @@ defmodule JosephWeb.Layouts do
             <.icon name="hero-light-bulb" class="size-5" />
             <span class="sr-only">Memory</span>
           </.link>
-          <%!-- The widgets button, which opens the widgets over the page and
-          carries a dot while one has changed since the user last looked. --%>
-          <.live_component module={JosephWeb.WidgetsComponent} id="widgets-menu" />
+          <.link
+            navigate={~p"/history"}
+            id="nav-history"
+            title="History"
+            aria-current={@page == :history && "page"}
+            class="glass-btn glass-btn-quiet glass-btn-icon hidden sm:inline-flex"
+          >
+            <.icon name="hero-chat-bubble-left-right" class="size-5" />
+            <span class="sr-only">History</span>
+          </.link>
           <%!-- The usage button, which opens its panel over the page. --%>
           <.live_component module={JosephWeb.UsageComponent} id="usage-menu" />
           <.link
@@ -216,13 +216,10 @@ defmodule JosephWeb.Layouts do
             </.menu_link>
           </li>
           <li>
-            <.menu_link
-              id="menu-history"
-              navigate={~p"/history"}
-              icon="hero-chat-bubble-left-right"
-              current={@page == :history}
-            >
-              History
+            <%!-- LiveDashboard is a live_session of its own, so this is a
+            whole page load. --%>
+            <.menu_link id="menu-server-status" href={~p"/dashboard/live"} icon="hero-cpu-chip">
+              Server status
             </.menu_link>
           </li>
           <li>
@@ -248,19 +245,22 @@ defmodule JosephWeb.Layouts do
           </li>
           <li>
             <.menu_link
+              id="menu-history"
+              navigate={~p"/history"}
+              icon="hero-chat-bubble-left-right"
+              current={@page == :history}
+            >
+              History
+            </.menu_link>
+          </li>
+          <li>
+            <.menu_link
               id="menu-settings"
               navigate={~p"/settings"}
               icon="hero-cog-6-tooth"
               current={@page == :settings}
             >
               Settings
-            </.menu_link>
-          </li>
-          <li>
-            <%!-- LiveDashboard is a live_session of its own, so this is a
-            whole page load. --%>
-            <.menu_link id="menu-server-status" href={~p"/dashboard/live"} icon="hero-cpu-chip">
-              Server status
             </.menu_link>
           </li>
         </ul>

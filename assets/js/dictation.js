@@ -50,6 +50,7 @@ import {follow, intact, replace, undo, retyped} from "./segment.js"
 import {panelText} from "./dictation_panel.js"
 import {pressEnd} from "./press.js"
 import {accept, render as renderLive, clear as clearLive} from "./live_text.js"
+import {createHold} from "./mic_hold.js"
 
 const HOLD_MS = 300
 const TOKEN_MS = 5000
@@ -120,13 +121,25 @@ const MESSAGES = {
 function deniedMessage() {
   if (inApp()) return "Joseph may not use the microphone. Allow it in the phone's settings, under Apps, Joseph, Permissions."
   if (/iPhone|iPad/.test(navigator.userAgent))
-    return "The microphone was not allowed. Allow it when asked: iOS asks again each time the app opens."
+    return "The microphone was not allowed. Allow it when asked. An app on the Home Screen is asked once each time it opens."
   return "The microphone was not allowed. Allow it for this site in the browser's site settings."
 }
 
 function stopTracks(stream) {
   if (stream) stream.getTracks().forEach(track => track.stop())
 }
+
+// The stream of the last dictation, kept switched off for a few minutes so
+// that the next one does not make iOS ask for the microphone again (see
+// assets/js/mic_hold.js). One for the page, whichever composer used it.
+const hold = createHold()
+// Hidden pages let it go at once: a phone shows its microphone indicator
+// for a live stream, and an iPhone mutes it in the background anyway.
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") hold.drop()
+})
+window.addEventListener("pagehide", () => hold.drop())
+const watched = new WeakSet()
 
 export const Dictation = {
   mounted() {
@@ -451,22 +464,31 @@ export const Dictation = {
 
     // The stream is kept the moment it comes, so a cancel in the meantime
     // can still let the microphone go.
-    const media = navigator.mediaDevices
-      .getUserMedia({audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1}})
-      .then(stream => {
-        if (!current()) {
-          stopTracks(stream)
-          throw new Error("cancelled")
-        }
-        this.stream = stream
-        stream.getAudioTracks().forEach(track =>
-          track.addEventListener("ended", () => {
-            this.note("track-ended")
-            if (current() && this.state === "listening") this.stop("track_ended")
-          })
-        )
-        return stream
+    // A stream kept from the last dictation is used again, so that the
+    // browser has nothing to ask.
+    const kept = hold.take()
+    if (kept) this.note("stream-reused")
+    const media = (kept
+      ? Promise.resolve(kept)
+      : navigator.mediaDevices.getUserMedia({
+          audio: {echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1},
+        })
+    ).then(stream => {
+      if (!current()) {
+        hold.keep(stream)
+        throw new Error("cancelled")
+      }
+      this.stream = stream
+      stream.getAudioTracks().forEach(track => {
+        if (watched.has(track)) return
+        watched.add(track)
+        track.addEventListener("ended", () => {
+          this.note("track-ended")
+          if (this.stream === stream && current() && this.state === "listening") this.stop("track_ended")
+        })
       })
+      return stream
+    })
 
     let token
     try {
@@ -835,6 +857,8 @@ export const Dictation = {
 
   failed(reason) {
     if (this.attempt === null) return
+    // After a failure the stream may be the cause: ask for a new one.
+    this.dropStream = true
     this.abandon()
     this.showError(reason)
   },
@@ -863,7 +887,9 @@ export const Dictation = {
   },
 
   release() {
-    stopTracks(this.stream)
+    if (this.dropStream) stopTracks(this.stream)
+    else hold.keep(this.stream)
+    this.dropStream = false
     this.stream = null
     if (this.source) this.source.disconnect()
     this.source = null
