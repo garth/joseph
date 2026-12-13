@@ -318,6 +318,76 @@ if (only === 'images') {
   }
 }
 
+// Bars nodes alone in the overlay, light and dark, on a desktop and a
+// phone: an empty list, two bars, five (one past the scale) and the five
+// stood up, each card also on its own as widgets-bars-<label>-<id>. Taken
+// only when asked for by name (run.sh bars), which seeds those widgets.
+// Fails if a bar or a label runs past its card.
+if (only === 'bars') {
+  const keep = ['pace-none', 'pace-two', 'pace-five', 'pace-five-up'];
+  for (const [label, opts] of [
+    ['desktop-light', {}],
+    ['desktop-dark', { scheme: 'dark' }],
+    ['phone-light', { ...phone, scheme: 'light' }],
+    ['phone-dark', phone],
+  ]) {
+    const context = await browser.newContext({
+      storageState,
+      timezoneId: 'Europe/London',
+      locale: 'en-GB',
+      colorScheme: opts.scheme || 'light',
+      viewport: opts.viewport || { width: 1440, height: 1000 },
+      deviceScaleFactor: opts.dpr || 1,
+      isMobile: !!opts.mobile,
+      hasTouch: !!opts.mobile,
+    });
+    const page = await context.newPage();
+    await page.goto(BASE_URL + '/');
+    await page.waitForTimeout(2500);
+    await page.locator('#widgets-toggle').click({ force: true });
+    await page.locator('#widgets-panel').waitFor();
+    await page.evaluate(ids => {
+      for (const el of document.querySelectorAll('#widgets-grid > *')) {
+        if (!ids.includes(el.dataset.widget)) el.remove();
+      }
+    }, keep);
+    await page.waitForTimeout(800);
+    const report = await page.evaluate(() =>
+      [...document.querySelectorAll('#widgets-grid .widget-bars')].map(fig => {
+        const card = fig.closest('article').getBoundingClientRect();
+        const parts = [...fig.querySelectorAll('.widget-bars-track, .widget-bars-name, .widget-bars-figure, .widget-bars-ref-label')];
+        return {
+          id: fig.id,
+          bars: fig.querySelectorAll('.widget-bars-item').length,
+          inside: parts.every(el => {
+            const box = el.getBoundingClientRect();
+            return box.left >= card.left - 1 && box.right <= card.right + 1;
+          }),
+        };
+      }));
+    console.log(label, JSON.stringify(report));
+    if (report.some(r => !r.inside)) throw new Error(`a bar or label overflows its card (${label})`);
+    await page.screenshot({ path: join(RAW_DIR, `widgets-bars-${label}.png`) });
+    for (const id of keep) {
+      const card = page.locator(`#widgets-grid [data-widget="${id}"]`);
+      // Each card shown alone at the top of the overlay, unscrolled, and a
+      // clip of the page: a scrolled sheet on a phone was drawn in the
+      // picture without the blur behind it, which no reader sees.
+      await page.evaluate(keepId => {
+        for (const el of document.querySelectorAll('#widgets-grid > *')) {
+          el.style.display = el.dataset.widget === keepId ? '' : 'none';
+        }
+        document.getElementById('widgets-body').scrollTop = 0;
+      }, id);
+      await page.waitForTimeout(800);
+      const clip = await card.boundingBox();
+      await page.screenshot({ path: join(RAW_DIR, `widgets-bars-${label}-${id}.png`), clip });
+    }
+    await context.close();
+    console.log(`Took widgets-bars-${label}`);
+  }
+}
+
 // One full-width widget (stats and a line chart) alone in the overlay:
 // the "Updated" footer must lie below the content, and the body must not
 // scroll when everything fits. Prints the numbers and fails on a fault;

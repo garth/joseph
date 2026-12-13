@@ -1260,6 +1260,18 @@ defmodule Joseph.Widgets do
     end
   end
 
+  # The labels and notes of items values, each also checked alone, as a
+  # spec's strings are. A longer list than an items value may be is
+  # refused by `check_values/2`.
+  defp item_strings(pairs) do
+    for {_name, list} <- pairs,
+        is_list(list),
+        %{} = item <- Enum.take(list, Spec.max_items()),
+        key <- ["label", "note"],
+        is_binary(item[key]),
+        do: item[key]
+  end
+
   defp check_error(nil), do: :ok
 
   defp check_error(error) when is_binary(error) do
@@ -1324,6 +1336,7 @@ defmodule Joseph.Widgets do
       {:ok, json} -> [json]
       {:error, _} -> []
     end)
+    |> Kernel.++(item_strings(pairs))
     |> check_secret()
   end
 
