@@ -62,7 +62,12 @@ const PAGE = `<!doctype html>
   </dialog>
 </div>
 <script type="module">
+  // The Android app's end of the bridge, which keeps what the page says.
+  window.said = []
+  window.JosephAndroid = {postMessage: text => window.said.push(JSON.parse(text))}
   import {MarkdownViewer} from "/js/markdown_viewer.js"
+  import {watchAndroid} from "/js/android.js"
+  watchAndroid()
   MarkdownViewer.mounted.call({el: document.getElementById("markdown-viewer")})
   window.mounted = true
 </script>
@@ -143,6 +148,22 @@ test("the document viewer in a browser", {skip}, async t => {
     await page.keyboard.press("Escape")
     assert.equal(await page.evaluate(() => document.getElementById("dialog").open), false)
     assert.equal(await focused(), "notes")
+  })
+
+  await t.test("the Android app's Back button closes the viewer", async () => {
+    await page.evaluate(() => (window.said = []))
+    await page.click("#notes")
+    await page.waitForFunction(() => document.activeElement && document.activeElement.id === "md-end")
+    assert.deepEqual(await page.evaluate(() => window.said), [{type: "viewers", open: true}])
+
+    await page.evaluate(() => window.JosephAndroid.onmessage({data: JSON.stringify({type: "back"})}))
+    assert.equal(await page.evaluate(() => document.getElementById("dialog").open), false)
+    assert.equal(await focused(), "notes")
+    assert.deepEqual(await page.evaluate(() => window.said.at(-1)), {type: "viewers", open: false})
+
+    // With nothing open, Back goes back to the app.
+    await page.evaluate(() => window.JosephAndroid.onmessage({data: JSON.stringify({type: "back"})}))
+    assert.deepEqual(await page.evaluate(() => window.said.at(-1)), {type: "back-unhandled"})
   })
 
   await t.test("a file name with a % that begins no escape opens", async () => {
