@@ -112,7 +112,7 @@ defmodule Joseph.Sessions do
   named workspace, whatever the case. `newer_than: session` keeps the
   sessions that the order given lists before it, so that counting them
   says where it stands. `order: :newest` lists
-  the newest first, and `order: :grouped` the active ones, then the paused
+  the newest first, and `order: :grouped` the active ones, then the queued, the paused
   and then the finished (see `group/1`), each group newest first. `:limit` and `:offset` take one page of the list, which
   the database cuts out, so a long list is never read whole.
   """
@@ -141,30 +141,35 @@ defmodule Joseph.Sessions do
   @doc """
   The group a session is in when the list is grouped by status:
 
-    * `:active`, queued, starting or running
+    * `:active`, starting or running
+    * `:queued`, waiting for a place to start
     * `:paused`, waiting for input, idle, or with an `attention` set: it
       waits for someone
     * `:finished`, completed, failed, cancelled or archived
   """
-  def group(%Session{} = session), do: Enum.at([:active, :paused, :finished], group_rank(session))
+  def group(%Session{} = session),
+    do: Enum.at([:active, :queued, :paused, :finished], group_rank(session))
 
   defp group_rank(%Session{status: status})
        when status in ~w(completed failed cancelled archived),
-       do: 2
+       do: 3
 
-  defp group_rank(%Session{status: status}) when status in ~w(waiting_input idle), do: 1
-  defp group_rank(%Session{attention: attention}) when not is_nil(attention), do: 1
+  defp group_rank(%Session{status: status}) when status in ~w(waiting_input idle), do: 2
+  defp group_rank(%Session{attention: attention}) when not is_nil(attention), do: 2
+  defp group_rank(%Session{status: "queued"}), do: 1
   defp group_rank(%Session{}), do: 0
 
-  # The same ranking in SQL, for ordering a list of any length.
+  # The same ranking in SQL, for ordering a list of any length. Keep it in
+  # step with `group_rank/1`.
   defp group_rank_sql do
     dynamic(
       [s],
       fragment(
-        "CASE WHEN ? IN ('completed','failed','cancelled','archived') THEN 2 WHEN ? IN ('waiting_input','idle') OR ? IS NOT NULL THEN 1 ELSE 0 END",
+        "CASE WHEN ? IN ('completed','failed','cancelled','archived') THEN 3 WHEN ? IN ('waiting_input','idle') OR ? IS NOT NULL THEN 2 WHEN ? = 'queued' THEN 1 ELSE 0 END",
         s.status,
         s.status,
-        s.attention
+        s.attention,
+        s.status
       )
     )
   end
@@ -223,6 +228,10 @@ defmodule Joseph.Sessions do
         _none ->
           query
       end
+
+    # Not yet finished: active, queued or paused.
+    query =
+      if opts[:unfinished], do: where(query, ^dynamic(^group_rank_sql() < 3)), else: query
 
     query =
       if opts[:attention],
@@ -387,10 +396,21 @@ defmodule Joseph.Sessions do
   while the session has inputs that are `queued` or `sent`. Those inputs
   are returned for the caller to show to the agent and become `delivered`,
   so the next attempt succeeds unless more have arrived.
+
+  `before`, a function, runs in the session's process once the move is
+  sure to be allowed and just before it is made, for work that must
+  happen only with it, such as the widget requests of `complete_task`
+  (`Joseph.Widgets.Requests.commit_all/2`). It returns `{:ok, events}`,
+  which are written with the change of status, or `{:error, reason,
+  events}`, when the events are written alone, the status stays as it was
+  and the answer is `{:error, reason}`.
   """
-  def set_status(session_id, status, meta \\ %{}) do
-    call(session_id, {:set_status, status, meta})
-  end
+  def set_status(session_id, status, meta \\ %{}, before \\ nil)
+
+  def set_status(session_id, status, meta, nil), do: call(session_id, {:set_status, status, meta})
+
+  def set_status(session_id, status, meta, before) when is_function(before, 0),
+    do: call(session_id, {:set_status, status, meta, before}, 15_000)
 
   @doc """
   Records `url` as the session's pull request, with a `pr_recorded` event.
