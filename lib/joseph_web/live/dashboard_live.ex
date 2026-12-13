@@ -986,9 +986,8 @@ defmodule JosephWeb.DashboardLive do
   # status: the topic in view, or All topics, and the count of messages that
   # came meanwhile in other topics. While a task filters the conversation it
   # says so, since the two filters are one or the other. It is the one
-  # control at every width: the multiple-tags icon for All topics (a name
-  # only for screen readers), and the solid tag with the topic's name,
-  # truncated, with a tooltip. The list it opens has All topics to clear
+  # control at every width: the multiple-tags icon with "All topics", and
+  # the solid tag with the topic's name, both truncated, with a tooltip. The list it opens has All topics to clear
   # the filter.
   attr :topic, :map, default: nil
   attr :task, :map, default: nil
@@ -1020,7 +1019,7 @@ defmodule JosephWeb.DashboardLive do
         name={if(@filtered?, do: "hero-tag-solid", else: "app-tags")}
         class="size-4 shrink-0"
       />
-      <span id="topic-picker-current" class={["truncate", !@filtered? && "sr-only"]}>
+      <span id="topic-picker-current" class="truncate">
         {@text}
       </span>
       <span
