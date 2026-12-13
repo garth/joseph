@@ -177,6 +177,12 @@ defmodule Joseph.CoordinatorTest do
           do: {payload["message"], payload["source"]}
     end
 
+    defp many_reports(session, n) do
+      for i <- 1..n do
+        {:ok, _} = Sessions.send_input(session.id, %{body: "Report #{i}", sender: "server"})
+      end
+    end
+
     defp turn(session, text, said) do
       {:ok, _} = Coordinator.send_message(text)
       said.()
@@ -235,6 +241,27 @@ defmodule Joseph.CoordinatorTest do
         {:ok, _} = Joseph.Tasks.notify_user(Sessions.get_session(session.id), "Hello from notify")
         # The task's report is typed in while the turn goes on.
         {:ok, _} = Joseph.Tasks.complete_task(task, %{outcome: "done"})
+      end)
+
+      assert notes(session) == [{"Hello from notify", nil}]
+    end
+
+    test "is passed on after more than 50 reports in a turn when Joseph did not speak",
+         %{session: session} do
+      Fake.mid_turn(true)
+
+      turn(session, "Hi", fn -> many_reports(session, 60) end)
+
+      assert notes(session) == [{"Hello!", "reply"}]
+    end
+
+    test "is left alone after more than 50 reports when Joseph spoke early in the turn",
+         %{session: session} do
+      Fake.mid_turn(true)
+
+      turn(session, "Hi", fn ->
+        {:ok, _} = Joseph.Tasks.notify_user(Sessions.get_session(session.id), "Hello from notify")
+        many_reports(session, 60)
       end)
 
       assert notes(session) == [{"Hello from notify", nil}]
