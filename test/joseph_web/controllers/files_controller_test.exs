@@ -65,6 +65,19 @@ defmodule JosephWeb.FilesControllerTest do
     end
 
     assert conn |> get("/files/#{Ecto.UUID.generate()}/report.html") |> response(404)
+    assert conn |> get("/files/#{String.upcase(session.id)}/report.html") |> response(404)
+  end
+
+  test "a session ID that climbs out of the files area is not found", %{conn: conn} do
+    # Sixteen bytes, which Ecto.UUID.cast/1 takes, and which the router
+    # decodes from the address.
+    outside = Path.join(Path.dirname(Joseph.Paths.get(:files)), "joseph-escape")
+    File.mkdir_p!(outside)
+    File.write!(Path.join(outside, "secret.txt"), "private")
+    on_exit(fn -> File.rm_rf!(outside) end)
+
+    conn = get(conn, "/files/..%2Fjoseph-escape/secret.txt")
+    assert response(conn, 404) == "There is no such file."
   end
 
   @tag :logged_out
@@ -102,9 +115,12 @@ defmodule JosephWeb.FilesControllerTest do
     assert response(whole, 200) == "0123456789"
     assert get_resp_header(whole, "accept-ranges") == ["bytes"]
 
+    assert get_resp_header(whole, "content-length") == ["10"]
+
     part = get_range.("bytes=2-5")
     assert response(part, 206) == "2345"
     assert get_resp_header(part, "content-range") == ["bytes 2-5/10"]
+    assert get_resp_header(part, "content-length") == ["4"]
 
     assert response(get_range.("bytes=7-"), 206) == "789"
     assert response(get_range.("bytes=-3"), 206) == "789"
@@ -142,6 +158,21 @@ defmodule JosephWeb.FilesControllerTest do
 
     assert has_element?(view, ~s(#events a[href="#{address}"][target="_blank"]))
     refute has_element?(view, "#events b")
+  end
+
+  test "an empty file and a large one are served whole", %{conn: conn, session: session} do
+    dir = Files.dir(session.id)
+    File.write!(Path.join(dir, "empty.txt"), "")
+    big = :crypto.strong_rand_bytes(600 * 1024)
+    File.write!(Path.join(dir, "big.bin"), big)
+
+    assert response(get(conn, "/files/#{session.id}/empty.txt"), 200) == ""
+    assert response(get(conn, "/files/#{session.id}/big.bin"), 200) == big
+
+    part =
+      conn |> put_req_header("range", "bytes=1000-299999") |> get("/files/#{session.id}/big.bin")
+
+    assert response(part, 206) == binary_part(big, 1000, 299_000)
   end
 
   test "a session with no files says so", %{conn: conn} do
