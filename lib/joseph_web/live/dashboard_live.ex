@@ -407,7 +407,7 @@ defmodule JosephWeb.DashboardLive do
                     id="messages-empty-topic"
                     class="glass flex max-w-sm flex-col items-center gap-2 px-6 py-6 text-ink-muted"
                   >
-                    <.icon name="hero-funnel" class="size-7 text-ink-faint" />
+                    <.icon name="hero-tag" class="size-7 text-ink-faint" />
                     <p class="font-medium text-ink">No messages in {@topic.name} yet</p>
                     <p class="text-xs">
                       Messages show here as soon as they are filed under this topic.
@@ -1016,7 +1016,7 @@ defmodule JosephWeb.DashboardLive do
       ]}
     >
       <.icon
-        name={if(@filtered?, do: "hero-funnel-solid", else: "hero-funnel")}
+        name={if(@filtered?, do: "hero-tag-solid", else: "hero-tag")}
         class="size-4 shrink-0"
       />
       <span id="topic-picker-current" class="truncate max-sm:sr-only">{@text}</span>
@@ -1249,7 +1249,7 @@ defmodule JosephWeb.DashboardLive do
         aria-label={"Topic: #{@topic.name}. Choose a topic"}
         class="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-xl px-2 text-left text-xs"
       >
-        <.icon name="hero-funnel-mini" class="size-4 shrink-0 text-primary" />
+        <.icon name="hero-tag-mini" class="size-4 shrink-0 text-primary" />
         <span class="min-w-0 truncate">
           <span class="text-ink-muted">Topic</span>
           <span id="topic-filter-name" class="font-semibold">{@topic.name}</span>
@@ -1299,7 +1299,7 @@ defmodule JosephWeb.DashboardLive do
       style={project_bar_style(@filter.project)}
       class="project-bar glass flex min-h-12 items-center gap-1 rounded-2xl py-1 pl-4.5 pr-2"
     >
-      <.icon name="hero-funnel-mini" class="size-4 shrink-0 text-primary" />
+      <.icon name="hero-tag-mini" class="size-4 shrink-0 text-primary" />
       <p class="min-w-0 flex-1 truncate pl-1 text-xs">
         <span class="text-ink-muted">Only messages about</span>
         <span id="conversation-filter-name" class="font-semibold">{@filter.name}</span>
