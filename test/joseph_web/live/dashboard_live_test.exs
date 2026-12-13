@@ -25,6 +25,20 @@ defmodule JosephWeb.DashboardLiveTest do
     assert %{kind: "coordinator"} = Sessions.coordinator()
   end
 
+  test "the toolbar shows no status chip for idle, starting or running", %{conn: conn} do
+    session = coordinator()
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    assert %{status: "idle"} = Sessions.get_session(session.id)
+    refute has_element?(view, "#conversation-top .glass-chip")
+
+    :ok = Sessions.signal(session.id, "turn_started")
+    assert %{status: "running"} = Sessions.get_session(session.id)
+    render(view)
+    refute has_element?(view, "#conversation-top .glass-chip")
+    assert has_element?(view, "#coordinator-busy")
+  end
+
   test "a message goes to Joseph and its reply appears", %{conn: conn} do
     session = coordinator()
     {:ok, view, _html} = live(conn, ~p"/")
