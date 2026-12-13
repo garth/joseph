@@ -228,6 +228,20 @@ defmodule JosephWeb.ConversationComponents do
         chosen={@message.reaction}
         readonly={@readonly}
       />
+      <%!-- Under a topic, a message shown there that is filed under other
+      topics says which: the answer to a message sent in the view, which
+      Joseph filed elsewhere. --%>
+      <p
+        :if={Map.get(@message, :elsewhere, []) != []}
+        id={"#{@id}-elsewhere"}
+        class={[
+          "mt-1.5 flex items-center gap-1 text-[11px] font-medium",
+          if(@message.who == :user, do: "opacity-85", else: "text-ink-muted")
+        ]}
+      >
+        <.icon name="hero-funnel-micro" class="size-3.5 shrink-0" />
+        <span>Filed under {Enum.join(@message.elsewhere, ", ")}</span>
+      </p>
       <.clock
         id={"#{@id}-at"}
         at={@message.at}

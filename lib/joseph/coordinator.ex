@@ -107,8 +107,10 @@ defmodule Joseph.Coordinator do
 
   @doc """
   Queues a message from the user for Joseph. `meta` may carry
-  `:device` and `:idempotency_key`, and `:attachments`, the files the user
-  attached to it (see `Joseph.Sessions.send_input/2`).
+  `:device` and `:idempotency_key`, `:attachments`, the files the user
+  attached to it (see `Joseph.Sessions.send_input/2`), and `:topic`, the
+  name of the topic the user was reading when they sent it, which files
+  the message under it (`Joseph.Topics.prepare/1`).
   """
   def send_message(body, meta \\ %{}) when is_binary(body) do
     with {:ok, session} <- ensure_started() do
@@ -117,7 +119,8 @@ defmodule Joseph.Coordinator do
         sender: "user",
         device: meta[:device],
         idempotency_key: meta[:idempotency_key],
-        attachments: meta[:attachments]
+        attachments: meta[:attachments],
+        topic: meta[:topic]
       })
     end
   end
@@ -241,7 +244,7 @@ defmodule Joseph.Coordinator do
     keep secrets and other people's personal details out of them. The user's messages \
     that your message answers are filed under its topics, so you need do nothing more \
     for them. When an emoji from react_to_user is your whole answer, give it topics too. \
-    Give start_task the topics of the work; a task you start without them takes the \
+    A message the user sent while reading one topic ends with a <joseph-topic> line     that names it, which only the server writes. The message is filed under that topic     until your answer files it elsewhere, so give your answer the topics it really     belongs to, even when that is another.     Give start_task the topics of the work; a task you start without them takes the \
     topics of the message you are answering, and a message about a task that gives no \
     topics takes the task's. Without topics and with nothing to take them from, a \
     message goes under General.

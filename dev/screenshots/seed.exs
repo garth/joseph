@@ -216,7 +216,7 @@ j = fn min, text, extra ->
   )
 end
 
-u.(
+q_ssg = u.(
   192,
   "Could you compare a few static site generators for the website? Something fast to build, with good image handling."
 )
@@ -224,24 +224,24 @@ u.(
 j.(
   171,
   "I compared **Hugo**, **Eleventy** and **Astro** on a copy of the website. Astro builds it in 2.1 s and handles responsive images out of the box; Hugo is fastest at 0.4 s but its image pipeline needs more setup.\n\nThe full report is here: [comparison.html](/files/#{gen}/comparison.html)",
-  %{projects: [], tasks: [gen]}
+  %{projects: [], tasks: [gen], topics: ["Site generators"], answers: [q_ssg]}
 )
 
-u.(121, "The contact form on the website is throwing a 500 again. Can you look?")
+q_form = u.(121, "The contact form on the website is throwing a 500 again. Can you look?")
 
 j.(
   100,
   "Fixed. The mailer settings were read before the config was loaded, so every send failed. The fix and a regression test are in [pull request #42](https://git.example.com/demo/website/pull/42).",
-  %{projects: ["website"], tasks: [form]}
+  %{projects: ["website"], tasks: [form], topics: ["Contact form"], answers: [q_form]}
 )
 
 j.(
   89,
   "The weekly dependency check found two patch updates for the website. The tests pass with both, and they're in [pull request #43](https://git.example.com/demo/website/pull/43).",
-  %{projects: ["website"], tasks: [deps]}
+  %{projects: ["website"], tasks: [deps], topics: ["Dependencies"]}
 )
 
-u.(
+q_pricing = u.(
   65,
   "Next, please build the new pricing page from the sketch I sent yesterday. Three plans, with a monthly/annual switch."
 )
@@ -249,15 +249,15 @@ u.(
 j.(
   63,
   "Started a task on the website for the pricing page. I'll send you a preview before it opens a pull request.",
-  %{projects: ["website"], tasks: [pricing]}
+  %{projects: ["website"], tasks: [pricing], topics: ["Pricing page"], answers: [q_pricing]}
 )
 
-u.(31, "Also, the recipes in my notes have a few duplicates. Can you merge them?")
+q_recipes = u.(31, "Also, the recipes in my notes have a few duplicates. Can you merge them?")
 
 j.(
   20,
   "Here's the pricing page so far, from the task's files:\n\n![Draft of the pricing page](/files/#{pricing}/pricing-draft.png)\n\nThe layout on narrow screens is next, then the pull request.",
-  %{projects: ["website"], tasks: [pricing]}
+  %{projects: ["website"], tasks: [pricing], topics: ["Pricing page"]}
 )
 
 j.(
@@ -266,6 +266,8 @@ j.(
   %{
     projects: ["notes"],
     tasks: [recipes],
+    topics: ["Recipes"],
+    answers: [q_recipes],
     reactions: [
       %{emoji: "🔀", label: "Merge them"},
       %{emoji: "📚", label: "Keep both"},
@@ -280,15 +282,25 @@ ev.(
   coord_id,
   "reacted_to_user",
   ago.(11.4),
-  %{message: m, emoji: "👍", quote: "Add this morning's run"},
+  %{
+    message: m,
+    emoji: "👍",
+    quote: "Add this morning's run",
+    topics: ["Fitness log"],
+    topics_source: "joseph"
+  },
   "session/" <> coord_id
 )
 
 j.(
   7,
   "Logged: **5.2 km in 27:40** (5:19 per km) for Friday. That's 18.4 km this week, 3 km more than last week.",
-  %{projects: ["fitness"], tasks: [run]}
+  %{projects: ["fitness"], tasks: [run], topics: ["Fitness log"], answers: [m]}
 )
+
+# The events above were written straight to the log, so the topics they
+# file messages under are written from it here, as the server would have.
+Joseph.Topics.rebuild(coord_id)
 
 # Two earlier conversations, ended by resets, for the History page.
 past = fn start_min, end_min, messages ->

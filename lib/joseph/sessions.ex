@@ -681,7 +681,11 @@ defmodule Joseph.Sessions do
   (`Joseph.Tasks.report_undelivered/4`).
   """
   def send_input(session_id, attrs),
-    do: call(session_id, {:send_input, Joseph.Attachments.prepare(attrs)})
+    do:
+      call(
+        session_id,
+        {:send_input, attrs |> Joseph.Attachments.prepare() |> Joseph.Topics.prepare()}
+      )
 
   @doc "Cancels an input that has not been delivered yet."
   def cancel_input(session_id, input_seq, meta \\ %{}) do
