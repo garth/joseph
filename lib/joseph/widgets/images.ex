@@ -211,9 +211,8 @@ defmodule Joseph.Widgets.Images do
     max = Keyword.fetch!(limits, :max_image_bytes)
 
     with {:ok, session_id, segments} <- locate(source, scope),
-         :ok <- allowed(session_id, scope),
-         {:ok, path} <- resolve(session_id, segments) do
-      read(path, max)
+         :ok <- allowed(session_id, scope) do
+      read(session_id, segments, max)
     end
   end
 
@@ -289,31 +288,32 @@ defmodule Joseph.Widgets.Images do
   defp allowed(_session_id, {:task, _id}),
     do: {:error, "a task may use only a file in its own files area"}
 
-  defp resolve(session_id, segments) do
-    case Files.resolve(session_id, segments) do
-      {:ok, path} -> {:ok, path}
-      :error -> {:error, "there is no such file in the files area (links are not followed)"}
-    end
-  end
-
-  defp read(path, max) do
-    case File.lstat(path) do
-      {:ok, %File.Stat{type: :regular, size: size}} when size > max ->
+  # The file is opened and checked by `Files.open/2`, and read from that
+  # handle, never more than the limit and a byte, so neither a link put in
+  # its place nor a file that grows gets past the checks.
+  defp read(session_id, segments, max) do
+    case Files.open(session_id, segments) do
+      {:ok, %{size: size} = file} when size > max ->
+        Files.close(file)
         {:error, "the file is #{size} bytes, over the limit of #{max}"}
 
-      {:ok, %File.Stat{type: :regular}} ->
-        case File.read(path) do
-          {:ok, bytes} when byte_size(bytes) <= max ->
-            {:ok, bytes}
+      {:ok, file} ->
+        try do
+          case Files.read(file, max) do
+            {:ok, bytes} ->
+              {:ok, bytes}
 
-          {:ok, bytes} ->
-            {:error, "the file is #{byte_size(bytes)} bytes, over the limit of #{max}"}
+            {:error, :too_large} ->
+              {:error, "the file is over the limit of #{max} bytes"}
 
-          {:error, reason} ->
-            {:error, "the file cannot be read: #{:file.format_error(reason)}"}
+            {:error, reason} ->
+              {:error, "the file cannot be read: #{:file.format_error(reason)}"}
+          end
+        after
+          Files.close(file)
         end
 
-      _ ->
+      :error ->
         {:error, "there is no such file in the files area (links are not followed)"}
     end
   end

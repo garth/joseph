@@ -75,7 +75,7 @@ defmodule Joseph.Sessions do
 
   defp none_in_use(changeset) do
     with "coordinator" <- Ecto.Changeset.get_field(changeset, :kind),
-         %Session{} = open <- coordinator() do
+         %Session{} = open <- open_coordinators_query() |> limit(1) |> Repo.one() do
       {:error, {:coordinator_in_use, open}}
     else
       _ -> :ok
@@ -261,20 +261,42 @@ defmodule Joseph.Sessions do
 
   defp escape_like(text), do: String.replace(text, ["\\", "%", "_"], &("\\" <> &1))
 
-  @doc "Joseph's session that is in use, or `nil` if there is none."
-  def coordinator, do: open_coordinators_query() |> limit(1) |> Repo.one()
+  @doc """
+  Joseph's session that is in use, or `nil` if there is none: the newest
+  conversation, while it is open.
+
+  Only the newest can be in use. An older release could leave two open,
+  and `Joseph.Coordinator.ensure_started/0` ends every one but the
+  newest; one that cannot be ended then stays open beside it, and when
+  the newest ends it must not pass for the one in use, since its agent
+  still holds a token. A conversation is never in use again once a newer
+  one has begun, so a leftover never is.
+  """
+  def coordinator do
+    from(s in Session,
+      where: s.kind == "coordinator" and not is_nil(s.conversation),
+      order_by: [desc: s.conversation],
+      limit: 1
+    )
+    |> Repo.one()
+    |> case do
+      %Session{} = session -> if Session.closed?(session), do: nil, else: session
+      nil -> nil
+    end
+  end
 
   @doc """
-  Joseph's open sessions, oldest first. The first is the one in use. There
-  is one at most, since `create_session/1` refuses a second, unless an
-  older release left more: two starts at once could make two.
+  Joseph's open sessions, oldest first. The newest of all is the one in
+  use (`coordinator/0`). There is one at most, since `create_session/1`
+  refuses a second, unless an older release left more: two starts at once
+  could make two.
   """
   def open_coordinators, do: Repo.all(open_coordinators_query())
 
   defp open_coordinators_query do
     from s in Session,
       where: s.kind == "coordinator" and s.status not in ^Session.closed_statuses(),
-      order_by: [asc: s.created_at, asc: s.id]
+      order_by: [asc: s.conversation, asc: s.created_at, asc: s.id]
   end
 
   @doc """
@@ -399,7 +421,8 @@ defmodule Joseph.Sessions do
   @doc """
   Fills in the model and effort of closed sessions that never had them
   recorded, where the harness can still tell, which for Claude Code is for
-  as long as it keeps the transcript. Runs once when the application
+  as long as it keeps the transcript. Joseph's ended conversations are
+  left as they ended, since their logs take nothing more. Runs once when the application
   boots. A session the harness knows nothing about is left alone and
   costs one look. Returns how many sessions were filled in.
   """
@@ -409,7 +432,8 @@ defmodule Joseph.Sessions do
     Repo.all(
       from s in Session,
         where:
-          s.status in ^closed and not is_nil(s.harness) and not is_nil(s.native_session_id) and
+          s.status in ^closed and s.kind != "coordinator" and not is_nil(s.harness) and
+            not is_nil(s.native_session_id) and
             (is_nil(s.model_in_use) or is_nil(s.effort_in_use))
     )
     |> Enum.count(fn session ->
