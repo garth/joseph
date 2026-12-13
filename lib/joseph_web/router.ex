@@ -37,6 +37,7 @@ defmodule JosephWeb.Router do
     get "/files/:session_id/*path", FilesController, :show
     get "/documents/:session_id/*path", DocumentController, :show
     get "/uploads/:id/:name", UploadsController, :show
+    get "/widgets/:id/images/:name", WidgetImageController, :show
     # Usage is a panel over every page now; the old page's address opens
     # it over the dashboard.
     get "/usage", UsageController, :show
