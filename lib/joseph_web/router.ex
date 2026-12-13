@@ -14,6 +14,18 @@ defmodule JosephWeb.Router do
     plug :fetch_device
   end
 
+  # The document viewer fetches JSON from the app's own pages. It has what
+  # :browser gives a response (the session, the login check, the browser
+  # headers and the forgery check for anything but a read), with JSON as
+  # well as HTML accepted, so a fetch may say it wants JSON.
+  pipeline :browser_json do
+    plug :accepts, ["json", "html"]
+    plug :fetch_session
+    plug :protect_from_forgery
+    plug :put_secure_browser_headers
+    plug :fetch_device
+  end
+
   pipeline :api do
     plug :accepts, ["json"]
   end
@@ -35,8 +47,8 @@ defmodule JosephWeb.Router do
 
     delete "/logout", LoginController, :delete
     get "/files/:session_id/*path", FilesController, :show
-    get "/documents/:session_id/*path", DocumentController, :show
     get "/uploads/:id/:name", UploadsController, :show
+    get "/widgets/:id/images/:name", WidgetImageController, :show
     # Usage is a panel over every page now; the old page's address opens
     # it over the dashboard.
     get "/usage", UsageController, :show
@@ -58,6 +70,12 @@ defmodule JosephWeb.Router do
       live "/history", HistoryLive
       live "/history/:number", HistoryLive
     end
+  end
+
+  scope "/", JosephWeb do
+    pipe_through [:browser_json, :require_device]
+
+    get "/documents/:session_id/*path", DocumentController, :show
   end
 
   # LiveDashboard, in every environment, for a look into the running

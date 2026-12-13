@@ -35,7 +35,10 @@ defmodule Joseph.Widgets.Widget do
   (`Joseph.Widgets.Requests`). It is not part of the spec, so no spec a
   task sends can carry it.
 
-  `data.json` holds `values`, `updated_at`, `updated_by` and `error`.
+  `data.json` holds `values`, `updated_at`, `updated_by` and `error`, and
+  `images` once the widget has any: each image's name with its `type`,
+  `bytes`, `width`, `height` and `sha256` (`Joseph.Widgets.Images`). The
+  image itself is `images/<name>`, beside it.
 
   `width` and `hidden` are the user's arrangement from `layout.json`
   (`Joseph.Widgets.Layout`), never part of these files: `width` is `nil`
@@ -48,7 +51,7 @@ defmodule Joseph.Widgets.Widget do
   widget's problems; the other points are kept.
   """
 
-  alias Joseph.Widgets.Spec
+  alias Joseph.Widgets.{Images, Spec}
 
   @spec_keys ~w(title description icon size tz stale_after)
   @server_keys ~w(version created modified requested_by fed_by)
@@ -64,6 +67,7 @@ defmodule Joseph.Widgets.Widget do
     notes: "",
     values: %{},
     series: %{},
+    images: %{},
     updated_at: nil,
     updated_by: nil,
     error: nil,
@@ -250,6 +254,9 @@ defmodule Joseph.Widgets.Widget do
       "updated_by" => widget.updated_by,
       "error" => widget.error
     }
+    |> then(fn data ->
+      if widget.images == %{}, do: data, else: Map.put(data, "images", widget.images)
+    end)
     |> ordered()
     |> Jason.encode!(pretty: true)
     |> Kernel.<>("\n")
@@ -276,9 +283,13 @@ defmodule Joseph.Widgets.Widget do
             end
           end)
 
+        {images, image_problems} = images(data["images"])
+        problems = problems ++ image_problems
+
         %{
           widget
           | values: Map.reject(kept, fn {_k, v} -> is_nil(v) end),
+            images: images,
             updated_at: instant(text_or_nil(data["updated_at"])),
             updated_by: text_or_nil(data["updated_by"]),
             error: text_or_nil(data["error"]),
@@ -293,6 +304,22 @@ defmodule Joseph.Widgets.Widget do
         }
     end
   end
+
+  # The images data.json describes, as far as each description is whole.
+  defp images(nil), do: {%{}, []}
+
+  defp images(%{} = images) do
+    Enum.reduce(images, {%{}, []}, fn {name, meta}, {kept, problems} ->
+      if Images.name?(name) and Images.meta?(meta),
+        do: {Map.put(kept, name, Map.take(meta, ~w(type bytes width height sha256))), problems},
+        else:
+          {kept,
+           problems ++
+             [%{path: "/images/" <> name, message: "the image's description cannot be read"}]}
+    end)
+  end
+
+  defp images(_other), do: {%{}, [%{path: "/images", message: "expected an object"}]}
 
   defp text_or_nil(value) when is_binary(value), do: value
   defp text_or_nil(_value), do: nil
