@@ -3,23 +3,30 @@
 // The button's JS commands open and close it, and LiveView keeps what
 // they did across redraws. This hook does the rest in the browser:
 //
-// - places the list under the button on a wide screen (on a phone the
-//   style sheet makes it a sheet from the bottom and ignores the place),
-//   through --topics-top and --topics-left on <html>, since LiveView takes
-//   away a style it did not render;
+// - drops the list down under the button at every width, as a select
+//   list does, through --topics-top, --topics-left and --topics-max-height
+//   on <html>, since LiveView takes away a style it did not render; it
+//   places it again when the window or its visible part changes size or
+//   anything scrolls while it is open;
 // - moves the focus to the chosen option when the list opens;
 // - arrow keys, Home and End move between the options, and a letter goes
 //   to the next topic that begins with it;
 // - Escape closes the list and gives the focus back to the button, and a
 //   click outside the list and the button closes it.
 
-// Where the list goes: `gap` pixels under the header bar, with its left
-// edge at the button's and never closer than `gutter` to the window's
-// edges. Rects are {bottom, left}; numbers are pixels.
-export const placement = ({button, bar, width, panelWidth, gutter, gap = 8}) => ({
-  top: Math.round((bar ?? button).bottom + gap),
-  left: Math.round(Math.max(gutter, Math.min(button.left, width - panelWidth - gutter))),
-})
+// Where the list goes: `gap` pixels under the toolbar the button sits in
+// (`bar`, or the button itself), with its left edge at the button's and
+// never closer than the margins to the window's sides, and no taller than
+// `maxHeight` or what is left of the visible window under it, keeping
+// `margins.bottom` clear. Rects are {bottom, left}; `view` is the visible
+// part of the window as {width, bottom}; numbers are pixels.
+export const placement = ({button, bar, view, panelWidth, margins, maxHeight = 448, gap = 6}) => {
+  const top = Math.round((bar ?? button).bottom + gap)
+  const room = view.width - panelWidth - margins.right
+  const left = Math.round(Math.max(margins.left, Math.min(button.left, room)))
+  const height = Math.floor(Math.min(maxHeight, view.bottom - margins.bottom - top))
+  return {top, left, maxHeight: Math.max(height, 132)}
+}
 
 // The option a key moves to, from the one at `index` among `labels`; -1
 // for the first. `null` when the key moves nowhere.
@@ -40,10 +47,32 @@ export const target = (key, index, labels) => {
   return null
 }
 
-const gutterOf = root => {
-  const value = parseFloat(getComputedStyle(root).getPropertyValue("--app-gutter"))
-  const rem = parseFloat(getComputedStyle(root).fontSize) || 16
-  return Number.isFinite(value) ? value * rem : 8
+// The room to keep clear: the header's side padding, which is the gutter
+// or the safe area beside a notch, and under the list the panel's own
+// bottom margin, which the style sheet sets to the foot space (it moves
+// nothing, since the panel is fixed and nothing follows it).
+const marginsOf = panel => {
+  const bar = document.querySelector(".app-bar")
+  const side = bar ? getComputedStyle(bar) : null
+  const px = value => {
+    const n = parseFloat(value)
+    return Number.isFinite(n) ? n : 8
+  }
+  return {
+    left: px(side?.paddingLeft),
+    right: px(side?.paddingRight),
+    bottom: px(getComputedStyle(panel).marginBottom),
+  }
+}
+
+// The visible part of the window, in the coordinates fixed boxes use.
+const viewOf = () => {
+  const root = document.documentElement
+  const visual = window.visualViewport
+  return {
+    width: root.clientWidth,
+    bottom: visual ? visual.offsetTop + visual.height : window.innerHeight,
+  }
 }
 
 export const TopicPicker = {
@@ -56,22 +85,36 @@ export const TopicPicker = {
       const button = this.button()
       if (!button) return
       const root = document.documentElement
-      const {top, left} = placement({
+      const rem = parseFloat(getComputedStyle(root).fontSize) || 16
+      const view = viewOf()
+      const margins = marginsOf(this.el)
+      // Hidden, the panel has no width yet: the style sheet's is
+      // min(20rem, the window less the gutters).
+      const panelWidth =
+        this.el.offsetWidth || Math.min(20 * rem, view.width - margins.left - margins.right)
+      const {top, left, maxHeight} = placement({
         button: button.getBoundingClientRect(),
-        width: root.clientWidth,
-        panelWidth: this.el.offsetWidth || 288,
-        gutter: gutterOf(root),
+        bar: button.closest("header")?.getBoundingClientRect(),
+        view,
+        panelWidth,
+        margins,
+        maxHeight: 28 * rem,
       })
       root.style.setProperty("--topics-top", `${top}px`)
       root.style.setProperty("--topics-left", `${left}px`)
+      root.style.setProperty("--topics-max-height", `${maxHeight}px`)
+    }
+
+    this.reflow = event => {
+      if (!this.open()) return
+      if (event?.type === "scroll" && this.el.contains(event.target)) return
+      this.place()
     }
 
     this.close = (focus) => {
       if (!this.open()) return
       this.js().addClass(this.el, "hidden")
       this.js().removeClass(this.el, "flex")
-      const scrim = document.getElementById("topic-picker-scrim")
-      if (scrim) this.js().addClass(scrim, "hidden")
       const button = this.button()
       if (button) {
         this.js().setAttribute(button, "aria-expanded", "false")
@@ -82,6 +125,9 @@ export const TopicPicker = {
     // LiveView changes the classes in the next animation frame, so the
     // list is looked at after it.
     this.el.addEventListener("joseph:topics-toggled", () => {
+      // Placed at once, so that it opens where it belongs, and again once
+      // it is shown and has its width.
+      this.place()
       requestAnimationFrame(() => requestAnimationFrame(() => {
         if (!this.open()) return
         this.place()
@@ -113,11 +159,17 @@ export const TopicPicker = {
       this.close(false)
     }
     document.addEventListener("click", this.outside, true)
-    window.addEventListener("resize", this.place)
+    window.addEventListener("resize", this.reflow)
+    document.addEventListener("scroll", this.reflow, {capture: true, passive: true})
+    window.visualViewport?.addEventListener("resize", this.reflow)
+    window.visualViewport?.addEventListener("scroll", this.reflow)
   },
 
   destroyed() {
     document.removeEventListener("click", this.outside, true)
-    window.removeEventListener("resize", this.place)
+    window.removeEventListener("resize", this.reflow)
+    document.removeEventListener("scroll", this.reflow, {capture: true})
+    window.visualViewport?.removeEventListener("resize", this.reflow)
+    window.visualViewport?.removeEventListener("scroll", this.reflow)
   },
 }
