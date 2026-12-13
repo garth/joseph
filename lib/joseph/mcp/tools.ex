@@ -355,8 +355,10 @@ defmodule Joseph.MCP.Tools do
               @topics,
               :description,
               "The topics of this conversation the message belongs to, one to three. Give " <>
-                "them with every message. Use a name you have already used in this " <>
-                "conversation, written the same way; a new name starts a new topic. The " <>
+                "them with every message. A topic is a broad area of work, wider than a " <>
+                "task and reused across many tasks, such as Joseph web app or Fitness. Use " <>
+                "a name you have already used in this conversation, written the same way; " <>
+                "a new name starts a new topic, for a genuinely new area only. The " <>
                 "user's messages this one answers are filed under the same topics. Left " <>
                 "out, the server takes the topics of the tasks in about, or of the message " <>
                 "you are answering, or General."
@@ -453,10 +455,11 @@ defmodule Joseph.MCP.Tools do
       roles: [:coordinator],
       description:
         "File messages of this conversation under topics, for a topic_backfill message " <>
-          "from the server: when the user asked to sort the conversation into topics. Give " <>
-          "each message's seq, as the backfill lists it, and one to three topics, reusing " <>
-          "this conversation's topics where they fit. A message that you or the user have " <>
-          "filed already is passed over. 50 messages at most in one call.",
+          "from the server, which sorts the conversation into topics in the background. " <>
+          "Give each message's seq, as the backfill lists it, and one to three topics, " <>
+          "reusing this conversation's topics where they fit. A message that you, the " <>
+          "user or its topic view have filed already is passed over. 50 messages at most " <>
+          "in one call.",
       inputSchema: %{
         type: "object",
         properties: %{

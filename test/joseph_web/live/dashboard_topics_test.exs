@@ -436,31 +436,10 @@ defmodule JosephWeb.DashboardTopicsTest do
   end
 
   describe "sorting the conversation" do
-    test "the button asks Joseph to file the messages that have no topic", %{
-      conn: conn,
-      coordinator: coordinator
-    } do
-      seq = user_says(coordinator, "Hello there, how are things?")
-      end_turn(coordinator)
-
+    test "happens on its own: the picker has no button for it", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/")
-      view |> element("#topic-backfill") |> render_click()
-      assert has_element?(view, "#topic-backfill-status", "Asked Joseph to sort 1 message")
-
-      assert Enum.any?(Sessions.list_events(coordinator.id), fn
-               %{type: "input_queued", sender: "server", payload: %{"body" => body}} ->
-                 body =~ "topic_backfill"
-
-               _ ->
-                 false
-             end)
-
-      # Joseph files it with tag_messages.
-      {:ok, _} =
-        Topics.Backfill.tag(joseph(coordinator), [%{"seq" => seq, "topics" => ["Greetings"]}])
-
-      view |> element("#topic-backfill") |> render_click()
-      assert has_element?(view, "#topic-backfill-status", "Every message has a topic already")
+      assert has_element?(view, "#topic-picker-panel")
+      refute has_element?(view, "#topic-backfill")
     end
   end
 
