@@ -424,6 +424,30 @@ defmodule Joseph.MCP.Tools do
       inputSchema: %{type: "object", properties: %{}}
     },
     %{
+      name: "tag_messages",
+      roles: [:coordinator],
+      description:
+        "File messages of this conversation under topics, for a topic_backfill message " <>
+          "from the server: when the user asked to sort the conversation into topics. Give " <>
+          "each message's seq, as the backfill lists it, and one to three topics, reusing " <>
+          "this conversation's topics where they fit. A message that you or the user have " <>
+          "filed already is passed over. 50 messages at most in one call.",
+      inputSchema: %{
+        type: "object",
+        properties: %{
+          messages: %{
+            type: "array",
+            maxItems: 50,
+            items: %{
+              type: "object",
+              properties: %{seq: %{type: "integer"}, topics: @topics},
+              required: ["seq", "topics"]
+            }
+          }
+        }
+      }
+    },
+    %{
       name: "promote_workspace",
       roles: [:coordinator],
       description:
@@ -817,6 +841,11 @@ defmodule Joseph.MCP.Tools do
 
   defp run(caller, "react_to_user", args),
     do: Joseph.Reactions.react_to_user(caller, args["emoji"], topic_names(args["topics"]))
+
+  defp run(caller, "tag_messages", args) do
+    with {:ok, result} <- Joseph.Topics.Backfill.tag(caller, args["messages"]),
+         do: {:ok, {:topics, result}}
+  end
 
   defp run(caller, "list_topics", _args) do
     topics =

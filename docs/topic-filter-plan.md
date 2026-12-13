@@ -85,7 +85,7 @@ Both arrive after the message is on the screen, the quick check within a few sec
 
 `JOSEPH_TOPIC_CLASSIFIER`: `local`, `words` or `off`; `local` when `JOSEPH_LLM_URL` is set and `words` otherwise.
 
-## Backfill (phase 4)
+## Backfill (phase 4, as built; Garth: "only the current conversation needs to be backfilled")
 
 The conversation in use only. A button in the picker, "Sort this conversation into topics", sends Joseph a `topic_backfill` input with the conversation's messages that have no `joseph` or `user` topic, the last 200 at most, each as its `seq`, who wrote it and its first 200 characters, masked with `redact/1`, in batches of 50. Joseph answers with `tag_messages` (seq to topic names), written as `topics_set` events. About 4,000 to 5,000 tokens a batch. Messages naming tasks that have topics are filed from those first, without Joseph.
 
