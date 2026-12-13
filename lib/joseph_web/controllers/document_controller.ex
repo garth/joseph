@@ -6,7 +6,7 @@ defmodule JosephWeb.DocumentController do
 
   `/documents/<session id>/<path>` reaches the same files as
   `/files/<session id>/<path>`, through the same checks
-  (`Joseph.Files.resolve/2`), and answers in JSON: the file's name, the
+  (`Joseph.Files.open/2`), and answers in JSON: the file's name, the
   text of its first heading as `title`, its addresses as `raw` and
   `download`, its size, and `html`, the document rendered by
   `JosephWeb.Markdown.document/2`. That renderer lets through a fixed set
@@ -31,36 +31,54 @@ defmodule JosephWeb.DocumentController do
       |> put_resp_header("x-content-type-options", "nosniff")
 
     with true <- Markdown.document?(List.last(segments) || ""),
-         {:ok, path} <- Files.resolve(session_id, segments),
-         {:ok, %File.Stat{size: size}} <- File.stat(path) do
-      address = Files.route(session_id, Path.join(segments))
-      about = %{name: List.last(segments), raw: address, download: address <> "?download=1"}
-      limit = max_bytes()
-
-      cond do
-        size > limit ->
-          conn
-          |> put_status(413)
-          |> json(Map.merge(about, %{error: "too_large", size: size, limit: limit}))
-
-        true ->
-          render_document(conn, path, address, Map.put(about, :size, size))
+         {:ok, file} <- Files.open(session_id, segments) do
+      try do
+        # The session ID is the one `Files.open/2` took, which is written
+        # as the server writes one.
+        address = Files.route(session_id, Path.join(segments))
+        about = %{name: file.name, raw: address, download: address <> "?download=1"}
+        respond(conn, file, address, about, max_bytes())
+      after
+        Files.close(file)
       end
     else
-      _ -> conn |> put_status(:not_found) |> json(%{error: "not_found"})
+      _ -> not_found(conn)
     end
   end
 
-  defp render_document(conn, path, address, about) do
-    with {:ok, text} <- File.read(path),
-         true <- String.valid?(text) do
-      %{html: html, title: title} = Markdown.document(text, address)
-      json(conn, Map.merge(about, %{html: html, title: title}))
-    else
-      false -> conn |> put_status(422) |> json(Map.put(about, :error, "not_text"))
-      _error -> conn |> put_status(:not_found) |> json(%{error: "not_found"})
+  # The text is read from the handle `Files.open/2` checked, and never more
+  # of it than the limit and one byte, so a file that grows after the check
+  # is refused all the same.
+  defp respond(conn, %{size: size}, _address, about, limit) when size > limit,
+    do: too_large(conn, about, size, limit)
+
+  defp respond(conn, file, address, about, limit) do
+    case Files.read(file, limit) do
+      {:ok, text} ->
+        about = Map.put(about, :size, byte_size(text))
+
+        if String.valid?(text) do
+          %{html: html, title: title} = Markdown.document(text, address)
+          json(conn, Map.merge(about, %{html: html, title: title}))
+        else
+          conn |> put_status(422) |> json(Map.put(about, :error, "not_text"))
+        end
+
+      {:error, :too_large} ->
+        too_large(conn, about, limit + 1, limit)
+
+      {:error, _reason} ->
+        not_found(conn)
     end
   end
+
+  defp too_large(conn, about, size, limit) do
+    conn
+    |> put_status(413)
+    |> json(Map.merge(about, %{error: "too_large", size: size, limit: limit}))
+  end
+
+  defp not_found(conn), do: conn |> put_status(:not_found) |> json(%{error: "not_found"})
 
   defp max_bytes, do: Application.get_env(:joseph, :documents, [])[:max_bytes] || 1024 * 1024
 end
