@@ -135,9 +135,28 @@ defmodule JosephWeb.DocumentControllerTest do
     assert body["raw"] == "/files/#{session.id}/binary.md"
   end
 
+  test "a fetch may ask for JSON, or for anything", %{conn: conn, session: session} do
+    for accept <- ["application/json", "*/*", "text/html", "application/json, text/plain, */*"] do
+      body =
+        conn
+        |> put_req_header("accept", accept)
+        |> get("/documents/#{session.id}/notes.md")
+        |> json_response(200)
+
+      assert body["name"] == "notes.md", accept
+    end
+  end
+
   @tag :logged_out
   test "needs a logged-in browser", %{conn: conn, session: session} do
     assert redirected_to(get(conn, "/documents/#{session.id}/notes.md")) == "/login"
+
+    json =
+      conn
+      |> put_req_header("accept", "application/json")
+      |> get("/documents/#{session.id}/notes.md")
+
+    assert redirected_to(json) == "/login"
   end
 
   test "the session page opens a document in the viewer", %{conn: conn, session: session} do
