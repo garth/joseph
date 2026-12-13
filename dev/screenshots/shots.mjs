@@ -808,6 +808,14 @@ if (only === 'topics') {
         return bar.scrollWidth - bar.clientWidth;
       });
       if (overflow > 0) throw new Error(`The header overflows by ${overflow}px at 320px`);
+      // The model label gives way first: the topic's name may be cut
+      // only once the label has no room left at all.
+      const squeezed = await page.evaluate(() => {
+        const name = document.querySelector('#topic-picker-current');
+        const label = document.querySelector('#coordinator-settings');
+        return name.scrollWidth > name.clientWidth && label && label.clientWidth > 0;
+      });
+      if (squeezed) throw new Error('The topic name is cut while the model label still shows at 320px');
     });
   }
 }

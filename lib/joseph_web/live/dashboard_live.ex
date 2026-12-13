@@ -326,7 +326,10 @@ defmodule JosephWeb.DashboardLive do
             class="under-top"
           >
             <%!-- On a narrow screen the two buttons are icons only, so that they
-            stay on one line. Their names are in aria-label and title. --%>
+            stay on one line. Their names are in aria-label and title. When
+            the bar is still short of room, the model label gives way before
+            the topic button (shrink-[1000]), so the topic's name stays
+            readable. --%>
             <header class="glass flex min-h-13 items-center gap-1 rounded-2xl py-1.5 pl-4 pr-2">
               <h1 class="sr-only">Conversation with Joseph</h1>
               <.topic_button
@@ -340,7 +343,7 @@ defmodule JosephWeb.DashboardLive do
                 :if={@coordinator && @coordinator.harness}
                 id="coordinator-settings"
                 title={settings_label(@coordinator)}
-                class="ml-1 min-w-0 truncate text-xs text-ink-faint"
+                class="ml-1 min-w-0 shrink-[1000] truncate text-xs text-ink-faint"
               >
                 {short_settings_label(@coordinator)}
               </span>
