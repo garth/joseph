@@ -114,16 +114,17 @@ defmodule Joseph.Transcript do
   end
 
   @doc """
-  Makes entries fit to hand over: secrets are taken out of each text (see
-  `redact/1`) and a text longer than `max_chars` keeps its beginning and
-  its end, with a note between them saying how much was left out. Such an
+  Makes entries fit to hand over: secrets are taken out of each text
+  (`Joseph.Secrets.masked/2`, which withholds a text it cannot scan in
+  full) and a text longer than `max_chars` keeps its beginning and its
+  end, with a note between them saying how much was left out. Such an
   entry gets `truncated: true` and `chars`, its full length.
   """
   def present(entries, max_chars \\ nil) do
     max = chars(max_chars)
 
     Enum.map(entries, fn entry ->
-      text = redact(entry[:text] || "")
+      text = Joseph.Secrets.masked(entry[:text] || "")
 
       case shorten(text, max) do
         {short, nil} -> Map.put(entry, :text, short)
@@ -154,31 +155,4 @@ defmodule Joseph.Transcript do
          String.slice(text, length - tail, tail), length}
     end
   end
-
-  @doc """
-  `text` with obvious secrets replaced by `[redacted]`:
-
-    * the value given to a name that ends in `token`, `secret`,
-      `password`, `passwd`, `api_key` or `apikey` in any case, or to a name
-      in capitals that ends in `KEY`, with `=` or `:` (so `GH_TOKEN=…`,
-      `"client_secret": "…"`, `AWS_SECRET_ACCESS_KEY=…`)
-    * the credential of an `Authorization` header, and whatever follows
-      the word `Bearer`
-    * the password in an address such as `https://user:password@host`
-    * PEM private keys
-    * tokens with a known shape: GitHub's, Anthropic's, AWS access key
-      IDs, Slack's and JSON Web Tokens
-
-  A text that is one JSON document, such as a task's report, is decoded
-  first: a value under such a name is replaced whole, keys and every
-  other string are redacted as texts of their own, and the document is
-  encoded again only if something was taken out. In any other text a
-  value ends where it does, however deep its quotes are escaped (see
-  `Joseph.Transcript.Redact`). A value that begins with `$` is a
-  reference to a secret and is left alone.
-
-  It catches the common cases only. A secret under any other
-  name, or printed with no name at all, comes through.
-  """
-  def redact(text) when is_binary(text), do: Joseph.Transcript.Redact.redact(text)
 end

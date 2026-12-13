@@ -19,7 +19,7 @@ defmodule JosephWeb.WidgetsComponent do
   Opening and closing the overlay both count as a look. The dot is not
   the only sign: the button's label says it too, and a polite live region
   says so once when the dot appears. While the overlay is open, a card
-  that changed since the look before carries an "Updated" chip.
+  that changed since the look before carries a "Changed" chip.
 
   The Arrange button in the overlay's header turns on Arrange mode, where
   each card has buttons to move it up or down, to make it wide (both
@@ -257,11 +257,20 @@ defmodule JosephWeb.WidgetsComponent do
     {:noreply, socket |> assign(:confirm, nil) |> focus("#widget-#{id}-delete")}
   end
 
+  # Only the widget that is waiting for its confirmation is deleted, by a
+  # device that can still log in.
   def handle_event("confirm_delete", %{"id" => id}, socket) do
     name = title(socket, id)
 
     socket =
-      case UserActions.delete(id, socket.assigns.device) do
+      case device_check(socket) && socket.assigns.confirm == id &&
+             UserActions.delete(id, socket.assigns.device) do
+        nil ->
+          logged_out(socket)
+
+        false ->
+          socket |> assign(:confirm, nil) |> say("Choose Delete on #{name} first.")
+
         {:ok, _where} ->
           socket
           |> assign(:confirm, nil)
@@ -278,7 +287,10 @@ defmodule JosephWeb.WidgetsComponent do
 
   def handle_event("restore", %{"id" => id}, socket) do
     socket =
-      case UserActions.restore(id, socket.assigns.device) do
+      case device_check(socket) && UserActions.restore(id, socket.assigns.device) do
+        nil ->
+          logged_out(socket)
+
         {:ok, widget} ->
           name = (widget.spec && widget.spec["title"]) || id
 
@@ -324,7 +336,10 @@ defmodule JosephWeb.WidgetsComponent do
   # Applies the user's changes; `after_fun` says what happened and where
   # the focus goes, once the widgets are read again.
   defp arrange(socket, changes, after_fun) do
-    case UserActions.arrange(changes, socket.assigns.device) do
+    case device_check(socket) && UserActions.arrange(changes, socket.assigns.device) do
+      nil ->
+        logged_out(socket)
+
       {:ok, widgets} ->
         socket |> assign(widgets: widgets, now: DateTime.utc_now()) |> after_fun.()
 
@@ -337,6 +352,19 @@ defmodule JosephWeb.WidgetsComponent do
       {:error, _reason} ->
         socket |> load() |> say("That change could not be saved.")
     end
+  end
+
+  # A change is made only for a device that can still log in, checked at
+  # each event: one logged out since the page opened is refused, even
+  # before its page is closed. `nil` when it cannot.
+  defp device_check(socket) do
+    if Joseph.Auth.active_device?(socket.assigns.device), do: true, else: nil
+  end
+
+  defp logged_out(socket) do
+    socket
+    |> assign(:confirm, nil)
+    |> say("This device is logged out, so nothing was changed.")
   end
 
   # Where a shown widget is, counted from 1, and how many are shown.

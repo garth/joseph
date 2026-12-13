@@ -196,6 +196,19 @@ defmodule Joseph.HarnessTest do
       assert Sessions.backfill_in_use() == 0
       assert Enum.count(types(known), &(&1 == "settings_in_use")) == 1
     end
+
+    test "an ended conversation of Joseph's is left as it ended" do
+      {:ok, joseph} = Joseph.Coordinator.ensure_started()
+      {:ok, _} = Joseph.Coordinator.restart()
+      before = types(joseph)
+
+      Fake.runs_with(%{"model" => "claude-opus-5-5", "effort" => "high"})
+      assert Sessions.backfill_in_use() == 0
+      {:ok, _} = Sessions.refresh_in_use(joseph.id)
+
+      assert types(joseph) == before
+      assert %Session{model_in_use: nil, status: "cancelled"} = Sessions.get_session(joseph.id)
+    end
   end
 
   describe "start/2" do

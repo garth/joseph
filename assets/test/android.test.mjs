@@ -15,6 +15,7 @@ import {
   watchRelease,
   unwatchRelease,
 } from "../js/android.js"
+import {viewers} from "../js/viewers.js"
 
 const webview =
   "Mozilla/5.0 (Linux; Android 17; Pixel 8 Pro; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/140.0.0.0 Mobile Safari/537.36"
@@ -198,4 +199,22 @@ test("in a browser no watch can be made, and the page is told so", () => {
     false
   )
   assert.deepEqual(said, [])
+})
+
+test("Back closes the viewer over the page, and is handed back when none is open", () => {
+  watchAndroid()
+  let closed = 0
+  const viewer = {close: () => (closed++, viewers.closed(viewer))}
+
+  viewers.opened(viewer)
+  assert.deepEqual(said.at(-1), {type: "viewers", open: true})
+
+  deliver({type: "back"})
+  assert.equal(closed, 1)
+  assert.deepEqual(said.at(-1), {type: "viewers", open: false})
+
+  // Back again, with nothing open by then: the app goes back a page.
+  deliver({type: "back"})
+  assert.equal(closed, 1)
+  assert.deepEqual(said.at(-1), {type: "back-unhandled"})
 })

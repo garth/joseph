@@ -1,0 +1,164 @@
+defmodule Joseph.SecretsBoundsTest do
+  # These time the scanner on the worst inputs and on thousands of random
+  # ones. They run alone, after the tests that run side by side, so that
+  # their timings mean something and they slow no other test.
+  use ExUnit.Case, async: false
+
+  alias Joseph.Secrets
+  alias Joseph.Secrets.Scanner
+
+  defp token(prefix, length) do
+    :rand.seed(:exsss, {length, byte_size(prefix), 7})
+    alphabet = ~c"abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    prefix <> for(_ <- 1..length, into: "", do: <<Enum.random(alphabet)>>)
+  end
+
+  defp mask(text) do
+    {:ok, masked} = Secrets.mask(text)
+    masked
+  end
+
+  describe "time" do
+    test "a dotted name is read in time that grows with the text, not its square" do
+      {micros, _} =
+        :timer.tc(fn ->
+          for count <- [64, 256, 1024] do
+            name = Enum.map_join(1..count, ".", fn _ -> "component" end)
+            assert mask("Load #{name} from package registry (key lookup).") =~ "registry"
+          end
+        end)
+
+      # The old redactor took 60 ms for the 256-name text alone.
+      assert micros < 50_000
+    end
+
+    test "nested YAML blocks are read once" do
+      text =
+        Enum.map_join(0..1_000, "\n", fn depth ->
+          String.duplicate(" ", depth) <> "password: |"
+        end) <>
+          "\n" <> String.duplicate(" ", 1_001) <> "deep"
+
+      {micros, masked} = :timer.tc(fn -> mask(text) end)
+      refute masked =~ "deep"
+      assert micros < 1_000_000
+    end
+
+    test "a broken JSON document is read as text, and its pairs are still found" do
+      broken = ~s({"outer": {"password": "hunter2", "api_key": "abc123"}, "cut": )
+      masked = mask(broken)
+      refute masked =~ "hunter2"
+      refute masked =~ "abc123"
+
+      text = String.duplicate("[{", 50_000) <> ~s("password": "hunter2")
+      {micros, masked} = :timer.tc(fn -> mask(text) end)
+      refute masked =~ "hunter2"
+      assert micros < 2_000_000
+    end
+  end
+
+  describe "bounds" do
+    test "a text over the size limit is not scanned" do
+      text = String.duplicate("a", Secrets.max_bytes() + 1)
+      assert Secrets.mask(text) == {:error, :too_large}
+      assert Secrets.masked(text) =~ "[withheld: too long to check for secrets"
+      assert Secrets.secret?(text)
+    end
+
+    test "a scan past its deadline is withheld" do
+      text = String.duplicate("token=", 150_000)
+      assert Secrets.mask(text, timeout: 1) == {:error, :timeout}
+      assert Secrets.masked(text, timeout: 1) == "[withheld: could not be checked for secrets]"
+      assert Secrets.secret?(text, timeout: 1)
+    end
+
+    test "the worst inputs for each rule finish within the match limit, in time" do
+      for unit <- [
+            "key=",
+            "token=",
+            ~s(password: "),
+            "token: '",
+            ~S(\\\"),
+            "[{",
+            "password:\n",
+            "  password: |\n",
+            "Authorization: ",
+            "Bearer abcdefgh1 ",
+            "https://a:b",
+            "-----BEGIN PRIVATE KEY-----",
+            "X-KEY",
+            "--password ",
+            ~s("password": "),
+            ~S(\"token\":),
+            "a.b.c.key."
+          ] do
+        text = String.duplicate(unit, div(200_000, byte_size(unit)))
+        {micros, result} = :timer.tc(fn -> Scanner.mask(text) end)
+        assert {:ok, _masked} = result, unit
+        assert micros < 2_000_000, "#{inspect(unit)} took #{micros} µs"
+      end
+    end
+
+    test "never raises on random text, and grows by no more than its markers" do
+      :rand.seed(:exsss, {1, 2, 3})
+
+      pieces =
+        [
+          "password",
+          "token",
+          "KEY",
+          ":",
+          "=",
+          " ",
+          "\n",
+          "\"",
+          "'",
+          "\\",
+          "{",
+          "[",
+          "]",
+          "}",
+          "|"
+        ] ++
+          ["#", "Authorization", "Bearer ", "abc", "123", "://", "@", "é", ",", "u0022"] ++
+          ["-----BEGIN PRIVATE KEY-----"]
+
+      for _ <- 1..5_000 do
+        text = Enum.map_join(1..Enum.random(1..40), fn _ -> Enum.random(pieces) end)
+        assert {:ok, masked} = Scanner.mask(text), inspect(text)
+        assert String.valid?(masked)
+        markers = length(String.split(masked, Scanner.markers())) - 1
+        assert byte_size(masked) <= byte_size(text) + 22 * markers, inspect(text)
+      end
+    end
+
+    test "masking what it masked changes nothing" do
+      github = token("ghp_", 36)
+
+      for text <- [
+            "GH_TOKEN=abc make test",
+            "password: hunter2\nnext",
+            ~s(password = "abc\"def ghi" and done),
+            "password='don't tell' ok",
+            ~s(password="abc"def ok),
+            "db:\n  password: |\n    first\n  port: 5432",
+            "Login\npassword:\nhunter2\nThanks",
+            "Authorization: Digest username=\"bob\",\n response=\"x\", nc=1\nnext",
+            ~s(curl -H "Authorization: token abc123" https://x.test),
+            "postgres://app:hunter2@db.test/app",
+            "before\n-----BEGIN RSA PRIVATE KEY-----\nMIIEow",
+            "pushed #{github} today",
+            ~s({"token": 12345, "user": {"password": ["a", "b"]}}),
+            Jason.encode!(%{outcome: "password = \"x y\" and GH_TOKEN=abc"}, pretty: true)
+          ] do
+        once = mask(text)
+        assert mask(once) == once, text
+      end
+    end
+
+    test "a text that is not UTF-8 is scanned with its bad bytes replaced" do
+      assert {:ok, masked} = Secrets.mask(<<"password: ", 0xFF, "abc">>)
+      assert masked == "password: [redacted]"
+    end
+  end
+end
