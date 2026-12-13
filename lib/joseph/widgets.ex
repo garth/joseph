@@ -11,10 +11,13 @@ defmodule Joseph.Widgets do
 
   Widgets live in the vault's `widgets/` folder, one folder each
   (`Joseph.Widgets.Widget` has the files), with an index, `WIDGETS.md`,
-  that the server keeps and Joseph is given at launch. Every write goes
-  through `Joseph.Vault` under the folder's lock, so it is atomic and one
-  at a time. A deleted widget moves to `.deleted/<id>-<time>/`, from
-  where `restore/2` brings back the latest. Nothing is ever pruned.
+  that the server keeps, and a summary of which, as data, Joseph is given
+  at launch (`index_for_prompt/0`). Every write goes through
+  `Joseph.Vault` under the folder's lock, so it is atomic and one at a
+  time. A deleted widget moves to `.deleted/<id>-<time>/`, from where
+  `restore/2` brings back the latest. At most `max_deleted` copies are
+  kept, and each delete removes the oldest beyond that. They do not count
+  towards `max_total_bytes`, which is for the widgets in use.
 
   A series is `<id>/series/<name>.csv`, one point to a line. Points are
   added with `append_data/4`, replaced whole with `set_data/3`'s `:series`
@@ -39,13 +42,17 @@ defmodule Joseph.Widgets do
   over one is refused, never trimmed. So is a write holding anything that
   `Joseph.Transcript.redact/1` would change.
 
-  Every write takes two options besides its own. `dry_run: true` makes
+  Every write takes three options besides its own. `dry_run: true` makes
   every check the write would make, under the folder's lock, and writes
   nothing: it is how a task's request (`Joseph.Widgets.Requests`) is
   checked when it is made. `min_interval: true` refuses the write with
-  `{:rate_limited, seconds}` when the widget was written less than
-  `write_interval` seconds ago (one a second by default), which holds the
-  writes that come from tasks to that rate.
+  `{:rate_limited, seconds}` when the widget was written, or a widget of
+  that id deleted, less than `write_interval` seconds ago (one a second
+  by default), which holds the writes that come from tasks to that rate.
+  `identity:`, what `identity/1` gave for the widget, refuses the write
+  with `{:widget_changed, id}` when the widget has been replaced,
+  restored or given a new spec since, so that a request is applied to the
+  widget it was made for or not at all.
 
   Each change is broadcast on the `widgets` topic as `{:widget_changed,
   id}`, and each change to the arrangement as `:widgets_arranged`. The server also keeps when a widget last changed and when the
@@ -84,6 +91,7 @@ defmodule Joseph.Widgets do
     max_total_bytes: 200 * 1024 * 1024,
     max_request_bytes: 256 * 1024,
     max_requests_per_minute: 10,
+    max_deleted: 20,
     write_interval: 1
   ]
 
@@ -93,6 +101,30 @@ defmodule Joseph.Widgets do
   defp limit(key), do: Keyword.fetch!(limits(), key)
 
   def topic, do: @topic
+
+  @doc """
+  Runs `fun` under the widgets' lock and returns what it returns. A change
+  that takes away a feeder's right to write (its schedule changed, paused,
+  deleted or run again) is made so: once it has returned, no write of a
+  feeder that did not see it is still under way, and every later one
+  checks it under the same lock (`Joseph.Widgets.Requests.feeder/1`).
+  `fun` must never call a session's process.
+  """
+  def exclusive(fun) when is_function(fun, 0), do: locked(fun)
+
+  @doc """
+  What binds a request to the widget it was made for: when the widget was
+  made and its version, as `%{"created" => text, "version" => n}`. A
+  widget deleted and made again, restored or given a new spec has another.
+  Setting data keeps it.
+  """
+  def identity(%Widget{created: created, version: version}) do
+    %{
+      "created" => created && created |> DateTime.truncate(:second) |> DateTime.to_iso8601(),
+      "version" => version
+    }
+  end
+
   def subscribe, do: Phoenix.PubSub.subscribe(Joseph.PubSub, @topic)
 
   @doc "Where the widgets are."
@@ -296,12 +328,20 @@ defmodule Joseph.Widgets do
          :ok <- check_notes(opts[:notes]),
          :ok <- check_secret(spec, opts[:notes]) do
       locked(fn ->
+        deleted_at = latest_deleted_at(id)
+
         cond do
           File.exists?(Path.join(dir(), id)) ->
             {:error, {:exists, id}}
 
           count() >= limit(:max_widgets) ->
             {:error, {:limit, "there are #{count()} widgets of #{limit(:max_widgets)} allowed"}}
+
+          # A widget made in the second its namesake was deleted would have
+          # the same `identity/1`, and a request for the old one could be
+          # applied to it.
+          deleted_at != nil and DateTime.compare(deleted_at, now) != :lt ->
+            {:error, {:rate_limited, 1}}
 
           true ->
             widget = %Widget{
@@ -315,12 +355,16 @@ defmodule Joseph.Widgets do
               fed_by: opts[:fed_by]
             }
 
-            if opts[:dry_run] do
-              check_spec_size(widget)
-            else
-              with {:ok, widget} <- write_spec(widget),
-                   {:ok, widget} <- write_data(widget) do
-                changed(widget, now)
+            with :ok <- check_rate([deleted_at], opts),
+                 {:ok, widget} <- check_spec_size(widget),
+                 :ok <- check_sizes(widget, []) do
+              if opts[:dry_run] do
+                {:ok, widget}
+              else
+                with {:ok, widget} <- write_spec(widget),
+                     {:ok, widget} <- write_data(widget) do
+                  changed(widget, now)
+                end
               end
             end
         end
@@ -344,9 +388,12 @@ defmodule Joseph.Widgets do
          :ok <- check_secret(spec, opts[:notes]) do
       locked(fn ->
         with {:ok, widget} <- get_good(id),
-             :ok <- check_rate(widget, now, opts),
+             :ok <- check_identity(widget, opts),
+             :ok <- check_rate(written_at(widget), opts),
              :ok <- check_version(widget, opts[:version]),
              {:ok, values, gone} <- keep_data(widget, spec, opts[:drop_data] == true) do
+          dropped? = values != widget.values
+
           widget = %{
             widget
             | spec: spec,
@@ -354,22 +401,25 @@ defmodule Joseph.Widgets do
               version: widget.version + 1,
               modified: now,
               requested_by: opts[:by] || widget.requested_by,
-              fed_by: Keyword.get(opts, :fed_by, widget.fed_by)
+              fed_by: Keyword.get(opts, :fed_by, widget.fed_by),
+              values: values,
+              series: Map.drop(widget.series, gone)
           }
 
-          dropped? = values != widget.values
-
-          if opts[:dry_run] do
-            check_spec_size(widget)
+          # Everything is checked before anything is written, and the
+          # series the spec drops are removed last, so a write refused for
+          # a limit loses nothing.
+          with {:ok, widget} <- check_spec_size(widget),
+               :ok <- check_data_size(widget),
+               :ok <- check_sizes(widget, []),
+               :ok <- if(opts[:dry_run], do: :dry_run, else: :ok),
+               {:ok, widget} <- write_spec(widget),
+               {:ok, widget} <- if(dropped?, do: write_data(widget), else: {:ok, widget}),
+               :ok <- remove_series_files(widget.id, gone) do
+            changed(widget, now)
           else
-            Enum.each(gone, &remove_series_file(widget.id, &1))
-            widget = %{widget | series: Map.drop(widget.series, gone)}
-
-            with {:ok, widget} <- write_spec(widget),
-                 {:ok, widget} <-
-                   if(dropped?, do: write_data(%{widget | values: values}), else: {:ok, widget}) do
-              changed(widget, now)
-            end
+            :dry_run -> {:ok, widget}
+            error -> error
           end
         end
       end)
@@ -406,14 +456,15 @@ defmodule Joseph.Widgets do
     now = now(opts)
     error = opts[:error]
 
-    with :ok <- check_error(error) do
+    with :ok <- check_error(error),
+         :ok <- check_secret_values(values, error) do
       locked(fn ->
         with {:ok, widget} <- get_good(id),
+             :ok <- check_identity(widget, opts),
              :ok <- only_if(widget, opts),
-             :ok <- check_rate(widget, now, opts),
+             :ok <- check_rate(written_at(widget), opts),
              {:ok, values} <- check_values(values || %{}, widget),
              {:ok, points} <- check_points(series, widget),
-             :ok <- check_secret(Map.values(values) ++ [error]),
              {:ok, images} <- check_images(opts[:images], opts[:image_scope] || :any),
              {:ok, manifest} <- image_manifest(widget, images) do
           merged =
@@ -462,34 +513,50 @@ defmodule Joseph.Widgets do
   def remove_data(id, names, series, opts \\ []) do
     now = now(opts)
 
-    locked(fn ->
-      with {:ok, widget} <- get_good(id),
-           :ok <- check_rate(widget, now, opts),
-           {:ok, values} <- check_values(Map.new(names || [], &{&1, nil}), widget),
-           {:ok, cuts} <- check_cuts(series || [], widget) do
-        changed_series =
-          Map.new(cuts, fn {name, from, to} ->
-            {name, Enum.reject(widget.series[name], &inside?(&1, from, to))}
-          end)
+    with {:ok, names} <- removal_names(names) do
+      locked(fn -> remove_locked(id, names, series, now, opts) end)
+    end
+  end
 
-        widget = %{
-          widget
-          | values: Map.drop(widget.values, Map.keys(values)),
-            series: Map.merge(widget.series, changed_series),
-            updated_at: now,
-            updated_by: opts[:by]
-        }
+  defp removal_names(nil), do: {:ok, %{}}
 
-        if opts[:dry_run] do
-          {:ok, widget}
-        else
-          with :ok <- write_series(widget, Map.keys(changed_series)),
-               {:ok, widget} <- write_data(widget) do
-            changed(widget, now)
-          end
+  defp removal_names(names) when is_list(names) do
+    if Enum.all?(names, &is_binary/1),
+      do: {:ok, Map.new(names, &{&1, nil})},
+      else: removal_names(:invalid)
+  end
+
+  defp removal_names(_names),
+    do: {:error, {:invalid_data, [%{path: "/values", message: "expected a list of names"}]}}
+
+  defp remove_locked(id, names, series, now, opts) do
+    with {:ok, widget} <- get_good(id),
+         :ok <- check_identity(widget, opts),
+         :ok <- check_rate(written_at(widget), opts),
+         {:ok, values} <- check_values(names, widget),
+         {:ok, cuts} <- check_cuts(series || [], widget) do
+      changed_series =
+        Map.new(cuts, fn {name, from, to} ->
+          {name, Enum.reject(widget.series[name], &inside?(&1, from, to))}
+        end)
+
+      widget = %{
+        widget
+        | values: Map.drop(widget.values, Map.keys(values)),
+          series: Map.merge(widget.series, changed_series),
+          updated_at: now,
+          updated_by: opts[:by]
+      }
+
+      if opts[:dry_run] do
+        {:ok, widget}
+      else
+        with :ok <- write_series(widget, Map.keys(changed_series)),
+             {:ok, widget} <- write_data(widget) do
+          changed(widget, now)
         end
       end
-    end)
+    end
   end
 
   defp inside?({at, _v}, from, to) do
@@ -512,13 +579,24 @@ defmodule Joseph.Widgets do
             {[{name, nil, nil} | cuts], problems}
 
           %{"name" => name} = cut when is_map_key(declared, name) ->
-            from = cut["from"] && Spec.instant(cut["from"], zone)
-            to = cut["to"] && Spec.instant(cut["to"], zone)
+            extra = cut |> Map.keys() |> Enum.reject(&(&1 in ["name", "from", "to"]))
+            from = bound(cut["from"], zone)
+            to = bound(cut["to"], zone)
 
-            if (cut["from"] && !from) || (cut["to"] && !to),
-              do:
-                {cuts, [%{path: path, message: "from and to are dates or instants"} | problems]},
-              else: {[{name, from, to} | cuts], problems}
+            cond do
+              extra != [] ->
+                message =
+                  "a range takes name, from and to, and no " <>
+                    Enum.map_join(extra, ", ", &to_string/1)
+
+                {cuts, [%{path: path, message: message} | problems]}
+
+              from == :error or to == :error ->
+                {cuts, [%{path: path, message: "from and to are dates or instants"} | problems]}
+
+              true ->
+                {[{name, from, to} | cuts], problems}
+            end
 
           _other ->
             {cuts,
@@ -541,6 +619,11 @@ defmodule Joseph.Widgets do
 
   defp check_cuts(_list, _widget),
     do: {:error, {:invalid_data, [%{path: "/series", message: "expected a list"}]}}
+
+  # An end of a range: none, or a date or an instant.
+  defp bound(nil, _zone), do: nil
+  defp bound(text, zone) when is_binary(text), do: Spec.instant(text, zone) || :error
+  defp bound(_other, _zone), do: :error
 
   # Each image given, read and checked: {name, {meta, bytes}}, or {name,
   # nil} for one to remove. Every problem is reported, with its path.
@@ -644,7 +727,8 @@ defmodule Joseph.Widgets do
   end
 
   # Each series changed must fit its own limit, the widget its limit, and
-  # every widget together theirs. The sizes are those the files will have.
+  # every widget in use together theirs. The sizes are those the files
+  # will have.
   defp check_sizes(widget, names) do
     series_max = limit(:max_series_bytes)
 
@@ -664,7 +748,7 @@ defmodule Joseph.Widgets do
           Enum.map(widget.series, fn {_name, points} -> byte_size(Widget.series_file(points)) end)
         ) + Enum.sum(Enum.map(widget.images, fn {_name, meta} -> meta["bytes"] end))
 
-    total = du(dir()) - du(Path.join(dir(), widget.id)) + size
+    total = live_bytes(widget.id) + size
 
     cond do
       too_big ->
@@ -673,6 +757,37 @@ defmodule Joseph.Widgets do
       size > limit(:max_widget_bytes) ->
         {:error,
          {:limit, "#{widget.id} would be #{bytes(size)} of #{bytes(limit(:max_widget_bytes))}"}}
+
+      total > limit(:max_total_bytes) ->
+        {:error,
+         {:limit, "the widgets would take #{bytes(total)} of #{bytes(limit(:max_total_bytes))}"}}
+
+      true ->
+        :ok
+    end
+  end
+
+  # The bytes the widgets in use take, but `except`: every file in the
+  # folder but the deleted copies, which are held to `max_deleted`.
+  defp live_bytes(except) do
+    case File.ls(dir()) do
+      {:ok, names} ->
+        names
+        |> Enum.reject(&(&1 in [@deleted, except]))
+        |> Enum.map(&du(Path.join(dir(), &1)))
+        |> Enum.sum()
+
+      _ ->
+        0
+    end
+  end
+
+  defp check_total(id, size) do
+    total = live_bytes(id) + size
+
+    cond do
+      size > limit(:max_widget_bytes) ->
+        {:error, {:limit, "#{id} would be #{bytes(size)} of #{bytes(limit(:max_widget_bytes))}"}}
 
       total > limit(:max_total_bytes) ->
         {:error,
@@ -722,6 +837,15 @@ defmodule Joseph.Widgets do
     end)
   end
 
+  defp remove_series_files(id, names) do
+    Enum.reduce_while(names, :ok, fn name, :ok ->
+      case remove_series_file(id, name) do
+        {:error, _} = error -> {:halt, error}
+        _ -> {:cont, :ok}
+      end
+    end)
+  end
+
   defp remove_series_file(id, name) do
     with {:ok, path} <- Vault.resolve(:widgets, "#{id}/series/#{name}.csv") do
       case File.rm(path) do
@@ -742,16 +866,21 @@ defmodule Joseph.Widgets do
       with :ok <- check_id(id),
            {:ok, from} <- Vault.resolve(:widgets, id),
            {:ok, %File.Stat{type: :directory}} <- File.lstat(from),
+           :ok <- check_before_delete(id, opts),
            where = unique(Path.join(@deleted, "#{id}-#{stamp}")),
            {:ok, to} <- Vault.resolve(:widgets, where),
            :ok <- File.mkdir_p(Path.dirname(to)),
            :ok <- File.rename(from, to) do
         show_again(id)
+        prune_deleted()
         write_index()
         broadcast({:widget_changed, id})
         {:ok, where}
       else
         {:error, {:invalid_id, _}} = error ->
+          error
+
+        {:error, {kind, _}} = error when kind in [:rate_limited, :widget_changed] ->
           error
 
         {:error, reason} when is_atom(reason) and reason not in [:enoent, :invalid_path] ->
@@ -760,6 +889,34 @@ defmodule Joseph.Widgets do
         _ ->
           {:error, :not_found}
       end
+    end)
+  end
+
+  # `:identity` and `:min_interval` need the widget as it stands; a plain
+  # delete moves the folder whatever is in it.
+  defp check_before_delete(id, opts) do
+    if opts[:identity] || opts[:min_interval] do
+      case get(id) do
+        {:ok, widget} ->
+          with :ok <- check_identity(widget, opts),
+               do: check_rate(written_at(widget), opts)
+
+        {:error, :not_found} ->
+          {:error, :enoent}
+      end
+    else
+      :ok
+    end
+  end
+
+  # The oldest deleted copies beyond `max_deleted` go.
+  defp prune_deleted do
+    deleted_names()
+    |> Enum.sort_by(fn {_id, name} -> deleted_order(name) end, :desc)
+    |> Enum.drop(limit(:max_deleted))
+    |> Enum.each(fn {_id, name} ->
+      with {:ok, path} <- Vault.resolve(:widgets, Path.join(@deleted, name)),
+           do: File.rm_rf(path)
     end)
   end
 
@@ -788,6 +945,7 @@ defmodule Joseph.Widgets do
           where = latest_deleted(id) ->
             with {:ok, from} <- Vault.resolve(:widgets, where),
                  {:ok, to} <- Vault.resolve(:widgets, id),
+                 :ok <- check_total(id, du(from)),
                  :ok <- File.rename(from, to) do
               case get_good(id) do
                 {:ok, widget} ->
@@ -823,6 +981,14 @@ defmodule Joseph.Widgets do
 
       _ ->
         nil
+    end
+  end
+
+  # When the latest deleted copy of `id` was deleted, to the second.
+  defp latest_deleted_at(id) do
+    case latest_deleted(id) do
+      nil -> nil
+      where -> where |> Path.basename() |> deleted_order() |> elem(0) |> deleted_at()
     end
   end
 
@@ -1029,21 +1195,33 @@ defmodule Joseph.Widgets do
   end
 
   # With `:min_interval`, a write that comes within `write_interval`
-  # seconds of the widget's last one is refused, with the seconds to wait.
-  # The times are those in its files, kept to the second, so this holds
-  # across a restart and for every path that writes.
-  defp check_rate(widget, now, opts) do
+  # seconds of the latest of `times` is refused, with the seconds to wait.
+  # The times are those in the files (a widget's last change, or when a
+  # widget of its id was deleted), so this holds across a restart and for
+  # every path that writes. They are kept to the second, so the interval
+  # is counted from the end of the second they name.
+  defp check_rate(times, opts) do
     interval = limit(:write_interval)
+    last = times |> Enum.reject(&is_nil/1) |> Enum.max(DateTime, fn -> nil end)
 
-    last =
-      [widget.updated_at, widget.modified]
-      |> Enum.reject(&is_nil/1)
-      |> Enum.max(DateTime, fn -> nil end)
+    if opts[:min_interval] != true or interval <= 0 or last == nil do
+      :ok
+    else
+      allowed = DateTime.add(last, interval + 1, :second)
+      wait = DateTime.diff(allowed, opts[:now] || DateTime.utc_now(), :millisecond)
+      if wait <= 0, do: :ok, else: {:error, {:rate_limited, div(wait + 999, 1000)}}
+    end
+  end
 
-    cond do
-      opts[:min_interval] != true or interval <= 0 or last == nil -> :ok
-      DateTime.diff(now, last) >= interval -> :ok
-      true -> {:error, {:rate_limited, max(interval - max(DateTime.diff(now, last), 0), 1)}}
+  defp written_at(%Widget{updated_at: updated, modified: modified}), do: [updated, modified]
+
+  defp check_identity(widget, opts) do
+    case opts[:identity] do
+      nil ->
+        :ok
+
+      expected ->
+        if identity(widget) == expected, do: :ok, else: {:error, {:widget_changed, widget.id}}
     end
   end
 
@@ -1132,6 +1310,23 @@ defmodule Joseph.Widgets do
       else: :ok
   end
 
+  # Each value is checked as JSON with its name beside it, so that one
+  # held under a secret's name is caught as well as one that looks like a
+  # secret alone; the card's message the same way. What is not a map of
+  # values is refused later, by `check_values/2`.
+  defp check_secret_values(values, error) do
+    pairs = if is_map(values), do: Enum.reject(values, fn {_n, v} -> is_nil(v) end), else: []
+    pairs = if is_binary(error), do: [{"error", error} | pairs], else: pairs
+
+    pairs
+    |> Enum.map(fn {name, value} -> Jason.encode(%{to_string(name) => value}) end)
+    |> Enum.flat_map(fn
+      {:ok, json} -> [json]
+      {:error, _} -> []
+    end)
+    |> check_secret()
+  end
+
   defp strings(value) when is_binary(value), do: [value]
   defp strings(%{} = map), do: Enum.flat_map(map, fn {k, v} -> [k | strings(v)] end)
   defp strings(list) when is_list(list), do: Enum.flat_map(list, &strings/1)
@@ -1161,29 +1356,109 @@ defmodule Joseph.Widgets do
     Vault.write(:widgets, @index, text)
   end
 
+  @prompt_widgets 200
+  @prompt_bytes 25 * 1024
+
   @doc """
-  The index for Joseph's instructions: at most 200 lines or 25 KB, or ""
-  when there are no widgets.
+  The widgets for Joseph's instructions, as data, or "" when there are
+  none: a JSON list, one widget to a line in the user's order, of its id,
+  title, description, whether it is hidden and the schedule that feeds
+  it, for the caller to fence and say what it is. A title or description
+  may come from a task's request, so each is cut short and escaped so
+  that no backtick, angle bracket or line break in it can end the fence or
+  read as markup: it stays a JSON string. At most 200 widgets or 25 KB,
+  with a last line that says so when some are left out. Only `widget.md`
+  is read, not the data.
   """
   def index_for_prompt do
-    with {:ok, path} <- Vault.resolve(:widgets, @index),
-         {:ok, text} <- read_text(path, 64 * 1024),
-         lines = text |> String.split("\n") |> Enum.filter(&String.starts_with?(&1, "- ")),
-         [_ | _] <- lines do
-      kept = Enum.take(lines, 200) |> Enum.join("\n") |> binary_part_safe(25 * 1024)
+    entries =
+      for %Widget{spec: spec} = widget <- heads(), spec != nil do
+        [
+          id: widget.id,
+          title: cut_text(spec["title"], 80),
+          description: cut_text(spec["description"], 200),
+          hidden: widget.hidden == true,
+          fed_by: widget.fed_by
+        ]
+        |> Enum.reject(fn {_key, value} -> value in [nil, false] end)
+        |> Jason.OrderedObject.new()
+      end
 
-      if length(lines) > 200 or byte_size(kept) < byte_size(Enum.join(lines, "\n")),
-        do: kept <> "\n(The index was cut here. Call list_widgets for the rest.)",
-        else: kept
-    else
-      _ -> ""
+    case entries do
+      [] ->
+        ""
+
+      _ ->
+        {lines, _bytes} =
+          entries
+          |> Enum.take(@prompt_widgets)
+          |> Enum.map(&prompt_json/1)
+          |> Enum.reduce_while({[], 0}, fn line, {lines, bytes} ->
+            bytes = bytes + byte_size(line) + 2
+
+            if bytes > @prompt_bytes,
+              do: {:halt, {lines, bytes}},
+              else: {:cont, {[line | lines], bytes}}
+          end)
+
+        lines = Enum.reverse(lines)
+        text = "[\n" <> Enum.join(lines, ",\n") <> "\n]"
+
+        if length(lines) < length(entries),
+          do:
+            text <>
+              "\n(#{length(entries) - length(lines)} more not shown. Call list_widgets for them.)",
+          else: text
     end
   end
 
-  defp binary_part_safe(text, max) when byte_size(text) <= max, do: text
+  # One widget as JSON in which a string cannot close a Markdown fence or
+  # open a tag.
+  defp prompt_json(entry) do
+    entry
+    |> Jason.encode!(escape: :javascript_safe)
+    |> String.replace("`", "\\u0060")
+    |> String.replace("<", "\\u003C")
+    |> String.replace(">", "\\u003E")
+    |> String.replace("&", "\\u0026")
+  end
 
-  defp binary_part_safe(text, max),
-    do: text |> binary_part(0, max) |> String.replace_invalid("")
+  defp cut_text(nil, _max), do: nil
+
+  defp cut_text(text, max) when is_binary(text) do
+    if String.length(text) > max, do: String.slice(text, 0, max - 1) <> "…", else: text
+  end
+
+  defp cut_text(_other, _max), do: nil
+
+  # Every widget's `widget.md` alone, in the user's order.
+  defp heads do
+    heads =
+      case File.ls(dir()) do
+        {:ok, names} ->
+          names
+          |> Enum.filter(&Spec.id?/1)
+          |> Enum.map(&read_head/1)
+          |> Enum.reject(&is_nil/1)
+          |> Enum.sort_by(&{&1.created && DateTime.to_unix(&1.created), &1.id})
+
+        {:error, _reason} ->
+          []
+      end
+
+    Layout.place(layout(), heads)
+  end
+
+  defp read_head(id) do
+    with {:ok, folder} <- Vault.resolve(:widgets, id),
+         {:ok, %File.Stat{type: :directory}} <- File.lstat(folder),
+         {:ok, text} <- read_text(Path.join(folder, "widget.md"), limit(:max_spec_bytes)),
+         {:ok, widget} <- Widget.parse(id, text, limits()) do
+      widget
+    else
+      _ -> nil
+    end
+  end
 
   # The marks for the header ---------------------------------------------------
 

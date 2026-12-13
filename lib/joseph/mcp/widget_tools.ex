@@ -121,8 +121,8 @@ defmodule Joseph.MCP.WidgetTools do
     key: %{
       type: "string",
       description:
-        "Idempotency key. A repeat with the same key gets the first request back. Without " <>
-          "one, the same request repeated counts as one."
+        "Idempotency key, at most 200 bytes. A repeat with the same key gets the first " <>
+          "request back. Without one, the same request repeated counts as one."
     }
   }
 
@@ -915,6 +915,20 @@ defmodule Joseph.MCP.WidgetTools do
     do: "already_decided: this request has already been #{decision}"
 
   def message(:closed), do: "closed: this task has ended, so it can make no more requests"
+
+  def message({:widget_changed, id}),
+    do:
+      "widget_changed: #{inspect(id)} is not the widget this request was made for: it has " <>
+        "been deleted and made again, restored or given a new spec since. Nothing was " <>
+        "written. Reject the request, and ask for a new one if it is still wanted."
+
+  def message(:conversation_ended),
+    do: "conversation_ended: this conversation has ended, so it decides nothing"
+
+  def message({:not_delivered, id}),
+    do:
+      "not_delivered: the request was kept as #{id}, but Joseph could not be told of it " <>
+        "now. Make the same request again, with the same key if you gave one, to send it again."
 
   def message({:widget_requests, failures}) do
     "widget_requests: nothing was completed, because of these requests. Correct them, or " <>

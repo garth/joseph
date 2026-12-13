@@ -149,18 +149,98 @@ defmodule Joseph.Harness.Tmux do
     with {:ok, _} <- tmux(["send-keys", "-t", pane(session), key]), do: :ok
   end
 
+  @doc """
+  Ends the session's agent: kills its tmux session, and when the pane's
+  process outlives the hangup that sends it, or leaves processes of its
+  group behind, sends `KILL` to the group. Returns `:ok` only when tmux
+  has no such session and nothing of the pane's process group is left,
+  which is also what a session that had gone already gives; otherwise
+  `{:error, reason}`: `:still_running` while tmux still has the session,
+  `{:still_running, pid}` for a process group that `KILL` did not end, or
+  tmux's error when it could not be asked.
+  """
   def kill(%Session{} = session) do
+    pid = pane_pid(session)
+
+    with :ok <- kill_session(session, 2), do: reap(pid)
+  end
+
+  defp kill_session(session, tries) do
     tmux(["kill-session", "-t", target(session)])
-    :ok
+
+    case presence(session) do
+      :gone -> :ok
+      :alive when tries > 1 -> kill_session(session, tries - 1)
+      :alive -> {:error, :still_running}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # The process tmux started in the pane. tmux makes it the leader of a
+  # session and process group of its own, which the agent's children
+  # share.
+  defp pane_pid(session) do
+    with {:ok, output} <-
+           tmux(["display-message", "-p", "-t", pane(session), "\#{pane_pid}"]),
+         {pid, ""} when pid > 1 <- Integer.parse(String.trim(output)) do
+      pid
+    else
+      _ -> nil
+    end
+  end
+
+  @reap_wait_ms 1_000
+  @reap_poll_ms 20
+
+  defp reap(nil), do: :ok
+
+  defp reap(pid) do
+    if gone_within?(pid, @reap_wait_ms) do
+      :ok
+    else
+      signal_group(pid, "KILL")
+      if gone_within?(pid, @reap_wait_ms), do: :ok, else: {:error, {:still_running, pid}}
+    end
+  end
+
+  defp gone_within?(pid, wait) do
+    cond do
+      not group_alive?(pid) ->
+        true
+
+      wait <= 0 ->
+        false
+
+      true ->
+        Process.sleep(@reap_poll_ms)
+        gone_within?(pid, wait - @reap_poll_ms)
+    end
+  end
+
+  # The shell's own `kill`, since no `kill` program need be on the path.
+  # The process itself is asked too, in case it left its group.
+  defp group_alive?(pid) do
+    match?({_, 0}, shell(~s(kill -0 -- "-$1" 2>/dev/null || kill -0 "$1" 2>/dev/null), pid))
+  end
+
+  defp signal_group(pid, signal) do
+    shell(~s(kill -#{signal} -- "-$1" 2>/dev/null; kill -#{signal} "$1" 2>/dev/null), pid)
+  end
+
+  defp shell(script, pid) do
+    System.cmd(System.find_executable("sh") || "/bin/sh", ["-c", script, "sh", to_string(pid)],
+      stderr_to_stdout: true
+    )
   end
 
   @doc """
   Ends the session's agent, as `kill/1` does, and removes the files in
   its runtime folder that hold its token, `names` besides the launcher:
-  they are written again when it is resumed.
+  they are written again when it is resumed. The files go whatever the
+  kill gave, and its result is returned.
   """
   def stop(%Session{id: id} = session, names \\ []) do
-    kill(session)
+    result = kill(session)
 
     try do
       runtime = Path.join(Joseph.Paths.get(:runtime), id)
@@ -169,7 +249,7 @@ defmodule Joseph.Harness.Tmux do
       _ -> :ok
     end
 
-    :ok
+    result
   end
 
   @doc """

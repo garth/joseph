@@ -298,7 +298,10 @@ defmodule Joseph.Sessions.Server do
     end
   end
 
-  def handle_call({:set_status, to, meta}, _from, state) do
+  def handle_call({:set_status, to, meta}, from, state),
+    do: handle_call({:set_status, to, meta, nil}, from, state)
+
+  def handle_call({:set_status, to, meta, before}, _from, state) do
     from = state.session.status
 
     cond do
@@ -319,18 +322,26 @@ defmodule Joseph.Sessions.Server do
         reply({:error, {:unread_input, inputs}}, state)
 
       true ->
-        # A last look at what the agent ran with, before the session closes.
-        state = if to in Session.closed_statuses(), do: note_in_use(state, %{}), else: state
+        case run_before(before) do
+          {:ok, events} ->
+            # A last look at what the agent ran with, before the session closes.
+            state = if to in Session.closed_statuses(), do: note_in_use(state, %{}), else: state
 
-        {{session, lost}, state} =
-          transact(state, fn state ->
-            {lost, state} = if to == "failed", do: lose_inputs!(state, to), else: {[], state}
-            {session, state} = change_status!(state, to, meta)
-            {{session, lost}, state}
-          end)
+            {{session, lost}, state} =
+              transact(state, fn state ->
+                state = insert_events!(state, events)
+                {lost, state} = if to == "failed", do: lose_inputs!(state, to), else: {[], state}
+                {session, state} = change_status!(state, to, meta)
+                {{session, lost}, state}
+              end)
 
-        Joseph.Tasks.report_undelivered(session, lost, to)
-        reply({:ok, session}, maybe_deliver(state))
+            Joseph.Tasks.report_undelivered(session, lost, to)
+            reply({:ok, session}, maybe_deliver(state))
+
+          {:error, reason, events} ->
+            {_, state} = transact(state, &{nil, insert_events!(&1, events)})
+            reply({:error, reason}, state)
+        end
     end
   end
 
@@ -460,24 +471,17 @@ defmodule Joseph.Sessions.Server do
         reply({:error, {:invalid_transition, status, "cancelled"}}, state)
 
       true ->
-        {{session, inputs}, state} =
-          transact(state, fn state ->
-            inputs = outstanding(state)
+        # The agent is stopped before the session is marked cancelled, so
+        # that a cancelled session's agent has gone for certain: a reset
+        # starts the next conversation only once the last one's agent has
+        # stopped. Its permission requests expire while the session is
+        # still open, and a closed conversation's log takes nothing more.
+        state = expire_permissions(state, "harness_stopped")
 
-            state =
-              Enum.reduce(inputs, state, fn input, state ->
-                {_input, state} = cancel_input!(state, input, meta)
-                state
-              end)
-
-            {session, state} = change_status!(state, "cancelled", meta)
-            {{session, inputs}, state}
-          end)
-
-        # Whoever cancels knows what goes with it. Anyone else who had
-        # input waiting is told.
-        Joseph.Tasks.report_undelivered(session, inputs, "cancelled", meta[:sender])
-        reply({:ok, session}, stop_harness(state))
+        case stop_agent(state) do
+          {:ok, state} -> cancel!(state, meta)
+          {{:error, reason}, state} -> reply({:error, {:harness_not_stopped, reason}}, state)
+        end
     end
   end
 
@@ -620,6 +624,22 @@ defmodule Joseph.Sessions.Server do
     error -> {:error, {:raised, Exception.message(error)}}
   catch
     kind, reason -> {:error, {kind, reason}}
+  end
+
+  # The work that goes with a change of status (`Joseph.Sessions.set_status/4`).
+  defp run_before(nil), do: {:ok, []}
+
+  defp run_before(fun) do
+    case guarded(fun) do
+      {:ok, events} when is_list(events) -> {:ok, events}
+      {:error, reason, events} when is_list(events) -> {:error, reason, events}
+      {:error, reason} -> {:error, reason, []}
+      other -> {:error, {:unexpected, other}, []}
+    end
+  end
+
+  defp insert_events!(state, events) do
+    Enum.reduce(events, state, fn attrs, state -> state |> insert_event!(attrs) |> elem(1) end)
   end
 
   defp reply(reply, %{session: %Session{status: "archived"}} = state) do
@@ -1007,6 +1027,12 @@ defmodule Joseph.Sessions.Server do
 
   # Records the model and effort the harness says the agent is running
   # with, when a signal shows them and they are not what the row holds.
+  # A conversation of Joseph's that has ended keeps its log as it ended,
+  # so what its agent ran with is not looked for again.
+  defp note_in_use(%{session: %Session{kind: "coordinator"} = session} = state, _data)
+       when session.status in @closed,
+       do: state
+
   defp note_in_use(state, %{} = data) do
     session = state.session
 
@@ -1077,17 +1103,11 @@ defmodule Joseph.Sessions.Server do
     # An input typed in during the turn counts from when it was typed.
     # The `input_delivered` written for it when the turn ends does not
     # count, and neither does one written when a completion is refused.
-    turn_began =
-      Repo.all(
-        from e in Event,
-          where: e.session_id == ^id and e.type in ["input_delivered", "input_sent"],
-          order_by: [desc: e.seq],
-          limit: 50,
-          select: {e.seq, e.type, e.sender, e.payload}
-      )
-      |> Enum.find(fn {_seq, type, sender, payload} -> turn_start?(type, sender, payload) end)
+    turn_began = find_turn_start(id, nil)
 
     case turn_began do
+      # No input was ever delivered (the search above reads every input
+      # event, so this is certain): the turn answered the opening message.
       nil ->
         true
 
@@ -1101,6 +1121,29 @@ defmodule Joseph.Sessions.Server do
           from e in Event,
             where: e.session_id == ^id and e.type in ^answers and e.seq > ^seq
         )
+    end
+  end
+
+  # The latest event that begins a turn, found by reading the input events
+  # newest first in pages until one qualifies, so any number of mid-turn
+  # inputs (each report writes two) cannot push the start out of view.
+  defp find_turn_start(id, before) do
+    rows =
+      Repo.all(
+        from e in Event,
+          where: e.session_id == ^id and e.type in ["input_delivered", "input_sent"],
+          where: e.seq < ^(before || 9_223_372_036_854_775_807),
+          order_by: [desc: e.seq],
+          limit: 50,
+          select: {e.seq, e.type, e.sender, e.payload}
+      )
+
+    case Enum.find(rows, fn {_seq, type, sender, payload} ->
+           turn_start?(type, sender, payload)
+         end) do
+      nil when length(rows) < 50 -> nil
+      nil -> find_turn_start(id, rows |> List.last() |> elem(0))
+      found -> found
     end
   end
 
@@ -2282,12 +2325,59 @@ defmodule Joseph.Sessions.Server do
 
   defp stop_harness(state) do
     state = expire_permissions(state, "harness_stopped")
-
-    with {:ok, adapter} <- Harness.fetch(state.session.harness) do
-      adapter.stop(state.session)
-    end
-
+    {_result, state} = stop_agent(state)
     state
+  end
+
+  # Stops the agent through its harness, which says whether it has gone
+  # for certain, and returns that with the state. One that may still run
+  # is logged, and the log says so (`harness_stop_failed`) unless it is a
+  # conversation of Joseph's that has ended, whose log takes nothing more.
+  defp stop_agent(state) do
+    session = state.session
+
+    result =
+      case Harness.fetch(session.harness) do
+        {:ok, adapter} -> adapter.stop(session)
+        :error -> :ok
+      end
+
+    case result do
+      :ok ->
+        {:ok, state}
+
+      {:error, reason} ->
+        Logger.warning("Could not stop the agent of #{session.id}: #{inspect(reason)}")
+
+        if session.kind == "coordinator" and Session.closed?(session) do
+          {{:error, reason}, state}
+        else
+          event = %{type: "harness_stop_failed", payload: %{reason: inspect(reason)}}
+          {_event, state} = transact(state, &insert_event!(&1, event))
+          {{:error, reason}, state}
+        end
+    end
+  end
+
+  defp cancel!(state, meta) do
+    {{session, inputs}, state} =
+      transact(state, fn state ->
+        inputs = outstanding(state)
+
+        state =
+          Enum.reduce(inputs, state, fn input, state ->
+            {_input, state} = cancel_input!(state, input, meta)
+            state
+          end)
+
+        {session, state} = change_status!(state, "cancelled", meta)
+        {{session, inputs}, state}
+      end)
+
+    # Whoever cancels knows what goes with it. Anyone else who had
+    # input waiting is told.
+    Joseph.Tasks.report_undelivered(session, inputs, "cancelled", meta[:sender])
+    reply({:ok, session}, state)
   end
 
   # The files written for the harness go when a session is archived. What
