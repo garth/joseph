@@ -338,7 +338,7 @@ defmodule Joseph.HistoryTest do
     test "masks the sender of a report, which a schedule's id can make a secret", %{
       session: session
     } do
-      token = "ghp_abcdefghijklmnopqrstuvwxyz0123"
+      token = "ghp_R7xK2mQ9vL4pZ8wN3jH6tY1cF5bD0sA2gE7u"
 
       {:ok, _} =
         Sessions.send_input(session.id, %{body: "Fired", sender: "schedule/#{token}"})
@@ -401,7 +401,7 @@ defmodule Joseph.HistoryTest do
     end
 
     test "takes out obvious secrets", %{session: session} do
-      say(session, "Use GH_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123 for that.")
+      say(session, "Use GH_TOKEN=ghp_R7xK2mQ9vL4pZ8wN3jH6tY1cF5bD0sA2gE7u for that.")
 
       {:ok, %{entries: [entry]}} = History.read(1)
       refute entry.text =~ "ghp_"
@@ -409,7 +409,7 @@ defmodule Joseph.HistoryTest do
     end
 
     test "takes secrets out of every field, not the text alone", %{session: session} do
-      secret = "ghp_abcdefghijklmnopqrstuvwxyz0123"
+      secret = "ghp_R7xK2mQ9vL4pZ8wN3jH6tY1cF5bD0sA2gE7u"
 
       {:ok, _} =
         Sessions.send_input(session.id, %{

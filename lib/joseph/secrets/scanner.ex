@@ -1,0 +1,547 @@
+defmodule Joseph.Secrets.Scanner do
+  @moduledoc """
+  The work of `Joseph.Secrets`, in the calling process and with no time
+  limit: findings in a text, merged, and replaced by markers.
+
+  A text that is one whole JSON document, an object or an array, is
+  decoded and walked (`Joseph.Secrets.Json`), up to three levels of JSON
+  inside JSON strings. Any other text is scanned as it is by the rules of
+  `Joseph.Secrets.RuleSet`: the keywords say which rules run, each runs
+  over the whole text with a match limit, and its findings are filtered
+  as the rule says (entropy and allowlists for gitleaks rules; allowed
+  values, a required shape and the lines after the match for Joseph's).
+  Findings that overlap or touch are merged, and each is replaced by
+  `[redacted]`, or `[private key redacted]` when it holds a private key.
+
+  A rule that passes its match limit throws, and `mask/1` returns
+  `{:error, :match_limit}`: the caller withholds the text.
+  """
+
+  alias Joseph.Secrets.{Json, Rule, RuleSet}
+
+  @marker "[redacted]"
+  @key_marker "[private key redacted]"
+
+  # How deep JSON inside JSON strings is decoded. A string deeper than
+  # this is scanned as text.
+  @max_levels 3
+
+  # The most work PCRE does for one match. Calibrated in the tests so the
+  # worst inputs they hold pass with room to spare.
+  @match_limit 5_000_000
+
+  # A YAML block indicator, with its modifiers and an optional comment.
+  @block_indicator ~r/\A[|>][-+0-9]*[ \t]*(?:#.*)?\z/
+
+  @doc "The two markers a finding is replaced by."
+  def markers, do: [@marker, @key_marker]
+
+  @doc """
+  `text` with every finding replaced, as `{:ok, masked}`, or `{:error,
+  reason}` when a rule passed its match limit.
+  """
+  def mask(text) when is_binary(text) do
+    {:ok, scan(valid(text), 0)}
+  catch
+    {__MODULE__, reason} -> {:error, reason}
+  end
+
+  @doc """
+  Whether `text` can be left as it is without running a rule: it holds
+  none of the rules' keywords and is not a JSON document, whose strings
+  may hide a keyword behind JSON's escapes.
+  """
+  def quiet?(text) when is_binary(text) do
+    String.valid?(text) and not Json.document?(text) and active(RuleSet.get(), text) == []
+  end
+
+  @doc false
+  # A string of a JSON document at `level`, masked. Called back by
+  # `Joseph.Secrets.Json`.
+  def scan(text, level) do
+    case level < @max_levels and Json.document?(text) and Json.mask(text, level + 1) do
+      {:ok, masked} -> masked
+      _ -> text_rules(text)
+    end
+  end
+
+  @doc "Whether `name`, as a whole, is a secret's name (see `Joseph.Secrets.Rules.name_pattern/0`)."
+  def secret_name?(name) when is_binary(name),
+    do: :re.run(String.trim(name), RuleSet.get().name, [{:capture, :none}]) == :match
+
+  @doc "Whether `name`, as a whole, is an Authorization header's."
+  def header_name?(name) when is_binary(name),
+    do: :re.run(String.trim(name), RuleSet.get().header, [{:capture, :none}]) == :match
+
+  @doc "The scheme an Authorization header's `value` begins with, followed by credentials, or nil."
+  def scheme(value) when is_binary(value) do
+    case :re.run(value, RuleSet.get().scheme, [{:capture, :all_but_first, :binary}]) do
+      {:match, [scheme]} -> scheme
+      :nomatch -> nil
+    end
+  end
+
+  defp text_rules(text) do
+    set = RuleSet.get()
+
+    case active(set, text) do
+      [] ->
+        text
+
+      indexes ->
+        rules = Enum.map(indexes, &elem(set.rules, &1))
+        view = unescape_breaks(text)
+        ctx = %{set: set, text: view, newlines: newlines(view, rules)}
+
+        spans = rules |> Enum.flat_map(&findings(&1, ctx)) |> merge()
+        replace(text, spans)
+    end
+  end
+
+  # The text the rules read: each of JSON's escaped line breaks and tabs
+  # (`\\n`, `\\r`, `\\t`, after an even number of backslashes) written as a
+  # space and the character itself, which keeps every byte where it was.
+  # So a value ends at an escaped line break as at a real one, and a token
+  # straight after `\\n` starts a word, as the patterns' `\\b` needs.
+  defp unescape_breaks(text) do
+    if String.contains?(text, ["\\n", "\\r", "\\t"]) do
+      Regex.replace(~r/(?<!\\)((?:\\\\)*)\\([nrt])/, text, fn _all, pairs, char ->
+        pairs <> " " <> break(char)
+      end)
+    else
+      text
+    end
+  end
+
+  defp break("n"), do: "\n"
+  defp break("r"), do: "\r"
+  defp break("t"), do: "\t"
+
+  # The indexes of the rules whose keywords `text` holds, in order.
+  defp active(set, text) do
+    folded = RuleSet.fold(text)
+
+    found =
+      folded
+      |> :binary.matches(set.keywords)
+      |> Enum.map(fn {at, length} -> binary_part(folded, at, length) end)
+      |> Enum.uniq()
+
+    found = found ++ Enum.flat_map(found, &Map.get(set.contained, &1, []))
+    seen = MapSet.new(found)
+
+    found =
+      found ++
+        for k <- set.prone,
+            not MapSet.member?(seen, k),
+            :binary.match(folded, k) != :nomatch,
+            do: k
+
+    found
+    |> Enum.uniq()
+    |> Enum.flat_map(&Map.get(set.by_keyword, &1, []))
+    |> Kernel.++(set.always)
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
+
+  ## Gitleaks rules
+
+  defp findings(%Rule{source: :gitleaks} = rule, ctx) do
+    for match <- run(ctx.text, rule.regex, :all),
+        span <- gitleaks_finding(rule, match, ctx),
+        do: span
+  end
+
+  defp findings(%Rule{source: :joseph} = rule, ctx) do
+    ctx.text
+    |> run(rule.regex, rule.names)
+    |> Enum.reduce({[], 0}, fn values, {spans, covered} ->
+      groups = Map.new(Enum.zip(rule.names, values))
+      found = joseph_spans(rule, groups, ctx)
+      {more, covered} = extend(rule, groups, ctx, covered)
+      covered = Enum.reduce(found, covered, fn {_from, to, _marker}, acc -> max(to, acc) end)
+      {more ++ found ++ spans, covered}
+    end)
+    |> elem(0)
+  end
+
+  defp run(text, regex, capture) do
+    options = [:global, {:capture, capture, :index}, {:match_limit, @match_limit}, :report_errors]
+
+    case :re.run(text, regex, options) do
+      {:match, matches} -> matches
+      :nomatch -> []
+      {:error, reason} -> throw({__MODULE__, reason})
+    end
+  end
+
+  # A finding as gitleaks' detector makes one: the match without the
+  # newlines at its ends; the secret is the rule's secret group, or the
+  # first group that matched something, or the whole match; then the
+  # entropy and the allowlists, global first.
+  defp gitleaks_finding(rule, [whole | groups], ctx) do
+    match = trim_newlines(ctx.text, whole)
+    {from, length} = secret_span(rule, match, groups)
+    secret = binary_part(ctx.text, from, length)
+
+    cond do
+      length == 0 -> []
+      is_number(rule.entropy) and entropy(secret) <= rule.entropy -> []
+      allowed?(ctx.set.global, rule, match, secret, ctx) -> []
+      allowed?(rule.allowlists, rule, match, secret, ctx) -> []
+      true -> [{from, from + length, rule.marker}]
+    end
+  end
+
+  defp trim_newlines(text, {from, length}) do
+    {from, length} = trim_leading(text, from, length)
+    {from, trim_trailing(text, from, length, [?\n])}
+  end
+
+  defp trim_leading(text, from, length) when length > 0 do
+    if :binary.at(text, from) == ?\n,
+      do: trim_leading(text, from + 1, length - 1),
+      else: {from, length}
+  end
+
+  defp trim_leading(_text, from, length), do: {from, length}
+
+  defp trim_trailing(text, from, length, bytes) when length > 0 do
+    if :binary.at(text, from + length - 1) in bytes,
+      do: trim_trailing(text, from, length - 1, bytes),
+      else: length
+  end
+
+  defp trim_trailing(_text, _from, length, _bytes), do: length
+
+  defp secret_span(_rule, match, []), do: match
+
+  defp secret_span(%Rule{secret_group: group}, {from, _length}, groups) when is_integer(group) do
+    case Enum.at(groups, group - 1) do
+      {at, length} when at >= 0 -> {at, length}
+      _ -> {from, 0}
+    end
+  end
+
+  defp secret_span(_rule, match, groups),
+    do: Enum.find(groups, match, fn {at, length} -> at >= 0 and length > 0 end)
+
+  @doc """
+  The Shannon entropy of `text` as gitleaks measures it: counted by
+  character, divided by the length in bytes.
+  """
+  def entropy(""), do: 0.0
+
+  def entropy(text) do
+    inverse = 1.0 / byte_size(text)
+
+    text
+    |> String.codepoints()
+    |> Enum.frequencies()
+    |> Enum.reduce(0.0, fn {_char, count}, acc ->
+      frequency = count * inverse
+      acc - frequency * :math.log2(frequency)
+    end)
+  end
+
+  defp allowed?(lists, rule, match, secret, ctx) do
+    Enum.any?(lists, fn list ->
+      regex? =
+        list.regexes != [] and
+          Enum.any?(list.regexes, &matches?(target(list, rule, match, secret, ctx), &1))
+
+      stopword? =
+        list.stopwords != [] and String.contains?(String.downcase(secret), list.stopwords)
+
+      case list.condition do
+        :or -> regex? or stopword?
+        :and -> (list.regexes == [] or regex?) and (list.stopwords == [] or stopword?)
+      end
+    end)
+  end
+
+  defp target(%{target: :secret}, _rule, _match, secret, _ctx), do: secret
+
+  # The whole match, with the name before it that the loader cut from the
+  # pattern (see `Joseph.Secrets.RuleSet`).
+  defp target(%{target: :match}, rule, {from, length}, _secret, ctx) do
+    start = name_start(ctx.text, from, rule.prefix)
+    binary_part(ctx.text, start, from + length - start)
+  end
+
+  defp target(%{target: :line}, _rule, {from, length}, _secret, ctx) do
+    first = line_start(ctx, from)
+    last = line_end(ctx, from + length)
+    binary_part(ctx.text, first, last - first)
+  end
+
+  defp name_start(_text, from, 0), do: from
+  defp name_start(_text, 0, _left), do: 0
+
+  defp name_start(text, from, left) do
+    byte = :binary.at(text, from - 1)
+
+    if byte in ?a..?z or byte in ?A..?Z or byte in ?0..?9 or byte in [?_, ?., ?-],
+      do: name_start(text, from - 1, left - 1),
+      else: from
+  end
+
+  # An allowlist pattern that cannot finish within the limit does not
+  # allow the finding.
+  defp matches?("", _regex), do: false
+
+  defp matches?(text, regex),
+    do:
+      :re.run(text, regex, [{:capture, :none}, {:match_limit, @match_limit}, :report_errors]) ==
+        :match
+
+  ## Joseph's rules
+
+  defp joseph_spans(rule, groups, ctx) do
+    for name <- rule.secret,
+        {at, length} = Map.get(groups, name, {-1, 0}),
+        at >= 0 and length > 0,
+        length = trim_trailing(ctx.text, at, length, [?\s, ?\t, ?\r]),
+        length > 0,
+        value = binary_part(ctx.text, at, length),
+        keep?(rule, name, value, ctx),
+        do: {at, at + length, rule.marker}
+  end
+
+  # Whether a value is masked. A YAML block indicator is left, since the
+  # block under it is what goes (see `extend/4`).
+  defp keep?(rule, name, value, ctx) do
+    cond do
+      name == "l" and Regex.match?(@block_indicator, value) -> false
+      rule.allow == :empty and matches?(value, ctx.set.empty_values) -> false
+      rule.require != nil and not matches?(value, rule.require) -> false
+      true -> true
+    end
+  end
+
+  # The lines a match takes after its own: for a name whose value is
+  # empty or a YAML block indicator, the block indented under it, or for
+  # an empty value with nothing indented, the next line that is not blank
+  # unless it names something of its own; for a header whose value ends
+  # with a comma, the lines it goes on to. A match inside lines already
+  # taken (a name inside a block) adds nothing: its block lies inside the
+  # one taken. Returns the spans and how far the spans reach.
+  defp extend(%Rule{extend: nil}, _groups, _ctx, covered), do: {[], covered}
+
+  defp extend(rule, groups, ctx, covered) do
+    case extension(rule, groups, ctx) do
+      nil ->
+        {[], covered}
+
+      {_kind, at} when at < covered ->
+        {[], covered}
+
+      {kind, at} ->
+        spans =
+          for {from, to, _marker} = span <- lines_after(kind, at, ctx),
+              keep?(rule, nil, binary_part(ctx.text, from, to - from), ctx),
+              do: span
+
+        {spans, Enum.reduce(spans, covered, fn {_from, to, _marker}, acc -> max(to, acc) end)}
+    end
+  end
+
+  defp extension(rule, groups, ctx) do
+    {empty_at, _} = Map.get(groups, "e", {-1, 0})
+
+    {line_at, line_length} =
+      Enum.find([groups["l"], groups["lq"]], {-1, 0}, &match?({at, _} when at >= 0, &1))
+
+    line = if line_at >= 0, do: ctx.text |> binary_part(line_at, line_length) |> String.trim()
+
+    cond do
+      empty_at >= 0 ->
+        {:empty, empty_at}
+
+      line != nil and Regex.match?(@block_indicator, line) ->
+        {:block, line_at}
+
+      line != nil and rule.extend == :header and String.ends_with?(line, ",") ->
+        {:continued, line_at}
+
+      true ->
+        nil
+    end
+  end
+
+  defp lines_after(:continued, at, ctx), do: continued(line_end(ctx, at), ctx, nil)
+
+  defp lines_after(kind, at, ctx) do
+    indent = indent(ctx.text, line_start(ctx, at))
+
+    case block(line_end(ctx, at), indent, ctx, nil) do
+      {nil, next} when kind == :empty -> next_line(next, ctx)
+      {nil, _next} -> []
+      {{from, to}, _next} -> [{from, to, :plain}]
+    end
+  end
+
+  # The lines after the newline at `newline` that are blank or indented
+  # deeper than `indent`, as `{span, next}`: the span from the first
+  # one's text to the last one's end, or nil, and the first line after
+  # them that is neither, as `{from, to}`, or nil at the end of the text.
+  defp block(newline, indent, ctx, span) do
+    case next_line_at(newline, ctx) do
+      nil ->
+        {span, nil}
+
+      {from, to} ->
+        {start, finish} = trimmed(ctx.text, from, to)
+
+        cond do
+          start == finish -> block(to, indent, ctx, span)
+          start - from > indent -> block(to, indent, ctx, widen(span, start, finish))
+          true -> {span, {from, to}}
+        end
+    end
+  end
+
+  defp widen(nil, start, finish), do: {start, finish}
+  defp widen({start, _finish}, _new_start, finish), do: {start, finish}
+
+  defp next_line(nil, _ctx), do: []
+
+  defp next_line({from, to}, ctx) do
+    {start, finish} = trimmed(ctx.text, from, to)
+    line = binary_part(ctx.text, from, to - from)
+
+    if matches?(line, ctx.set.names_own), do: [], else: [{start, finish, :plain}]
+  end
+
+  defp continued(newline, ctx, span) do
+    case next_line_at(newline, ctx) do
+      nil ->
+        span_list(span)
+
+      {from, to} ->
+        {start, finish} = trimmed(ctx.text, from, to)
+
+        cond do
+          start == finish ->
+            span_list(span)
+
+          String.ends_with?(binary_part(ctx.text, start, finish - start), ",") ->
+            continued(to, ctx, widen(span, start, finish))
+
+          true ->
+            span_list(widen(span, start, finish))
+        end
+    end
+  end
+
+  defp span_list(nil), do: []
+  defp span_list({from, to}), do: [{from, to, :plain}]
+
+  # The line after the newline at `newline`, as `{from, to}`, where `to`
+  # is its own newline or the end of the text.
+  defp next_line_at(newline, ctx) do
+    if newline >= byte_size(ctx.text),
+      do: nil,
+      else: {newline + 1, line_end(ctx, newline + 1)}
+  end
+
+  defp trimmed(text, from, to) do
+    start = skip_blank(text, from, to)
+    {start, start + trim_trailing(text, start, to - start, [?\s, ?\t, ?\r])}
+  end
+
+  defp skip_blank(text, at, to) when at < to do
+    if :binary.at(text, at) in [?\s, ?\t], do: skip_blank(text, at + 1, to), else: at
+  end
+
+  defp skip_blank(_text, at, _to), do: at
+
+  defp indent(text, from), do: skip_blank(text, from, byte_size(text)) - from
+
+  # The positions of the text's newlines, for the rules that look at whole
+  # lines, or nil when no rule that runs does.
+  defp newlines(text, rules) do
+    if Enum.any?(rules, &lines?/1) do
+      text |> :binary.matches("\n") |> Enum.map(&elem(&1, 0)) |> List.to_tuple()
+    end
+  end
+
+  defp lines?(%Rule{extend: extend}) when extend != nil, do: true
+  defp lines?(%Rule{allowlists: lists}), do: Enum.any?(lists, &(&1.target == :line))
+
+  # Where the line holding byte `at` begins, and the newline that ends it
+  # (or the end of the text).
+  defp line_start(%{newlines: newlines}, at) do
+    case last_before(newlines, at, 0, tuple_size(newlines)) do
+      nil -> 0
+      index -> elem(newlines, index) + 1
+    end
+  end
+
+  defp line_end(%{newlines: newlines, text: text}, at) do
+    case first_from(newlines, at, 0, tuple_size(newlines)) do
+      nil -> byte_size(text)
+      index -> elem(newlines, index)
+    end
+  end
+
+  # The index of the last newline before `at`, by binary search.
+  defp last_before(newlines, at, low, high) when low < high do
+    middle = div(low + high, 2)
+
+    if elem(newlines, middle) < at,
+      do: last_before(newlines, at, middle + 1, high),
+      else: last_before(newlines, at, low, middle)
+  end
+
+  defp last_before(_newlines, _at, 0, _high), do: nil
+  defp last_before(_newlines, _at, low, _high), do: low - 1
+
+  # The index of the first newline at or after `at`.
+  defp first_from(newlines, at, low, high) when low < high do
+    middle = div(low + high, 2)
+
+    if elem(newlines, middle) >= at,
+      do: first_from(newlines, at, low, middle),
+      else: first_from(newlines, at, middle + 1, high)
+  end
+
+  defp first_from(newlines, _at, low, _high) when low < tuple_size(newlines), do: low
+  defp first_from(_newlines, _at, _low, _high), do: nil
+
+  ## Replacing
+
+  defp merge(spans) do
+    spans
+    |> Enum.sort()
+    |> Enum.reduce([], fn
+      {from, to, marker}, [{first, last, kept} | rest] when from <= last ->
+        [{first, max(to, last), if(marker == :key, do: :key, else: kept)} | rest]
+
+      span, acc ->
+        [span | acc]
+    end)
+    |> Enum.reverse()
+  end
+
+  defp replace(text, []), do: text
+
+  defp replace(text, spans) do
+    {parts, at} =
+      Enum.reduce(spans, {[], 0}, fn {from, to, marker}, {parts, at} ->
+        {[marker(marker), binary_part(text, at, from - at) | parts], to}
+      end)
+
+    [binary_part(text, at, byte_size(text) - at) | parts]
+    |> Enum.reverse()
+    |> IO.iodata_to_binary()
+  end
+
+  defp marker(:key), do: @key_marker
+  defp marker(_plain), do: @marker
+
+  defp valid(text) do
+    if String.valid?(text), do: text, else: String.replace_invalid(text)
+  end
+end
