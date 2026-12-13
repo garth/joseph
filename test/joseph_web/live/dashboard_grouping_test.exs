@@ -22,6 +22,9 @@ defmodule JosephWeb.DashboardGroupingTest do
         {:ok, _} = Sessions.set_status(session.id, "starting")
         {:ok, _} = Sessions.set_status(session.id, "running")
 
+      :queued ->
+        :ok
+
       :paused ->
         {:ok, _} = Sessions.set_status(session.id, "starting")
         {:ok, _} = Sessions.set_status(session.id, "running")
@@ -117,7 +120,8 @@ defmodule JosephWeb.DashboardGroupingTest do
            ]
   end
 
-  test "groups run across the pages, and the notice says which page waits", %{conn: conn} do
+  test "groups run across the pages, and the pager says which way a paused task is",
+       %{conn: conn} do
     Preferences.put_task_order(:status)
     # Twenty-one active tasks are newer than the one that waits.
     for n <- 1..21, do: task("busy #{n}", :active, 5 + n)
@@ -125,15 +129,38 @@ defmodule JosephWeb.DashboardGroupingTest do
 
     {:ok, view, _html} = live(conn, ~p"/")
     refute has_element?(view, "#task-#{waiting.id}")
-    assert has_element?(view, "#tasks-group-active")
+    assert has_element?(view, "h3#tasks-group-active")
     refute has_element?(view, "#tasks-group-paused")
-    assert has_element?(view, "#tasks-waiting-title", "1 task needs you, on page 2")
+    assert has_element?(view, ~s|a#tasks-next[data-tone="paused"]|)
 
-    view |> element("a#tasks-waiting-go") |> render_click()
+    view |> element("a#tasks-next") |> render_click()
     assert_patch(view, ~p"/?page=2")
-    assert listed(view) |> Enum.take(2) == ["tasks-group-active", listed(view) |> Enum.at(1)]
     assert has_element?(view, "h3#tasks-group-paused")
     assert has_element?(view, "#task-#{waiting.id}")
+    # Page 1 holds only running tasks.
+    assert has_element?(view, ~s|a#tasks-previous[data-tone="running"]|)
+  end
+
+  test "queued tasks have a group of their own, between active and paused", %{conn: conn} do
+    t = mixed()
+    q = task("q", :queued, 25)
+    Preferences.put_task_order(:status)
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    assert listed(view) == [
+             "tasks-group-active",
+             t.a2.id,
+             t.a1.id,
+             "tasks-group-queued",
+             q.id,
+             "tasks-group-paused",
+             t.p1.id,
+             "tasks-group-finished",
+             t.f2.id,
+             t.f1.id
+           ]
+
+    assert has_element?(view, "h3#tasks-group-queued", "Queued")
   end
 
   test "Sessions orders and ranks by group" do
@@ -147,5 +174,13 @@ defmodule JosephWeb.DashboardGroupingTest do
 
     assert Sessions.count_sessions(order: :grouped, newer_than: Sessions.get_session(t.f2.id)) ==
              3
+
+    q = task("q", :queued, 25)
+
+    assert Sessions.list_sessions(order: :grouped) |> Enum.map(& &1.id) ==
+             [t.a2.id, t.a1.id, q.id, t.p1.id, t.f2.id, t.f1.id]
+
+    assert Enum.map(Sessions.list_sessions(order: :grouped), &Sessions.group/1) ==
+             [:active, :active, :queued, :paused, :finished, :finished]
   end
 end

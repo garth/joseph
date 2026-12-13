@@ -273,6 +273,21 @@ defmodule Joseph.SessionsTest do
                List.last(Sessions.list_events(session.id))
     end
 
+    test "a session whose agent cannot be stopped is not cancelled, and says so" do
+      Joseph.Harness.Fake.observe()
+      session = create_session(%{harness: "claude-code"})
+      Joseph.Harness.Fake.fail([:stop])
+
+      assert {:error, {:harness_not_stopped, :fake_failure}} = Sessions.cancel(session.id)
+      assert Sessions.get_session(session.id).status == "queued"
+      assert "harness_stop_failed" in types(session.id)
+
+      # The next try that stops it cancels the session.
+      Joseph.Harness.Fake.fail([])
+      assert {:ok, %Session{status: "cancelled"}} = Sessions.cancel(session.id)
+      assert List.last(types(session.id)) == "status_changed"
+    end
+
     test "a completed session cannot be cancelled" do
       session = idle_session()
       {:ok, _} = Sessions.set_status(session.id, "completed")
