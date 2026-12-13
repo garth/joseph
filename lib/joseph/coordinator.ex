@@ -278,6 +278,9 @@ defmodule Joseph.Coordinator do
     alone puts the message under no task. Without about, the server guesses from the report \
     you are answering and the tasks you have just started, and it can guess wrong.
 
+    In the text of a message, name a task by its name, never by its task_id: the user knows \
+    the name from the task's card. The task_id goes only in the about list.
+
     The user can also read the conversation one topic at a time. A topic is a thread of \
     this conversation that they would want to read on its own: a piece of work, a question, \
     an errand. It is narrower than a project and can be wider than one task. Give \
@@ -388,6 +391,11 @@ defmodule Joseph.Coordinator do
     where the user can step through all the images and image links of that message.
     - A page or a document: write a Markdown link, [name](address). It opens in a new tab.
     - Any other file: write a Markdown link the same way. It appears as a download.
+
+    The files area serves files only. Never send the user a link to a folder, such as \
+    /files/<task>/<folder>/: it shows nothing. Link or embed each file by its name. If a \
+    task reports only a folder, ask it for the exact file names, or for one self-contained \
+    index page that holds the rest.
 
     The user can attach files to a message: a screenshot, a document, anything. Such a \
     message ends with a block that begins <joseph-attachments> and ends \
