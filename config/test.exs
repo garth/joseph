@@ -64,6 +64,9 @@ config :joseph, :push_req_options, plug: {Req.Test, Joseph.Push}
 config :joseph, :password_iterations, 1_000
 config :joseph, :workspaces, sweep_interval: nil
 
+# Tests mask the history themselves, with Joseph.History.Masks.sweep/1.
+config :joseph, :history_masker, false
+
 # Most tests expect an archive to remove the files at once, as it did
 # before the grace period, and to have done so when archive/2 returns. The
 # tests of the grace period choose their own number of days, and nothing
@@ -80,6 +83,9 @@ config :joseph, :schedules, poll_interval: nil, tick: nil
 
 # Tests check widgets for stale data themselves (Joseph.Widgets.Stale.check/1).
 config :joseph, :widget_stale_check, nil
+config :joseph, :topic_settle_check, nil
+# Tests guess at topics themselves (Joseph.Topics.Classifier.run/2).
+config :joseph, :topic_classifier, "off"
 
 # Tests take server status samples themselves.
 config :joseph, :server_status, interval: nil

@@ -455,7 +455,7 @@ defmodule Joseph.Tasks do
     case Harness.screen(task) do
       {:ok, %{text: text} = screen} ->
         {text, _full} =
-          text |> Joseph.Transcript.redact() |> Joseph.Transcript.shorten(@screen_chars)
+          text |> Joseph.Secrets.masked() |> Joseph.Transcript.shorten(@screen_chars)
 
         %{screen: %{text: text, state: screen[:state]}, screen_unavailable: nil}
 
@@ -546,12 +546,33 @@ defmodule Joseph.Tasks do
   `Joseph.Reactions.options/1`). The event holds them as `reactions`, and
   a list that is not valid is refused with `{:error, message}` and
   nothing is recorded.
+
+  `topics` names the topics the message is filed under, one to
+  `Joseph.Topics.max_per_message/0` of them. Left out, they are worked out
+  (`Joseph.Topics.for_notify/3`), so every message has at least one. The
+  event holds them as `topics`, and the user messages the message answers
+  as `answers`, which are filed under the same topics. A name that is not
+  allowed is refused with `{:error, message}` and nothing is recorded.
   """
-  def notify_user(%Session{kind: "coordinator"} = caller, message, about \\ nil, reactions \\ nil)
+  def notify_user(
+        %Session{kind: "coordinator"} = caller,
+        message,
+        about \\ nil,
+        reactions \\ nil,
+        topics \\ nil
+      )
       when is_binary(message) do
-    with {:ok, options} <- Joseph.Reactions.options(reactions) do
-      %{projects: projects, tasks: tasks} = Projects.tags(caller, about)
-      payload = %{message: message, projects: projects, tasks: tasks}
+    with {:ok, options} <- Joseph.Reactions.options(reactions),
+         %{projects: projects, tasks: tasks} = Projects.tags(caller, about),
+         {:ok, topics, answers} <- Joseph.Topics.for_notify(caller, topics, tasks) do
+      payload = %{
+        message: message,
+        projects: projects,
+        tasks: tasks,
+        topics: topics,
+        answers: answers
+      }
+
       payload = if options == [], do: payload, else: Map.put(payload, :reactions, options)
 
       Sessions.append_event(caller.id, %{

@@ -67,6 +67,16 @@ yet), and photographs them alone in the overlay, light and dark, on a desktop
 and a phone, as `widgets-images-*`. It fails if a picture does not load or
 runs past its card. Those pictures are not in the README either.
 
+`run.sh topics` photographs the topic picker open, the conversation
+filtered by a topic and the drift prompt (a message sent under one topic
+that names another, which the word match guesses at), light and dark, on a
+desktop, a phone and a 320-pixel phone, as `topics-*`. It gives Joseph's
+session a mock terminal, since sending a message fails a session with no
+agent. It fails if the open list does not put the focus on
+the chosen topic, Escape does not give it back to the button, an option is
+under 44 pixels tall on a phone, or the header overflows at 320 pixels.
+Those pictures are not in the README.
+
 Some names run checks and not only photographs: `run.sh toggle` taps the
 header's widgets and usage buttons on a desktop and a phone and fails if an
 open panel does not close and stay closed, and `run.sh layout` puts one

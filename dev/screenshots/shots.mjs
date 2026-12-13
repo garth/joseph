@@ -57,7 +57,7 @@ const phone = {
 };
 
 async function shot(name, path, opts = {}, act) {
-  if (only && only !== name && !(only === 'paging' && name.startsWith('paging-')) && !(only === 'pager' && name.startsWith('pager-'))) return;
+  if (only && only !== name && !(['paging', 'topics', 'pager'].includes(only) && name.startsWith(`${only}-`))) return;
   const context = await browser.newContext({
     storageState,
     timezoneId: 'Europe/London',
@@ -733,6 +733,75 @@ if (only === 'pager') {
         await page.locator('#tasks-pager').screenshot({ path: join(RAW_DIR, `pager-close-${tag}-${scheme}.png`) });
       });
     }
+  }
+}
+
+// The topic picker beside the Joseph icon, open, and the conversation
+// filtered by one topic, in both themes on a desktop and a phone. Taken
+// only when asked for (run.sh topics). Fails if an option is under 44
+// pixels tall on a phone, if the list does not take the focus when it
+// opens or give it back on Escape, or if the header overflows at 320
+// pixels.
+if (only === 'topics') {
+  const wide = { viewport: { width: 1440, height: 1000 } };
+  const openPicker = async page => {
+    await page.locator('#topic-picker-toggle').click();
+    await page.locator('#topic-picker-panel.flex').waitFor({ timeout: 5000 });
+    await page.waitForTimeout(400);
+    const chosen = await page.evaluate(() =>
+      document.activeElement?.matches('#topic-picker [role=option][aria-selected=true]'));
+    if (!chosen) throw new Error('The open list did not put the focus on the chosen option');
+  };
+  const choose = async page => {
+    await openPicker(page);
+    await page.locator('#topic-picker [role=option]', { hasText: 'Pricing page' }).click();
+    await page.waitForURL(url => url.search.includes('topic='));
+    await page.waitForTimeout(800);
+  };
+  const escape = async page => {
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(200);
+    const focused = await page.evaluate(() => document.activeElement?.id);
+    if (focused !== 'topic-picker-toggle') throw new Error(`Escape left the focus on ${focused}`);
+  };
+  const tall = async page => {
+    const sizes = await page.evaluate(() =>
+      [...document.querySelectorAll('#topic-picker [role=option]')].map(el => el.offsetHeight));
+    if (sizes.some(h => h < 44)) throw new Error('Topic options under 44px: ' + JSON.stringify(sizes));
+  };
+  for (const scheme of ['light', 'dark']) {
+    await shot(`topics-open-desktop-${scheme}`, '/', { ...wide, scheme }, openPicker);
+    await shot(`topics-filtered-desktop-${scheme}`, '/', { ...wide, scheme }, async page => {
+      await choose(page);
+      await openPicker(page);
+      await escape(page);
+      await page.locator('#messages').focus();
+    });
+    await shot(`topics-open-phone-${scheme}`, '/', { ...phone, scheme }, async page => {
+      await openPicker(page);
+      await tall(page);
+    });
+    await shot(`topics-filtered-phone-${scheme}`, '/', { ...phone, scheme }, choose);
+    // The drift prompt: a message sent under Pricing page that names
+    // another topic, which the word match (the isolated server has no
+    // local model) guesses at a moment later.
+    const drift = async page => {
+      await choose(page);
+      await page.locator('#message-body').fill('How is the recipes merge going?');
+      await page.locator('#message-send').click();
+      await page.locator('#topic-drift').waitFor({ timeout: 8000 });
+      await page.waitForTimeout(600);
+    };
+    await shot(`topics-drift-desktop-${scheme}`, '/', { ...wide, scheme }, drift);
+    await shot(`topics-drift-phone-${scheme}`, '/', { ...phone, scheme }, drift);
+    await shot(`topics-filtered-320-${scheme}`, '/', { ...phone, viewport: { width: 320, height: 640 }, scheme }, async page => {
+      await choose(page);
+      const overflow = await page.evaluate(() => {
+        const bar = document.getElementById('app-bar');
+        return bar.scrollWidth - bar.clientWidth;
+      });
+      if (overflow > 0) throw new Error(`The header overflows by ${overflow}px at 320px`);
+    });
   }
 }
 

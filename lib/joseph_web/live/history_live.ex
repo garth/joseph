@@ -110,7 +110,7 @@ defmodule JosephWeb.HistoryLive do
   end
 
   defp search(socket, query, scope) do
-    case History.search(query, limit: 50, conversation: scope) do
+    case History.search(query, limit: 50, conversation: scope, raw: true) do
       {:error, :not_found} ->
         socket
         |> put_flash(:error, "There is no conversation #{scope}.")
