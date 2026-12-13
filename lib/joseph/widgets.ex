@@ -14,8 +14,13 @@ defmodule Joseph.Widgets do
   that the server keeps, and a summary of which, as data, Joseph is given
   at launch (`index_for_prompt/0`). Every write goes through
   `Joseph.Vault` under the folder's lock, so it is atomic and one at a
-  time. A deleted widget moves to `.deleted/<id>-<time>/`, from where
-  `restore/2` brings back the latest. At most `max_deleted` copies are
+  time, and the files one write changes are changed together
+  (`Joseph.Vault.commit/2`), after every size is checked, so a write that
+  fails part way leaves them all as they were. Every file is read through
+  `Joseph.VerifiedFile`: never through a link or a second name, never
+  more than its limit, and within a time limit. A deleted widget moves
+  to `.deleted/<id>-<time>/`, from where `restore/2` brings back the
+  latest. At most `max_deleted` copies are
   kept, and each delete removes the oldest beyond that. They do not count
   towards `max_total_bytes`, which is for the widgets in use.
 
@@ -27,8 +32,23 @@ defmodule Joseph.Widgets do
 
   Pictures for `image` nodes are `<id>/images/<name>`, described in
   `data.json`, and set with `set_data/3` and `append_data/4`'s `:images`
-  (`Joseph.Widgets.Images`). Their bytes count towards the widget's size
-  limits, and `image/2` gives one to the web app.
+  (`Joseph.Widgets.Images`). Their count is checked from the names before
+  any is read, and their bytes count towards the widget's size limits as
+  they are read. `image_meta/2` and `image_bytes/3` give one to the web
+  app.
+
+  Anything else in a widget's folder counts towards its limits too. A
+  write that is not a dry run first puts right what a crash part way
+  through a write, or a copy that could not be removed, left there
+  (`Joseph.Vault.sweep/2`), before it reads the widget, so such a
+  leftover never stands in the way of the write. The pictures `data.json`
+  does not describe and the series files of series the spec does not
+  declare are removed with the write's own changes, so a write refused
+  or failing part way loses none of them.
+
+  Reads are made within time limits, and those made while the folder's
+  lock is held for one write share one budget, so that no write holds
+  the lock for long; pictures are read before the lock is taken.
 
   The folder is read when asked; nothing polls it yet. A widget whose
   files fail the checks is listed with its problems and no spec.
@@ -66,6 +86,7 @@ defmodule Joseph.Widgets do
   alias Joseph.Preferences.Preference
   alias Joseph.Repo
   alias Joseph.Vault
+  alias Joseph.VerifiedFile
   alias Joseph.Widgets.{Images, Layout, Spec, Widget}
 
   require Logger
@@ -94,6 +115,17 @@ defmodule Joseph.Widgets do
     max_deleted: 20,
     write_interval: 1
   ]
+
+  # Reads are made within a time budget (`within/2`): one file, opened
+  # and read; all the files of one widget; and every read made while the
+  # widgets' lock is held for one write, so that a write never holds the
+  # lock long enough to keep another, such as Joseph's own inside
+  # `Joseph.Sessions.while_open/2` (15 seconds), from its turn. Pictures
+  # are read before the lock is taken, within `@images_timeout`.
+  @read_timeout 2_000
+  @widget_read_budget 3_000
+  @locked_read_budget 4_000
+  @deadline {__MODULE__, :read_deadline}
 
   @doc "The limits in force: `config :joseph, :widgets` over the defaults."
   def limits, do: Keyword.merge(@defaults, Application.get_env(:joseph, :widgets) || [])
@@ -138,7 +170,14 @@ defmodule Joseph.Widgets do
   they were made. Each carries the user's `width` and `hidden`. A widget
   whose files cannot be read has `spec: nil` and its `problems`.
   """
-  def list, do: Layout.place(layout(), Enum.map(heads_by_age(), &load_files/1))
+  def list do
+    widgets =
+      Enum.map(heads_by_age(), fn head ->
+        within(@widget_read_budget, fn -> load_files(head) end)
+      end)
+
+    Layout.place(layout(), widgets)
+  end
 
   @doc """
   `widgets`, as `list/0` gave them, put in the user's order again after a
@@ -178,8 +217,7 @@ defmodule Joseph.Widgets do
   show in the order they were made.
   """
   def layout do
-    with {:ok, path} <- Vault.resolve(:widgets, @layout),
-         {:ok, text} <- read_text(path, @max_layout_bytes),
+    with {:ok, text} <- read_text([@layout], @max_layout_bytes),
          {:ok, layout} <- Layout.parse(text) do
       layout
     else
@@ -200,25 +238,41 @@ defmodule Joseph.Widgets do
     end
   end
 
-  defp read(id), do: id |> read_head() |> load_files()
+  # `series: false` leaves the series out, for a reader that needs only
+  # the spec and the data. All of one widget's files are read within
+  # `@widget_read_budget` (and within what is left of the lock's budget
+  # when the lock is held), so a file that holds the reader up costs it no
+  # more than that.
+  defp read(id, opts \\ []) do
+    within(@widget_read_budget, fn -> id |> read_head() |> load_files(opts) end)
+  end
 
   # A widget's `widget.md` alone. One whose spec fails the checks has
-  # `spec: nil`, its problems, and what its front matter still says of it.
+  # `spec: nil`, its problems, `spec_problem` saying why and what its
+  # front matter still says of it, without any string that holds a
+  # secret (`Joseph.Widgets.Widget.put_head/2`). One that cannot be read
+  # at all (a link, a second name, too big, not UTF-8) has
+  # `spec_problem: :unreadable` and nothing more, and is never repaired:
+  # what it holds is unknown.
   defp read_head(id) do
     with {:ok, folder} <- Vault.resolve(:widgets, id),
          {:ok, %File.Stat{type: :directory}} <- File.lstat(folder) do
-      case read_text(Path.join(folder, "widget.md"), limit(:max_spec_bytes)) do
+      case read_text([id, "widget.md"], limit(:max_spec_bytes)) do
         {:ok, text} ->
-          case Widget.parse(id, text, limits()) do
+          case Widget.read(id, text, limits()) do
             {:ok, widget} -> widget
-            {:error, problems} -> Widget.put_head(%Widget{id: id, problems: problems}, text)
+            {:error, broken} -> broken
           end
 
         {:error, :enoent} ->
           nil
 
         {:error, reason} ->
-          %Widget{id: id, problems: [%{path: "widget.md", message: reason}]}
+          %Widget{
+            id: id,
+            spec_problem: :unreadable,
+            problems: [%{path: "widget.md", message: reason}]
+          }
       end
     else
       _ -> nil
@@ -226,16 +280,22 @@ defmodule Joseph.Widgets do
   end
 
   # The data, series and images of a widget whose spec has been read.
-  defp load_files(%Widget{spec: %{}} = widget),
-    do: widget |> read_data() |> read_series() |> read_images()
+  defp load_files(widget, opts \\ [])
 
-  defp load_files(other), do: other
+  defp load_files(%Widget{spec: %{}} = widget, opts) do
+    widget
+    |> read_data()
+    |> then(&if(opts[:series] == false, do: &1, else: read_series(&1)))
+    |> read_images()
+  end
+
+  defp load_files(other, _opts), do: other
 
   # A data.json that is there but cannot be read (too big, not UTF-8, not
-  # a JSON object, a link) is named and marked, so that no write replaces
-  # the values it holds with only those the write gives.
+  # a JSON object, a link, a second name) is named and marked, so that no
+  # write replaces the values it holds with only those the write gives.
   defp read_data(widget) do
-    case read_file(widget.id, "data.json", limit(:max_data_bytes)) do
+    case read_text([widget.id, "data.json"], limit(:max_data_bytes)) do
       {:ok, text} ->
         Widget.put_data(widget, text)
 
@@ -251,18 +311,9 @@ defmodule Joseph.Widgets do
     end
   end
 
-  # A file in a widget's folder, with every folder on the way checked for
-  # links as `Vault.resolve/2` does, not only the file.
-  defp read_file(id, relative, max) do
-    case Vault.resolve(:widgets, id <> "/" <> relative) do
-      {:ok, path} -> read_text(path, max)
-      {:error, _} -> {:error, "the path passes through a link, and links are not followed"}
-    end
-  end
-
   defp read_series(widget) do
     Enum.reduce(widget.spec["data"]["series"], widget, fn {name, _about}, widget ->
-      case read_file(widget.id, "series/#{name}.csv", limit(:max_series_bytes)) do
+      case read_text([widget.id, "series", name <> ".csv"], limit(:max_series_bytes)) do
         {:ok, text} ->
           Widget.put_series(widget, name, text)
 
@@ -279,14 +330,18 @@ defmodule Joseph.Widgets do
     end)
   end
 
-  # An image data.json describes must be there, a regular file of the
-  # size described; one that is not is left out and named.
+  # An image data.json describes must be there, a regular file with one
+  # name of the size described (a second name that is `Joseph.Vault`'s own
+  # copy, kept for a moment while a write replaces the file, is allowed);
+  # one that is not is left out and named. Its bytes are checked when it
+  # is served (`image_bytes/3`).
   defp read_images(widget) do
     Enum.reduce(widget.images, widget, fn {name, meta}, widget ->
       bytes = meta["bytes"]
 
-      with {:ok, path} <- Vault.resolve(:widgets, "#{widget.id}/images/#{name}"),
-           {:ok, %File.Stat{type: :regular, size: ^bytes}} <- File.lstat(path) do
+      with {:ok, path} <- Vault.resolve(:widgets, image_path(widget.id, name)),
+           {:ok, %File.Stat{type: :regular, size: ^bytes} = stat} <- File.lstat(path),
+           true <- VerifiedFile.one_name?(path, stat, backup: true) do
         widget
       else
         _ ->
@@ -302,54 +357,151 @@ defmodule Joseph.Widgets do
   end
 
   @doc """
-  The image `name` of the widget `id`, for the web app: `{:ok, bytes,
-  meta}`, with the type and size told again from the bytes, or `:error`.
-  Only an image that `data.json` describes is given, and never through a
-  link.
+  The description of the image `name` of the widget `id` in its
+  `data.json`, for the web app: `{:ok, meta}` or `:error`. Only an image
+  of a widget whose files pass the checks is described.
   """
-  def image(id, name) do
+  def image_meta(id, name) do
     with true <- Spec.id?(id) and Images.name?(name),
-         {:ok, %Widget{spec: %{}} = widget} <- get(id),
-         %{} = meta <- widget.images[name],
-         {:ok, path} <- Vault.resolve(:widgets, "#{id}/images/#{name}"),
-         {:ok, %File.Stat{type: :regular}} <- File.lstat(path),
-         {:ok, bytes} <- File.read(path),
-         {:ok, checked} <- Images.check(name, bytes, limits()) do
-      {:ok, bytes, Map.merge(meta, checked)}
+         %Widget{spec: %{}} = widget <- read(id, series: false),
+         %{} = meta <- widget.images[name] do
+      {:ok, meta}
     else
       _ -> :error
     end
   end
 
-  # A link is refused, as everywhere in the vault.
-  defp read_text(path, max) do
-    case File.lstat(path) do
-      {:ok, %File.Stat{type: :regular, size: size}} when size > max ->
+  @doc """
+  The image `name` of the widget `id`, for the web app: `{:ok, bytes,
+  meta}`, or `:error`. Only an image that `data.json` describes is given,
+  read as `image_bytes/3` reads it.
+  """
+  def image(id, name) do
+    with {:ok, meta} <- image_meta(id, name),
+         {:ok, bytes} <- image_bytes(id, name, meta) do
+      {:ok, bytes, meta}
+    end
+  end
+
+  @doc """
+  The bytes of the image `name` of the widget `id` that `meta`, from
+  `image_meta/2`, describes: `{:ok, bytes}` or `:error`. The file is opened
+  by `Joseph.VerifiedFile`, so never through a link or a second name, and
+  never more than the bytes described are read. What is read must be what
+  `data.json` describes, to the SHA-256, and its type and size are told
+  again from the bytes.
+  """
+  def image_bytes(id, name, %{} = meta) do
+    max = min(meta["bytes"], limit(:max_image_bytes))
+
+    with true <- Spec.id?(id) and Images.name?(name),
+         {:ok, bytes} <-
+           VerifiedFile.read_whole(dir(), [id, "images", name], max,
+             timeout: @read_timeout,
+             backup: true
+           ),
+         true <- byte_size(bytes) == meta["bytes"],
+         true <- Images.digest(bytes) == meta["sha256"],
+         {:ok, checked} <- Images.check(name, bytes, limits()),
+         true <- Map.take(checked, ~w(type width height)) == Map.take(meta, ~w(type width height)) do
+      {:ok, bytes}
+    else
+      _ -> :error
+    end
+  end
+
+  # The text of the file at `segments` in the widgets folder, opened by
+  # `Joseph.VerifiedFile` and never more than `max` bytes read, within
+  # `@read_timeout` and what is left of the reader's budget (`within/2`).
+  # A link, or a file with a second name, is refused, as everywhere in the
+  # vault; a second name that is the vault's own copy, which
+  # `Joseph.Vault.commit/2` keeps for a moment while it replaces a file,
+  # is not a second name.
+  defp read_text(segments, max) do
+    timeout = min(@read_timeout, time_left())
+
+    result =
+      if timeout <= 0,
+        do: {:error, :timeout},
+        else: VerifiedFile.read_whole(dir(), segments, max, timeout: timeout, backup: true)
+
+    case result do
+      {:ok, text} ->
+        if String.valid?(text), do: {:ok, text}, else: {:error, "the file is not UTF-8 text"}
+
+      {:error, {:too_large, size}} when is_integer(size) ->
         {:error, "the file is #{size} bytes, over the limit of #{max}"}
 
-      {:ok, %File.Stat{type: :regular}} ->
-        case File.read(path) do
-          {:ok, text} ->
-            if String.valid?(text), do: {:ok, text}, else: {:error, "the file is not UTF-8 text"}
+      {:error, {:too_large, nil}} ->
+        {:error, "the file is over the limit of #{max} bytes"}
 
-          {:error, :enoent} ->
-            {:error, :enoent}
+      {:error, :not_found} ->
+        refused(segments)
 
-          {:error, reason} ->
-            {:error, "the file cannot be read: #{:file.format_error(reason)}"}
-        end
+      {:error, :timeout} ->
+        {:error, "the file could not be read in time"}
 
-      {:ok, %File.Stat{type: :symlink}} ->
-        {:error, "the file is a link, and links are not followed"}
-
-      {:ok, _other} ->
-        {:error, "it is not a file"}
-
-      {:error, :enoent} ->
-        {:error, :enoent}
-
-      {:error, reason} ->
+      {:error, reason} when is_atom(reason) ->
         {:error, "the file cannot be read: #{:file.format_error(reason)}"}
+
+      {:error, _reason} ->
+        {:error, "the file cannot be read"}
+    end
+  end
+
+  # Why a file was not opened, for the message: a folder on the way, or
+  # the file itself, that is a link, a second name, or not a file.
+  defp refused(segments) do
+    {folders, [name]} = Enum.split(segments, -1)
+    root = dir()
+    on_the_way = Enum.scan(folders, root, &Path.join(&2, &1))
+
+    if Enum.any?([root | on_the_way], &match?({:ok, %File.Stat{type: :symlink}}, File.lstat(&1))) do
+      {:error, "the path passes through a link, and links are not followed"}
+    else
+      path = Path.join([root | folders] ++ [name])
+
+      case File.lstat(path) do
+        {:error, :enoent} ->
+          {:error, :enoent}
+
+        {:ok, %File.Stat{type: :symlink}} ->
+          {:error, "the file is a link, and links are not followed"}
+
+        {:ok, %File.Stat{type: :regular} = stat} ->
+          if VerifiedFile.one_name?(path, stat, backup: true),
+            do: {:error, "the file cannot be opened"},
+            else: {:error, "the file has more than one name"}
+
+        {:ok, _other} ->
+          {:error, "it is not a file"}
+
+        {:error, reason} ->
+          {:error, "the file cannot be read: #{:file.format_error(reason)}"}
+      end
+    end
+  end
+
+  # Reading within a time budget -------------------------------------------
+
+  # Runs `fun` with a deadline for the reads it makes `budget` from now,
+  # or the one already set when that comes first.
+  defp within(budget, fun) do
+    previous = Process.get(@deadline)
+    deadline = System.monotonic_time(:millisecond) + budget
+    Process.put(@deadline, if(previous, do: min(previous, deadline), else: deadline))
+
+    try do
+      fun.()
+    after
+      if previous, do: Process.put(@deadline, previous), else: Process.delete(@deadline)
+    end
+  end
+
+  defp time_left do
+    case Process.get(@deadline) do
+      nil -> @read_timeout
+      deadline -> deadline - System.monotonic_time(:millisecond)
     end
   end
 
@@ -398,12 +550,17 @@ defmodule Joseph.Widgets do
 
             with :ok <- check_rate([deleted_at], opts),
                  {:ok, widget} <- check_spec_size(widget),
-                 :ok <- check_sizes(widget, []) do
+                 :ok <- check_data_size(widget),
+                 :ok <- check_sizes(widget, [], 0) do
               if opts[:dry_run] do
                 {:ok, widget}
               else
-                with {:ok, widget} <- write_spec(widget),
-                     {:ok, widget} <- write_data(widget) do
+                with :ok <-
+                       commit([
+                         {id <> "/data.json", Widget.data_file(widget)},
+                         {id <> "/widget.md", Widget.to_file(widget)}
+                       ]) do
+                  write_index()
                   changed(widget, opts)
                 end
               end
@@ -438,13 +595,23 @@ defmodule Joseph.Widgets do
          :ok <- check_notes(opts[:notes]),
          :ok <- check_secret(spec, opts[:notes]) do
       locked(fn ->
-        with {:ok, widget} <- get(id),
-             :ok <- check_identity(widget, opts),
-             :ok <- check_rate(written_at(widget), opts),
-             :ok <- check_version(widget, opts[:version]),
+        sweep(id, opts)
+
+        with {:ok, before} <- get(id),
+             :ok <- check_repairable(before),
+             :ok <- check_identity(before, opts),
+             :ok <- check_rate(written_at(before), opts),
+             :ok <- check_version(before, opts[:version]),
              {:ok, widget, values, gone, dropped?} <-
-               keep_data(widget, spec, opts[:drop_data] == true),
+               keep_data(before, spec, opts[:drop_data] == true),
              :ok <- if(dropped?, do: check_data(widget), else: :ok) do
+          # What a crash or a failed removal left, found from the widget as
+          # it was: the series files its old spec does not declare and the
+          # pictures data.json does not describe. A widget being repaired
+          # has no old spec, so its series files are left to the new one,
+          # which keeps those it declares and drops the rest (`gone`).
+          strays = strays(before)
+
           widget = %{
             widget
             | spec: spec,
@@ -458,16 +625,26 @@ defmodule Joseph.Widgets do
               series: Map.drop(widget.series, gone)
           }
 
+          gone_paths = Enum.map(gone, &series_path(id, &1))
+
+          extra =
+            extra(id, own_files(before) ++ own_files(widget) ++ gone_paths ++ strays)
+
           # Everything is checked before anything is written, and the
-          # series the spec drops are removed last, so a write refused for
-          # a limit loses nothing.
+          # files are changed together (`commit/1`), the series the spec
+          # drops and the strays removed with them, so a write refused or
+          # failing part way loses nothing.
           with {:ok, widget} <- check_spec_size(widget),
                :ok <- check_data_size(widget),
-               :ok <- check_sizes(widget, []),
+               :ok <- check_sizes(widget, [], extra),
                :ok <- if(opts[:dry_run], do: :dry_run, else: :ok),
-               {:ok, widget} <- write_spec(widget),
-               {:ok, widget} <- if(dropped?, do: write_data(widget), else: {:ok, widget}),
-               :ok <- remove_series_files(widget.id, gone) do
+               :ok <-
+                 commit(
+                   Enum.map(Enum.uniq(gone_paths ++ strays), &{&1, :delete}) ++
+                     if(dropped?, do: [{id <> "/data.json", Widget.data_file(widget)}], else: []) ++
+                     [{id <> "/widget.md", Widget.to_file(widget)}]
+                 ) do
+            write_index()
             changed(widget, opts)
           else
             :dry_run -> {:ok, widget}
@@ -509,48 +686,75 @@ defmodule Joseph.Widgets do
     error = opts[:error]
 
     with :ok <- check_error(error),
-         :ok <- check_secret_values(values, error) do
+         :ok <- check_secret_values(values, error),
+         {:ok, {wanted, problems}} <- image_plan(opts[:images]) do
+      # The pictures are read before the lock is taken, so that reading
+      # them never holds up another write; what they take is held to the
+      # widget's room under the lock. What the read found is given only
+      # after the checks that come first.
+      pictures = read_pictures(id, wanted, problems, opts)
+
       locked(fn ->
-        with {:ok, widget} <- get_good(id),
-             :ok <- check_data(widget),
-             :ok <- check_identity(widget, opts),
-             :ok <- only_if(widget, opts),
-             :ok <- check_rate(written_at(widget), opts),
-             {:ok, values} <- check_values(values || %{}, widget),
-             {:ok, points} <- check_points(series, widget),
-             {:ok, images} <- check_images(opts[:images], opts[:image_scope] || :any),
-             {:ok, manifest} <- image_manifest(widget, images) do
+        sweep(id, opts)
+
+        with {:ok, before} <- get_good(id),
+             :ok <- check_data(before),
+             :ok <- check_identity(before, opts),
+             :ok <- only_if(before, opts),
+             :ok <- check_rate(written_at(before), opts),
+             {:ok, values} <- check_values(values || %{}, before),
+             {:ok, points} <- check_points(series, before),
+             :ok <- check_image_count(before, wanted),
+             {:ok, images} <- pictures do
           merged =
-            widget.values
+            before.values
             |> Map.merge(values)
             |> Map.reject(fn {_name, value} -> is_nil(value) end)
 
           changed_series =
             Map.new(points, fn {name, new} ->
-              {name, if(mode == :append, do: Spec.tidy(widget.series[name] ++ new), else: new)}
+              {name, if(mode == :append, do: Spec.tidy(before.series[name] ++ new), else: new)}
             end)
 
+          names = Map.keys(changed_series)
+          strays = strays(before)
+          extra = extra(id, own_files(before) ++ strays)
+
+          # Without the images named, which take the room the rest leaves.
           widget = %{
-            widget
+            before
             | values: merged,
-              series: Map.merge(widget.series, changed_series),
-              images: manifest,
+              series: Map.merge(before.series, changed_series),
+              images: Map.drop(before.images, Enum.map(wanted, &elem(&1, 0))),
               updated_at: now,
               updated_by: opts[:by],
               error: error
           }
 
-          with :ok <- check_sizes(widget, Map.keys(changed_series)),
-               :ok <- check_data_size(widget),
-               :ok <- if(opts[:dry_run], do: :dry_run, else: :ok),
-               :ok <- write_series(widget, Map.keys(changed_series)),
-               :ok <- write_images(widget, images),
-               {:ok, widget} <- write_data(widget) do
-            remove_images(widget, images)
-            changed(widget, opts)
-          else
-            :dry_run -> {:ok, widget}
-            error -> error
+          with :ok <- check_room(widget, images, extra) do
+            widget = %{
+              widget
+              | images:
+                  Map.merge(widget.images, Map.new(for {n, {meta, _}} <- images, do: {n, meta}))
+            }
+
+            with :ok <- check_sizes(widget, names, extra),
+                 :ok <- check_data_size(widget),
+                 :ok <- if(opts[:dry_run], do: :dry_run, else: :ok),
+                 :ok <-
+                   commit(
+                     Enum.map(strays, &{&1, :delete}) ++
+                       series_changes(widget, names) ++
+                       Enum.map(images, fn
+                         {name, nil} -> {image_path(id, name), :delete}
+                         {name, {_meta, bytes}} -> {image_path(id, name), bytes}
+                       end) ++ [{id <> "/data.json", Widget.data_file(widget)}]
+                   ) do
+              changed(widget, opts)
+            else
+              :dry_run -> {:ok, widget}
+              error -> error
+            end
           end
         end
       end)
@@ -583,6 +787,8 @@ defmodule Joseph.Widgets do
     do: {:error, {:invalid_data, [%{path: "/values", message: "expected a list of names"}]}}
 
   defp remove_locked(id, names, series, now, opts) do
+    sweep(id, opts)
+
     with {:ok, widget} <- get_good(id),
          :ok <- check_data(widget),
          :ok <- check_identity(widget, opts),
@@ -597,6 +803,10 @@ defmodule Joseph.Widgets do
           Map.put(acc, name, Enum.reject(points, &inside?(&1, from, to)))
         end)
 
+      strays = strays(widget)
+      extra = extra(id, own_files(widget) ++ strays)
+      names = Map.keys(changed_series)
+
       widget = %{
         widget
         | values: Map.drop(widget.values, Map.keys(values)),
@@ -605,13 +815,20 @@ defmodule Joseph.Widgets do
           updated_by: opts[:by]
       }
 
-      if opts[:dry_run] do
-        {:ok, widget}
+      # Every size is checked before anything is written.
+      with :ok <- check_sizes(widget, names, extra),
+           :ok <- check_data_size(widget),
+           :ok <- if(opts[:dry_run], do: :dry_run, else: :ok),
+           :ok <-
+             commit(
+               Enum.map(strays, &{&1, :delete}) ++
+                 series_changes(widget, names) ++
+                 [{id <> "/data.json", Widget.data_file(widget)}]
+             ) do
+        changed(widget, opts)
       else
-        with :ok <- write_series(widget, Map.keys(changed_series)),
-             {:ok, widget} <- write_data(widget) do
-          changed(widget, opts)
-        end
+        :dry_run -> {:ok, widget}
+        error -> error
       end
     end
   end
@@ -682,93 +899,299 @@ defmodule Joseph.Widgets do
   defp bound(text, zone) when is_binary(text), do: Spec.instant(text, zone) || :error
   defp bound(_other, _zone), do: :error
 
-  # Each image given, read and checked: {name, {meta, bytes}}, or {name,
-  # nil} for one to remove. Every problem is reported, with its path.
-  defp check_images(nil, _scope), do: {:ok, []}
-  defp check_images(images, _scope) when images == %{}, do: {:ok, []}
+  # The images a write names, as `{images, problems}`: `[{name, source}]`
+  # in order of name, with `nil` for one to remove, and the problems of
+  # those whose name or source is not of the right form, which are left
+  # out and reported with what reading the rest finds. Nothing is read
+  # here, but a source that looks like a secret refuses the write, since
+  # a request keeps its sources.
+  defp image_plan(nil), do: {:ok, {[], []}}
+  defp image_plan(images) when images == %{}, do: {:ok, {[], []}}
 
-  defp check_images(%{} = images, scope) do
+  defp image_plan(%{} = images) do
     limits = limits()
 
-    {checked, problems} =
+    {good, problems} =
       images
       |> Enum.sort_by(&elem(&1, 0))
-      |> Enum.reduce({[], []}, fn {name, source}, {checked, problems} ->
-        path = "/images/#{name}"
-
-        result =
-          cond do
-            not Images.name?(name) ->
-              Images.check(name, "", limits)
-
-            is_nil(source) ->
-              {:ok, nil}
-
-            true ->
-              with {:ok, bytes} <- image_bytes(source, scope, limits),
-                   {:ok, meta} <- Images.check(name, bytes, limits),
-                   do: {:ok, {meta, bytes}}
-          end
-
-        case result do
-          {:ok, item} -> {[{name, item} | checked], problems}
-          {:error, text} -> {checked, [%{path: path, message: text} | problems]}
+      |> Enum.reduce({[], []}, fn {name, source}, {good, problems} ->
+        case image_problem(name, source, limits) do
+          nil -> {[{name, source} | good], problems}
+          message -> {good, [%{path: "/images/#{name}", message: message} | problems]}
         end
       end)
 
-    if problems == [],
-      do: {:ok, Enum.reverse(checked)},
-      else: {:error, {:invalid_data, Enum.reverse(problems)}}
+    sources = for {_name, source} <- images, is_binary(source), do: source
+
+    if check_secret(sources) == :ok,
+      do: {:ok, {Enum.reverse(good), Enum.reverse(problems)}},
+      else: {:error, :secret}
   end
 
-  defp check_images(_images, _scope),
+  defp image_plan(_images),
     do:
       {:error,
        {:invalid_data,
         [%{path: "/images", message: "expected an object of image name to a file's address"}]}}
 
-  defp image_bytes({:bytes, bytes}, _scope, _limits) when is_binary(bytes), do: {:ok, bytes}
-  defp image_bytes(source, scope, limits), do: Images.read_source(source, scope, limits)
+  defp image_problem(name, source, limits) do
+    cond do
+      not Images.name?(name) ->
+        {:error, text} = Images.check(name, "", limits)
+        text
 
-  defp image_manifest(widget, images) do
-    manifest =
-      Enum.reduce(images, widget.images, fn
-        {name, nil}, acc -> Map.delete(acc, name)
-        {name, {meta, _bytes}}, acc -> Map.put(acc, name, meta)
-      end)
+      is_nil(source) or is_binary(source) or match?({:bytes, b} when is_binary(b), source) ->
+        nil
+
+      true ->
+        "expected the address of a file in a files area, such as /files/<task id>/chart.png"
+    end
+  end
+
+  # How many images the widget would hold, counted from the names alone,
+  # before any is read, so that no number of names pointing at one file
+  # gets them all read.
+  defp check_image_count(widget, wanted) do
+    {removed, set} = Enum.split_with(wanted, fn {_name, source} -> is_nil(source) end)
+
+    names =
+      widget.images
+      |> Map.keys()
+      |> MapSet.new()
+      |> MapSet.difference(MapSet.new(removed, &elem(&1, 0)))
+      |> MapSet.union(MapSet.new(set, &elem(&1, 0)))
 
     max = limit(:max_images)
 
-    if map_size(manifest) > max,
+    if MapSet.size(names) > max,
       do:
         {:error,
          {:limit,
-          "#{widget.id} would hold #{map_size(manifest)} images of #{max} allowed; " <>
+          "#{widget.id} would hold #{MapSet.size(names)} images of #{max} allowed; " <>
             "remove one with null first"}},
-      else: {:ok, manifest}
+      else: :ok
   end
 
-  defp write_images(widget, images) do
-    Enum.reduce_while(images, :ok, fn
-      {_name, nil}, :ok ->
-        {:cont, :ok}
+  @images_timeout 4_000
 
-      {name, {_meta, bytes}}, :ok ->
-        case Vault.write(:widgets, "#{widget.id}/images/#{name}", bytes) do
-          {:ok, _path} -> {:cont, :ok}
-          error -> {:halt, error}
-        end
-    end)
+  # Each image named, read and checked, as `{name, {meta, bytes}}`, or
+  # `{name, nil}` for one to remove. They are read before the widgets'
+  # lock is taken, so the widget's own room is not known yet: the bytes
+  # are held to what any widget may hold (its own limit and every
+  # widget's together), counted as they are read, so a read stops at the
+  # first that cannot fit, and `check_room/3` holds them to the widget's
+  # room under the lock. Every read is done within `@images_timeout` in
+  # all, and no more names are read than a widget may hold. With
+  # `:image_pins`, an image's bytes must have the SHA-256 pinned for its
+  # name. Every other problem is reported, with its path.
+  defp read_pictures(_id, [], [], _opts), do: {:ok, []}
+
+  defp read_pictures(id, wanted, problems, opts) do
+    limits = limits()
+    scope = opts[:image_scope] || :any
+    pins = opts[:image_pins] || %{}
+    deadline = System.monotonic_time(:millisecond) + @images_timeout
+    room = min(limit(:max_widget_bytes), limit(:max_total_bytes))
+    count = Enum.count(wanted, fn {_name, source} -> source != nil end)
+
+    if count > limit(:max_images) do
+      {:error,
+       {:limit,
+        "#{id} would hold #{count} images of #{limit(:max_images)} allowed; " <>
+          "remove one with null first"}}
+    else
+      wanted
+      |> Enum.reduce_while({[], Enum.reverse(problems), room}, fn
+        {name, nil}, {done, problems, room} ->
+          {:cont, {[{name, nil} | done], problems, room}}
+
+        {name, source}, {done, problems, room} ->
+          left = deadline - System.monotonic_time(:millisecond)
+          path = "/images/#{name}"
+
+          result =
+            cond do
+              left <= 0 -> {:error, :late}
+              room <= 0 -> {:error, :no_room}
+              true -> image_source(source, scope, limits, max: room, timeout: left)
+            end
+
+          with {:ok, bytes} <- result,
+               {:ok, meta} <- Images.check(name, bytes, limits),
+               :ok <- pinned(meta, pins[name]) do
+            {:cont, {[{name, {meta, bytes}} | done], problems, room - byte_size(bytes)}}
+          else
+            {:error, :no_room} ->
+              {:halt, {:error, {:limit, no_room(id)}}}
+
+            {:error, :late} ->
+              {:halt, {:error, {:limit, "the pictures could not all be read in time"}}}
+
+            {:error, text} ->
+              {:cont, {done, [%{path: path, message: text} | problems], room}}
+          end
+      end)
+      |> case do
+        {:error, _} = error -> error
+        {done, [], _room} -> {:ok, Enum.reverse(done)}
+        {_done, problems, _room} -> {:error, {:invalid_data, Enum.sort_by(problems, & &1.path)}}
+      end
+    end
   end
 
-  # After data.json no longer names them.
-  defp remove_images(widget, images) do
-    for {name, nil} <- images,
-        {:ok, path} <- [Vault.resolve(:widgets, "#{widget.id}/images/#{name}")] do
-      File.rm(path)
+  # The pictures read must fit the room the widget has left without them.
+  defp check_room(widget, images, extra) do
+    taken = Enum.sum(for {_name, {_meta, bytes}} <- images, do: byte_size(bytes))
+
+    if taken > 0 and taken > room(widget, extra),
+      do: {:error, {:limit, no_room(widget.id)}},
+      else: :ok
+  end
+
+  defp image_source({:bytes, bytes}, _scope, _limits, opts) do
+    if byte_size(bytes) > opts[:max], do: {:error, :no_room}, else: {:ok, bytes}
+  end
+
+  defp image_source(source, scope, limits, opts) do
+    case Images.read_source(source, scope, limits, opts) do
+      {:error, :no_room} -> {:error, :no_room}
+      other -> other
+    end
+  end
+
+  defp pinned(_meta, nil), do: :ok
+  defp pinned(%{"sha256" => pin}, pin), do: :ok
+
+  defp pinned(_meta, _pin),
+    do:
+      {:error,
+       "the file has changed since the request was made; ask the task to send the request again"}
+
+  # The bytes the images being read may take: what the widget's own limit
+  # and the limit on every widget together leave after the rest of it.
+  defp room(widget, extra) do
+    rest = widget_bytes(widget) + extra
+
+    min(
+      limit(:max_widget_bytes) - rest,
+      limit(:max_total_bytes) - live_bytes(widget.id) - rest
+    )
+  end
+
+  defp no_room(id),
+    do:
+      "#{id} would be over its limit of #{bytes(limit(:max_widget_bytes))}, or the " <>
+        "widgets over theirs of #{bytes(limit(:max_total_bytes))}, with these pictures; " <>
+        "send fewer or smaller ones"
+
+  defp image_path(id, name), do: "#{id}/images/#{name}"
+  defp series_path(id, name), do: "#{id}/series/#{name}.csv"
+
+  # The series files a write changes: an emptied series' file is removed.
+  defp series_changes(widget, names) do
+    for name <- names do
+      case widget.series[name] do
+        [] -> {series_path(widget.id, name), :delete}
+        points -> {series_path(widget.id, name), Widget.series_file(points)}
+      end
+    end
+  end
+
+  # The files of a widget changed together (`Joseph.Vault.commit/2`).
+  defp commit(changes) do
+    case Vault.commit(:widgets, changes) do
+      :ok -> :ok
+      {:error, {:file, path, reason}} -> {:error, {:file, Path.relative_to(path, dir()), reason}}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # What a crash part way through `Joseph.Vault.commit/2`, or a copy it
+  # could not remove, leaves in a widget's folder (`Joseph.Vault.sweep/2`)
+  # goes before a write that is not a dry run reads the widget, so such a
+  # leftover never stands in the way of the write.
+  defp sweep(id, opts) do
+    if Spec.id?(id) and opts[:dry_run] != true do
+      Vault.sweep(:widgets, [id, id <> "/series", id <> "/images"])
     end
 
     :ok
+  end
+
+  # The files in a widget's folder that a crash or a failed removal left
+  # and that no write accounts for, as paths in the widgets folder: the
+  # series files of series its spec does not declare, and the pictures
+  # data.json does not describe. A picture counts only when data.json was
+  # read whole, and a series file only when the spec was: while either
+  # cannot be read, its files all stay. A write removes them together with
+  # its own changes, so a write refused or failing part way loses none.
+  defp strays(%Widget{id: id} = widget) do
+    series =
+      case widget.spec do
+        %{} = spec ->
+          declared = spec["data"]["series"]
+
+          for name <- files_in(id, "series"),
+              not (String.ends_with?(name, ".csv") and
+                     Map.has_key?(declared, Path.rootname(name, ".csv"))),
+              do: "#{id}/series/#{name}"
+
+        nil ->
+          []
+      end
+
+    images =
+      case widget.described_images do
+        names when is_list(names) ->
+          for name <- files_in(id, "images"), name not in names, do: image_path(id, name)
+
+        :unknown ->
+          []
+      end
+
+    series ++ images
+  end
+
+  # The names of the regular files in a folder of a widget's, but the
+  # vault's own leftovers, which `sweep/2` sees to.
+  defp files_in(id, sub) do
+    with {:ok, folder} <- Vault.resolve(:widgets, id <> "/" <> sub),
+         {:ok, names} <- File.ls(folder) do
+      for name <- names,
+          not Vault.leftover?(name),
+          match?({:ok, %File.Stat{type: :regular}}, File.lstat(Path.join(folder, name))),
+          do: name
+    else
+      _ -> []
+    end
+  end
+
+  # The files a widget holds, as paths in the widgets folder.
+  defp own_files(%Widget{id: id} = widget) do
+    [id <> "/widget.md", id <> "/data.json"] ++
+      Enum.map(Map.keys(widget.series), &series_path(id, &1)) ++
+      Enum.map(Map.keys(widget.images), &image_path(id, &1))
+  end
+
+  # What a widget's folder holds besides the files a write accounts for
+  # (`accounted`, paths in the widgets folder: the widget's own files and
+  # those the write removes), which counts towards its limits: a file put
+  # there by hand, or one that could not be swept.
+  defp extra(id, accounted) do
+    root = dir()
+
+    counted =
+      accounted
+      |> Enum.uniq()
+      |> Enum.map(fn relative ->
+        case File.lstat(Path.join(root, relative)) do
+          {:ok, %File.Stat{type: :regular, size: size}} -> size
+          _ -> 0
+        end
+      end)
+      |> Enum.sum()
+
+    max(du(Path.join(root, id)) - counted, 0)
   end
 
   defp check_points(series, widget) do
@@ -785,8 +1208,8 @@ defmodule Joseph.Widgets do
 
   # Each series changed must fit its own limit, the widget its limit, and
   # every widget in use together theirs. The sizes are those the files
-  # will have.
-  defp check_sizes(widget, names) do
+  # will have, with `extra`, what else the widget's folder holds.
+  defp check_sizes(widget, names, extra) do
     series_max = limit(:max_series_bytes)
 
     too_big =
@@ -799,12 +1222,7 @@ defmodule Joseph.Widgets do
               "remove old points or replace it with fewer"
       end)
 
-    size =
-      byte_size(Widget.to_file(widget)) + byte_size(Widget.data_file(widget)) +
-        Enum.sum(
-          Enum.map(widget.series, fn {_name, points} -> byte_size(Widget.series_file(points)) end)
-        ) + Enum.sum(Enum.map(widget.images, fn {_name, meta} -> meta["bytes"] end))
-
+    size = widget_bytes(widget) + extra
     total = live_bytes(widget.id) + size
 
     cond do
@@ -822,6 +1240,16 @@ defmodule Joseph.Widgets do
       true ->
         :ok
     end
+  end
+
+  # The bytes a widget's own files will take.
+  defp widget_bytes(widget) do
+    byte_size(Widget.to_file(widget)) + byte_size(Widget.data_file(widget)) +
+      Enum.sum(
+        Enum.map(widget.series, fn {_name, points} ->
+          if points == [], do: 0, else: byte_size(Widget.series_file(points))
+        end)
+      ) + Enum.sum(Enum.map(widget.images, fn {_name, meta} -> meta["bytes"] end))
   end
 
   # The bytes the widgets in use take, but `except`: every file in the
@@ -875,42 +1303,6 @@ defmodule Joseph.Widgets do
   defp bytes(n) when n < 1024, do: "#{n} bytes"
   defp bytes(n) when n < 1024 * 1024, do: "#{Float.round(n / 1024, 1)} KB"
   defp bytes(n), do: "#{Float.round(n / 1024 / 1024, 1)} MB"
-
-  defp write_series(widget, names) do
-    Enum.reduce_while(names, :ok, fn name, :ok ->
-      result =
-        case widget.series[name] do
-          [] ->
-            remove_series_file(widget.id, name)
-
-          points ->
-            Vault.write(:widgets, "#{widget.id}/series/#{name}.csv", Widget.series_file(points))
-        end
-
-      case result do
-        {:error, _} = error -> {:halt, error}
-        _ -> {:cont, :ok}
-      end
-    end)
-  end
-
-  defp remove_series_files(id, names) do
-    Enum.reduce_while(names, :ok, fn name, :ok ->
-      case remove_series_file(id, name) do
-        {:error, _} = error -> {:halt, error}
-        _ -> {:cont, :ok}
-      end
-    end)
-  end
-
-  defp remove_series_file(id, name) do
-    with {:ok, path} <- Vault.resolve(:widgets, "#{id}/series/#{name}.csv") do
-      case File.rm(path) do
-        {:error, :enoent} -> :ok
-        other -> other
-      end
-    end
-  end
 
   @doc """
   Moves a widget to `.deleted/<id>-<time>/`. Returns `{:ok, where}`, the
@@ -1004,10 +1396,17 @@ defmodule Joseph.Widgets do
                  {:ok, to} <- Vault.resolve(:widgets, id),
                  :ok <- check_total(id, du(from)),
                  :ok <- File.rename(from, to) do
+              sweep(id, opts)
+
               case get_good(id) do
                 {:ok, widget} ->
                   widget = %{widget | version: widget.version + 1, modified: now}
-                  with {:ok, widget} <- write_spec(widget), do: changed(widget, opts)
+
+                  with {:ok, widget} <- check_spec_size(widget),
+                       :ok <- commit([{id <> "/widget.md", Widget.to_file(widget)}]) do
+                    write_index()
+                    changed(widget, opts)
+                  end
 
                 # A copy whose files no longer pass is back all the same,
                 # and shows with its problems.
@@ -1097,8 +1496,8 @@ defmodule Joseph.Widgets do
   end
 
   defp deleted_title(id, where) do
-    with {:ok, folder} <- Vault.resolve(:widgets, where),
-         {:ok, text} <- read_text(Path.join(folder, "widget.md"), limit(:max_spec_bytes)),
+    with {:ok, _folder} <- Vault.resolve(:widgets, where),
+         {:ok, text} <- read_text(Path.split(where) ++ ["widget.md"], limit(:max_spec_bytes)),
          {:ok, widget} <- Widget.parse(id, text, limits()) do
       widget.spec["title"]
     else
@@ -1138,26 +1537,31 @@ defmodule Joseph.Widgets do
   def arrange(changes, opts \\ []) when is_list(changes) do
     now = now(opts)
 
-    locked(fn ->
-      live = live_ids()
+    # The widgets are read again after the lock is let go, so that their
+    # reads never hold it.
+    arranged =
+      locked(fn ->
+        live = live_ids()
 
-      result =
-        Enum.reduce_while(changes, {:ok, layout()}, fn change, {:ok, layout} ->
-          case Layout.arrange(layout, live, change) do
-            {:ok, layout} -> {:cont, {:ok, layout}}
-            error -> {:halt, error}
-          end
-        end)
+        result =
+          Enum.reduce_while(changes, {:ok, layout()}, fn change, {:ok, layout} ->
+            case Layout.arrange(layout, live, change) do
+              {:ok, layout} -> {:cont, {:ok, layout}}
+              error -> {:halt, error}
+            end
+          end)
 
-      with {:ok, layout} <- result,
-           {:ok, _layout} <- write_layout(%{layout | updated_at: now, updated_by: opts[:by]}) do
-        write_index()
-        if opts[:by] not in [nil, "user"], do: put_mark("widgets.changed_at", mark_at(opts))
-        broadcast(:widgets_arranged)
-        if opts[:by] not in [nil, "user"], do: broadcast({:widget_marks, marks()})
-        {:ok, list()}
-      end
-    end)
+        with {:ok, layout} <- result,
+             {:ok, _layout} <- write_layout(%{layout | updated_at: now, updated_by: opts[:by]}) do
+          write_index()
+          if opts[:by] not in [nil, "user"], do: put_mark("widgets.changed_at", mark_at(opts))
+          broadcast(:widgets_arranged)
+          if opts[:by] not in [nil, "user"], do: broadcast({:widget_marks, marks()})
+          :ok
+        end
+      end)
+
+    with :ok <- arranged, do: {:ok, list()}
   end
 
   # The layout keeps entries for widgets there are and for deleted ones
@@ -1166,8 +1570,7 @@ defmodule Joseph.Widgets do
     keep = MapSet.new(live_ids() ++ Enum.map(deleted_names(), &elem(&1, 0)))
     layout = Layout.prune(layout, &MapSet.member?(keep, &1))
 
-    with {:ok, _path} <- Vault.write(:widgets, @layout, Layout.encode(layout)),
-         do: {:ok, layout}
+    with :ok <- commit([{@layout, Layout.encode(layout)}]), do: {:ok, layout}
   end
 
   # A deleted widget keeps its place and width in the layout, but comes
@@ -1183,34 +1586,41 @@ defmodule Joseph.Widgets do
             entry -> entry
           end)
 
-        Vault.write(:widgets, @layout, Layout.encode(%{layout | entries: entries}))
+        commit([{@layout, Layout.encode(%{layout | entries: entries})}])
 
       _ ->
         :ok
     end
   end
 
-  defp locked(fun), do: Vault.locked(:widgets, fun)
+  # The reads made while the lock is held share `@locked_read_budget`.
+  defp locked(fun), do: Vault.locked(:widgets, fn -> within(@locked_read_budget, fun) end)
 
   defp get_good(id) do
-    case get(id) do
-      {:ok, %Widget{spec: nil, problems: problems}} -> {:error, {:broken, id, problems}}
-      other -> other
+    with {:ok, widget} <- get(id),
+         :ok <- check_repairable(widget) do
+      case widget do
+        %Widget{spec: nil, problems: problems} -> {:error, {:broken, id, problems}}
+        widget -> {:ok, widget}
+      end
     end
   end
+
+  # A `widget.md` that cannot be read at all (a link, a second name, too
+  # big, not UTF-8) is not a spec that fails the checks: what it holds is
+  # unknown, so it is neither repaired, which would start its version and
+  # identity again, nor written over.
+  defp check_repairable(%Widget{spec_problem: :unreadable, id: id, problems: problems}) do
+    problem = Enum.find_value(problems, &(&1.path == "widget.md" && &1.message))
+    {:error, {:unreadable_spec, id, problem || "it cannot be read"}}
+  end
+
+  defp check_repairable(_widget), do: :ok
 
   defp count do
     case File.ls(dir()) do
       {:ok, names} -> Enum.count(names, &Spec.id?/1)
       _ -> 0
-    end
-  end
-
-  defp write_spec(%Widget{} = widget) do
-    with {:ok, widget} <- check_spec_size(widget),
-         {:ok, _path} <- Vault.write(:widgets, widget.id <> "/widget.md", Widget.to_file(widget)) do
-      write_index()
-      {:ok, widget}
     end
   end
 
@@ -1222,13 +1632,6 @@ defmodule Joseph.Widgets do
       do:
         {:error, {:limit, "widget.md of #{widget.id} would be #{size} bytes of #{max} allowed"}},
       else: {:ok, widget}
-  end
-
-  defp write_data(%Widget{} = widget) do
-    with :ok <- check_data_size(widget),
-         {:ok, _path} <-
-           Vault.write(:widgets, widget.id <> "/data.json", Widget.data_file(widget)),
-         do: {:ok, widget}
   end
 
   defp check_data_size(%Widget{} = widget) do
@@ -1311,9 +1714,12 @@ defmodule Joseph.Widgets do
   end
 
   defp check_values(values, widget) do
-    case Spec.validate_values(values, widget.spec["data"]["values"]) do
-      {:ok, values} -> {:ok, values}
+    with {:ok, values} <- Spec.validate_values(values, widget.spec["data"]["values"]),
+         [] <- Spec.check_bound_lines(values, widget.spec) do
+      {:ok, values}
+    else
       {:error, problems} -> {:error, {:invalid_data, problems}}
+      problems when is_list(problems) -> {:error, {:invalid_data, problems}}
     end
   end
 
@@ -1378,7 +1784,7 @@ defmodule Joseph.Widgets do
   # holds that the new spec does not declare, or not with that type, and a
   # series file it does not declare, are what would be lost.
   defp repair_data(widget, spec, drop?) do
-    fixed = load_files(%{widget | spec: spec, problems: []})
+    fixed = load_files(%{widget | spec: spec, spec_problem: nil, problems: []})
     lost_values = stored_values(widget.id) -- Map.keys(fixed.values)
     gone = series_files(widget.id) -- Map.keys(spec["data"]["series"])
     lost_series = Enum.filter(gone, &series_points?(widget.id, &1))
@@ -1394,7 +1800,7 @@ defmodule Joseph.Widgets do
 
   # The names of the values data.json holds, whatever spec declares them.
   defp stored_values(id) do
-    with {:ok, text} <- read_file(id, "data.json", limit(:max_data_bytes)),
+    with {:ok, text} <- read_text([id, "data.json"], limit(:max_data_bytes)),
          {:ok, %{"values" => %{} = values}} <- Jason.decode(text) do
       for {name, value} <- values, value != nil, do: name
     else
@@ -1417,7 +1823,7 @@ defmodule Joseph.Widgets do
   end
 
   defp series_points?(id, name) do
-    case read_file(id, "series/#{name}.csv", limit(:max_series_bytes)) do
+    case read_text([id, "series", name <> ".csv"], limit(:max_series_bytes)) do
       {:ok, text} -> Widget.put_series(%Widget{}, name, text).series[name] != []
       {:error, :enoent} -> false
       {:error, _} -> true
@@ -1452,10 +1858,7 @@ defmodule Joseph.Widgets do
     |> check_secret()
   end
 
-  defp strings(value) when is_binary(value), do: [value]
-  defp strings(%{} = map), do: Enum.flat_map(map, fn {k, v} -> [k | strings(v)] end)
-  defp strings(list) when is_list(list), do: Enum.flat_map(list, &strings/1)
-  defp strings(_value), do: []
+  defp strings(value), do: Widget.strings(value)
 
   defp now(opts), do: (opts[:now] || DateTime.utc_now()) |> DateTime.truncate(:second)
 
@@ -1482,7 +1885,7 @@ defmodule Joseph.Widgets do
       "# Widgets\n\nOne line for each widget, in the user's order, kept by the server.\n\n" <>
         Enum.join(lines, "\n") <> if(lines == [], do: "", else: "\n")
 
-    Vault.write(:widgets, @index, text)
+    commit([{@index, text}])
   end
 
   @prompt_widgets 200

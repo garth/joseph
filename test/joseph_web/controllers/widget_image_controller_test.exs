@@ -38,26 +38,56 @@ defmodule JosephWeb.WidgetImageControllerTest do
     assert get_resp_header(conn, "etag") == [~s("#{Images.digest(png(6, 4))}")]
   end
 
-  test "an address with the current version may be kept; a changed image gets a new one",
+  test "a copy may be kept but is checked each time, even at the current address",
        %{conn: conn, meta: meta} do
     v = Images.version(meta)
     conn1 = get(conn, "/widgets/radar/images/radar.png?v=#{v}")
-    assert get_resp_header(conn1, "cache-control") == ["private, max-age=604800, immutable"]
+    assert response(conn1, 200) == png(6, 4)
+    assert get_resp_header(conn1, "cache-control") == ["private, no-cache"]
 
     {:ok, widget} = Widgets.set_data("radar", %{}, images: %{"radar.png" => {:bytes, png(7, 4)}})
-    new_v = Images.version(widget.images["radar.png"])
-    assert new_v != v
+    assert Images.version(widget.images["radar.png"]) != v
 
-    # The old address is no longer kept for long.
     old = get(conn, "/widgets/radar/images/radar.png?v=#{v}")
     assert get_resp_header(old, "cache-control") == ["private, no-cache"]
     assert response(old, 200) == png(7, 4)
   end
 
-  test "an unchanged image is answered 304 by its ETag", %{conn: conn} do
-    etag = ~s("#{Images.digest(png(6, 4))}")
-    conn = conn |> put_req_header("if-none-match", etag) |> get("/widgets/radar/images/radar.png")
-    assert response(conn, 304) == ""
+  test "an unchanged image is answered 304 by its ETag, weak, in a list or *", %{conn: conn} do
+    sha = Images.digest(png(6, 4))
+
+    for header <- [~s("#{sha}"), ~s(W/"#{sha}"), ~s("other", "#{sha}"), ~s("a",W/"#{sha}"), "*"] do
+      conn =
+        conn |> put_req_header("if-none-match", header) |> get("/widgets/radar/images/radar.png")
+
+      assert response(conn, 304) == "", header
+      assert get_resp_header(conn, "etag") == [~s("#{sha}")]
+    end
+
+    conn =
+      conn
+      |> put_req_header("if-none-match", ~s("other", W/"another"))
+      |> get("/widgets/radar/images/radar.png")
+
+    assert response(conn, 200) == png(6, 4)
+  end
+
+  test "a browser asking for image types is answered", %{conn: conn} do
+    for accept <- ["image/png", "image/*", "image/avif,image/webp,image/apng,*/*;q=0.8"] do
+      conn = conn |> put_req_header("accept", accept) |> get("/widgets/radar/images/radar.png")
+      assert response(conn, 200) == png(6, 4), accept
+    end
+  end
+
+  test "the right bytes under a second name are not served", %{conn: conn, dir: dir} do
+    path = Path.join(dir, "radar/images/radar.png")
+    other = Path.join(dir, "second-name.png")
+    File.ln!(path, other)
+
+    assert conn |> get("/widgets/radar/images/radar.png") |> response(404)
+
+    File.rm!(other)
+    assert conn |> get("/widgets/radar/images/radar.png") |> response(200)
   end
 
   test "what is not an image the widget holds is not found", %{conn: conn, dir: dir} do

@@ -14,6 +14,9 @@ defmodule Joseph.Application do
        repos: Application.fetch_env!(:joseph, :ecto_repos), skip: skip_migrations?()},
       {DNSCluster, query: Application.get_env(:joseph, :dns_cluster_query) || :ignore},
       {Phoenix.PubSub, name: Joseph.PubSub},
+      # The helpers that open files the server reads but does not trust
+      # (`Joseph.VerifiedFile`), so that no open waits in the runtime.
+      Joseph.VerifiedFile.Opener,
       JosephWeb.Presence,
       # Masks the history as it is written, so it starts before any
       # session does. Off in tests, which sweep themselves.

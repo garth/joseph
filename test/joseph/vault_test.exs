@@ -123,4 +123,72 @@ defmodule Joseph.VaultTest do
       assert {:messages, [:first_out, :second_in]} = Process.info(self(), :messages)
     end
   end
+
+  describe "commit/2" do
+    setup do
+      dir = Vault.dir(:digests)
+      File.write!(Path.join(dir, "a.md"), "old a")
+      File.write!(Path.join(dir, "b.md"), "old b")
+      %{dir: dir}
+    end
+
+    defp listing(dir), do: dir |> File.ls!() |> Enum.sort()
+
+    test "writes, replaces and removes files together", %{dir: dir} do
+      assert :ok =
+               Vault.commit(:digests, [
+                 {"a.md", "new a"},
+                 {"sub/c.md", "new c"},
+                 {"b.md", :delete},
+                 {"missing.md", :delete}
+               ])
+
+      assert File.read!(Path.join(dir, "a.md")) == "new a"
+      assert File.read!(Path.join(dir, "sub/c.md")) == "new c"
+      refute File.exists?(Path.join(dir, "b.md"))
+      assert listing(dir) == ["a.md", "sub"]
+      assert File.stat!(Path.join(dir, "a.md")).links == 1
+    end
+
+    test "puts every file back when a later change fails", %{dir: dir} do
+      File.mkdir_p!(Path.join(dir, "held.md/inside"))
+
+      assert {:error, {:file, path, _reason}} =
+               Vault.commit(:digests, [
+                 {"a.md", "new a"},
+                 {"c.md", "new c"},
+                 {"b.md", :delete},
+                 {"held.md", "cannot replace a folder"}
+               ])
+
+      assert path == Path.join(dir, "held.md")
+      assert File.read!(Path.join(dir, "a.md")) == "old a"
+      assert File.read!(Path.join(dir, "b.md")) == "old b"
+      refute File.exists?(Path.join(dir, "c.md"))
+      assert listing(dir) == ["a.md", "b.md", "held.md"]
+      assert File.stat!(Path.join(dir, "a.md")).links == 1
+    end
+
+    test "refuses a path through a link before changing anything", %{dir: dir} do
+      outside =
+        Path.join(System.tmp_dir!(), "joseph-commit-#{System.unique_integer([:positive])}")
+
+      File.mkdir_p!(outside)
+      on_exit(fn -> File.rm_rf!(outside) end)
+      File.ln_s!(outside, Path.join(dir, "out"))
+
+      assert {:error, :invalid_path} =
+               Vault.commit(:digests, [{"a.md", "new a"}, {"out/x.md", "escaped"}])
+
+      assert File.read!(Path.join(dir, "a.md")) == "old a"
+      assert File.ls!(outside) == []
+    end
+
+    test "names what it leaves beside a file" do
+      assert Vault.leftover?(".data.json.AbCd_-12.tmp")
+      assert Vault.leftover?(".radar.png.AbCd_-12.old")
+      refute Vault.leftover?("radar.png")
+      refute Vault.leftover?(".hidden")
+    end
+  end
 end

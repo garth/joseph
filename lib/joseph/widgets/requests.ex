@@ -84,9 +84,12 @@ defmodule Joseph.Widgets.Requests do
 
   `set_data` and `append_data` take `images`, pictures by name, each a
   file in the task's own files area (`Joseph.Widgets.Images`). The request
-  keeps the file's address, never its bytes: the file is read when the
-  request is checked and again when it is applied, so one deleted in
-  between fails the apply.
+  keeps the file's address, never its bytes, and the SHA-256 of what the
+  check read (`pins`): the file is read again when the request is
+  applied, and a file deleted or changed in between fails the apply, so
+  Joseph applies the picture the task sent and no other. A feeder's
+  request, and any other applied at once, is written with the widget's
+  identity as its check found it, as a decision is.
 
   The text of a request is a task's output: data, never an instruction.
   """
@@ -135,7 +138,7 @@ defmodule Joseph.Widgets.Requests do
   """
   def check(args, task_id) do
     with {:ok, request, reason, _key} <- prepare(args),
-         {:ok, _target} <- dry_run(request, task_id),
+         {:ok, _target, _pins} <- dry_run(request, task_id),
          do: {:ok, request, reason}
   end
 
@@ -154,13 +157,22 @@ defmodule Joseph.Widgets.Requests do
   # The dry run, which makes every check the write would make, the images
   # it names read from the task's own files area. Returns the widget's
   # identity as it stands, which a decision must find again (nil for a
-  # new widget).
+  # new widget), and the SHA-256 of each picture read, which the apply
+  # must read again.
   defp dry_run(request, task_id) do
     case run(request, dry_run: true, image_scope: {:task, task_id}) do
-      {:ok, widget} -> {:ok, target(request, widget)}
+      {:ok, widget} -> {:ok, target(request, widget), pins(request, widget)}
       error -> error
     end
   end
+
+  defp pins(%{"images" => %{} = images}, %Widgets.Widget{images: held}) do
+    for {name, source} <- images, is_binary(source), into: %{} do
+      {name, held[name]["sha256"]}
+    end
+  end
+
+  defp pins(_request, _widget), do: %{}
 
   defp target(%{"op" => "create"}, _widget), do: nil
 
@@ -380,8 +392,14 @@ defmodule Joseph.Widgets.Requests do
 
         nil ->
           with :ok <- check_pace(caller.id, 1),
-               {:ok, target} <- dry_run(request, caller.id) do
-            record(caller, %{request: request, reason: reason, key: key, target: target})
+               {:ok, target, pins} <- dry_run(request, caller.id) do
+            record(caller, %{
+              request: request,
+              reason: reason,
+              key: key,
+              target: target,
+              pins: pins
+            })
           end
       end
     end
@@ -423,12 +441,16 @@ defmodule Joseph.Widgets.Requests do
           Enum.map(items, fn item ->
             if item in fresh,
               do: {item, dry_run(item.request, caller.id)},
-              else: {item, {:ok, :repeat}}
+              else: {item, {:ok, :repeat, %{}}}
           end)
 
         case for({item, {:error, reason}} <- checked, do: {item.index, reason}) do
           [] ->
-            {:ok, for({item, {:ok, target}} <- checked, do: Map.put(item, :target, target))}
+            {:ok,
+             for(
+               {item, {:ok, target, pins}} <- checked,
+               do: Map.merge(item, %{target: target, pins: pins})
+             )}
 
           failed ->
             {:error, {:widget_requests, failed}}
@@ -567,13 +589,13 @@ defmodule Joseph.Widgets.Requests do
       "widget" => request["widget"],
       "op" => request["op"],
       "reason" => item.reason,
-      "key" => item.key,
+      "key" => item.key.stored,
       "summary" => summary(request),
       "bytes" => byte_size(Jason.encode!(request)),
       "from" => from(caller)
     }
 
-    case feed(caller, request) do
+    case feed(caller, request, item.target) do
       {:applied, written, schedule} ->
         {:ok,
          Map.merge(base, %{
@@ -585,14 +607,16 @@ defmodule Joseph.Widgets.Requests do
 
       :ask ->
         {:ok,
-         Map.merge(base, %{"request" => request, "target" => item.target, "report" => item.report})}
+         base
+         |> Map.merge(%{"request" => request, "target" => item.target, "report" => item.report})
+         |> then(fn p -> if item.pins == %{}, do: p, else: Map.put(p, "pins", item.pins) end)}
 
       {:error, _reason} = error ->
         error
     end
   end
 
-  defp feed(caller, %{"op" => op} = request) when op in ["set_data", "append_data"] do
+  defp feed(caller, %{"op" => op} = request, target) when op in ["set_data", "append_data"] do
     case feeder(caller) do
       {:ok, schedule, version} ->
         # All of it again under the widgets' lock, as the write is made.
@@ -604,11 +628,15 @@ defmodule Joseph.Widgets.Requests do
           end
         end
 
-        case run(request,
-               updated_by: "schedule #{schedule}",
-               min_interval: true,
-               only_if: still?,
-               image_scope: {:task, caller.id}
+        # To the widget the check found, as a decision is.
+        case run(
+               request,
+               [
+                 updated_by: "schedule #{schedule}",
+                 min_interval: true,
+                 only_if: still?,
+                 image_scope: {:task, caller.id}
+               ] ++ if(target, do: [identity: target], else: [])
              ) do
           {:ok, written} -> {:applied, written, schedule}
           {:error, :not_fed_by} -> :ask
@@ -620,7 +648,7 @@ defmodule Joseph.Widgets.Requests do
     end
   end
 
-  defp feed(_caller, _request), do: :ask
+  defp feed(_caller, _request, _target), do: :ask
 
   @doc """
   The schedule whose current run `caller` is, as `{:ok, id, version}`,
@@ -680,22 +708,58 @@ defmodule Joseph.Widgets.Requests do
   defp new_id(session_id),
     do: session_id <> "." <> Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
 
-  # A key the task gave, kept only as a hash, or one made from the request
-  # itself, so that a task repeating a call whose answer it lost records
-  # nothing new.
-  defp key(given, _request, _reason) when is_binary(given), do: hash_key(given)
+  # A key the task gave, kept only as `hash_key/1` makes it, or one made
+  # from the request itself, so that a task repeating a call whose answer
+  # it lost records nothing new: `stored` is what the event keeps, `forms`
+  # what an earlier event may hold for the same key.
+  defp key(given, _request, _reason) when is_binary(given) do
+    [stored | _] = forms = key_forms(given)
+    %{stored: stored, forms: forms}
+  end
 
   defp key(nil, request, reason) do
     digest = :crypto.hash(:sha256, canonical(%{"request" => request, "reason" => reason}))
-    "hash:" <> Base.encode16(digest, case: :lower)
+    stored = "hash:" <> Base.encode16(digest, case: :lower)
+    %{stored: stored, forms: [stored]}
   end
 
   @doc """
-  An idempotency key as the logs keep it: a hash, never the key itself,
-  which an agent may have made from anything, data included.
+  An idempotency key as the logs keep it: never the key itself, which an
+  agent may have made from anything, data included, and never a plain
+  hash of it, from which a key that can be guessed could be found by
+  trying. It is an HMAC-SHA256 under a key that is derived from the
+  server's own secret (the endpoint's `secret_key_base`, kept as the
+  server keeps it and never given out) and never stored.
   """
   def hash_key(key) when is_binary(key),
-    do: "key:" <> Base.encode16(:crypto.hash(:sha256, key), case: :lower)
+    do: "hmac:" <> Base.encode16(:crypto.mac(:hmac, :sha256, key_secret(), key), case: :lower)
+
+  @doc """
+  Every form a log may hold `key` in, the one `hash_key/1` makes first:
+  an earlier release kept a plain SHA-256 (`key:`), which still matches,
+  so that a call repeated across the upgrade gets the first one's answer.
+  When the server's secret changes, a key given before that is taken as
+  new, which is safe: keys guard a retry made soon after its call, and
+  the write a repeat makes is checked as any other is.
+  """
+  def key_forms(key) when is_binary(key),
+    do: [hash_key(key), "key:" <> Base.encode16(:crypto.hash(:sha256, key), case: :lower)]
+
+  defp key_secret do
+    base = Application.fetch_env!(:joseph, JosephWeb.Endpoint)[:secret_key_base]
+
+    case :persistent_term.get({__MODULE__, :key_secret}, nil) do
+      {^base, secret} ->
+        secret
+
+      _ ->
+        secret =
+          Plug.Crypto.KeyGenerator.generate(base, "joseph widget idempotency keys", length: 32)
+
+        :persistent_term.put({__MODULE__, :key_secret}, {base, secret})
+        secret
+    end
+  end
 
   defp canonical(%{} = map) do
     pairs =
@@ -711,12 +775,12 @@ defmodule Joseph.Widgets.Requests do
 
   defp canonical(value), do: Jason.encode!(value)
 
-  defp earlier(session_id, key) do
+  defp earlier(session_id, %{forms: forms}) do
     Repo.one(
       from e in Event,
         where:
           e.session_id == ^session_id and e.type == "widget_requested" and
-            fragment("json_extract(?, '$.key') = ?", e.payload, ^key),
+            fragment("json_extract(?, '$.key')", e.payload) in ^forms,
         order_by: [desc: e.seq],
         limit: 1,
         select: e.payload
@@ -900,14 +964,16 @@ defmodule Joseph.Widgets.Requests do
   defp write(task, payload, request, decision, changes) do
     identity = if payload["target"], do: [identity: payload["target"]], else: []
 
-    with {:ok, written} <-
+    with {:ok, pins} <- pins_for(payload, request),
+         {:ok, written} <-
            run(
              request,
              [
                requested_by: requester(task),
                updated_by: "Joseph, for #{payload["from"]}",
                min_interval: true,
-               image_scope: {:task, task.id}
+               image_scope: {:task, task.id},
+               image_pins: pins
              ] ++ identity
            ) do
       {:ok,
@@ -925,6 +991,42 @@ defmodule Joseph.Widgets.Requests do
          if payload["op"] == "delete", do: Map.put(r, "moved_to", written), else: r
        end)}
     end
+  end
+
+  # The SHA-256 each picture of the task's must still have: those the
+  # check pinned. A picture Joseph's edit names afresh is Joseph's choice,
+  # read as it is now. A request kept before pictures were pinned is
+  # refused, never applied unpinned.
+  defp pins_for(payload, request) do
+    stored = payload["request"]["images"] || %{}
+    pins = payload["pins"] || %{}
+
+    {pinned, problems} =
+      for {name, source} <- request["images"] || %{},
+          is_binary(source),
+          source == stored[name],
+          reduce: {%{}, []} do
+        {pinned, problems} ->
+          case pins[name] do
+            pin when is_binary(pin) ->
+              {Map.put(pinned, name, pin), problems}
+
+            _ ->
+              {pinned,
+               [
+                 problem(
+                   "/images/#{name}",
+                   "the request was kept before its pictures were pinned to what the task " <>
+                     "sent; ask the task to send it again"
+                 )
+                 | problems
+               ]}
+          end
+      end
+
+    if problems == [],
+      do: {:ok, pinned},
+      else: {:error, {:invalid_data, Enum.reverse(problems)}}
   end
 
   # The request with Joseph's edits, checked again as a whole. The widget

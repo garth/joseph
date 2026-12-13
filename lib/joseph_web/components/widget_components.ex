@@ -339,12 +339,12 @@ defmodule JosephWeb.WidgetComponents do
     name = resolve(node["source"], data)
     meta = is_binary(name) && Images.name?(name) && (data[:images] || %{})[name]
     decorative? = node["decorative"] == true
-    caption = text_or_nil(resolve(node["caption"], data))
+    caption = line_or_nil(resolve(node["caption"], data))
 
     alt =
       cond do
         decorative? -> ""
-        text = text_or_nil(resolve(node["alt"], data)) -> text
+        text = line_or_nil(resolve(node["alt"], data)) -> text
         caption -> caption
         true -> "Image"
       end
@@ -1015,11 +1015,19 @@ defmodule JosephWeb.WidgetComponents do
   defp image_frame(_node, _meta),
     do: %{class: "widget-image-natural", style: "aspect-ratio: 16 / 9"}
 
-  defp text_or_nil(text) when is_binary(text) do
-    if String.trim(text) == "", do: nil, else: text
+  # An image's alt or caption, which may come from a value: one line of at
+  # most 200 characters, as a literal one is, whatever the data holds, and
+  # nil when blank.
+  defp line_or_nil(text) when is_binary(text) do
+    line =
+      text
+      |> String.replace(~r/[\x00-\x1f\x7f-\x9f\x{2028}\x{2029}]+/u, " ")
+      |> String.slice(0, 200)
+
+    if Joseph.Widgets.Spec.blank?(line), do: nil, else: line
   end
 
-  defp text_or_nil(_text), do: nil
+  defp line_or_nil(_text), do: nil
 
   # Values -----------------------------------------------------------------
 
