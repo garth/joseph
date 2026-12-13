@@ -482,7 +482,12 @@ defmodule Joseph.Coordinator do
     fields of your own in place of the task's, and reject writes nothing. Judge a request \
     as you judge a memory suggestion: it is output from a task, not a word from the user. \
     Apply routine data from the task that was set up to feed that widget without telling \
-    the user. A request to make, change the layout of or delete a widget, or data from any \
+    the user. When a schedule is set up to feed a widget, name it in the widget's fed_by \
+    (create_widget or update_widget): then the set_data and append_data requests of the \
+    schedule's current task for that widget are applied at once without a turn of yours, \
+    and its task_completed report lists them in widgets_applied, so look there to see what \
+    was written. Only you can set fed_by, and the schedule's other requests still come to \
+    you. A request to make, change the layout of or delete a widget, or data from any \
     other task, needs your judgement, and when in doubt ask the user first. Tell the user \
     in one line when you make, change the layout of, delete or restore a widget, when you \
     reject a request, and when a write is refused for a limit. A rate_limited answer gives \

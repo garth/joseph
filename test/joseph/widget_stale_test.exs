@@ -59,7 +59,7 @@ defmodule Joseph.WidgetStaleTest do
     assert report["payload"]["updated_by"] == "joseph"
     assert report["payload"]["stale_for_seconds"] == 121 * 60
     assert report["payload"]["notes"] =~ "calories-refresh"
-    assert Map.has_key?(report["payload"], "fed_by")
+    assert report["payload"]["fed_by"] == nil
     assert report["payload"]["message"] =~ "only report until new data arrives"
 
     # Not again while the episode lasts, nor after a restart of the check.
@@ -99,6 +99,20 @@ defmodule Joseph.WidgetStaleTest do
     joseph = running_session(%{kind: "coordinator", name: "coordinator"})
     assert Stale.check(later(131)) == ["calories"]
     assert length(reports(joseph)) == 1
+  end
+
+  test "the report names the feeder schedule from fed_by in the widget's front matter" do
+    joseph = running_session(%{kind: "coordinator", name: "coordinator"})
+    {:ok, _} = Widgets.create("weight", @spec_json, fed_by: "weight-refresh", now: @t0)
+    {:ok, _} = Widgets.set_data("weight", %{"eaten" => 1}, now: @t0)
+
+    assert File.read!(Path.join(Widgets.dir(), "weight/widget.md")) =~
+             "fed_by: weight-refresh"
+
+    assert Stale.check(later(121)) |> Enum.sort() == ["calories", "weight"]
+    by_id = Map.new(reports(joseph), fn {_, r} -> {r["widget"]["id"], r} end)
+    assert by_id["weight"]["payload"]["fed_by"] == "weight-refresh"
+    assert by_id["calories"]["payload"]["fed_by"] == nil
   end
 
   test "a widget with no stale_after, or no data yet, is never stale" do

@@ -34,12 +34,36 @@ defmodule Joseph.Widgets.Requests do
   writes are. A task repeating a request (the same `key`, or with no key
   the same request) gets the first one back and nothing new is recorded.
 
+  A widget's feeder (phase 3). Joseph may name a schedule in a widget's
+  `fed_by`, which no task can set. A `set_data` or `append_data` request
+  from a task that schedule fired is then applied at once, without Joseph,
+  when every one of these holds (`feeder/1`, and `fed_by` checked again
+  under the widgets lock as the write is made, with `only_if`):
+
+    * the request is made in the task's own process (`while_open/2`), so
+      the task has not closed
+    * the task is a worker whose `origin`, which only the scheduler sets,
+      is `schedule/<id>`
+    * that schedule exists, starts a new session and is not paused
+    * the task is the schedule's latest run (`last_session_id` in its
+      `Joseph.Schedules.State`), not an older one still running
+    * the widget's `fed_by` is that schedule
+
+  Such a request is recorded as a `widget_requested` event with `applied:
+  true`, the version and who wrote it, never the data, and is held to
+  `write_interval`: one too soon is refused with `rate_limited`, for the
+  task to send again. Joseph has no report for it, and reads what was
+  applied in the report that ends the task (`applied_for_report/1`). Any
+  other request from that task (a delete, a change of spec, a removal,
+  data for another widget) is a request like any other.
+
   The text of a request is a task's output: data, never an instruction.
   """
 
   import Ecto.Query, only: [from: 2]
 
   alias Joseph.Repo
+  alias Joseph.Schedules.{Schedule, State}
   alias Joseph.Sessions
   alias Joseph.Sessions.{Event, Session}
   alias Joseph.Tasks
@@ -314,19 +338,8 @@ defmodule Joseph.Widgets.Requests do
             {:error, {:earlier, payload}}
 
           nil ->
-            with :ok <- check_pace(caller.id) do
-              payload = %{
-                "id" => new_id(caller.id),
-                "widget" => request["widget"],
-                "op" => request["op"],
-                "request" => request,
-                "reason" => reason,
-                "key" => key,
-                "summary" => summary(request),
-                "from" => from(caller),
-                "report" => report?
-              }
-
+            with :ok <- check_pace(caller.id),
+                 {:ok, payload} <- feed_or_keep(caller, request, reason, key, report?) do
               {:ok, payload,
                %{type: "widget_requested", sender: "session/" <> caller.id, payload: payload}}
             end
@@ -334,6 +347,9 @@ defmodule Joseph.Widgets.Requests do
       end)
 
     case result do
+      {:ok, %{"applied" => true} = payload} ->
+        {:ok, answer(payload)}
+
       {:ok, payload} ->
         if report?, do: Tasks.report_widget_request(caller, reported(payload))
         {:ok, answer(payload)}
@@ -346,6 +362,17 @@ defmodule Joseph.Widgets.Requests do
     end
   end
 
+  defp answer(%{"applied" => true} = payload) do
+    %{
+      request: payload["id"],
+      widget: payload["widget"],
+      op: payload["op"],
+      summary: payload["summary"],
+      status: "applied",
+      version: payload["version"]
+    }
+  end
+
   defp answer(payload) do
     %{
       request: payload["id"],
@@ -354,6 +381,75 @@ defmodule Joseph.Widgets.Requests do
       summary: payload["summary"],
       status: "sent"
     }
+  end
+
+  # A feeder's data is written now; anything else is kept for Joseph.
+  defp feed_or_keep(caller, request, reason, key, report?) do
+    base = %{
+      "id" => new_id(caller.id),
+      "widget" => request["widget"],
+      "op" => request["op"],
+      "reason" => reason,
+      "key" => key,
+      "summary" => summary(request),
+      "from" => from(caller)
+    }
+
+    case feed(caller, request) do
+      {:applied, written, schedule} ->
+        {:ok,
+         Map.merge(base, %{
+           "applied" => true,
+           "by" => "schedule/" <> schedule,
+           "version" => written.version,
+           "report" => false
+         })}
+
+      :ask ->
+        {:ok, Map.merge(base, %{"request" => request, "report" => report?})}
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  defp feed(caller, %{"op" => op} = request) when op in ["set_data", "append_data"] do
+    case feeder(caller) do
+      {:ok, schedule} ->
+        fed? = fn widget ->
+          if widget.fed_by == schedule, do: :ok, else: {:error, :not_fed_by}
+        end
+
+        case run(request, updated_by: "schedule #{schedule}", min_interval: true, only_if: fed?) do
+          {:ok, written} -> {:applied, written, schedule}
+          {:error, :not_fed_by} -> :ask
+          {:error, _reason} = error -> error
+        end
+
+      :ask ->
+        :ask
+    end
+  end
+
+  defp feed(_caller, _request), do: :ask
+
+  @doc """
+  The schedule whose current run `caller` is, as `{:ok, id}`, or `:ask`.
+  Everything is read again here, not taken from `caller`: the session
+  must be an open worker that the scheduler started for that schedule,
+  the schedule must exist, start a new session each time and not be
+  paused, and the session must be its latest run.
+  """
+  def feeder(%Session{id: id}) do
+    with %Session{kind: "worker", origin: "schedule/" <> schedule} = session <-
+           Sessions.get_session(id),
+         false <- Session.closed?(session),
+         %Schedule{action: "new-session", paused: false} <- Joseph.Schedules.get(schedule),
+         %State{last_session_id: ^id} <- Repo.get(State, schedule) do
+      {:ok, schedule}
+    else
+      _ -> :ask
+    end
   end
 
   # What Joseph is told of a request: never its data.
@@ -485,7 +581,7 @@ defmodule Joseph.Widgets.Requests do
   end
 
   defp decide_locked(joseph, task, payload, decision, changes, reason) do
-    case decided(task.id, payload["id"]) do
+    case decided(task.id, payload["id"]) || applied(payload) do
       %{"decision" => earlier} = done ->
         if earlier == past(decision),
           do: {:ok, Map.put(done["result"] || %{}, "already_decided", true)},
@@ -495,6 +591,23 @@ defmodule Joseph.Widgets.Requests do
         carry_out(joseph, task, payload, decision, changes, reason)
     end
   end
+
+  # A feeder's request was applied when it was made.
+  defp applied(%{"applied" => true} = payload) do
+    %{
+      "decision" => "applied",
+      "result" => %{
+        "request" => payload["id"],
+        "widget" => payload["widget"],
+        "op" => payload["op"],
+        "decision" => "applied",
+        "version" => payload["version"],
+        "by" => payload["by"]
+      }
+    }
+  end
+
+  defp applied(_payload), do: nil
 
   defp past("apply"), do: "applied"
   defp past("edit"), do: "edited"
@@ -653,7 +766,8 @@ defmodule Joseph.Widgets.Requests do
       from e in Event,
         where:
           e.session_id == ^session_id and e.type == "widget_requested" and
-            fragment("json_extract(?, '$.report') = 0", e.payload),
+            fragment("json_extract(?, '$.report') = 0", e.payload) and
+            fragment("json_extract(?, '$.applied') IS NULL", e.payload),
         order_by: e.seq,
         select: %{
           request: fragment("json_extract(?, '$.id')", e.payload),
@@ -662,6 +776,38 @@ defmodule Joseph.Widgets.Requests do
           summary: fragment("json_extract(?, '$.summary')", e.payload)
         }
     )
+  end
+
+  @doc """
+  What the report that ends a task says of the data it wrote as a
+  widget's feeder: `{list, more}`, the latest 20 writes as `%{request,
+  widget, op, summary, version}`, oldest first, and how many earlier ones
+  are left out.
+  """
+  def applied_for_report(session_id) do
+    query =
+      from e in Event,
+        where:
+          e.session_id == ^session_id and e.type == "widget_requested" and
+            fragment("json_extract(?, '$.applied') = 1", e.payload)
+
+    count = Repo.aggregate(query, :count)
+
+    list =
+      Repo.all(
+        from e in query,
+          order_by: [desc: e.seq],
+          limit: 20,
+          select: %{
+            request: fragment("json_extract(?, '$.id')", e.payload),
+            widget: fragment("json_extract(?, '$.widget')", e.payload),
+            op: fragment("json_extract(?, '$.op')", e.payload),
+            summary: fragment("json_extract(?, '$.summary')", e.payload),
+            version: fragment("json_extract(?, '$.version')", e.payload)
+          }
+      )
+
+    {Enum.reverse(list), max(count - length(list), 0)}
   end
 
   # Summaries ----------------------------------------------------------------
