@@ -273,6 +273,14 @@ defmodule Joseph.WidgetLayoutTest do
       assert Sessions.list_inputs(joseph.id) == []
     end
 
+    test "a delete report names the feeder schedule in fed_by", %{joseph: joseph} do
+      {:ok, _} = Widgets.create("fed", spec("Fed"), fed_by: "calories-refresh")
+      {:ok, _} = UserActions.delete("fed", nil)
+
+      assert [input] = Sessions.list_inputs(joseph.id)
+      assert %{"widget" => %{"fed_by" => "calories-refresh"}} = Jason.decode!(input.body)
+    end
+
     test "a delete sends Joseph one widget_deleted report, and a restore is recorded", %{
       joseph: joseph
     } do
@@ -294,6 +302,7 @@ defmodule Joseph.WidgetLayoutTest do
                "id" => "calories",
                "title" => "Calories today",
                "notes" => "Fed by the schedule calories-refresh.",
+               "fed_by" => nil,
                "moved_to" => where
              }
 
