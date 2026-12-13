@@ -193,7 +193,13 @@ defmodule Joseph.MCP.WidgetImageToolsTest do
     feeder =
       running_session(%{parent_id: c.id, name: "radar-refresh", origin: "schedule/radar-refresh"})
 
-    Repo.insert!(%State{id: "radar-refresh", last_session_id: feeder.id})
+    # As the scheduler records the run, with the version that started it.
+    Repo.insert!(%State{
+      id: "radar-refresh",
+      last_session_id: feeder.id,
+      last_session_version: Schedules.get("radar-refresh").version
+    })
+
     File.write!(Path.join(Files.dir(feeder.id), "now.png"), png(5, 5))
     on_exit(fn -> Files.remove(feeder.id) end)
 

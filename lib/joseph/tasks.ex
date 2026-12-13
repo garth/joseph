@@ -23,6 +23,8 @@ defmodule Joseph.Tasks do
   alias Joseph.Sessions.Session
   alias Joseph.Tasks.Dispatcher
   alias Joseph.Widgets.Requests
+
+  require Logger
   alias Joseph.Workspaces
   alias Joseph.Workspaces.Workspace
 
@@ -328,9 +330,15 @@ defmodule Joseph.Tasks do
   defp summary_state(%{total: t}) when t > 0, do: :done
   defp summary_state(_summary), do: :none
 
-  @doc "Fetches a task with its most recent events."
+  @doc """
+  Fetches a task with its most recent events. With `:caller`, the caller
+  must be one that may read the task (`read_log/3`'s rule): Joseph's
+  session in use, or a session it descends from. `{:error, {:not_yours,
+  :task}}` otherwise.
+  """
   def get_task(id, opts \\ []) do
-    with {:ok, task} <- fetch_task(id) do
+    with {:ok, task} <- fetch_task(id),
+         :ok <- may_get(opts[:caller], task) do
       events = Sessions.recent_events(task.id, opts[:events] || @recent_events)
       {:ok, task, events}
     end
@@ -403,6 +411,12 @@ defmodule Joseph.Tasks do
       wanted? = if is_boolean(opts[:screen]), do: opts[:screen], else: opts[:before] == nil
       {:ok, {:log, log |> Map.put(:task, task) |> Map.merge(screen(task, wanted?))}}
     end
+  end
+
+  defp may_get(nil, _task), do: :ok
+
+  defp may_get(caller, task) do
+    with {:error, :not_yours} <- may_read(caller, task), do: {:error, {:not_yours, :task}}
   end
 
   defp may_read(%Session{id: caller_id}, %Session{} = task) do
@@ -643,12 +657,15 @@ defmodule Joseph.Tasks do
     * git could not answer
 
   `summary` may carry `:widget_requests`, a list of widget requests
-  (`Joseph.Widgets.Requests.submit_all/2`). Each is checked once the
-  worktree check has passed, and one that fails refuses the completion
-  with `{:error, {:widget_requests, problems}}`, so the task can put it
-  right. Those that pass are recorded in the task's log, and the report
-  carries their ids and summaries as `:widget_requests`; a repeat of the
-  call records nothing new. The report of a failure carries them too.
+  (`Joseph.Widgets.Requests.prepare_all/2`). They are all checked once
+  the worktree check has passed, and one that fails refuses the
+  completion with `{:error, {:widget_requests, problems}}`, so the task
+  can put it right. Those that pass are recorded in the task's log in the
+  same call to its process that completes it (`commit_all/2`), so a
+  completion that is refused records none and writes no feeder's data.
+  The report carries their ids and summaries as `:widget_requests`, read
+  once the task has closed, and a repeat of the call records nothing new.
+  The report of a failure carries them too.
 
   Once that check has passed, the session server makes its own. The answer
   is `{:error, {:unread_input, inputs}}`, and the session stays as it was,
@@ -673,7 +690,7 @@ defmodule Joseph.Tasks do
 
         with {:ok, given} <- given_pr_url(summary[:pr_url]),
              {:ok, at_risk} <- check_saved(caller, workspace, summary[:unpushed_reason]),
-             {:ok, _requests} <- Requests.submit_all(caller, summary[:widget_requests]),
+             {:ok, batch} <- Requests.prepare_all(caller, summary[:widget_requests]),
              pr_url = pr_url(caller, workspace, given),
              {:ok, _session} <- record_pr_url(caller, pr_url) do
           suggestions = List.wrap(summary[:memory_suggestions])
@@ -690,9 +707,9 @@ defmodule Joseph.Tasks do
             |> Map.put(:pr_url, pr_url)
             |> flag(at_risk)
             |> suggest(workspace, suggestions)
-            |> widget_requests(caller)
 
-          with {:ok, session} <- finish(caller, "completed", "task_completed", payload, artefacts) do
+          with {:ok, session} <-
+                 finish(caller, "completed", "task_completed", payload, artefacts, batch) do
             catch_up(session, workspace, at_risk)
             {:ok, session}
           end
@@ -712,7 +729,8 @@ defmodule Joseph.Tasks do
   # report of their own, go to Joseph with the report that ends it: their
   # ids and summaries, never their data (`Joseph.Widgets.Requests`). So
   # does what it wrote as a widget's feeder, which Joseph has not been
-  # told of.
+  # told of. They are read once the task has closed, after which it can
+  # make no more.
   defp widget_requests(payload, caller) do
     payload =
       case Requests.for_report(caller.id) do
@@ -915,25 +933,38 @@ defmodule Joseph.Tasks do
   end
 
   def fail_task(%Session{} = caller, reason) do
-    finish(caller, "failed", "task_failed", widget_requests(%{reason: reason}, caller), [])
+    finish(caller, "failed", "task_failed", %{reason: reason}, [])
   end
 
   @doc """
-  Tells Joseph, or the session upstream of `session`, of a widget request
-  the task made (`Joseph.Widgets.Requests`). `payload` holds the request's
-  id and summary, never its data.
+  Tells Joseph of a widget request the task made
+  (`Joseph.Widgets.Requests`), whoever started the task, since only
+  Joseph decides them. `payload` holds the request's id and summary,
+  never its data. Returns `:ok`, or `{:error, reason}` when the report
+  could not be queued, for the task to be told.
   """
   def report_widget_request(%Session{} = session, %{request: id} = payload) do
-    notify_upstream(session, "widget_request", payload, "widget_request:#{id}")
-    :ok
+    case coordinator_other_than(session) do
+      %Session{} = joseph ->
+        case notify(joseph, session, "widget_request", payload, "widget_request:#{id}") do
+          {:ok, _input} -> :ok
+          {:error, reason} -> {:error, reason}
+        end
+
+      nil ->
+        {:error, :no_joseph}
+    end
   end
 
   @doc """
   Tells the session upstream of `session` that the server has failed it,
-  for a failure the agent could not report itself.
+  for a failure the agent could not report itself. Like every report that
+  ends a task, it carries the widget requests the task left and the data
+  it wrote as a feeder.
   """
   def report_failure(%Session{} = session, reason) do
-    notify_upstream(session, "task_failed", %{reason: reason}, "task_failed:#{session.id}")
+    payload = widget_requests(%{reason: reason}, session)
+    notify_final(session, "task_failed", payload, "task_failed:#{session.id}")
     :ok
   end
 
@@ -1065,26 +1096,60 @@ defmodule Joseph.Tasks do
     :ok
   end
 
-  defp finish(caller, status, type, payload, artefacts) do
+  defp finish(caller, status, type, payload, artefacts, batch \\ []) do
     case Sessions.get_session(caller.id) do
       # A repeated call after the session has finished writes nothing.
       %Session{status: ^status} = session -> {:ok, session}
-      _ -> do_finish(caller, status, type, payload, artefacts)
+      _ -> do_finish(caller, status, type, payload, artefacts, batch)
     end
   end
 
-  defp do_finish(caller, status, type, payload, artefacts) do
-    with {:ok, session} <- Sessions.set_status(caller.id, status, meta(caller)),
+  # The widget requests of `complete_task` are recorded in the call that
+  # completes the task, and what the report says of widgets is read once
+  # it has closed.
+  defp do_finish(caller, status, type, payload, artefacts, batch) do
+    before = if batch != [], do: fn -> Requests.commit_all(caller, batch) end
+
+    with {:ok, session} <- Sessions.set_status(caller.id, status, meta(caller), before),
          :ok <- store_artefacts(session, artefacts),
+         payload = widget_requests(payload, session),
          {:ok, _event} <-
            Sessions.append_event(caller.id, %{
              type: type,
              sender: sender(caller),
              payload: payload
            }) do
-      notify_upstream(session, type, payload, "#{type}:#{session.id}")
+      notify_final(session, type, payload, "#{type}:#{session.id}")
       {:ok, session}
     end
+  end
+
+  # A report that ends a task goes upstream. When that is not Joseph, the
+  # widget requests and feeder writes in it go to Joseph as well, in a
+  # report of their own, since nobody else can decide them. A report that
+  # cannot be queued is logged.
+  defp notify_final(session, type, payload, key) do
+    upstream = upstream(session)
+    joseph = coordinator_other_than(session)
+
+    case upstream && notify(upstream, session, type, payload, key) do
+      {:error, reason} ->
+        Logger.warning("The #{type} report of #{session.id} was not queued: #{inspect(reason)}")
+
+      _queued_or_nobody ->
+        :ok
+    end
+
+    widgets = Map.take(payload, [:widget_requests, :widgets_applied, :widgets_applied_more])
+
+    if widgets != %{} and joseph != nil and (upstream == nil or upstream.id != joseph.id) do
+      with {:error, reason} <-
+             notify(joseph, session, "widget_requests", widgets, "widget_requests:#{session.id}") do
+        Logger.warning("The widget requests of #{session.id} were not queued: #{inspect(reason)}")
+      end
+    end
+
+    :ok
   end
 
   # The store is filled before the summary goes upstream, so whoever reads
