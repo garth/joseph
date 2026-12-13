@@ -1,0 +1,452 @@
+defmodule Joseph.TopicsTest do
+  use Joseph.DataCase
+
+  import Joseph.SessionHelpers, only: [running_session: 1, stop_sessions_on_exit: 0]
+
+  alias Joseph.Coordinator
+  alias Joseph.Harness.Fake
+  alias Joseph.MCP.Tools
+  alias Joseph.Reactions
+  alias Joseph.Repo
+  alias Joseph.Sessions
+  alias Joseph.Tasks
+  alias Joseph.Topics
+  alias Joseph.Topics.{MessageTopic, Topic}
+
+  setup do
+    Fake.observe()
+    stop_sessions_on_exit()
+    on_exit(fn -> File.rm_rf!(Joseph.Paths.get(:config)) end)
+    :ok
+  end
+
+  defp joseph do
+    {:ok, session} = Coordinator.ensure_started()
+    :ok = Sessions.signal(session.id, "ready")
+    Sessions.get_session(session.id)
+  end
+
+  # The user writes, and Joseph's agent takes the message up: a turn begins.
+  defp user_says(joseph, text) do
+    {:ok, _input} = Sessions.send_input(joseph.id, %{body: text, sender: "user"})
+    seq_of(joseph, text)
+  end
+
+  defp seq_of(joseph, text) do
+    Enum.find_value(Sessions.list_events(joseph.id), fn
+      %{type: "input_queued", seq: seq, payload: %{"body" => ^text}} -> seq
+      _ -> nil
+    end)
+  end
+
+  defp end_turn(joseph), do: :ok = Sessions.signal(joseph.id, "turn_ended")
+
+  defp names(joseph, seq) do
+    joseph.id |> Topics.of_messages([seq]) |> Map.get(seq, []) |> Enum.map(& &1.name)
+  end
+
+  defp sources(joseph, seq) do
+    joseph.id |> Topics.of_messages([seq]) |> Map.get(seq, []) |> Enum.map(& &1.source)
+  end
+
+  defp say(joseph, text, opts \\ []) do
+    {:ok, event} = Tasks.notify_user(joseph, text, opts[:about], nil, opts[:topics])
+    event
+  end
+
+  describe "normalise/1 and check/1" do
+    test "trims a name and makes each run of white space one space" do
+      assert Topics.normalise("  Topic \n  filter ") == {:ok, "Topic filter"}
+    end
+
+    test "refuses an empty name, a long one, a control character and a secret" do
+      assert {:error, _} = Topics.normalise("   ")
+      assert {:error, message} = Topics.normalise(String.duplicate("a", 41))
+      assert message =~ "40 characters"
+      assert {:ok, _} = Topics.normalise(String.duplicate("a", 40))
+      assert {:error, _} = Topics.normalise("Topic​filter")
+      assert {:error, message} = Topics.normalise("ghp_8KqN2vXyZ4mT7pLw9RcJ3fHs6DbGe1UoAi5Y")
+      assert message =~ "password, token or key"
+      assert {:error, _} = Topics.normalise(42)
+    end
+
+    test "takes three names at most, counting a repeat once" do
+      assert {:ok, ["A", "B", "C"]} = Topics.check(["A", "B", "b", "C"])
+      assert {:error, message} = Topics.check(["A", "B", "C", "D"])
+      assert message =~ "3 topics at most"
+    end
+
+    test "folds case fully" do
+      assert Topics.key("STRASSE") == Topics.key("Straße")
+    end
+  end
+
+  describe "Joseph's messages" do
+    test "are filed under the topics named, made on first use" do
+      joseph = joseph()
+      event = say(joseph, "Planned.", topics: ["Topic filter", "Calendar"])
+
+      assert event.payload["topics"] == ["Topic filter", "Calendar"]
+      assert names(joseph, event.seq) == ["Topic filter", "Calendar"]
+      assert sources(joseph, event.seq) == ["joseph", "joseph"]
+
+      assert [%{name: "Calendar", count: 1}, %{name: "Topic filter", count: 1}] =
+               joseph.id |> Topics.list() |> Enum.sort_by(& &1.name)
+    end
+
+    test "take a topic's first spelling whatever the case" do
+      joseph = joseph()
+      say(joseph, "One.", topics: ["Topic filter"])
+      event = say(joseph, "Two.", topics: ["topic FILTER"])
+
+      assert event.payload["topics"] == ["Topic filter"]
+      assert [%{name: "Topic filter", count: 2}] = Topics.list(joseph.id)
+    end
+
+    test "go under General when nothing names a topic" do
+      joseph = joseph()
+      event = say(joseph, "Hello.")
+      assert names(joseph, event.seq) == ["General"]
+    end
+
+    test "take the topics of the tasks they name" do
+      joseph = joseph()
+      task = running_session(%{parent_id: joseph.id})
+      Topics.tag_task(task.id, ["Fitness app"])
+
+      event = say(joseph, "It is done.", about: [task.id])
+      assert names(joseph, event.seq) == ["Fitness app"]
+    end
+
+    test "take the topics of the user's message they answer" do
+      joseph = joseph()
+      say(joseph, "Earlier.", topics: ["Calendar"])
+      end_turn(joseph)
+
+      seq = user_says(joseph, "What about Tuesday?")
+
+      Sessions.append_event(joseph.id, %{
+        type: "topics_set",
+        payload: %{files: [%{seq: seq, topics: ["Calendar"], source: "view"}]}
+      })
+
+      event = say(joseph, "Tuesday is free.")
+      assert names(joseph, event.seq) == ["Calendar"]
+    end
+
+    test "refuse a name that is not allowed, and send nothing" do
+      joseph = joseph()
+
+      assert {:error, message} =
+               Tasks.notify_user(joseph, "Hi.", nil, nil, ["A", "B", "C", "D"])
+
+      assert message =~ "3 topics at most"
+      assert {:error, _} = Tasks.notify_user(joseph, "Hi.", nil, nil, [String.duplicate("x", 50)])
+      refute Enum.any?(Sessions.list_events(joseph.id), &(&1.type == "user_notified"))
+      assert Topics.list(joseph.id) == []
+    end
+
+    test "refuse a new topic past the conversation's cap, naming the topics there are" do
+      joseph = joseph()
+      now = DateTime.utc_now()
+
+      Repo.insert_all(
+        Topic,
+        for n <- 1..Topics.max_per_conversation() do
+          %{session_id: joseph.id, name: "Topic #{n}", key: "topic #{n}", inserted_at: now}
+        end
+      )
+
+      assert {:error, message} = Tasks.notify_user(joseph, "Hi.", nil, nil, ["Something new"])
+      assert message =~ "Topic 1"
+      assert {:ok, _} = Tasks.notify_user(joseph, "Hi.", nil, nil, ["topic 7"])
+    end
+
+    test "a reply passed on from the terminal has a topic too" do
+      joseph = joseph()
+      user_says(joseph, "Hello?")
+
+      :ok =
+        Sessions.signal(joseph.id, "turn_ended", %{"last_assistant_message" => "Hello there."})
+
+      [event] = for %{type: "user_notified"} = event <- Sessions.list_events(joseph.id), do: event
+      assert event.payload["source"] == "reply"
+      assert names(joseph, event.seq) == ["General"]
+    end
+  end
+
+  describe "the user's messages" do
+    test "are filed under the topics of Joseph's answer" do
+      joseph = joseph()
+      seq = user_says(joseph, "Can the chat be filtered?")
+      event = say(joseph, "Yes, here is a plan.", topics: ["Topic filter"])
+
+      assert event.payload["answers"] == [seq]
+      assert names(joseph, seq) == ["Topic filter"]
+      assert sources(joseph, seq) == ["joseph"]
+    end
+
+    test "take every topic of the answers in a turn, three at most" do
+      joseph = joseph()
+      seq = user_says(joseph, "How are the calendar and the filter?")
+      say(joseph, "The calendar is fine.", topics: ["Calendar"])
+      say(joseph, "The filter is planned.", topics: ["Topic filter", "Joseph"])
+      say(joseph, "And one more.", topics: ["Fitness app"])
+
+      assert names(joseph, seq) == ["Calendar", "Topic filter", "Joseph"]
+    end
+
+    test "Joseph's answer replaces a weaker guess, and the user's choice stays" do
+      joseph = joseph()
+      seq = user_says(joseph, "Book the dentist")
+
+      Sessions.append_event(joseph.id, %{
+        type: "topics_set",
+        payload: %{files: [%{seq: seq, topics: ["General"], source: "default"}]}
+      })
+
+      say(joseph, "Booked.", topics: ["Errands"])
+      assert names(joseph, seq) == ["Errands"]
+
+      Sessions.append_event(joseph.id, %{
+        type: "topics_set",
+        payload: %{files: [%{seq: seq, topics: ["Health"], source: "user"}]}
+      })
+
+      say(joseph, "Reminder set.", topics: ["Calendar"])
+      assert names(joseph, seq) == ["Health"]
+      assert sources(joseph, seq) == ["user"]
+    end
+
+    test "a message typed into a turn is filed with the answer" do
+      Fake.mid_turn(true)
+      joseph = joseph()
+      first = user_says(joseph, "Start the filter")
+      second = user_says(joseph, "and make it quick")
+      assert second
+
+      event = say(joseph, "On it.", topics: ["Topic filter"])
+      assert event.payload["answers"] == [first, second]
+      assert names(joseph, second) == ["Topic filter"]
+    end
+
+    test "a message answered in an earlier turn is not filed again" do
+      joseph = joseph()
+      first = user_says(joseph, "First")
+      say(joseph, "One.", topics: ["A"])
+      end_turn(joseph)
+
+      second = user_says(joseph, "Second")
+      say(joseph, "Two.", topics: ["B"])
+
+      assert names(joseph, first) == ["A"]
+      assert names(joseph, second) == ["B"]
+    end
+
+    test "a reaction files the message it is on" do
+      joseph = joseph()
+      seq = user_says(joseph, "Thanks!")
+      {:ok, event} = Reactions.react_to_user(joseph, "👍", ["Calendar"])
+
+      assert event.payload["topics"] == ["Calendar"]
+      assert names(joseph, seq) == ["Calendar"]
+      assert sources(joseph, seq) == ["joseph"]
+    end
+
+    test "a reaction without topics gives an unfiled message the topics of Joseph's latest" do
+      joseph = joseph()
+      say(joseph, "Your calendar is clear.", topics: ["Calendar"])
+      end_turn(joseph)
+
+      seq = user_says(joseph, "Great")
+      {:ok, _} = Reactions.react_to_user(joseph, "👍")
+      assert names(joseph, seq) == ["Calendar"]
+      assert sources(joseph, seq) == ["default"]
+
+      # A message already filed keeps its topics.
+      end_turn(joseph)
+      next = user_says(joseph, "Also thanks")
+
+      Sessions.append_event(joseph.id, %{
+        type: "topics_set",
+        payload: %{files: [%{seq: next, topics: ["Errands"], source: "view"}]}
+      })
+
+      {:ok, event} = Reactions.react_to_user(joseph, "🙏")
+      refute Map.has_key?(event.payload, "topics")
+      assert names(joseph, next) == ["Errands"]
+    end
+
+    test "a reaction refuses a name that is not allowed" do
+      joseph = joseph()
+      user_says(joseph, "Hi")
+      assert {:error, message} = Reactions.react_to_user(joseph, "👍", ["A", "B", "C", "D"])
+      assert message =~ "Nothing was sent"
+    end
+  end
+
+  describe "settle/1" do
+    test "files a message nothing has filed within the grace period under General" do
+      joseph = joseph()
+      seq = user_says(joseph, "Hello?")
+      now = DateTime.utc_now()
+
+      assert Topics.settle(now) == []
+      assert names(joseph, seq) == []
+
+      later = DateTime.add(now, Topics.grace() + 1_000, :millisecond)
+      assert Topics.settle(later) == [seq]
+      assert names(joseph, seq) == ["General"]
+      assert sources(joseph, seq) == ["default"]
+
+      # Once filed, it is left alone, and Joseph's answer replaces it.
+      assert Topics.settle(later) == []
+      say(joseph, "Hello.", topics: ["Greetings"])
+      assert names(joseph, seq) == ["Greetings"]
+    end
+
+    test "leaves a message older than an hour, and a reaction the user chose, alone" do
+      joseph = joseph()
+      seq = user_says(joseph, "Long ago")
+      much_later = DateTime.add(DateTime.utc_now(), 2, :hour)
+
+      assert Topics.settle(much_later) == []
+      assert names(joseph, seq) == []
+    end
+  end
+
+  describe "tasks" do
+    test "start_task gives the task the topics named" do
+      joseph = joseph()
+
+      assert {:ok, %{task: task}} =
+               Tools.call(joseph, "start_task", %{
+                 "brief" => "Build it",
+                 "topics" => ["Topic filter"]
+               })
+
+      assert Topics.of_task(task.id) == ["Topic filter"]
+    end
+
+    test "without topics, a task takes those of the message Joseph is answering" do
+      joseph = joseph()
+      seq = user_says(joseph, "Look at my calendar")
+
+      Sessions.append_event(joseph.id, %{
+        type: "topics_set",
+        payload: %{files: [%{seq: seq, topics: ["Calendar"], source: "view"}]}
+      })
+
+      assert {:ok, %{task: task}} = Tools.call(joseph, "start_task", %{"brief" => "Check it"})
+      assert Topics.of_task(task.id) == ["Calendar"]
+    end
+
+    test "a bad topic starts nothing" do
+      joseph = joseph()
+
+      assert {:error, message} =
+               Tools.call(joseph, "start_task", %{"brief" => "x", "topics" => [""]})
+
+      assert message =~ "Nothing was started"
+      refute Repo.exists?(from s in Joseph.Sessions.Session, where: s.kind == "worker")
+    end
+
+    test "a message naming a task with no topics gives it the message's" do
+      joseph = joseph()
+      task = running_session(%{parent_id: joseph.id})
+
+      say(joseph, "Started.", about: [task.id], topics: ["Fitness app"])
+      assert Topics.of_task(task.id) == ["Fitness app"]
+
+      # Its later messages that give none take them.
+      event = say(joseph, "Done.", about: [task.id])
+      assert names(joseph, event.seq) == ["Fitness app"]
+    end
+  end
+
+  describe "conversations" do
+    test "a new conversation starts with no topics" do
+      joseph = joseph()
+      say(joseph, "One.", topics: ["Topic filter"])
+
+      {:ok, next} = Coordinator.restart()
+      assert next.id != joseph.id
+      assert Topics.list(next.id) == []
+      assert [_] = Topics.list(joseph.id)
+    end
+
+    test "a conversation that has ended takes no topics" do
+      joseph = joseph()
+      {:ok, _next} = Coordinator.restart()
+      ended = Sessions.get_session(joseph.id)
+
+      assert {:error, :conversation_ended} =
+               Tasks.notify_user(ended, "Late.", nil, nil, ["Late"])
+
+      assert {:error, :conversation_ended} =
+               Sessions.append_event(ended.id, %{
+                 type: "topics_set",
+                 payload: %{files: [%{seq: 1, topics: ["Late"], source: "user"}]}
+               })
+
+      assert Topics.list(ended.id) == []
+    end
+
+    test "rebuild/1 writes the same rows from the log" do
+      joseph = joseph()
+      seq = user_says(joseph, "Plan it")
+      say(joseph, "Planned.", topics: ["Topic filter"])
+      say(joseph, "And the calendar.", topics: ["Calendar"])
+
+      rows = fn ->
+        Repo.all(
+          from m in MessageTopic,
+            join: t in Topic,
+            on: t.id == m.topic_id,
+            where: m.session_id == ^joseph.id,
+            order_by: [m.seq, t.name],
+            select: {m.seq, t.name, m.source}
+        )
+      end
+
+      before = rows.()
+      assert {seq, "Calendar", "joseph"} in before
+      assert :ok = Topics.rebuild(joseph.id)
+      assert rows.() == before
+    end
+  end
+
+  describe "the tools" do
+    test "notify_user takes topics, and one name alone" do
+      joseph = joseph()
+
+      assert {:ok, %{event: %{payload: %{"topics" => ["Topic filter"]}}}} =
+               Tools.call(joseph, "notify_user", %{"message" => "Hi.", "topics" => "Topic filter"})
+
+      schema = Enum.find(Tools.list(joseph), &(&1.name == "notify_user")).inputSchema
+      assert schema.properties.topics.type == "array"
+      assert schema.required == ["message"]
+    end
+
+    test "list_topics gives this conversation's topics with their counts" do
+      joseph = joseph()
+      say(joseph, "One.", topics: ["Calendar"])
+      say(joseph, "Two.", topics: ["Topic filter"])
+      say(joseph, "Three.", topics: ["Topic filter"])
+
+      assert {:ok,
+              %{topics: [%{name: "Topic filter", messages: 2}, %{name: "Calendar", messages: 1}]}} =
+               Tools.call(joseph, "list_topics", %{})
+    end
+
+    test "react_to_user takes topics" do
+      joseph = joseph()
+      seq = user_says(joseph, "Thanks")
+
+      assert {:ok, _} =
+               Tools.call(joseph, "react_to_user", %{"emoji" => "👍", "topics" => ["Thanks"]})
+
+      assert names(joseph, seq) == ["Thanks"]
+    end
+  end
+end
