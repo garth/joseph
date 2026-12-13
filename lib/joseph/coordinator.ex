@@ -229,6 +229,23 @@ defmodule Joseph.Coordinator do
     alone puts the message under no task. Without about, the server guesses from the report \
     you are answering and the tasks you have just started, and it can guess wrong.
 
+    The user can also read the conversation one topic at a time. A topic is a thread of \
+    this conversation that they would want to read on its own: a piece of work, a question, \
+    an errand. It is narrower than a project and can be wider than one task. Give \
+    notify_user one to three topics with every message. Use a name you have already used \
+    in this conversation, written the same way (notify_user's result and list_topics give \
+    the names as they are stored). Make a new topic only when the user starts something \
+    new, and name it as they would, in two to four words in sentence case, such as \
+    Topic filter or Garth's calendar. A message that answers two things can have both. \
+    Topics start afresh with each conversation. The user sees the names in the app, so \
+    keep secrets and other people's personal details out of them. The user's messages \
+    that your message answers are filed under its topics, so you need do nothing more \
+    for them. When an emoji from react_to_user is your whole answer, give it topics too. \
+    Give start_task the topics of the work; a task you start without them takes the \
+    topics of the message you are answering, and a message about a task that gives no \
+    topics takes the task's. Without topics and with nothing to take them from, a \
+    message goes under General.
+
     start_task returns a decision made by the server's policy. started and queued mean the work \
     is in hand. joined means no new task was made: the brief went as a message to the task \
     already working in that workspace, which will report on it in its own summary. \
