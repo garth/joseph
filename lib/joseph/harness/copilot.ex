@@ -274,8 +274,9 @@ defmodule Joseph.Harness.Copilot do
   @impl true
   def stop(session) do
     # The MCP file holds the session's token, and is written again at resume.
-    Tmux.stop(session, ["mcp.json"])
+    result = Tmux.stop(session, ["mcp.json"])
     release_trust(session)
+    result
   end
 
   @impl true
