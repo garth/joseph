@@ -1,6 +1,6 @@
 # How Omarchy gets usage and limits for each agent
 
-A reference for GitHub issue #58. Joseph tracks usage for Claude Code and Codex. Omarchy 4.5 tracks 23 agents and providers, and this note records how each one gets its figures, so that we can copy a method when we add an agent.
+A reference for GitHub issue #58. Joseph tracks usage for Claude Code, Codex and GitHub Copilot. Omarchy 4.5 tracks 23 agents and providers, and this note records how each one gets its figures, so that we can copy a method when we add an agent.
 
 Source: [basecamp/omarchy at v4.5.0](https://github.com/basecamp/omarchy/tree/v4.5.0), commit `ac2690cd7be4f47e4a255f5e2e78d904d436b068`. Everything below comes from that code and its docs, plus vendor documentation. Where a statement is my own reading rather than something a source says, it is marked *(inference)*. Line numbers refer to that tag. I did not run any Omarchy script and read no credentials while writing this.
 
@@ -60,8 +60,8 @@ Agents whose figures need no credentials: Devin, Hermes, Vibe, Qwen and Local. A
 
 Joseph currently tracks three agents, and the methods differ from Omarchy's.
 
-- **Claude Code.** Read `rate_limits` from the status-line JSON, which is the documented route: `rate_limits.five_hour` and `rate_limits.seven_day` each carry `used_percentage` (0 to 100) and `resets_at` (Unix seconds), and a `spend_limit` object exists behind a Claude apps gateway ([status line docs](https://code.claude.com/docs/en/statusline)). It appears only for Pro, Max and Ultra subscribers, only after the first API response in a session, and each window can be absent. The docs list no per-model window. For a per-model source we still have to choose between the `~/.claude.json` cache and the OAuth usage endpoint that Omarchy uses. This note does not decide that. The endpoint gives model-scoped windows through its `limits` array and is undocumented, so it can change or rate-limit us without notice.
-- **Codex.** Keep one long-lived `codex app-server` and call `account/rateLimits/read` on it, as Omarchy does but without paying a process start for every probe. The server also emits `account/rateLimits/updated` whenever the limits change, a sparse update that should be merged into the last read or trigger a refetch, so a long-lived process can be pushed new figures instead of polling.
+- **Claude Code.** Read `rate_limits` from the status-line JSON, which is the documented route: `rate_limits.five_hour` and `rate_limits.seven_day` each carry `used_percentage` (0 to 100) and `resets_at` (Unix seconds), and a `spend_limit` object exists behind a Claude apps gateway ([status line docs](https://code.claude.com/docs/en/statusline)). It appears only for Pro, Max and Ultra subscribers, only after the first API response in a session, and each window can be absent. The docs list no per-model window, so each model's own limits come from the OAuth usage endpoint that Omarchy uses (`Joseph.Usage.ClaudeApi`), through its `limits` array, with Claude Code's access token read from `.credentials.json` and never refreshed. The endpoint is undocumented, so it can change or rate-limit us without notice; Joseph asks it at most every 15 minutes, and only while a Claude Code session has been active.
+- **Codex.** Start `codex app-server` at the first check and call `account/rateLimits/read` on it, as Omarchy does, but keep the process for further checks and stop it after ten minutes with none (`JOSEPH_USAGE_CODEX_IDLE`), so that checks close together do not each pay for a process start. The server also emits `account/rateLimits/updated` whenever the limits change, a sparse update that could be merged into the last read or trigger a refetch; Joseph does not use it yet.
 - **Copilot.** Start Copilot CLI's headless server (`copilot --headless --stdio`) for each check and ask it `account.getQuota` and `account.getCurrentAuth`, which use none of the allowance, in place of the private `copilot_internal/user` endpoint Omarchy calls. Both methods are marked experimental (checked against Copilot CLI 1.0.108). They give the monthly `premium_interactions` allowance, the account and the plan, but not the session and weekly rate limits that Copilot shows in its own `/usage`.
 
 ## Claude Code
@@ -316,7 +316,7 @@ No network and no credentials. It counts work that ran on hardware the user owns
 
 ## Lessons for Joseph
 
-- Prefer a documented source when one exists. Of the 23 agents, the documented ones are OpenCode, Ollama, OpenRouter, DeepSeek, Synthetic and the Fireworks billing calls, plus the Codex app-server method. Claude's status line is documented too, though Omarchy does not use it.
+- Prefer a documented source when one exists. Of the 23 agents, the documented ones are OpenCode, Ollama, OpenRouter, DeepSeek, Synthetic and the Fireworks billing calls, plus the Codex app-server method. Claude's status line is documented too, though Omarchy does not use it; Joseph does.
 - Most subscription-limit endpoints are private and tied to the vendor's own CLI sign-in. Expect them to break without notice, and keep the HTTP code behind a small interface.
 - Omarchy's habit of reading the CLI's own token and never refreshing it, except for Kimi, avoids two clients racing on a rotating refresh token. We should keep that rule.
 - Cache the last good answer per credential, zero any window whose reset has passed, and show the age of stale figures. Treat a 429 differently from other failures.

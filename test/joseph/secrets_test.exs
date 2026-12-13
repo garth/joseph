@@ -1,0 +1,494 @@
+defmodule Joseph.SecretsTest do
+  # The scanner touches no database, so these run alongside other tests.
+  use ExUnit.Case, async: true
+
+  alias Joseph.Secrets
+  alias Joseph.Secrets.RuleSet
+
+  # A token of `length` characters from `alphabet`, the same every run.
+  defp token(
+         prefix,
+         length,
+         alphabet \\ ~c"abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+       ) do
+    :rand.seed(:exsss, {length, byte_size(prefix), 7})
+    prefix <> for(_ <- 1..length, into: "", do: <<Enum.random(alphabet)>>)
+  end
+
+  defp mask(text) do
+    {:ok, masked} = Secrets.mask(text)
+    masked
+  end
+
+  # `text` as it is, in a report's JSON once and twice, and inside a line
+  # of prose (where a JSON document is no longer one).
+  defp shapes(text) do
+    once = Jason.encode!(%{outcome: text})
+    twice = Jason.encode!(%{body: once})
+    [text, once, twice, "log: " <> once, "log: " <> twice, "Sent " <> text <> " on"]
+  end
+
+  describe "the vendored gitleaks rules" do
+    test "are the TOML they were made from" do
+      json = RuleSet.gitleaks_path() |> File.read!() |> Jason.decode!()
+      toml = Application.app_dir(:joseph, "priv/secrets/gitleaks.toml")
+
+      assert json["source"]["sha256"] ==
+               toml
+               |> File.read!()
+               |> then(&:crypto.hash(:sha256, &1))
+               |> Base.encode16(case: :lower)
+
+      assert File.exists?(Application.app_dir(:joseph, "priv/secrets/LICENSE.gitleaks"))
+    end
+
+    test "all compile, and only the ones scoped to paths are left out" do
+      rules = Tuple.to_list(RuleSet.get().rules)
+      gitleaks = Enum.filter(rules, &(&1.source == :gitleaks))
+
+      assert length(gitleaks) == 217
+
+      refute Enum.any?(
+               gitleaks,
+               &(&1.id in ~w(pkcs12-file kubernetes-secret-yaml nuget-config-password))
+             )
+
+      assert Enum.any?(gitleaks, &(&1.id == "generic-api-key"))
+    end
+
+    test "lose the lazy name prefix that made PCRE slow, and keep the secret it found" do
+      generic = RuleSet.get().rules |> Tuple.to_list() |> Enum.find(&(&1.id == "generic-api-key"))
+      assert generic.prefix == 50
+
+      key = token("", 32)
+      assert mask("my_service_api_key = #{key}") == "my_service_api_key = [redacted]"
+    end
+
+    test "find the tokens of known providers by their shape" do
+      for secret <- [
+            token("ghp_", 36),
+            token("github_pat_", 82),
+            token("glpat-", 20),
+            "AKIA" <> token("", 16, ~c"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"),
+            token("sk-ant-api03-", 93) <> "AA",
+            token("sk-proj-", 74) <> "T3BlbkFJ" <> token("", 74),
+            "xoxb-1234567890-1234567890" <> token("", 24),
+            token("sk_live_", 24),
+            token("AIza", 35),
+            token("npm_", 36, ~c"abcdefghijklmnopqrstuvwxyz0123456789")
+          ] do
+        for text <- shapes("pushed it with #{secret} today") do
+          masked = mask(text)
+          refute masked =~ secret, text
+          assert masked =~ "today", text
+        end
+      end
+    end
+
+    test "find a JSON Web Token" do
+      jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0." <> token("", 43)
+      refute mask("cookie #{jwt} sent") =~ jwt
+    end
+
+    test "honour gitleaks' allowlists: a known example, a reference, low entropy" do
+      # The global stopword `abcdefghijklmnopqrstuvwxyz` allows this one,
+      # as gitleaks does, but the name before it is Joseph's.
+      sequence = "ghp_aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789"
+      assert mask("see #{sequence}") == "see #{sequence}"
+      assert mask("GH_TOKEN=#{sequence}") == "GH_TOKEN=[redacted]"
+
+      assert mask("auth_header_name = X-Custom-Header-Value") ==
+               "auth_header_name = X-Custom-Header-Value"
+    end
+  end
+
+  describe "names that mark a secret" do
+    test "take out the value of a variable named as a token, key, secret or password" do
+      assert mask("GH_TOKEN=ghx123 make") == "GH_TOKEN=[redacted] make"
+
+      assert mask("export AWS_SECRET_ACCESS_KEY='abc def'") ==
+               "export AWS_SECRET_ACCESS_KEY='[redacted]'"
+
+      assert mask("CLIENT_SECRET: \"s3cr3t\"") == "CLIENT_SECRET: \"[redacted]\""
+      assert mask("DB_PASSWORD=hunter2\nPORT=4000") == "DB_PASSWORD=[redacted]\nPORT=4000"
+      assert mask("password: hunter2") == "password: [redacted]"
+
+      assert mask(~s(:password => "hunter2", :user => "bob")) ==
+               ~s(:password => "[redacted]", :user => "bob")
+
+      assert mask(~s(password := "hunter2")) == ~s(password := "[redacted]")
+      assert mask(~s(if password == "hunter2" then)) == ~s(if password == "[redacted]" then)
+    end
+
+    test "count hyphenated, dotted and camel-cased names, and capitals ending in KEY" do
+      for name <- ~w(X-SIGNING-KEY db.password apiKey x-api-key STRIPE_KEY private_key passphrase),
+          text <- shapes("#{name}: s3cr3t-value") do
+        refute mask(text) =~ "s3cr3t-value", text
+      end
+    end
+
+    test "leave names that only begin with a secret's word, or end in another" do
+      for text <- [
+            "max_tokens: 4096 and tokens: 12",
+            "token_url: https://example.test/token",
+            "password_file: /run/secrets/db",
+            "secretary: Jane",
+            "Token scopes: 'gist', 'repo'",
+            "the key to this is patience",
+            "monkey: banana",
+            "see https://example.test/a:b for more"
+          ] do
+        assert mask(text) == text
+      end
+    end
+
+    test "take out a value quoted at any depth of JSON escaping" do
+      text =
+        ~s(password = "hunter2 xyz", {"api_key": "abc123"}, Authorization: "Basic dXNlcjpwYXNz",\nAWS_KEY=s3cr3t)
+
+      for encoded <- shapes(text) do
+        masked = mask(encoded)
+
+        for secret <- ["hunter2", "xyz", "abc123", "dXNlcjpwYXNz", "s3cr3t"] do
+          refute masked =~ secret, encoded
+        end
+      end
+
+      assert mask(~S(password = "abc\"def ghi" and done)) == ~S(password = "[redacted]" and done)
+    end
+
+    test "take out the whole of a quoted value with escaped quotes inside, at any depth" do
+      for encoded <- shapes(~S(password = "abc\"def ghi" and done)) do
+        masked = mask(encoded)
+        refute masked =~ "def", encoded
+        refute masked =~ "ghi", encoded
+        assert masked =~ "and done", encoded
+      end
+    end
+
+    test "take out a value quoted with JSON's \\u0022, many words and all" do
+      q = "\\" <> "u0022"
+
+      assert mask("password=#{q}correct horse battery#{q} end") ==
+               "password=#{q}[redacted]#{q} end"
+
+      refute mask("{#{q}password#{q}:#{q}correct horse#{q}, #{q}x#{q}: 1}") =~ "horse"
+      assert mask(~s({"password": "correct#{"\\"}u0020horse"})) == ~s({"password":"[redacted]"})
+    end
+
+    test "take out a value in single quotes up to the quote that ends it" do
+      assert mask("password='don't tell' ok") == "password='[redacted]' ok"
+
+      assert mask("password: 'abc', and the user's name") ==
+               "password: '[redacted]', and the user's name"
+    end
+
+    test "take out a value that begins with $: a password or a hash, not only a reference" do
+      for value <- [
+            "$2b$12$R9h/cIPz0gi.URNNX3kh2O",
+            "$argon2id$v=19$m=65536$c2FsdA",
+            "$6$salt$hash",
+            "$ecret"
+          ],
+          text <- [
+            ~s({"password": "#{value}"}),
+            "password=#{value} ok",
+            ~s(password: "#{value}"),
+            "Authorization: Bearer #{value}",
+            "GH_TOKEN=#{value} make"
+          ] do
+        refute mask(text) =~ value, text
+      end
+    end
+
+    test "take out the rest of the line after a colon or a spaced equals sign" do
+      assert mask("the wifi password: correct horse battery staple\nnext") ==
+               "the wifi password: [redacted]\nnext"
+
+      assert mask("password = correct horse battery") == "password = [redacted]"
+      assert mask(~S(log password: abc def\nnext)) == ~S(log password: [redacted]\nnext)
+
+      # A bare `=`, as a shell or an address writes it, ends at white space.
+      assert mask("GH_TOKEN=abc make test") == "GH_TOKEN=[redacted] make test"
+      assert mask("https://x.test/?token=abc&page=2") == "https://x.test/?token=[redacted]&page=2"
+    end
+
+    test "leave what follows a value on the next line, escaped or not" do
+      assert mask(~S(x DB_KEY=placeholder\nBuild succeeded)) ==
+               ~S(x DB_KEY=[redacted]\nBuild succeeded)
+
+      assert mask(~S(x Authorization: Bearer abc\nBuild succeeded)) ==
+               ~S(x Authorization: Bearer [redacted]\nBuild succeeded)
+
+      report = Jason.encode!(%{outcome: "DB_KEY=placeholder\nBuild succeeded"}, pretty: true)
+      assert mask(report) =~ ~S(DB_KEY=[redacted]\nBuild succeeded)
+    end
+
+    test "take out a value that begins with a bracket to the end of its line" do
+      assert mask("password: [alpha, beta]\nnext") == "password: [redacted]\nnext"
+      assert mask(~s(password = ["alpha", "beta"] then\nnext)) == "password = [redacted]\nnext"
+
+      for text <- shapes(~s(log: {"password": ["alpha", "beta"], "user": "bob"} -- sent)) do
+        masked = mask(text)
+        refute masked =~ "alpha", text
+        refute masked =~ "beta", text
+      end
+    end
+
+    test "take out a quoted value that runs over lines, or never closes" do
+      assert mask(~s(password = "first line\nsecond line" done)) ==
+               ~s(password = "[redacted]" done)
+
+      refute mask(Jason.encode!(%{outcome: ~s(password = "first line\nsecond line" done)})) =~
+               "second"
+
+      assert mask(~s(password = 'first\nsecond' ok)) == "password = '[redacted]' ok"
+      assert mask(~s(password = "never closed\nat all)) == ~s(password = "[redacted])
+    end
+
+    test "take out what runs on from a quoted value with no break" do
+      assert mask(~s(password="abc"def ok)) == ~s(password="[redacted]"[redacted] ok)
+      assert mask(~s(password: "abc", next)) == ~s(password: "[redacted]", next)
+      refute mask(~S(token="\\\\\\"abc123" end)) =~ "abc123"
+    end
+
+    test "take out a reference to a secret as it would the secret" do
+      assert mask("GH_TOKEN=$OTHER make") == "GH_TOKEN=[redacted] make"
+    end
+
+    test "leave a value that is empty, null or already a marker" do
+      for text <- ["password:", "token = null", "SECRET=", "password: [redacted]", ~s(token: "")] do
+        assert mask(text) == text
+      end
+    end
+
+    test "take out a long option's value" do
+      assert mask("mysql --password hunter2 -u root") == "mysql --password [redacted] -u root"
+      assert mask(~s(gh --token "abc def" x)) == ~s(gh --token "[redacted]" x)
+      assert mask("ls --passes 3") == "ls --passes 3"
+    end
+  end
+
+  describe "YAML blocks and the next line" do
+    test "take out a block under a secret's name, with its modifiers and a comment" do
+      for indicator <- ["|", ">", "|-", ">+", "|2", "|  # the old one", ">- # comment"] do
+        text = "db:\n  password: #{indicator}\n    first\n\n    second\n  port: 5432"
+        masked = mask(text)
+        refute masked =~ "first", indicator
+        refute masked =~ "second", indicator
+        assert masked =~ "port: 5432", indicator
+      end
+    end
+
+    test "take out what is indented under a name that ends its line" do
+      assert mask("password:\n  hunter2\nport: 1") == "password:\n  [redacted]\nport: 1"
+      assert mask("API_KEY=\n\n  YWJjZA==\nnext") == "API_KEY=\n\n  [redacted]\nnext"
+    end
+
+    test "take out the next line when a secret's name ends its line" do
+      assert mask("Login\npassword:\nhunter2\nThanks") == "Login\npassword:\n[redacted]\nThanks"
+    end
+
+    test "leave the next line when it names something of its own" do
+      assert mask("PASSWORD=\nPORT=4000") == "PASSWORD=\nPORT=4000"
+      assert mask("password:\nport: 1") == "password:\nport: 1"
+    end
+  end
+
+  describe "Authorization headers" do
+    test "keep a known scheme and take out its credentials" do
+      assert mask("Authorization: Bearer abc.def-123") == "Authorization: Bearer [redacted]"
+
+      assert mask(~s(curl -H "authorization: token abc123" https://x.test)) ==
+               ~s(curl -H "authorization: token [redacted]" https://x.test)
+
+      assert mask(~s("Authorization": "Basic dXNlcjpwYXNz")) ==
+               ~s("Authorization": "Basic [redacted]")
+
+      assert mask("PROXY_AUTHORIZATION: Basic dXNlcjpwYXNz") ==
+               "PROXY_AUTHORIZATION: Basic [redacted]"
+    end
+
+    test "take out the whole value, scheme and all, when the scheme is not known" do
+      assert mask("Authorization: abc123") == "Authorization: [redacted]"
+      assert mask("Authorization: Custom abcdefghijkl") == "Authorization: [redacted]"
+      assert mask("Authorization: Opaque onlylettershere") == "Authorization: [redacted]"
+    end
+
+    test "take out a value on the next line" do
+      assert mask("Authorization:\n  Bearer xyz123456\nnext") ==
+               "Authorization:\n  [redacted]\nnext"
+    end
+
+    test "take out every credential of a header whose scheme has parameters" do
+      digest =
+        ~s(Authorization: Digest username="bob", realm="x", nonce="abc", response="6629fae49393")
+
+      assert mask(digest) == "Authorization: Digest [redacted]"
+
+      aws =
+        "Authorization: AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/iam, " <>
+          "SignedHeaders=content-type;host, Signature=5d672d79c15b13162d9279b0855cfba6"
+
+      assert mask(aws) == "Authorization: AWS4-HMAC-SHA256 [redacted]"
+
+      assert mask(
+               ~s(curl -H "Authorization: Digest username=\\"bob\\", response=\\"xyz\\"" https://x)
+             ) ==
+               ~s(curl -H "Authorization: Digest [redacted]" https://x)
+
+      assert mask("Authorization: SharedKey acct:ctzMq410TV3wS7upTBcun=") ==
+               "Authorization: SharedKey [redacted]"
+
+      for encoded <- shapes(digest), do: refute(mask(encoded) =~ "6629fae49393", encoded)
+    end
+
+    test "take out a Digest header's parameters on the lines it goes on to" do
+      header = ~s(Authorization: Digest username="bob",\n response="6629fae49393", nc=1\nnext)
+      masked = mask(header)
+      refute masked =~ "6629fae49393"
+      assert masked =~ "\nnext"
+      refute mask(Jason.encode!(%{outcome: header})) =~ "6629fae49393"
+    end
+
+    test "take out a credential after Bearer or Basic anywhere" do
+      assert mask("Bearer eyJhbGciOiJIUzI1NiJ9.e30.abc sent") == "Bearer [redacted] sent"
+
+      assert mask(~s(["Authorization", "Basic dXNlcjpwYXNz"])) ==
+               ~s(["Authorization","Basic [redacted]"])
+
+      assert mask(~s|curl -H "Authorization: token $(gh auth token)"|) ==
+               ~s|curl -H "Authorization: token [redacted]"|
+
+      for text <- ["the bearer of this letter", "a basic understanding", "Basic Authentication"] do
+        assert mask(text) == text
+      end
+    end
+  end
+
+  describe "addresses and private keys" do
+    test "take out the password in an address" do
+      assert mask("postgres://app:hunter2@db.test/app") == "postgres://app:[redacted]@db.test/app"
+      assert mask("redis://:s3cret@cache:6379") == "redis://:[redacted]@cache:6379"
+    end
+
+    test "take out a private key, with or without its END line" do
+      pem = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaA==\n-----END OPENSSH PRIVATE KEY-----"
+      assert mask("before\n#{pem}\nafter") == "before\n[private key redacted]\nafter"
+
+      text = "before\n-----BEGIN RSA PRIVATE KEY-----\nMIIEow\nIBAAKC"
+      assert mask(text) == "before\n[private key redacted]"
+
+      assert mask(Jason.encode!(%{key: pem})) =~ "[private key redacted]"
+    end
+  end
+
+  describe "a JSON document" do
+    test "loses the whole of what a secret's name holds, and keeps the rest" do
+      assert mask(~s({"token": 12345, "user": {"password": ["a", "b"]}, "n": 1})) ==
+               ~s({"token":"[redacted]","user":{"password":"[redacted]"},"n":1})
+
+      github = token("ghp_", 36)
+
+      for text <- [
+            ~s({"token": {"#{github}": true}}),
+            ~s({"password": {"hunter2": "x"}}),
+            ~s({"auth": {"secret": [{"hunter2": 1}]}})
+          ] do
+        masked = mask(text)
+        refute masked =~ github, text
+        refute masked =~ "hunter2", text
+      end
+
+      assert mask(~s({"token": {}, "password": [], "secret": null})) ==
+               ~s({"token": {}, "password": [], "secret": null})
+    end
+
+    test "keeps an Authorization header's scheme" do
+      assert mask(~s({"Authorization": "Bearer abc", "x": "$TOKEN"})) ==
+               ~s({"Authorization":"Bearer [redacted]","x":"$TOKEN"})
+
+      assert mask(~s({"authorization": "Opaque abc"})) == ~s({"authorization":"[redacted]"})
+    end
+
+    test "masks a secret-looking member name of its own" do
+      github = token("ghp_", 36)
+      refute mask(~s({"#{github}": 1, "n": 2})) =~ github
+    end
+
+    test "takes out the value beside a name or key that names a secret" do
+      env =
+        ~s({"env": [{"name": "DB_PASSWORD", "value": "hunter2"}, {"name": "PORT", "value": "80"}]})
+
+      assert mask(env) ==
+               ~s({"env":[{"name":"DB_PASSWORD","value":"[redacted]"},{"name":"PORT","value":"80"}]})
+
+      refute mask(~s({"Key": "API_TOKEN", "Value": "abc"})) =~ "abc"
+    end
+
+    test "leaves ordinary report items alone" do
+      report =
+        Jason.encode!(%{
+          steps: ["Rotated the database password", %{checks: ["build passed", "restore passed"]}]
+        })
+
+      assert mask(report) == report
+
+      # An item after a secret's name in an array is not taken as its value.
+      assert mask(~s(["password", "reset", "done"])) == ~s(["password", "reset", "done"])
+    end
+
+    test "is kept byte for byte when nothing in it is a secret" do
+      clean = Jason.encode!(%{type: "task_completed", outcome: "All done", n: 1.50}, pretty: true)
+      assert mask(clean) == clean
+
+      assert mask(~s({"key": "value", "tokens": 512})) == ~s({"key": "value", "tokens": 512})
+    end
+
+    test "is encoded again, pretty if it was, when something is taken out" do
+      report = Jason.encode!(%{type: "task_completed", outcome: "GH_TOKEN=abc123"}, pretty: true)
+      masked = mask(report)
+      assert masked =~ "\n"
+      assert Jason.decode!(masked)["outcome"] == "GH_TOKEN=[redacted]"
+    end
+
+    test "decodes JSON inside its strings, three levels down" do
+      inner = Jason.encode!(%{password: "hunter2"})
+
+      for text <- [Jason.encode!(%{a: inner}), Jason.encode!(%{a: Jason.encode!(%{b: inner})})] do
+        refute mask(text) =~ "hunter2", text
+      end
+    end
+
+    test "grows by no more than its markers however deep it is nested" do
+      for depth <- [32, 600] do
+        text =
+          String.duplicate("[", depth) <>
+            ~s({"token": "x"}) <> String.duplicate("]", depth) <> "\n"
+
+        masked = mask(text)
+        refute masked =~ ~s("x")
+        assert byte_size(masked) <= byte_size(text) + byte_size("[redacted]")
+      end
+
+      nested =
+        Enum.reduce(1..8, Jason.encode!(%{"token" => 1}), fn _, text -> Jason.encode!(text) end)
+
+      assert byte_size(mask(nested)) <= byte_size(nested) + byte_size("[redacted]")
+    end
+  end
+
+  describe "secret?/2" do
+    test "says whether masking would change a text" do
+      assert Secrets.secret?("GH_TOKEN=abc123")
+      refute Secrets.secret?("All tests passed")
+      refute Secrets.secret?("")
+    end
+  end
+
+  test "the version changes with the rules" do
+    version = Secrets.version()
+    assert version =~ ~r/\A[0-9a-f]{16}\z/
+    assert Secrets.version() == version
+  end
+end

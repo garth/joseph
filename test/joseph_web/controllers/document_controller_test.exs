@@ -65,6 +65,28 @@ defmodule JosephWeb.DocumentControllerTest do
 
     assert conn |> get("/documents/#{Ecto.UUID.generate()}/notes.md") |> json_response(404)
     assert conn |> get("/documents/not-a-session/notes.md") |> json_response(404)
+    assert conn |> get("/documents/#{String.upcase(session.id)}/notes.md") |> json_response(404)
+  end
+
+  test "a session ID that climbs out of the files area is not found", %{conn: conn} do
+    outside = Path.join(Path.dirname(Joseph.Paths.get(:files)), "joseph-escape")
+    File.mkdir_p!(outside)
+    File.write!(Path.join(outside, "secret.md"), "# Private")
+    on_exit(fn -> File.rm_rf!(outside) end)
+
+    body = conn |> get("/documents/..%2Fjoseph-escape/secret.md") |> json_response(404)
+    assert body == %{"error" => "not_found"}
+  end
+
+  test "a hard link to a file elsewhere is not found", %{conn: conn, session: session, dir: dir} do
+    outside = Path.join(Path.dirname(Joseph.Paths.get(:files)), "joseph-hard-doc")
+    File.mkdir_p!(outside)
+    File.write!(Path.join(outside, "secret"), "# Private")
+    on_exit(fn -> File.rm_rf!(outside) end)
+    File.ln!(Path.join(outside, "secret"), Path.join(dir, "leak.md"))
+
+    assert conn |> get("/documents/#{session.id}/leak.md") |> json_response(404)
+    assert conn |> get("/files/#{session.id}/leak.md") |> response(404)
   end
 
   test "a document over the limit is offered as it is", %{conn: conn, session: session, dir: dir} do
@@ -83,17 +105,70 @@ defmodule JosephWeb.DocumentControllerTest do
     refute Map.has_key?(body, "html")
   end
 
+  test "a document whose HTML would be too large is offered as it is", %{
+    conn: conn,
+    session: session,
+    dir: dir
+  } do
+    previous = Application.get_env(:joseph, :documents)
+    Application.put_env(:joseph, :documents, max_html_bytes: 50_000)
+    on_exit(fn -> Application.put_env(:joseph, :documents, previous) end)
+
+    # A few kilobytes of text that would render into megabytes.
+    long = String.duplicate("x", 5_000)
+    text = String.duplicate("[a][r] ", 500) <> "\n\n[r]: https://example.com/#{long}\n"
+    File.write!(Path.join(dir, "refs.md"), text)
+
+    body = conn |> get("/documents/#{session.id}/refs.md") |> json_response(413)
+
+    assert body["error"] == "too_large"
+    assert body["rendered"] == true
+    assert body["raw"] == "/files/#{session.id}/refs.md"
+    refute Map.has_key?(body, "html")
+  end
+
   test "a file that is not text says so", %{conn: conn, session: session, dir: dir} do
     File.write!(Path.join(dir, "binary.md"), <<0xFF, 0xFE, 0x00, 0x01>>)
     body = conn |> get("/documents/#{session.id}/binary.md") |> json_response(422)
 
     assert body["error"] == "not_text"
     assert body["raw"] == "/files/#{session.id}/binary.md"
+
+    # UTF-16 with no byte order mark is valid UTF-8, with a NUL beside
+    # each letter, and so is binary with a NUL in it.
+    utf16 = :unicode.characters_to_binary("# Notes\n\nSome text.", :utf8, {:utf16, :little})
+    assert String.valid?(utf16)
+    File.write!(Path.join(dir, "utf16.md"), utf16)
+    File.write!(Path.join(dir, "nul.md"), "# Notes\n\n" <> <<0>> <> "rest")
+
+    for name <- ["utf16.md", "nul.md"] do
+      body = conn |> get("/documents/#{session.id}/#{name}") |> json_response(422)
+      assert body["error"] == "not_text", name
+    end
+  end
+
+  test "a fetch may ask for JSON, or for anything", %{conn: conn, session: session} do
+    for accept <- ["application/json", "*/*", "text/html", "application/json, text/plain, */*"] do
+      body =
+        conn
+        |> put_req_header("accept", accept)
+        |> get("/documents/#{session.id}/notes.md")
+        |> json_response(200)
+
+      assert body["name"] == "notes.md", accept
+    end
   end
 
   @tag :logged_out
   test "needs a logged-in browser", %{conn: conn, session: session} do
     assert redirected_to(get(conn, "/documents/#{session.id}/notes.md")) == "/login"
+
+    json =
+      conn
+      |> put_req_header("accept", "application/json")
+      |> get("/documents/#{session.id}/notes.md")
+
+    assert redirected_to(json) == "/login"
   end
 
   test "the session page opens a document in the viewer", %{conn: conn, session: session} do

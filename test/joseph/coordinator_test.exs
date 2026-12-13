@@ -177,6 +177,12 @@ defmodule Joseph.CoordinatorTest do
           do: {payload["message"], payload["source"]}
     end
 
+    defp many_reports(session, n) do
+      for i <- 1..n do
+        {:ok, _} = Sessions.send_input(session.id, %{body: "Report #{i}", sender: "server"})
+      end
+    end
+
     defp turn(session, text, said) do
       {:ok, _} = Coordinator.send_message(text)
       said.()
@@ -235,6 +241,27 @@ defmodule Joseph.CoordinatorTest do
         {:ok, _} = Joseph.Tasks.notify_user(Sessions.get_session(session.id), "Hello from notify")
         # The task's report is typed in while the turn goes on.
         {:ok, _} = Joseph.Tasks.complete_task(task, %{outcome: "done"})
+      end)
+
+      assert notes(session) == [{"Hello from notify", nil}]
+    end
+
+    test "is passed on after more than 50 reports in a turn when Joseph did not speak",
+         %{session: session} do
+      Fake.mid_turn(true)
+
+      turn(session, "Hi", fn -> many_reports(session, 60) end)
+
+      assert notes(session) == [{"Hello!", "reply"}]
+    end
+
+    test "is left alone after more than 50 reports when Joseph spoke early in the turn",
+         %{session: session} do
+      Fake.mid_turn(true)
+
+      turn(session, "Hi", fn ->
+        {:ok, _} = Joseph.Tasks.notify_user(Sessions.get_session(session.id), "Hello from notify")
+        many_reports(session, 60)
       end)
 
       assert notes(session) == [{"Hello from notify", nil}]
@@ -459,30 +486,85 @@ defmodule Joseph.CoordinatorTest do
     assert Sessions.coordinator().id == next.id
   end
 
-  test "ensure_started ends the open conversations beside the one in use" do
+  test "ensure_started ends the open conversations older than the one in use" do
     {:ok, first} = Coordinator.ensure_started()
-    leftover = leftover_conversation()
+    newer = leftover_conversation()
 
+    # The newest conversation is the one in use.
     assert {:ok, %Session{id: id}} = Coordinator.ensure_started()
-    assert id == first.id
-    assert Sessions.get_session(leftover.id).status == "cancelled"
-    assert Sessions.coordinator().id == first.id
+    assert id == newer.id
+    assert Sessions.get_session(first.id).status == "cancelled"
+    assert Sessions.coordinator().id == newer.id
+  end
+
+  # Holds the crash budget's mark that it is giving the session up, so the
+  # session cannot be started to be cancelled.
+  defp give_up(session) do
+    :ok = GenServer.stop(Sessions.Server.via(session.id), :shutdown)
+    holder = spawn(fn -> receive do: (:done -> :ok) end)
+    :ets.insert(Joseph.Sessions.CrashBudget, {{:giving_up, session.id}, holder})
+
+    on_exit(fn ->
+      send(holder, :done)
+      :ets.delete(Joseph.Sessions.CrashBudget, {:giving_up, session.id})
+    end)
+  end
+
+  test "a conversation that could not be ended never becomes the one in use" do
+    {:ok, first} = Coordinator.ensure_started()
+    newer = leftover_conversation()
+    give_up(first)
+
+    # The older one cannot be ended. The newer one is in use all the same.
+    assert {:ok, %Session{id: id}} = Coordinator.ensure_started()
+    assert id == newer.id
+    assert Sessions.get_session(first.id).status == "starting"
+    assert {:error, _} = Tools.call(first, "notify_user", %{"message" => "Still here."})
+
+    # When the newer one ends, the leftover is the only one open, and it
+    # is still not in use: its token gets no tools, and no conversation
+    # is created beside it.
+    {:ok, _} = Sessions.set_status(newer.id, "failed")
+    assert Sessions.coordinator() == nil
+    assert {:error, message} = Tools.call(first, "notify_user", %{"message" => "Still here."})
+    assert message =~ "ended"
+
+    first_id = first.id
+    assert {:error, {:conversations_open, [^first_id]}} = Coordinator.ensure_started()
+    assert Repo.aggregate(from(s in Session, where: s.kind == "coordinator"), :count) == 2
+  end
+
+  test "a reset ends a leftover before the conversation in use, and stops when it cannot" do
+    {:ok, first} = Coordinator.ensure_started()
+    newer = leftover_conversation()
+    give_up(first)
+
+    assert {:error, :crash_loop} = Coordinator.restart()
+    assert Sessions.get_session(newer.id).status == "idle"
+    assert Sessions.coordinator().id == newer.id
   end
 
   test "restart says so when it cannot end the conversation, and starts none" do
     {:ok, first} = Coordinator.ensure_started()
-    :ok = GenServer.stop(Sessions.Server.via(first.id), :shutdown)
-
-    # The crash budget is giving the session up, so it cannot be started
-    # to be cancelled.
-    holder = spawn(fn -> receive do: (:done -> :ok) end)
-    on_exit(fn -> send(holder, :done) end)
-    :ets.insert(Joseph.Sessions.CrashBudget, {{:giving_up, first.id}, holder})
+    give_up(first)
 
     assert {:error, :crash_loop} = Coordinator.restart()
     assert Sessions.coordinator().id == first.id
     assert Repo.aggregate(from(s in Session, where: s.kind == "coordinator"), :count) == 1
-    :ets.delete(Joseph.Sessions.CrashBudget, {:giving_up, first.id})
+  end
+
+  test "a reset whose old agent cannot be stopped starts no conversation" do
+    {:ok, first} = Coordinator.ensure_started()
+    Fake.fail([:stop])
+
+    assert {:error, {:harness_not_stopped, :fake_failure}} = Coordinator.restart()
+    assert Sessions.coordinator().id == first.id
+    assert Repo.aggregate(from(s in Session, where: s.kind == "coordinator"), :count) == 1
+
+    Fake.fail([])
+    assert {:ok, %Session{} = next} = Coordinator.restart()
+    assert next.id != first.id
+    assert Sessions.get_session(first.id).status == "cancelled"
   end
 
   test "only Joseph can notify the user, and has no worker tools" do
