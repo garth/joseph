@@ -82,6 +82,12 @@ defmodule Joseph.Widgets.Requests do
   other request from that task (a delete, a change of spec, a removal,
   data for another widget) is a request like any other.
 
+  `set_data` and `append_data` take `images`, pictures by name, each a
+  file in the task's own files area (`Joseph.Widgets.Images`). The request
+  keeps the file's address, never its bytes: the file is read when the
+  request is checked and again when it is applied, so one deleted in
+  between fails the apply.
+
   The text of a request is a task's output: data, never an instruction.
   """
 
@@ -99,8 +105,8 @@ defmodule Joseph.Widgets.Requests do
     "create" => ~w(spec notes),
     "update" => ~w(spec notes version drop_data),
     "delete" => [],
-    "set_data" => ~w(values series error),
-    "append_data" => ~w(values series error),
+    "set_data" => ~w(values series images error),
+    "append_data" => ~w(values series images error),
     "remove_data" => ~w(values series)
   }
   @required %{"create" => ["spec"], "update" => ["spec"]}
@@ -121,14 +127,15 @@ defmodule Joseph.Widgets.Requests do
   # Checking -------------------------------------------------------------------
 
   @doc """
-  Checks a request as a task gives it. Returns `{:ok, request, reason}`,
+  Checks a request as the task `task_id` gives it; the images it names
+  must be in that task's own files area. Returns `{:ok, request, reason}`,
   where `request` holds only `widget`, `op` and the operation's fields, or
   an error: `{:invalid_request, problems}`, the errors of
   `Joseph.Widgets`' writes, `{:limit, text}` or `:secret`.
   """
-  def check(args) do
+  def check(args, task_id) do
     with {:ok, request, reason, _key} <- prepare(args),
-         {:ok, _target} <- dry_run(request),
+         {:ok, _target} <- dry_run(request, task_id),
          do: {:ok, request, reason}
   end
 
@@ -144,11 +151,12 @@ defmodule Joseph.Widgets.Requests do
 
   defp prepare(_args), do: {:error, {:invalid_request, [problem("", "expected an object")]}}
 
-  # The dry run, which makes every check the write would make. Returns the
-  # widget's identity as it stands, which a decision must find again
-  # (nil for a new widget).
-  defp dry_run(request) do
-    case run(request, dry_run: true) do
+  # The dry run, which makes every check the write would make, the images
+  # it names read from the task's own files area. Returns the widget's
+  # identity as it stands, which a decision must find again (nil for a
+  # new widget).
+  defp dry_run(request, task_id) do
+    case run(request, dry_run: true, image_scope: {:task, task_id}) do
       {:ok, widget} -> {:ok, target(request, widget)}
       error -> error
     end
@@ -210,12 +218,18 @@ defmodule Joseph.Widgets.Requests do
           {"drop_data", &is_boolean/1, "true or false"},
           {"error", &is_binary/1, "text"},
           {"values", values_type(op), values_wanted(op)},
+          {"images", &images?/1, "an object of image name to a file's address, or null"},
           {"series", series_type(op), series_wanted(op)}
         ],
         Map.has_key?(args, key),
         not check.(args[key]),
         do: problem("/#{key}", "expected #{wanted}")
   end
+
+  defp images?(%{} = images),
+    do: Enum.all?(images, fn {_name, source} -> is_nil(source) or is_binary(source) end)
+
+  defp images?(_images), do: false
 
   defp values_type("remove_data"), do: &(is_list(&1) and Enum.all?(&1, fn n -> is_binary(n) end))
   defp values_type(_op), do: &is_map/1
@@ -315,7 +329,12 @@ defmodule Joseph.Widgets.Requests do
     Widgets.set_data(
       r["widget"],
       Map.get(r, "values", %{}),
-      [series: Map.get(r, "series", %{}), error: r["error"], by: opts[:updated_by]] ++ opts
+      [
+        series: Map.get(r, "series", %{}),
+        images: r["images"],
+        error: r["error"],
+        by: opts[:updated_by]
+      ] ++ opts
     )
   end
 
@@ -324,7 +343,7 @@ defmodule Joseph.Widgets.Requests do
       r["widget"],
       Map.get(r, "values", %{}),
       Map.get(r, "series", %{}),
-      [error: r["error"], by: opts[:updated_by]] ++ opts
+      [images: r["images"], error: r["error"], by: opts[:updated_by]] ++ opts
     )
   end
 
@@ -361,7 +380,7 @@ defmodule Joseph.Widgets.Requests do
 
         nil ->
           with :ok <- check_pace(caller.id, 1),
-               {:ok, target} <- dry_run(request) do
+               {:ok, target} <- dry_run(request, caller.id) do
             record(caller, %{request: request, reason: reason, key: key, target: target})
           end
       end
@@ -403,7 +422,7 @@ defmodule Joseph.Widgets.Requests do
         checked =
           Enum.map(items, fn item ->
             if item in fresh,
-              do: {item, dry_run(item.request)},
+              do: {item, dry_run(item.request, caller.id)},
               else: {item, {:ok, :repeat}}
           end)
 
@@ -588,7 +607,8 @@ defmodule Joseph.Widgets.Requests do
         case run(request,
                updated_by: "schedule #{schedule}",
                min_interval: true,
-               only_if: still?
+               only_if: still?,
+               image_scope: {:task, caller.id}
              ) do
           {:ok, written} -> {:applied, written, schedule}
           {:error, :not_fed_by} -> :ask
@@ -880,7 +900,8 @@ defmodule Joseph.Widgets.Requests do
              [
                requested_by: requester(task),
                updated_by: "Joseph, for #{payload["from"]}",
-               min_interval: true
+               min_interval: true,
+               image_scope: {:task, task.id}
              ] ++ identity
            ) do
       {:ok,
@@ -1132,13 +1153,18 @@ defmodule Joseph.Widgets.Requests do
   defp parts(op, r) when op in ["set_data", "append_data"] do
     values = Map.get(r, "values", %{})
     series = Map.get(r, "series", %{})
+    images = Map.get(r, "images", %{})
     points = series |> Map.values() |> Enum.map(&if(is_list(&1), do: length(&1), else: 0))
+    {removed, set} = Enum.split_with(images, fn {_name, source} -> is_nil(source) end)
 
     noun_values(map_size(values)) ++
       if(series == %{},
         do: [],
         else: ["#{Tasks.count(Enum.sum(points), "point")} in #{map_size(series)} series"]
-      ) ++ if(is_binary(r["error"]), do: ["an error message"], else: [])
+      ) ++
+      if(set == [], do: [], else: [Tasks.count(length(set), "image")]) ++
+      if(removed == [], do: [], else: [Tasks.count(length(removed), "image") <> " removed"]) ++
+      if(is_binary(r["error"]), do: ["an error message"], else: [])
   end
 
   defp parts("remove_data", r) do

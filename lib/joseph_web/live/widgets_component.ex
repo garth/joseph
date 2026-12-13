@@ -522,9 +522,6 @@ defmodule JosephWeb.WidgetsComponent do
                   >
                     Widgets
                   </h2>
-                  <p class="text-xs font-medium uppercase tracking-[0.14em] text-ink-muted">
-                    {if @arranging, do: "Arranging", else: "Kept up to date by Joseph"}
-                  </p>
                 </div>
                 <button
                   :if={@can_arrange}

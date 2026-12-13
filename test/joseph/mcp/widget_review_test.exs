@@ -373,6 +373,47 @@ defmodule Joseph.MCP.WidgetReviewTest do
       assert Sessions.get_session(w.id).status == "running"
     end
 
+    # The case the docs review gave: five requests, then eight in
+    # complete_task, past the limit of ten a minute. On fd6d436 the first
+    # five of the eight were kept, the feeder's data among them written,
+    # and then the completion was refused as rate_limited.
+    test "past the limit a minute, after five requests, takes none of eight",
+         %{feeder: f, coordinator: c} do
+      for n <- 1..5 do
+        assert {:ok, %{"status" => "applied"}} =
+                 request(f, %{
+                   "widget" => "calories",
+                   "op" => "set_data",
+                   "values" => %{"eaten" => n}
+                 })
+      end
+
+      assert values() == %{"eaten" => 5}
+
+      list =
+        for(
+          n <- 101..104,
+          do: %{"widget" => "calories", "op" => "set_data", "values" => %{"eaten" => n}}
+        ) ++
+          [
+            %{"widget" => "calories", "op" => "delete"},
+            %{"widget" => "calories", "op" => "remove_data", "values" => ["eaten"]},
+            %{"widget" => "calories", "op" => "update", "spec" => @spec_json},
+            Map.put(@append, "reason", "Refresh at 19:30")
+          ]
+
+      assert length(list) == 8
+
+      assert {:error, message} =
+               call(f, "complete_task", %{"outcome" => "Refreshed", "widget_requests" => list})
+
+      assert message =~ "rate_limited"
+      assert values() == %{"eaten" => 5}
+      assert length(events(f, "widget_requested")) == 5
+      assert Sessions.get_session(f.id).status == "running"
+      assert reports(c) == []
+    end
+
     test "after some writes keeps their record and no request for Joseph",
          %{feeder: f, coordinator: c} do
       Application.put_env(:joseph, :widgets, write_interval: 3600)
