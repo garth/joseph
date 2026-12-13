@@ -24,34 +24,82 @@ defmodule Joseph.Coordinator do
   @doc """
   Returns Joseph's session, creating it and starting its agent if
   there is none in use.
+
+  Any other conversation still open, as an older release could leave, is
+  ended first, with a few tries. One that cannot be ended stays open but
+  is never the one in use (`Joseph.Sessions.coordinator/0`), and while
+  one is open no new conversation is created: the error is
+  `{:error, {:conversations_open, ids}}`.
   """
   def ensure_started do
-    case Sessions.open_coordinators() do
-      [] ->
-        create()
-
-      [session | others] ->
-        end_leftovers(others)
+    case Sessions.coordinator() do
+      %Session{} = session ->
+        # A leftover is never in use beside a newer conversation, so one
+        # that cannot be ended is logged and the one in use carries on.
+        end_leftovers(session)
         if session.status == "queued", do: Sessions.start(session.id), else: {:ok, session}
+
+      nil ->
+        with :ok <- end_leftovers(nil), do: create()
     end
   end
 
-  # Conversations left open beside the one in use, as two starts at once
+  @end_tries 3
+
+  # Conversations left open beside the newest, as two starts at once
   # could leave them before `Joseph.Sessions.create_session/1` refused a
-  # second. The one in use is the oldest, the one Joseph's tools accept,
-  # so the others are ended before anything else can end it and leave one
-  # of them in use.
-  defp end_leftovers(sessions) do
-    for session <- sessions do
-      case Sessions.cancel(session.id, %{sender: "server", reason: "duplicate conversation"}) do
-        {:ok, _session} ->
-          :ok
+  # second.
+  defp end_leftovers(in_use) do
+    still_open =
+      Sessions.open_coordinators()
+      |> Enum.reject(&(in_use != nil and &1.id == in_use.id))
+      |> Enum.reject(&end_conversation(&1, "duplicate conversation", @end_tries))
 
-        {:error, reason} ->
-          Logger.warning("Could not end conversation #{session.id}: #{inspect(reason)}")
-      end
+    case still_open do
+      [] -> :ok
+      sessions -> {:error, {:conversations_open, Enum.map(sessions, & &1.id)}}
     end
   end
+
+  # Whether the conversation is closed: cancelled now, or closed already,
+  # as the crash budget closes one it gives up.
+  defp end_conversation(session, reason, tries) do
+    case cancel(session.id, %{sender: "server", reason: reason}) do
+      {:ok, _session} ->
+        true
+
+      {:error, error} ->
+        cond do
+          closed?(session.id) ->
+            true
+
+          tries > 1 ->
+            Process.sleep(end_retry_ms())
+            end_conversation(session, reason, tries - 1)
+
+          true ->
+            Logger.warning("Could not end conversation #{session.id}: #{inspect(error)}")
+            false
+        end
+    end
+  end
+
+  # A cancel that times out or whose process dies says so, not raises.
+  defp cancel(id, meta) do
+    Sessions.cancel(id, meta)
+  catch
+    :exit, reason -> {:error, {:exit, reason}}
+  end
+
+  defp closed?(id) do
+    case Sessions.get_session(id) do
+      %Session{} = session -> Session.closed?(session)
+      nil -> true
+    end
+  end
+
+  defp end_retry_ms,
+    do: Application.get_env(:joseph, __MODULE__, [])[:end_retry_ms] || 200
 
   defp create do
     with {:ok, policy} <- Preferences.policy() do
@@ -86,17 +134,16 @@ defmodule Joseph.Coordinator do
   it does while the crash budget gives the session up) stops the reset:
   the error is returned and no conversation is started.
   """
-  # Every open conversation is ended, newest first, so that the one in use
-  # is the last to go: when one cannot be ended, no older one is left open
-  # to become the one in use.
+  # Every open conversation is ended, oldest first, so that the one in
+  # use, the newest, is the last to go: when a leftover cannot be ended,
+  # the conversation in use is left as it was.
   def restart(meta \\ %{}) do
     meta = Map.merge(%{sender: "user", reason: "new conversation"}, meta)
 
     ended =
       Sessions.open_coordinators()
-      |> Enum.reverse()
       |> Enum.reduce_while(:ok, fn session, :ok ->
-        case Sessions.cancel(session.id, meta) do
+        case cancel(session.id, meta) do
           {:ok, _session} -> {:cont, :ok}
           {:error, reason} -> {:halt, {:error, reason}}
         end
