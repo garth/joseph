@@ -148,6 +148,9 @@ defmodule JosephWeb.DashboardLive do
 
   # The task named by the address, if it is one the conversation can be
   # filtered by: a task that exists and is not archived.
+  defp toolbar_status?(%{attention: attention}) when is_binary(attention), do: true
+  defp toolbar_status?(%{status: status}), do: status not in ~w(idle starting running)
+
   defp filter_task(id) when is_binary(id) do
     with {:ok, id} <- Ecto.UUID.cast(id),
          %Session{kind: kind, status: status} = session
@@ -335,7 +338,14 @@ defmodule JosephWeb.DashboardLive do
                 task={@filter}
                 hidden_count={@hidden_count}
               />
-              <.status :if={@coordinator} status={@coordinator.status} />
+              <%!-- Idle, starting and running need no chip: the "Working" line above
+              the composer is the cue for a turn. Anything else, and a session
+              flagged as needing a look, still shows. --%>
+              <.status
+                :if={@coordinator && toolbar_status?(@coordinator)}
+                status={@coordinator.status}
+                attention={@coordinator.attention}
+              />
               <span
                 :if={@coordinator && @coordinator.harness}
                 id="coordinator-settings"
