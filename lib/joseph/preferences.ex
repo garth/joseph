@@ -323,6 +323,22 @@ defmodule Joseph.Preferences do
     end
   end
 
+  @doc """
+  How the dashboard orders the task list: `:time` (the default, newest
+  first) or `:status` (active, paused, then finished, each newest first).
+  One choice for every device.
+  """
+  def task_order do
+    case Repo.get(Preference, "tasks.order") do
+      %Preference{value: "status"} -> :status
+      _ -> :time
+    end
+  end
+
+  @doc "Saves the choice `task_order/0` gives."
+  def put_task_order(:status), do: store("tasks.order", "status")
+  def put_task_order(:time), do: store("tasks.order", nil)
+
   @doc "The number of days `archive_days/0` gives when the user has chosen none."
   def default_archive_days,
     do: :joseph |> Application.get_env(:archive, []) |> Keyword.get(:keep_days, 7)

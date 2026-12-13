@@ -109,21 +109,64 @@ defmodule Joseph.Sessions do
   session with that ID, which tells whether a session is in a filtered
   list. `search: text` keeps the sessions where every word of the text is
   in the name, the workspace's repository or branch, or the name of a
-  named workspace, whatever the case. `order: :newest` lists
-  the newest first. `:limit` and `:offset` take one page of the list, which
+  named workspace, whatever the case. `newer_than: session` keeps the
+  sessions that the order given lists before it, so that counting them
+  says where it stands. `order: :newest` lists
+  the newest first, and `order: :grouped` the active ones, then the paused
+  and then the finished (see `group/1`), each group newest first. `:limit` and `:offset` take one page of the list, which
   the database cuts out, so a long list is never read whole.
   """
   def list_sessions(opts \\ []) do
     query =
       case opts[:order] do
-        :newest -> order_by(filtered(opts), [s], desc: s.created_at, desc: s.id)
-        _oldest -> order_by(filtered(opts), [s], asc: s.created_at, asc: s.id)
+        :newest ->
+          order_by(filtered(opts), [s], desc: s.created_at, desc: s.id)
+
+        :grouped ->
+          order_by(
+            filtered(opts),
+            ^[asc: group_rank_sql(), desc: dynamic([s], s.created_at), desc: dynamic([s], s.id)]
+          )
+
+        _oldest ->
+          order_by(filtered(opts), [s], asc: s.created_at, asc: s.id)
       end
 
     query = if limit = opts[:limit], do: limit(query, ^limit), else: query
     query = if offset = opts[:offset], do: offset(query, ^offset), else: query
 
     Repo.all(query)
+  end
+
+  @doc """
+  The group a session is in when the list is grouped by status:
+
+    * `:active`, queued, starting or running
+    * `:paused`, waiting for input, idle, or with an `attention` set: it
+      waits for someone
+    * `:finished`, completed, failed, cancelled or archived
+  """
+  def group(%Session{} = session), do: Enum.at([:active, :paused, :finished], group_rank(session))
+
+  defp group_rank(%Session{status: status})
+       when status in ~w(completed failed cancelled archived),
+       do: 2
+
+  defp group_rank(%Session{status: status}) when status in ~w(waiting_input idle), do: 1
+  defp group_rank(%Session{attention: attention}) when not is_nil(attention), do: 1
+  defp group_rank(%Session{}), do: 0
+
+  # The same ranking in SQL, for ordering a list of any length.
+  defp group_rank_sql do
+    dynamic(
+      [s],
+      fragment(
+        "CASE WHEN ? IN ('completed','failed','cancelled','archived') THEN 2 WHEN ? IN ('waiting_input','idle') OR ? IS NOT NULL THEN 1 ELSE 0 END",
+        s.status,
+        s.status,
+        s.attention
+      )
+    )
   end
 
   @doc """
@@ -156,6 +199,30 @@ defmodule Joseph.Sessions do
     query = if status = opts[:status], do: where(query, [s], s.status == ^status), else: query
 
     query = if id = opts[:id], do: where(query, [s], s.id == ^id), else: query
+
+    # The sessions that `order: :newest` lists before this one.
+    query =
+      case opts[:newer_than] do
+        %Session{created_at: at, id: id} = session ->
+          if opts[:order] == :grouped do
+            rank = group_rank(session)
+
+            where(
+              query,
+              ^dynamic(
+                [s],
+                ^group_rank_sql() < ^rank or
+                  (^group_rank_sql() == ^rank and
+                     (s.created_at > ^at or (s.created_at == ^at and s.id > ^id)))
+              )
+            )
+          else
+            where(query, [s], s.created_at > ^at or (s.created_at == ^at and s.id > ^id))
+          end
+
+        _none ->
+          query
+      end
 
     query =
       if opts[:attention],

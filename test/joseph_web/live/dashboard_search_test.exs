@@ -150,7 +150,7 @@ defmodule JosephWeb.DashboardSearchTest do
     assert shown(view) == [match.id]
   end
 
-  test "the waiting tasks above the page are searched too", %{conn: conn} do
+  test "the notice of waiting tasks follows the search", %{conn: conn} do
     for n <- 1..21, do: create_session(%{name: "filler #{n}"})
     {:ok, waiting} = Sessions.create_session(%{kind: "worker", name: "waiting report"})
     {:ok, waiting_other} = Sessions.create_session(%{kind: "worker", name: "waiting other"})
@@ -162,12 +162,11 @@ defmodule JosephWeb.DashboardSearchTest do
     end
 
     {:ok, view, _html} = live(conn, ~p"/?page=2")
-
-    assert Enum.sort(shown(view, "#tasks-waiting-list")) ==
-             Enum.sort([waiting.id, waiting_other.id])
+    assert has_element?(view, "#tasks-waiting-title", "2 tasks need you")
+    refute has_element?(view, "#waiting-#{waiting.id}")
 
     search(view, "report")
-    assert shown(view, "#tasks-waiting-list") == []
+    refute has_element?(view, "#tasks-waiting")
     assert shown(view) == [waiting.id]
 
     search(view, "filler")
