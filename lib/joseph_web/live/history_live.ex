@@ -110,7 +110,7 @@ defmodule JosephWeb.HistoryLive do
   end
 
   defp search(socket, query, scope) do
-    case History.search(query, limit: 50, conversation: scope) do
+    case History.search(query, limit: 50, conversation: scope, raw: true) do
       {:error, :not_found} ->
         socket
         |> put_flash(:error, "There is no conversation #{scope}.")
@@ -123,7 +123,14 @@ defmodule JosephWeb.HistoryLive do
               Map.put(found, :too_many_words, false)
 
             {:error, :too_many_words} ->
-              %{hits: [], more: false, complete: true, unsearched: [], misplaced: []}
+              %{
+                hits: [],
+                more: false,
+                complete: true,
+                unsearched: [],
+                unfinished: [],
+                misplaced: []
+              }
           end
 
         assign(socket,
@@ -134,9 +141,9 @@ defmodule JosephWeb.HistoryLive do
           hits: found.hits,
           more_hits?: found.more,
           complete?: found.complete,
-          # It stopped at its limit of events, rather than only meeting
-          # messages written after their conversation ended.
-          stopped?: found.unsearched -- found.misplaced != [],
+          # It stopped at its limit of events, whether or not it also met
+          # messages whose place it cannot tell.
+          stopped?: found.unfinished != [],
           unsearched: found.unsearched |> List.delete(scope) |> Enum.take(@offered),
           misplaced: found.misplaced,
           too_many_words?: Map.get(found, :too_many_words, true),
@@ -525,7 +532,7 @@ defmodule JosephWeb.HistoryLive do
                 The search stopped after the newest {History.limits().scan_events} events, so older messages were not searched.
               </p>
               <p :if={@misplaced != []} id="history-search-misplaced">
-                Some messages in {conversations_text(@misplaced)} were written after it ended, as an older release allowed, so where they fall among these results is not known.
+                Some messages in {conversations_text(@misplaced)} were written after their conversation ended or once a later one had begun, as an older release allowed, so where they fall among these results is not known.
               </p>
               <p :if={@unsearched != []}>
                 <%= if @stopped? do %>

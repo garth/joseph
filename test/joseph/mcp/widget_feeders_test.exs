@@ -82,9 +82,13 @@ defmodule Joseph.MCP.WidgetFeedersTest do
     task
   end
 
+  # As the scheduler records a firing: the run and the version of the
+  # schedule's file that started it.
   defp latest(id, task) do
-    Repo.insert!(%State{id: id, last_session_id: task.id},
-      on_conflict: {:replace, [:last_session_id]},
+    version = Schedules.get(id).version
+
+    Repo.insert!(%State{id: id, last_session_id: task.id, last_session_version: version},
+      on_conflict: {:replace, [:last_session_id, :last_session_version]},
       conflict_target: :id
     )
   end
