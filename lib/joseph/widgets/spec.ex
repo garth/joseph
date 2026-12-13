@@ -25,7 +25,7 @@ defmodule Joseph.Widgets.Spec do
   `size` filled in.
   """
 
-  alias Joseph.Widgets.Bucket
+  alias Joseph.Widgets.{Bucket, Images}
 
   @value_types ~w(number string boolean instant markdown)
   @tones ~w(ok warn bad info neutral)
@@ -87,6 +87,10 @@ defmodule Joseph.Widgets.Spec do
   #   :axis              {"min": number, "max": number, "unit": text}
   #   :bucket            {"every": a duration, "op": one of Bucket.ops/0}; see
   #                      Joseph.Widgets.Bucket
+  #   {:line, max}       a line of plain text of at most `max` characters, or a
+  #                      binding to a string slot
+  #   :image             the name of an image in the widget's folder, such as
+  #                      radar.png, or a binding to a string slot that holds one
   @label {:text, 60}
   @unit {:text, 16}
 
@@ -196,6 +200,37 @@ defmodule Joseph.Widgets.Spec do
         "decimals" => {:integer, 0, 6},
         "currency" => :currency,
         "unit" => @unit
+      }
+    },
+    "image" => %{
+      required: ["source", "alt"],
+      doc:
+        "A picture kept in the widget's own folder, set with images in set_widget_data " <>
+          "(PNG, JPEG, WebP or GIF, copied from a task's files area; nothing is fetched " <>
+          "from another address). source is the image's name, such as radar.png, or a " <>
+          "binding to a string value holding one, so the data can switch pictures. alt " <>
+          "says what the picture shows for those who cannot see it, and is required; an " <>
+          "image that only decorates takes alt \"\" with decorative true. caption is shown " <>
+          "under it. fit contain (the default) shows the whole picture, cover fills the " <>
+          "frame and crops. aspect fixes the frame's shape, or height its height (s, m or " <>
+          "l); without either the frame takes the picture's own shape. A name with no " <>
+          "image yet shows an empty frame.",
+      conflicts: [
+        {"aspect", "height", "the frame takes one of a shape or a height"}
+      ],
+      needs: [
+        {"decorative", true, "alt", [""], "a decorative image has an empty alt"},
+        {"alt", "", "decorative", [true],
+         "an empty alt hides the picture from screen readers, so say decorative true"}
+      ],
+      fields: %{
+        "source" => :image,
+        "alt" => {:line, 200},
+        "decorative" => {:enum, [true, false]},
+        "caption" => {:line, 200},
+        "fit" => {:enum, ~w(contain cover)},
+        "aspect" => {:enum, ~w(1:1 4:3 3:2 16:9 21:9 3:4 2:3 9:16)},
+        "height" => {:enum, ~w(s m l)}
       }
     },
     "chart" => %{
@@ -655,6 +690,28 @@ defmodule Joseph.Widgets.Spec do
   end
 
   defp check_field({:text, max}, value, path, _slots), do: text(value, max, path)
+
+  defp check_field({:line, _max}, %{"$value" => _} = binding, path, slots),
+    do: check_field({:value, ~w(string)}, binding, path, slots)
+
+  defp check_field({:line, max}, value, path, _slots), do: text(value, max, path)
+
+  defp check_field(:image, %{"$value" => _} = binding, path, slots),
+    do: check_field({:value, ~w(string)}, binding, path, slots)
+
+  defp check_field(:image, value, path, _slots) do
+    if Images.name?(value),
+      do: [],
+      else: [
+        problem(
+          path,
+          "expected an image's name, such as radar.png (a lower-case word with the " <>
+            "extension png, jpg, jpeg, webp or gif), or a binding such as " <>
+            ~s({"$value": "picture"})
+        )
+      ]
+  end
+
   defp check_field({:enum, choices}, value, path, _slots), do: enum(value, choices, path)
   defp check_field(:duration, value, path, slots), do: check_top(:duration, value, path, slots)
 
@@ -1277,6 +1334,22 @@ defmodule Joseph.Widgets.Spec do
   end
 
   defp schema({:text, max}), do: %{"type" => "string", "maxLength" => max}
+
+  defp schema({:line, max}),
+    do: %{"anyOf" => [schema({:text, max}), %{"$ref" => "#/$defs/binding"}]}
+
+  defp schema(:image) do
+    %{
+      "anyOf" => [
+        %{"type" => "string", "pattern" => Images.name_pattern()},
+        %{"$ref" => "#/$defs/binding"}
+      ],
+      "description" =>
+        "The name of an image the widget holds, such as radar.png, or a binding to a " <>
+          "string value holding one."
+    }
+  end
+
   defp schema({:enum, choices}), do: %{"enum" => choices}
 
   defp schema({:integer, min, max}),
