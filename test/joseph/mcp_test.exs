@@ -75,11 +75,13 @@ defmodule Joseph.MCPTest do
                   list_conversations read_conversation search_conversations memory
                   widget_schema create_widget update_widget delete_widget restore_widget
                   set_widget_data append_widget_data remove_widget_data arrange_widgets
-                  list_widgets get_widget)
+                  list_widgets get_widget apply_widget_request)
     end
 
-    test "a worker gets reporting tools only", %{worker: worker} do
-      assert tool_names(worker) == ~w(report_progress request_input complete_task fail_task)
+    test "a worker gets reporting tools, and reads and asks for widgets", %{worker: worker} do
+      assert tool_names(worker) ==
+               ~w(report_progress request_input complete_task fail_task
+                  widget_schema get_widget request_widget_change)
     end
 
     test "a tool outside the caller's role cannot be called", %{worker: worker} do
@@ -294,7 +296,7 @@ defmodule Joseph.MCPTest do
       assert [%{"id" => 1}, %{"id" => 2, "result" => %{"tools" => tools}}, %{"id" => 3} = call] =
                replies
 
-      assert length(tools) == 4
+      assert length(tools) == 7
       assert call["result"]["isError"] == false
       assert List.last(Sessions.list_events(worker.id)).type == "progress"
     end

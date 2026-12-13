@@ -1083,15 +1083,15 @@ defmodule Joseph.Sessions.Server do
           where: e.session_id == ^id and e.type in ["input_delivered", "input_sent"],
           order_by: [desc: e.seq],
           limit: 50,
-          select: {e.seq, e.sender, e.payload}
+          select: {e.seq, e.type, e.sender, e.payload}
       )
-      |> Enum.find(fn {_seq, _sender, payload} -> payload["reason"] == nil end)
+      |> Enum.find(fn {_seq, type, sender, payload} -> turn_start?(type, sender, payload) end)
 
     case turn_began do
       nil ->
         true
 
-      {seq, sender, _payload} ->
+      {seq, _type, sender, _payload} ->
         answers =
           if sender == "user",
             do: ["user_notified", "reacted_to_user"],
@@ -1103,6 +1103,21 @@ defmodule Joseph.Sessions.Server do
         )
     end
   end
+
+  # Whether an input event begins a turn, for `said_enough?/1`. An input
+  # the agent took up while idle (`input_delivered` with no `reason`) does.
+  # So does a message from the user typed in during a turn (`input_sent`),
+  # since it asks for an answer of its own. A report, a reminder or any
+  # other message from the server or a session that arrives mid-turn
+  # does not: what Joseph told the user before it came is still what the
+  # user was told in this turn, and counting it as a new start made the
+  # closing text of the turn repeat a message already sent.
+  defp turn_start?("input_delivered", _sender, payload), do: payload["reason"] == nil
+
+  defp turn_start?("input_sent", sender, payload),
+    do: sender == "user" and payload["reason"] == nil
+
+  defp turn_start?(_type, _sender, _payload), do: false
 
   ## A worker that stops without a report
 

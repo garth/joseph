@@ -22,6 +22,7 @@ defmodule Joseph.Tasks do
   alias Joseph.Sessions
   alias Joseph.Sessions.Session
   alias Joseph.Tasks.Dispatcher
+  alias Joseph.Widgets.Requests
   alias Joseph.Workspaces
   alias Joseph.Workspaces.Workspace
 
@@ -641,6 +642,14 @@ defmodule Joseph.Tasks do
     * everything is committed and the repository has no remote
     * git could not answer
 
+  `summary` may carry `:widget_requests`, a list of widget requests
+  (`Joseph.Widgets.Requests.submit_all/2`). Each is checked once the
+  worktree check has passed, and one that fails refuses the completion
+  with `{:error, {:widget_requests, problems}}`, so the task can put it
+  right. Those that pass are recorded in the task's log, and the report
+  carries their ids and summaries as `:widget_requests`; a repeat of the
+  call records nothing new. The report of a failure carries them too.
+
   Once that check has passed, the session server makes its own. The answer
   is `{:error, {:unread_input, inputs}}`, and the session stays as it was,
   when inputs arrived that the agent may not have read. The caller shows
@@ -664,6 +673,7 @@ defmodule Joseph.Tasks do
 
         with {:ok, given} <- given_pr_url(summary[:pr_url]),
              {:ok, at_risk} <- check_saved(caller, workspace, summary[:unpushed_reason]),
+             {:ok, _requests} <- Requests.submit_all(caller, summary[:widget_requests]),
              pr_url = pr_url(caller, workspace, given),
              {:ok, _session} <- record_pr_url(caller, pr_url) do
           suggestions = List.wrap(summary[:memory_suggestions])
@@ -680,6 +690,7 @@ defmodule Joseph.Tasks do
             |> Map.put(:pr_url, pr_url)
             |> flag(at_risk)
             |> suggest(workspace, suggestions)
+            |> widget_requests(caller)
 
           with {:ok, session} <- finish(caller, "completed", "task_completed", payload, artefacts) do
             catch_up(session, workspace, at_risk)
@@ -696,6 +707,30 @@ defmodule Joseph.Tasks do
     do: Map.merge(payload, %{memory_suggestions: suggestions, repo: repo})
 
   defp suggest(payload, _workspace, _suggestions), do: payload
+
+  # The widget requests the task made in `complete_task`, which had no
+  # report of their own, go to Joseph with the report that ends it: their
+  # ids and summaries, never their data (`Joseph.Widgets.Requests`). So
+  # does what it wrote as a widget's feeder, which Joseph has not been
+  # told of.
+  defp widget_requests(payload, caller) do
+    payload =
+      case Requests.for_report(caller.id) do
+        [] -> payload
+        requests -> Map.put(payload, :widget_requests, requests)
+      end
+
+    case Requests.applied_for_report(caller.id) do
+      {[], _more} ->
+        payload
+
+      {applied, 0} ->
+        Map.put(payload, :widgets_applied, applied)
+
+      {applied, more} ->
+        Map.merge(payload, %{widgets_applied: applied, widgets_applied_more: more})
+    end
+  end
 
   # A task on the direct lane pushes to the default branch and has no pull
   # request, whatever it says.
@@ -880,7 +915,17 @@ defmodule Joseph.Tasks do
   end
 
   def fail_task(%Session{} = caller, reason) do
-    finish(caller, "failed", "task_failed", %{reason: reason}, [])
+    finish(caller, "failed", "task_failed", widget_requests(%{reason: reason}, caller), [])
+  end
+
+  @doc """
+  Tells Joseph, or the session upstream of `session`, of a widget request
+  the task made (`Joseph.Widgets.Requests`). `payload` holds the request's
+  id and summary, never its data.
+  """
+  def report_widget_request(%Session{} = session, %{request: id} = payload) do
+    notify_upstream(session, "widget_request", payload, "widget_request:#{id}")
+    :ok
   end
 
   @doc """
