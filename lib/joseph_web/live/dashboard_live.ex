@@ -5,7 +5,8 @@ defmodule JosephWeb.DashboardLive do
 
   The tasks are listed newest first, twenty to a page, and the database
   cuts the page out. The page is in the address (`?page=2`, with
-  `archived=1` when archived tasks are shown, and `search=` with the text
+  `archived=1` when archived tasks are shown, `grouped=1` or `grouped=0`
+  once the user chose the order there (none follows the saved choice), and `search=` with the text
   of a search), so a reload or the back button comes back to it. A task
   that waits for someone and is not on the page being read is listed above
   it, so paging hides none of those.
@@ -55,6 +56,7 @@ defmodule JosephWeb.DashboardLive do
       |> assign(:form, message_form())
       |> assign(:page, nil)
       |> assign(:show_archived?, false)
+      |> assign(:order_param, nil)
       |> assign(:task_order, Joseph.Preferences.task_order())
       |> assign(:page_groups, %{})
       |> assign(:pager_tones, %{before: nil, after: nil})
@@ -95,10 +97,13 @@ defmodule JosephWeb.DashboardLive do
     first? = socket.assigns.page == nil
     page = page_number(params["page"])
     archived? = params["archived"] == "1"
+    order = order_param(params["grouped"])
+    task_order = order || Joseph.Preferences.task_order()
     search = search_text(params["search"])
 
     listing? =
       first? or page != socket.assigns.page or archived? != socket.assigns.show_archived? or
+        task_order != socket.assigns.task_order or
         search != socket.assigns.search
 
     was = socket.assigns.filter
@@ -111,6 +116,8 @@ defmodule JosephWeb.DashboardLive do
       socket
       |> assign(:page, page)
       |> assign(:show_archived?, archived?)
+      |> assign(:order_param, order)
+      |> assign(:task_order, task_order)
       |> assign_search(search)
       |> assign(:filter, filter)
       |> assign(:topic, topic)
@@ -138,7 +145,14 @@ defmodule JosephWeb.DashboardLive do
       if (params["task"] && !filter) || (params["topic"] && !topic),
         do:
           push_patch(socket,
-            to: tasks_path(socket.assigns.page, archived?, search, conv_filter(socket.assigns)),
+            to:
+              tasks_path(
+                socket.assigns.page,
+                archived?,
+                search,
+                order,
+                conv_filter(socket.assigns)
+              ),
             replace: true
           ),
         else: socket
@@ -302,8 +316,8 @@ defmodule JosephWeb.DashboardLive do
         task={@filter}
         topics={@topics}
         unread={@unread_topics}
-        all_path={tasks_path(@page, @show_archived?, @search)}
-        topic_path={&tasks_path(@page, @show_archived?, @search, {:topic, &1})}
+        all_path={tasks_path(@page, @show_archived?, @search, @order_param)}
+        topic_path={&tasks_path(@page, @show_archived?, @search, @order_param, {:topic, &1})}
       />
       <div
         id="dashboard"
@@ -374,7 +388,7 @@ defmodule JosephWeb.DashboardLive do
               :if={@filter}
               filter={@filter}
               hidden_count={@hidden_count}
-              clear_path={tasks_path(@page, @show_archived?, @search)}
+              clear_path={tasks_path(@page, @show_archived?, @search, @order_param)}
             />
           </div>
           <%!-- Read out when the filter changes. --%>
@@ -410,7 +424,7 @@ defmodule JosephWeb.DashboardLive do
                     </p>
                     <.link
                       id="messages-empty-topic-clear"
-                      patch={tasks_path(@page, @show_archived?, @search)}
+                      patch={tasks_path(@page, @show_archived?, @search, @order_param)}
                       phx-click={JS.focus(to: "#messages")}
                       class="glass-btn mt-1 min-h-11 text-xs text-primary"
                     >
@@ -432,7 +446,7 @@ defmodule JosephWeb.DashboardLive do
                     </p>
                     <.link
                       id="messages-empty-clear"
-                      patch={tasks_path(@page, @show_archived?, @search)}
+                      patch={tasks_path(@page, @show_archived?, @search, @order_param)}
                       phx-click={JS.focus(to: "#messages")}
                       class="glass-btn mt-1 min-h-11 text-xs text-primary"
                     >
@@ -675,7 +689,9 @@ defmodule JosephWeb.DashboardLive do
                 drawn with a ring, so the state is not colour alone. --%>
                 <.link
                   id="toggle-archived"
-                  patch={tasks_path(1, not @show_archived?, @search, conv_filter(assigns))}
+                  patch={
+                    tasks_path(1, not @show_archived?, @search, @order_param, conv_filter(assigns))
+                  }
                   aria-label={
                     if @show_archived?, do: "Hide archived tasks", else: "Show archived tasks"
                   }
@@ -709,7 +725,7 @@ defmodule JosephWeb.DashboardLive do
                     @task_order == :status && "bg-fill text-primary ring-2 ring-inset ring-primary"
                   ]}
                 >
-                  <.icon name="hero-queue-list" class="size-5" />
+                  <.icon name="app-venn" class="size-5" />
                 </button>
                 <button
                   type="button"
@@ -736,7 +752,7 @@ defmodule JosephWeb.DashboardLive do
               <.link
                 :if={@new_count > 0}
                 id="tasks-new"
-                patch={tasks_path(1, @show_archived?, @search, conv_filter(assigns))}
+                patch={tasks_path(1, @show_archived?, @search, @order_param, conv_filter(assigns))}
                 class="glass-btn glass-btn-primary flex min-h-10 w-full text-xs"
               >
                 <.icon name="hero-arrow-up-mini" class="size-4" />
@@ -804,7 +820,13 @@ defmodule JosephWeb.DashboardLive do
                   id="tasks-previous"
                   to={
                     @page > 1 &&
-                      tasks_path(@page - 1, @show_archived?, @search, conv_filter(assigns))
+                      tasks_path(
+                        @page - 1,
+                        @show_archived?,
+                        @search,
+                        @order_param,
+                        conv_filter(assigns)
+                      )
                   }
                   label={pager_label("Previous page, newer tasks", @pager_tones.before)}
                   tone={@pager_tones.before}
@@ -822,7 +844,13 @@ defmodule JosephWeb.DashboardLive do
                   id="tasks-next"
                   to={
                     @page < @page_count &&
-                      tasks_path(@page + 1, @show_archived?, @search, conv_filter(assigns))
+                      tasks_path(
+                        @page + 1,
+                        @show_archived?,
+                        @search,
+                        @order_param,
+                        conv_filter(assigns)
+                      )
                   }
                   label={pager_label("Next page, older tasks", @pager_tones.after)}
                   tone={@pager_tones.after}
@@ -1572,9 +1600,6 @@ defmodule JosephWeb.DashboardLive do
 
     socket =
       socket
-      |> assign(:task_order, order)
-      |> assign(:page, 1)
-      |> load_tasks()
       |> assign(:task_action_status, order_status(order))
       |> push_patch(
         to:
@@ -1582,6 +1607,7 @@ defmodule JosephWeb.DashboardLive do
             1,
             socket.assigns.show_archived?,
             socket.assigns.search,
+            order,
             conv_filter(socket.assigns)
           )
       )
@@ -1678,19 +1704,19 @@ defmodule JosephWeb.DashboardLive do
       ) do
     %{drift: drift, coordinator: coordinator} = socket.assigns
     Topics.choose(coordinator.id, drift.seq, to.name, socket.assigns.current_device.id)
-    %{page: page, show_archived?: archived?, search: search} = socket.assigns
+    %{page: page, show_archived?: archived?, search: search, order_param: order} = socket.assigns
 
     {:noreply,
      socket
      |> assign(:drift, nil)
-     |> push_patch(to: tasks_path(page, archived?, search, {:topic, to.id}))}
+     |> push_patch(to: tasks_path(page, archived?, search, order, {:topic, to.id}))}
   end
 
   def handle_event("drift_all", _params, socket) do
-    %{page: page, show_archived?: archived?, search: search} = socket.assigns
+    %{page: page, show_archived?: archived?, search: search, order_param: order} = socket.assigns
 
     {:noreply,
-     socket |> assign(:drift, nil) |> push_patch(to: tasks_path(page, archived?, search))}
+     socket |> assign(:drift, nil) |> push_patch(to: tasks_path(page, archived?, search, order))}
   end
 
   def handle_event("drift_keep", _params, %{assigns: %{drift: %{} = drift}} = socket) do
@@ -1804,6 +1830,7 @@ defmodule JosephWeb.DashboardLive do
                1,
                socket.assigns.show_archived?,
                search,
+               socket.assigns.order_param,
                conv_filter(socket.assigns)
              ),
            replace: true
@@ -1822,7 +1849,14 @@ defmodule JosephWeb.DashboardLive do
       else:
         {:noreply,
          push_patch(socket,
-           to: tasks_path(1, socket.assigns.show_archived?, "", conv_filter(socket.assigns)),
+           to:
+             tasks_path(
+               1,
+               socket.assigns.show_archived?,
+               "",
+               socket.assigns.order_param,
+               conv_filter(socket.assigns)
+             ),
            replace: true
          )}
   end
@@ -1976,9 +2010,11 @@ defmodule JosephWeb.DashboardLive do
     if current != nil and current.id == topic.id do
       socket
     else
-      %{page: page, show_archived?: archived?, search: search} = socket.assigns
+      %{page: page, show_archived?: archived?, search: search, order_param: order} =
+        socket.assigns
+
       filter = if current, do: {:topic, current.id}
-      push_patch(socket, to: tasks_path(page, archived?, search, filter), replace: true)
+      push_patch(socket, to: tasks_path(page, archived?, search, order, filter), replace: true)
     end
   end
 
@@ -2008,8 +2044,10 @@ defmodule JosephWeb.DashboardLive do
       |> load_coordinator()
 
     if had_topic? do
-      %{page: page, show_archived?: archived?, search: search} = socket.assigns
-      push_patch(socket, to: tasks_path(page, archived?, search), replace: true)
+      %{page: page, show_archived?: archived?, search: search, order_param: order} =
+        socket.assigns
+
+      push_patch(socket, to: tasks_path(page, archived?, search, order), replace: true)
     else
       socket
     end
@@ -2257,8 +2295,10 @@ defmodule JosephWeb.DashboardLive do
        ) do
     case Sessions.get_session(id) do
       %Session{status: "archived"} ->
-        %{page: page, show_archived?: archived?, search: search} = socket.assigns
-        push_patch(socket, to: tasks_path(page, archived?, search))
+        %{page: page, show_archived?: archived?, search: search, order_param: order} =
+          socket.assigns
+
+        push_patch(socket, to: tasks_path(page, archived?, search, order))
 
       _ ->
         socket
@@ -2434,10 +2474,11 @@ defmodule JosephWeb.DashboardLive do
   # one of them passes the others on, so none is lost.
   # `filter` is what the conversation is filtered by: a task's ID, or
   # `{:topic, id}`. The two are one or the other.
-  defp tasks_path(page, archived?, search, filter \\ nil) do
+  defp tasks_path(page, archived?, search, order, filter \\ nil) do
     query =
       if(page > 1, do: [page: page], else: []) ++
         if(archived?, do: [archived: 1], else: []) ++
+        order_query(order) ++
         if(search != "", do: [search: search], else: []) ++
         case filter do
           nil -> []
@@ -2449,6 +2490,17 @@ defmodule JosephWeb.DashboardLive do
   end
 
   # What the conversation is filtered by now, as `tasks_path/4` takes it.
+  # The address says how the list is ordered only when the user chose it
+  # there: `grouped=1` for the groups by status, `grouped=0` for newest first.
+  # With none, the saved choice stands.
+  defp order_param("1"), do: :status
+  defp order_param("0"), do: :time
+  defp order_param(_), do: nil
+
+  defp order_query(:status), do: [grouped: 1]
+  defp order_query(:time), do: [grouped: 0]
+  defp order_query(nil), do: []
+
   defp conv_filter(%{topic: %{id: id}}), do: {:topic, id}
   defp conv_filter(%{filter: filter}), do: filter_id(filter)
 
@@ -2625,7 +2677,10 @@ defmodule JosephWeb.DashboardLive do
   # the search as they are.
   defp task(%Session{} = session, note, turn_began, socket) do
     workspace = Workspaces.get(session.workspace_id)
-    %{page: page, show_archived?: archived?, search: search, filter: filter} = socket.assigns
+
+    %{page: page, show_archived?: archived?, search: search, order_param: order, filter: filter} =
+      socket.assigns
+
     active? = filter_id(filter) == session.id
 
     %{
@@ -2636,7 +2691,8 @@ defmodule JosephWeb.DashboardLive do
       quiet_since: quiet_since(session, note, turn_began),
       active?: active?,
       files: files(session, workspace),
-      filter_path: tasks_path(page, archived?, search, if(active?, do: nil, else: session.id))
+      filter_path:
+        tasks_path(page, archived?, search, order, if(active?, do: nil, else: session.id))
     }
   end
 
