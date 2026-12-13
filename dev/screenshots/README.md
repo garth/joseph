@@ -109,6 +109,20 @@ colours by hand, seed with `SEED_PAGER=1`: 45 tasks over three pages, with
 tasks that wait and tasks that run on both sides of the middle page
 (`SEED_PAGER=blue` leaves no task waiting for the user, for the blue buttons).
 
+`run.sh motion` records the task list's motion (the `TaskMotion` hook in
+`assets/js/task_motion.js`): a task added, the same task moving from Active
+to Finished, and that task archived from its card. It writes
+`motion-desktop.webm` (1280 × 800, light) and `motion-phone.webm` (390 × 844,
+dark, tasks sheet open), then goes through the same steps again and takes a
+PNG of each change with its animations held part way through
+(`motion-<device>-added`, `-moved`, `-archived`). The tasks are changed live
+on the server: for this name only, run.sh starts the server as the Erlang
+node `shots<port>@localhost`, listening on 127.0.0.1 alone with a cookie
+made for the run, and `motion.mjs` sends it code with `elixir --rpc-eval`.
+Everything goes to `MOTION_OUT` (by default `motion/` in the run's
+temporary folder, so set `SCREENSHOTS_KEEP=1` or a `MOTION_OUT` of your own)
+and nothing to `docs/screenshots/`.
+
 Two more names take pictures for a check by eye after a change, and neither
 set is in the README: `run.sh headers` photographs the phone header alone at
 280, 320, 360 and 430 pixels wide, and at 320 with the text one and a half

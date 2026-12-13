@@ -81,6 +81,7 @@ defmodule JosephWeb.DashboardLive do
       |> assign(:filter_status, "")
       |> assign(:task_action_status, "")
       |> assign(:last_card_action, nil)
+      |> assign(:task_motion, false)
       |> stream_configure(:tasks, dom_id: &task_dom_id/1)
       |> stream(:messages, [])
       # The messages are read in handle_params, which knows the filter.
@@ -104,9 +105,11 @@ defmodule JosephWeb.DashboardLive do
     collapsed = collapsed_groups(params)
     search = search_text(params["search"])
 
-    listing? =
-      first? or page != socket.assigns.page or collapsed != socket.assigns.collapsed or
-        search != socket.assigns.search
+    # A group opened or closed changes the list in place, and its tasks
+    # grow in or shrink away. The first load, another page or a search
+    # draws the list afresh, with no motion.
+    redrawn? = first? or page != socket.assigns.page or search != socket.assigns.search
+    listing? = redrawn? or collapsed != socket.assigns.collapsed
 
     was = socket.assigns.filter
     was_view = view_key(socket.assigns)
@@ -125,14 +128,15 @@ defmodule JosephWeb.DashboardLive do
 
     socket =
       cond do
-        listing? -> load_tasks(socket)
+        listing? -> load_tasks(socket, not redrawn?)
         filter_id(was) != filter_id(filter) -> refresh_cards(socket, [was, filter])
         true -> socket
       end
 
-    # A page that was turned to starts at its top.
+    # A page that was turned to, or a search, starts at its top. A group
+    # opened or closed leaves the list where the reader has it.
     socket =
-      if listing? and not first?, do: push_event(socket, "tasks:page", %{}), else: socket
+      if redrawn? and not first?, do: push_event(socket, "tasks:page", %{}), else: socket
 
     socket =
       if first? or was_view != view_key(socket.assigns),
@@ -784,11 +788,14 @@ defmodule JosephWeb.DashboardLive do
               <div
                 id="tasks"
                 phx-update="stream"
+                phx-hook="TaskMotion"
+                data-motion={if(@task_motion, do: "on", else: "off")}
                 data-searching={@search != "" && "true"}
                 class="space-y-2"
               >
                 <div
                   id="tasks-empty"
+                  data-motion-skip
                   class="glass glass-card glass-solid hidden p-6 text-center text-sm text-ink-muted only:block"
                 >
                   No tasks yet.
@@ -807,7 +814,7 @@ defmodule JosephWeb.DashboardLive do
                       phx-value-group={item.heading}
                       aria-expanded={to_string(not item.collapsed?)}
                       aria-controls="tasks"
-                      class="flex min-h-9 w-full items-center justify-between gap-2 rounded-[inherit] pr-3 pl-[0.8rem] text-left focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary"
+                      class="flex min-h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-[inherit] pr-3 pl-[0.8rem] text-left focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary"
                     >
                       <span>
                         {group_title(item.heading)}
@@ -1280,6 +1287,7 @@ defmodule JosephWeb.DashboardLive do
     <div
       id={@id}
       data-task-card
+      data-group={Sessions.group(@task.session)}
       data-colour={@task.colour}
       title={topic_title(@task.topics)}
       style={topic_bar_style(@task.colour)}
@@ -2215,8 +2223,11 @@ defmodule JosephWeb.DashboardLive do
   @per_page 20
 
   # Reads the page of tasks the address asks for. A page past the end
-  # shows the last one there is.
-  defp load_tasks(socket) do
+  # shows the last one there is. `motion` says whether the browser
+  # animates what came and went (the `TaskMotion` hook): yes for a live
+  # change, which is the default.
+  defp load_tasks(socket, motion \\ true) do
+    socket = assign(socket, :task_motion, motion)
     filter = list_filter(socket)
     listed = Tasks.count_tasks(filter)
     page_count = max(ceil(listed / @per_page), 1)
