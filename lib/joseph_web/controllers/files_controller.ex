@@ -19,33 +19,73 @@ defmodule JosephWeb.FilesController do
   alias Joseph.Files
 
   def show(conn, %{"session_id" => session_id, "path" => segments} = params) do
-    with {:ok, path} <- Files.resolve(session_id, segments),
-         {:ok, %File.Stat{size: size}} <- File.stat(path) do
-      conn =
+    case Files.open(session_id, segments) do
+      {:ok, file} ->
+        try do
+          serve(conn, file, params)
+        after
+          Files.close(file)
+        end
+
+      :error ->
+        conn |> put_status(:not_found) |> text("There is no such file.")
+    end
+  end
+
+  defp serve(conn, %{name: name, size: size} = file, params) do
+    conn =
+      conn
+      |> as_download(name, params["download"])
+      |> put_resp_content_type(MIME.from_path(name), nil)
+      |> put_resp_header("content-security-policy", "sandbox allow-scripts allow-popups")
+      |> put_resp_header("x-content-type-options", "nosniff")
+      |> put_resp_header("cache-control", "private, no-cache")
+      |> put_resp_header("accept-ranges", "bytes")
+
+    case range(get_req_header(conn, "range"), size) do
+      :whole ->
+        send_part(conn, 200, file, 0, size)
+
+      {first, last} ->
         conn
-        |> as_download(path, params["download"])
-        |> put_resp_content_type(MIME.from_path(path), nil)
-        |> put_resp_header("content-security-policy", "sandbox allow-scripts allow-popups")
-        |> put_resp_header("x-content-type-options", "nosniff")
-        |> put_resp_header("cache-control", "private, no-cache")
-        |> put_resp_header("accept-ranges", "bytes")
+        |> put_resp_header("content-range", "bytes #{first}-#{last}/#{size}")
+        |> send_part(206, file, first, last - first + 1)
 
-      case range(get_req_header(conn, "range"), size) do
-        :whole ->
-          send_file(conn, 200, path)
+      :unsatisfiable ->
+        conn
+        |> put_resp_header("content-range", "bytes */#{size}")
+        |> send_resp(416, "")
+    end
+  end
 
-        {first, last} ->
-          conn
-          |> put_resp_header("content-range", "bytes #{first}-#{last}/#{size}")
-          |> send_file(206, path, first, last - first + 1)
+  # The bytes go out from the handle `Files.open/2` checked, never by
+  # opening the path again, which could lead somewhere else by then. The
+  # length is the one the file had when it was opened: a file that grows
+  # is cut there, and one that shrinks ends the connection, since the
+  # length has gone out already.
+  @chunk 256 * 1024
 
-        :unsatisfiable ->
-          conn
-          |> put_resp_header("content-range", "bytes */#{size}")
-          |> send_resp(416, "")
-      end
-    else
-      _ -> conn |> put_status(:not_found) |> text("There is no such file.")
+  defp send_part(conn, status, _file, _first, 0), do: send_resp(conn, status, "")
+
+  defp send_part(conn, status, file, first, count) do
+    conn
+    |> put_resp_header("content-length", Integer.to_string(count))
+    |> send_chunked(status)
+    |> stream(file, first, count)
+  end
+
+  defp stream(conn, _file, _at, 0), do: conn
+
+  defp stream(conn, file, at, left) do
+    case Files.pread(file, at, min(left, @chunk)) do
+      {:ok, bytes} ->
+        case chunk(conn, bytes) do
+          {:ok, conn} -> stream(conn, file, at + byte_size(bytes), left - byte_size(bytes))
+          {:error, _closed} -> conn
+        end
+
+      other ->
+        raise "#{file.name} became shorter while it was being sent (#{inspect(other)})"
     end
   end
 
@@ -74,10 +114,10 @@ defmodule JosephWeb.FilesController do
   defp range(_header, _size), do: :whole
 
   # `?download=1` makes the browser save the file in place of showing it.
-  defp as_download(conn, _path, nil), do: conn
+  defp as_download(conn, _name, nil), do: conn
 
-  defp as_download(conn, path, _download) do
-    name = path |> Path.basename() |> String.replace(~r/[^\w.\- ]/u, "_")
+  defp as_download(conn, name, _download) do
+    name = String.replace(name, ~r/[^\w.\- ]/u, "_")
     put_resp_header(conn, "content-disposition", ~s(attachment; filename="#{name}"))
   end
 end

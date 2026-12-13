@@ -65,6 +65,17 @@ defmodule JosephWeb.DocumentControllerTest do
 
     assert conn |> get("/documents/#{Ecto.UUID.generate()}/notes.md") |> json_response(404)
     assert conn |> get("/documents/not-a-session/notes.md") |> json_response(404)
+    assert conn |> get("/documents/#{String.upcase(session.id)}/notes.md") |> json_response(404)
+  end
+
+  test "a session ID that climbs out of the files area is not found", %{conn: conn} do
+    outside = Path.join(Path.dirname(Joseph.Paths.get(:files)), "joseph-escape")
+    File.mkdir_p!(outside)
+    File.write!(Path.join(outside, "secret.md"), "# Private")
+    on_exit(fn -> File.rm_rf!(outside) end)
+
+    body = conn |> get("/documents/..%2Fjoseph-escape/secret.md") |> json_response(404)
+    assert body == %{"error" => "not_found"}
   end
 
   test "a document over the limit is offered as it is", %{conn: conn, session: session, dir: dir} do
