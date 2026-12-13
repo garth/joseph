@@ -62,6 +62,9 @@ fi
 
 cd "$ROOT"
 
+# run.sh charts photographs widgets that only it seeds.
+if [ "${1:-}" = charts ]; then export WIDGETS_CHARTS=1; fi
+
 echo "Preparing the database in $SCREENSHOTS_RUN_DIR"
 mix ecto.create --quiet >/dev/null
 mix ecto.migrate --quiet >/dev/null
