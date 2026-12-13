@@ -5,7 +5,7 @@
 // (test/joseph_web/assets_test.exs).
 import {test} from "node:test"
 import assert from "node:assert/strict"
-import {documentAddress, failureMessage, sizeLabel} from "../js/markdown_viewer.js"
+import {documentAddress, failureMessage, nextStop, safeDecode, sizeLabel} from "../js/markdown_viewer.js"
 
 const page = "https://joseph.example/sessions/1"
 const id = "0b0c4f0e-6a56-4f0e-9d0c-3d1f8a1b2c3d"
@@ -62,4 +62,41 @@ test("a document that cannot be shown says why", () => {
   // A login page in place of the document, or no answer at all.
   assert.match(failureMessage(200, null), /could not be loaded/)
   assert.match(failureMessage(undefined, null), /could not be loaded/)
+})
+
+test("a % that begins no escape is kept as it is", () => {
+  assert.equal(safeDecode("100%.md"), "100%.md")
+  assert.equal(safeDecode("100%25.md"), "100%.md")
+  assert.equal(safeDecode("a%20b"), "a b")
+  assert.equal(documentAddress(`/files/${id}/100%.md#50%`, page).anchor, "50%")
+  assert.equal(documentAddress(`/files/${id}/100%.md`, page).address, `/documents/${id}/100%.md`)
+})
+
+// Stand-ins for elements, at places in the document, with
+// compareDocumentPosition's preceding (2) and following (4) bits.
+const at = place => ({
+  place,
+  compareDocumentPosition: other => (other.place < place ? 2 : other.place > place ? 4 : 0),
+})
+
+test("Tab goes round the dialog's controls from wherever the focus is", () => {
+  const stops = [at(1), at(2), at(5)]
+  const [first, second, last] = stops
+
+  assert.equal(nextStop(stops, first, false), second)
+  assert.equal(nextStop(stops, last, false), first)
+  assert.equal(nextStop(stops, first, true), last)
+  assert.equal(nextStop(stops, second, true), first)
+
+  // A heading the viewer moved to, between two controls or after the last.
+  assert.equal(nextStop(stops, at(3), false), last)
+  assert.equal(nextStop(stops, at(3), true), second)
+  assert.equal(nextStop(stops, at(9), false), first)
+  assert.equal(nextStop(stops, at(9), true), last)
+  assert.equal(nextStop(stops, at(0), true), last)
+
+  // The focus outside the dialog, or nothing to go to.
+  assert.equal(nextStop(stops, null, false), first)
+  assert.equal(nextStop(stops, null, true), last)
+  assert.equal(nextStop([], at(3), false), null)
 })

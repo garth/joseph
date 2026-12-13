@@ -460,24 +460,17 @@ defmodule Joseph.Sessions.Server do
         reply({:error, {:invalid_transition, status, "cancelled"}}, state)
 
       true ->
-        {{session, inputs}, state} =
-          transact(state, fn state ->
-            inputs = outstanding(state)
+        # The agent is stopped before the session is marked cancelled, so
+        # that a cancelled session's agent has gone for certain: a reset
+        # starts the next conversation only once the last one's agent has
+        # stopped. Its permission requests expire while the session is
+        # still open, and a closed conversation's log takes nothing more.
+        state = expire_permissions(state, "harness_stopped")
 
-            state =
-              Enum.reduce(inputs, state, fn input, state ->
-                {_input, state} = cancel_input!(state, input, meta)
-                state
-              end)
-
-            {session, state} = change_status!(state, "cancelled", meta)
-            {{session, inputs}, state}
-          end)
-
-        # Whoever cancels knows what goes with it. Anyone else who had
-        # input waiting is told.
-        Joseph.Tasks.report_undelivered(session, inputs, "cancelled", meta[:sender])
-        reply({:ok, session}, stop_harness(state))
+        case stop_agent(state) do
+          {:ok, state} -> cancel!(state, meta)
+          {{:error, reason}, state} -> reply({:error, {:harness_not_stopped, reason}}, state)
+        end
     end
   end
 
@@ -1007,6 +1000,12 @@ defmodule Joseph.Sessions.Server do
 
   # Records the model and effort the harness says the agent is running
   # with, when a signal shows them and they are not what the row holds.
+  # A conversation of Joseph's that has ended keeps its log as it ended,
+  # so what its agent ran with is not looked for again.
+  defp note_in_use(%{session: %Session{kind: "coordinator"} = session} = state, _data)
+       when session.status in @closed,
+       do: state
+
   defp note_in_use(state, %{} = data) do
     session = state.session
 
@@ -2282,12 +2281,59 @@ defmodule Joseph.Sessions.Server do
 
   defp stop_harness(state) do
     state = expire_permissions(state, "harness_stopped")
-
-    with {:ok, adapter} <- Harness.fetch(state.session.harness) do
-      adapter.stop(state.session)
-    end
-
+    {_result, state} = stop_agent(state)
     state
+  end
+
+  # Stops the agent through its harness, which says whether it has gone
+  # for certain, and returns that with the state. One that may still run
+  # is logged, and the log says so (`harness_stop_failed`) unless it is a
+  # conversation of Joseph's that has ended, whose log takes nothing more.
+  defp stop_agent(state) do
+    session = state.session
+
+    result =
+      case Harness.fetch(session.harness) do
+        {:ok, adapter} -> adapter.stop(session)
+        :error -> :ok
+      end
+
+    case result do
+      :ok ->
+        {:ok, state}
+
+      {:error, reason} ->
+        Logger.warning("Could not stop the agent of #{session.id}: #{inspect(reason)}")
+
+        if session.kind == "coordinator" and Session.closed?(session) do
+          {{:error, reason}, state}
+        else
+          event = %{type: "harness_stop_failed", payload: %{reason: inspect(reason)}}
+          {_event, state} = transact(state, &insert_event!(&1, event))
+          {{:error, reason}, state}
+        end
+    end
+  end
+
+  defp cancel!(state, meta) do
+    {{session, inputs}, state} =
+      transact(state, fn state ->
+        inputs = outstanding(state)
+
+        state =
+          Enum.reduce(inputs, state, fn input, state ->
+            {_input, state} = cancel_input!(state, input, meta)
+            state
+          end)
+
+        {session, state} = change_status!(state, "cancelled", meta)
+        {{session, inputs}, state}
+      end)
+
+    # Whoever cancels knows what goes with it. Anyone else who had
+    # input waiting is told.
+    Joseph.Tasks.report_undelivered(session, inputs, "cancelled", meta[:sender])
+    reply({:ok, session}, state)
   end
 
   # The files written for the harness go when a session is archived. What
