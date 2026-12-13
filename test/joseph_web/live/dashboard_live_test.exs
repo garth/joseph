@@ -458,7 +458,16 @@ defmodule JosephWeb.DashboardLiveTest do
            )
 
     :ok = Sessions.signal(session.id, "turn_ended", %{"effort" => "medium"})
-    assert has_element?(view, "#coordinator-settings", "claude-code · medium")
+    refute has_element?(view, "#coordinator-settings", "medium")
+    refute has_element?(view, "#coordinator-settings", "·")
+
+    assert JosephWeb.JosephComponents.model_label(%{
+             harness: "claude-code",
+             model: nil,
+             model_in_use: "claude-opus-5-5",
+             effort: "medium",
+             effort_in_use: "medium"
+           }) == "opus 5.5"
 
     assert has_element?(
              view,
