@@ -8,8 +8,8 @@ defmodule Joseph.Topics.Backfill do
   default. Only the conversation in use is sorted; earlier ones are left
   as they are.
 
-  A message counts as unsorted while no filing from Joseph, the user or
-  the topic view it was sent in (`settled_sources/0`) holds it. `run/1`,
+  A message counts as unsorted while no filing from Joseph or the user
+  (`settled_sources/0`) holds it. `run/1`,
   which `Joseph.Topics.AutoBackfill` calls every minute, looks at the
   latest `max_messages/0` messages of the conversation and sends Joseph
   one batch of up to `batch_size/0` of the unsorted ones, the newest,
@@ -55,7 +55,7 @@ defmodule Joseph.Topics.Backfill do
   @max_messages 200
   @batch_size 50
   @excerpt 200
-  @settled ~w(view joseph user)
+  @settled ~w(joseph user)
   @key_prefix "topic_backfill:"
 
   @defaults [
@@ -295,8 +295,8 @@ defmodule Joseph.Topics.Backfill do
   Files the messages `filings` name (`%{"seq" => seq, "topics" =>
   names}`, `batch_size/0` at most) in the conversation of `session`, as
   Joseph's, with one `topics_set` event. A `seq` that is not a message of
-  that conversation is refused, and one that Joseph, the user or its
-  topic view has filed already (`settled_sources/0`) is passed over. Returns `{:ok, %{filed: seqs, skipped:
+  that conversation is refused, and one that Joseph or the user has
+  filed already (`settled_sources/0`) is passed over. Returns `{:ok, %{filed: seqs, skipped:
   seqs, refused: [%{seq, reason}]}}` or `{:error, reason}`.
   """
   def tag(%Session{kind: "coordinator", id: id}, filings) when is_list(filings) do

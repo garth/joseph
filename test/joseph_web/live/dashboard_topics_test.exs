@@ -45,6 +45,10 @@ defmodule JosephWeb.DashboardTopicsTest do
 
   defp shown?(view, text), do: has_element?(view, "#messages > div", text)
 
+  defp send_here(view, text) do
+    view |> form("#message-form", message: %{body: text}) |> render_submit()
+  end
+
   # The ids of the messages shown, in order.
   defp shown_ids(view) do
     view
@@ -168,7 +172,7 @@ defmodule JosephWeb.DashboardTopicsTest do
       assert has_element?(view, "#topic-picker-empty")
     end
 
-    test "a message sent in a topic view is filed under it and shown there", %{
+    test "a message sent in a topic view shows there at once and is not filed under it", %{
       conn: conn,
       coordinator: coordinator
     } do
@@ -177,16 +181,11 @@ defmodule JosephWeb.DashboardTopicsTest do
       end_turn(coordinator)
 
       {:ok, view, _html} = live(conn, ~p"/?topic=#{calendar}")
-
-      view
-      |> form("#message-form", message: %{body: "Book Tuesday"})
-      |> render_submit()
+      send_here(view, "Book Tuesday")
 
       seq = seq_of(coordinator, "Book Tuesday")
       assert shown?(view, "Book Tuesday")
-
-      assert [%{name: "Calendar", source: "view"}] =
-               Topics.of_messages(coordinator.id, [seq])[seq]
+      assert Topics.of_messages(coordinator.id, [seq])[seq] == nil
 
       # Joseph is told which topic the user was reading, in a line only the
       # server writes; the conversation shows the text alone.
@@ -195,9 +194,22 @@ defmodule JosephWeb.DashboardTopicsTest do
       assert event.payload["text"] == "Book Tuesday"
       assert event.payload["topic"] == "Calendar"
       refute has_element?(view, "#messages-#{seq}", "joseph-topic")
+
+      # Still unfiled after a reload, it still shows in the view it was sent in.
+      {:ok, view, _html} = live(conn, ~p"/?topic=#{calendar}")
+      assert shown?(view, "Book Tuesday")
+
+      # Joseph's answer files it with its own topics.
+      say(coordinator, "Booked for Tuesday.", ["Calendar"])
+
+      assert [%{name: "Calendar", source: "joseph"}] =
+               Topics.of_messages(coordinator.id, [seq])[seq]
+
+      assert shown?(view, "Book Tuesday")
+      assert shown?(view, "Booked for Tuesday.")
     end
 
-    test "Joseph's answer filed elsewhere stays in the view, saying where it went", %{
+    test "Joseph's answer filed elsewhere takes the message out of the view", %{
       conn: conn,
       coordinator: coordinator
     } do
@@ -206,45 +218,147 @@ defmodule JosephWeb.DashboardTopicsTest do
       end_turn(coordinator)
 
       {:ok, view, _html} = live(conn, ~p"/?topic=#{calendar}")
-
-      view
-      |> form("#message-form", message: %{body: "Also, start the gym plan"})
-      |> render_submit()
+      send_here(view, "Also, start the gym plan")
+      assert shown?(view, "Also, start the gym plan")
 
       question = seq_of(coordinator, "Also, start the gym plan")
-      answer = say(coordinator, "Started the gym plan.", ["Fitness"])
+      say(coordinator, "Started the gym plan.", ["Fitness"])
+      fitness = topic_id(coordinator, "Fitness")
 
-      assert shown?(view, "Started the gym plan.")
-      assert has_element?(view, "#messages-#{answer}-elsewhere", "Filed under Fitness")
-      assert has_element?(view, "#messages-#{question}-elsewhere", "Filed under Fitness")
+      assert [%{name: "Fitness"}] = Topics.of_messages(coordinator.id, [question])[question]
+      refute shown?(view, "Started the gym plan.")
+      refute shown?(view, "Also, start the gym plan")
+      assert has_element?(view, "#topic-picker-unseen")
+      assert has_element?(view, "#topic-option-#{fitness}-news[data-news=true]")
 
-      # And it survives a reload.
       {:ok, view, _html} = live(conn, ~p"/?topic=#{calendar}")
-      assert shown?(view, "Started the gym plan.")
-      assert shown?(view, "Also, start the gym plan")
+      refute shown?(view, "Started the gym plan.")
+      refute shown?(view, "Also, start the gym plan")
     end
 
-    test "news in other topics is counted on the button and marked in the list", %{
+    test "Joseph's later messages about other work stay out of the view, live", %{
+      conn: conn,
+      coordinator: coordinator
+    } do
+      task = running_session(%{name: "gym plan", parent_id: coordinator.id})
+      :ok = Topics.tag_task(task.id, ["Fitness"])
+      say(coordinator, "Your calendar is clear.", ["Calendar"])
+      calendar = topic_id(coordinator, "Calendar")
+      end_turn(coordinator)
+
+      {:ok, view, _html} = live(conn, ~p"/?topic=#{calendar}")
+      send_here(view, "Is Friday free?")
+      question = seq_of(coordinator, "Is Friday free?")
+      say(coordinator, "Friday is free.", ["Calendar"])
+
+      # Still in the same turn, Joseph passes on news of other work: one
+      # message with topics of its own and one about a task.
+      say(coordinator, "The shop has opened.", ["Errands"])
+      say(coordinator, "The gym plan is done.", nil, [task.id])
+
+      assert shown?(view, "Is Friday free?")
+      assert shown?(view, "Friday is free.")
+      refute shown?(view, "The shop has opened.")
+      refute shown?(view, "The gym plan is done.")
+
+      # The question stays where its answer filed it.
+      assert [%{name: "Calendar"}] = Topics.of_messages(coordinator.id, [question])[question]
+      assert has_element?(view, "#topic-picker-unseen")
+    end
+
+    test "unseen messages in other topics put a dot on the button until seen", %{
       conn: conn,
       coordinator: coordinator
     } do
       say(coordinator, "Your calendar is clear.", ["Calendar"])
       say(coordinator, "Plan.", ["Topic filter"])
+      say(coordinator, "Run.", ["Fitness"])
       calendar = topic_id(coordinator, "Calendar")
       filter = topic_id(coordinator, "Topic filter")
+      fitness = topic_id(coordinator, "Fitness")
 
-      {:ok, view, _html} = live(conn, ~p"/?topic=#{calendar}")
-      refute has_element?(view, "#topic-picker-hidden")
+      # Nothing in All topics.
+      {:ok, view, _html} = live(conn, ~p"/")
+      say(coordinator, "Seen in All topics.", ["Topic filter"])
+      refute has_element?(view, "#topic-picker-unseen")
+
+      view |> element("#topic-option-#{calendar}") |> render_click()
+      refute has_element?(view, "#topic-picker-unseen")
+
+      assert has_element?(
+               view,
+               "#topic-picker-toggle[aria-label='Topic: Calendar. Choose a topic']"
+             )
+
+      # A message in this topic lights nothing.
+      say(coordinator, "Tuesday is booked.", ["Calendar"])
+      refute has_element?(view, "#topic-picker-unseen")
 
       say(coordinator, "The filter is built.", ["Topic filter"])
-
+      say(coordinator, "Ran five miles.", ["Fitness"])
       refute shown?(view, "The filter is built.")
-      assert has_element?(view, "#topic-picker-hidden", "1")
-      assert has_element?(view, "#topic-option-#{filter}-news[data-news=true]")
+      assert has_element?(view, "#topic-picker-unseen")
 
+      assert has_element?(
+               view,
+               "#topic-picker-toggle[aria-label='Topic: Calendar, new messages in other topics. Choose a topic']"
+             )
+
+      assert has_element?(view, "#topic-option-#{filter}-news[data-news=true]")
+      assert has_element?(view, "#topic-option-#{fitness}-news[data-news=true]")
+      assert has_element?(view, "#topic-option-#{calendar}-news[data-news=false]")
+
+      # Choosing one of the topics sees its messages; the other still waits.
       view |> element("#topic-option-#{filter}") |> render_click()
-      assert has_element?(view, "#topic-option-#{filter}-news[data-news=false]")
       assert shown?(view, "The filter is built.")
+      assert has_element?(view, "#topic-option-#{filter}-news[data-news=false]")
+      assert has_element?(view, "#topic-option-#{fitness}-news[data-news=true]")
+      assert has_element?(view, "#topic-picker-unseen")
+
+      view |> element("#topic-option-#{fitness}") |> render_click()
+      refute has_element?(view, "#topic-picker-unseen")
+
+      # All topics sees everything.
+      say(coordinator, "Wednesday too.", ["Calendar"])
+      assert has_element?(view, "#topic-picker-unseen")
+      view |> element("#topic-option-all") |> render_click()
+      refute has_element?(view, "#topic-picker-unseen")
+      assert has_element?(view, "#topic-option-#{calendar}-news[data-news=false]")
+    end
+
+    test "a message with no topic yet is unseen until it is filed", %{
+      conn: conn,
+      coordinator: coordinator
+    } do
+      say(coordinator, "Your calendar is clear.", ["Calendar"])
+      say(coordinator, "Run.", ["Fitness"])
+      calendar = topic_id(coordinator, "Calendar")
+      fitness = topic_id(coordinator, "Fitness")
+      end_turn(coordinator)
+
+      {:ok, view, _html} = live(conn, ~p"/?topic=#{calendar}")
+
+      # Sent from another device in All topics: no topic yet.
+      user_says(coordinator, "How far did I run?")
+      refute shown?(view, "How far did I run?")
+      assert has_element?(view, "#topic-picker-unseen")
+      refute has_element?(view, "#topic-option-#{fitness}-news[data-news=true]")
+
+      # Filed elsewhere, the dot moves to that topic.
+      say(coordinator, "Five miles.", ["Fitness"])
+      assert has_element?(view, "#topic-option-#{fitness}-news[data-news=true]")
+      end_turn(coordinator)
+
+      view |> element("#topic-option-#{fitness}") |> render_click()
+      refute has_element?(view, "#topic-picker-unseen")
+      view |> element("#topic-option-#{calendar}") |> render_click()
+
+      # Filed under the topic in view, it comes in and is seen.
+      user_says(coordinator, "Is Friday free?")
+      assert has_element?(view, "#topic-picker-unseen")
+      say(coordinator, "Friday is free.", ["Calendar"])
+      assert shown?(view, "Is Friday free?")
+      refute has_element?(view, "#topic-picker-unseen")
     end
 
     test "a message gains its topic later, and the view takes it in, before its answer", %{
@@ -296,142 +410,6 @@ defmodule JosephWeb.DashboardTopicsTest do
       assert_patch(view, ~p"/")
       assert has_element?(view, "#topic-picker-current", "All topics")
       assert has_element?(view, "#topic-picker-empty")
-    end
-  end
-
-  describe "the drift check" do
-    setup %{coordinator: coordinator} do
-      say(coordinator, "Your calendar is clear.", ["Calendar"])
-      say(coordinator, "The filter is planned.", ["Topic filter"])
-      end_turn(coordinator)
-
-      %{
-        calendar: topic_id(coordinator, "Calendar"),
-        filter: topic_id(coordinator, "Topic filter")
-      }
-    end
-
-    defp send_here(view, text) do
-      view |> form("#message-form", message: %{body: text}) |> render_submit()
-    end
-
-    # What the quick guess (Joseph.Topics.Classifier) writes.
-    defp guessed(coordinator, seq, topics, in_view, sure \\ true) do
-      {:ok, _} =
-        Sessions.append_event(coordinator.id, %{
-          type: "topic_guessed",
-          payload: %{seq: seq, topics: topics, sure: sure, in_view: in_view, by: "words"}
-        })
-    end
-
-    test "a sure guess of another topic offers to switch to it", %{
-      conn: conn,
-      coordinator: coordinator,
-      calendar: calendar,
-      filter: filter
-    } do
-      {:ok, view, _html} = live(conn, ~p"/?topic=#{calendar}")
-      send_here(view, "How is the topic filter coming along?")
-      seq = seq_of(coordinator, "How is the topic filter coming along?")
-      refute has_element?(view, "#topic-drift")
-
-      guessed(coordinator, seq, ["Topic filter"], "Calendar")
-      assert has_element?(view, "#topic-drift-text", "sounds like Topic filter")
-
-      view |> element("#topic-drift-switch") |> render_click()
-      assert_patch(view, ~p"/?topic=#{filter}")
-      refute has_element?(view, "#topic-drift")
-      assert shown?(view, "How is the topic filter coming along?")
-
-      assert [%{name: "Topic filter", source: "user"}] =
-               Topics.of_messages(coordinator.id, [seq])[seq]
-    end
-
-    test "a guess of none offers all topics, and Keep here files it and quiets the topic", %{
-      conn: conn,
-      coordinator: coordinator,
-      calendar: calendar
-    } do
-      {:ok, view, _html} = live(conn, ~p"/?topic=#{calendar}")
-      send_here(view, "Order more coffee beans please")
-      seq = seq_of(coordinator, "Order more coffee beans please")
-
-      guessed(coordinator, seq, [], "Calendar")
-      assert has_element?(view, "#topic-drift-text", "doesn't sound like Calendar")
-      refute has_element?(view, "#topic-drift-switch")
-
-      view |> element("#topic-drift-keep") |> render_click()
-      refute has_element?(view, "#topic-drift")
-      assert has_element?(view, "#topic-drift-status", "Kept in Calendar")
-
-      assert [%{name: "Calendar", source: "user"}] =
-               Topics.of_messages(coordinator.id, [seq])[seq]
-
-      # Quiet in this topic for a while.
-      send_here(view, "And some oat milk as well")
-      guessed(coordinator, seq_of(coordinator, "And some oat milk as well"), [], "Calendar")
-      refute has_element?(view, "#topic-drift")
-    end
-
-    test "Joseph's answer filing the message elsewhere offers to switch", %{
-      conn: conn,
-      coordinator: coordinator,
-      calendar: calendar
-    } do
-      {:ok, view, _html} = live(conn, ~p"/?topic=#{calendar}")
-      send_here(view, "Please start the gym plan today")
-      say(coordinator, "Started the gym plan.", ["Fitness"])
-
-      assert has_element?(view, "#topic-drift-text", "sounds like Fitness")
-      view |> element("#topic-drift-all") |> render_click()
-      assert_patch(view, ~p"/")
-      refute has_element?(view, "#topic-drift")
-    end
-
-    test "says nothing for a short message, an unsure guess, or the topic in view", %{
-      conn: conn,
-      coordinator: coordinator,
-      calendar: calendar
-    } do
-      {:ok, view, _html} = live(conn, ~p"/?topic=#{calendar}")
-
-      send_here(view, "ok, the filter")
-      guessed(coordinator, seq_of(coordinator, "ok, the filter"), ["Topic filter"], "Calendar")
-      refute has_element?(view, "#topic-drift")
-
-      send_here(view, "maybe the topic filter instead")
-      seq = seq_of(coordinator, "maybe the topic filter instead")
-      guessed(coordinator, seq, ["Topic filter"], "Calendar", false)
-      refute has_element?(view, "#topic-drift")
-
-      send_here(view, "is my calendar free on Friday")
-
-      guessed(
-        coordinator,
-        seq_of(coordinator, "is my calendar free on Friday"),
-        ["Calendar"],
-        "Calendar"
-      )
-
-      refute has_element?(view, "#topic-drift")
-    end
-
-    test "goes when the user sends again, and never comes twice for a message", %{
-      conn: conn,
-      coordinator: coordinator,
-      calendar: calendar
-    } do
-      {:ok, view, _html} = live(conn, ~p"/?topic=#{calendar}")
-      send_here(view, "How is the topic filter coming along?")
-      seq = seq_of(coordinator, "How is the topic filter coming along?")
-      guessed(coordinator, seq, ["Topic filter"], "Calendar")
-      assert has_element?(view, "#topic-drift")
-
-      send_here(view, "Never mind that")
-      refute has_element?(view, "#topic-drift")
-
-      say(coordinator, "The filter is nearly done.", ["Topic filter"])
-      refute has_element?(view, "#topic-drift")
     end
   end
 
