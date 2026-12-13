@@ -57,7 +57,7 @@ defmodule JosephWeb.DashboardArchiveTest do
   test "an archive says what it did and where the focus goes", %{conn: conn} do
     Application.put_env(:joseph, :card_action_bounce_ms, 0)
     task = finished("fix-login")
-    {:ok, view, _html} = live(conn, ~p"/?archived=1")
+    {:ok, view, _html} = live(conn, ~p"/?expanded=archived")
     card = "task-#{task.id}"
 
     view |> element("##{card}-archive") |> render_click()
@@ -76,7 +76,7 @@ defmodule JosephWeb.DashboardArchiveTest do
 
     task = finished("fix-login")
     other = finished("other")
-    {:ok, view, _html} = live(conn, ~p"/?archived=1")
+    {:ok, view, _html} = live(conn, ~p"/?expanded=archived")
 
     view |> element("#task-#{task.id}-archive") |> render_click()
     view |> element("#task-#{task.id}-unarchive") |> render_click()
@@ -116,7 +116,7 @@ defmodule JosephWeb.DashboardArchiveTest do
     task = finished("fix-login")
     {:ok, _} = Sessions.archive(task.id)
 
-    {:ok, view, _html} = live(conn, ~p"/?archived=1")
+    {:ok, view, _html} = live(conn, ~p"/?expanded=archived")
     card = "#task-#{task.id}"
     assert has_element?(view, "#{card}-files", "Files kept until")
     assert has_element?(view, "#{card}-files-due")
@@ -140,7 +140,7 @@ defmodule JosephWeb.DashboardArchiveTest do
     task = finished("fix-login")
     {:ok, _} = Sessions.archive(task.id)
 
-    {:ok, view, _html} = live(conn, ~p"/?archived=1")
+    {:ok, view, _html} = live(conn, ~p"/?expanded=archived")
     assert has_element?(view, "#task-#{task.id}-files", "unless disk space runs low")
     assert has_element?(view, "#task-#{task.id}-files-due")
   end
@@ -153,7 +153,7 @@ defmodule JosephWeb.DashboardArchiveTest do
     other = finished("second", workspace.id)
     {:ok, _} = Sessions.archive(task.id)
 
-    {:ok, view, _html} = live(conn, ~p"/?archived=1")
+    {:ok, view, _html} = live(conn, ~p"/?expanded=archived")
     card = "#task-#{task.id}"
     later = DateTime.add(DateTime.utc_now(), 8, :day)
     assert Cleanup.sweep(later) == [task.id]
@@ -172,7 +172,7 @@ defmodule JosephWeb.DashboardArchiveTest do
     for n <- 1..21, do: finished("filler #{n}")
     {:ok, _} = Sessions.archive(oldest.id)
 
-    {:ok, view, _html} = live(conn, ~p"/?page=2&archived=1")
+    {:ok, view, _html} = live(conn, ~p"/?page=2&expanded=archived")
     assert has_element?(view, "#task-#{oldest.id}-unarchive")
 
     {:ok, _} = Sessions.unarchive(oldest.id)
@@ -227,7 +227,7 @@ defmodule JosephWeb.DashboardArchiveTest do
     task = finished("promoted", workspace.id)
     {:ok, _} = Sessions.archive(task.id)
 
-    {:ok, view, _html} = live(conn, ~p"/?archived=1")
+    {:ok, view, _html} = live(conn, ~p"/?expanded=archived")
     assert has_element?(view, "#task-#{task.id}-files", "Files kept until")
 
     {:ok, named} =
