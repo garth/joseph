@@ -198,7 +198,7 @@ defmodule Joseph.Widgets do
 
   @doc """
   Makes a widget. `opts`: `:notes`, `:by` (who asked, kept as
-  `requested_by`) and `:now`. Returns `{:ok, widget}` or an error:
+  `requested_by`), `:fed_by` (the schedule that feeds it) and `:now`. Returns `{:ok, widget}` or an error:
   `{:invalid_id, id}`, `{:exists, id}`, `{:invalid_spec, problems}`,
   `{:limit, text}` or `:secret`.
   """
@@ -225,7 +225,8 @@ defmodule Joseph.Widgets do
               version: 1,
               created: now,
               modified: now,
-              requested_by: opts[:by]
+              requested_by: opts[:by],
+              fed_by: opts[:fed_by]
             }
 
             if opts[:dry_run] do
@@ -246,7 +247,8 @@ defmodule Joseph.Widgets do
   `:version`, the widget must still be at that version, or the answer is
   `{:conflict, version}`. A spec that drops a value the widget holds, or
   changes its type, is refused (`{:drops_data, names}`) unless
-  `drop_data: true`, which then removes those values.
+  `drop_data: true`, which then removes those values. `:fed_by` replaces
+  the schedule that feeds it, and `nil` clears it; left out, it stays.
   """
   def update(id, spec, opts \\ []) do
     now = now(opts)
@@ -265,7 +267,8 @@ defmodule Joseph.Widgets do
               notes: opts[:notes] || widget.notes,
               version: widget.version + 1,
               modified: now,
-              requested_by: opts[:by] || widget.requested_by
+              requested_by: opts[:by] || widget.requested_by,
+              fed_by: Keyword.get(opts, :fed_by, widget.fed_by)
           }
 
           dropped? = values != widget.values
@@ -299,7 +302,9 @@ defmodule Joseph.Widgets do
 
   @doc """
   Sets values as `set_data/3` does and adds points to series. A point at a
-  time a series already has replaces it.
+  time a series already has replaces it. Both take `:only_if`, a function
+  given the widget as it stands under the folder's lock, which must return
+  `:ok` for the write to go ahead.
   """
   def append_data(id, values, series, opts \\ []),
     do: write_points(id, values, series || %{}, :append, opts)
@@ -311,6 +316,7 @@ defmodule Joseph.Widgets do
     with :ok <- check_error(error) do
       locked(fn ->
         with {:ok, widget} <- get_good(id),
+             :ok <- only_if(widget, opts),
              :ok <- check_rate(widget, now, opts),
              {:ok, values} <- check_values(values || %{}, widget),
              {:ok, points} <- check_points(series, widget),
@@ -690,6 +696,16 @@ defmodule Joseph.Widgets do
       else: :ok
   end
 
+  # With `:only_if`, a function of the widget as it is under the lock, the
+  # write goes ahead only when it returns `:ok`; anything else is the
+  # answer. A feeder's write checks the widget's `fed_by` so.
+  defp only_if(widget, opts) do
+    case opts[:only_if] do
+      nil -> :ok
+      check when is_function(check, 1) -> check.(widget)
+    end
+  end
+
   # With `:min_interval`, a write that comes within `write_interval`
   # seconds of the widget's last one is refused, with the seconds to wait.
   # The times are those in its files, kept to the second, so this holds
@@ -811,7 +827,8 @@ defmodule Joseph.Widgets do
     lines =
       for %Widget{spec: spec} = widget <- list(), spec != nil do
         about = if spec["description"], do: ": " <> spec["description"], else: ""
-        "- [#{spec["title"]}](#{widget.id}/widget.md)#{about}"
+        fed = if widget.fed_by, do: " (fed by the schedule #{widget.fed_by})", else: ""
+        "- [#{spec["title"]}](#{widget.id}/widget.md)#{about}#{fed}"
       end
 
     text =
