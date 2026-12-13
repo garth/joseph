@@ -83,6 +83,11 @@ mix run "$HERE/seed.exs" >"$SCREENSHOTS_RUN_DIR/seed.log" 2>&1 || {
 # gives it, showing a mock Claude Code screen. With it alive the server
 # keeps the task running when it boots.
 tmux -L joseph-dev new-session -d -s "joseph-$PRICING_ID" -x 140 -y 40 "$HERE/mock-agent.sh"
+# run.sh topics sends a message to Joseph, whose session fails when its
+# agent is not there, so Joseph gets a mock terminal too.
+if [ "${1:-}" = topics ]; then
+  tmux -L joseph-dev new-session -d -s "joseph-$COORDINATOR_ID" -x 140 -y 40 "$HERE/mock-agent.sh"
+fi
 
 echo "Starting the server on port $PORT"
 mix phx.server >"$SCREENSHOTS_RUN_DIR/server.log" 2>&1 &

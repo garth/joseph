@@ -113,15 +113,20 @@ defmodule Joseph.Coordinator do
   the message under it (`Joseph.Topics.prepare/1`).
   """
   def send_message(body, meta \\ %{}) when is_binary(body) do
-    with {:ok, session} <- ensure_started() do
-      Sessions.send_input(session.id, %{
-        body: body,
-        sender: "user",
-        device: meta[:device],
-        idempotency_key: meta[:idempotency_key],
-        attachments: meta[:attachments],
-        topic: meta[:topic]
-      })
+    with {:ok, session} <- ensure_started(),
+         {:ok, input} <-
+           Sessions.send_input(session.id, %{
+             body: body,
+             sender: "user",
+             device: meta[:device],
+             idempotency_key: meta[:idempotency_key],
+             attachments: meta[:attachments],
+             topic: meta[:topic]
+           }) do
+      # A quick guess at its topic, which comes a moment later
+      # (`Joseph.Topics.Classifier`).
+      Joseph.Topics.Classifier.start(session.id, input.seq)
+      {:ok, input}
     end
   end
 
