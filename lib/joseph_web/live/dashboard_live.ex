@@ -3,7 +3,7 @@ defmodule JosephWeb.DashboardLive do
   The front page: the conversation with Joseph, what is waiting for the
   user's decision, and the tasks.
 
-  The tasks are listed in groups (Active, Paused, Queued, Finished and
+  The tasks are listed in groups (Queued, Active, Paused, Finished and
   Archived), each newest first, twenty to a page, and the database cuts the
   page out. A group's header closes it or opens it again; a closed group's
   tasks are not read. Every group is open but Archived. The page is in the
