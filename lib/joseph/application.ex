@@ -31,6 +31,9 @@ defmodule Joseph.Application do
       # The quick guesses at the topics of the user's messages.
       Joseph.Dictation.GPU,
       Joseph.ServerStatus,
+      # The workspaces' sizes on disk, measured on request for the
+      # workspaces overlay.
+      Joseph.Workspaces.Sizes,
       Joseph.Auth.Throttle,
       Joseph.Tasks.Dispatcher,
       # The session processes, with their registry, crash budget and
