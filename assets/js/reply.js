@@ -1,0 +1,59 @@
+// Replies to one of Joseph's messages (Joseph.Replies on the server).
+//
+// The ReplyLine hook is on the line above the message box that says which
+// message the next one replies to. It is on the page only while there is
+// a reply, and while it is, Escape cancels the reply, as its × button
+// does, when the focus is in the message form or nowhere in particular.
+// An Escape that something else has taken (a dialog, the dictation, which
+// throws its recording away first) is left to that.
+//
+// followReply is the click on the quote at the top of a sent reply. The
+// quote is a link to the message on the History page; when the message is
+// on this page already, the page scrolls to it instead and marks it for a
+// moment.
+
+// Whether an Escape keydown cancels the reply. `active` is the element
+// with the focus and `form` the message form.
+export const cancelsReply = (event, active, form) => {
+  if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return false
+  if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return false
+  if (!active || active.tagName === "BODY" || active.tagName === "HTML") return true
+  return !!form && form.contains(active)
+}
+
+export const ReplyLine = {
+  mounted() {
+    this.keydown = event => {
+      const cancel = document.getElementById(this.el.dataset.cancel)
+      if (!cancel || !cancelsReply(event, document.activeElement, this.el.closest("form"))) return
+      event.preventDefault()
+      cancel.click()
+    }
+    window.addEventListener("keydown", this.keydown)
+  },
+  destroyed() {
+    window.removeEventListener("keydown", this.keydown)
+  },
+}
+
+// Whether a click on a link should be left to the browser: another
+// button, or a key held for a new tab or window.
+const ownClick = event =>
+  event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey ||
+  event.shiftKey || event.altKey
+
+export const followReply = event => {
+  const link = event.target instanceof Element && event.target.closest("a[data-reply-to]")
+  if (!link || ownClick(event)) return
+  const target = document.getElementById(link.dataset.replyTo)
+  if (!target) return
+  event.preventDefault()
+  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  target.scrollIntoView({block: "center", behavior: reduce ? "auto" : "smooth"})
+  // The message takes the focus, so a screen reader goes on from there.
+  if (!target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1")
+  target.focus({preventScroll: true})
+  target.dataset.replyFlash = "true"
+  clearTimeout(target.replyFlash)
+  target.replyFlash = setTimeout(() => delete target.dataset.replyFlash, 1600)
+}
