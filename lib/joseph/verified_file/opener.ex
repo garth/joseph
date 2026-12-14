@@ -316,25 +316,43 @@ defmodule Joseph.VerifiedFile.Opener do
     _error -> false
   end
 
-  # The port is still open, so the program has not been reaped and its
-  # ID is its own; under `timeout`, killing `timeout` alone would leave
-  # its child, so the whole group goes (`timeout` leads a group of its
-  # own).
-  defp kill(helper) do
-    try do
-      System.cmd("kill", ["-KILL", "--", "-#{helper.os_pid}", "#{helper.os_pid}"],
-        stderr_to_stdout: true
-      )
-    rescue
-      _error -> :ok
+  @doc false
+  # Kills a helper and closes its port, from the process that owns the
+  # port. A process ID is the helper's own only until it exits: the
+  # runtime reaps it then, and the kernel may give the ID to another
+  # process before the helper's exit status reaches the owner, which is
+  # when the port closes. So a helper whose exit status has come (it is
+  # taken from the mailbox here), or whose port no longer gives its ID,
+  # is not signalled. What is left is the moment between the reap and the
+  # exit status arriving, in which the kernel would have to hand the same
+  # ID out again, and it goes round every other free ID before it does.
+  # Under `timeout` the whole group goes, since
+  # killing `timeout` alone would leave its child (`timeout` leads a group
+  # of its own, and a group's ID is not reused while any process is in
+  # it).
+  def kill(%{port: port, os_pid: os_pid}) do
+    if running?(port, os_pid) do
+      try do
+        System.cmd("kill", ["-KILL", "--", "-#{os_pid}", "#{os_pid}"], stderr_to_stdout: true)
+      rescue
+        _error -> :ok
+      end
     end
 
     try do
-      Port.close(helper.port)
+      Port.close(port)
     rescue
       _error -> :ok
     end
 
     :ok
+  end
+
+  defp running?(port, os_pid) do
+    receive do
+      {^port, {:exit_status, _status}} -> false
+    after
+      0 -> Port.info(port, :os_pid) == {:os_pid, os_pid}
+    end
   end
 end
