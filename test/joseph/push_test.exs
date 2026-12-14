@@ -201,6 +201,58 @@ defmodule Joseph.PushTest do
                Notifier.notification(event)
     end
 
+    test "a message is masked, then cut, and one that cannot be checked is not sent" do
+      key = "sk-ant-api03-" <> String.duplicate("aB3x", 23) <> "aAA"
+      # The key runs across the 300th character, where the body is cut:
+      # cut first, what was left would no longer look like a key.
+      message = String.duplicate("a", 280) <> " " <> key <> " and the rest"
+
+      notification = %Joseph.Sessions.Event{
+        session_id: "s",
+        seq: 5,
+        type: "user_notified",
+        payload: %{"message" => message}
+      }
+
+      assert %{body: body} = Notifier.notification(notification)
+      refute body =~ "sk-ant"
+      assert String.length(body) <= 300
+
+      too_long = String.duplicate("password: x ", 100_000)
+
+      assert %{body: "New message from Joseph"} =
+               Notifier.notification(%{notification | payload: %{"message" => too_long}})
+
+      assert %{body: "New message from Joseph"} =
+               Notifier.notification(%{notification | payload: %{"message" => %{"a" => 1}}})
+    end
+
+    test "a secret in what Joseph tells the user never goes out in a notification" do
+      test = self()
+
+      start_supervised!(
+        {Notifier,
+         name: :masking_notifier,
+         deliver: fn notification, _seen_in -> send(test, {:delivered, notification}) end}
+      )
+
+      {:ok, joseph} = Joseph.Coordinator.ensure_started()
+      on_exit(fn -> File.rm_rf!(Joseph.Paths.get(:config)) end)
+
+      {:ok, _event} =
+        Joseph.Tasks.notify_user(
+          Joseph.Sessions.get_session(joseph.id),
+          "Done. The new password: hunter2-Xq9 is set, and GH_TOKEN=ghp_R7xK2mQ9vL4pZ8wN3jH6tY1cF5bD0sA2gE7u.",
+          [],
+          nil
+        )
+
+      assert_receive {:delivered, %{title: "Joseph", body: body}}, 5_000
+      assert body =~ "Done. The new password: [redacted]"
+      refute body =~ "hunter2"
+      refute body =~ "ghp_"
+    end
+
     test "a permission request is a notification that opens the session" do
       {:ok, session} = Joseph.Sessions.create_session(%{kind: "worker", name: "builder"})
 

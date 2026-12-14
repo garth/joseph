@@ -1055,6 +1055,165 @@ if System.get_env("WIDGETS_IMAGES") do
   {:ok, _} = Widgets.arrange([{:order, ["garden-view", "rain-radar", "rain-later"]}], by: "user")
 end
 
+# For `run.sh bars`: nutrients off pace as a bars node with 0, 2 and 5
+# bars, and the 5 stood up. The figures are invented.
+if System.get_env("WIDGETS_BARS") do
+  pace = fn id, title, orientation ->
+    {:ok, _} =
+      Widgets.create(
+        id,
+        %{
+          "title" => title,
+          "icon" => "hero-chart-bar",
+          "tz" => "Europe/London",
+          "stale_after" => "12h",
+          "description" => "Share of what was expected by now",
+          "data" => %{"values" => %{"off_pace" => "items", "as_of" => "instant"}},
+          "body" => %{
+            "type" => "stack",
+            "gap" => "s",
+            "children" => [
+              %{
+                "type" => "bars",
+                "items" => %{"$value" => "off_pace"},
+                "orientation" => orientation,
+                "format" => "percent",
+                "reference" => [%{"value" => 1, "label" => "On pace"}],
+                "empty" => "Everything's on pace"
+              },
+              %{
+                "type" => "timestamp",
+                "label" => "As of",
+                "value" => %{"$value" => "as_of"},
+                "style" => "relative"
+              }
+            ]
+          }
+        },
+        by: "Joseph"
+      )
+  end
+
+  item = fn label, value, note ->
+    %{"label" => label, "value" => value, "tone" => if(value < 1, do: "info", else: "warn"), "note" => note}
+  end
+
+  lists = [
+    {"pace-none", "Off pace: none", "horizontal", []},
+    {"pace-two", "Off pace: two", "horizontal",
+     [item.("Protein", 0.41, "31 of 76 g"), item.("Sodium", 1.62, "1.9 of 1.2 g")]},
+    {"pace-five", "Off pace: five", "horizontal",
+     [
+       item.("Protein", 0.41, "31 of 76 g"),
+       item.("Fibre", 0.55, "9 of 16 g"),
+       item.("Sodium", 1.62, "1.9 of 1.2 g"),
+       Map.put(item.("Added sugar", 3.4, "34 of 10 g"), "tone", "bad"),
+       item.("Vitamin D", 0.2, "2 of 10 µg")
+     ]},
+    {"pace-five-up", "Off pace: five, stood up", "vertical", nil}
+  ]
+
+  five = lists |> Enum.find(&(elem(&1, 0) == "pace-five")) |> elem(3)
+
+  for {id, title, orientation, list} <- lists do
+    pace.(id, title, orientation)
+
+    {:ok, _} =
+      Widgets.set_data(
+        id,
+        %{"off_pace" => list || five, "as_of" => now |> DateTime.add(-600) |> DateTime.to_iso8601()},
+        by: "Joseph"
+      )
+  end
+end
+
+# For `run.sh tabs`: nutrients off pace with a Today and a Last 7 days
+# tab, as widget_schema's example has it. The figures are invented.
+if System.get_env("WIDGETS_TABS") do
+  bars = fn value, empty, reference ->
+    %{
+      "type" => "bars",
+      "items" => %{"$value" => value},
+      "format" => "percent",
+      "reference" => [%{"value" => 1, "label" => reference}],
+      "empty" => empty
+    }
+  end
+
+  {:ok, _} =
+    Widgets.create(
+      "pace-tabs",
+      %{
+        "title" => "Nutrients off pace",
+        "icon" => "hero-chart-bar",
+        "tz" => "Europe/London",
+        "stale_after" => "12h",
+        "data" => %{
+          "values" => %{
+            "off_pace" => "items",
+            "off_pace_week" => "items",
+            "week_range" => "string",
+            "as_of" => "instant"
+          }
+        },
+        "body" => %{
+          "type" => "stack",
+          "gap" => "s",
+          "children" => [
+            %{
+              "type" => "tabs",
+              "label" => "Period",
+              "tabs" => [
+                %{"label" => "Today", "body" => bars.("off_pace", "Everything's on pace", "On pace")},
+                %{
+                  "label" => "Last 7 days",
+                  "body" => %{
+                    "type" => "stack",
+                    "gap" => "s",
+                    "children" => [
+                      bars.("off_pace_week", "Everything was on target over the 7 days", "Target"),
+                      %{"type" => "markdown", "text" => %{"$value" => "week_range"}}
+                    ]
+                  }
+                }
+              ]
+            },
+            %{
+              "type" => "timestamp",
+              "label" => "As of",
+              "value" => %{"$value" => "as_of"},
+              "style" => "relative"
+            }
+          ]
+        }
+      },
+      by: "Joseph"
+    )
+
+  item = fn label, value, note ->
+    %{"label" => label, "value" => value, "tone" => if(value < 1, do: "info", else: "warn"), "note" => note}
+  end
+
+  today = Date.utc_today()
+  week = "Average a day, #{Calendar.strftime(Date.add(today, -7), "%-d %B")} to #{Calendar.strftime(Date.add(today, -1), "%-d %B")}"
+
+  {:ok, _} =
+    Widgets.set_data(
+      "pace-tabs",
+      %{
+        "off_pace" => [item.("Protein", 0.41, "31 of 76 g"), item.("Sodium", 1.62, "1.9 of 1.2 g")],
+        "off_pace_week" => [
+          item.("Fibre", 0.58, "17 of 30 g a day"),
+          item.("Vitamin D", 0.35, "3.5 of 10 µg a day"),
+          item.("Saturated fat", 1.34, "27 of 20 g a day")
+        ],
+        "week_range" => week,
+        "as_of" => now |> DateTime.add(-600) |> DateTime.to_iso8601()
+      },
+      by: "Joseph"
+    )
+end
+
 # Seen, so that the README's pictures have no dot on the widgets button.
 # WIDGETS_UNSEEN=1 leaves the changes unseen, for a picture of the dot.
 unless System.get_env("WIDGETS_UNSEEN"), do: Widgets.mark_seen(DateTime.add(now, 60))

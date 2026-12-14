@@ -27,7 +27,7 @@ defmodule Joseph.Widgets.Spec do
 
   alias Joseph.Widgets.{Bucket, Images}
 
-  @value_types ~w(number string boolean instant markdown)
+  @value_types ~w(number string boolean instant markdown items)
   @tones ~w(ok warn bad info neutral)
   @formats ~w(number integer percent duration bytes currency)
   @gaps ~w(s m l)
@@ -63,6 +63,9 @@ defmodule Joseph.Widgets.Spec do
   @blank ~r/\A[\s\p{Zs}\p{Cf}\x{034F}\x{115F}\x{1160}\x{17B4}\x{17B5}\x{180B}-\x{180F}\x{2800}\x{3164}\x{FE00}-\x{FE0F}\x{FFA0}\x{E0100}-\x{E01EF}]*\z/u
 
   @max_children 20
+  @min_tabs 2
+  @max_tabs 4
+  @max_tab_label 20
   @max_slots 50
   @max_series 20
   @max_chart_series 6
@@ -71,6 +74,8 @@ defmodule Joseph.Widgets.Spec do
   @max_marks 6
   @max_segments 6
   @max_markdown 8 * 1024
+  @max_items 20
+  @max_item_value 1.0e15
 
   # Field kinds:
   #   :nodes             a list of nodes
@@ -98,6 +103,11 @@ defmodule Joseph.Widgets.Spec do
   #                      binding to a string slot
   #   :image             the name of an image in the widget's folder, such as
   #                      radar.png, or a binding to a string slot that holds one
+  #   :items             a binding to an items slot, or a literal list of items
+  #                      as `items_problems/2` checks them
+  #   :tabs              [{"label": text, "body": a node}], #{@min_tabs} to
+  #                      #{@max_tabs} of them, labels short, not blank and
+  #                      different from one another
   @label {:text, 60}
   @unit {:text, 16}
 
@@ -271,8 +281,59 @@ defmodule Joseph.Widgets.Spec do
         "currency" => :currency,
         "unit" => @unit
       }
+    },
+    "tabs" => %{
+      required: ["tabs"],
+      doc:
+        "Two to #{@max_tabs} views of the card, one shown at a time under a row of " <>
+          "tabs the reader switches between, such as Today and Last 7 days. Each tab " <>
+          "has a short label (at most #{@max_tab_label} characters, each different) and a " <>
+          "body, any node, whose nodes count towards the card's limits on nodes and " <>
+          "depth. Every view is drawn with the card, so switching is instant, and the " <>
+          "tab chosen is remembered on each device. default is the number of the tab " <>
+          "shown first, counting from 0 (0 when left out). label names the row of tabs " <>
+          "for screen readers, and is not shown; without it the card's title does.",
+      fields: %{
+        "tabs" => :tabs,
+        "default" => {:integer, 0, @max_tabs - 1},
+        "label" => @label
+      }
+    },
+    "bars" => %{
+      required: ["items"],
+      doc:
+        "A bar for each item of a list the data chooses, such as the nutrients off pace " <>
+          "today: items is a binding to an items value (or a literal list), each item " <>
+          "{label, value, tone, note}, so the bars and how many there are follow the data. " <>
+          "Each bar takes its item's tone, or the node's tone, and its figure is written " <>
+          "with format. reference draws a line across the bars at a value, such as 1 " <>
+          "labelled On pace for percentages. The scale runs from 0 to max, or without max " <>
+          "to the largest value or reference, but no further than twice the largest " <>
+          "reference, so one far-off bar does not flatten the rest; a bar past the scale " <>
+          "is cut off with a striped end and its figure still says how far it goes. " <>
+          "orientation horizontal (the default) suits a narrow card; vertical stands the " <>
+          "bars up. empty is shown when the list is empty, such as Everything's on pace.",
+      fields: %{
+        "items" => :items,
+        "label" => @label,
+        "orientation" => {:enum, ~w(horizontal vertical)},
+        "tone" => {:enum, @tones},
+        "max" => {:value, ~w(number)},
+        "reference" => :references,
+        "empty" => {:line, 120},
+        "format" => {:enum, @formats},
+        "decimals" => {:integer, 0, 6},
+        "currency" => :currency,
+        "unit" => @unit
+      }
     }
   }
+
+  @doc "The most tabs a tabs node may have."
+  def max_tabs, do: @max_tabs
+
+  @doc "The most items a list may hold."
+  def max_items, do: @max_items
 
   @doc "The most points a series may show and still be drawn with dots."
   def max_marker_points, do: @max_marker_points
@@ -389,6 +450,9 @@ defmodule Joseph.Widgets.Spec do
 
           _type when is_nil(value) ->
             []
+
+          "items" ->
+            items_problems(value, path)
 
           type ->
             if literal?(value, type),
@@ -516,7 +580,7 @@ defmodule Joseph.Widgets.Spec do
 
   @doc """
   The values a spec's body binds to a line of text (an image's `alt` or
-  `caption`), as `%{name => {max, field}}`. A value given for one is held
+  `caption`, a bars node's `empty`), as `%{name => {max, field}}`. A value given for one is held
   to what the line itself would be (`check_bound_lines/2`), since a value
   can be any string of up to #{@max_string} characters.
   """
@@ -567,13 +631,13 @@ defmodule Joseph.Widgets.Spec do
   defp bound_line_problem(value, max, field) do
     cond do
       String.length(value) > max ->
-        "this value is an image's #{field}, which takes at most #{max} characters"
+        "this value is shown as #{field}, a line of text of at most #{max} characters"
 
       String.match?(value, @not_in_line) ->
-        "this value is an image's #{field}, a line of text with no line breaks"
+        "this value is shown as #{field}, a line of text with no line breaks"
 
       field == "alt" and blank?(value) ->
-        "this value is an image's alt, which says what the picture shows, so it cannot " <>
+        "this value is shown as alt, which says what the picture shows, so it cannot " <>
           "be blank or only invisible characters"
 
       true ->
@@ -590,6 +654,7 @@ defmodule Joseph.Widgets.Spec do
   end
 
   @doc "Whether `value` is a literal of the value type `type`."
+  def literal?(value, "items"), do: items_problems(value, "") == []
   def literal?(value, "number"), do: is_number(value)
 
   def literal?(value, "string"),
@@ -702,7 +767,8 @@ defmodule Joseph.Widgets.Spec do
         if Map.has_key?(node, key),
           do: check_field(kind, node[key], path <> "/" <> key, slots),
           else: []
-      end)
+      end) ++
+      default_tab(node, path)
   end
 
   defp check_node(%{"type" => type}, path, _slots),
@@ -1032,6 +1098,93 @@ defmodule Joseph.Widgets.Spec do
   defp check_field(:segments, _list, path, _slots),
     do: [problem(path, "expected a list of 1 to #{@max_segments} segments")]
 
+  defp check_field(:tabs, tabs, path, slots)
+       when is_list(tabs) and length(tabs) in @min_tabs..@max_tabs//1 do
+    items =
+      tabs
+      |> Enum.with_index()
+      |> Enum.flat_map(fn
+        {%{} = tab, i} ->
+          tab_path = "#{path}/#{i}"
+
+          unknown_keys(tab, ["label", "body"], tab_path) ++
+            required(tab, ["label", "body"], tab_path) ++
+            if(Map.has_key?(tab, "label"),
+              do: tab_label(tab["label"], tab_path <> "/label"),
+              else: []
+            ) ++
+            if(Map.has_key?(tab, "body"),
+              do: check_node(tab["body"], tab_path <> "/body", slots),
+              else: []
+            )
+
+        {_tab, i} ->
+          [problem("#{path}/#{i}", ~s(expected a tab, {"label": text, "body": a node}))]
+      end)
+
+    # The device remembers a tab by its label, so no two may share one.
+    repeats =
+      tabs
+      |> Enum.with_index()
+      |> Enum.filter(fn {tab, _i} -> is_map(tab) and is_binary(tab["label"]) end)
+      |> Enum.group_by(fn {tab, _i} -> tab["label"] |> String.trim() |> String.downcase() end)
+      |> Enum.flat_map(fn {_key, [_first | rest]} -> rest end)
+      |> Enum.sort_by(&elem(&1, 1))
+      |> Enum.map(fn {_tab, i} ->
+        problem("#{path}/#{i}/label", "each tab needs a label of its own")
+      end)
+
+    items ++ repeats
+  end
+
+  defp check_field(:tabs, _tabs, path, _slots),
+    do: [
+      problem(
+        path,
+        "expected a list of #{@min_tabs} to #{@max_tabs} tabs, each " <>
+          ~s({"label": text, "body": a node})
+      )
+    ]
+
+  defp check_field(:items, %{"$value" => _} = binding, path, slots),
+    do: check_field({:value, ~w(items)}, binding, path, slots)
+
+  defp check_field(:items, list, path, _slots) when is_list(list), do: items_problems(list, path)
+
+  defp check_field(:items, _value, path, _slots),
+    do: [
+      problem(
+        path,
+        ~s(expected a binding to an items value, such as {"$value": "off_pace"}, or a list of items)
+      )
+    ]
+
+  defp tab_label(label, path) do
+    case text(label, @max_tab_label, path) do
+      [] ->
+        if String.trim(label) == "",
+          do: [problem(path, "a tab's label cannot be blank")],
+          else: []
+
+      problems ->
+        problems
+    end
+  end
+
+  # A tabs node's default names one of its tabs.
+  defp default_tab(%{"type" => "tabs", "default" => default, "tabs" => tabs}, path)
+       when default in 0..(@max_tabs - 1)//1 and is_list(tabs) and
+              length(tabs) in @min_tabs..@max_tabs//1 and default >= length(tabs) do
+    [
+      problem(
+        path <> "/default",
+        "there are #{length(tabs)} tabs, so default is from 0 to #{length(tabs) - 1}"
+      )
+    ]
+  end
+
+  defp default_tab(_node, _path), do: []
+
   defp bucket_every(every, path, slots) do
     cond do
       check_top(:duration, every, path, slots) != [] ->
@@ -1176,11 +1329,15 @@ defmodule Joseph.Widgets.Spec do
   defp check_series_declared(_series, path),
     do: [problem(path, ~s(expected an object of name to {"unit": text, "label": text}))]
 
-  defp count_nodes(%{"type" => _} = node) do
+  @doc """
+  How many nodes `node` holds, itself included: the children of a stack
+  or row and the body of each tab count, as `validate/2` counts them.
+  """
+  def count_nodes(%{"type" => _} = node) do
     1 + (node |> children() |> Enum.map(&count_nodes/1) |> Enum.sum())
   end
 
-  defp count_nodes(_node), do: 0
+  def count_nodes(_node), do: 0
 
   defp depth(%{"type" => _} = node) do
     1 + (node |> children() |> Enum.map(&depth/1) |> Enum.max(fn -> 0 end))
@@ -1189,11 +1346,16 @@ defmodule Joseph.Widgets.Spec do
   defp depth(_node), do: 0
 
   defp children(%{"children" => children}) when is_list(children), do: children
+
+  defp children(%{"type" => "tabs", "tabs" => tabs}) when is_list(tabs),
+    do: for(%{"body" => body} <- tabs, do: body)
+
   defp children(_node), do: []
 
   defp problem(path, message), do: %{path: path, message: message}
 
   defp article("instant"), do: "an instant"
+  defp article("items"), do: "a list of items"
   defp article(type), do: "a " <> type
 
   defp describe(value) when is_binary(value), do: "text"
@@ -1202,6 +1364,76 @@ defmodule Joseph.Widgets.Spec do
   defp describe(nil), do: "null"
   defp describe(value) when is_list(value), do: "a list"
   defp describe(value) when is_map(value), do: "an object"
+
+  # Lists of items ---------------------------------------------------------
+
+  @item_keys ~w(label value tone note)
+
+  @doc """
+  The problems with a list of items, the value type `items`: at most
+  #{@max_items} objects, each with a `label` (a line of at most 40
+  characters that is not blank) and a `value` (a number no further than
+  10^15 from 0), and optionally a `tone` and a `note` (a line of at most
+  80 characters). Nothing else may be in an item. `[]` is a list with no
+  items, which a bars node shows as its empty text. At most 20 problems
+  are given.
+  """
+  def items_problems(list, path) when is_list(list) do
+    if length(list) > @max_items do
+      [problem(path, "at most #{@max_items} items are allowed")]
+    else
+      list
+      |> Enum.with_index()
+      |> Enum.flat_map(fn {item, i} -> item_problems(item, "#{path}/#{i}") end)
+      |> Enum.take(20)
+    end
+  end
+
+  def items_problems(value, path),
+    do: [
+      problem(
+        path,
+        ~s(expected a list of items such as [{"label": "Protein", "value": 0.41}], got ) <>
+          describe(value)
+      )
+    ]
+
+  defp item_problems(%{} = item, path) do
+    unknown_keys(item, @item_keys, path) ++
+      required(item, ["label", "value"], path) ++
+      if(Map.has_key?(item, "label"),
+        do: label_problems(item["label"], path <> "/label"),
+        else: []
+      ) ++
+      if(Map.has_key?(item, "value"), do: item_value(item["value"], path <> "/value"), else: []) ++
+      if(Map.has_key?(item, "tone"), do: enum(item["tone"], @tones, path <> "/tone"), else: []) ++
+      if(Map.has_key?(item, "note"), do: text(item["note"], 80, path <> "/note"), else: [])
+  end
+
+  defp item_problems(_item, path),
+    do: [
+      problem(path, ~s(expected an item, {"label": text, "value": a number, "tone": a tone}))
+    ]
+
+  defp label_problems(label, path) do
+    case text(label, 40, path) do
+      [] ->
+        if String.trim(label) == "",
+          do: [problem(path, "a label cannot be blank")],
+          else: []
+
+      problems ->
+        problems
+    end
+  end
+
+  defp item_value(value, path) do
+    cond do
+      not is_number(value) -> [problem(path, "expected a number, got #{describe(value)}")]
+      abs(value) > @max_item_value -> [problem(path, "a value must be within 10^15 of 0")]
+      true -> []
+    end
+  end
 
   # The JSON Schema --------------------------------------------------------
 
@@ -1309,6 +1541,49 @@ defmodule Joseph.Widgets.Spec do
 
   @doc "The JSON Schema of the values given to set_widget_data."
   def values_schema do
+    scalar_values_schema()
+    |> Map.update!("description", fn text ->
+      text <>
+        " An items value is a list of at most #{@max_items} items, each " <>
+        ~s({"label": text, "value": a number, "tone": a tone, "note": text}) <>
+        "; [] is a list with none."
+    end)
+    |> Map.put("additionalProperties", %{
+      "anyOf" => [%{"type" => ["number", "string", "boolean", "null"]}, items_schema()]
+    })
+  end
+
+  @doc """
+  The JSON Schema of an items value: a list of labelled figures, such as
+  the bars of a bars node.
+  """
+  def items_schema do
+    %{
+      "type" => "array",
+      "maxItems" => @max_items,
+      "items" => %{
+        "type" => "object",
+        "additionalProperties" => false,
+        "required" => ["label", "value"],
+        "properties" => %{
+          "label" => %{"type" => "string", "maxLength" => 40, "description" => "Not blank."},
+          "value" => %{
+            "type" => "number",
+            "minimum" => -@max_item_value,
+            "maximum" => @max_item_value
+          },
+          "tone" => %{"enum" => @tones},
+          "note" => %{
+            "type" => "string",
+            "maxLength" => 80,
+            "description" => "A short line shown beside the figure, such as 41 of 100 g."
+          }
+        }
+      }
+    }
+  end
+
+  defp scalar_values_schema do
     %{
       "type" => "object",
       "description" =>
@@ -1532,6 +1807,35 @@ defmodule Joseph.Widgets.Spec do
         "required" => ["tone"],
         "properties" => %{"to" => schema({:value, ~w(number)}), "tone" => %{"enum" => @tones}}
       }
+    }
+  end
+
+  defp schema(:tabs) do
+    %{
+      "type" => "array",
+      "minItems" => @min_tabs,
+      "maxItems" => @max_tabs,
+      "description" =>
+        "The tabs in order, each a label and the node shown while it is chosen. Labels " <>
+          "are not blank and differ from one another.",
+      "items" => %{
+        "type" => "object",
+        "additionalProperties" => false,
+        "required" => ["label", "body"],
+        "properties" => %{
+          "label" => %{"type" => "string", "minLength" => 1, "maxLength" => @max_tab_label},
+          "body" => %{"$ref" => "#/$defs/node"}
+        }
+      }
+    }
+  end
+
+  defp schema(:items) do
+    %{
+      "anyOf" => [items_schema(), %{"$ref" => "#/$defs/binding"}],
+      "description" =>
+        "The items to draw: a binding to an items value, such as " <>
+          ~s({"$value": "off_pace"}) <> ", or a literal list."
     }
   end
 

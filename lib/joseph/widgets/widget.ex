@@ -472,15 +472,31 @@ defmodule Joseph.Widgets.Widget do
   defp text_or_nil(value) when is_binary(value), do: value
   defp text_or_nil(_value), do: nil
 
-  # A value checked as a write checks it: as JSON with its name beside it.
+  # A value checked as a write checks it: as JSON with its name beside it,
+  # and each label and note of an items value alone.
   defp secret_value?(_name, nil), do: false
 
   defp secret_value?(name, value) do
     case Jason.encode(%{name => value}) do
-      {:ok, json} -> secret?(json)
+      {:ok, json} -> secret?(json) or Enum.any?(item_strings(value), &secret?/1)
       {:error, _} -> true
     end
   end
+
+  @doc """
+  The labels and notes of an items value, which a secret check reads each
+  alone as well, so that JSON's quoting does not hide one. Only as many
+  items as an items value may hold are read; a longer list is refused by
+  the value checks.
+  """
+  def item_strings(list) when is_list(list) do
+    for %{} = item <- Enum.take(list, Spec.max_items()),
+        key <- ["label", "note"],
+        is_binary(item[key]),
+        do: item[key]
+  end
+
+  def item_strings(_value), do: []
 
   defp text_field(data, key) do
     case text_or_nil(data[key]) do

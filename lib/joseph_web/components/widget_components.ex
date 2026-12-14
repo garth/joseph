@@ -468,6 +468,205 @@ defmodule JosephWeb.WidgetComponents do
     """
   end
 
+  # A bar for each item of a list. Each item is a list item with its label
+  # and figure as text, so a screen reader reads the bars as a list; the
+  # tracks are drawn beside them and hidden from it, and the scale and the
+  # references are said once in words.
+  # Every view is drawn, the default shown and the rest hidden; the
+  # WidgetTabs hook (assets/js/widget_tabs.js) switches between them in the
+  # browser, remembers the choice on the device, and shows it again after
+  # a patch puts back what is drawn here. Without the hook the default
+  # view is what shows.
+  def widget_node(%{node: %{"type" => "tabs"} = node} = assigns) do
+    tabs = Enum.with_index(node["tabs"] || [])
+    default = node["default"] || 0
+    widget = assigns.data[:widget]
+
+    path =
+      if widget, do: String.replace_prefix(assigns.id, "widget-#{widget}-", ""), else: assigns.id
+
+    assigns =
+      assign(assigns,
+        tabs: tabs,
+        default: if(default < length(tabs), do: default, else: 0),
+        title: widget && "widget-#{widget}-title",
+        store: "joseph:widget-tab:#{widget}:#{path}"
+      )
+
+    ~H"""
+    <div
+      id={@id}
+      class="widget-tabs min-w-0"
+      phx-hook="WidgetTabs"
+      data-default={@default}
+      data-store={@store}
+    >
+      <div
+        id={"#{@id}-list"}
+        role="tablist"
+        class="widget-tabs-list"
+        aria-label={@node["label"]}
+        aria-labelledby={!@node["label"] && @title}
+      >
+        <button
+          :for={{tab, i} <- @tabs}
+          id={"#{@id}-tab-#{i}"}
+          type="button"
+          role="tab"
+          class="widget-tab"
+          aria-selected={to_string(i == @default)}
+          aria-controls={"#{@id}-panel-#{i}"}
+          tabindex={if(i == @default, do: "0", else: "-1")}
+          data-label={tab["label"]}
+        >
+          {tab["label"]}
+        </button>
+      </div>
+      <div
+        :for={{tab, i} <- @tabs}
+        id={"#{@id}-panel-#{i}"}
+        role="tabpanel"
+        class="widget-tabs-panel"
+        aria-labelledby={"#{@id}-tab-#{i}"}
+        tabindex="0"
+        hidden={i != @default}
+      >
+        <.widget_node node={tab["body"]} data={@data} id={"#{@id}-#{i}"} />
+      </div>
+    </div>
+    """
+  end
+
+  def widget_node(%{node: %{"type" => "bars"} = node} = assigns) do
+    data = assigns.data
+    items = resolve(node["items"], data)
+
+    refs =
+      for ref <- node["reference"] || [],
+          value = resolve(ref["value"], data),
+          is_number(value),
+          do: %{value: value, label: ref["label"]}
+
+    geometry =
+      JosephWeb.WidgetBars.build(if(is_list(items), do: items, else: []),
+        max: resolve(node["max"], data),
+        refs: refs,
+        tone: node["tone"]
+      )
+
+    figure = &format(&1, node)
+
+    assigns =
+      assign(assigns,
+        orientation: node["orientation"] || "horizontal",
+        bars: geometry.bars,
+        refs: Enum.map(geometry.refs, &Map.put(&1, :figure, figure.(&1.value))),
+        state:
+          cond do
+            not is_list(items) -> :none
+            geometry.bars == [] -> :empty
+            true -> :bars
+          end,
+        empty: bars_empty(resolve(node["empty"], data)),
+        figure: figure,
+        summary: bars_summary(geometry, node, figure)
+      )
+
+    ~H"""
+    <figure id={@id} class="widget-bars min-w-0" data-orientation={@orientation}>
+      <figcaption :if={@node["label"]} class="widget-label">{@node["label"]}</figcaption>
+      <p :if={@state == :none} id={"#{@id}-none"} class="widget-bars-empty">No figures yet</p>
+      <p :if={@state == :empty} id={"#{@id}-empty"} class="widget-bars-empty">
+        <.icon name="hero-check-circle-mini" class="size-4 shrink-0" />
+        <span>{@empty}</span>
+      </p>
+      <div :if={@state == :bars} id={"#{@id}-frame"} class="widget-bars-frame">
+        <p class="sr-only">{@summary}</p>
+        <div
+          :if={@orientation == "horizontal" and Enum.any?(@refs, &(&1.shown and &1.label))}
+          class="widget-bars-scale"
+          aria-hidden="true"
+        >
+          <span
+            :for={{ref, i} <- Enum.with_index(@refs)}
+            :if={ref.shown and ref.label}
+            id={"#{@id}-ref-#{i}"}
+            class="widget-bars-ref-label"
+            data-align={ref.align}
+            style={"left: #{ref.at}%"}
+          >
+            {ref.label} <span class="widget-bars-ref-figure">{ref.figure}</span>
+          </span>
+        </div>
+        <div :if={@orientation == "vertical"} class="widget-bars-refs" aria-hidden="true">
+          <span
+            :for={{ref, i} <- Enum.with_index(@refs)}
+            :if={ref.shown}
+            id={"#{@id}-ref-#{i}"}
+            class="widget-bars-ref-line"
+            style={"bottom: #{ref.at}%"}
+          ></span>
+        </div>
+        <ul id={"#{@id}-list"} class="widget-bars-list" style={"--bars: #{length(@bars)}"}>
+          <li
+            :for={{bar, i} <- Enum.with_index(@bars)}
+            id={"#{@id}-bar-#{i}"}
+            class="widget-bars-item"
+            data-tone={bar.tone}
+          >
+            <div class="widget-bars-track" aria-hidden="true">
+              <i
+                id={"#{@id}-bar-#{i}-fill"}
+                data-tone={bar.tone}
+                data-clipped={bar.clipped}
+                style={
+                  if(@orientation == "vertical",
+                    do: "bottom: #{bar.start}%; height: #{bar.size}%",
+                    else: "left: #{bar.start}%; width: #{bar.size}%"
+                  )
+                }
+              ></i>
+              <b
+                :for={ref <- @refs}
+                :if={@orientation == "horizontal" and ref.shown}
+                class="widget-bars-ref"
+                style={"left: #{ref.at}%"}
+              ></b>
+            </div>
+            <span class="widget-bars-name" title={bar.label}>{bar.label}</span>
+            <span id={"#{@id}-bar-#{i}-figure"} class="widget-bars-figure">
+              <span class="sr-only">: </span>{@figure.(bar.value)}<span
+                :if={bar.clipped}
+                class="sr-only"
+              >, past the end of the scale</span><span
+                :if={bar.tone not in [nil, "neutral"]}
+                class="sr-only"
+              >, {String.downcase(tone_word(bar.tone))}</span>
+            </span>
+            <span :if={bar.note} class="widget-bars-note" title={bar.note}>
+              <span class="sr-only">, </span>{bar.note}
+            </span>
+          </li>
+        </ul>
+        <p
+          :if={@orientation == "vertical" and Enum.any?(@refs, &(&1.shown and &1.label))}
+          class="widget-bars-legend"
+          aria-hidden="true"
+        >
+          <span
+            :for={{ref, i} <- Enum.with_index(@refs)}
+            :if={ref.shown and ref.label}
+            id={"#{@id}-ref-#{i}-label"}
+            class="widget-bars-ref-label"
+          >
+            <i></i>{ref.label} <span class="widget-bars-ref-figure">{ref.figure}</span>
+          </span>
+        </p>
+      </div>
+    </figure>
+    """
+  end
+
   def widget_node(%{node: %{"type" => "chart"} = node} = assigns) do
     data = assigns.data
     axis = node["y"] || %{}
@@ -1384,4 +1583,28 @@ defmodule JosephWeb.WidgetComponents do
   defp align("end"), do: "items-end"
   defp align("centre"), do: "items-center"
   defp align(_none), do: "items-stretch"
+
+  # Bars --------------------------------------------------------------------
+
+  # A bars node's empty text, which may come from a value: one line, and a
+  # plain default when it is blank.
+  defp bars_empty(text) when is_binary(text) do
+    line = text |> String.replace(~r/[\x00-\x1f\x7f]+/, " ") |> String.slice(0, 120)
+    if String.trim(line) == "", do: "Nothing to show", else: line
+  end
+
+  defp bars_empty(_text), do: "Nothing to show"
+
+  # The scale and the references in words, once for the whole node.
+  defp bars_summary(%{bars: bars, refs: refs, lo: lo, hi: hi}, node, figure) do
+    count = if length(bars) == 1, do: "1 bar", else: "#{length(bars)} bars"
+
+    [
+      "#{node["label"] || count}#{if node["label"], do: ", #{count}"}, on a scale from " <>
+        figure.(lo) <> " to " <> figure.(hi)
+      | Enum.map(refs, fn ref -> "#{ref.label || "Reference"} at #{figure.(ref.value)}" end)
+    ]
+    |> Enum.join("; ")
+    |> Kernel.<>(".")
+  end
 end

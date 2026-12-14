@@ -67,9 +67,25 @@ yet), and photographs them alone in the overlay, light and dark, on a desktop
 and a phone, as `widgets-images-*`. It fails if a picture does not load or
 runs past its card. Those pictures are not in the README either.
 
+`run.sh bars` seeds four widgets with a bars node, nutrients off pace with
+no bars, two, five (one past the scale) and the five stood up, and
+photographs them alone in the overlay, light and dark, on a desktop and a
+phone, as `widgets-bars-*`, with each card on its own as
+`widgets-bars-<label>-<id>`. It fails if a track or a label runs past its
+card. Those pictures are not in the README.
+
+`run.sh tabs` seeds a widget with a tabs node, nutrients off pace for
+today and the last 7 days, and photographs the card alone in the overlay,
+light and dark, on a desktop and a phone, once with each tab chosen, as
+`widgets-tabs-<label>-today` and `-week`. It checks the arrow keys, that
+the choice outlives a reload and, through `elixir --rpc-eval` on the server
+as `run.sh motion` does, that it outlives a change to the widget's data.
+It fails if a tab runs past the card or is under 44 pixels tall on a phone.
+Those pictures are not in the README.
+
 `run.sh topics` photographs the topic picker open, the conversation
-filtered by a topic and the drift prompt (a message sent under one topic
-that names another, which the word match guesses at), light and dark, on a
+filtered by a topic and the dot on the topic button (a message sent from
+another page in All topics, which has no topic yet), light and dark, on a
 desktop, a phone and a 320-pixel phone, as `topics-*`. It gives Joseph's
 session a mock terminal, since sending a message fails a session with no
 agent. It fails if the open list does not put the focus on
@@ -108,6 +124,20 @@ square or the page is wider than the screen. To photograph the pager's
 colours by hand, seed with `SEED_PAGER=1`: 45 tasks over three pages, with
 tasks that wait and tasks that run on both sides of the middle page
 (`SEED_PAGER=blue` leaves no task waiting for the user, for the blue buttons).
+
+`run.sh motion` records the task list's motion (the `TaskMotion` hook in
+`assets/js/task_motion.js`): a task added, the same task moving from Active
+to Finished, and that task archived from its card. It writes
+`motion-desktop.webm` (1280 × 800, light) and `motion-phone.webm` (390 × 844,
+dark, tasks sheet open), then goes through the same steps again and takes a
+PNG of each change with its animations held part way through
+(`motion-<device>-added`, `-moved`, `-archived`). The tasks are changed live
+on the server: for this name only, run.sh starts the server as the Erlang
+node `shots<port>@localhost`, listening on 127.0.0.1 alone with a cookie
+made for the run, and `motion.mjs` sends it code with `elixir --rpc-eval`.
+Everything goes to `MOTION_OUT` (by default `motion/` in the run's
+temporary folder, so set `SCREENSHOTS_KEEP=1` or a `MOTION_OUT` of your own)
+and nothing to `docs/screenshots/`.
 
 Two more names take pictures for a check by eye after a change, and neither
 set is in the README: `run.sh headers` photographs the phone header alone at

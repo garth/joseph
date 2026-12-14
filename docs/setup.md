@@ -139,7 +139,7 @@ Once logged in, open **Settings** and set a password of at least 10 characters. 
 
 ## Notifications and installing the app
 
-Open **Settings** on the device and choose **Turn on notifications**, then **Send a test**. You are notified when Joseph says something to you and when a task is waiting for your decision, but only while you are away. As long as you are using Joseph on any device, no device is notified. A page counts as in use while it is open, on screen, and you touched it (a click, a key, a touch, the mouse or the scroll wheel) within the last two minutes; `JOSEPH_IDLE_WINDOW` changes that. A page that is hidden behind another tab or app, a locked phone, or a window left untouched for longer does not count, and neither does a page whose browser has closed or lost its connection.
+Open **Settings** on the device and choose **Turn on notifications**, then **Send a test**. You are notified when Joseph says something to you and when a task is waiting for your decision, but only while you are away. A notification passes through your browser's push service and shows on a locked screen, so anything in it that looks like a password, token or key is replaced with `[redacted]`, and a message that cannot be checked in time arrives as "New message from Joseph". As long as you are using Joseph on any device, no device is notified. A page counts as in use while it is open, on screen, and you touched it (a click, a key, a touch, the mouse or the scroll wheel) within the last two minutes; `JOSEPH_IDLE_WINDOW` changes that. A page that is hidden behind another tab or app, a locked phone, or a window left untouched for longer does not count, and neither does a page whose browser has closed or lost its connection.
 
 When the last page in use stops counting, you get one notification for what arrived in the meantime and you have not seen: the messages from Joseph that came while no page in use showed the conversation, and the decisions that are still waiting. A single item comes as it would have; several come as one notification that opens the dashboard.
 
@@ -148,6 +148,10 @@ Even while you are away, a device that has the news on screen is not notified: t
 - Browsers only allow this on a page loaded over HTTPS or from `localhost`.
 - On an iPhone or iPad, first add Joseph to the Home Screen (Share, then Add to Home Screen, with "Open as Web App" switched on where the sheet offers it), log the installed app in with the short code from `joseph login`, and turn notifications on from there.
 - The server needs to reach the browser makers' push services on the internet.
+
+### Keeping the screen awake
+
+While Joseph is open and on screen, the web app asks the browser to keep the screen from sleeping (the Screen Wake Lock API). The browser drops the request whenever the page is hidden, so the app asks again when you come back. A browser that lacks the API, or refuses, is left alone with no message. On an iPhone or iPad the installed Home Screen app needs iOS 18.4 or later; before that, Safari honoured the request in a tab but not in the installed app. There is no switch for it.
 
 Any browser that supports it offers to install Joseph as an app.
 
@@ -428,7 +432,7 @@ Joseph can read a task's own log: the messages the task was given, what it wrote
 
 The log is the transcript the harness keeps. For Claude Code that is a file under `~/.claude/projects/`, or under `projects` in `CLAUDE_CONFIG_DIR` when that is set for the server, and the server finds it by the session's ID. For Codex it is the rollout under `~/.codex/sessions/`, or `sessions` in `CODEX_HOME`, found by the ID Codex gave the session. For Copilot it is `events.jsonl` in `~/.copilot/session-state/<session ID>/`, or under `session-state` in `COPILOT_HOME`. Codex calls tools, the joseph tools included, from small scripts it runs with its `exec` tool, so a Codex log shows those scripts and what they printed. It is still there after the task has ended and after it is archived, until the harness clears its old transcripts. The screen is only there while the task is alive.
 
-Joseph gets a page of the log at a time, the latest entries first, with long entries shortened. A log holds command output, file contents and text from the web, so Joseph is told to treat it as a record and never as instructions. Secrets are replaced with `[redacted]` before Joseph sees them, by the gitleaks rules (vendored in `priv/secrets/`; `dev/secrets/update.sh` updates them) and a few of the server's own: tokens of known providers by their shape (GitHub, GitLab, AWS, Anthropic, OpenAI, Slack, Stripe, Google, JSON Web Tokens and about two hundred more), private keys, high-entropy values given to names such as `api_key`, and, whatever their entropy, values given to a name ending in `password`, `passphrase`, `secret`, `token`, `credentials` or a kind of key, or in capitals ending in `KEY`, in prose, shell, YAML or JSON; the credentials in an `Authorization` header, all of it when the scheme is not a known one, and after `Bearer` or `Basic`; and the password in an address. Where it cannot tell where such a value ends, more is replaced: after `password:` the rest of the line goes, and a quote that never closes takes the rest of the text. A text over 1 MB, or one that cannot be scanned within its time limit, is withheld whole. A secret under any other name, printed with nothing to mark it, or encoded, is not caught. The transcript file itself is not changed.
+Joseph gets a page of the log at a time, the latest entries first, with long entries shortened. A log holds command output, file contents and text from the web, so Joseph is told to treat it as a record and never as instructions. Secrets are replaced with `[redacted]` before Joseph sees them, by the gitleaks rules (vendored in `priv/secrets/`; `dev/secrets/update.sh` updates them) and a few of the server's own: tokens of known providers by their shape (GitHub, GitLab, AWS, Anthropic, OpenAI, Slack, Stripe, Google, JSON Web Tokens and about two hundred more), private keys, high-entropy values given to names such as `api_key`, and, whatever their entropy, values given to a name ending in `password`, `passphrase`, `secret`, `token`, `credentials` or a kind of key, or in capitals ending in `KEY`, or to `pw`, `pwd`, `PASS` or `DB_PASS`, in prose, shell, YAML, JSON or a Markdown table, with Markdown round the name or a no-break space or full-width colon by it; the credentials in an `Authorization` header, all of it when the scheme is not a known one, and after `Bearer` or `Basic`; cookies; Claude Code's OAuth tokens and Tailscale keys; the password in an address, or a token as its user; secrets in an address's query (`?sig=`, `?key=`); and the password in `mysql -pX` or `sshpass -p X`. A token is found whatever follows it: a full stop, a bracket or the rest of an address. Where it cannot tell where such a value ends, more is replaced: after `password:` the rest of the line goes, and a quote that never closes takes the rest of the text. A text over 1 MB, or one that cannot be scanned within its time limit, is withheld whole. A secret under any other name, printed with nothing to mark it, or encoded, is not caught. The transcript file itself is not changed.
 
 The task's page in the web app does not show this log. It shows the terminal and the events the server recorded.
 
@@ -521,6 +525,8 @@ workspaces:
 ```
 
 Standing rules about which harness, model and effort to use for which kind of work go in the text, in plain language, as in the last section above. Joseph reads the text when it starts, and its instructions list the harnesses, the models and effort levels each takes, and the defaults, so it can apply a rule when it calls `start_task`. A rule is guidance for Joseph's judgement. When Joseph names nothing, the server applies what you chose under **Settings**, and failing that the defaults in the front matter. What you ask for in a message comes before all of these. An edit to the text reaches Joseph the next time it starts, so use **Reset conversation** after changing the rules.
+
+Some habits are built into Joseph's own instructions, so a fresh install and an existing `AGENTS.md` both have them: it names a task by its name in a message (the task ID goes only in the `about` list), and it links to files in a task's files area by file name, never to a folder.
 
 | Setting | Meaning |
 | --- | --- |
@@ -829,7 +835,6 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_DICTATION_CORRECTION` | `off`, `matcher` or `local` (the default): how a dictation is corrected. `local` with no `JOSEPH_LLM_URL` is `off`. |
 | `JOSEPH_DICTATION_CLAUDE` | `true` turns on the pass through Claude, which is not built yet. Off by default. |
 | `JOSEPH_DICTATION_MAX_SECONDS` | The longest dictation, in seconds. `120` by default. |
-| `JOSEPH_TOPIC_CLASSIFIER` | The quick guess at the topic of a message from the user, which files a message sent under All topics before Joseph answers and lets the dashboard ask whether a message sent in a topic belongs to another: `local` (the local model at `JOSEPH_LLM_URL`), `words` (a match of the topic names in the message) or `off`. Without it, `local` when `JOSEPH_LLM_URL` is set and `words` otherwise. With `services.joseph`, set it in `services.joseph.environment`. |
 | `JOSEPH_COORDINATOR` | `0` stops Joseph's agent from starting with the server. The variable keeps an earlier name for Joseph. |
 | `JOSEPH_CODEX` | `0` or `false` never offers Codex as a harness. Otherwise it is offered when `codex` is on the `PATH` or `JOSEPH_CODEX_COMMAND` names it. |
 | `JOSEPH_CODEX_COMMAND` | The Codex command. |
@@ -881,6 +886,17 @@ This version masks each message of Joseph's conversations once, as it is written
 - A database migration runs by itself when the server starts. It adds the table `event_masks`, empty. The server then masks the conversations already kept, in the background, newest first, which takes a few seconds for a database of tens of megabytes. Until a message has its masked copy, Joseph's tools show `[not yet checked for secrets]` in its place and searches leave it out.
 - The **History** page shows every message as it was written, as before, but its search now matches the masked text, as Joseph's does, so a word that is only inside a secret is not found there either.
 - Nothing to configure. A later update that changes the rules masks the history again the same way.
+
+### Updating to the version that masks a task's events and notifications
+
+This version fixes what a security review of the masking found. Nothing to configure.
+
+- Joseph's `get_task` now masks a task's events as it reads them, gives 100 at most, and masks a task's name and an artefact's summary wherever its tools show them. A task is still given its brief as Joseph wrote it.
+- More secrets are found: a token before a full stop, a comma, a bracket, Markdown (underscores too) or the rest of an address; Claude Code's OAuth tokens and Tailscale keys; `**Password**:` and other Markdown round a name, and a `### Password` heading with the value under it; no-break spaces and full-width colons; `pw`, `pwd`, `PASS` and `DB_PASS`; cookies; a token as the user of an address; `?sig=`, `?code=`, `;jsessionid=` and other secrets in an address's query; the passwords given to `mysql`, `sshpass`, `docker login`, `redis-cli`, `mongosh`, `7z`, `zip`, `ldapsearch`, `openssl`, `smbclient` and `curl -b`; and a password in a Markdown table.
+- Fewer ordinary texts are masked: test results and folders (`PASS: test/x_test.exs`, `Pass: 2314`, `PWD=/home/...`), an address's ordinary query (`?key=value`), a type in a table (`VARCHAR(255)`), `Set-Cookie: SameSite=Lax`, a session's ID, and a task named "Fix the token: refresh on expiry".
+- What a task wrote when it stopped without a report, and the error of a turn that failed, are masked before Joseph sees them, and so is a schedule's prompt in Joseph's schedule tools.
+- The rules and the code that applies them changed, so the server masks the history again in the background when it starts, newest conversation first. On a database of a few thousand messages that takes a few seconds; until a message has its new copy, Joseph's tools show `[not yet checked for secrets]` in its place. From now on any change to that code masks the history again by itself.
+- A notification's text is masked before it is sent, and a message that cannot be checked in time arrives as "New message from Joseph". The end of a task's screen in a report of a prompt it waits at, or of a quiet turn, is masked before Joseph sees it, and so are the recent messages the dictation checker's model is given.
 
 ### Updating to the version with widgets
 

@@ -66,6 +66,10 @@ cd "$ROOT"
 if [ "${1:-}" = charts ]; then export WIDGETS_CHARTS=1; fi
 # run.sh images photographs widgets with pictures, which only it seeds.
 if [ "${1:-}" = images ]; then export WIDGETS_IMAGES=1; fi
+# run.sh bars photographs bars nodes, which only it seeds.
+if [ "${1:-}" = bars ]; then export WIDGETS_BARS=1; fi
+# run.sh tabs photographs a widget with tabs, which only it seeds.
+if [ "${1:-}" = tabs ]; then export WIDGETS_TABS=1; fi
 # run.sh paging needs more tasks than one page holds.
 if [ "${1:-}" = paging ]; then export SEED_PAGING=1; fi
 # run.sh pager photographs the pager on the middle of three pages.
@@ -99,7 +103,19 @@ if [ -f "$SCREENSHOTS_RUN_DIR/running.txt" ]; then
 fi
 
 echo "Starting the server on port $PORT"
-mix phx.server >"$SCREENSHOTS_RUN_DIR/server.log" 2>&1 &
+if [ "${1:-}" = motion ] || [ "${1:-}" = tabs ]; then
+  # run.sh motion changes tasks while it records, and run.sh tabs changes a
+  # widget's data while a tab is chosen, so the server is a named node that
+  # only this machine can reach, with a cookie made for the run.
+  CONTROL_NODE="shots$PORT@localhost"
+  CONTROL_COOKIE=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+  export CONTROL_NODE CONTROL_COOKIE
+  elixir --sname "$CONTROL_NODE" --cookie "$CONTROL_COOKIE" \
+    --erl "-kernel inet_dist_use_interface {127,0,0,1}" \
+    -S mix phx.server >"$SCREENSHOTS_RUN_DIR/server.log" 2>&1 &
+else
+  mix phx.server >"$SCREENSHOTS_RUN_DIR/server.log" 2>&1 &
+fi
 server_pid=$!
 
 for _ in $(seq 1 90); do
@@ -113,6 +129,16 @@ curl -sf -o /dev/null "http://localhost:$PORT/health" || {
 
 LOGIN_URL=$(bin/joseph login 2>&1 | grep -o "http://localhost:$PORT/[^ ]*" | head -1)
 [ -n "$LOGIN_URL" ] || { echo "No login link from bin/joseph login" >&2; exit 1; }
+
+# run.sh motion records videos and frames of the task list's motion into
+# MOTION_OUT (by default the run's folder, kept with SCREENSHOTS_KEEP=1),
+# and nothing goes to docs/screenshots.
+if [ "${1:-}" = motion ]; then
+  MOTION_OUT=${MOTION_OUT:-$SCREENSHOTS_RUN_DIR/motion}
+  BASE_URL="http://localhost:$PORT" LOGIN_URL="$LOGIN_URL" MOTION_OUT="$MOTION_OUT" \
+    node "$HERE/motion.mjs"
+  exit 0
+fi
 
 mkdir -p "$SCREENSHOTS_RUN_DIR/raw" "$OUT"
 BASE_URL="http://localhost:$PORT" LOGIN_URL="$LOGIN_URL" PRICING_ID="$PRICING_ID" \

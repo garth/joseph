@@ -457,15 +457,18 @@ html:has(.markdown-viewer[open]) { overflow: hidden; }
 }
 .topic-bar-end { background-position: right; }
 /* The user's own message is filled with the accent, which is a background
-   image too, so its edge goes over the gradient, with a hairline in the
-   accent's ink between them: a lavender or blue topic would melt into the
-   accent without it. */
+   image too, so its edge goes over the gradient. A colour near the accent
+   (indigo, sky) would melt into it, so a narrow seam lies between the two:
+   the accent's ink at 40%, which is a pale seam on the dark accent of the
+   light theme and a soft shadow on the light accent of the dark theme,
+   never the solid dark line it once was. */
 .topic-bar.topic-bar-on-accent {
+  --_seam: color-mix(in oklab, var(--glass-accent-ink) 40%, transparent);
   background-image:
     linear-gradient(to right,
       var(--_topic-bar) var(--topic-bar-width),
-      var(--glass-accent-ink) var(--topic-bar-width) calc(var(--topic-bar-width) + 1.5px),
-      transparent calc(var(--topic-bar-width) + 1.5px)),
+      var(--_seam) var(--topic-bar-width) calc(var(--topic-bar-width) + 2px),
+      transparent calc(var(--topic-bar-width) + 2px)),
     var(--glass-accent-image);
   background-position: left, 0 0;
   background-size: 100% 100%, 100% 100%;
@@ -868,6 +871,25 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
    which state it is. */
 @media (forced-colors: active) {
   .tasks-dot {
+    forced-color-adjust: none;
+    background: CanvasText;
+    box-shadow: 0 0 0 2px Canvas;
+  }
+}
+
+/* The dot on the topic button: messages in other topics, or in none yet,
+   that this page has not shown since the topic was chosen. It is the
+   accent with the same ring as the tasks dot. */
+.topic-unseen-dot {
+  background: var(--glass-accent);
+  box-shadow: 0 0 0 2px light-dark(#ffffff, #1e1e2e);
+  pointer-events: none;
+}
+@media (prefers-contrast: more) {
+  .topic-unseen-dot { box-shadow: 0 0 0 1px light-dark(#ffffff, #11111b), 0 0 0 2.5px var(--glass-rim); }
+}
+@media (forced-colors: active) {
+  .topic-unseen-dot {
     forced-color-adjust: none;
     background: CanvasText;
     box-shadow: 0 0 0 2px Canvas;
@@ -1668,6 +1690,190 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
   .widget-chart-line, .widget-chart-dots, .widget-chart-ref { stroke: CanvasText; }
   .widget-chart-bar, .widget-chart-area { fill: CanvasText; }
   .widget-legend i { border-top-color: CanvasText; }
+}
+
+/* A bars node (JosephWeb.WidgetComponents, JosephWeb.WidgetBars): a bar
+   for each item of a list, on one scale, placed by percentage. Laid flat
+   (the default) each item is its label and figure on a line, the track
+   under them and its note under that, so a narrow card still has room
+   for the words; the references are ticks at the same place on every
+   track, named once above the first. Stood up, the bars are columns over
+   their labels, and a reference is a dashed line across them. The fills
+   are the progress bar's --bar-* tones, and a bar past the scale has the
+   same striped end. */
+/* A tabs node: a segmented control over the views of a card. The track is
+   a well, and the chosen tab is a raised fill with the lit edge, in bold
+   ink with a rim, so the choice shows by shape and weight as well as by
+   colour. Labels may wrap onto two lines on a narrow card rather than push
+   the row past its edge. The WidgetTabs hook shows one view at a time. */
+.widget-tabs-list {
+  display: flex;
+  width: fit-content;
+  max-width: 100%;
+  gap: 0.125rem;
+  padding: 0.1875rem;
+  border-radius: var(--glass-radius-pill);
+  background-color: var(--glass-well);
+  box-shadow: inset 0 0 0 1px var(--glass-line);
+}
+.widget-tab {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 2rem;
+  padding: 0.25rem 0.875rem;
+  border-radius: var(--glass-radius-pill);
+  font-size: 0.8125rem;
+  font-weight: 550;
+  line-height: 1.15;
+  text-align: center;
+  overflow-wrap: anywhere;
+  color: var(--glass-ink-muted);
+  cursor: pointer;
+  transition:
+    background-color var(--glass-speed) var(--glass-ease),
+    color var(--glass-speed) var(--glass-ease),
+    box-shadow var(--glass-speed) var(--glass-ease);
+}
+.widget-tab:hover { color: var(--glass-ink); background-color: var(--glass-fill); }
+.widget-tab[aria-selected="true"] {
+  color: var(--glass-ink);
+  font-weight: 650;
+  background-color: var(--glass-fill-hover);
+  box-shadow:
+    inset 0 1px 0 var(--glass-edge-hi),
+    inset 0 0 0 1px var(--glass-rim),
+    0 1px 3px rgb(0 0 0 / 0.12);
+}
+.widget-tab:focus-visible { outline: 2px solid var(--glass-accent); outline-offset: 1px; }
+@media (pointer: coarse) {
+  .widget-tab { min-height: 2.75rem; padding-inline: 1rem; font-size: 0.875rem; }
+}
+.widget-tabs-panel { margin-top: 0.75rem; border-radius: var(--glass-radius-s); }
+.widget-tabs-panel:focus-visible { outline: 2px solid var(--glass-accent); outline-offset: 4px; }
+@media (prefers-reduced-motion: reduce) {
+  .widget-tab { transition: none; }
+}
+@media (forced-colors: active) {
+  .widget-tabs-list { border: 1px solid CanvasText; }
+  .widget-tab[aria-selected="true"] { background-color: Highlight; color: HighlightText; }
+}
+
+.widget-bars { margin: 0; }
+.widget-bars-empty {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding-block: 0.5rem;
+  font-size: 0.875rem;
+  color: var(--glass-ink-muted);
+}
+.widget-bars-frame { position: relative; margin-top: 0.375rem; --plot: 8rem; }
+.widget-bars-track {
+  position: relative;
+  border-radius: 999px;
+  background-color: color-mix(in oklab, var(--glass-ink) 14%, transparent);
+}
+.widget-bars-track > i { position: absolute; border-radius: 999px; background-color: var(--glass-accent); }
+.widget-bars-track > i[data-tone="ok"]   { background-color: var(--bar-ok); }
+.widget-bars-track > i[data-tone="warn"] { background-color: var(--bar-warn); }
+.widget-bars-track > i[data-tone="bad"]  { background-color: var(--bar-bad); }
+.widget-bars-track > i[data-tone="info"] { background-color: var(--bar-info); }
+.widget-bars-name, .widget-bars-figure, .widget-bars-note {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.widget-bars-name { font-size: 0.8125rem; color: var(--glass-ink); }
+.widget-bars-figure { font-size: 0.8125rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+.widget-bars-note { font-size: 0.75rem; color: var(--glass-ink-muted); }
+.widget-bars-ref-label {
+  white-space: nowrap;
+  font-size: 0.6875rem;
+  line-height: 1rem;
+  font-weight: 600;
+  color: var(--glass-ink);
+}
+.widget-bars-ref-figure { font-weight: 400; color: var(--glass-ink-muted); font-variant-numeric: tabular-nums; }
+
+.widget-bars[data-orientation="horizontal"] .widget-bars-list { display: flex; flex-direction: column; gap: 0.625rem; }
+.widget-bars[data-orientation="horizontal"] .widget-bars-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "name figure" "track track" "note note";
+  column-gap: 0.75rem;
+  row-gap: 0.25rem;
+  align-items: baseline;
+}
+.widget-bars[data-orientation="horizontal"] .widget-bars-name { grid-area: name; }
+.widget-bars[data-orientation="horizontal"] .widget-bars-figure { grid-area: figure; }
+.widget-bars[data-orientation="horizontal"] .widget-bars-note { grid-area: note; }
+.widget-bars[data-orientation="horizontal"] .widget-bars-track { grid-area: track; height: 0.625rem; }
+.widget-bars[data-orientation="horizontal"] .widget-bars-track > i { inset-block: 0; }
+.widget-bars[data-orientation="horizontal"] .widget-bars-track > i[data-clipped] {
+  border-radius: 999px 0 0 999px;
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 0.875rem), transparent calc(100% - 0.875rem)),
+    repeating-linear-gradient(-60deg, #000 0 3px, transparent 3px 6px);
+  mask-image: linear-gradient(to right, #000 calc(100% - 0.875rem), transparent calc(100% - 0.875rem)),
+    repeating-linear-gradient(-60deg, #000 0 3px, transparent 3px 6px);
+}
+.widget-bars-ref {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  translate: -50% 0;
+  border-radius: 1px;
+  background-color: var(--glass-ink);
+  box-shadow: 0 0 0 1.5px var(--glass-solid);
+}
+.widget-bars-scale { position: relative; height: 1rem; margin-bottom: 0.25rem; }
+.widget-bars-scale > .widget-bars-ref-label { position: absolute; bottom: 0; translate: -50% 0; }
+.widget-bars-scale > .widget-bars-ref-label[data-align="start"] { translate: 0 0; }
+.widget-bars-scale > .widget-bars-ref-label[data-align="end"] { translate: -100% 0; }
+
+.widget-bars[data-orientation="vertical"] .widget-bars-list {
+  display: grid;
+  grid-template-columns: repeat(var(--bars), minmax(0, 1fr));
+  gap: 0.375rem;
+}
+.widget-bars[data-orientation="vertical"] .widget-bars-item {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+.widget-bars[data-orientation="vertical"] .widget-bars-name,
+.widget-bars[data-orientation="vertical"] .widget-bars-figure,
+.widget-bars[data-orientation="vertical"] .widget-bars-note { width: 100%; font-size: 0.6875rem; line-height: 1rem; }
+.widget-bars[data-orientation="vertical"] .widget-bars-name { margin-top: 0.25rem; }
+.widget-bars[data-orientation="vertical"] .widget-bars-track {
+  width: min(100%, 2.25rem);
+  height: var(--plot);
+  border-radius: 0.375rem 0.375rem 0 0;
+}
+.widget-bars[data-orientation="vertical"] .widget-bars-track > i { inset-inline: 0; border-radius: 0.375rem 0.375rem 0 0; }
+.widget-bars[data-orientation="vertical"] .widget-bars-track > i[data-clipped] {
+  border-radius: 0;
+  -webkit-mask-image: linear-gradient(to top, #000 calc(100% - 0.875rem), transparent calc(100% - 0.875rem)),
+    repeating-linear-gradient(30deg, #000 0 3px, transparent 3px 6px);
+  mask-image: linear-gradient(to top, #000 calc(100% - 0.875rem), transparent calc(100% - 0.875rem)),
+    repeating-linear-gradient(30deg, #000 0 3px, transparent 3px 6px);
+}
+.widget-bars-refs { position: absolute; inset-inline: 0; top: 0; z-index: 1; height: var(--plot); pointer-events: none; }
+.widget-bars-ref-line { position: absolute; inset-inline: 0; height: 0; border-top: 1.5px dashed var(--glass-ink); }
+.widget-bars-legend { display: flex; flex-wrap: wrap; gap: 0.125rem 1rem; margin-top: 0.375rem; }
+.widget-bars-legend > .widget-bars-ref-label { display: inline-flex; align-items: center; gap: 0.25rem; }
+.widget-bars-legend i { width: 1rem; border-top: 1.5px dashed var(--glass-ink); }
+@media (prefers-reduced-motion: no-preference) {
+  .widget-bars-track > i { transition: width 600ms ease, height 600ms ease, left 600ms ease, bottom 600ms ease; }
+}
+@media (forced-colors: active) {
+  .widget-bars-track { border: 1px solid CanvasText; }
+  .widget-bars-track > i { background-color: Highlight; }
+  .widget-bars-ref { background-color: CanvasText; box-shadow: none; }
+  .widget-bars-ref-line, .widget-bars-legend i { border-top-color: CanvasText; }
 }
 
 /* The schedules link in the header with the next firing beside the clock

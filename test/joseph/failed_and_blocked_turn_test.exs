@@ -306,6 +306,73 @@ defmodule Joseph.FailedAndBlockedTurnTest do
     end
   end
 
+  describe "the end of the screen in a report" do
+    @token "ghp_R7xK2mQ9vL4pZ8wN3jH6tY1cF5bD0sA2gE7u"
+
+    test "is masked before it is shortened, for a task that waits at a prompt",
+         %{coordinator: coordinator, task: task} do
+      # A cut to the last 4,000 characters of the screen as it is would
+      # fall inside the token and leave its end, which no rule knows.
+      screen =
+        String.duplicate("x", 200) <>
+          "\n$ cat .env\nGH_TOKEN=#{@token}\nDB_PASSWORD=hunter2-Xq9\n" <>
+          String.duplicate("y", 3_950)
+
+      Fake.tail(screen)
+
+      assert :ok =
+               Sessions.signal(task.id, "notification", %{
+                 "waiting" => "permission_prompt",
+                 "message" => "Allow curl -H 'Authorization: Bearer #{@token}'?"
+               })
+
+      assert [report] = reports(coordinator)
+      assert report["type"] == "task_blocked"
+      # The report, and the event the task's log keeps of it.
+      text = Jason.encode!(report) <> inspect(events(task, "blocked"))
+      refute text =~ @token
+      refute text =~ "F5bD0sA2gE7u"
+      refute text =~ "hunter2"
+      assert report["payload"]["screen"] =~ "GH_TOKEN=[redacted]\nDB_PASSWORD=[redacted]"
+    end
+
+    test "and a failed turn's message are masked before they are shortened",
+         %{coordinator: coordinator, task: task} do
+      message = "API Error: 400 for request with Authorization: Bearer #{@token}"
+
+      :ok =
+        Sessions.signal(task.id, "turn_failed", %{
+          "error" => "invalid_request",
+          "last_assistant_message" => message
+        })
+
+      assert [report] = reports(coordinator)
+      assert report["type"] == "turn_failed"
+      text = Jason.encode!(report) <> inspect(events(task, "turn_failed"))
+      refute text =~ @token
+      assert report["payload"]["message"] =~ "[redacted]"
+    end
+
+    test "is masked for a task whose turn has stalled", %{coordinator: coordinator, task: task} do
+      Application.put_env(:joseph, :stall_after, 40)
+      on_exit(fn -> Application.put_env(:joseph, :stall_after, nil) end)
+
+      Fake.output_at(DateTime.add(DateTime.utc_now(), -900, :second))
+      Fake.tail("$ echo $TOKEN\n#{@token}\n$ ")
+      Process.sleep(60)
+
+      [{pid, _}] = Registry.lookup(Joseph.Sessions.Registry, task.id)
+      send(pid, :check_agent)
+      Sessions.pending_permissions(task.id)
+
+      assert [report] = reports(coordinator)
+      assert report["type"] == "task_stalled"
+      refute Jason.encode!(report) =~ @token
+      refute inspect(events(task, "stalled")) =~ @token
+      assert report["payload"]["screen"] =~ "[redacted]"
+    end
+  end
+
   describe "a stalled turn" do
     test "is reported with the end of the screen", %{coordinator: coordinator, task: task} do
       Application.put_env(:joseph, :stall_after, 40)

@@ -508,7 +508,12 @@ defmodule Joseph.MCP.WidgetTools do
        notes:
          "Bind a node's value to a declared value with {\"$value\": \"name\"}, and a " <>
            "number to the latest point of a declared series with {\"$series\": \"name\"}. " <>
-           "A chart or sparkline draws declared series. Colours come " <>
+           "A chart or sparkline draws declared series. A bars node draws a bar for each " <>
+           "item of an items value, a list the data chooses ({label, value, tone, note}, " <>
+           "at most #{Spec.max_items()}), so the bars come and go with the data; [] shows its " <>
+           "empty text. A tabs node shows one of two to #{Spec.max_tabs()} views at a time under a " <>
+           "row of tabs, such as Today and Last 7 days; each device remembers the tab chosen. " <>
+           "Colours come " <>
            "from tones (ok, warn, bad, info, neutral); there is no way to give HTML, CSS or a " <>
            "colour. A body has at most #{Widgets.limits()[:max_nodes]} nodes, " <>
            "#{Widgets.limits()[:max_depth]} levels deep. Formats: number (with decimals), " <>
@@ -1298,6 +1303,96 @@ defmodule Joseph.MCP.WidgetTools do
         },
         values: %{"radar" => "radar.png", "taken" => "2026-12-11T18:00:00Z"},
         images: %{"radar.png" => "/files/<task id>/radar.png"}
+      },
+      %{
+        about:
+          "The nutrients well off pace, with tabs for today so far and the last 7 full " <>
+            "days: each a bars node bound to its own items value, so the data chooses which " <>
+            "bars there are, blue under and orange over, with a line at 100% and words for " <>
+            "when there are none. The 7-day range is a string value shown under its bars, " <>
+            "and the time of the figures is under both tabs",
+        id: "nutrients-pace",
+        spec: %{
+          "title" => "Nutrients off pace",
+          "icon" => "hero-chart-bar",
+          "tz" => "Europe/London",
+          "stale_after" => "12h",
+          "data" => %{
+            "values" => %{
+              "off_pace" => "items",
+              "off_pace_week" => "items",
+              "week_range" => "string",
+              "as_of" => "instant"
+            }
+          },
+          "body" => %{
+            "type" => "stack",
+            "gap" => "s",
+            "children" => [
+              %{
+                "type" => "tabs",
+                "label" => "Period",
+                "tabs" => [
+                  %{
+                    "label" => "Today",
+                    "body" => %{
+                      "type" => "bars",
+                      "items" => %{"$value" => "off_pace"},
+                      "format" => "percent",
+                      "reference" => [%{"value" => 1, "label" => "On pace"}],
+                      "empty" => "Everything's on pace"
+                    }
+                  },
+                  %{
+                    "label" => "Last 7 days",
+                    "body" => %{
+                      "type" => "stack",
+                      "gap" => "s",
+                      "children" => [
+                        %{
+                          "type" => "bars",
+                          "items" => %{"$value" => "off_pace_week"},
+                          "format" => "percent",
+                          "reference" => [%{"value" => 1, "label" => "Target"}],
+                          "empty" => "Everything was on target over the 7 days"
+                        },
+                        %{"type" => "markdown", "text" => %{"$value" => "week_range"}}
+                      ]
+                    }
+                  }
+                ]
+              },
+              %{
+                "type" => "timestamp",
+                "label" => "As of",
+                "value" => %{"$value" => "as_of"},
+                "style" => "relative"
+              }
+            ]
+          }
+        },
+        values: %{
+          "off_pace" => [
+            %{"label" => "Protein", "value" => 0.41, "tone" => "info", "note" => "31 of 76 g"},
+            %{"label" => "Sodium", "value" => 1.62, "tone" => "warn", "note" => "1.9 of 1.2 g"}
+          ],
+          "off_pace_week" => [
+            %{
+              "label" => "Fibre",
+              "value" => 0.58,
+              "tone" => "info",
+              "note" => "17 of 30 g a day"
+            },
+            %{
+              "label" => "Saturated fat",
+              "value" => 1.34,
+              "tone" => "warn",
+              "note" => "27 of 20 g a day"
+            }
+          ],
+          "week_range" => "Average a day, 4 to 10 December",
+          "as_of" => "2026-12-11T15:27:00Z"
+        }
       },
       %{
         about: "Whether CI is green, with the open pull requests as Markdown links",
