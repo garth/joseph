@@ -9,11 +9,20 @@ defmodule JosephWeb.EditorProxyTest do
   alias Joseph.Workspaces.Workspace
   alias JosephWeb.EditorProxy
 
+  @worker_host "/vscode/oss-dev/static/out/vs/workbench/services/extensions/worker/webWorkerExtensionHostIframe.html"
+
   # The test connection wants a type for a body, so every test's has one.
   # The logged-in `conn` is used again for each request: recycling it
-  # would keep only cookies, and a test session is not one.
+  # would keep only cookies, and a test session is not one. Every request
+  # says it comes from a page of this app, as a browser's own do, unless
+  # a test says otherwise.
   setup %{conn: conn} do
-    %{conn: put_req_header(conn, "content-type", "application/octet-stream")}
+    conn =
+      conn
+      |> put_req_header("content-type", "application/octet-stream")
+      |> put_req_header("sec-fetch-site", "same-origin")
+
+    %{conn: conn}
   end
 
   setup do
@@ -27,10 +36,22 @@ defmodule JosephWeb.EditorProxyTest do
 
   defp account(conn), do: conn |> response(200) |> Jason.decode!()
 
-  # A browser that sends fetch metadata, as every current one does.
-  defp as_document(conn) do
+  # The app's own origin, as a browser writes it.
+  defp origin, do: JosephWeb.Endpoint.url()
+
+  # A browser opening a page at the top level, from `site`.
+  defp as_document(conn, site \\ "same-origin") do
     conn
+    |> put_req_header("sec-fetch-site", site)
     |> put_req_header("sec-fetch-dest", "document")
+    |> put_req_header("sec-fetch-mode", "navigate")
+  end
+
+  # A browser loading a frame, from `site`.
+  defp as_frame(conn, site \\ "same-origin") do
+    conn
+    |> put_req_header("sec-fetch-site", site)
+    |> put_req_header("sec-fetch-dest", "iframe")
     |> put_req_header("sec-fetch-mode", "navigate")
   end
 
@@ -44,7 +65,7 @@ defmodule JosephWeb.EditorProxyTest do
         conn
         |> put_req_header("upgrade", "websocket")
         |> put_req_header("connection", "Upgrade")
-        |> put_req_header("origin", "http://localhost")
+        |> put_req_header("origin", origin())
         |> get("/vscode/")
 
       assert response(upgrade, 401)
@@ -77,7 +98,7 @@ defmodule JosephWeb.EditorProxyTest do
 
     test "a revoked device is logged out of the editor too", %{conn: conn, device: device} do
       assert conn |> get("/vscode/static/x.js") |> response(200)
-      Joseph.Auth.revoke_device(device.id)
+      capture_log(fn -> Joseph.Auth.revoke_device(device.id) end)
       assert conn |> get("/vscode/static/x.js") |> response(401)
     end
   end
@@ -86,7 +107,7 @@ defmodule JosephWeb.EditorProxyTest do
     test "the request goes to the editor as it came, path, query and body", %{conn: conn} do
       conn =
         conn
-        |> put_req_header("origin", "http://localhost")
+        |> put_req_header("origin", origin())
         |> put_req_header("content-type", "application/x-www-form-urlencoded")
         |> put_req_header("x-forwarded-host", "joseph.example")
         |> post("/vscode/oss-dev/some%20path?a=1&b=two%20words", "raw=body&as=sent")
@@ -112,9 +133,27 @@ defmodule JosephWeb.EditorProxyTest do
       assert account(conn)["headers"]["cookie"] == "vscode-theme=dark; other=1"
 
       alone =
-        build_conn() |> log_in() |> elem(0) |> put_req_header("cookie", "_joseph_key=SECRET")
+        build_conn()
+        |> log_in()
+        |> elem(0)
+        |> put_req_header("sec-fetch-site", "same-origin")
+        |> put_req_header("cookie", "_joseph_key=SECRET")
 
       refute Map.has_key?(account(get(alone, "/vscode/static/x.js"))["headers"], "cookie")
+    end
+
+    test "a credential and the page the browser came from are not shown to the editor", %{
+      conn: conn
+    } do
+      conn =
+        conn
+        |> put_req_header("authorization", "Basic dXNlcjpwYXNz")
+        |> put_req_header("referer", origin() <> "/history?q=private+words")
+        |> get("/vscode/static/x.js")
+
+      headers = account(conn)["headers"]
+      refute Map.has_key?(headers, "authorization")
+      refute Map.has_key?(headers, "referer")
     end
 
     test "the editor cannot set the session cookie", %{conn: conn} do
@@ -137,6 +176,9 @@ defmodule JosephWeb.EditorProxyTest do
       refute Map.has_key?(headers, "x-secret-hop")
       refute Map.has_key?(headers, "te")
       assert get_resp_header(conn, "connection") == []
+      # The stand-in's `Connection` names this header of its answer.
+      assert get_resp_header(conn, "x-editor-hop") == []
+      assert get_resp_header(conn, "x-from-editor") == ["yes"]
     end
 
     test "a long answer comes through whole", %{conn: conn} do
@@ -160,19 +202,49 @@ defmodule JosephWeb.EditorProxyTest do
       assert get_resp_header(own, "x-frame-options") == ["SAMEORIGIN"]
       assert get_resp_header(own, "cross-origin-resource-policy") == ["same-origin"]
       assert get_resp_header(own, "referrer-policy") == ["no-referrer"]
+      # A script of the package is not a page, and a worker made from it
+      # keeps its origin.
       assert get_resp_header(own, "content-security-policy") == []
 
       for path <- [
             "/vscode/oss-dev/vscode-remote-resource?path=/x/evil.svg",
             "/vscode/vscode-remote-resource?path=/x/evil.svg",
             "/vscode/oss-dev/web-extension-resource/x/y.html",
-            "/vscode/anything-else"
+            "/vscode/anything-else",
+            "/vscode/callback?vscode-reqid=1",
+            # HTML and SVG in the editor's own package, fetched by a script.
+            "/vscode/oss-dev/static/out/vs/workbench/contrib/webview/browser/pre/index.html",
+            "/vscode/static/extensions/github-authentication/media/index.html",
+            "/vscode/oss-dev/static/extensions/theme/icon.svg",
+            @worker_host
           ] do
         conn = conn |> get(path)
         assert response(conn, 200)
         assert get_resp_header(conn, "content-security-policy") == ["sandbox"], path
         assert get_resp_header(conn, "x-content-type-options") == ["nosniff"]
       end
+    end
+
+    test "nothing is kept by a cache shared with anyone else", %{conn: conn} do
+      # The editor says its package files may be cached by anyone.
+      package = get(conn, "/vscode/oss-dev/static/out/workbench.js")
+      assert get_resp_header(package, "cache-control") == ["private, max-age=3600"]
+
+      for path <- [
+            "/vscode/oss-dev/vscode-remote-resource?path=/x/notes.js",
+            "/vscode/static-looking/static.js",
+            "/vscode/anything-else"
+          ] do
+        assert conn |> get(path) |> get_resp_header("cache-control") == ["private, no-store"],
+               path
+      end
+    end
+
+    test "the editor's page is not kept at all", %{conn: conn, folder: folder} do
+      conn = conn |> as_document() |> get("/vscode/?folder=" <> folder)
+      assert response(conn, 200)
+      assert get_resp_header(conn, "cache-control") == ["private, no-store"]
+      assert get_resp_header(conn, "content-security-policy") == []
     end
   end
 
@@ -193,6 +265,59 @@ defmodule JosephWeb.EditorProxyTest do
         end)
 
       assert log =~ "no answer from the editor"
+    end
+  end
+
+  describe "a logout" do
+    test "shuts the editor for every device until it has restarted", %{
+      conn: conn,
+      socket: socket,
+      folder: folder
+    } do
+      file = Path.join(System.tmp_dir!(), "ed-restart-#{System.unique_integer([:positive])}")
+      on_exit(fn -> File.rm(file) end)
+      EditorUpstream.configure(socket, restart_file: file, restart_poll: 10)
+
+      {_other, gone} = log_in(build_conn())
+      assert conn |> get("/vscode/static/x.js") |> response(200)
+      assert_received {:editor_request, _}
+
+      capture_log(fn -> Joseph.Auth.revoke_device(gone.id) end)
+
+      # The restart was asked for, and until it happens nobody gets in:
+      # the terminal the other device left is still running in there.
+      assert File.exists?(file)
+      refused = get(conn, "/vscode/static/x.js")
+      assert response(refused, 503) =~ "restarting"
+      assert get_resp_header(refused, "retry-after") == ["2"]
+      assert conn |> as_document() |> get("/vscode/?folder=" <> folder) |> response(503)
+
+      upgrade =
+        conn
+        |> put_req_header("upgrade", "websocket")
+        |> put_req_header("origin", origin())
+        |> get("/vscode/oss-dev")
+
+      assert response(upgrade, 503)
+
+      Process.sleep(50)
+      assert conn |> get("/vscode/static/x.js") |> response(503)
+      refute_received {:editor_request, _}
+
+      capture_log(fn ->
+        EditorUpstream.restart(socket)
+        wait_until(fn -> not Joseph.Editor.Guard.held?() end)
+      end)
+
+      assert conn |> get("/vscode/static/x.js") |> response(200)
+    end
+  end
+
+  defp wait_until(check, tries \\ 200) do
+    cond do
+      check.() -> :ok
+      tries == 0 -> flunk("the condition never held")
+      true -> Process.sleep(10) && wait_until(check, tries - 1)
     end
   end
 
@@ -223,30 +348,126 @@ defmodule JosephWeb.EditorProxyTest do
     end
   end
 
+  describe "where a request comes from" do
+    test "a file is passed only to a request a page of this app started", %{conn: conn} do
+      capture_log(fn ->
+        for site <- ["cross-site", "same-site", "none", "SAME-ORIGIN", ""] do
+          refused = conn |> put_req_header("sec-fetch-site", site) |> get("/vscode/static/x.js")
+          assert response(refused, 403) =~ "did not come from this app", site
+        end
+
+        # A client that does not say is not taken on trust.
+        assert conn
+               |> delete_req_header("sec-fetch-site")
+               |> get("/vscode/static/x.js")
+               |> response(403)
+
+        assert conn
+               |> put_req_header("sec-fetch-site", "cross-site")
+               |> get("/vscode/vscode-remote-resource?path=/etc/hostname")
+               |> response(403)
+      end)
+
+      refute_received {:editor_request, _}
+
+      assert conn |> get("/vscode/static/x.js") |> response(200)
+    end
+
+    test "the editor's page opens from this app, or from no page at all", %{
+      conn: conn,
+      folder: folder
+    } do
+      for site <- ["same-origin", "none"] do
+        assert conn |> as_document(site) |> get("/vscode/?folder=" <> folder) |> response(200)
+      end
+    end
+
+    test "the editor's page does not open for another site, in a frame, or unasked", %{
+      conn: conn,
+      folder: folder
+    } do
+      log =
+        capture_log(fn ->
+          for site <- ["cross-site", "same-site"] do
+            refused = conn |> as_document(site) |> get("/vscode/?folder=" <> folder)
+            assert html_response(refused, 403) =~ "editor-refused-message", site
+          end
+
+          for site <- ["same-origin", "cross-site"] do
+            refused = conn |> as_frame(site) |> get("/vscode/?folder=" <> folder)
+            assert html_response(refused, 403) =~ "only from Joseph itself", site
+          end
+
+          # A navigation that does not say where it began.
+          unsaid =
+            conn
+            |> delete_req_header("sec-fetch-site")
+            |> put_req_header("sec-fetch-mode", "navigate")
+            |> put_req_header("sec-fetch-dest", "document")
+            |> get("/vscode/?folder=" <> folder)
+
+          assert response(unsaid, 403)
+        end)
+
+      assert log =~ "from elsewhere"
+      refute_received {:editor_request, _}
+    end
+
+    # A service worker that answered fetches for the whole app would make
+    # the requests itself, and a browser may then call them `same-origin`
+    # whoever began them. The app's worker handles pushes only; this fails
+    # if it ever takes fetches, so that the editor's rule is looked at too.
+    test "the app's service worker does not stand between a browser and the editor" do
+      worker = File.read!(Application.app_dir(:joseph, "priv/static/sw.js"))
+      refute worker =~ ~r/addEventListener\(\s*["']fetch/
+      refute worker =~ "onfetch"
+    end
+
+    test "only the editor's page may be asked for from no page", %{conn: conn} do
+      capture_log(fn ->
+        for path <- ["/vscode/callback?vscode-reqid=1", @worker_host, "/vscode/static/x.js"] do
+          assert conn |> as_document("none") |> get(path) |> response(403), path
+        end
+      end)
+
+      refute_received {:editor_request, _}
+    end
+  end
+
   describe "the origin" do
     test "a request that changes something needs this app's origin", %{conn: conn} do
+      %URI{port: port} = JosephWeb.Endpoint.struct_url()
+
       log =
         capture_log(fn ->
           assert conn |> post("/vscode/x", "") |> response(403)
 
-          assert conn
-                 |> put_req_header("origin", "https://evil.example")
-                 |> post("/vscode/x", "")
-                 |> response(403)
+          for other <- [
+                "https://evil.example",
+                "null",
+                # The same host is not the same origin.
+                "https://localhost:#{port}",
+                "http://localhost:#{port + 1}",
+                "http://localhost",
+                "http://localhost.evil.example:#{port}",
+                "http://user@localhost:#{port}",
+                origin() <> "/",
+                origin() <> "?x"
+              ] do
+            assert conn
+                   |> put_req_header("origin", other)
+                   |> post("/vscode/x", "")
+                   |> response(403),
+                   other
+          end
 
-          assert conn
-                 |> put_req_header("origin", "null")
-                 |> put("/vscode/x", "")
-                 |> response(403)
+          assert conn |> put_req_header("origin", "null") |> put("/vscode/x", "") |> response(403)
         end)
 
       assert log =~ "another origin"
       refute_received {:editor_request, _}
 
-      assert conn
-             |> put_req_header("origin", "http://localhost")
-             |> post("/vscode/x", "")
-             |> response(200)
+      assert conn |> put_req_header("origin", origin()) |> post("/vscode/x", "") |> response(200)
     end
 
     test "a websocket needs this app's origin before it is taken", %{conn: conn} do
@@ -269,14 +490,52 @@ defmodule JosephWeb.EditorProxyTest do
                |> upgrade.([{"origin", "https://evil.example"}])
                |> post("/vscode/oss-dev", "")
                |> response(403)
+
+        # The right origin, and a browser that says another site began it.
+        assert conn
+               |> upgrade.([{"origin", origin()}, {"sec-fetch-site", "cross-site"}])
+               |> get("/vscode/oss-dev")
+               |> response(403)
       end)
 
       refute_received {:editor_request, _}
     end
+
+    test "the origins are the app's address and those listed, each exactly" do
+      %URI{scheme: scheme, port: port} = JosephWeb.Endpoint.struct_url()
+      own = {scheme, "localhost", port}
+
+      # In development the endpoint checks no origin. The editor still does.
+      assert EditorProxy.origins(false) == [own]
+      assert EditorProxy.origins(true) == [own]
+      assert EditorProxy.origins(:conn) == [own]
+
+      assert EditorProxy.origins([
+               "//localhost",
+               "//10.0.0.5",
+               "//Joseph.Example:8443",
+               "https://other.example",
+               "http://plain.example:8080",
+               "//*.wild.example",
+               "ftp://files.example",
+               "nonsense"
+             ]) == [
+               own,
+               {scheme, "10.0.0.5", port},
+               {scheme, "joseph.example", 8443},
+               {"https", "other.example", 443},
+               {"http", "plain.example", 8080}
+             ]
+
+      assert EditorProxy.origin?(JosephWeb.Endpoint.url())
+      refute EditorProxy.origin?("https://evil.example")
+      refute EditorProxy.origin?("null")
+      refute EditorProxy.origin?("")
+    end
   end
 
   describe "the document rule" do
-    test "only the editor's own pages and package files open as a page or a frame", %{
+    test "a file of a workspace or of the package never opens as a page or a frame", %{
       conn: conn,
       folder: folder
     } do
@@ -285,24 +544,88 @@ defmodule JosephWeb.EditorProxyTest do
             "/vscode/vscode-remote-resource?path=" <> folder <> "/evil.html",
             "/vscode/oss-dev/web-extension-resource/a/b/index.html",
             "/vscode/version",
-            "/vscode/x/y/static/z.html"
+            "/vscode/x/y/static/z.html",
+            # The editor's own package: every HTML file in it but one.
+            "/vscode/static/x.html",
+            "/vscode/oss-dev/static/out/vs/code/browser/workbench/workbench.html",
+            "/vscode/oss-dev/static/out/vs/code/browser/workbench/callback.html",
+            "/vscode/oss-dev/static/out/vs/workbench/contrib/webview/browser/pre/index.html",
+            "/vscode/oss-dev/static/out/vs/workbench/contrib/webview/browser/pre/fake.html",
+            "/vscode/oss-dev/static/extensions/github-authentication/media/index.html",
+            "/vscode/oss-dev/static/extensions/microsoft-authentication/media/index.html",
+            "/vscode/oss-dev/static/out/main.js",
+            # Where a sign-in at another site would send the browser back.
+            "/vscode/callback?vscode-reqid=1&vscode-scheme=vscode&vscode-authority=x.y"
           ] do
         assert conn |> as_document() |> get(path) |> response(403), path
+        assert conn |> as_frame() |> get(path) |> response(403), path
 
-        framed = conn |> put_req_header("sec-fetch-dest", "iframe") |> get(path)
-        assert response(framed, 403), path
+        for dest <- ["embed", "object", "frame", "fencedframe"] do
+          assert conn |> put_req_header("sec-fetch-dest", dest) |> get(path) |> response(403),
+                 path
+        end
       end
 
       refute_received {:editor_request, _}
+    end
 
-      for path <- [
-            "/vscode/?folder=" <> folder,
-            "/vscode/callback?code=x",
-            "/vscode/oss-dev/static/out/vs/workbench/worker/webWorkerExtensionHostIframe.html",
-            "/vscode/static/x.html"
+    # Finding 1 of the review of PR 181: the page that hosts the editor's
+    # extension worker takes `parentOrigin` from its address and runs the
+    # script a message from that origin names. Opened from another site in
+    # a pop-up, it ran that site's script as the logged-in user.
+    test "the worker's page does not open as a page, whoever asks", %{conn: conn} do
+      attack = @worker_host <> "?parentOrigin=" <> URI.encode_www_form("http://evil.example")
+
+      capture_log(fn ->
+        for path <- [attack, @worker_host], site <- ["cross-site", "same-site", "none"] do
+          assert conn |> as_document(site) |> get(path) |> response(403), inspect({path, site})
+          assert conn |> as_frame(site) |> get(path) |> response(403), inspect({path, site})
+        end
+
+        # From this app too: a link in a message is a page of this app.
+        assert conn |> as_document() |> get(attack) |> response(403)
+        assert conn |> as_document() |> get(@worker_host) |> response(403)
+      end)
+
+      refute_received {:editor_request, _}
+    end
+
+    test "the worker's page opens as a frame of this app, with no origin to trust but its own",
+         %{conn: conn} do
+      for query <- [
+            "",
+            "?&vscodeWebWorkerExtHostId=0f6a2c3e-1b1b-4c4c-9d9d-aaaaaaaaaaaa",
+            "?debugged=1&vscode-coi=3&vscodeWebWorkerExtHostId=x"
           ] do
-        assert conn |> as_document() |> get(path) |> response(200), path
+        framed = conn |> as_frame() |> get(@worker_host <> query)
+        assert response(framed, 200), query
+        # It must keep this origin to do its work.
+        assert get_resp_header(framed, "content-security-policy") == []
+        assert get_resp_header(framed, "x-frame-options") == ["SAMEORIGIN"]
+        assert get_resp_header(framed, "cache-control") == ["private, no-store"]
       end
+
+      # The same file under the path the editor uses with no version.
+      plain = String.replace(@worker_host, "/oss-dev", "")
+      assert conn |> as_frame() |> get(plain) |> response(200)
+
+      for query <- [
+            "?parentOrigin=" <> URI.encode_www_form("http://evil.example"),
+            "?parentOrigin=" <> URI.encode_www_form(origin()),
+            "?salt=x",
+            "?vscodeWebWorkerExtHostId=x&parent%4Frigin=http%3A%2F%2Fevil.example",
+            "?vscodeWebWorkerExtHostId=x&other=1",
+            "?vscode-coi=9",
+            "?%zz"
+          ] do
+        assert conn |> as_frame() |> get(@worker_host <> query) |> response(403), query
+      end
+
+      assert conn
+             |> as_frame()
+             |> put_req_header("origin", origin())
+             |> post(@worker_host, "")
+             |> response(403)
     end
 
     test "a script or a fetch may read a workspace's file", %{conn: conn, folder: folder} do
@@ -324,9 +647,52 @@ defmodule JosephWeb.EditorProxyTest do
       inner = URI.encode_www_form(folder <> "/lib")
       assert conn |> get("/vscode/?folder=" <> inner) |> response(200)
 
-      assert conn
-             |> get("/vscode/?folder=" <> folder <> "&payload=%5B%5D")
-             |> response(200)
+      for coi <- ["1", "2", "3"] do
+        assert conn |> get("/vscode/?folder=" <> folder <> "&vscode-coi=" <> coi) |> response(200)
+      end
+    end
+
+    # Finding 2 of the review of PR 181: `payload` went through unread, and
+    # one naming `extensionDevelopmentPath` loaded and ran an extension
+    # from any folder as the server's user, with no question asked.
+    test "a payload is refused, with every parameter the page is not known to need", %{
+      conn: conn,
+      folder: folder
+    } do
+      payload =
+        Jason.encode!([["extensionDevelopmentPath", "vscode-remote://localhost" <> folder]])
+
+      capture_log(fn ->
+        for more <- [
+              "&payload=" <> URI.encode_www_form(payload),
+              "&payload=%5B%5D",
+              "&payload",
+              "&pay%6Coad=%5B%5D",
+              "&tkn=abc",
+              "&locale=fr",
+              "&x=1",
+              "&=1",
+              "&vscode-coi=9",
+              "&vscode-coi=3&payload=%5B%5D"
+            ] do
+          for site <- ["same-origin", "none"] do
+            refused = conn |> as_document(site) |> get("/vscode/?folder=" <> folder <> more)
+            assert html_response(refused, 403) =~ "by its folder alone", more
+          end
+
+          # And first in the address.
+          first = "/vscode/?" <> String.trim_leading(more, "&") <> "&folder=" <> folder
+          assert conn |> as_document() |> get(first) |> response(403), more
+        end
+
+        # The reproduction: a page of another site sets the address.
+        assert conn
+               |> as_document("cross-site")
+               |> get("/vscode/?folder=" <> folder <> "&payload=" <> URI.encode_www_form(payload))
+               |> response(403)
+      end)
+
+      refute_received {:editor_request, _}
     end
 
     test "the page does not open without exactly one allowed folder", %{
@@ -378,7 +744,7 @@ defmodule JosephWeb.EditorProxyTest do
 
       conn =
         conn
-        |> put_req_header("origin", "http://localhost")
+        |> put_req_header("origin", origin())
         |> post("/vscode/?folder=" <> folder, "")
 
       assert response(conn, 405)
@@ -389,9 +755,13 @@ defmodule JosephWeb.EditorProxyTest do
   describe "folder/1" do
     test "reads the query as the editor's page does" do
       assert EditorProxy.folder("folder=/a/b") == {:ok, "/a/b"}
-      assert EditorProxy.folder("x=1&folder=%2Fa%2Fb+c&y") == {:ok, "/a/b c"}
+      assert EditorProxy.folder("vscode-coi=3&folder=%2Fa%2Fb+c&vscode-coi") == {:ok, "/a/b c"}
       assert EditorProxy.folder("") == {:error, :no_folder}
-      assert EditorProxy.folder("payload=[]") == {:error, :no_folder}
+      assert EditorProxy.folder("vscode-coi=1") == {:error, :no_folder}
+      assert EditorProxy.folder("payload=[]") == {:error, :other_parameter}
+      assert EditorProxy.folder("folder=/a&payload=[]") == {:error, :other_parameter}
+      assert EditorProxy.folder("x=1&folder=/a&y") == {:error, :other_parameter}
+      assert EditorProxy.folder("folder=/a&vscode-coi=4") == {:error, :other_parameter}
       assert EditorProxy.folder("folder=/a&folder=/a") == {:error, :several_folders}
       assert EditorProxy.folder("folder=/a&ew") == {:error, :other_window}
       assert EditorProxy.folder("workspace=/a") == {:error, :other_window}

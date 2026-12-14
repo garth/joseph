@@ -36,10 +36,21 @@ end
 # openvscode-server listens on, which the web app then serves to logged-in
 # devices under /vscode. Without it there is no editor. The NixOS module's
 # services.joseph.editor runs the server and sets this.
+#
+# JOSEPH_EDITOR_RESTART_FILE is a file the server writes when a device is
+# logged out, to have the editor restarted (Joseph.Editor.Guard): whatever
+# runs the editor watches it. The editor stays shut from the logout until
+# it has restarted, so without this file it stays shut until someone
+# restarts it.
 if config_env() != :test do
   case System.get_env("JOSEPH_EDITOR_SOCKET") do
-    socket when socket in [nil, ""] -> :ok
-    socket -> config :joseph, :editor, socket: socket
+    socket when socket in [nil, ""] ->
+      :ok
+
+    socket ->
+      config :joseph, :editor,
+        socket: socket,
+        restart_file: System.get_env("JOSEPH_EDITOR_RESTART_FILE")
   end
 end
 

@@ -245,6 +245,39 @@ defmodule Joseph.EditorTest do
 
       assert Editor.check_folder(Path.join(checkout, "etc")) == {:error, :not_a_directory}
     end
+
+    test "a listed repository kept elsewhere whose checkout is itself a link is refused" do
+      real = dir([System.tmp_dir!(), unique(), "real"])
+      File.mkdir_p!(Path.join(real, "lib"))
+      link = Path.join(Path.dirname(real), "checkout")
+      File.ln_s!(real, link)
+      Application.put_env(:joseph, :repos, %{"out" => link, "real" => real})
+
+      # The folder is there through the link, and is not opened through it.
+      assert File.dir?(Path.join(link, "lib"))
+      assert Editor.resolve({:repo, "out"}) == {:error, :not_a_directory}
+      assert Editor.check_folder(Path.join(link, "lib")) == {:error, :not_a_directory}
+      assert Editor.resolve({:repo, "real"}) == {:ok, real}
+
+      # A link to somewhere else entirely, put where the checkout was.
+      File.rm!(link)
+      File.ln_s!("/etc", link)
+      assert Editor.resolve({:repo, "out"}) == {:error, :not_a_directory}
+    end
+
+    test "a location itself may be a link, as the configuration names it" do
+      real = dir([System.tmp_dir!(), unique(), "disk"])
+      link = Path.join(Path.dirname(real), "workspaces")
+      File.ln_s!(real, link)
+
+      before = Application.fetch_env!(:joseph, :paths)
+      on_exit(fn -> Application.put_env(:joseph, :paths, before) end)
+      Application.put_env(:joseph, :paths, Keyword.put(before, :workspaces, link))
+
+      path = dir([link, unique(), "w"])
+      row(type: "repo", repo: "demo", branch: "b", path: path)
+      assert Editor.check_folder(path) == {:ok, path}
+    end
   end
 
   describe "socket/0" do

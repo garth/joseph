@@ -15,6 +15,20 @@ defmodule JosephWeb.EditorProxy.Upstream do
   # The body goes to the editor in chunks as it is read, so its length is
   # never restated from a header the browser wrote.
   @framing ~w(content-length)
+  # What the editor has no use for and is not shown: a credential the
+  # browser holds for this origin, and the address of the page of the app
+  # the browser came from.
+  @withheld ~w(authorization referer)
+  # The types of a file of the editor's package that a browser never shows
+  # as a page with scripts of its own. Anything else it serves is
+  # sandboxed, whatever the request said it was for.
+  @inert ~w(text/javascript application/javascript text/css application/json
+            application/manifest+json application/wasm application/octet-stream text/plain
+            application/font-woff application/font-woff2 application/x-font-ttf
+            application/vnd.ms-fontobject)
+  @inert_kinds ~w(font audio video)
+  @images ~w(image/png image/jpeg image/gif image/webp image/avif image/bmp image/x-icon
+             image/vnd.microsoft.icon)
   @connect_timeout 5_000
   @receive_timeout 120_000
   @chunk 1_000_000
@@ -58,14 +72,15 @@ defmodule JosephWeb.EditorProxy.Upstream do
 
   @doc """
   The request headers to pass on: everything but the headers of the
-  connection itself and the session cookie named `cookie`, which the
-  editor has no use for and must not see.
+  connection itself, `Authorization`, `Referer` and the session cookie
+  named `cookie`, which the editor has no use for and must not see.
   """
   def request_headers(conn, cookie) do
     named = connection_named(conn.req_headers)
 
     for {name, value} <- conn.req_headers,
-        name not in @hop and name not in @framing and name not in named,
+        name not in @hop and name not in @framing and name not in @withheld and
+          name not in named,
         value = if(name == "cookie", do: without_cookie(value, cookie), else: value),
         value != "",
         do: {name, value}
@@ -223,33 +238,83 @@ defmodule JosephWeb.EditorProxy.Upstream do
 
   @doc """
   The response headers to pass back: the editor's, without the headers of
-  its connection, its length (the body is sent in chunks) and any cookie
-  that would replace the session's, and with this proxy's own.
+  its connection (those its `Connection` header names included), its
+  length (the body is sent in chunks) and any cookie that would replace
+  the session's, and with this proxy's own.
+
+  Every answer is `private` to the browser that asked. A file of the
+  editor's package keeps the editor's caching otherwise, and anything
+  else, which may hold what is in a workspace, is not stored at all.
+
+  Every answer is sandboxed (`Content-Security-Policy: sandbox`) except
+  the editor's two pages when they are opened as the document rule
+  allows (`conn.private.editor_document`), and the files of its package
+  whose type cannot be a page. So an HTML or SVG file in the package, and
+  whatever a workspace or an extension wrote, is inert if a browser ever
+  shows it as a page.
   """
   def response_headers(headers, conn, cookie) do
+    headers = for {name, value} <- headers, do: {String.downcase(name), value}
+    named = connection_named(headers)
+    rest = tl(conn.path_info)
+
     passed =
       for {name, value} <- headers,
-          name = String.downcase(name),
-          name not in @hop and name != "content-length",
+          name not in @hop and name != "content-length" and name not in named,
           not (name == "set-cookie" and cookie_name(value) == cookie),
           do: {name, value}
+
+    package? = JosephWeb.EditorProxy.static?(rest)
+    document? = conn.private[:editor_document] != nil
 
     own = [
       {"x-content-type-options", "nosniff"},
       {"x-frame-options", "SAMEORIGIN"},
       {"cross-origin-resource-policy", "same-origin"},
-      {"referrer-policy", "no-referrer"}
+      {"referrer-policy", "no-referrer"},
+      {"cache-control", cache_control(passed, package? and not document?)}
     ]
 
-    # Anything but the editor's own pages and package files may hold what
-    # a workspace or an extension wrote: inert if a browser ever shows it
-    # as a page.
     own =
-      if JosephWeb.EditorProxy.own?(tl(conn.path_info)),
+      if document? or (package? and inert?(passed)),
         do: own,
         else: [{"content-security-policy", "sandbox"} | own]
 
-    names = Enum.map(own, &elem(&1, 0))
+    # With `no-store`, an older way of saying how long to keep it has no
+    # place either.
+    names = ["expires", "pragma" | Enum.map(own, &elem(&1, 0))]
     Enum.reject(passed, fn {name, _} -> name in names end) ++ own
+  end
+
+  # A file of the package is the same for everyone and holds no secret,
+  # so the editor's own caching stands, kept to this browser. Everything
+  # else is not kept.
+  defp cache_control(headers, true) do
+    directives =
+      for {"cache-control", value} <- headers,
+          directive <- String.split(value, ","),
+          directive = String.trim(directive),
+          directive != "" and String.downcase(directive) not in ["public", "private"],
+          do: directive
+
+    case directives do
+      [] -> "private, no-cache"
+      directives -> Enum.join(["private" | directives], ", ")
+    end
+  end
+
+  defp cache_control(_headers, false), do: "private, no-store"
+
+  defp inert?(headers) do
+    case for {"content-type", value} <- headers, do: value do
+      [value] ->
+        type = value |> String.split(";") |> hd() |> String.trim() |> String.downcase()
+
+        type in @inert or type in @images or
+          Enum.any?(@inert_kinds, &String.starts_with?(type, &1 <> "/"))
+
+      _ ->
+        false
+    end
   end
 end

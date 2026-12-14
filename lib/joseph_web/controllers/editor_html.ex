@@ -29,6 +29,16 @@ defmodule JosephWeb.EditorHTML do
   def message(reason) when reason in [:no_folder, :other_window],
     do: "The editor opens one workspace at a time. Choose one from the workspaces list in Joseph."
 
+  def message(:other_parameter),
+    do:
+      "The editor opens a workspace by its folder alone, and that address asked for more. " <>
+        "Choose the workspace from the workspaces list in Joseph."
+
+  def message(:elsewhere),
+    do:
+      "The editor opens only from Joseph itself, not from a link on another site. " <>
+        "Choose the workspace from the workspaces list in Joseph."
+
   def message(reason) when reason in [:unknown, :outside],
     do:
       "That folder is not one of Joseph's workspaces, or inside one, so the editor will not open it."

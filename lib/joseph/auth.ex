@@ -321,7 +321,11 @@ defmodule Joseph.Auth do
     )
   end
 
-  @doc "Logs a device out for good and closes any page it has open."
+  @doc """
+  Logs a device out for good and closes any page it has open. The editor
+  is restarted (`Joseph.Editor.Guard`), since a terminal the device opened
+  there would otherwise go on running.
+  """
   def revoke_device(id) do
     {count, _} =
       Repo.update_all(
@@ -329,7 +333,12 @@ defmodule Joseph.Auth do
         set: [revoked_at: DateTime.utc_now()]
       )
 
-    if count == 1, do: JosephWeb.Endpoint.broadcast(live_socket_id(id), "disconnect", %{})
+    if count == 1 do
+      JosephWeb.Endpoint.broadcast(live_socket_id(id), "disconnect", %{})
+      # What the device left running in the editor ends with its login.
+      Joseph.Editor.Guard.restart()
+    end
+
     :ok
   end
 

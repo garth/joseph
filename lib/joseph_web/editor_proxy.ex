@@ -4,10 +4,12 @@ defmodule JosephWeb.EditorProxy do
   devices, by passing each request to the editor's Unix socket.
 
   The editor has no login of its own and its terminal is a shell as the
-  server's user, so this plug is its only door. It is in the endpoint
-  ahead of the request log, the parsers and the router: the body goes to
-  the editor unread, and the hundreds of files a page loads are not
-  logged one by one. In order, a request must pass:
+  server's user, so this plug is its only door, and a script that runs in
+  this origin can open that terminal. The plug therefore refuses whatever
+  it has no reason to pass. It is in the endpoint ahead of the request
+  log, the parsers and the router: the body goes to the editor unread,
+  and the hundreds of files a page loads are not logged one by one. In
+  order, a request must pass:
 
     1. A path written plainly. Any `.`, `..`, empty, encoded slash or
        undecodable part is refused, so the editor never reads a path
@@ -17,37 +19,62 @@ defmodule JosephWeb.EditorProxy do
        (`JosephWeb.Auth.fetch_device/2`). Without a device, a page
        request goes to `/login` and anything else, a websocket included,
        is answered 401 before any byte reaches the editor.
-    3. The origin, for a websocket and for any method that is not a read.
-       The `Origin` header must be there and must pass the endpoint's
-       `check_origin`, as LiveView's own socket requires. The session
-       cookie is `SameSite=Lax`, which a browser does not send on a
-       websocket or a POST from another site, so this is the second check
-       of the same thing.
-    4. The document rule. A request the browser makes for a page or a
-       frame (`Sec-Fetch-Dest`, `Sec-Fetch-Mode: navigate`) is passed only
-       for the editor's own page, its sign-in callback and the files of
-       the editor's package (`static`, where it keeps a frame of its own).
-       A file from a workspace never loads as a page of this origin,
-       where its scripts would act as the logged-in user.
-    5. The folder rule, for the editor's page: the address must name
+    3. The editor being open. While it restarts after a logout
+       (`Joseph.Editor.Guard`), every request is answered 503.
+    4. Where the request comes from. A browser says so itself in
+       `Sec-Fetch-Site`, which a page cannot set or change, and a request
+       without the header is refused. Everything must be `same-origin`:
+       started by a page of this app or of the editor. The one exception
+       is the editor's page, which may also be opened with `none`: an
+       address typed in, a bookmark, or a link followed from another
+       program. Nothing another site starts is passed, whether it is a
+       link, a pop-up, a frame, a form or a script. A websocket handshake
+       need not carry the header, since Chromium sends none there, and is
+       held to the origin rule instead. The rule relies on the app's
+       service worker (`priv/static/sw.js`) handling no fetches: one that
+       did would make the requests itself.
+    5. The origin, for a websocket and for any method that is not a read.
+       The `Origin` header must be there and must be one of `origins/0`
+       exactly, scheme, host and port. This does not depend on the
+       endpoint's `check_origin`, which is off in development.
+    6. The document rule. A request the browser makes for a page or a
+       frame (`Sec-Fetch-Dest`, `Sec-Fetch-Mode: navigate`) is passed for
+       two addresses only. The editor's page opens at the top level and
+       nowhere else. The page that hosts the editor's extension worker
+       (`worker_host?/1`) opens only as a frame of this origin, with none
+       of the parameters that would make it trust another origin
+       (`parentOrigin`, `salt`): it runs a script that a message from its
+       parent names. Every other file, the rest of the editor's package
+       and its sign-in `callback` included, is refused as a page. A file
+       from a workspace never loads as a page of this origin either.
+    7. The folder rule, for the editor's page: the address must name
        exactly one `folder`, a plain path that `Joseph.Editor.check_folder/1`
-       allows, and no `workspace` or `ew`. VS Code reads the folder from
-       the address in the browser, and takes the last of several, so the
-       raw query is read here, not a parsed map.
+       allows, and beside it nothing but `vscode-coi`. VS Code reads the
+       address in the browser, and takes the last of several, so the raw
+       query is read here, not a parsed map. A `payload` is refused with
+       every other parameter: it can name an extension to load and run
+       from any folder.
 
-  What goes to the editor has the session cookie taken out of it, and
-  what comes back cannot set that cookie. Every response says `nosniff`,
-  `X-Frame-Options: SAMEORIGIN`, `Cross-Origin-Resource-Policy:
-  same-origin` and `Referrer-Policy: no-referrer` (the address holds a
-  path). Every response that is not
-  one of the editor's own pages or package files, so anything it serves
-  from the disk (`vscode-remote-resource`) or fetches for an extension,
-  also says `Content-Security-Policy: sandbox`, for a browser that sends
-  no `Sec-Fetch` headers: shown as a page, it has no origin and runs no
-  script.
+  What goes to the editor has the session cookie, `Authorization` and
+  `Referer` taken out of it, and what comes back cannot set that cookie.
+  Every response says `nosniff`, `X-Frame-Options: SAMEORIGIN`,
+  `Cross-Origin-Resource-Policy: same-origin` and `Referrer-Policy:
+  no-referrer` (the address holds a path), and is `private` to the
+  browser that asked. Every response also says `Content-Security-Policy:
+  sandbox`, except the two pages above when they are opened as the
+  document rule allows, and the files of the editor's package whose type
+  cannot be a page (scripts, styles, fonts, pictures). So whatever the
+  editor serves from the disk (`vscode-remote-resource`), fetches for an
+  extension, or keeps as HTML in its package has no origin and runs no
+  script if a browser ever shows it as a page.
 
   A websocket that is open when its device is revoked is closed
-  (`JosephWeb.EditorProxy.Socket`).
+  (`JosephWeb.EditorProxy.Socket`), and the editor is restarted.
+
+  The editor's `callback` page, which a sign-in at another site would
+  send the browser back to, is not served as a page: such a return is a
+  request another site starts, and the page hands the editor an address
+  under a request number that counts up from one.
 
   Nothing here logs a query string or a header.
   """
@@ -65,8 +92,12 @@ defmodule JosephWeb.EditorProxy do
   @mount String.trim_leading(Editor.base_path(), "/")
   @reads ~w(GET HEAD OPTIONS)
   @documents ~w(document iframe frame embed object fencedframe)
-  # The pages of the editor's own that a browser may open as a page.
-  @pages [[], ["callback"]]
+  # The page in the editor's package that hosts its extension worker.
+  @worker_host ~w(out vs workbench services extensions worker webWorkerExtensionHostIframe.html)
+  # What the editor's page may be asked for with, and the worker's page.
+  @page_keys ~w(folder vscode-coi)
+  @worker_host_keys ~w(vscodeWebWorkerExtHostId debugged vscode-coi)
+  @coi ["", "1", "2", "3"]
 
   @impl true
   def init(opts) do
@@ -85,8 +116,8 @@ defmodule JosephWeb.EditorProxy do
     with {:ok, socket} <- enabled(conn),
          :ok <- plain_path(conn),
          {:ok, conn, device} <- authenticate(conn, opts),
-         :ok <- origin(conn),
-         :ok <- document(conn, rest),
+         :ok <- open(conn),
+         {:ok, conn} <- allowed(conn, rest),
          :ok <- page(conn, rest, device) do
       if upgrade?(conn),
         do: Socket.upgrade(conn, socket, opts.cookie, device),
@@ -152,37 +183,191 @@ defmodule JosephWeb.EditorProxy do
     end
   end
 
-  defp origin(conn) do
-    if upgrade?(conn) or conn.method not in @reads do
-      with [_origin] <- get_req_header(conn, "origin"),
-           %Plug.Conn{halted: false} <-
-             Phoenix.Socket.Transport.check_origin(conn, __MODULE__, JosephWeb.Endpoint, [], & &1) do
-        :ok
-      else
-        _ ->
-          Logger.warning("Editor: refused a request from another origin")
-          {:refuse, refuse(conn, 403, "That request did not come from this app.")}
-      end
+  defp open(conn) do
+    if Editor.Guard.held?() do
+      {:refuse,
+       conn
+       |> put_resp_header("retry-after", "2")
+       |> refuse(
+         503,
+         "The editor is restarting after a device was logged out. Try again shortly."
+       )}
     else
       :ok
     end
   end
 
+  # Where the request comes from and what it is for: steps 4 to 6 of the
+  # moduledoc.
+  defp allowed(conn, rest) do
+    cond do
+      upgrade?(conn) -> websocket(conn)
+      document?(conn) -> document(conn, rest)
+      true -> resource(conn)
+    end
+  end
+
+  defp websocket(conn) do
+    with true <- site(conn) in [nil, "same-origin"] || :elsewhere,
+         :ok <- origin(conn) do
+      {:ok, conn}
+    else
+      :elsewhere -> {:refuse, elsewhere(conn)}
+      refused -> refused
+    end
+  end
+
+  defp resource(conn) do
+    cond do
+      site(conn) != "same-origin" -> {:refuse, elsewhere(conn)}
+      conn.method in @reads -> {:ok, conn}
+      true -> with :ok <- origin(conn), do: {:ok, conn}
+    end
+  end
+
   defp document(conn, rest) do
-    if document?(conn) and not upgrade?(conn) and not own?(rest),
-      do: {:refuse, refuse(conn, 403, "Only the editor's own page opens as a page.")},
-      else: :ok
+    site = site(conn)
+    dest = get_req_header(conn, "sec-fetch-dest")
+    navigate? = get_req_header(conn, "sec-fetch-mode") == ["navigate"]
+
+    cond do
+      rest == [] and site in ["same-origin", "none"] and dest == ["document"] and navigate? ->
+        {:ok, put_private(conn, :editor_document, :page)}
+
+      rest == [] ->
+        # Asked for by another site, or as a frame.
+        Logger.warning("Editor: refused its page to a request from elsewhere")
+        {:refuse, JosephWeb.EditorHTML.refused(conn, 403, :elsewhere)}
+
+      worker_host?(rest) and conn.method in ["GET", "HEAD"] and site == "same-origin" and
+        dest == ["iframe"] and worker_host_query?(conn.query_string) ->
+        {:ok, put_private(conn, :editor_document, :worker_host)}
+
+      true ->
+        {:refuse, refuse(conn, 403, "Only the editor's own page opens as a page.")}
+    end
+  end
+
+  defp elsewhere(conn) do
+    Logger.warning("Editor: refused a request that did not come from this app")
+    refuse(conn, 403, "That request did not come from this app.")
+  end
+
+  # What the browser says of where the request was started, when it says
+  # so once.
+  defp site(conn) do
+    case get_req_header(conn, "sec-fetch-site") do
+      [site] -> site
+      _ -> nil
+    end
+  end
+
+  defp origin(conn) do
+    with [origin] <- get_req_header(conn, "origin"),
+         true <- origin?(origin) do
+      :ok
+    else
+      _ ->
+        Logger.warning("Editor: refused a request from another origin")
+        {:refuse, refuse(conn, 403, "That request did not come from this app.")}
+    end
   end
 
   @doc """
-  Whether a path below the editor's is one of its own pages or a file of
-  its package, which it serves under `static` or `<quality>-<commit>/static`,
-  and so holds nothing from a workspace.
+  Whether `origin`, an `Origin` header, is one of `origins/0`: the same
+  scheme, host and port, with nothing after them.
   """
-  def own?(rest) when rest in @pages, do: true
-  def own?(["static" | _]), do: true
-  def own?([_version, "static" | _]), do: true
-  def own?(_rest), do: false
+  def origin?(origin) when is_binary(origin) do
+    case URI.new(origin) do
+      {:ok,
+       %URI{scheme: scheme, host: host, port: port, userinfo: nil, query: nil, fragment: nil} =
+           uri}
+      when scheme in ["http", "https"] and is_binary(host) and host != "" ->
+        uri.path in [nil, ""] and {scheme, String.downcase(host), port} in origins()
+
+      _ ->
+        false
+    end
+  end
+
+  def origin?(_origin), do: false
+
+  @doc """
+  The origins the editor may be used from, each as `{scheme, host, port}`:
+  the address browsers use for the app (`JOSEPH_URL`, or the host and port
+  the endpoint is configured with), and each further origin the endpoint
+  lists for its sockets (`PHX_HOST`, `JOSEPH_ORIGINS`). One listed without
+  a scheme, such as `//10.0.0.5`, takes the scheme of the app's address,
+  and without a port, its port. A pattern (`//*.example.com`) names no one
+  origin and is left out. The endpoint's `check_origin: false` adds
+  nothing: the editor is never open to every origin. `listed` is the
+  endpoint's `check_origin` unless given.
+  """
+  def origins(listed \\ JosephWeb.Endpoint.config(:check_origin)) do
+    public = JosephWeb.Endpoint.struct_url()
+
+    listed =
+      if is_list(listed), do: Enum.flat_map(listed, &listed_origin(&1, public)), else: []
+
+    Enum.uniq([{public.scheme, String.downcase(public.host), public.port} | listed])
+  end
+
+  defp listed_origin(entry, public) when is_binary(entry) do
+    case URI.new(entry) do
+      {:ok, %URI{host: host} = uri} when is_binary(host) and host != "" ->
+        scheme = uri.scheme || public.scheme
+
+        port =
+          cond do
+            uri.port -> uri.port
+            uri.scheme -> URI.default_port(uri.scheme)
+            true -> public.port
+          end
+
+        if scheme in ["http", "https"] and is_integer(port) and not String.contains?(host, "*"),
+          do: [{scheme, String.downcase(host), port}],
+          else: []
+
+      _ ->
+        []
+    end
+  end
+
+  defp listed_origin(_entry, _public), do: []
+
+  @doc """
+  Whether a path below the editor's is a file of its package, which it
+  serves under `static` or `<quality>-<commit>/static`, and so holds
+  nothing from a workspace.
+  """
+  def static?(["static" | _]), do: true
+  def static?([_version, "static" | _]), do: true
+  def static?(_rest), do: false
+
+  @doc """
+  Whether a path below the editor's is the page of its package that hosts
+  the extension worker, the one file of the package besides the editor's
+  page that opens as a document, and then only as a frame of this origin.
+  """
+  def worker_host?(["static" | @worker_host]), do: true
+  def worker_host?([_version, "static" | @worker_host]), do: true
+  def worker_host?(_rest), do: false
+
+  # The worker's page takes its parent's origin from `parentOrigin` when
+  # it is given one, and then runs the script a message from that origin
+  # names. The editor never gives it one on this server, so none is passed.
+  defp worker_host_query?(query) do
+    case pairs(query) do
+      {:ok, pairs} ->
+        Enum.all?(pairs, fn
+          {"vscode-coi", value} -> value in @coi
+          {key, _value} -> key in @worker_host_keys
+        end)
+
+      :error ->
+        false
+    end
+  end
 
   # The editor's page. Its websocket has the same path, and is not a page.
   defp page(conn, [], device) do
@@ -221,12 +406,43 @@ defmodule JosephWeb.EditorProxy do
   @doc """
   The one folder a query string names, read as the editor's page reads
   it (`URLSearchParams`, where the last of several wins): `{:ok, folder}`
-  for exactly one `folder` that is a plain path, and otherwise
-  `{:error, reason}` with `:no_folder`, `:several_folders`,
-  `:other_window` (a `workspace` file or an empty window is asked for)
-  or `:invalid_path`.
+  for exactly one `folder` that is a plain path, with nothing beside it
+  but `vscode-coi`, and otherwise `{:error, reason}` with `:no_folder`,
+  `:several_folders`, `:other_window` (a `workspace` file or an empty
+  window is asked for), `:other_parameter` (anything else, a `payload`
+  included) or `:invalid_path`.
   """
   def folder(query) when is_binary(query) do
+    case pairs(query) do
+      :error ->
+        {:error, :invalid_path}
+
+      {:ok, pairs} ->
+        keys = Enum.map(pairs, &elem(&1, 0))
+
+        cond do
+          Enum.any?(keys, &(&1 in ["workspace", "ew"])) ->
+            {:error, :other_window}
+
+          Enum.any?(pairs, fn {key, value} ->
+            key not in @page_keys or (key == "vscode-coi" and value not in @coi)
+          end) ->
+            {:error, :other_parameter}
+
+          true ->
+            case for {"folder", value} <- pairs, do: value do
+              [] -> {:error, :no_folder}
+              ["/" <> _ = folder] -> {:ok, folder}
+              [_other] -> {:error, :invalid_path}
+              _several -> {:error, :several_folders}
+            end
+        end
+    end
+  end
+
+  # The names and values of a query string, or `:error` when one of them
+  # cannot be decoded.
+  defp pairs(query) do
     pairs =
       for pair <- String.split(query, "&", trim: true) do
         case String.split(pair, "=", parts: 2) do
@@ -235,23 +451,9 @@ defmodule JosephWeb.EditorProxy do
         end
       end
 
-    keys = Enum.map(pairs, &elem(&1, 0))
-
-    cond do
-      Enum.any?(pairs, fn {key, value} -> key == nil or value == nil end) ->
-        {:error, :invalid_path}
-
-      Enum.any?(keys, &(&1 in ["workspace", "ew"])) ->
-        {:error, :other_window}
-
-      true ->
-        case for {"folder", value} <- pairs, do: value do
-          [] -> {:error, :no_folder}
-          ["/" <> _ = folder] -> {:ok, folder}
-          [_other] -> {:error, :invalid_path}
-          _several -> {:error, :several_folders}
-        end
-    end
+    if Enum.any?(pairs, fn {key, value} -> key == nil or value == nil end),
+      do: :error,
+      else: {:ok, pairs}
   end
 
   defp decode(text) do
@@ -284,6 +486,7 @@ defmodule JosephWeb.EditorProxy do
     conn
     |> put_resp_content_type("text/plain")
     |> put_resp_header("x-content-type-options", "nosniff")
+    |> put_resp_header("cache-control", "private, no-store")
     |> send_resp(status, message)
   end
 end

@@ -21,6 +21,9 @@ defmodule Joseph.Application do
       # that writes to the vault.
       Joseph.Vault.Queue,
       JosephWeb.Presence,
+      # Restarts the editor when a device is logged out, and keeps it shut
+      # until it has restarted.
+      Joseph.Editor.Guard,
       # Masks the history as it is written, so it starts before any
       # session does. Off in tests, which sweep themselves.
       Joseph.History.Masker,
