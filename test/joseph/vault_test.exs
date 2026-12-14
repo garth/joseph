@@ -256,6 +256,15 @@ defmodule Joseph.VaultTest do
       assert File.read!(Path.join(dir, "a.md")) == "the right one"
     end
 
+    test "choose can remove a file and every copy of it", %{dir: dir} do
+      File.write!(Path.join(dir, ".a.md.abcdefgh.old"), "kept")
+      File.write!(Path.join(dir, ".a.md.ijklmnop.tmp"), "staged")
+      File.write!(Path.join(dir, ".b.md.abcdefgh.old"), "kept, its file gone")
+
+      assert :ok = Vault.sweep(:digests, ["day"], choose: fn _path, _candidates -> :remove end)
+      assert files(dir) == []
+    end
+
     test "choose can leave everything as it is", %{dir: dir} do
       File.write!(Path.join(dir, ".a.md.abcdefgh.old"), "kept")
 

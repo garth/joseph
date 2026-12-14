@@ -1,9 +1,9 @@
 defmodule Joseph.WidgetCrashTest do
   # A crash part way through `Joseph.Vault.commit/2` leaves a widget's
   # files half changed, with the copies the commit kept beside them. The
-  # sweep before the next write must put the pictures back in step with
-  # data.json, which describes each by its size and SHA-256, and never
-  # delete the only copy that matches it.
+  # sweep before the next write must put the pictures and the series files
+  # back in step with data.json, which describes each by its size and
+  # SHA-256, and never delete the only copy that matches it.
   use Joseph.DataCase
 
   import Joseph.ImageFixtures
@@ -15,7 +15,7 @@ defmodule Joseph.WidgetCrashTest do
     "title" => "Rain",
     "data" => %{
       "values" => %{"radar" => "string", "run" => "string"},
-      "series" => %{"rain" => %{"unit" => "mm"}}
+      "series" => %{"rain" => %{"unit" => "mm"}, "snow" => %{"unit" => "mm"}}
     },
     "body" => %{
       "type" => "stack",
@@ -46,7 +46,10 @@ defmodule Joseph.WidgetCrashTest do
 
     {:ok, _} =
       Widgets.set_data("rain", %{"radar" => "old.png", "run" => "before"},
-        series: %{"rain" => [%{"t" => "2026-12-01T00:00:00Z", "v" => 1}]},
+        series: %{
+          "rain" => [%{"t" => "2026-12-01T00:00:00Z", "v" => 1}],
+          "snow" => [%{"t" => "2026-12-01T00:00:00Z", "v" => 7}]
+        },
         images: %{"old.png" => {:bytes, png(2, 2)}, "gone.png" => {:bytes, png(5, 5)}}
       )
 
@@ -54,10 +57,11 @@ defmodule Joseph.WidgetCrashTest do
   end
 
   # The write that crashes: it replaces a picture, adds one, removes one,
-  # replaces the series and data.json.
+  # replaces one series, empties the other (removing its file) and
+  # replaces data.json.
   defp crashing_write do
     Widgets.set_data("rain", %{"radar" => "old.png", "run" => "after"},
-      series: %{"rain" => [%{"t" => "2026-12-02T00:00:00Z", "v" => 2}]},
+      series: %{"rain" => [%{"t" => "2026-12-02T00:00:00Z", "v" => 2}], "snow" => []},
       images: %{
         "old.png" => {:bytes, png(4, 4)},
         "new.png" => {:bytes, png(3, 3)},
@@ -77,14 +81,14 @@ defmodule Joseph.WidgetCrashTest do
     do: Enum.filter(names(folder), &Vault.leftover?(Path.basename(&1)))
 
   # The steps of the write, as `Joseph.Vault.commit/2` makes them.
-  defp steps(folder, root) do
+  defp steps(folder, root, write \\ &crashing_write/0) do
     snapshot = Path.join(root, "snapshot")
     File.cp_r!(folder, snapshot)
     me = self()
     Process.put(@step, fn step -> send(me, {:step, step}) end)
 
     try do
-      {:ok, _} = crashing_write()
+      {:ok, _} = write.()
     after
       Process.delete(@step)
     end
@@ -105,7 +109,7 @@ defmodule Joseph.WidgetCrashTest do
 
   # Runs the write and stops it at its `n`th step, as a crash would: no
   # undo and no clean-up runs.
-  defp crash_at(n) do
+  defp crash_at(n, write \\ &crashing_write/0) do
     counter = :counters.new(1, [])
 
     Process.put(@step, fn step ->
@@ -114,7 +118,7 @@ defmodule Joseph.WidgetCrashTest do
     end)
 
     try do
-      crashing_write()
+      write.()
       flunk("the write did not reach step #{n}")
     catch
       :throw, {:crash, step} -> step
@@ -124,8 +128,8 @@ defmodule Joseph.WidgetCrashTest do
   end
 
   # The widget as a reader sees it, which must be all the old write or
-  # all the new one as far as data.json and its pictures go, with every
-  # picture it describes served.
+  # all the new one, data.json, its pictures and its series together, with
+  # every picture it describes served.
   defp assert_consistent(folder, label) do
     assert {:ok, widget} = Widgets.get("rain")
     assert widget.problems == [], "#{label}: #{inspect(widget.problems)}"
@@ -135,11 +139,20 @@ defmodule Joseph.WidgetCrashTest do
              "#{label}: #{name} is described but not served"
     end
 
-    expected =
+    {expected, series} =
       case widget.values["run"] do
-        "after" -> %{"old.png" => png(4, 4), "new.png" => png(3, 3)}
-        "before" -> %{"old.png" => png(2, 2), "gone.png" => png(5, 5)}
+        "after" ->
+          {%{"old.png" => png(4, 4), "new.png" => png(3, 3)}, %{"rain" => [2], "snow" => []}}
+
+        "before" ->
+          {%{"old.png" => png(2, 2), "gone.png" => png(5, 5)}, %{"rain" => [1], "snow" => [7]}}
       end
+
+    assert Map.new(widget.series, fn {name, points} -> {name, Enum.map(points, &elem(&1, 1))} end) ==
+             series,
+           "#{label}: the series are not those of the write data.json is from"
+
+    assert File.exists?(Path.join(folder, "series/snow.csv")) == (series["snow"] != []), label
 
     assert Map.keys(widget.images) |> Enum.sort() == Map.keys(expected) |> Enum.sort(), label
 
@@ -234,6 +247,54 @@ defmodule Joseph.WidgetCrashTest do
       if n > placed,
         do: assert(widget.values["run"] == "after", label),
         else: assert(widget.values["run"] == "before", label)
+    end
+  end
+
+  test "a crash at every step of a write that begins a series leaves it as data.json has it",
+       %{folder: folder, root: root} do
+    {:ok, _} = Widgets.set_data("rain", %{"run" => "empty"}, series: %{"snow" => []})
+    refute File.exists?(Path.join(folder, "series/snow.csv"))
+
+    begin = fn ->
+      Widgets.set_data("rain", %{"run" => "begun"},
+        series: %{"snow" => [%{"t" => "2026-12-03T00:00:00Z", "v" => 5}]}
+      )
+    end
+
+    steps = steps(folder, root, begin)
+    assert {:placed, Path.join(folder, "series/snow.csv")} in steps
+    placed = Enum.find_index(steps, &(&1 == {:placed, Path.join(folder, "data.json")}))
+    snapshot = Path.join(root, "pristine")
+    File.cp_r!(folder, snapshot)
+
+    for n <- 1..length(steps) do
+      File.rm_rf!(folder)
+      File.cp_r!(snapshot, folder)
+
+      step = crash_at(n, begin)
+      label = "crash after #{inspect(step)} (step #{n} of #{length(steps)})"
+
+      # The new series file is in place, with nothing left beside it, while
+      # data.json is still the old one: a reader does not take it.
+      if n <= placed and File.exists?(Path.join(folder, "series/snow.csv")) do
+        assert {:ok, widget} = Widgets.get("rain")
+        assert widget.values["run"] == "empty", label
+        assert widget.series["snow"] == [], label
+      end
+
+      assert {:ok, _} = Widgets.set_data("rain", %{}), label
+      assert {:ok, widget} = Widgets.get("rain")
+      assert widget.problems == [], "#{label}: #{inspect(widget.problems)}"
+      snow = Enum.map(widget.series["snow"], &elem(&1, 1))
+
+      if n > placed do
+        assert {widget.values["run"], snow} == {"begun", [5]}, label
+      else
+        assert {widget.values["run"], snow} == {"empty", []}, label
+        refute File.exists?(Path.join(folder, "series/snow.csv")), label
+      end
+
+      assert leftovers(folder) == [], "#{label}: #{inspect(leftovers(folder))}"
     end
   end
 end

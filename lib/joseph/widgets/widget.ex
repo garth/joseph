@@ -42,6 +42,16 @@ defmodule Joseph.Widgets.Widget do
   but cannot be read sets `data_problem`, and `Joseph.Widgets` then
   refuses every write that would replace it.
 
+  `data.json` also holds `series` once the spec declares any: each series
+  file's name (without `.csv`) with its `bytes` and `sha256`, or `null`
+  for one whose file could not be read when `data.json` was written, so
+  that what it holds is not known; a series with no points has no file
+  and no entry. It is what a crash part way through a write is put right
+  by (`Joseph.Widgets`' sweep), never what a reader checks a file
+  against, since a series file may be edited by hand. A `data.json` with
+  no `series` was written by an earlier release, and says nothing of the
+  files.
+
   `width` and `hidden` are the user's arrangement from `layout.json`
   (`Joseph.Widgets.Layout`), never part of these files: `width` is `nil`
   while the user has not chosen one, and `width/1` then gives the spec's
@@ -50,7 +60,11 @@ defmodule Joseph.Widgets.Widget do
   Each series is `series/<name>.csv`: the header `t,v`, then one point to a
   line, sorted by time, with `t` in UTC (`2026-12-11T00:00:00Z,1840`). A
   line that cannot be read is skipped and named, with its number, among the
-  widget's problems; the other points are kept.
+  widget's problems; the other points are kept. A series file that is
+  there but cannot be read at all (a link, a second name, too big, not
+  UTF-8, not opened or read in time) is named in `series_problems`, with
+  no points, and `Joseph.Widgets` then refuses every write that would
+  replace it or drop it with what it does not know it holds.
   """
 
   alias Joseph.Widgets.{Images, Spec}
@@ -74,8 +88,10 @@ defmodule Joseph.Widgets.Widget do
     updated_by: nil,
     error: nil,
     data_problem: nil,
+    series_problems: %{},
     spec_problem: nil,
     described_images: :unknown,
+    described_series: nil,
     problems: [],
     width: nil,
     hidden: false
@@ -380,10 +396,76 @@ defmodule Joseph.Widgets.Widget do
     |> then(fn data ->
       if widget.images == %{}, do: data, else: Map.put(data, "images", widget.images)
     end)
+    |> then(fn data ->
+      case series_record(widget) do
+        nil -> data
+        record -> Map.put(data, "series", record)
+      end
+    end)
     |> ordered()
     |> Jason.encode!(pretty: true)
     |> Kernel.<>("\n")
   end
+
+  # What data.json says of the series files: each file's size and SHA-256,
+  # as the write leaves it; for a series whose file could not be read,
+  # what the data.json before said, or `nil`, unknown. None for a widget
+  # with no series that never had a record.
+  defp series_record(%__MODULE__{series: series, described_series: described} = widget) do
+    if series == %{} and not is_map(described) do
+      nil
+    else
+      known = if is_map(described), do: described, else: %{}
+
+      Map.new(
+        for {name, points} <- series,
+            entry = series_entry(widget, known, name, points),
+            entry != :none,
+            do: {name, entry}
+      )
+    end
+  end
+
+  defp series_entry(widget, known, name, points) do
+    cond do
+      Map.has_key?(widget.series_problems, name) ->
+        case known[name] do
+          {bytes, sha256} -> %{"bytes" => bytes, "sha256" => sha256}
+          _unknown -> nil
+        end
+
+      points == [] ->
+        :none
+
+      true ->
+        file = series_file(points)
+        %{"bytes" => byte_size(file), "sha256" => digest(file)}
+    end
+  end
+
+  @doc "The SHA-256 of a file's bytes as data.json keeps it: lower-case hex."
+  def digest(bytes), do: :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
+
+  @doc """
+  What a data.json's `series` says of the series files: `nil` when it has
+  none (an earlier release wrote it), `:unknown` when it is not an
+  object, or else each name with `{bytes, sha256}`, or `:unknown` for an
+  entry that is `null` or cannot be read.
+  """
+  def described_series(nil), do: nil
+
+  def described_series(%{} = record) do
+    Map.new(record, fn {name, meta} -> {name, series_meta(meta)} end)
+  end
+
+  def described_series(_other), do: :unknown
+
+  defp series_meta(%{"bytes" => bytes, "sha256" => sha256})
+       when is_integer(bytes) and bytes >= 0 and is_binary(sha256) do
+    if Regex.match?(~r/\A[0-9a-f]{64}\z/, sha256), do: {bytes, sha256}, else: :unknown
+  end
+
+  defp series_meta(_meta), do: :unknown
 
   @doc """
   Puts the data from the text of `data.json` into a widget. A value that
@@ -433,6 +515,7 @@ defmodule Joseph.Widgets.Widget do
           | values: Map.reject(kept, fn {_k, v} -> is_nil(v) end),
             images: images,
             described_images: described,
+            described_series: described_series(data["series"]),
             updated_at: instant(text_or_nil(data["updated_at"])),
             updated_by: updated_by,
             error: error,

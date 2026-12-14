@@ -698,8 +698,10 @@ defmodule Joseph.WidgetImagesTest do
       size = byte_size(File.read!(Path.join(folder, "data.json")))
       Application.put_env(:joseph, :widgets, max_data_bytes: size + 10)
 
+      # Emptying the series takes its entry out of data.json's series, so
+      # who removed it has to add more than that takes away.
       assert {:error, {:limit, text}} =
-               Widgets.remove_data("rain", [], ["rain"], by: String.duplicate("x", 100))
+               Widgets.remove_data("rain", [], ["rain"], by: String.duplicate("x", 300))
 
       assert text =~ "data.json"
       assert File.read!(Path.join(folder, "series/rain.csv")) == csv
