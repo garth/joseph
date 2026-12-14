@@ -24,6 +24,8 @@ defmodule Joseph.Dictation.Correction do
 
   alias Joseph.Dictation
   alias Joseph.Dictation.{Checker, GPU, Learned, Matcher, Vocabulary}
+  alias Joseph.History.Masks
+  alias Joseph.Secrets
   alias Joseph.Sessions
 
   @doc """
@@ -173,36 +175,36 @@ defmodule Joseph.Dictation.Correction do
   end
 
   # A few recent messages of the conversation with Joseph, which help the
-  # model judge whether "the fable model" means Fable.
+  # model judge whether "the fable model" means Fable. They go to a model,
+  # so each is read from its masked copy (`Joseph.History.Masks`), as
+  # Joseph's own history is, and only then cut; a message with no copy of
+  # the current rules yet is left out. Messages a caller gives are masked
+  # here too.
   defp recent(context) do
     case context[:recent] do
       recent when is_list(recent) ->
-        recent
+        recent |> Enum.filter(&is_binary/1) |> Enum.map(&Secrets.masked/1) |> cut()
 
       _none ->
         case Sessions.coordinator() do
-          nil ->
-            []
-
-          session ->
-            session.id
-            |> Sessions.recent_events(30)
-            |> Enum.flat_map(fn
-              %{type: "input_queued", sender: "user", payload: payload} ->
-                List.wrap(field(payload, "text") || field(payload, "body"))
-
-              %{type: "user_notified", payload: payload} ->
-                List.wrap(field(payload, "message"))
-
-              _event ->
-                []
-            end)
-            |> Enum.filter(&is_binary/1)
-            |> Enum.take(-3)
-            |> Enum.map(&String.slice(&1, 0, 200))
+          nil -> []
+          session -> session.id |> Sessions.recent_events(30) |> masked_messages() |> cut()
         end
     end
   end
 
-  defp field(payload, key), do: payload[key] || payload[String.to_existing_atom(key)]
+  defp masked_messages(events) do
+    events
+    |> Enum.filter(&(&1.type in ["input_queued", "user_notified"]))
+    |> Masks.swap()
+    |> Enum.flat_map(fn
+      %{type: "input_queued", sender: "user", payload: payload} -> List.wrap(payload["text"])
+      %{type: "user_notified", payload: payload} -> List.wrap(payload["message"])
+      _event -> []
+    end)
+    |> Enum.filter(&is_binary/1)
+    |> Enum.reject(&(&1 == Masks.pending() or Secrets.withheld?(&1)))
+  end
+
+  defp cut(messages), do: messages |> Enum.take(-3) |> Enum.map(&String.slice(&1, 0, 200))
 end

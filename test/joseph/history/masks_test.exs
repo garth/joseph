@@ -188,10 +188,178 @@ defmodule Joseph.History.MasksTest do
       second = reset()
       newest = say(second, "second conversation")
 
-      {:more, _cursor, 1} = Masks.step(Masks.cursor(), 1)
+      {:more, _cursor, 1, 0} = Masks.step(Masks.cursor(), 1)
       assert [%Mask{seq: seq}] = masks(second.id)
       assert seq == newest.seq
       assert masks(first.id) == []
+    end
+  end
+
+  describe "when something fails" do
+    @describetag capture_log: true
+
+    # An event of Joseph's whose message is not text, which the projection
+    # cannot turn into a copy. Nothing writes one now; it stands in for any
+    # fault inside the making of one copy.
+    defp unreadable(session) do
+      {:ok, event} =
+        Sessions.append_event(session.id, %{
+          type: "user_notified",
+          sender: "session/" <> session.id,
+          payload: %{message: %{"secret" => "zebra-77"}}
+        })
+
+      event
+    end
+
+    test "an event whose copy cannot be made holds up no other, and reads withheld", %{
+      session: first
+    } do
+      say(first, "An ordinary message, password: hunter2")
+      second = reset()
+      bad = unreadable(second)
+
+      start_supervised!({Masker, enabled: true, sweep_every: nil})
+      assert :ok = Masker.sync()
+
+      {:ok, %{entries: entries}} = History.read(1)
+      assert Enum.map(entries, & &1.text) == ["An ordinary message, password: [redacted]"]
+
+      copy = Repo.get_by!(Mask, session_id: second.id, seq: bad.seq)
+      assert copy.withheld == "error"
+      assert copy.payload == %{"message" => "[withheld: could not be checked for secrets]"}
+      refute inspect(copy) =~ "zebra"
+
+      {:ok, %{entries: entries}} = History.read(2)
+      assert Enum.map(entries, & &1.text) == ["[withheld: could not be checked for secrets]"]
+    end
+
+    test "a batch the database refuses is written again one row at a time", %{session: session} do
+      events = for n <- 1..3, do: say(session, "message #{n}")
+      [_, refused, _] = events
+
+      insert = fn rows ->
+        if Enum.any?(rows, &(&1.seq == refused.seq)), do: raise("refused")
+        Repo.insert_all(Mask, rows)
+      end
+
+      result = Masks.write(events, insert: insert)
+      assert result.kept == 2
+      assert result.failed == [refused]
+
+      assert session.id |> masks() |> Enum.map(& &1.seq) ==
+               Enum.map(events -- [refused], & &1.seq)
+    end
+
+    test "a database that refuses every row is given up on after three", %{session: session} do
+      events = for n <- 1..6, do: say(session, "message #{n}")
+      test = self()
+
+      insert = fn rows ->
+        send(test, :tried)
+        raise "busy #{length(rows)}"
+      end
+
+      assert %{kept: 0, failed: failed} = Masks.write(events, insert: insert)
+      assert length(failed) == 6
+      # The batch, then three rows.
+      for _ <- 1..4, do: assert_received(:tried)
+      refute_received :tried
+    end
+
+    test "a copy withheld because its scan ran out of time is made again by the next sweep", %{
+      session: session
+    } do
+      event = say(session, "The backup is fine")
+      Masks.sweep()
+
+      Repo.update_all(from(m in Mask, where: m.seq == ^event.seq and m.session_id == ^session.id),
+        set: [withheld: "timeout", payload: %{"message" => "[withheld: could not be checked]"}]
+      )
+
+      assert Masks.sweep() == 1
+      copy = Repo.get_by!(Mask, session_id: session.id, seq: event.seq)
+      assert copy.withheld == nil
+      assert copy.payload["message"] == "The backup is fine"
+
+      # A text too long to scan is withheld again on every try, so it is
+      # not tried again.
+      Repo.update_all(from(m in Mask, where: m.seq == ^event.seq and m.session_id == ^session.id),
+        set: [withheld: "too_large"]
+      )
+
+      assert Masks.sweep() == 0
+    end
+
+    test "a live copy that cannot be written is tried again soon", %{session: session} do
+      {:ok, failures} = Agent.start_link(fn -> 2 end)
+
+      write = fn events ->
+        if Agent.get_and_update(failures, &{&1, &1 - 1}) > 0,
+          do: raise("busy"),
+          else: Masks.write(events)
+      end
+
+      start_supervised!(
+        {Masker, enabled: true, sweep_every: nil, write: write, retry_backoff: [10, 10, 10]}
+      )
+
+      :ok = Masker.sync()
+      event = say(session, "after, token: abc")
+
+      assert eventually(fn -> Repo.get_by(Mask, session_id: session.id, seq: event.seq) end)
+      assert :ok = Masker.sync()
+    end
+
+    test "says so when a live copy could not be written at all", %{session: session} do
+      start_supervised!(
+        {Masker,
+         enabled: true,
+         sweep_every: nil,
+         retry_sweep: nil,
+         write: fn _events -> raise "busy" end,
+         retry_backoff: [5]}
+      )
+
+      :ok = Masker.sync()
+      event = say(session, "after, token: abc")
+
+      assert eventually(fn -> Masker.sync() == {:error, :incomplete} end)
+      assert Repo.get_by(Mask, session_id: session.id, seq: event.seq) == nil
+    end
+
+    test "a step that keeps failing is passed over, and the older conversations are masked", %{
+      session: first
+    } do
+      say(first, "first conversation")
+      second = reset()
+      say(second, "second conversation")
+
+      step = fn
+        %{sessions: [id | _]}, _batch when id == second.id -> raise "busy"
+        cursor, batch -> Masks.step(cursor, batch)
+      end
+
+      start_supervised!(
+        {Masker,
+         enabled: true, sweep_every: nil, retry_sweep: nil, step: step, step_backoff: [1, 1, 1]}
+      )
+
+      assert {:error, :incomplete} = Masker.sync()
+      assert [%Mask{kind: "joseph"}] = masks(first.id)
+      assert masks(second.id) == []
+    end
+  end
+
+  # Polls `fun` until it gives something truthy, for up to a second.
+  defp eventually(fun, tries \\ 100) do
+    case fun.() do
+      result when result in [nil, false] and tries > 0 ->
+        Process.sleep(10)
+        eventually(fun, tries - 1)
+
+      result ->
+        result
     end
   end
 

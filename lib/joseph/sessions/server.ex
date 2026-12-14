@@ -1402,8 +1402,8 @@ defmodule Joseph.Sessions.Server do
   defp blocked(state, waiting) do
     payload = %{
       kind: waiting.kind,
-      message: waiting.message,
-      screen: clip(Harness.screen_tail(state.session))
+      message: masked(waiting.message),
+      screen: screen_tail(state.session)
     }
 
     {event, state} =
@@ -1453,6 +1453,16 @@ defmodule Joseph.Sessions.Server do
     )
     |> Enum.count(&(&1["action"] == action))
   end
+
+  # The end of the agent's screen for a report upstream, which reaches
+  # Joseph's context and stays in this log: masked as `read_task_log`
+  # masks the screen (`Joseph.Secrets`, withheld when it cannot be
+  # checked), and only then shortened, so that a cut never leaves part of
+  # a secret the whole would have matched.
+  defp screen_tail(session), do: session |> Harness.screen_tail() |> masked() |> clip()
+
+  defp masked(text) when is_binary(text), do: Joseph.Secrets.masked(text)
+  defp masked(other), do: other
 
   defp clip(text) when is_binary(text) do
     if String.length(text) > @last_message_limit,
@@ -1514,7 +1524,7 @@ defmodule Joseph.Sessions.Server do
       quiet_minutes: div(quiet_ms(quiet_since), 60_000),
       reported: report?,
       # The end of the screen, which shows a prompt if it is stuck at one.
-      screen: if(report?, do: clip(Harness.screen_tail(state.session)))
+      screen: if(report?, do: screen_tail(state.session))
     }
 
     {event, quiet} =

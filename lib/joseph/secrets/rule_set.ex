@@ -18,6 +18,17 @@ defmodule Joseph.Secrets.RuleSet do
       starts later. An allowlist that is matched against the whole match
       gets the name back: up to 50 characters of `[\\w.-]` before it, for
       each prefix removed.
+    * 150 patterns end the token with `(?:[\\x60'"\\s;]|\\\\[nr]|$)`: a
+      backtick, a quote, white space, a semicolon or the end must follow
+      it. That holds in source code, which gitleaks is written for, but
+      not in a message, where a token is followed by a full stop, a
+      comma, a bracket, Markdown's `**`, a colon or the rest of an
+      address. The ending is replaced by `(?![A-Za-z0-9_-])`: no letter,
+      digit, `_` or `-` may follow, so a token still cannot be the start
+      of a longer one. The generic rule (`generic-api-key`) keeps the
+      ending as written, since its value takes `.` and `=` and would then
+      reach into code (`key = config.get(...)`); Joseph's named-secret
+      rule covers its shapes in prose.
 
   Every rule's keywords are casefolded, and one pass of all of them over
   the casefolded text (`:binary.matches/2`, Aho-Corasick) says which rules
@@ -29,9 +40,23 @@ defmodule Joseph.Secrets.RuleSet do
 
   @key {__MODULE__, :set}
 
-  # Bumped by hand when a change to how rules are applied, outside the
-  # rules themselves, changes what is masked.
-  @logic 1
+  # The source of every module that decides what is masked: the rules,
+  # how they are loaded and applied, the JSON walk and the bounds. Their
+  # hash is part of the version, so any change to them, a pattern, a
+  # limit such as the match limit or the levels of JSON, or the logic,
+  # makes every masked copy stale and the history is masked again.
+  @sources Enum.map(
+             ~w(rules.ex rule_set.ex rule.ex scanner.ex json.ex ../secrets.ex),
+             &Path.expand(&1, __DIR__)
+           )
+  for source <- @sources, do: @external_resource(source)
+  @source_hash :crypto.hash(:sha256, Enum.map(@sources, &File.read!/1))
+
+  # The ending of 150 gitleaks patterns, and what it is replaced by (see
+  # the moduledoc).
+  @terminator "(?:[\\x60'\"\\s;]|\\\\[nr]|$)"
+  @token_end "(?![A-Za-z0-9_-])"
+  @keeps_terminator ~w(generic-api-key)
 
   alias Joseph.Secrets.Rule
 
@@ -47,6 +72,9 @@ defmodule Joseph.Secrets.RuleSet do
         set
     end
   end
+
+  @doc "The source files whose hash is part of the version."
+  def sources, do: @sources
 
   @doc "The rule set's version: a hash of the rules and of how they are applied."
   def version, do: get().version
@@ -84,19 +112,36 @@ defmodule Joseph.Secrets.RuleSet do
       scheme: compile!(Joseph.Secrets.Rules.scheme_pattern()),
       names_own: compile!(Joseph.Secrets.Rules.names_own()),
       empty_values: compile!(Joseph.Secrets.Rules.empty_values()),
-      version: version(raw, definitions)
+      string_name: compile!(Joseph.Secrets.Rules.string_name_pattern()),
+      option: compile!(Joseph.Secrets.Rules.option_pattern()),
+      version: version(fingerprint(raw, definitions))
     }
   end
 
-  defp version(raw, definitions) do
-    :crypto.hash(
-      :sha256,
-      [
-        raw,
-        :erlang.term_to_binary(definitions, [:deterministic, minor_version: 2]),
-        Integer.to_string(@logic)
-      ]
-    )
+  @doc """
+  What the version is a hash of: the gitleaks rules as read, Joseph's
+  rule definitions, the source of the modules that apply them
+  (`rules.ex`, `rule_set.ex`, `rule.ex`, `scanner.ex`, `json.ex` and
+  `secrets.ex`, so their patterns, limits and logic), and the versions of
+  what they run on: PCRE, the Unicode tables and Jason.
+  """
+  def fingerprint(raw, definitions) do
+    %{
+      gitleaks: raw,
+      definitions: definitions,
+      sources: @source_hash,
+      pcre: :re.version(),
+      unicode: String.Unicode.version(),
+      jason: to_string(Application.spec(:jason, :vsn))
+    }
+  end
+
+  @doc "The version for a `fingerprint/2`: 16 hex characters of its hash."
+  def version(%{} = fingerprint) do
+    fingerprint
+    |> Enum.sort()
+    |> :erlang.term_to_binary([:deterministic, minor_version: 2])
+    |> then(&:crypto.hash(:sha256, &1))
     |> Base.encode16(case: :lower)
     |> binary_part(0, 16)
   end
@@ -113,7 +158,7 @@ defmodule Joseph.Secrets.RuleSet do
         %Rule{
           id: rule["id"],
           source: :gitleaks,
-          regex: compile!(String.replace(source, @prefix, "")),
+          regex: compile!(source |> String.replace(@prefix, "") |> token_end(rule["id"])),
           secret_group: rule["secretGroup"],
           entropy: rule["entropy"],
           prefix: 50 * prefixes,
@@ -126,6 +171,9 @@ defmodule Joseph.Secrets.RuleSet do
   end
 
   defp gitleaks_rule(_path_only), do: []
+
+  defp token_end(source, id) when id in @keeps_terminator, do: source
+  defp token_end(source, _id), do: String.replace(source, @terminator, @token_end)
 
   defp joseph_rule(definition) do
     regex = compile!(definition.regex)

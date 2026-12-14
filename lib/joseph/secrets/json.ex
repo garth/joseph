@@ -11,6 +11,10 @@ defmodule Joseph.Secrets.Json do
       keeps the scheme it begins with, if it is one the rules know;
     * in an object whose `name` or `key` is a secret's name, so is the
       member `value` (`{"name": "DB_PASSWORD", "value": "..."}`);
+    * a string under a cookie's or a session's name (`{"session": "..."}`,
+      `Joseph.Secrets.Scanner.string_secret_name?/1`) is replaced;
+    * in an array, the string after a long option that takes a secret is
+      replaced (`["--token", "..."]`), as an argument list;
     * every other string, member names included, is masked as a text of
       its own, which decodes a string that is itself a JSON document, up
       to the scanner's limit of levels.
@@ -71,6 +75,7 @@ defmodule Joseph.Secrets.Json do
             kept?(value) -> {value, false}
             Scanner.header_name?(name) -> {header(value), true}
             Scanner.secret_name?(name) -> {@marker, true}
+            is_binary(value) and Scanner.string_secret_name?(name) -> {@marker, true}
             paired? and String.downcase(name) == "value" -> {@marker, true}
             true -> walk(value, level)
           end
@@ -81,11 +86,20 @@ defmodule Joseph.Secrets.Json do
     {%OrderedObject{values: members}, changed?}
   end
 
+  # An item after a long option that takes a secret (`--token`) is its
+  # value.
   defp walk(list, level) when is_list(list) do
-    Enum.map_reduce(list, false, fn item, changed? ->
-      {item, item_changed?} = walk(item, level)
-      {item, changed? or item_changed?}
-    end)
+    {items, {changed?, _option?}} =
+      Enum.map_reduce(list, {false, false}, fn item, {changed?, option?} ->
+        {masked, item_changed?} =
+          if option? and is_binary(item) and not kept?(item),
+            do: {@marker, true},
+            else: walk(item, level)
+
+        {masked, {changed? or item_changed?, is_binary(item) and Scanner.secret_option?(item)}}
+      end)
+
+    {items, changed?}
   end
 
   defp walk(text, level) when is_binary(text) do

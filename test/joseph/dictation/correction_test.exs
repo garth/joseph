@@ -63,6 +63,65 @@ defmodule Joseph.Dictation.CorrectionTest do
            ]) == 2
   end
 
+  test "the recent messages the model is given are the masked copies, cut after masking", %{
+    context: context
+  } do
+    Joseph.Harness.Fake.observe()
+    on_exit(fn -> File.rm_rf!(Joseph.Paths.get(:config)) end)
+    {:ok, joseph} = Joseph.Coordinator.ensure_started()
+    :ok = Joseph.Sessions.signal(joseph.id, "ready")
+
+    {:ok, _} =
+      Joseph.Tasks.notify_user(
+        Joseph.Sessions.get_session(joseph.id),
+        "The password: hunter2-Xq9 for the box, and " <> String.duplicate("Fable ", 40),
+        [],
+        nil
+      )
+
+    {:ok, _} =
+      Joseph.Tasks.notify_user(
+        Joseph.Sessions.get_session(joseph.id),
+        "Not masked yet, token: abc123",
+        [],
+        nil
+      )
+
+    # Only the first has a copy; the second is left out until it has one.
+    [_, second] = Joseph.Sessions.recent_events(joseph.id, 2)
+    Joseph.History.Masks.sweep()
+
+    Joseph.Repo.delete_all(
+      from m in Joseph.History.Mask, where: m.session_id == ^joseph.id and m.seq == ^second.seq
+    )
+
+    model_says([true, false])
+
+    Correction.correct(
+      "check the live view page and the fable model, a hit",
+      Map.delete(context, :recent)
+    )
+
+    assert_received {:model, body}
+    [_system, %{"content" => user}] = body["messages"]
+    refute user =~ "hunter2"
+    refute user =~ "abc123"
+    refute user =~ "Not masked yet"
+    assert user =~ ~s(Recent conversation: "The password: [redacted])
+
+    # Messages a caller gives are masked too.
+    model_says([true, false])
+
+    Correction.correct(
+      "check the live view page and the fable model, a hit",
+      %{context | recent: ["The password: hunter2-Xq9"]}
+    )
+
+    assert_received {:model, body}
+    [_system, %{"content" => user}] = body["messages"]
+    assert user =~ "The password: [redacted]"
+  end
+
   test "no model is asked when nothing is doubtful", %{context: context} do
     model_says([])
 

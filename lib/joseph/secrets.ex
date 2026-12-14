@@ -79,6 +79,46 @@ defmodule Joseph.Secrets do
   """
   def secret?(text, opts \\ []) when is_binary(text), do: mask(text, opts) != {:ok, text}
 
+  @doc """
+  `data`, a map or a list as JSON holds it, with its secrets replaced, as
+  `{:ok, masked}`, or `{:error, reason}` as `mask/2` gives it. It is masked
+  as one JSON document: every string, member names included, and the
+  whole value under a secret's name (see `Joseph.Secrets.Json`). What
+  comes back unchanged is `data` itself; anything changed comes back as
+  JSON decodes it, with string keys. Data JSON cannot encode is an error.
+  Takes the options of `mask/2`.
+  """
+  def mask_data(data, opts \\ []) when is_map(data) or is_list(data) do
+    with {:ok, json} <- encode(data),
+         {:ok, masked} <- mask(json, opts) do
+      if masked == json, do: {:ok, data}, else: {:ok, Jason.decode!(masked)}
+    end
+  end
+
+  defp encode(data) do
+    case Jason.encode(data) do
+      {:ok, json} -> {:ok, json}
+      {:error, _reason} -> {:error, :error}
+    end
+  end
+
+  @doc """
+  `term` with every string in it masked one by one (`masked/2`, so a
+  string that cannot be scanned is withheld), through maps and lists. Map
+  keys and structs, such as a `DateTime`, are left as they are. For data
+  whose keys are the server's own; data with keys from elsewhere goes
+  through `mask_data/2`.
+  """
+  def masked_strings(term, opts \\ [])
+  def masked_strings(text, opts) when is_binary(text), do: masked(text, opts)
+  def masked_strings(%_{} = struct, _opts), do: struct
+
+  def masked_strings(map, opts) when is_map(map),
+    do: Map.new(map, fn {key, value} -> {key, masked_strings(value, opts)} end)
+
+  def masked_strings(list, opts) when is_list(list), do: Enum.map(list, &masked_strings(&1, opts))
+  def masked_strings(other, _opts), do: other
+
   @doc "What stands in for a text that could not be scanned, for `reason`."
   def withheld(:too_large, text),
     do: "[withheld: too long to check for secrets (#{String.length(text)} characters)]"
