@@ -736,11 +736,7 @@ defmodule Joseph.Tasks do
             |> flag(at_risk)
             |> suggest(workspace, suggestions)
 
-          with {:ok, session} <-
-                 finish(caller, "completed", "task_completed", payload, artefacts, batch) do
-            catch_up(session, workspace, at_risk)
-            {:ok, session}
-          end
+          finish(caller, "completed", "task_completed", payload, artefacts, batch)
         end
     end
   end
@@ -784,34 +780,6 @@ defmodule Joseph.Tasks do
 
   defp pr_url(caller, workspace, given),
     do: given || caller.pr_url || Workspaces.pull_request(workspace)
-
-  # Once a task on the direct lane has pushed, the listed checkout is
-  # behind the remote. It is moved forward when that is safe, and the
-  # task's log says which happened.
-  defp catch_up(
-         %Session{status: "completed"} = session,
-         %Workspace{lane: "direct"} = workspace,
-         []
-       ) do
-    payload =
-      case Workspaces.catch_up(workspace) do
-        {:updated, path} -> %{path: path, action: "fast_forwarded", branch: workspace.branch}
-        {:left, path, why} -> %{path: path, action: "left", reason: why}
-        nil -> nil
-      end
-
-    if payload do
-      Sessions.append_event(session.id, %{
-        type: "checkout_caught_up",
-        sender: "server",
-        payload: payload
-      })
-    end
-
-    :ok
-  end
-
-  defp catch_up(_session, _workspace, _at_risk), do: :ok
 
   defp artefact_name(%{} = artefact), do: artefact[:path] || artefact["path"]
   defp artefact_name(artefact), do: artefact
@@ -904,6 +872,13 @@ defmodule Joseph.Tasks do
         lane: workspace.lane || "branch",
         finish: finish
       })
+
+    # The direct lane works in the listed checkout, whose remote need not
+    # be called origin.
+    details =
+      if workspace.lane == "direct",
+        do: Map.put(details, :remote, Workspaces.remote_name(workspace)),
+        else: details
 
     {:error, {:work_not_saved, details}}
   end
