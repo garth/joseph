@@ -40,11 +40,13 @@ defmodule Joseph.Widgets do
   Anything else in a widget's folder counts towards its limits too. A
   write that is not a dry run first puts right what a crash part way
   through a write, or a copy that could not be removed, left there
-  (`Joseph.Vault.sweep/2`), before it reads the widget, so such a
-  leftover never stands in the way of the write. The pictures `data.json`
-  does not describe and the series files of series the spec does not
-  declare are removed with the write's own changes, so a write refused
-  or failing part way loses none of them.
+  (`Joseph.Vault.sweep/3`), before it reads the widget, so such a
+  leftover never stands in the way of the write. Each picture keeps the
+  copy `data.json` describes, to the size and the SHA-256, wherever the
+  crash left it, and nothing is removed while that cannot be told. The
+  pictures `data.json` does not describe and the series files of series
+  the spec does not declare are removed with the write's own changes, so
+  a write refused or failing part way loses none of them.
 
   Reads are made within time limits, and those made while the folder's
   lock is held for one write share one budget, so that no write holds
@@ -1107,15 +1109,111 @@ defmodule Joseph.Widgets do
   end
 
   # What a crash part way through `Joseph.Vault.commit/2`, or a copy it
-  # could not remove, leaves in a widget's folder (`Joseph.Vault.sweep/2`)
-  # goes before a write that is not a dry run reads the widget, so such a
-  # leftover never stands in the way of the write.
+  # could not remove, leaves in a widget's folder (`Joseph.Vault.sweep/3`)
+  # is put right before a write that is not a dry run reads the widget,
+  # so such a leftover never stands in the way of the write.
+  #
+  # data.json goes first: the one in place is whole, since it is changed
+  # in one rename, and it is the last change of a commit. Each picture
+  # then keeps the copy data.json describes, to the size and the SHA-256,
+  # wherever that copy is: a crash after a picture's rename but before
+  # data.json's leaves the old picture kept beside the new one, and it is
+  # the old one data.json still describes. Nothing is removed while that
+  # cannot be told: data.json cannot be read, or a copy cannot be read in
+  # time.
   defp sweep(id, opts) do
     if Spec.id?(id) and opts[:dry_run] != true do
-      Vault.sweep(:widgets, [id, id <> "/series", id <> "/images"])
+      Vault.sweep(:widgets, [id, id <> "/series"])
+      described = described_images(id)
+
+      Vault.sweep(:widgets, [id <> "/images"],
+        choose: fn path, candidates -> choose_picture(id, described, path, candidates) end
+      )
     end
 
     :ok
+  end
+
+  # The pictures data.json describes, by name, as `{bytes, sha256}`, or
+  # `:unknown` for one whose description cannot be read; none without a
+  # data.json, and `:unknown` for them all when it cannot be read.
+  defp described_images(id) do
+    with {:ok, text} <- read_text([id, "data.json"], limit(:max_data_bytes)),
+         {:ok, %{} = data} <- Jason.decode(text) do
+      case data["images"] do
+        nil ->
+          %{}
+
+        %{} = images ->
+          Map.new(images, fn {name, meta} ->
+            {name, if(Images.meta?(meta), do: {meta["bytes"], meta["sha256"]}, else: :unknown)}
+          end)
+
+        _other ->
+          :unknown
+      end
+    else
+      {:error, :enoent} -> %{}
+      _unreadable -> :unknown
+    end
+  end
+
+  defp choose_picture(_id, :unknown, _path, _candidates), do: :leave
+
+  defp choose_picture(id, described, path, candidates) do
+    case Map.get(described, Path.basename(path)) do
+      nil -> :default
+      :unknown -> :leave
+      {bytes, sha256} -> matching_copy(id, candidates, bytes, sha256)
+    end
+  end
+
+  # The first copy that is the picture described, read whole and checked
+  # to the SHA-256. A copy that is another name of one already read (the
+  # hard link `Joseph.Vault.commit/2` keeps) is taken as that one. With no
+  # match, the default, unless a copy could not be read: it might be the
+  # one, so then nothing is decided.
+  defp matching_copy(id, candidates, bytes, sha256) do
+    candidates
+    |> Enum.reduce_while({:default, %{}}, fn candidate, {decision, seen} ->
+      inode =
+        case File.lstat(candidate) do
+          {:ok, %File.Stat{} = stat} -> {stat.major_device, stat.inode}
+          _ -> make_ref()
+        end
+
+      result =
+        Map.get_lazy(seen, inode, fn -> picture_matches?(id, candidate, bytes, sha256) end)
+
+      case result do
+        true -> {:halt, {{:keep, candidate}, seen}}
+        false -> {:cont, {decision, Map.put(seen, inode, false)}}
+        :unknown -> {:cont, {:leave, Map.put(seen, inode, :unknown)}}
+      end
+    end)
+    |> elem(0)
+  end
+
+  defp picture_matches?(id, path, bytes, sha256) do
+    timeout = min(@read_timeout, time_left())
+
+    cond do
+      not match?({:ok, %File.Stat{size: ^bytes}}, File.lstat(path)) ->
+        false
+
+      timeout <= 0 ->
+        :unknown
+
+      true ->
+        case VerifiedFile.read_whole(dir(), [id, "images", Path.basename(path)], bytes,
+               timeout: timeout,
+               backup: true
+             ) do
+          {:ok, read} -> byte_size(read) == bytes and Images.digest(read) == sha256
+          {:error, {:too_large, _size}} -> false
+          {:error, _reason} -> :unknown
+        end
+    end
   end
 
   # The files in a widget's folder that a crash or a failed removal left

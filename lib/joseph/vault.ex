@@ -37,6 +37,12 @@ defmodule Joseph.Vault do
   # `.<target>.<random>.tmp` or `.old`.
   @leftover ~r/\A\.(.+)\.[A-Za-z0-9_-]{8}\.(tmp|old)\z/
 
+  # A test makes `commit/2` stop at any of its steps, as a crash would,
+  # with a function under this key in the process dictionary: it is
+  # called with each step, `{:staged | :kept | :placed | :removed |
+  # :finished, path}`, and stops the change by raising or throwing.
+  @step {__MODULE__, :step}
+
   def folders, do: @folders
 
   @doc "The directory of a vault folder, created if it does not exist."
@@ -164,6 +170,7 @@ defmodule Joseph.Vault do
 
         with :ok <- File.mkdir_p(Path.dirname(path)),
              :ok <- File.write(temporary, content, [:exclusive]) do
+          step(:staged, path)
           {:cont, {:ok, [{path, temporary} | acc]}}
         else
           {:error, reason} ->
@@ -200,7 +207,10 @@ defmodule Joseph.Vault do
       {:ok, _stat} ->
         old = beside(path, "old")
 
-        with :ok <- File.rename(path, old), do: {:ok, {:removed, path, old}}
+        with :ok <- File.rename(path, old) do
+          step(:removed, path)
+          {:ok, {:removed, path, old}}
+        end
 
       {:error, reason} ->
         {:error, reason}
@@ -210,7 +220,10 @@ defmodule Joseph.Vault do
   defp swap_one(path, temporary) do
     case File.lstat(path) do
       {:error, :enoent} ->
-        with :ok <- File.rename(temporary, path), do: {:ok, {:created, path}}
+        with :ok <- File.rename(temporary, path) do
+          step(:placed, path)
+          {:ok, {:created, path}}
+        end
 
       {:ok, %File.Stat{type: :directory}} ->
         {:error, :eisdir}
@@ -230,8 +243,11 @@ defmodule Joseph.Vault do
             {:error, reason}
 
           how ->
+            step(:kept, path)
+
             case File.rename(temporary, path) do
               :ok ->
+                step(:placed, path)
                 {:ok, {:replaced, path, old}}
 
               # Linked, the file is still in place under its name, so only
@@ -264,10 +280,10 @@ defmodule Joseph.Vault do
 
   # The kept copies go once every change is in place.
   defp finish(done) do
-    for {kind, path, old} <- done, kind in [:replaced, :removed] do
+    for {kind, path, old} <- Enum.reverse(done), kind in [:replaced, :removed] do
       case File.rm(old) do
         :ok ->
-          :ok
+          step(:finished, path)
 
         {:error, reason} ->
           Logger.warning(
@@ -277,6 +293,13 @@ defmodule Joseph.Vault do
     end
 
     :ok
+  end
+
+  defp step(kind, path) do
+    case Process.get(@step) do
+      nil -> :ok
+      fun -> fun.({kind, path})
+    end
   end
 
   defp beside(path, kind),
@@ -303,46 +326,111 @@ defmodule Joseph.Vault do
   @doc """
   Puts right what a crash part way through `commit/2` or `write/3`, or a
   kept copy that could not be removed, left in the folders `relatives` of
-  a vault folder, under the folder's lock. A temporary file goes, and so
-  does a kept copy of a file that is in place. A kept copy whose file is
-  missing may be the only copy, so it is put back, which undoes for that
-  file the change that was being made. What cannot be put right is
-  logged and left. Returns `:ok`.
+  a vault folder, under the folder's lock. Returns `:ok`.
+
+  The leftovers of each file are taken together. By default a temporary
+  file goes, and so do the kept copies of a file that is in place. A kept
+  copy whose file is missing may be the only copy, so it is put back,
+  which undoes for that file the change that was being made, and any
+  other copies go.
+
+  `:choose`, a function, decides instead which copy a file keeps. It is
+  given the file's path and its candidates, every regular file among the
+  file itself (first, when it is there), its kept copies and its
+  temporary files, and returns `{:keep, candidate}`, which puts that one
+  in place and removes the others; `:leave`, which changes nothing; or
+  `:default`. A caller with a record of what each file should hold, such
+  as `data.json` for a widget's pictures, uses it so that the copy that
+  matches the record is never the one removed.
+
+  What cannot be put right is logged and left.
   """
-  def sweep(folder, relatives) when folder in @folders and is_list(relatives) do
+  def sweep(folder, relatives, opts \\ []) when folder in @folders and is_list(relatives) do
+    choose = Keyword.get(opts, :choose, fn _path, _candidates -> :default end)
+
     locked(folder, fn ->
       for relative <- relatives,
           {:ok, dir} <- [resolve(folder, relative)],
           {:ok, names} <- [File.ls(dir)],
-          name <- names,
-          leftover?(name),
-          do: sweep_one(dir, name)
+          {target, leftovers} <- leftovers_by_target(dir, names),
+          do: sweep_target(Path.join(dir, target), leftovers, choose)
 
       :ok
     end)
   end
 
-  defp sweep_one(dir, name) do
-    path = Path.join(dir, name)
-
-    result =
-      case {File.lstat(path), Regex.run(@leftover, name)} do
-        {{:ok, %File.Stat{type: :regular}}, [_, target, "old"]} ->
-          case File.lstat(Path.join(dir, target)) do
-            {:error, :enoent} -> File.rename(path, Path.join(dir, target))
-            _ -> File.rm(path)
-          end
-
-        {{:ok, %File.Stat{type: :regular}}, [_, _target, "tmp"]} ->
-          File.rm(path)
-
-        _ ->
-          :ok
+  # The leftovers in `dir` that are regular files, by the file they were
+  # left beside, as `{target, [{kind, path}]}`, the kept copies first.
+  defp leftovers_by_target(dir, names) do
+    names
+    |> Enum.sort()
+    |> Enum.flat_map(fn name ->
+      with [_, target, kind] <- Regex.run(@leftover, name),
+           path = Path.join(dir, name),
+           {:ok, %File.Stat{type: :regular}} <- File.lstat(path) do
+        [{target, {kind, path}}]
+      else
+        _ -> []
       end
-
-    unless result == :ok,
-      do: Logger.warning("Could not put right #{inspect(path)}: #{inspect(result)}")
+    end)
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> Enum.map(fn {target, found} -> {target, Enum.sort_by(found, &(elem(&1, 0) != "old"))} end)
   end
+
+  defp sweep_target(path, leftovers, choose) do
+    in_place? = match?({:ok, %File.Stat{type: :regular}}, File.lstat(path))
+    present? = match?({:ok, _}, File.lstat(path))
+    paths = Enum.map(leftovers, &elem(&1, 1))
+    candidates = if(in_place?, do: [path], else: []) ++ paths
+
+    case choose.(path, candidates) do
+      {:keep, ^path} when in_place? ->
+        remove_all(paths)
+
+      {:keep, chosen} when in_place? or not present? ->
+        if chosen in paths,
+          do: put_back(chosen, path, paths -- [chosen]),
+          else: sweep_failed(path, {:not_a_candidate, chosen})
+
+      {:keep, _chosen} ->
+        sweep_failed(path, :not_a_file)
+
+      :leave ->
+        :ok
+
+      _default ->
+        case leftovers do
+          _ when present? ->
+            remove_all(paths)
+
+          [{"old", old} | _] ->
+            put_back(old, path, paths -- [old])
+
+          _only_temporary ->
+            remove_all(paths)
+        end
+    end
+  end
+
+  # Puts `chosen` in place of `path` in one rename, then removes the rest.
+  defp put_back(chosen, path, rest) do
+    case File.rename(chosen, path) do
+      :ok -> remove_all(rest)
+      error -> sweep_failed(chosen, error)
+    end
+  end
+
+  defp remove_all(paths) do
+    for path <- paths do
+      case File.rm(path) do
+        :ok -> :ok
+        error -> sweep_failed(path, error)
+      end
+    end
+  end
+
+  defp sweep_failed(path, reason),
+    do: Logger.warning("Could not put right #{inspect(path)}: #{inspect(reason)}")
 
   @doc """
   Runs `fun` as the only writer to a vault folder, and returns what it

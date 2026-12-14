@@ -190,5 +190,88 @@ defmodule Joseph.VaultTest do
       refute Vault.leftover?("radar.png")
       refute Vault.leftover?(".hidden")
     end
+
+    test "a test can stop it at each step, as a crash would, with nothing undone", %{dir: dir} do
+      Process.put({Vault, :step}, fn
+        {:placed, path} = step -> if Path.basename(path) == "a.md", do: throw(step)
+        _step -> :ok
+      end)
+
+      try do
+        catch_throw(Vault.commit(:digests, [{"a.md", "new a"}, {"b.md", "new b"}]))
+      after
+        Process.delete({Vault, :step})
+      end
+
+      assert File.read!(Path.join(dir, "a.md")) == "new a"
+      assert File.read!(Path.join(dir, "b.md")) == "old b"
+      assert [".a.md." <> _, ".b.md." <> _, "a.md", "b.md"] = listing(dir)
+    end
+  end
+
+  describe "sweep/3" do
+    setup do
+      dir = Path.join(Vault.dir(:digests), "day")
+      File.mkdir_p!(dir)
+      File.write!(Path.join(dir, "a.md"), "in place")
+      %{dir: dir}
+    end
+
+    defp files(dir), do: dir |> File.ls!() |> Enum.sort()
+
+    test "by default keeps a file in place and removes what was left beside it", %{dir: dir} do
+      File.write!(Path.join(dir, ".a.md.abcdefgh.old"), "kept")
+      File.write!(Path.join(dir, ".a.md.ijklmnop.tmp"), "staged")
+
+      assert :ok = Vault.sweep(:digests, ["day"])
+      assert files(dir) == ["a.md"]
+      assert File.read!(Path.join(dir, "a.md")) == "in place"
+    end
+
+    test "by default puts a kept copy back when its file is missing", %{dir: dir} do
+      File.write!(Path.join(dir, ".b.md.abcdefgh.old"), "the only copy")
+      File.write!(Path.join(dir, ".b.md.ijklmnop.tmp"), "staged")
+
+      assert :ok = Vault.sweep(:digests, ["day"])
+      assert files(dir) == ["a.md", "b.md"]
+      assert File.read!(Path.join(dir, "b.md")) == "the only copy"
+    end
+
+    test "choose puts the copy it picks in place, and is given every candidate", %{dir: dir} do
+      old = Path.join(dir, ".a.md.abcdefgh.old")
+      tmp = Path.join(dir, ".a.md.ijklmnop.tmp")
+      File.write!(old, "the right one")
+      File.write!(tmp, "staged")
+      me = self()
+
+      choose = fn path, candidates ->
+        send(me, {:candidates, path, candidates})
+        {:keep, old}
+      end
+
+      assert :ok = Vault.sweep(:digests, ["day"], choose: choose)
+      path = Path.join(dir, "a.md")
+      assert_received {:candidates, ^path, [^path, ^old, ^tmp]}
+      assert files(dir) == ["a.md"]
+      assert File.read!(Path.join(dir, "a.md")) == "the right one"
+    end
+
+    test "choose can leave everything as it is", %{dir: dir} do
+      File.write!(Path.join(dir, ".a.md.abcdefgh.old"), "kept")
+
+      assert :ok = Vault.sweep(:digests, ["day"], choose: fn _path, _candidates -> :leave end)
+      assert files(dir) == [".a.md.abcdefgh.old", "a.md"]
+    end
+
+    @tag :capture_log
+    test "a pick that is not a candidate changes nothing", %{dir: dir} do
+      File.write!(Path.join(dir, ".a.md.abcdefgh.old"), "kept")
+      outside = Path.join(dir, "elsewhere.md")
+      File.write!(outside, "not a copy")
+
+      assert :ok = Vault.sweep(:digests, ["day"], choose: fn _path, _c -> {:keep, outside} end)
+      assert files(dir) == [".a.md.abcdefgh.old", "a.md", "elsewhere.md"]
+      assert File.read!(Path.join(dir, "a.md")) == "in place"
+    end
   end
 end
