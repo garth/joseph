@@ -18,6 +18,14 @@ defmodule Joseph.Push.Notifier do
   notification that opens the dashboard. A message counts as seen once a
   page in use shows the conversation. What is held back lives in this
   process, so a restart of the server forgets it.
+
+  A notification passes through the push service of the user's browser
+  and shows on a locked screen, so its text is masked as an agent's copy
+  of the history is (`Joseph.Secrets`): a message is masked whole and
+  then cut to 300 characters, so that a cut never leaves part of a
+  secret the whole would have matched. A message that cannot be checked
+  within `@mask_timeout` goes out as "New message from Joseph", never as
+  written.
   """
 
   use GenServer
@@ -25,8 +33,16 @@ defmodule Joseph.Push.Notifier do
   require Logger
 
   alias Joseph.Push
+  alias Joseph.Secrets
   alias Joseph.Sessions
   alias JosephWeb.Presence
+
+  @body_chars 300
+
+  # How long the masking of a message may hold this process up.
+  @mask_timeout 2_000
+
+  @generic_body "New message from Joseph"
 
   @doc """
   Starts the notifier. `opts[:deliver]` is the function that sends a
@@ -157,7 +173,7 @@ defmodule Joseph.Push.Notifier do
   def notification(%{type: "user_notified"} = event) do
     %{
       title: "Joseph",
-      body: event |> get("message") |> to_string() |> String.slice(0, 300),
+      body: event |> get("message") |> body(),
       url: "/",
       tag: "message-#{event.session_id}-#{event.seq}"
     }
@@ -166,16 +182,31 @@ defmodule Joseph.Push.Notifier do
   def notification(%{type: "permission_requested"} = event) do
     session = Sessions.get_session(event.session_id)
     name = (session && session.name) || "A task"
+    tool = get(event, "tool_name") || "a tool"
 
     %{
-      title: "#{name} needs your decision",
-      body: "It wants to use #{get(event, "tool_name") || "a tool"}.",
+      title: "#{masked(name)} needs your decision",
+      body: "It wants to use #{masked(tool)}.",
       url: "/sessions/#{event.session_id}",
       tag: "permission-#{event.session_id}-#{event.seq}"
     }
   end
 
   def notification(_event), do: nil
+
+  # A message, masked and then cut, or the generic words when it cannot
+  # be checked in time or is not text.
+  defp body(message) when is_binary(message) do
+    case Secrets.mask(message, timeout: @mask_timeout) do
+      {:ok, masked} -> String.slice(masked, 0, @body_chars)
+      {:error, _reason} -> @generic_body
+    end
+  end
+
+  defp body(_message), do: @generic_body
+
+  defp masked(text) when is_binary(text), do: Secrets.masked(text, timeout: @mask_timeout)
+  defp masked(_other), do: "a tool"
 
   # Sending waits on the push service, so it happens away from this
   # process.
