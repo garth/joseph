@@ -255,6 +255,12 @@ defmodule JosephWeb.WidgetComponents do
     max = resolve(node["max"], assigns.data)
     measurable? = is_number(value) and is_number(max) and max > 0
     words = if measurable?, do: progress_words(value, max, node), else: "No figure yet"
+    # `show: "amount"` shows the value alone; the meter still says the max.
+    spoken =
+      if measurable? and node["show"] == "amount",
+        do: progress_words(value, max, Map.delete(node, "show")),
+        else: words
+
     bar = if measurable?, do: progress_bar(value, max, node, assigns.data)
 
     assigns =
@@ -264,7 +270,7 @@ defmodule JosephWeb.WidgetComponents do
         detailed: Map.has_key?(node, "marks") or Map.has_key?(node, "segments"),
         tone: measurable? && !node["segments"] && progress_tone(value / max, node),
         words: words,
-        text: if(bar, do: Enum.join([words | bar.summary], "; "), else: words),
+        text: if(bar, do: Enum.join([spoken | bar.summary], "; "), else: spoken),
         value: value,
         max: max
       )
@@ -1353,6 +1359,9 @@ defmodule JosephWeb.WidgetComponents do
     case node["show"] do
       "percent" ->
         number(value / max * 100, 0) <> "%"
+
+      "amount" ->
+        format(value, node)
 
       "remaining" when value > max ->
         format(value - max, node) <> " over"
