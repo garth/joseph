@@ -156,13 +156,15 @@ defmodule JosephWeb.DashboardPagingTest do
   end
 
   test "a task that changes group leaves a page that is not its own as it was", %{conn: conn} do
-    tasks = tasks(25)
+    for n <- 1..20, do: running("busy #{n}")
+    for n <- 1..5, do: create_session(%{name: "waits #{n}"})
+    tasks = Tasks.list_tasks(order: :newest)
     {:ok, view, _html} = live(conn, ~p"/?page=2")
     page = tasks |> Enum.drop(20) |> ids()
     elsewhere = Enum.at(tasks, 3)
 
-    # It joins the Active group, which is on page 1; page 2 still holds the
-    # same tasks, as the Queued ones before it were as many.
+    # It leaves the Queued group for Active, but stays on page 1, the
+    # newest of the Active ones; page 2 still holds the same tasks.
     {:ok, _} = Sessions.set_status(elsewhere.id, "starting")
 
     assert shown(view) == page
@@ -245,18 +247,19 @@ defmodule JosephWeb.DashboardPagingTest do
   test "a queued or starting task is yellow, as on the phone's tasks button", %{conn: conn} do
     for n <- 1..20, do: running("busy #{n}")
     old = create_session(%{name: "queued"})
-    {:ok, view, _html} = live(conn, ~p"/")
-    # Queued: the tasks button's dot is pending (yellow), and so is Next.
+    {:ok, view, _html} = live(conn, ~p"/?page=2")
+    # Queued, listed first: the tasks button's dot is pending (yellow), and
+    # so is Previous.
     assert has_element?(view, "#tasks-state[data-state=pending]")
-    assert has_element?(view, ~s|a#tasks-next[data-tone="paused"]|)
+    assert has_element?(view, ~s|a#tasks-previous[data-tone="paused"]|)
 
     {:ok, _} = Sessions.set_status(old.id, "starting")
     assert has_element?(view, "#tasks-state[data-state=pending]")
-    assert has_element?(view, ~s|a#tasks-next[data-tone="running"]|)
+    assert has_element?(view, ~s|a#tasks-previous[data-tone="paused"]|)
 
     {:ok, _} = Sessions.set_status(old.id, "running")
     assert has_element?(view, "#tasks-state[data-state=running]")
-    assert has_element?(view, ~s|a#tasks-next[data-tone="running"]|)
+    assert has_element?(view, ~s|a#tasks-previous[data-tone="running"]|)
   end
 
   test "opening the archived group is in the address and starts at the first page", %{conn: conn} do
