@@ -37,7 +37,9 @@ defmodule JosephWeb.WidgetTabsTest do
     ]
   }
 
-  @id "widget-nutrients-pace-body-0"
+  # As the card names the node: the widget's DOM id (`dom_id/1`, with _
+  # for each -) and the node's path.
+  @id WidgetComponents.dom_id("nutrients-pace") <> "-body-0"
 
   defp draw(node, values \\ @values) do
     data = %{
@@ -104,12 +106,42 @@ defmodule JosephWeb.WidgetTabsTest do
   end
 
   test "the tab list is named by its label, or else by the card's title" do
-    assert attr(draw(@node), "##{@id}-list", "aria-labelledby") == ["widget-nutrients-pace-title"]
+    assert attr(draw(@node), "##{@id}-list", "aria-labelledby") == ["widget-nutrients_pace-title"]
     assert attr(draw(@node), "##{@id}-list", "aria-label") == []
 
     html = draw(Map.put(@node, "label", "Period"))
     assert attr(html, "##{@id}-list", "aria-label") == ["Period"]
     assert attr(html, "##{@id}-list", "aria-labelledby") == []
+  end
+
+  test "in a card of a widget whose id has a hyphen, every id the tabs name is there" do
+    widget = %Joseph.Widgets.Widget{
+      id: "nutrients-pace",
+      spec: %{
+        "title" => "Nutrients off pace",
+        "data" => %{"values" => %{"off_pace" => "items", "off_pace_week" => "items"}},
+        "body" => %{"type" => "stack", "children" => [@node]}
+      },
+      values: @values,
+      series: %{}
+    }
+
+    html =
+      render_component(&WidgetComponents.card/1, widget: widget, now: DateTime.utc_now())
+      |> LazyHTML.from_fragment()
+
+    ids = html |> LazyHTML.query("[id]") |> LazyHTML.attribute("id") |> MapSet.new()
+
+    refs =
+      for name <- ["aria-labelledby", "aria-controls", "aria-describedby"],
+          value <- LazyHTML.attribute(LazyHTML.query(html, "[#{name}]"), name),
+          ref <- String.split(value),
+          do: ref
+
+    assert refs != []
+    assert Enum.reject(refs, &MapSet.member?(ids, &1)) == []
+    assert attr(html, "##{@id}-list", "aria-labelledby") == ["widget-nutrients_pace-title"]
+    assert attr(html, "##{@id}", "data-store") == ["joseph:widget-tab:nutrients-pace:body-0"]
   end
 
   test "a view whose data is missing still draws, with its own empty words" do
