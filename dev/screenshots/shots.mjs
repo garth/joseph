@@ -409,7 +409,7 @@ if (only === 'tabs') {
   ).trim();
 
   const card = '#widgets-grid [data-widget="pace-tabs"]';
-  const base = '#widget-pace-tabs-body-0';
+  const base = `#${dom('pace-tabs')}-body-0`;
   const state = page => page.evaluate(base => ({
     selected: [...document.querySelectorAll(`${base}-list > [role=tab]`)].map(t => t.getAttribute('aria-selected')),
     tabindex: [...document.querySelectorAll(`${base}-list > [role=tab]`)].map(t => t.tabIndex),

@@ -482,14 +482,18 @@ defmodule JosephWeb.WidgetComponents do
     default = node["default"] || 0
     widget = assigns.data[:widget]
 
+    # The node's path in the card (body-0), which with the widget's own id
+    # names the device's choice; the card's ids are `dom_id/1`'s.
     path =
-      if widget, do: String.replace_prefix(assigns.id, "widget-#{widget}-", ""), else: assigns.id
+      if widget,
+        do: String.replace_prefix(assigns.id, dom_id(widget) <> "-", ""),
+        else: assigns.id
 
     assigns =
       assign(assigns,
         tabs: tabs,
         default: if(default < length(tabs), do: default, else: 0),
-        title: widget && "widget-#{widget}-title",
+        title: widget && dom_id(widget) <> "-title",
         store: "joseph:widget-tab:#{widget}:#{path}"
       )
 
