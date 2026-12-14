@@ -72,13 +72,13 @@ defmodule JosephWeb.DashboardGroupingTest do
     {:ok, view, _html} = live(conn, ~p"/")
 
     assert listed(view) == [
+             "tasks-group-queued",
+             q.id,
              "tasks-group-active",
              t.a2.id,
              t.a1.id,
              "tasks-group-paused",
              t.p1.id,
-             "tasks-group-queued",
-             q.id,
              "tasks-group-finished",
              t.f2.id,
              t.f1.id,
@@ -90,9 +90,9 @@ defmodule JosephWeb.DashboardGroupingTest do
     refute has_element?(view, "#toggle-archived")
 
     for {group, expanded} <- [
+          queued: true,
           active: true,
           paused: true,
-          queued: true,
           finished: true,
           archived: false
         ] do
@@ -253,10 +253,10 @@ defmodule JosephWeb.DashboardGroupingTest do
     opts = [order: :grouped, include_archived: true]
 
     ids = Enum.map(Sessions.list_sessions(opts), & &1.id)
-    assert ids == [t.a2.id, t.a1.id, t.p1.id, q.id, t.f2.id, t.f1.id, ar.id]
+    assert ids == [q.id, t.a2.id, t.a1.id, t.p1.id, t.f2.id, t.f1.id, ar.id]
 
     assert Enum.map(Sessions.list_sessions(opts), &Sessions.group/1) ==
-             [:active, :active, :paused, :queued, :finished, :finished, :archived]
+             [:queued, :active, :active, :paused, :finished, :finished, :archived]
 
     assert Sessions.group_counts(include_archived: true) ==
              %{active: 2, paused: 1, queued: 1, finished: 2, archived: 1}
