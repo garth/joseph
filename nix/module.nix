@@ -21,6 +21,10 @@ let
     types
     ;
 
+  # The editor's Unix socket: in a runtime folder of joseph-editor.service
+  # that only the server's user can enter.
+  editorSocket = "/run/joseph-editor/editor.sock";
+
   # A repository is given as a path, or as a set with a path and a mode.
   repoPath = repo: if builtins.isAttrs repo then repo.path else repo;
   repoMode = repo: if builtins.isAttrs repo then repo.mode else null;
@@ -787,6 +791,47 @@ in
       };
     };
 
+    editor = {
+      enable = mkEnableOption ''
+        VS Code in the browser for Joseph's workspaces (docs/setup.md,
+        "The editor"). It runs openvscode-server as
+        `joseph-editor.service`, as the server's user, on a Unix socket
+        that only that user can open, and the web app serves it under
+        `/vscode` to logged-in devices. The editor has a terminal, so a
+        logged-in device gets a shell as that user, as it already has in
+        a task's terminal'';
+
+      package = mkOption {
+        type = types.package;
+        default = pkgs.openvscode-server;
+        defaultText = lib.literalExpression "pkgs.openvscode-server";
+        description = ''
+          The openvscode-server package. The version is whatever the
+          host's nixpkgs has, so it changes only when that does.
+          Extensions come from Open VSX, the package's own setting.
+        '';
+      };
+
+      dataDir = mkOption {
+        type = types.str;
+        default = "/var/lib/joseph/editor";
+        description = ''
+          Where the editor keeps its settings and the extensions the user
+          installs. Under the default, systemd makes it.
+        '';
+      };
+
+      extraArgs = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        example = [
+          "--reconnection-grace-time"
+          "3600"
+        ];
+        description = "Further arguments for openvscode-server.";
+      };
+    };
+
     environment = mkOption {
       type = types.attrsOf types.str;
       default = { };
@@ -934,6 +979,73 @@ in
           };
         };
       }
+
+      (mkIf cfg.editor.enable {
+        systemd.services.joseph.environment.JOSEPH_EDITOR_SOCKET = editorSocket;
+
+        # openvscode-server for the web app to serve under /vscode
+        # (Joseph.Editor). It has no login of its own, hence
+        # --without-connection-token: the socket is in a folder only the
+        # server's user can enter, and the web app passes on only what a
+        # logged-in device asks for. There is no TCP port.
+        systemd.services.joseph-editor = {
+          description = "Joseph: the editor (openvscode-server)";
+          wantedBy = [ "multi-user.target" ];
+          after = [ "network.target" ];
+
+          path = [
+            pkgs.git
+            pkgs.coreutils
+            pkgs.bashInteractive
+          ]
+          ++ cfg.extraPackages;
+
+          # The editor's terminal gets what a task's shell gets.
+          environment = cfg.environment;
+
+          script = ''
+            export PATH="$PATH:$HOME/.nix-profile/bin:/etc/profiles/per-user/$USER/bin:/run/wrappers/bin:/run/current-system/sw/bin"
+            # The editor does not start over a socket a killed one left behind.
+            rm -f ${lib.escapeShellArg editorSocket}
+            exec ${cfg.editor.package}/bin/openvscode-server ${
+              lib.escapeShellArgs (
+                [
+                  "--socket-path"
+                  editorSocket
+                  # The path the web app serves it under (Joseph.Editor.base_path/0).
+                  "--server-base-path"
+                  "/vscode"
+                  "--without-connection-token"
+                  "--telemetry-level"
+                  "off"
+                  "--accept-server-license-terms"
+                  "--server-data-dir"
+                  cfg.editor.dataDir
+                ]
+                ++ cfg.editor.extraArgs
+              )
+            }
+          '';
+
+          serviceConfig = {
+            User = cfg.user;
+            Group = cfg.group;
+            # The socket's folder, for the server's user alone. It goes
+            # when the service stops, and the socket with it.
+            RuntimeDirectory = "joseph-editor";
+            RuntimeDirectoryMode = "0700";
+            # The socket itself, and what the editor writes, likewise.
+            UMask = "0077";
+            Restart = "on-failure";
+            RestartSec = 5;
+          }
+          // lib.optionalAttrs (cfg.editor.dataDir == "/var/lib/joseph/editor") {
+            StateDirectory = "joseph/editor";
+            StateDirectoryMode = "0700";
+            WorkingDirectory = "%S/joseph/editor";
+          };
+        };
+      })
 
       (mkIf dictation.enable {
         warnings = lib.optional (dictation.correction.local.rocm && !dictation.gpu) ''

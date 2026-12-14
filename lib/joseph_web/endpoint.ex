@@ -33,6 +33,12 @@ defmodule JosephWeb.Endpoint do
   # Answers `GET /health` here, ahead of the request log and the session.
   plug JosephWeb.Health
 
+  # The editor (Joseph.Editor), for logged-in devices, under /vscode. It
+  # is here, ahead of the parsers, because a request's body goes to the
+  # editor as it came, and ahead of the request log, because a page of
+  # the editor asks for hundreds of files.
+  plug JosephWeb.EditorProxy, session: @session_options
+
   # Code reloading can be explicitly enabled under the
   # :code_reloader configuration of your endpoint.
   if code_reloading? do

@@ -65,6 +65,12 @@ defmodule Joseph.MixProject do
       {:jason, "~> 1.2"},
       {:dns_cluster, "~> 0.3.0"},
       {:bandit, "~> 1.5"},
+      # The editor's proxy (JosephWeb.EditorProxy): Mint for the HTTP leg
+      # to the editor's Unix socket, Mint.WebSocket for the websocket leg,
+      # and WebSockAdapter to take the browser's upgrade.
+      {:mint, "~> 1.6"},
+      {:mint_web_socket, "~> 1.0"},
+      {:websock_adapter, "~> 0.5"},
       {:yaml_elixir, "~> 2.11"},
       {:eqrcode, "~> 0.2"},
       {:req, "~> 0.5"},

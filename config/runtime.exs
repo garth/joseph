@@ -32,6 +32,17 @@ if config_env() != :test do
       System.get_env("JOSEPH_MCP_SOCKET") || Path.join([runtime_dir, socket_dir, "mcp.sock"])
 end
 
+# The editor (Joseph.Editor): JOSEPH_EDITOR_SOCKET is the Unix socket an
+# openvscode-server listens on, which the web app then serves to logged-in
+# devices under /vscode. Without it there is no editor. The NixOS module's
+# services.joseph.editor runs the server and sets this.
+if config_env() != :test do
+  case System.get_env("JOSEPH_EDITOR_SOCKET") do
+    socket when socket in [nil, ""] -> :ok
+    socket -> config :joseph, :editor, socket: socket
+  end
+end
+
 # OpenAI's Codex CLI and GitHub Copilot CLI as harnesses beside Claude Code,
 # `codex` and `copilot`. Each is offered when its command is named
 # (JOSEPH_CODEX_COMMAND, JOSEPH_COPILOT_COMMAND) or is on the PATH (`codex`,
