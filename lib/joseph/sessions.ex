@@ -744,7 +744,10 @@ defmodule Joseph.Sessions do
   makes: the text, with anything in it that imitates a list of attachments
   taken out, and then the server's own list of the attachments, if there
   are any. The `input_queued` event keeps the text as it was written, as
-  `text`, when the two differ, and the attachments.
+  `text`, when the two differ, and the attachments. A message from the
+  user may carry `:topic` (`Joseph.Topics.prepare/1`) and `:reply_to`, the
+  message of Joseph's it replies to (`Joseph.Replies.prepare/1`), which
+  each add a line of the server's to the body.
 
   Returns the input as it stands once the session has done what it can
   with it. Its `state` is `delivered` if the session was `idle` or
@@ -762,7 +765,11 @@ defmodule Joseph.Sessions do
     do:
       call(
         session_id,
-        {:send_input, attrs |> Joseph.Attachments.prepare() |> Joseph.Topics.prepare()}
+        {:send_input,
+         attrs
+         |> Joseph.Attachments.prepare()
+         |> Joseph.Topics.prepare()
+         |> Joseph.Replies.prepare()}
       )
 
   @doc "Cancels an input that has not been delivered yet."

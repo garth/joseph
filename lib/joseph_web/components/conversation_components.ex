@@ -13,7 +13,9 @@ defmodule JosephWeb.ConversationComponents do
   import JosephWeb.ReactionComponents
 
   alias Joseph.Reactions
+  alias Joseph.Replies
   alias JosephWeb.AttachmentUploads
+  alias Phoenix.LiveView.JS
 
   @doc """
   The parts of Joseph's log that are the conversation: what the user sent
@@ -38,7 +40,9 @@ defmodule JosephWeb.ConversationComponents do
         at: event.inserted_at,
         tasks: [],
         options: [],
-        reaction: reaction(reactions, event)
+        reaction: reaction(reactions, event),
+        # The message of Joseph's it replies to, if any.
+        reply_to: Replies.of(event)
       }
     end
   end
@@ -166,16 +170,25 @@ defmodule JosephWeb.ConversationComponents do
   `labels`, the topics named above a message of Joseph's. `readonly` draws
   the answers a message offered without letting them be chosen, for a
   conversation that has ended.
+
+  `reply` puts a Reply button on a message of Joseph's, which sends the
+  `reply` event with its seq and puts the focus in the message box. A
+  message of the user's that replies to one of Joseph's (`reply_to`)
+  begins with a line that quotes it and leads to it: in the page when it
+  is there, otherwise to it on the History page of `conversation`.
   """
   attr :id, :string, required: true
   attr :message, :map, required: true
   attr :readonly, :boolean, default: false
+  attr :reply, :boolean, default: false
+  attr :conversation, :integer, default: nil
 
   def bubble(assigns) do
     assigns =
       assigns
       |> assign(:colour, Joseph.Topics.colour(Map.get(assigns.message, :topics, [])))
       |> assign(:labels, Map.get(assigns.message, :labels, []))
+      |> assign(:reply_to, Map.get(assigns.message, :reply_to))
 
     ~H"""
     <%!-- A message has an edge in the colour of its first topic, as wide
@@ -193,7 +206,7 @@ defmodule JosephWeb.ConversationComponents do
       style={topic_bar_style(@colour)}
       class={[
         bubble_room(@message),
-        "max-w-[90%] rounded-[1.25rem] py-2 text-sm leading-relaxed sm:max-w-[min(85%,42rem)]",
+        "group/message max-w-[90%] rounded-[1.25rem] py-2 text-sm leading-relaxed sm:max-w-[min(85%,42rem)]",
         @message.who == :user &&
           [
             "glass-accent-fill rounded-br-md pr-3.5",
@@ -203,6 +216,12 @@ defmodule JosephWeb.ConversationComponents do
           "topic-bar topic-bar-end rounded-bl-md bg-solid pl-3.5 pr-4.5 text-ink ring-1 ring-inset ring-rim inset-shadow-[0_1px_0_var(--glass-edge-hi)] shadow-[0_4px_14px_-6px_var(--glass-shadow-colour)]"
       ]}
     >
+      <.reply_quote
+        :if={@reply_to}
+        id={"#{@id}-reply-to"}
+        reply={@reply_to}
+        conversation={@conversation}
+      />
       <p
         :if={@message.who == :joseph and @labels != []}
         id={"#{@id}-topics"}
@@ -251,14 +270,36 @@ defmodule JosephWeb.ConversationComponents do
         <.icon name="hero-funnel-micro" class="size-3.5 shrink-0" />
         <span>Filed under {Enum.join(@message.elsewhere, ", ")}</span>
       </p>
-      <.clock
-        id={"#{@id}-at"}
-        at={@message.at}
-        class={[
-          "mt-1 block text-[10px]",
-          if(@message.who == :user, do: "opacity-85", else: "text-ink-muted")
-        ]}
-      />
+      <div class="mt-1 flex items-center gap-1.5">
+        <.clock
+          id={"#{@id}-at"}
+          at={@message.at}
+          class={[
+            "block text-[10px]",
+            if(@message.who == :user, do: "opacity-85", else: "text-ink-muted")
+          ]}
+        />
+        <%!-- Reply: on a screen with a mouse it shows while the pointer
+        is over the message or the focus is on it, and on a touch screen
+        it is always there, with a larger target that takes no more room. --%>
+        <button
+          :if={@reply and @message.who == :joseph}
+          type="button"
+          id={"#{@id}-reply"}
+          phx-click={JS.push("reply", value: %{seq: @message.id}) |> JS.focus(to: "#message-body")}
+          aria-label="Reply"
+          title="Reply"
+          class={[
+            "-my-1 grid size-6 shrink-0 cursor-pointer place-items-center rounded-full text-ink-muted",
+            "transition hover:bg-fill hover:text-ink active:scale-[0.95] motion-reduce:transition-none",
+            "focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-primary",
+            "[@media(hover:hover)]:opacity-0 group-hover/message:opacity-100 group-focus-within/message:opacity-100",
+            "pointer-coarse:-my-2.5 pointer-coarse:size-10"
+          ]}
+        >
+          <.icon name="hero-arrow-uturn-left-micro" class="size-3.5" />
+        </button>
+      </div>
       <.reaction
         :if={@message.who == :user && @message.reaction}
         id={"#{@id}-reaction"}
@@ -267,4 +308,36 @@ defmodule JosephWeb.ConversationComponents do
     </div>
     """
   end
+
+  @doc """
+  The line at the top of a reply that quotes the message of Joseph's it
+  answers. It is a link to that message on the History page, and
+  `assets/js/reply.js` scrolls to the message instead when the page shows
+  it.
+  """
+  attr :id, :string, required: true
+  attr :reply, :map, required: true
+  attr :conversation, :integer, default: nil
+
+  def reply_quote(assigns) do
+    ~H"""
+    <a
+      id={@id}
+      href={reply_href(@conversation, @reply.message)}
+      data-reply-to={"messages-#{@reply.message}"}
+      class={[
+        "mb-1 flex min-w-0 items-center gap-1 rounded-md text-[11px] font-medium leading-4 opacity-85",
+        "hover:underline hover:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-current"
+      ]}
+    >
+      <.icon name="hero-arrow-turn-down-right-micro" class="size-3.5 shrink-0" />
+      <span class="min-w-0 truncate">
+        in reply to <q>{Replies.snippet(@reply.quote)}</q>
+      </span>
+    </a>
+    """
+  end
+
+  defp reply_href(nil, seq), do: "#messages-#{seq}"
+  defp reply_href(conversation, seq), do: "/history/#{conversation}?at=#{seq}"
 end

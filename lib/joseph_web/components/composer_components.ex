@@ -37,6 +37,8 @@ defmodule JosephWeb.ComposerComponents do
 
   `inner_block` goes inside the well, after the paperclip: the dashboard's
   stash buttons. `after_box` goes between the well and the send button.
+  `above` goes first, across the whole width above the box: the
+  dashboard's line that says which message a reply answers.
   """
   attr :id, :string, required: true
   attr :form, :any, required: true
@@ -50,6 +52,7 @@ defmodule JosephWeb.ComposerComponents do
 
   slot :inner_block
   slot :after_box
+  slot :above
 
   def composer(assigns) do
     assigns =
@@ -65,6 +68,7 @@ defmodule JosephWeb.ComposerComponents do
       data-has-attachments={@upload.entries != []}
       class={["relative flex flex-wrap items-end gap-2", @class]}
     >
+      {render_slot(@above)}
       <.pending_attachments id="attachments-pending" upload={@upload} notice={@notice} />
       <%!-- The corrections of the last dictation, as chips that undo them.
       The Dictation hook fills it. --%>

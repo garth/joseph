@@ -1,0 +1,174 @@
+defmodule Joseph.Replies do
+  @moduledoc """
+  A message from the user that replies to one of Joseph's messages, so
+  that the user need not say which message they mean.
+
+  The user picks the message with its Reply button on the dashboard.
+  `resolve/2` checks that it is a message of Joseph's (a `user_notified`
+  event) in the conversation the reply goes to and gives the reference,
+  `%{message: seq, quote: opening}`, which `Joseph.Coordinator.send_message/2`
+  passes to `Joseph.Sessions.send_input/2` as `:reply_to`.
+
+  `prepare/1` runs last on every input, after `Joseph.Attachments.prepare/1`
+  and `Joseph.Topics.prepare/1`. Any `<joseph-reply-to` or
+  `</joseph-reply-to` in the body is rewritten to begin `&lt;`, so only the
+  server can write the line. For a reply it then puts the line first:
+
+      <joseph-reply-to message_id="57">How Joseph's message began</joseph-reply-to>
+
+  `message_id` is the seq that `notify_user` returned for the message, as
+  in a `user_reaction`, and the text is how the message began, on one
+  line, cut to 200 characters. The `input_queued` event keeps the
+  reference as `reply_to` (`payload/2`), which the conversation draws on
+  the user's message, and from which `Joseph.Topics.project/1` files the
+  reply under the topics of the message it answers.
+  """
+
+  alias Joseph.Sessions
+  alias Joseph.Sessions.Event
+
+  @quote_length 200
+  @snippet_length 60
+
+  @doc "The most characters of a message's opening that a reply keeps."
+  def quote_length, do: @quote_length
+
+  @doc """
+  The reference to message `seq` of the session `session_id`, as
+  `{:ok, %{message: seq, quote: opening}}`, or `:error` when that is not a
+  message of Joseph's to the user.
+  """
+  def resolve(session_id, seq) when is_integer(seq) do
+    case Sessions.get_event(session_id, seq) do
+      %Event{type: "user_notified", payload: payload} ->
+        {:ok, %{message: seq, quote: opening(payload["message"])}}
+
+      _other ->
+        :error
+    end
+  end
+
+  def resolve(_session_id, _seq), do: :error
+
+  @doc """
+  What an input from the user is given to the agent as, as
+  `Joseph.Sessions.send_input/2` takes it: the body with look-alikes of
+  the line escaped, and the line first for a reply. Keeps the user's own
+  text as `:text` when the body changes. An input from anyone else keeps
+  no `:reply_to`.
+  """
+  def prepare(%{body: body, sender: "user"} = attrs) when is_binary(body) do
+    escaped = escape(body)
+
+    {body, attrs} =
+      case attrs[:reply_to] do
+        %{message: seq, quote: quote} = reply when is_integer(seq) and is_binary(quote) ->
+          {line(reply) <> "\n\n" <> escaped, attrs}
+
+        _none ->
+          {escaped, Map.delete(attrs, :reply_to)}
+      end
+
+    if body == attrs.body,
+      do: attrs,
+      else: attrs |> Map.put(:text, attrs[:text] || attrs.body) |> Map.put(:body, body)
+  end
+
+  def prepare(attrs), do: Map.delete(attrs, :reply_to)
+
+  @doc "Adds the reference `prepare/1` kept to the payload of an `input_queued` event."
+  def payload(payload, %{reply_to: %{message: seq, quote: quote}}),
+    do: Map.put(payload, :reply_to, %{message: seq, quote: quote})
+
+  def payload(payload, _attrs), do: payload
+
+  @doc "The line that tells Joseph's agent which message a reply answers."
+  def line(%{message: seq, quote: quote}) do
+    ~s(<joseph-reply-to message_id="#{seq}">) <> escape_tags(quote) <> "</joseph-reply-to>"
+  end
+
+  @doc """
+  `text` with every `<joseph-reply-to` and `</joseph-reply-to` in it
+  rewritten to begin `&lt;`, so that nothing in it opens or closes the line.
+  """
+  def escape(text) when is_binary(text),
+    do: Regex.replace(~r/<(?=\/?\s*joseph-reply-to)/i, text, "&lt;")
+
+  # The opening of Joseph's message opens or closes no block of the
+  # server's at all.
+  defp escape_tags(text), do: Regex.replace(~r/<(?=\/?\s*joseph-)/i, text, "&lt;")
+
+  @doc """
+  The reference an `input_queued` event holds, as `%{message: seq, quote:
+  text}`, or `nil` for a message that replies to nothing.
+  """
+  def of(%{payload: payload}) when is_map(payload) do
+    case field(payload, "reply_to") do
+      %{} = reply ->
+        seq = field(reply, "message")
+        quote = field(reply, "quote")
+        if is_integer(seq), do: %{message: seq, quote: if(is_binary(quote), do: quote, else: "")}
+
+      _ ->
+        nil
+    end
+  end
+
+  def of(_event), do: nil
+
+  # A payload has string keys when read from the database and atom keys
+  # when the event has just been written.
+  defp field(map, key) do
+    case Map.fetch(map, key) do
+      {:ok, value} -> value
+      :error -> Map.get(map, String.to_existing_atom(key))
+    end
+  end
+
+  @doc """
+  How a message began, which is enough to tell it from the others: its
+  white space made single spaces, cut to `quote_length/0` characters.
+  """
+  def opening(text) when is_binary(text) do
+    text = text |> String.split() |> Enum.join(" ")
+
+    if String.length(text) > @quote_length,
+      do: String.slice(text, 0, @quote_length) <> "…",
+      else: text
+  end
+
+  def opening(_other), do: ""
+
+  @doc """
+  The opening of a message as the web app shows it in a line: the
+  Markdown marks taken out, cut to about #{@snippet_length} characters.
+  """
+  def snippet(text, length \\ @snippet_length) when is_binary(text) do
+    text =
+      text
+      |> String.replace(~r/!\[([^\]]*)\]\([^)]*\)/u, "\\1")
+      |> String.replace(~r/\[([^\]]*)\]\([^)]*\)/u, "\\1")
+      |> String.replace(~r/\*+|__|~~|`+/u, "")
+      |> String.replace(~r/(^|\s)(#+|>|[-+]|\d+\.)\s+/u, "\\1")
+      |> String.replace("…", "")
+      |> String.split()
+      |> Enum.join(" ")
+
+    if String.length(text) > length, do: cut(text, length) <> "…", else: text
+  end
+
+  # Cut at the last space within `length` when that keeps most of it, and
+  # without the punctuation the cut leaves at its end.
+  defp cut(text, length) do
+    part = String.slice(text, 0, length + 1)
+
+    part =
+      case Regex.run(~r/^(.*)\s\S*$/su, part) do
+        [_, words] -> if String.length(words) >= div(length * 2, 3), do: words, else: part
+        nil -> part
+      end
+
+    part = String.slice(part, 0, length)
+    Regex.replace(~r/[\s,;:.]+$/u, part, "")
+  end
+end
