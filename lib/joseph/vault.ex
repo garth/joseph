@@ -444,30 +444,75 @@ defmodule Joseph.Vault do
   Runs `fun` as the only writer to a vault folder, and returns what it
   returns.
 
+  Writers take the folder in the order they ask (`Joseph.Vault.Queue`),
+  each as soon as the one before is done. `:timeout` limits how long a
+  writer waits, in milliseconds (`:infinity` by default): one whose turn
+  has not come within it gets `{:error, :busy}` and `fun` is not run.
+
   A process that already holds the folder's lock runs `fun` at once, so
-  that `write/3` can be called inside `locked/2`. Taking the lock again
+  that `write/3` can be called inside `locked/3`. Taking the lock again
   would release it when the inner call ended, since `:global` does not
   count how often one requester holds a lock.
   """
-  def locked(folder, fun) when folder in @folders and is_function(fun, 0) do
+  def locked(folder, fun, opts \\ []) when folder in @folders and is_function(fun, 0) do
+    if Process.get({__MODULE__, :holding, folder}),
+      do: fun.(),
+      else: take(folder, fun, Keyword.get(opts, :timeout, :infinity))
+  end
+
+  defp take(folder, fun, timeout) do
+    deadline =
+      if timeout == :infinity, do: :infinity, else: System.monotonic_time(:millisecond) + timeout
+
+    case __MODULE__.Queue.wait(folder, timeout) do
+      {:ok, ticket} ->
+        try do
+          hold(folder, fun, deadline)
+        after
+          __MODULE__.Queue.done(ticket)
+        end
+
+      :unavailable ->
+        hold(folder, fun, deadline)
+
+      {:error, :timeout} ->
+        {:error, :busy}
+    end
+  end
+
+  # The lock itself is `:global`'s, which the writer whose turn it is
+  # finds free at once. Without a turn (the queue is not running, or
+  # was started again and gave out turns it had given before), it is
+  # tried every few milliseconds until the deadline.
+  defp hold(folder, fun, deadline) do
+    lock = {{__MODULE__, folder}, self()}
     held = {__MODULE__, :holding, folder}
 
-    if Process.get(held) do
-      fun.()
-    else
-      :global.trans(
-        {{__MODULE__, folder}, self()},
-        fn ->
-          Process.put(held, true)
+    if set_lock(lock, deadline) do
+      Process.put(held, true)
 
-          try do
-            fun.()
-          after
-            Process.delete(held)
-          end
-        end,
-        [node()]
-      )
+      try do
+        fun.()
+      after
+        Process.delete(held)
+        :global.del_lock(lock, [node()])
+      end
+    else
+      {:error, :busy}
+    end
+  end
+
+  defp set_lock(lock, deadline) do
+    cond do
+      :global.set_lock(lock, [node()], 0) ->
+        true
+
+      deadline != :infinity and System.monotonic_time(:millisecond) >= deadline ->
+        false
+
+      true ->
+        Process.sleep(5)
+        set_lock(lock, deadline)
     end
   end
 

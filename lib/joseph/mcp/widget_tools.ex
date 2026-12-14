@@ -1112,6 +1112,11 @@ defmodule Joseph.MCP.WidgetTools do
       end)
   end
 
+  def message(:busy),
+    do:
+      "busy: other writes to the widgets held this one up for longer than a write waits, " <>
+        "so nothing was changed. Try again in a few seconds"
+
   def message(other), do: inspect(other)
 
   defp problems(problems) do
