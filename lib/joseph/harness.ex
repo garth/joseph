@@ -819,26 +819,29 @@ defmodule Joseph.Harness do
   end
 
   # The direct lane: the task works on the default branch and pushes to it.
-  defp lane_finish(%Workspace{lane: "direct", branch: branch}, _finish) do
+  defp lane_finish(%Workspace{lane: "direct", branch: branch} = workspace, _finish) do
     # The name is known once the checkout has been made ready, which is
     # before the agent is launched.
     branch = branch || "the default branch"
+    remote = Workspaces.remote_name(workspace)
 
     """
 
-    You are working in a checkout of a repository, on its default branch #{branch}. The server \
-    keeps this checkout for tasks that work on that branch directly, one at a time, and \
-    brought it up to date with the remote just before you started. If you changed anything, \
-    finish like this:
+    You are working in the repository's own checkout, on its default branch #{branch}. Tasks \
+    that work on that branch directly share this checkout, one at a time, and the server \
+    brought it up to date with the remote just before you started. Stay on #{branch}: do not \
+    switch branches here, and leave the other local branches alone, since they belong to \
+    other tasks. If you changed anything, finish like this:
     - Commit all of your work on #{branch}.
-    - Push it: git push origin #{branch}.
+    - Push it: git push #{remote} #{branch}.
     - If the push is rejected because the remote has moved on, run \
-    git pull --rebase origin #{branch}, settle any conflict, and push again. Do not force a push.
+    git pull --rebase #{remote} #{branch}, settle any conflict, and push again. Do not force a \
+    push.
     - Do not make a branch for this work and do not open a pull request. Leave pr_url out of \
     complete_task.
 
     If a later message brings more work after you have pushed, start it with \
-    git pull --ff-only origin #{branch}, so that you work on what the remote has now.
+    git pull --ff-only #{remote} #{branch}, so that you work on what the remote has now.
 
     complete_task checks the checkout. If it holds changes that are not committed or commits \
     that are not pushed, the task is not completed and the answer says what is left. If the \

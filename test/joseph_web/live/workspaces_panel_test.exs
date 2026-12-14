@@ -163,6 +163,32 @@ defmodule JosephWeb.WorkspacesPanelTest do
     assert LazyHTML.attribute(first, "id") == ["workspace-ws-#{worktree.id}"]
   end
 
+  test "the direct lane shows on the repository's row, not as a row of its own",
+       %{conn: conn, root: root} do
+    direct =
+      Repo.insert!(%Workspace{
+        type: "repo",
+        repo: "app",
+        lane: "direct",
+        branch: "main",
+        path: Path.join(root, "app")
+      })
+
+    task = create_session(%{name: "Log an entry", workspace_id: direct.id})
+
+    {:ok, view, _html} = live(conn, ~p"/")
+    toggle(view)
+
+    refute found?(view, "#workspace-ws-#{direct.id}")
+    assert view |> panel() |> LazyHTML.query("#workspaces-list > li") |> Enum.count() == 1
+
+    assert text(view, "#workspace-repo-app-git") ==
+             "git mode mixed (default lane branch) · direct lane on main"
+
+    assert found?(view, ~s(#workspace-repo-app-task-link[href="/sessions/#{task.id}"]))
+    assert text(view, "#workspace-repo-app-task") =~ "Last used by"
+  end
+
   test "a row waiting for its figure shows that it is measuring", %{conn: conn, root: root} do
     # A size server of the test's own, whose measurements wait for a word.
     test = self()

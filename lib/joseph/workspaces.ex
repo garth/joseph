@@ -17,15 +17,22 @@ defmodule Joseph.Workspaces do
       work on it. A `repo` workspace is on one of two lanes:
 
         * the branch lane is a git worktree of the listed checkout, on a
-          branch of its own. It is removed when the last session that
+          branch of its own, at `<workspaces>/<name>/worktrees/<branch>-<id>`
+          (`worktrees_dir/1`). It is removed when the last session that
           used it has been archived for the grace period. The branch
           stays. A new task on the same branch while the worktree is still
-          there works in that worktree.
-        * the direct lane is the repository's default branch, in a clone
-          that Joseph makes and keeps at `<workspaces>/<name>/direct`.
-          There is one for each repository and it is never removed, so
-          tasks take turns in it. `prepare/1` brings it up to date with
-          the remote before each task's agent starts.
+          there works in that worktree. A worktree made before that layout
+          is at `<workspaces>/<name>/<branch>-<id>`: every operation uses
+          the path its row stores, so it works where it is until
+          `Joseph.Workspaces.Layout.relocate/0` moves it.
+        * the direct lane is the repository's default branch, in the
+          listed checkout itself. There is one for each repository and it
+          is never removed, so tasks take turns in it. `prepare/1` checks
+          that it is as a finished task leaves it and brings it up to date
+          with the remote before each task's agent starts. A row made
+          before this points at a clone Joseph kept at
+          `<workspaces>/<name>/direct`; `prepare/1` points it at the
+          listed checkout (`repoint_direct/2`).
 
       The repository's git mode says which lanes are open: `branch` (task
       branches only), `direct` (the default branch only) or `mixed` (the
@@ -132,8 +139,8 @@ defmodule Joseph.Workspaces do
   checkout's current commit when the repository has no remote. The default
   branch itself cannot be a task branch.
 
-  The direct lane's workspace only names the place. `prepare/1` makes the
-  clone and brings it up to date.
+  The direct lane's workspace is the listed checkout. `prepare/1` checks
+  it and brings it up to date.
 
   The name of a named workspace is a path of one or more parts, such as
   `research/espresso`. Each part begins with a letter or a digit and goes
@@ -267,12 +274,31 @@ defmodule Joseph.Workspaces do
   What a `repo` workspace's worktree holds that exists nowhere else: see
   `Joseph.Workspaces.Git.unsaved/2`. Returns `nil` for any other workspace
   and for a worktree that is no longer there, which have nothing to check.
+
+  On the direct lane the checkout is the listed one, which holds a local
+  branch for every task branch, so "on no other local branch" is no test
+  there: a commit on the default branch counts until the remote's default
+  branch has it, whichever other branch contains it too.
   """
+  def unsaved(%Workspace{type: "repo", lane: "direct", removed_at: nil, path: path} = workspace) do
+    if File.dir?(path), do: direct_unsaved(path, workspace.branch)
+  end
+
   def unsaved(%Workspace{type: "repo", removed_at: nil, path: path, branch: branch}) do
     if File.dir?(path), do: Git.unsaved(path, branch)
   end
 
   def unsaved(_workspace), do: nil
+
+  defp direct_unsaved(path, branch) do
+    remote = Git.remote(path)
+    revs = ["HEAD" | if(branch && Git.branch_exists?(path, branch), do: [branch], else: [])]
+
+    with {:ok, uncommitted} <- Git.uncommitted(path),
+         {:ok, count} <- Git.lacking(path, Enum.uniq(revs), remote, branch) do
+      {:ok, %{uncommitted: uncommitted, unpushed: count, remote?: remote != nil}}
+    end
+  end
 
   @doc """
   The address of the pull request for a `repo` workspace's branch, as the
@@ -425,8 +451,8 @@ defmodule Joseph.Workspaces do
   def task_branch(_workspace), do: nil
 
   # Whether the directory of a scratch area or a task branch's worktree is
-  # gone. The direct lane's clone is made when its first task starts, and a
-  # named workspace's is made again by `create/2`.
+  # gone. The direct lane's is the listed checkout, and a named
+  # workspace's is made again by `create/2`.
   defp missing?(%Workspace{type: "scratch", path: path}), do: not File.dir?(path)
 
   defp missing?(%Workspace{type: "repo", lane: lane, path: path}) when lane != "direct",
@@ -624,11 +650,17 @@ defmodule Joseph.Workspaces do
      workspace |> Ecto.Changeset.change(removed_at: DateTime.utc_now()) |> Repo.update!()}
   end
 
+  @doc """
+  The folder that holds the task worktrees of the repository called
+  `repo`: `<workspaces>/<repo>/worktrees`.
+  """
+  def worktrees_dir(repo), do: Path.join([Paths.get(:workspaces), repo, "worktrees"])
+
   defp add_worktree(source, repo, branch) do
     id = Ecto.UUID.generate()
     # The ID keeps apart two branches whose names differ only in a slash.
     name = String.replace(branch, "/", "-") <> "-" <> String.slice(id, 0, 8)
-    path = Path.join([Paths.get(:workspaces), repo, name])
+    path = Path.join(worktrees_dir(repo), name)
 
     {base, default} = base(source)
 
@@ -806,7 +838,9 @@ defmodule Joseph.Workspaces do
   end
 
   # The direct lane's workspace for a repository: the one there is, or a
-  # new one. Its clone is made when the first task starts.
+  # new one, whose path is the listed checkout. A row made before that,
+  # which points at a clone of Joseph's, is pointed at the listed checkout
+  # by `prepare/1`.
   defp direct(source, repo) do
     cond do
       workspace = live_direct(repo) ->
@@ -816,9 +850,7 @@ defmodule Joseph.Workspaces do
         {:error, {:no_remote, repo}}
 
       true ->
-        path = Path.join([Paths.get(:workspaces), repo, "direct"])
-
-        %Workspace{type: "repo", repo: repo, lane: "direct", path: path}
+        %Workspace{type: "repo", repo: repo, lane: "direct", path: source}
         |> Ecto.Changeset.change()
         |> Ecto.Changeset.unique_constraint(:repo)
         |> Repo.insert()
@@ -830,7 +862,8 @@ defmodule Joseph.Workspaces do
     end
   end
 
-  defp live_direct(repo) do
+  @doc "The direct lane's workspace for the repository called `repo`, or `nil`."
+  def live_direct(repo) do
     Repo.one(
       from w in Workspace,
         where:
@@ -843,16 +876,18 @@ defmodule Joseph.Workspaces do
   def needs_preparing?(_workspace), do: false
 
   @doc """
-  Gets the direct lane's checkout ready for a task: makes the clone if it
-  is not there, fetches, and moves the default branch forward to where the
-  remote has it. Returns `{:ok, branch}` with the default branch's name.
+  Gets the direct lane's checkout, the listed checkout itself, ready for a
+  task: checks it, fetches, and moves the default branch forward to where
+  the remote has it. Returns `{:ok, branch}` with the default branch's
+  name. The remote is the checkout's own (`Git.remote/1`), whatever it is
+  called, and a repository with none is `{:error, {:no_remote, repo}}`.
 
   It only ever moves forward. The checkout has to be as a finished task
   leaves it: on the default branch, with nothing that is not committed and
-  no commit the remote lacks. Anything else is what an earlier task left
-  behind, and it may be the only copy of someone's work, so nothing is
-  touched and the answer is `{:error, {:direct_checkout, path, problem}}`,
-  where `problem` is:
+  no commit the remote lacks. Anything else may be the only copy of
+  someone's work, an earlier task's or the user's, so nothing is touched
+  and the answer is `{:error, {:direct_checkout, path, problem}}`, where
+  `problem` is:
 
     * `{:uncommitted, files}`
     * `{:off_branch, current, branch}`, with `current` `nil` when no
@@ -860,20 +895,169 @@ defmodule Joseph.Workspaces do
     * `{:unpushed, count, branch}`: commits the remote does not have,
       whether or not the remote has moved on as well
 
-  A clone, fetch or fast-forward that fails is
-  `{:error, {:direct_sync, path, output}}`. The commands talk to the
-  remote, so this can take a while: do not call it from a process that
-  others wait on.
+  The checks come in that order: the branch and what is not committed
+  before the fetch, the commits the remote lacks after it, then the
+  fast-forward. A fetch or fast-forward that fails is
+  `{:error, {:direct_sync, path, output}}`.
+
+  A row made before the direct lane used the listed checkout points at a
+  clone of Joseph's: it is pointed at the listed checkout first
+  (`repoint_direct/2`), or the old clone's problem is the answer.
+
+  The commands talk to the remote, so this can take a while: do not call
+  it from a process that others wait on.
   """
-  def prepare(%Workspace{type: "repo", lane: "direct", repo: repo, path: path}) do
+  def prepare(%Workspace{type: "repo", lane: "direct", repo: repo} = workspace) do
     with {:ok, source} <- source(repo),
-         :ok <- sync(path, ensure_clone(source, repo, path)),
-         {:ok, branch} <- direct_branch(repo, path),
+         {:ok, remote} <- direct_remote(repo, source),
+         {:ok, path} <- direct_path(workspace),
+         {:ok, branch} <- direct_branch(repo, path, remote),
          :ok <- as_left(path, branch),
-         :ok <- sync(path, Git.fetch(path, "origin")),
-         :ok <- nothing_unpushed(path, branch),
-         :ok <- sync(path, Git.fast_forward(path, "origin/" <> branch)) do
+         :ok <- sync(path, Git.fetch(path, remote)),
+         :ok <- nothing_unpushed(path, [branch], remote, branch),
+         :ok <- sync(path, Git.fast_forward(path, "refs/remotes/#{remote}/#{branch}")) do
       {:ok, branch}
+    end
+  end
+
+  @doc """
+  Points a direct-lane row made before the direct lane used the listed
+  checkout, whose path is Joseph's old clone at `<workspaces>/<repo>/direct`,
+  at the listed checkout.
+
+  Returns `{:ok, workspace}` as it is now when there is nothing to do: the
+  row already points at the listed checkout, or is no direct-lane row.
+  Returns `{:moved, old_path, workspace}` once the row points at the
+  listed checkout, and the sessions that used the row are told where it
+  went (`workspace_moved`).
+
+  The old clone must be as a finished task leaves it: on the default
+  branch, with nothing that is not committed and nothing that its remote
+  lacks, as it last saw the remote; or it must be gone, or an empty
+  folder. Otherwise the answer is `{:error, {:direct_checkout, old_path,
+  problem}}`, as `prepare/1` gives it, and the row stays, so that work
+  there is not stranded. The old clone's folder is never removed: that is
+  left to a person.
+
+  Options:
+
+    * `dry_run: true` changes nothing: `{:moved, old_path, workspace}`
+      then says what would be done.
+    * `idle_only: true` refuses with `{:error, :workspace_in_use}` while a
+      session is at work in the row (`active_session/1`), whose agent
+      would still be in the old clone. `prepare/1` does not pass it, since
+      the session it prepares is the one at work.
+
+  Runs under the workspace's lock.
+  """
+  def repoint_direct(workspace, opts \\ [])
+
+  def repoint_direct(%Workspace{type: "repo", lane: "direct"} = workspace, opts) do
+    with {:ok, source} <- source(workspace.repo) do
+      result =
+        locked(workspace, fn ->
+          case get(workspace.id) do
+            %Workspace{removed_at: nil, path: old} = current ->
+              cond do
+                same_path?(old, source) ->
+                  {:ok, current}
+
+                opts[:idle_only] && active_session(current) != nil ->
+                  {:error, :workspace_in_use}
+
+                true ->
+                  with :ok <- old_clone_left(old, current.branch || default_branch(source)) do
+                    moved = %{current | path: source}
+
+                    if opts[:dry_run],
+                      do: {:would_move, old, moved},
+                      else:
+                        {:moved, old, Repo.update!(Ecto.Changeset.change(current, path: source))}
+                  end
+              end
+
+            _removed ->
+              {:error, :workspace_removed}
+          end
+        end)
+
+      # The logs are written after the lock has gone, so that no session
+      # process is called while it is held.
+      case result do
+        {:moved, old, moved} ->
+          note_moved(moved, old, "direct_lane")
+          {:moved, old, moved}
+
+        {:would_move, old, moved} ->
+          {:moved, old, moved}
+
+        other ->
+          other
+      end
+    end
+  end
+
+  def repoint_direct(%Workspace{} = workspace, _opts), do: {:ok, workspace}
+
+  @doc """
+  Writes a `workspace_moved` event, from `from` to the workspace's path
+  now, to the log of each session that used it, so that a session's log
+  says where its files went. Call it without the workspace's lock held.
+  """
+  def note_moved(%Workspace{} = workspace, from, reason),
+    do: note(workspace, "workspace_moved", %{from: from, to: workspace.path, reason: reason})
+
+  @doc """
+  The name of the remote that a direct-lane task pushes to: the
+  checkout's own (`Git.remote/1`), or `origin` when it cannot be read.
+  """
+  def remote_name(%Workspace{path: path}) when is_binary(path) do
+    (File.dir?(path) && Git.remote(path)) || "origin"
+  end
+
+  def remote_name(_workspace), do: "origin"
+
+  @doc "Whether two paths name the same place, once expanded."
+  def same_path?(a, b) when is_binary(a) and is_binary(b), do: Path.expand(a) == Path.expand(b)
+  def same_path?(_a, _b), do: false
+
+  # Joseph's old clone for the direct lane, as `repoint_direct/2` needs it
+  # to be before the row leaves it.
+  defp old_clone_left(path, branch) do
+    cond do
+      not File.dir?(path) ->
+        :ok
+
+      File.ls(path) == {:ok, []} ->
+        :ok
+
+      not File.exists?(Path.join(path, ".git")) ->
+        {:error, {:direct_sync, path, "it is not a git checkout"}}
+
+      true ->
+        case branch || Git.current_branch(path) do
+          nil ->
+            {:error, {:direct_checkout, path, {:off_branch, nil, "the default branch"}}}
+
+          branch ->
+            with :ok <- as_left(path, branch),
+                 do: nothing_unpushed(path, ["refs/heads/" <> branch], Git.remote(path), branch)
+        end
+    end
+  end
+
+  defp direct_path(workspace) do
+    case repoint_direct(workspace) do
+      {:ok, %Workspace{path: path}} -> {:ok, path}
+      {:moved, _old, %Workspace{path: path}} -> {:ok, path}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp direct_remote(repo, source) do
+    case Git.remote(source) do
+      nil -> {:error, {:no_remote, repo}}
+      remote -> {:ok, remote}
     end
   end
 
@@ -899,27 +1083,9 @@ defmodule Joseph.Workspaces do
 
   defp sync(_path, :ok), do: :ok
   defp sync(path, {:error, {:git, output}}), do: {:error, {:direct_sync, path, output}}
-  defp sync(_path, {:error, reason}), do: {:error, reason}
 
-  defp ensure_clone(source, repo, path) do
-    case Git.remote(source) do
-      nil ->
-        {:error, {:no_remote, repo}}
-
-      remote ->
-        with {:ok, url} <- Git.remote_url(source, remote) do
-          if File.dir?(Path.join(path, ".git")) do
-            # The listed checkout may have been pointed somewhere else since.
-            Git.run(path, ["remote", "set-url", "origin", url])
-          else
-            with :ok <- make_dir(Path.dirname(path)), do: Git.clone(url, path, source)
-          end
-        end
-    end
-  end
-
-  defp direct_branch(repo, path) do
-    case Git.default_branch(path, "origin") do
+  defp direct_branch(repo, path, remote) do
+    case Git.default_branch(path, remote) do
       nil -> {:error, {:no_default_branch, repo}}
       branch -> {:ok, branch}
     end
@@ -936,48 +1102,13 @@ defmodule Joseph.Workspaces do
     end
   end
 
-  defp nothing_unpushed(path, branch) do
-    case Git.ahead(path, branch, "origin/" <> branch) do
+  defp nothing_unpushed(path, revs, remote, branch) do
+    case Git.lacking(path, revs, remote, branch) do
       {:ok, 0} -> :ok
       {:ok, count} -> {:error, {:direct_checkout, path, {:unpushed, count, branch}}}
       {:error, {:git, output}} -> {:error, {:direct_sync, path, output}}
     end
   end
-
-  @doc """
-  After a task has pushed to the default branch on the direct lane: moves
-  the listed checkout forward to match, when that is safe. The checkout is
-  the user's own, so it is only touched when it is on the default branch
-  and has nothing that is not committed, and then only by a fast-forward.
-
-  Returns `{:updated, path}`, `{:left, path, why}`, or `nil` for any other
-  workspace.
-  """
-  def catch_up(%Workspace{type: "repo", lane: "direct", repo: repo, branch: branch})
-      when is_binary(branch) do
-    with {:ok, source} <- source(repo),
-         remote when is_binary(remote) <- Git.remote(source) do
-      cond do
-        Git.current_branch(source) != branch ->
-          {:left, source, "it is not on #{branch}"}
-
-        Git.uncommitted(source) != {:ok, []} ->
-          {:left, source, "it has changes that are not committed"}
-
-        true ->
-          with :ok <- Git.fetch(source, remote),
-               :ok <- Git.fast_forward(source, "#{remote}/#{branch}") do
-            {:updated, source}
-          else
-            {:error, {:git, output}} -> {:left, source, output}
-          end
-      end
-    else
-      _ -> nil
-    end
-  end
-
-  def catch_up(_workspace), do: nil
 
   @doc """
   A refusal from `create/2` or `prepare/1` in words, for whoever asked for
@@ -1054,7 +1185,7 @@ defmodule Joseph.Workspaces do
 
   def explain({:direct_sync, path, output}),
     do:
-      "The server could not bring its checkout of the default branch at #{path} up to date " <>
+      "The server could not bring the checkout of the default branch at #{path} up to date " <>
         "with the remote, so the task was not started and nothing was changed. " <>
         "git said: #{output}"
 
@@ -1075,12 +1206,13 @@ defmodule Joseph.Workspaces do
           "#{Joseph.Tasks.count(count, "commit")} on #{branch} that the remote does not have"
       end
 
-    "Joseph's checkout of the default branch at #{path} is not as a finished task leaves " <>
-      "it. It has #{found}. An earlier task left that behind and it may be the only copy, " <>
-      "so the task was not started and nothing was changed. Ask the user what to do with " <>
-      "it. They can sort it out in that folder themselves, or have a task in a scratch " <>
-      "workspace go there and either commit and push it or discard it, whichever they say. " <>
-      "The direct lane works again once the checkout is clean and has nothing unpushed"
+    "The checkout of the default branch at #{path}, where tasks on the direct lane work, " <>
+      "is not as a finished task leaves it. It has #{found}. An earlier task or the user " <>
+      "left that behind and it may be the only copy, so the task was not started and " <>
+      "nothing was changed. Ask the user what to do with it. They can sort it out in that " <>
+      "folder themselves, or have a task in a scratch workspace go there and either commit " <>
+      "and push it or discard it, whichever they say. The direct lane works again once the " <>
+      "checkout is clean, on the default branch and has nothing unpushed"
   end
 
   def explain(_reason), do: nil
