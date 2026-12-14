@@ -61,6 +61,11 @@ defmodule JosephWeb.Router do
     # Usage is a panel over every page now; the old page's address opens
     # it over the dashboard.
     get "/usage", UsageController, :show
+    # Links that open a workspace in the editor (Joseph.Editor). The
+    # editor itself is under /vscode, served by JosephWeb.EditorProxy in
+    # the endpoint.
+    get "/code/repo/:name", EditorController, :repo
+    get "/code/:id", EditorController, :workspace
 
     live_session :device,
       on_mount: [

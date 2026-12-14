@@ -390,6 +390,38 @@ defmodule JosephWeb.JosephComponents do
   end
 
   @doc """
+  A link that opens a workspace in the editor (`Joseph.Editor`), in a new
+  tab. `href` is a link from `Joseph.Editor.link/1` or `link_for/1`, and
+  nothing is drawn without one, as when the server has no editor.
+  """
+  attr :href, :string, default: nil
+  attr :id, :string, required: true
+  attr :class, :any, default: nil
+
+  def code_link(assigns) do
+    ~H"""
+    <a
+      :if={@href}
+      id={@id}
+      href={@href}
+      target="_blank"
+      rel="noopener"
+      class={
+        [
+          "inline-flex min-w-0 items-center gap-1.5 text-xs font-semibold text-primary transition hover:underline hover:underline-offset-2",
+          # Tall enough for a finger where there is no mouse.
+          "[@media(pointer:coarse)]:min-h-9",
+          @class
+        ]
+      }
+    >
+      <.icon name="hero-code-bracket-mini" class="size-3.5 shrink-0" />
+      <span>Open in VS Code</span>
+    </a>
+    """
+  end
+
+  @doc """
   A link to a task's pull request, which opens in a new tab. Only an
   `http` or `https` address is made into a link.
   """

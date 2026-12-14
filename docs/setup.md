@@ -86,6 +86,10 @@ Add the flake as an input of your host's flake and import the module:
 | `copilot.permissions` | `allow-tools` | How Copilot workers run: `allow-tools` (every tool and address without asking, files outside the task's folders asked about), `allow-all` (nothing asked) or `ask` (Copilot's own rules, which ask before most edits and commands). |
 | `copilot.blockForcePush` | `true` | Refuse Copilot workers a force push in every mode: `git push` with `--force`, `-f`, `--force-with-lease`, `--force-if-includes`, a `+` refspec or `--no-verify`, and, through git hooks of the server's, any push that would not fast-forward a remote branch, would change a remote tag or other ref that is not a branch, or would delete one. |
 | `dictation.enable` | `false` | Speech to text in the message box. It and the other `dictation` options are in [Dictation](dictation.md#turning-it-on). |
+| `editor.enable` | `false` | VS Code in the browser for the workspaces, as `joseph-editor.service`. See [The editor](#the-editor). |
+| `editor.package` | `pkgs.openvscode-server` | The openvscode-server package, from the host's nixpkgs. |
+| `editor.dataDir` | `/var/lib/joseph/editor` | Where the editor keeps its settings and the extensions you install. |
+| `editor.extraArgs` | `[ ]` | Further arguments for openvscode-server. |
 | `environment` | `{ }` | Further environment variables. |
 
 The service's `PATH` also takes in the user's own profile, so agents find what the user has installed. Stopping the service leaves agents running in tmux, and the server finds them again when it starts; see [Restarting and updating the service](#restarting-and-updating-the-service).
@@ -748,6 +752,36 @@ Only one session works on a repository's direct lane at a time, so a run can fin
 
 In each case the run is in the log and on the Schedules page, and the next run comes at its usual time.
 
+### The editor
+
+With `services.joseph.editor.enable = true`, a workspace opens in VS Code in the browser. The workspaces overlay has **Open in VS Code** on each row and a task's page has it beside its workspace. The link opens a new tab with that folder: the file tree, search, the git view, extensions and a terminal.
+
+The editor is [openvscode-server](https://github.com/gitpod-io/openvscode-server), run as `joseph-editor.service` by the account the server runs as. Its version is the one in the host's nixpkgs, so it changes only when you update that. Telemetry is off. Extensions come from [Open VSX](https://open-vsx.org), not Microsoft's marketplace, which only Microsoft's own builds may use; the ones you install are kept in `editor.dataDir` and run as that account.
+
+How it is kept private:
+
+- The editor listens on a Unix socket, `/run/joseph-editor/editor.sock`, in a folder only the server's account can enter. It has no TCP port, on loopback or anywhere else, and no login of its own.
+- The web app serves it under `/vscode` and passes on only what a logged-in browser asks for. A browser that is not logged in gets the login page, and nothing it sends reaches the editor. This covers the editor's websockets, which also need the app's own origin, as the app's other sockets do. Logging a browser out on the settings page closes its editor connections at once.
+- A link names a workspace, never a path: `/code/<workspace id>` or `/code/repo/<name>`. The server looks up the folder and checks it before it sends the browser to `/vscode/?folder=<path>`, and checks the folder again when the editor's page is asked for. A folder opens only when it is a workspace the server knows, or inside one: a listed repository's checkout, a task's worktree, a scratch area, a named workspace, or the private folder of a task with no workspace. It must be in `paths.workspaces`, `paths.scratch` or the vault's `workspaces` folder (a listed checkout may be wherever `repos` puts it), written with no `..`, and with no symbolic link anywhere on the way down. **Open Folder** inside the editor is held to the same rule, and a `.code-workspace` file or an empty window is refused.
+- A file from a workspace never opens as a page of the app, where a script in it could act as you. The editor's previews run in a separate origin (`vscode-cdn.net`, Microsoft's host for them), so the browser needs the internet for a Markdown preview or an extension's page.
+- Your session cookie is not passed to the editor. The server logs which folder a browser opened and why a request was refused, never a query string or a header.
+
+What it does not do: the folder rule is about what the links and the editor's page open. The editor's terminal is a shell as the server's account, and **File > Open File** reads anything that account can. A logged-in browser already has that reach through a task's terminal, so the login is what protects the machine. Do not turn the editor on where a logged-in browser should not have a shell.
+
+The editor keeps a window's terminals and extension processes for three hours after its tab closes, so that a reload or a dropped connection finds them again; `editor.extraArgs = [ "--reconnection-grace-time" "600" ];` shortens that. It uses about 150 MB when idle and a few hundred with a window open. Without `editor.enable`, the links are not drawn and `/code` and `/vscode` answer 404.
+
+Running a release or a checkout another way, start openvscode-server yourself and name its socket in `JOSEPH_EDITOR_SOCKET`:
+
+```sh
+umask 077
+rm -f "$XDG_RUNTIME_DIR/joseph-editor.sock"
+openvscode-server --socket-path "$XDG_RUNTIME_DIR/joseph-editor.sock" \
+  --server-base-path /vscode --without-connection-token \
+  --telemetry-level off --accept-server-license-terms
+```
+
+The editor does not start over a socket file that a killed one left behind, hence the `rm`. `--server-base-path` must be `/vscode`. `--without-connection-token` is safe only because the socket is closed to other accounts, so keep the `umask` and never give it `--host` or `--port`.
+
 ## Pages
 
 | Address | What it is |
@@ -765,6 +799,8 @@ In each case the run is in the log and on the Schedules page, and the next run c
 | `/documents/<session id>/<file>` | A Markdown file a task put out, rendered for the document viewer. |
 | `/uploads/<id>/<file>` | A file you attached to a message. |
 | `/widgets/<id>/images/<name>` | A picture on a widget. |
+| `/code/<workspace id>`, `/code/repo/<name>` | Opens a workspace, or a listed repository's checkout, in the editor (see [The editor](#the-editor)). |
+| `/vscode/` | The editor itself, passed through to logged-in browsers. |
 | `/dashboard/live` | Phoenix LiveDashboard, a look inside the running server (see [Looking inside the server](#looking-inside-the-server)). |
 | `/health` | The health check. Besides it, only the login page and the app's static files, such as its scripts and icons, need no login. |
 
@@ -810,6 +846,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_DEV_DATABASE` | The database of a development server run from a checkout, which reads no `DATABASE_PATH`. `joseph_dev.db` in the checkout by default. |
 | `POOL_SIZE` | How many connections to the database a release keeps open. `5` by default. |
 | `JOSEPH_SCRATCH_DIR`, `JOSEPH_WORKSPACES_DIR` | Where scratch areas and worktrees are made. |
+| `JOSEPH_EDITOR_SOCKET` | The Unix socket of an openvscode-server for the web app to serve under `/vscode`. Unset, there is no editor. See [The editor](#the-editor). |
 | `JOSEPH_FILES_DIR` | Where each task's files area is made. Agents see their own folder under the same name. |
 | `JOSEPH_UPLOADS_DIR` | Where the files attached to messages are kept. It must be outside the workspaces, the scratch areas and every repository, or the server refuses to store an attachment. |
 | `JOSEPH_UPLOAD_MAX_MB`, `JOSEPH_UPLOAD_MAX_FILES`, `JOSEPH_UPLOAD_TYPES` | The limits on attachments: megabytes in a file (25), files in a message (10) and the extensions taken (any). See [Attaching files](#attaching-files). |

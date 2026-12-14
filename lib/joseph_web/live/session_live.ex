@@ -136,6 +136,7 @@ defmodule JosephWeb.SessionLive do
               {@workspace.path}
             </code>
             <span :if={@workspace.path && @workspace.removed_at} class="text-warning">removed</span>
+            <.code_link id="workspace-code" href={@code} />
           </p>
 
           <%!-- The start, the end and the time between them, written out so
@@ -545,6 +546,21 @@ defmodule JosephWeb.SessionLive do
     end
   end
 
+  # The link that opens the task's workspace in the editor, when the
+  # server has an editor and the workspace's directory is still there.
+  defp assign_code(socket) do
+    code =
+      case socket.assigns.workspace do
+        %Workspace{removed_at: nil} = workspace ->
+          if Joseph.Editor.enabled?(), do: Joseph.Editor.link(workspace)
+
+        _ ->
+          nil
+      end
+
+    assign(socket, :code, code)
+  end
+
   defp load(socket, %Session{} = session) do
     socket
     |> assign(:session, session)
@@ -554,6 +570,7 @@ defmodule JosephWeb.SessionLive do
     |> assign(:note, latest_note(session))
     |> assign(:quiet_since, session_quiet_since(session))
     |> assign(:workspace, Workspaces.get(session.workspace_id))
+    |> assign_code()
     |> assign_topics(session)
     |> assign(:permissions, Sessions.open_permissions(session.id))
     |> assign(:files, Joseph.Files.list(session.id))

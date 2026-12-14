@@ -31,7 +31,7 @@ defmodule JosephWeb.WorkspacesComponent do
 
   alias Joseph.Workspaces.{Overview, Sizes}
 
-  import JosephWeb.JosephComponents, only: [status: 1]
+  import JosephWeb.JosephComponents, only: [code_link: 1, status: 1]
 
   @id "workspaces-menu"
 
@@ -64,6 +64,7 @@ defmodule JosephWeb.WorkspacesComponent do
      assign(socket,
        open: false,
        entries: [],
+       editor: false,
        sizes: %{},
        measuring: MapSet.new(),
        sort: :type,
@@ -107,7 +108,7 @@ defmodule JosephWeb.WorkspacesComponent do
     socket = if connected?(socket), do: subscribe(socket), else: socket
 
     socket
-    |> assign(open: true, entries: Overview.list())
+    |> assign(open: true, entries: Overview.list(), editor: Joseph.Editor.enabled?())
     |> measure()
   end
 
@@ -318,6 +319,7 @@ defmodule JosephWeb.WorkspacesComponent do
                 <.row
                   :for={entry <- @sorted}
                   entry={entry}
+                  code={@editor && Joseph.Editor.link_for(entry)}
                   size={@sizes[entry.path]}
                   measuring={is_binary(entry.path) and MapSet.member?(@measuring, entry.path)}
                 />
@@ -334,6 +336,7 @@ defmodule JosephWeb.WorkspacesComponent do
   defp count_label(n), do: "#{n} workspaces"
 
   attr :entry, :map, required: true
+  attr :code, :any, default: nil, doc: "the link that opens it in the editor, if there is one"
   attr :size, :map, default: nil
   attr :measuring, :boolean, required: true
 
@@ -390,6 +393,9 @@ defmodule JosephWeb.WorkspacesComponent do
           <span :if={@entry.tasks > 1} class="text-ink-muted">
             and {@entry.tasks - 1} earlier
           </span>
+        </p>
+        <p :if={@code} class="mt-1.5 flex">
+          <.code_link id={"workspace-#{@entry.id}-code"} href={@code} />
         </p>
       </div>
       <div id={"workspace-#{@entry.id}-size"} class="workspaces-size" aria-live="off">
