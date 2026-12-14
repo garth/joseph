@@ -7,7 +7,9 @@ defmodule Joseph.EditorUpstream do
 
   A few paths answer otherwise, to try the proxy's handling of answers:
   `/vscode/set-cookie`, `/vscode/big`, `/vscode/no-content` and
-  `/vscode/cut`.
+  `/vscode/cut`. An answer has the type its path's ending names (`.html`,
+  `.svg`, `.js`), as the editor's have, and a file under `static` says it
+  may be cached by anyone, as the editor's package files do.
   """
 
   @behaviour Plug
@@ -22,26 +24,64 @@ defmodule Joseph.EditorUpstream do
   def start(test_pid \\ self()) do
     socket = Path.join(System.tmp_dir!(), "ed-#{System.unique_integer([:positive])}.sock")
     File.rm(socket)
-
-    ExUnit.Callbacks.start_supervised!(
-      Supervisor.child_spec(
-        {Bandit, plug: {__MODULE__, test_pid}, ip: {:local, socket}, port: 0, startup_log: false},
-        id: __MODULE__
-      )
-    )
-
+    serve(socket, test_pid)
     ExUnit.Callbacks.on_exit(fn -> File.rm(socket) end)
 
     configure(socket)
     socket
   end
 
+  defp serve(socket, test_pid) do
+    ExUnit.Callbacks.start_supervised!(
+      Supervisor.child_spec(
+        {Bandit, plug: {__MODULE__, test_pid}, ip: {:local, socket}, port: 0, startup_log: false},
+        id: __MODULE__
+      )
+    )
+  end
+
+  @doc """
+  Stops the stand-in, which closes every connection to it, and leaves its
+  socket where it was, as an editor that will not stop does not, but one
+  that is being restarted does for a moment.
+  """
+  def stop do
+    ExUnit.Callbacks.stop_supervised!(__MODULE__)
+  end
+
+  @doc """
+  Restarts the stand-in on `socket`, as a restart of the editor does:
+  the connections to the old one are closed and the socket is a new file.
+  The old file is kept until the new one is there, so the two can never
+  be given the same inode.
+  """
+  def restart(socket, test_pid \\ self()) do
+    if Process.whereis(__MODULE__) || supervised?(), do: stop()
+    File.rename(socket, socket <> ".old")
+    serve(socket, test_pid)
+    File.rm(socket <> ".old")
+    socket
+  end
+
+  defp supervised? do
+    case ExUnit.fetch_test_supervisor() do
+      {:ok, supervisor} ->
+        Enum.any?(Supervisor.which_children(supervisor), &(elem(&1, 0) == __MODULE__))
+
+      :error ->
+        false
+    end
+  end
+
   @doc "Points `config :joseph, :editor` at `socket` (or nowhere, for `nil`) until the test ends."
-  def configure(socket) do
+  def configure(socket, more \\ []) do
     before = Application.get_env(:joseph, :editor)
-    Application.put_env(:joseph, :editor, socket: socket)
+    Application.put_env(:joseph, :editor, [socket: socket] ++ more)
 
     ExUnit.Callbacks.on_exit(fn ->
+      # A test that logged a device out left the editor held shut.
+      Joseph.Editor.Guard.reset()
+
       if before,
         do: Application.put_env(:joseph, :editor, before),
         else: Application.delete_env(:joseph, :editor)
@@ -96,10 +136,29 @@ defmodule Joseph.EditorUpstream do
 
       true ->
         conn
-        |> put_resp_content_type("application/json")
+        |> put_resp_header("content-type", type(conn.request_path))
+        |> cached(conn.request_path)
         |> put_resp_header("x-from-editor", "yes")
-        |> put_resp_header("connection", "close")
+        |> put_resp_header("x-editor-hop", "1")
+        |> put_resp_header("connection", "close, x-editor-hop")
         |> send_resp(200, Jason.encode!(account))
     end
+  end
+
+  defp type(path) do
+    case Path.extname(path) do
+      ".html" -> "text/html; charset=utf-8"
+      ".svg" -> "image/svg+xml"
+      ".js" -> "text/javascript"
+      ".css" -> "text/css"
+      ".woff2" -> "font/woff2"
+      _ -> "application/json; charset=utf-8"
+    end
+  end
+
+  defp cached(conn, path) do
+    if String.contains?(path, "/static/"),
+      do: put_resp_header(conn, "cache-control", "public, max-age=3600"),
+      else: conn
   end
 end

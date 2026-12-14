@@ -22,16 +22,24 @@ defmodule Joseph.Editor do
     * that workspace is inside the workspaces location, the scratch
       location or the vault's `workspaces` folder (`roots/0`), or is a
       listed repository's own checkout, which the configuration names;
-    * every part of the path below that location (below the checkout, for
-      a listed repository kept elsewhere) is a real directory, not a link.
+    * every part of the path below that location is a real directory, not
+      a link. For a listed repository kept elsewhere that is the checkout
+      itself and everything below it.
 
   The check is made when a link is followed and again when the editor's
   page is asked for. It is a rule about what the links and the page open:
   the editor's terminal is a shell as the server's user and its file
   picker reads whatever that user can, so the login is what keeps others
   out. The editor opens the folder by name after the check, so a
-  directory swapped for a link later is not caught; only a process that
-  already runs as the server's user could do that.
+  directory swapped for a link later is not caught. The editor is another
+  program and takes a path, so no checked handle can be given to it. Only
+  a process that already runs as the server's user can make that swap
+  (the locations and everything in them belong to that user), and such a
+  process has no need of it.
+
+  A logout restarts the editor (`Joseph.Editor.Guard`), because the
+  editor keeps a terminal running after the browser that opened it has
+  gone.
   """
 
   import Ecto.Query
@@ -239,9 +247,11 @@ defmodule Joseph.Editor do
     end
   end
 
-  # The location itself is as the configuration names it, and may be a
+  # A location (`roots/0`) is as the configuration names it, and may be a
   # link. Everything below it, down to the folder, must be a directory
-  # and not a link.
+  # and not a link. A listed repository kept outside every location is
+  # its own root, and then the checkout itself must be a directory and
+  # not a link too: only what is above it is as the configuration names it.
   defp real_directories(root, folder) do
     below =
       folder
@@ -249,7 +259,9 @@ defmodule Joseph.Editor do
       |> String.split("/", trim: true)
       |> Enum.scan(root, &(&2 <> "/" <> &1))
 
-    with true <- File.dir?(root),
+    location? = root in Enum.map(roots(), &String.trim_trailing(&1, "/"))
+
+    with true <- if(location?, do: File.dir?(root), else: real_directory?(root)),
          true <- Enum.all?(below, &real_directory?/1) do
       :ok
     else
