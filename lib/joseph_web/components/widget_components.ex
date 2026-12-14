@@ -463,6 +463,71 @@ defmodule JosephWeb.WidgetComponents do
   # and figure as text, so a screen reader reads the bars as a list; the
   # tracks are drawn beside them and hidden from it, and the scale and the
   # references are said once in words.
+  # Every view is drawn, the default shown and the rest hidden; the
+  # WidgetTabs hook (assets/js/widget_tabs.js) switches between them in the
+  # browser, remembers the choice on the device, and shows it again after
+  # a patch puts back what is drawn here. Without the hook the default
+  # view is what shows.
+  def widget_node(%{node: %{"type" => "tabs"} = node} = assigns) do
+    tabs = Enum.with_index(node["tabs"] || [])
+    default = node["default"] || 0
+    widget = assigns.data[:widget]
+
+    path =
+      if widget, do: String.replace_prefix(assigns.id, "widget-#{widget}-", ""), else: assigns.id
+
+    assigns =
+      assign(assigns,
+        tabs: tabs,
+        default: if(default < length(tabs), do: default, else: 0),
+        title: widget && "widget-#{widget}-title",
+        store: "joseph:widget-tab:#{widget}:#{path}"
+      )
+
+    ~H"""
+    <div
+      id={@id}
+      class="widget-tabs min-w-0"
+      phx-hook="WidgetTabs"
+      data-default={@default}
+      data-store={@store}
+    >
+      <div
+        id={"#{@id}-list"}
+        role="tablist"
+        class="widget-tabs-list"
+        aria-label={@node["label"]}
+        aria-labelledby={!@node["label"] && @title}
+      >
+        <button
+          :for={{tab, i} <- @tabs}
+          id={"#{@id}-tab-#{i}"}
+          type="button"
+          role="tab"
+          class="widget-tab"
+          aria-selected={to_string(i == @default)}
+          aria-controls={"#{@id}-panel-#{i}"}
+          tabindex={if(i == @default, do: "0", else: "-1")}
+          data-label={tab["label"]}
+        >
+          {tab["label"]}
+        </button>
+      </div>
+      <div
+        :for={{tab, i} <- @tabs}
+        id={"#{@id}-panel-#{i}"}
+        role="tabpanel"
+        class="widget-tabs-panel"
+        aria-labelledby={"#{@id}-tab-#{i}"}
+        tabindex="0"
+        hidden={i != @default}
+      >
+        <.widget_node node={tab["body"]} data={@data} id={"#{@id}-#{i}"} />
+      </div>
+    </div>
+    """
+  end
+
   def widget_node(%{node: %{"type" => "bars"} = node} = assigns) do
     data = assigns.data
     items = resolve(node["items"], data)
