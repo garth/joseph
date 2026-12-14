@@ -104,6 +104,9 @@ defmodule JosephWeb.Layouts do
           <%!-- The widgets button, which opens the widgets over the page and
           carries a dot while one has changed since the user last looked. --%>
           <.live_component module={JosephWeb.WidgetsComponent} id="widgets-menu" />
+          <%!-- The workspaces button, which opens the list of workspaces
+          over the page. Below the sm width the menu opens it instead. --%>
+          <.live_component module={JosephWeb.WorkspacesComponent} id="workspaces-menu" />
           <%!-- The schedules link, with the next firing beside the clock. --%>
           <.live_component module={JosephWeb.NextScheduleComponent} id="next-schedule" />
           <.link
@@ -232,6 +235,20 @@ defmodule JosephWeb.Layouts do
               current={@page == :schedules}
               on_choose={close_menu()}
             />
+          </li>
+          <li>
+            <%!-- Opens the workspaces overlay, whose button the header
+            has no room for at this width. --%>
+            <button
+              type="button"
+              id="menu-workspaces"
+              aria-haspopup="dialog"
+              phx-click={close_menu() |> JS.push("open", target: "#workspaces-menu")}
+              class="app-menu-link w-full text-left"
+            >
+              <.icon name="hero-folder-open" class="size-5 shrink-0" />
+              <span>Workspaces</span>
+            </button>
           </li>
           <li>
             <.menu_link
