@@ -22,7 +22,10 @@ defmodule Joseph.Topics do
   `user_notified` records the user messages it `answers`, and files them
   under its own topics), from a reaction of Joseph's or from
   `Joseph.Topics.Backfill`, and, when nothing has filed it within
-  `grace/0`, from `settle/1`, which files it under `default/0`. The topic
+  `grace/0`, from `settle/1`, which files it under `default/0`. A reply to
+  one of Joseph's messages (`Joseph.Replies`) goes at once under the topics
+  that message has, as `reply`, the weakest source after `default`, so
+  any filing of Joseph's replaces them. The topic
   view a message was sent in never files it: Joseph's agent is told the
   topic only as a hint (`prepare/1`).
 
@@ -39,8 +42,8 @@ defmodule Joseph.Topics do
   takes no events, takes no topics either, and `rebuild/1` writes a
   conversation's rows again from its log. The events are `user_notified`
   (`topics`, `answers` and `topics_source`), `reacted_to_user` (`topics` and
-  `topics_source`) and `topics_set` (`files`, each with `seq`, `topics`
-  and `source`).
+  `topics_source`), `topics_set` (`files`, each with `seq`, `topics`
+  and `source`) and `input_queued` with `reply_to`.
 
   A task's topics are kept by name in `task_topics`, since a task can
   outlive the conversation that started it.
@@ -78,8 +81,10 @@ defmodule Joseph.Topics do
   @settle_window :timer.hours(1)
 
   # Nothing files as `classifier` or `view` any more, but older events of
-  # Joseph's carry them as `topics_source`, so they keep their rank.
-  @sources ~w(default classifier view joseph user)
+  # Joseph's carry them as `topics_source`, so they keep their rank. A
+  # reply takes the topics of the message it answers as `reply`, which any
+  # filing of Joseph's or the user's replaces.
+  @sources ~w(default reply classifier view joseph user)
 
   # How many colours topics are drawn in: `--topic-1` to `--topic-12` in
   # `assets/css/app.css`.
@@ -717,6 +722,20 @@ defmodule Joseph.Topics do
     :ok
   end
 
+  # A reply to a message of Joseph's goes under that message's topics as
+  # it sends, so it shows at once in the topic it was read in and is not
+  # settled under General. Topics that only a default gave it are not
+  # taken. Joseph's answer files it again, as `joseph`, which replaces them.
+  def project(%Event{type: "input_queued", sender: "user", session_id: id, seq: seq} = event) do
+    with %{message: original} <- Joseph.Replies.of(event),
+         tags when is_list(tags) <- Map.get(of_messages(id, [original]), original),
+         [_ | _] = names <- for(tag <- tags, tag.source != "default", do: tag.name) do
+      file(id, seq, names, "reply")
+    end
+
+    :ok
+  end
+
   def project(_event), do: :ok
 
   defp move_rows(id, seq, names) do
@@ -838,6 +857,7 @@ defmodule Joseph.Topics do
         where:
           e.session_id == ^session_id and
             e.type in [
+              "input_queued",
               "user_notified",
               "reacted_to_user",
               "topics_set",

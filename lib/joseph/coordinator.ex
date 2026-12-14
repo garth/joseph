@@ -16,6 +16,7 @@ defmodule Joseph.Coordinator do
 
   alias Joseph.Policy
   alias Joseph.Preferences
+  alias Joseph.Replies
   alias Joseph.Sessions
   alias Joseph.Sessions.Session
 
@@ -158,17 +159,27 @@ defmodule Joseph.Coordinator do
   attached to it (see `Joseph.Sessions.send_input/2`), and `:topic`, the
   name of the topic the user was reading when they sent it, which Joseph's
   agent is given as a hint and which files nothing
-  (`Joseph.Topics.prepare/1`).
+  (`Joseph.Topics.prepare/1`), and `:reply_to`, the seq of the message of
+  Joseph's the user replies to (`Joseph.Replies`). A seq that is not a
+  message of Joseph's in the conversation in use, as after a reset, is
+  dropped and the message goes as an ordinary one.
   """
   def send_message(body, meta \\ %{}) when is_binary(body) do
     with {:ok, session} <- ensure_started() do
+      reply =
+        case meta[:reply_to] && Replies.resolve(session.id, meta[:reply_to]) do
+          {:ok, reply} -> reply
+          _none -> nil
+        end
+
       Sessions.send_input(session.id, %{
         body: body,
         sender: "user",
         device: meta[:device],
         idempotency_key: meta[:idempotency_key],
         attachments: meta[:attachments],
-        topic: meta[:topic]
+        topic: meta[:topic],
+        reply_to: reply
       })
     end
   end
@@ -272,6 +283,13 @@ defmodule Joseph.Coordinator do
     open at once, so check which one this answers. The user chooses once for each message \
     and cannot change it afterwards. When you have acted on it, tell them with notify_user \
     what they need to read, such as the name of the task you started.
+
+    The user can also reply to one particular message of yours with its Reply button. \
+    Their message then begins with a <joseph-reply-to> line, which only the server writes. \
+    message_id is the seq that notify_user returned for the message they are replying to, \
+    and the text inside the line is how that message began. Read what they wrote as an \
+    answer to that message, which need not be your latest, and do not ask them which one \
+    they mean. The reply is filed under that message's topics until your answer files it.
 
     The user reads you on several projects at once, so the app marks each of your messages \
     with the colour of the project it is about. A project is a repository or a named \

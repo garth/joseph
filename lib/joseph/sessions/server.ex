@@ -729,6 +729,7 @@ defmodule Joseph.Sessions.Server do
           })
           |> Joseph.Attachments.payload(attrs)
           |> Joseph.Topics.payload(attrs)
+          |> Joseph.Replies.payload(attrs)
       })
 
     {input, %{state | next_input_seq: input.seq + 1}}

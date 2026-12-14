@@ -40,6 +40,7 @@ defmodule JosephWeb.DashboardLive do
   alias Joseph.Coordinator
   alias Joseph.Drafts
   alias Joseph.Reactions
+  alias Joseph.Replies
   alias Joseph.Sessions
   alias Joseph.Sessions.Session
   alias Joseph.Tasks
@@ -82,6 +83,9 @@ defmodule JosephWeb.DashboardLive do
       |> assign(:task_action_status, "")
       |> assign(:last_card_action, nil)
       |> assign(:task_motion, false)
+      # The message of Joseph's the next message replies to
+      # (`Joseph.Replies.resolve/2`), or nil.
+      |> assign(:reply_to, nil)
       |> stream_configure(:tasks, dom_id: &task_dom_id/1)
       |> stream(:messages, [])
       # The messages are read in handle_params, which knows the filter.
@@ -500,7 +504,13 @@ defmodule JosephWeb.DashboardLive do
               ]}
             >
               <.marker :if={message.who == :marker} id={id} message={message} />
-              <.bubble :if={message.who != :marker} id={id} message={message} />
+              <.bubble
+                :if={message.who != :marker}
+                id={id}
+                message={message}
+                reply={@coordinator != nil}
+                conversation={@coordinator && @coordinator.conversation}
+              />
             </div>
           </div>
 
@@ -552,6 +562,9 @@ defmodule JosephWeb.DashboardLive do
               placeholder="Message Joseph"
             >
               <.drafts drafts={@drafts} open?={@drafts_open?} to_delete={@draft_to_delete} />
+              <:above>
+                <.reply_line :if={@reply_to} reply={@reply_to} />
+              </:above>
               <:after_box>
                 <%!-- Read out when it changes, so a screen reader hears that a
                 draft was stashed and how many there are. --%>
@@ -909,6 +922,41 @@ defmodule JosephWeb.DashboardLive do
   # a phone. A draft is a button that takes it back; the browser sends the
   # request, because it has to say that the box is empty. Deleting takes
   # two presses, on a small button apart from the draft.
+  # The line above the message box while the next message is a reply:
+  # which message it answers, and a button that makes it an ordinary
+  # message again. Escape in the box does the same (the ReplyLine hook).
+  attr :reply, :map, required: true
+
+  defp reply_line(assigns) do
+    ~H"""
+    <div
+      id="message-reply"
+      phx-hook="ReplyLine"
+      data-cancel="message-reply-cancel"
+      class="flex min-w-0 basis-full items-center gap-1.5 pl-2 text-xs text-ink-muted"
+    >
+      <.icon name="hero-arrow-uturn-left-micro" class="size-3.5 shrink-0" />
+      <p id="message-reply-text" role="status" class="min-w-0 flex-1 truncate">
+        Replying to: <span class="text-ink">{Replies.snippet(@reply.quote)}</span>
+      </p>
+      <button
+        type="button"
+        id="message-reply-cancel"
+        phx-click={JS.push("cancel_reply") |> JS.focus(to: "#message-body")}
+        aria-label="Cancel reply"
+        title="Cancel reply (Esc)"
+        class={[
+          "grid size-6 shrink-0 cursor-pointer place-items-center rounded-full text-ink-muted transition",
+          "hover:bg-fill hover:text-ink focus-visible:outline-2 focus-visible:outline-primary",
+          "pointer-coarse:-my-2 pointer-coarse:size-10"
+        ]}
+      >
+        <.icon name="hero-x-mark-micro" class="size-3.5" />
+      </button>
+    </div>
+    """
+  end
+
   attr :drafts, :list, required: true
   attr :open?, :boolean, required: true
   attr :to_delete, :string, default: nil
@@ -1695,7 +1743,12 @@ defmodule JosephWeb.DashboardLive do
                %Topics.Topic{name: name} <- Topics.get(session.id, id),
                do: name
 
-        Coordinator.send_message(text, %{device: device, attachments: attachments, topic: topic})
+        Coordinator.send_message(text, %{
+          device: device,
+          attachments: attachments,
+          topic: topic,
+          reply_to: socket.assigns.reply_to && socket.assigns.reply_to.message
+        })
       end
 
       # The files are stored for the session the message goes to, which is
@@ -1718,10 +1771,33 @@ defmodule JosephWeb.DashboardLive do
           {:noreply,
            socket
            |> assign(:form, message_form())
+           |> assign(:reply_to, nil)
            |> push_event("composer:clear", %{})}
       end
     end
   end
+
+  # The Reply button on a message of Joseph's: the next message replies to
+  # it. Only a message of Joseph's in the conversation in use can be
+  # replied to.
+  def handle_event("reply", %{"seq" => seq}, socket) do
+    seq =
+      case seq do
+        seq when is_integer(seq) -> seq
+        seq when is_binary(seq) -> with {number, ""} <- Integer.parse(seq), do: number
+        _other -> nil
+      end
+
+    with %Session{id: id} <- socket.assigns.coordinator,
+         {:ok, reply} <- Replies.resolve(id, seq) do
+      {:noreply, assign(socket, :reply_to, reply)}
+    else
+      _ -> {:noreply, put_flash(socket, :error, "That message cannot be replied to.")}
+    end
+  end
+
+  def handle_event("cancel_reply", _params, socket),
+    do: {:noreply, assign(socket, :reply_to, nil)}
 
   # The buttons on a finished or archived task's card. The card is put
   # right here, with what the session broadcasts doing the same again
@@ -2010,6 +2086,7 @@ defmodule JosephWeb.DashboardLive do
       |> assign(:hidden_count, 0)
       |> assign(:topic, nil)
       |> assign(:unseen, %{})
+      |> assign(:reply_to, nil)
       |> load_coordinator()
       |> recolour_tasks()
 
