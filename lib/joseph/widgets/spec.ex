@@ -592,6 +592,12 @@ defmodule Joseph.Widgets.Spec do
       {key, :nodes}, acc ->
         node |> Map.get(key, []) |> List.wrap() |> Enum.reduce(acc, &line_bindings/2)
 
+      # Each tab's body is a node like any child.
+      {key, :tabs}, acc ->
+        for %{"body" => body} <- List.wrap(node[key]), reduce: acc do
+          acc -> line_bindings(body, acc)
+        end
+
       {key, {:line, max}}, acc ->
         case node[key] do
           %{"$value" => name} when is_binary(name) ->

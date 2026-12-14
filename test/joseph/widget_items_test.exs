@@ -285,5 +285,59 @@ defmodule Joseph.WidgetItemsTest do
 
       assert {:ok, _} = Widgets.set_data("nutrients-pace", %{"note" => "All on pace"})
     end
+
+    test "inside a tab, values bound to a line are held to it as anywhere else" do
+      image = %{
+        "type" => "image",
+        "source" => "radar.png",
+        "alt" => %{"$value" => "alt"},
+        "caption" => %{"$value" => "caption"}
+      }
+
+      spec = %{
+        "title" => "Nutrients off pace",
+        "data" => %{
+          "values" => %{
+            "off_pace" => "items",
+            "note" => "string",
+            "alt" => "string",
+            "caption" => "string"
+          }
+        },
+        "body" => %{
+          "type" => "tabs",
+          "tabs" => [
+            %{
+              "label" => "Today",
+              "body" => put_in(@pace["body"], ["empty"], %{"$value" => "note"})
+            },
+            %{"label" => "Radar", "body" => image}
+          ]
+        }
+      }
+
+      {:ok, _} = Widgets.create("nutrients-pace", spec)
+
+      for {name, value} <- [
+            {"note", "On pace\nall day"},
+            {"note", String.duplicate("a", 121)},
+            {"alt", "​​"},
+            {"alt", "one\ntwo"},
+            {"caption", String.duplicate("a", 300)}
+          ] do
+        assert {:error, {:invalid_data, [%{path: path}]}} =
+                 Widgets.set_data("nutrients-pace", %{name => value}),
+               "#{name}: #{inspect(value)}"
+
+        assert path == "/values/" <> name
+      end
+
+      assert {:ok, _} =
+               Widgets.set_data("nutrients-pace", %{
+                 "note" => "All on pace",
+                 "alt" => "Rain radar",
+                 "caption" => "Now"
+               })
+    end
   end
 end

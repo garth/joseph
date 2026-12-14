@@ -111,6 +111,67 @@ defmodule Joseph.WidgetTabsTest do
              ["/body/tabs/0/body/type"]
   end
 
+  describe "a value bound to a line inside a tab" do
+    # An image's alt and caption and a bars node's empty, each in the body
+    # of the second tab, are held to their line as they are anywhere else.
+    @image %{
+      "type" => "image",
+      "source" => "radar.png",
+      "alt" => %{"$value" => "alt"},
+      "caption" => %{"$value" => "caption"}
+    }
+
+    defp bound_spec do
+      %{
+        "title" => "Rain",
+        "data" => %{
+          "values" => %{
+            "alt" => "string",
+            "caption" => "string",
+            "empty" => "string",
+            "off_pace" => "items"
+          }
+        },
+        "body" =>
+          tabs([
+            %{"label" => "List", "body" => %{@today | "empty" => %{"$value" => "empty"}}},
+            %{"label" => "Radar", "body" => %{"type" => "stack", "children" => [@image]}}
+          ])
+      }
+    end
+
+    test "is found, for alt, caption and empty" do
+      assert {:ok, spec} = Spec.validate(bound_spec())
+
+      assert Spec.line_bindings(spec) == %{
+               "alt" => {200, "alt"},
+               "caption" => {200, "caption"},
+               "empty" => {120, "empty"}
+             }
+    end
+
+    test "is refused when it is not a line, or too long, or a blank alt" do
+      {:ok, spec} = Spec.validate(bound_spec())
+
+      assert [%{path: "/values/alt"}] = Spec.check_bound_lines(%{"alt" => "​​"}, spec)
+      assert [%{path: "/values/alt"}] = Spec.check_bound_lines(%{"alt" => "one\ntwo"}, spec)
+
+      assert [%{path: "/values/caption"}] =
+               Spec.check_bound_lines(%{"caption" => String.duplicate("a", 201)}, spec)
+
+      assert [%{path: "/values/empty"}] =
+               Spec.check_bound_lines(%{"empty" => "Everything's\non pace"}, spec)
+
+      assert [%{path: "/values/empty"}] =
+               Spec.check_bound_lines(%{"empty" => String.duplicate("a", 121)}, spec)
+
+      assert Spec.check_bound_lines(
+               %{"alt" => "Rain radar", "caption" => "Now", "empty" => "All on pace"},
+               spec
+             ) == []
+    end
+  end
+
   test "default names one of the tabs" do
     assert {:ok, _} = Spec.validate(spec(tabs(two(), %{"default" => 0})))
 
