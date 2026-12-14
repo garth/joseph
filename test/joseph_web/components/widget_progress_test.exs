@@ -47,6 +47,20 @@ defmodule JosephWeb.WidgetProgressTest do
 
   defp count(html, selector), do: html |> LazyHTML.query(selector) |> Enum.count()
 
+  test "show amount: the figure is the value alone, the meter still says the max" do
+    node = Map.put(@calories, "show", "amount")
+    html = draw(node, %{"eaten" => 1785, "target" => 1830, "standard" => 2424})
+    plain = eaten(1785)
+
+    assert text(html, "#w-figure") == "1,785 kcal"
+    assert text(plain, "#w-figure") == "1,785 of 2,424 kcal"
+    assert [valuetext] = attr(html, "#w-bar", "aria-valuetext")
+    assert valuetext =~ "1,785 of 2,424 kcal"
+    assert attr(html, "#w-bar", "aria-valuemax") == ["2424"]
+    assert sections(html) == sections(plain)
+    assert count(html, ".widget-tick") == 2
+  end
+
   test "under target: one green section, the marks with labels, and how far under" do
     html = eaten(1785)
 

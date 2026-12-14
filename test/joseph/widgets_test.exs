@@ -111,7 +111,7 @@ defmodule Joseph.WidgetsTest do
                Spec.node_types()
 
       assert schema["$defs"]["progress"]["properties"]["show"] == %{
-               "enum" => ["value", "percent", "remaining"]
+               "enum" => ["value", "percent", "remaining", "amount"]
              }
 
       assert schema["$defs"]["stat"]["additionalProperties"] == false
