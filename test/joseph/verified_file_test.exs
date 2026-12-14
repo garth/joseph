@@ -129,4 +129,73 @@ defmodule Joseph.VerifiedFileTest do
                VerifiedFile.read_whole(base, ["sub", "data.json"], 10, backup: true)
     end
   end
+
+  describe "a helper the opener lets go" do
+    # A helper's process ID is its own only until it exits: then the
+    # runtime reaps it, and the ID may go to another process before the
+    # exit status arrives. So no signal goes to one whose exit has been
+    # seen. The calls to `System.cmd/3` the test's own process makes are
+    # traced, which is where `kill/1` signals from; a process cannot
+    # trace itself, so another passes the trace on.
+    setup do
+      test = self()
+
+      tracer =
+        spawn_link(fn ->
+          receive_and_pass = fn again ->
+            receive do
+              message ->
+                send(test, message)
+                again.(again)
+            end
+          end
+
+          receive_and_pass.(receive_and_pass)
+        end)
+
+      :erlang.trace(self(), true, [:call, {:tracer, tracer}])
+      :erlang.trace_pattern({System, :cmd, 3}, true, [:local])
+
+      on_exit(fn -> :erlang.trace_pattern({System, :cmd, 3}, false, [:local]) end)
+      :ok
+    end
+
+    defp start(command) do
+      sh = System.find_executable("sh")
+      port = Port.open({:spawn_executable, sh}, [:binary, :exit_status, args: ["-c", command]])
+      {:os_pid, os_pid} = Port.info(port, :os_pid)
+      %{port: port, os_pid: os_pid}
+    end
+
+    # Trace messages come a little after the call.
+    defp signalled? do
+      receive do
+        {:trace, _pid, :call, {System, :cmd, ["kill" | _]}} -> true
+      after
+        500 -> false
+      end
+    end
+
+    test "is not signalled once it has exited" do
+      helper = start("exit 0")
+
+      # Its exit status is waiting, unread, as it would be in the opener.
+      Process.sleep(200)
+      assert {:messages, messages} = Process.info(self(), :messages)
+      assert Enum.any?(messages, &match?({_port, {:exit_status, 0}}, &1))
+
+      assert :ok = VerifiedFile.Opener.kill(helper)
+      refute signalled?()
+      assert Port.info(helper.port) == nil
+    end
+
+    test "is killed while it runs" do
+      helper = start("exec sleep 30")
+      assert File.exists?("/proc/#{helper.os_pid}")
+
+      assert :ok = VerifiedFile.Opener.kill(helper)
+      assert signalled?()
+      assert eventually(fn -> not File.exists?("/proc/#{helper.os_pid}") end)
+    end
+  end
 end

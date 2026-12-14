@@ -412,16 +412,13 @@ defmodule Joseph.VerifiedFile do
     end
   end
 
+  # Under `timeout` the helper ends of itself; without it, it is killed,
+  # unless it has exited already (`Joseph.VerifiedFile.Opener.kill/1`).
   defp stop_helper(port, killer) do
-    if killer == :unguarded do
-      # Still open, the helper has not been reaped, so its ID is its own.
-      case Port.info(port, :os_pid) do
-        {:os_pid, os_pid} -> System.cmd("kill", ["-KILL", Integer.to_string(os_pid)])
-        _ -> :ok
-      end
+    case {killer, Port.info(port, :os_pid)} do
+      {:unguarded, {:os_pid, os_pid}} -> __MODULE__.Opener.kill(%{port: port, os_pid: os_pid})
+      _ -> Port.close(port)
     end
-
-    Port.close(port)
   rescue
     _error -> :ok
   end
