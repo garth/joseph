@@ -68,6 +68,7 @@ defmodule JosephWeb.Router do
         JosephWeb.UsageComponent,
         JosephWeb.DictationHook,
         JosephWeb.WidgetsComponent,
+        JosephWeb.WorkspacesComponent,
         JosephWeb.NextScheduleComponent,
         JosephWeb.ServerStatusComponent
       ] do
