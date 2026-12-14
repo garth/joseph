@@ -163,18 +163,6 @@ defmodule Joseph.Workspaces.Git do
   end
 
   @doc """
-  The address of `remote`, as something a clone made anywhere can use: a
-  path that is relative to `dir` is made absolute.
-  """
-  def remote_url(dir, remote) do
-    with {:ok, url} <- output(dir, ["remote", "get-url", remote]) do
-      url = String.trim(url)
-      local? = not String.contains?(url, ":") and Path.type(url) == :relative
-      {:ok, if(local?, do: Path.expand(url, dir), else: url)}
-    end
-  end
-
-  @doc """
   Fetches from `remote`. This talks to the network, so it is given up
   after `config :joseph, :git_timeout` milliseconds (a minute by default).
   """
@@ -216,9 +204,20 @@ defmodule Joseph.Workspaces.Git do
     end
   end
 
-  @doc "How many commits `branch` has that `upstream` lacks."
-  def ahead(dir, branch, upstream) do
-    with {:ok, count} <- output(dir, ["rev-list", "--count", "#{upstream}..#{branch}"]) do
+  @doc """
+  How many commits `revs` have that `remote`'s `branch` lacks, as this
+  machine last saw the remote (nothing is fetched). With no such remote
+  branch, or no remote, it counts the commits that no remote has.
+
+  Unlike `unsaved/2`, a commit counts even when another local branch has
+  it: in a checkout that holds every task branch, one of them can contain
+  a commit that is still missing from the remote's default branch.
+  """
+  def lacking(dir, revs, remote, branch) do
+    upstream = remote && "refs/remotes/#{remote}/#{branch}"
+    exclude = if upstream && ref_exists?(dir, upstream), do: [upstream], else: ["--remotes"]
+
+    with {:ok, count} <- output(dir, ["rev-list", "--count" | revs] ++ ["--not" | exclude]) do
       {:ok, count |> String.trim() |> String.to_integer()}
     end
   end
@@ -233,25 +232,6 @@ defmodule Joseph.Workspaces.Git do
   that is not committed.
   """
   def fast_forward(dir, ref), do: run(dir, ["merge", "--quiet", "--ff-only", ref])
-
-  @doc """
-  Clones `url` into `path`, which must not exist or must be empty. Objects
-  that `reference` already has are copied from it, not downloaded, and
-  the clone does not depend on it afterwards. A committer's name and
-  address that are set in `reference` alone are carried over.
-  """
-  def clone(url, path, reference) do
-    args = ["clone", "--quiet", "--reference-if-able", reference, "--dissociate", url, path]
-
-    with :ok <- run(Path.dirname(path), args) do
-      for key <- ["user.name", "user.email"],
-          {:ok, value} <- [output(reference, ["config", "--local", "--get", key])] do
-        run(path, ["config", key, String.trim(value)])
-      end
-
-      :ok
-    end
-  end
 
   @doc """
   Removes the worktree at `path` and leaves its branch. Git refuses when
@@ -283,6 +263,37 @@ defmodule Joseph.Workspaces.Git do
 
       {:error, _} ->
         true
+    end
+  end
+
+  @doc """
+  Moves the worktree at `from` to `to`, which must not exist, with
+  `git worktree move` run in `dir`, the repository it belongs to. Git
+  refuses a locked worktree and one with submodules.
+  """
+  def move_worktree(dir, from, to), do: run(dir, ["worktree", "move", from, to])
+
+  @doc """
+  The worktrees on git's list for the repository in `dir`, the main one
+  included, each as `%{path: path, prunable: boolean}`. `{:error, {:git,
+  output}}` when the list cannot be read.
+  """
+  def worktrees(dir) do
+    with {:ok, listing} <- output(dir, ["worktree", "list", "--porcelain"]) do
+      {:ok,
+       listing
+       |> String.split(~r/\n\n+/, trim: true)
+       |> Enum.flat_map(fn block ->
+         lines = String.split(block, "\n", trim: true)
+
+         case lines do
+           ["worktree " <> path | rest] ->
+             [%{path: path, prunable: Enum.any?(rest, &String.starts_with?(&1, "prunable"))}]
+
+           _ ->
+             []
+         end
+       end)}
     end
   end
 

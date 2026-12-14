@@ -43,6 +43,8 @@ defmodule Joseph.Workspaces.OverviewTest do
   end
 
   test "lists every workspace row not yet removed, with its task", %{root: root} do
+    # The direct-lane row here is one from before the direct lane worked in
+    # the listed checkout, at a clone of its own, which is listed apart.
     worktree =
       insert!(
         type: "repo",
@@ -99,6 +101,32 @@ defmodule Joseph.Workspaces.OverviewTest do
 
     assert %{kind: :named, name: "research/espresso", task: nil} = entries["ws-" <> named.id]
     assert %{kind: :scratch, name: "Scratch work"} = entries["ws-" <> scratch.id]
+  end
+
+  test "the direct lane is the repository's own entry, listed and measured once",
+       %{root: root} do
+    site = Path.join(root, "site")
+
+    direct =
+      insert!(type: "repo", repo: "site", lane: "direct", branch: "main", path: site)
+
+    create_session(%{name: "First", workspace_id: direct.id})
+    later = create_session(%{name: "Second", workspace_id: direct.id})
+
+    entries = Overview.list()
+    refute Enum.any?(entries, &(&1.id == "ws-" <> direct.id))
+    assert [_one] = Enum.filter(entries, &(&1.path == site))
+
+    paths = Enum.map(entries, & &1.path)
+    assert paths == Enum.uniq(paths)
+
+    assert %{kind: :repo, lane: "direct", branch: "main", mode: "direct", tasks: 2} =
+             entry = by_id(entries)["repo-site"]
+
+    assert entry.task.id == later.id
+
+    # A repository whose direct lane has not been used has none of that.
+    assert %{lane: nil, branch: nil, task: nil, tasks: 0} = by_id(entries)["repo-app"]
   end
 
   test "a none workspace is listed by its task's private folder while that is there" do

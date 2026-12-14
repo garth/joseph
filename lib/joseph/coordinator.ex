@@ -885,8 +885,8 @@ defmodule Joseph.Coordinator do
     lanes:
     - The branch lane gives the task a branch of its own, cut from the remote's default \
     branch as it is when the task starts. #{branch_rule}
-    - The direct lane puts the task on the repository's default branch itself, in a checkout \
-    the server keeps for that. One task works there at a time: a second request is treated \
+    - The direct lane puts the task on the repository's default branch itself, in the \
+    repository's own checkout, the one the server lists. One task works there at a time: a second request is treated \
     like any request for a busy workspace, so it is joined, queued or comes back as ask. \
     Before the task starts, the server fetches and brings the checkout up to date with the \
     remote. #{direct_rule} This lane suits work where each piece builds on the last and \
@@ -911,8 +911,8 @@ defmodule Joseph.Coordinator do
     A task on the direct lane can fail as it starts, with a report that the checkout is not \
     as a finished task leaves it: files that are not committed, commits that are not pushed, \
     or another branch checked out. Nothing was changed. What is there may be the only copy \
-    of an earlier task's work, so tell the user what the report says was found and where, \
-    and ask what to do with it before you start the work again.
+    of an earlier task's work or of the user's own, so tell the user what the report says \
+    was found and where, and ask what to do with it before you start the work again.
 
     list_tasks, get_task and a task_completed report give a task's pull request as pr_url, \
     which is null when it has none, as it always is on the direct lane. When a task with a \

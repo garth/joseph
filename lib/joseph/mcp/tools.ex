@@ -1305,11 +1305,14 @@ defmodule Joseph.MCP.Tools do
         ],
         else: []
 
-    "The task is not completed, because #{path} holds work that exists nowhere else:\n" <>
+    remote = details[:remote] || "origin"
+
+    "The task is not completed, because #{path} holds work that the remote's #{branch} " <>
+      "does not have:\n" <>
       Enum.join(uncommitted ++ unpushed, "\n") <>
       "\n\nCommit everything that belongs to the task on #{branch}, delete or ignore " <>
-      "what does not, and push it with git push origin #{branch}. If the push is " <>
-      "rejected because the remote has moved on, run git pull --rebase origin #{branch}, " <>
+      "what does not, and push it with git push #{remote} #{branch}. If the push is " <>
+      "rejected because the remote has moved on, run git pull --rebase #{remote} #{branch}, " <>
       "settle any conflict, and push again. Do not force a push, and do not make a " <>
       "branch or a pull request for this work. Then call complete_task again.\n\n" <>
       "If the work cannot be committed and pushed at all, call complete_task again " <>

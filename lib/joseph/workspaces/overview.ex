@@ -8,20 +8,27 @@ defmodule Joseph.Workspaces.Overview do
 
     * the repositories listed under `config :joseph, :repos`
       (`Joseph.Workspaces.repos/1`), each the listed checkout, with its git
-      mode;
+      mode. The direct lane works in the listed checkout itself, so its
+      row is not an entry of its own: the repository's entry carries its
+      lane, branch and tasks, and the directory is listed (and measured)
+      once;
     * the `workspaces` table, every row whose directory the server has
       not removed (`Joseph.Workspaces.list/0`): task branch worktrees,
-      direct-lane clones, named workspaces, scratch areas, and the private
-      directory of a task with workspace `none` while that directory is
-      there. A row kept after its task was archived, for the grace period,
-      is among them.
+      named workspaces, scratch areas, and the private directory of a
+      task with workspace `none` while that directory is there. A row kept
+      after its task was archived, for the grace period, is among them. A
+      direct-lane row that still points at Joseph's old clone, from before
+      the direct lane used the listed checkout, is listed on its own until
+      it is pointed at the listed checkout
+      (`Joseph.Workspaces.repoint_direct/2`).
 
   Each entry is a map with:
 
     * `:id`, unique among the entries and safe in a DOM id;
     * `:kind`, one of `:repo` (a listed repository), `:worktree` (a
-      `repo` workspace on the branch lane), `:clone` (a `repo` workspace on
-      the direct lane), `:named`, `:scratch` and `:none`;
+      `repo` workspace on the branch lane), `:clone` (Joseph's old clone
+      for the direct lane, until its row is pointed at the listed
+      checkout), `:named`, `:scratch` and `:none`;
     * `:name`, `:path`, and for git kinds `:repo`, `:mode` (the
       repository's git mode), `:default_lane` (the lane a request that
       names none gets: `branch` for `mixed` and `branch`, `direct` for
@@ -46,9 +53,20 @@ defmodule Joseph.Workspaces.Overview do
   def list do
     rows = Workspaces.list()
     tasks = tasks_by_workspace(Enum.map(rows, & &1.id))
-    entries = repo_entries() ++ Enum.flat_map(rows, &row_entry(&1, Map.get(tasks, &1.id, [])))
+    {direct, rows} = Enum.split_with(rows, &in_listed_checkout?/1)
+    direct = Map.new(direct, &{&1.repo, {&1, Map.get(tasks, &1.id, [])}})
+
+    entries =
+      repo_entries(direct) ++ Enum.flat_map(rows, &row_entry(&1, Map.get(tasks, &1.id, [])))
+
     sort(entries, :type)
   end
+
+  # A direct-lane row whose path is its repository's listed checkout.
+  defp in_listed_checkout?(%Workspace{type: "repo", lane: "direct", repo: repo, path: path}),
+    do: Workspaces.same_path?(path, Workspaces.repo_path(repo))
+
+  defp in_listed_checkout?(_row), do: false
 
   @doc """
   Sorts entries: `:type` by kind and then name, or `:size` largest first
@@ -75,17 +93,23 @@ defmodule Joseph.Workspaces.Overview do
   def default_lane("direct"), do: "direct"
   def default_lane(_mode), do: "branch"
 
-  defp repo_entries do
+  defp repo_entries(direct) do
     for %{name: name, mode: mode} <- Workspaces.repos() do
-      entry(%{
-        id: "repo-" <> slug(name),
-        kind: :repo,
-        name: name,
-        path: Workspaces.repo_path(name),
-        repo: name,
-        mode: mode,
-        default_lane: default_lane(mode)
-      })
+      entry =
+        entry(%{
+          id: "repo-" <> slug(name),
+          kind: :repo,
+          name: name,
+          path: Workspaces.repo_path(name),
+          repo: name,
+          mode: mode,
+          default_lane: default_lane(mode)
+        })
+
+      case direct[name] do
+        {row, sessions} -> with_tasks(%{entry | lane: "direct", branch: row.branch}, sessions)
+        nil -> entry
+      end
     end
   end
 
