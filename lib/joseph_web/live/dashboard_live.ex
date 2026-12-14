@@ -83,6 +83,7 @@ defmodule JosephWeb.DashboardLive do
       |> assign(:task_action_status, "")
       |> assign(:last_card_action, nil)
       |> assign(:task_motion, false)
+      |> assign(:message_motion, false)
       # The message of Joseph's the next message replies to
       # (`Joseph.Replies.resolve/2`), or nil.
       |> assign(:reply_to, nil)
@@ -432,6 +433,7 @@ defmodule JosephWeb.DashboardLive do
             id="messages"
             phx-update="stream"
             phx-hook="ScrollBottom"
+            data-motion={if(@message_motion, do: "on", else: "off")}
             data-jump="messages-jump"
             data-filter={view_key(assigns)}
             aria-label={messages_label(view(assigns))}
@@ -440,6 +442,7 @@ defmodule JosephWeb.DashboardLive do
           >
             <div
               id="messages-empty"
+              data-motion-skip
               class="hidden h-full flex-col items-center justify-center text-center text-sm only:flex"
             >
               <%= cond do %>
@@ -2145,6 +2148,7 @@ defmodule JosephWeb.DashboardLive do
   # the middle, which a stream cannot give it, so the conversation is read
   # again.
   defp redraw(socket, message) do
+    socket = assign(socket, :message_motion, true)
     view = view(socket.assigns)
     shown_ids = socket.assigns.shown_ids
     now? = shown?(message, view, socket.assigns.pinned)
@@ -2180,6 +2184,7 @@ defmodule JosephWeb.DashboardLive do
   # Joseph files it. In a topic view a message that is not shown is unseen:
   # it puts a dot on the topic button, and in the list on its topics.
   defp add_message(socket, message) do
+    socket = assign(socket, :message_motion, true)
     view = view(socket.assigns)
 
     socket =
@@ -2622,10 +2627,17 @@ defmodule JosephWeb.DashboardLive do
     |> JS.pop_focus()
   end
 
+  # Reads Joseph's session and, unless told not to, the conversation
+  # afresh, which the browser does not animate (`data-motion` on
+  # `#messages`, which `add_message/2` and `redraw/2` turn on for a live
+  # change).
   defp load_coordinator(socket, reset_messages? \\ true) do
     coordinator = Sessions.coordinator()
 
     socket = assign(socket, :coordinator, coordinator)
+
+    socket =
+      if reset_messages?, do: assign(socket, :message_motion, false), else: socket
 
     cond do
       not reset_messages? ->
