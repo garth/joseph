@@ -112,7 +112,7 @@ defmodule Joseph.Sessions do
   named workspace, whatever the case. `newer_than: session` keeps the
   sessions that the order given lists before it, so that counting them
   says where it stands. `order: :newest` lists
-  the newest first, and `order: :grouped` the active ones, then the paused, the queued, the
+  the newest first, and `order: :grouped` the queued ones, then the active, the paused, the
   finished and the archived (see `group/1`), each group newest first. `groups:` keeps the sessions of
   the groups given. `:limit` and `:offset` take one page of the list, which
   the database cuts out, so a long list is never read whole.
@@ -139,7 +139,7 @@ defmodule Joseph.Sessions do
     Repo.all(query)
   end
 
-  @groups [:active, :paused, :queued, :finished, :archived]
+  @groups [:queued, :active, :paused, :finished, :archived]
 
   @doc """
   The groups the task list is divided into, in the order it lists them.
@@ -149,10 +149,10 @@ defmodule Joseph.Sessions do
   @doc """
   The group a session is in when the list is grouped by status:
 
+    * `:queued`, waiting for a place to start
     * `:active`, starting or running
     * `:paused`, waiting for input, idle, or with an `attention` set: it
       waits for someone
-    * `:queued`, waiting for a place to start
     * `:finished`, completed, failed or cancelled
     * `:archived`, archived: the last group
   """
@@ -163,10 +163,10 @@ defmodule Joseph.Sessions do
 
   defp group_rank("archived", _attention?), do: 4
   defp group_rank(status, _attention?) when status in ~w(completed failed cancelled), do: 3
-  defp group_rank(status, _attention?) when status in ~w(waiting_input idle), do: 1
-  defp group_rank(_status, true), do: 1
-  defp group_rank("queued", _attention?), do: 2
-  defp group_rank(_status, _attention?), do: 0
+  defp group_rank(status, _attention?) when status in ~w(waiting_input idle), do: 2
+  defp group_rank(_status, true), do: 2
+  defp group_rank("queued", _attention?), do: 0
+  defp group_rank(_status, _attention?), do: 1
 
   # The same ranking in SQL, for ordering a list of any length. Keep it in
   # step with `group_rank/2`.
@@ -174,7 +174,7 @@ defmodule Joseph.Sessions do
     dynamic(
       [s],
       fragment(
-        "CASE WHEN ? = 'archived' THEN 4 WHEN ? IN ('completed','failed','cancelled') THEN 3 WHEN ? IN ('waiting_input','idle') OR ? IS NOT NULL THEN 1 WHEN ? = 'queued' THEN 2 ELSE 0 END",
+        "CASE WHEN ? = 'archived' THEN 4 WHEN ? IN ('completed','failed','cancelled') THEN 3 WHEN ? IN ('waiting_input','idle') OR ? IS NOT NULL THEN 2 WHEN ? = 'queued' THEN 0 ELSE 1 END",
         s.status,
         s.status,
         s.status,
