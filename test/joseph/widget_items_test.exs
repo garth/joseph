@@ -246,5 +246,98 @@ defmodule Joseph.WidgetItemsTest do
                  ])
                )
     end
+
+    test "a list in data.json holding a secret is left out and named, never quoted",
+         %{dir: dir} do
+      {:ok, _} = Widgets.create("nutrients-pace", @pace)
+
+      for item <- [
+            %{"label" => "password: hunter2", "value" => 1},
+            %{"label" => "Protein", "value" => 1, "note" => "token = abc123def456"}
+          ] do
+        File.write!(
+          Path.join(dir, "nutrients-pace/data.json"),
+          Jason.encode!(%{"values" => %{"off_pace" => [item], "note" => "ok"}})
+        )
+
+        {:ok, widget} = Widgets.get("nutrients-pace")
+        assert widget.values == %{"note" => "ok"}
+        assert [%{path: "data.json/values/off_pace", message: message}] = widget.problems
+        refute message =~ "hunter2"
+        refute message =~ "abc123"
+      end
+    end
+
+    test "a value bound to the empty text is held to its line, in words for any node" do
+      spec = put_in(@pace, ["body", "empty"], %{"$value" => "note"})
+      {:ok, _} = Widgets.create("nutrients-pace", spec)
+
+      assert {:error, {:invalid_data, [%{path: "/values/note", message: long}]}} =
+               Widgets.set_data("nutrients-pace", %{"note" => String.duplicate("a", 121)})
+
+      assert {:error, {:invalid_data, [%{path: "/values/note", message: broken}]}} =
+               Widgets.set_data("nutrients-pace", %{"note" => "On pace\nall day"})
+
+      assert long =~ "empty" and long =~ "120 characters"
+      assert broken =~ "empty" and broken =~ "line breaks"
+      refute long =~ "image"
+      refute broken =~ "image"
+
+      assert {:ok, _} = Widgets.set_data("nutrients-pace", %{"note" => "All on pace"})
+    end
+
+    test "inside a tab, values bound to a line are held to it as anywhere else" do
+      image = %{
+        "type" => "image",
+        "source" => "radar.png",
+        "alt" => %{"$value" => "alt"},
+        "caption" => %{"$value" => "caption"}
+      }
+
+      spec = %{
+        "title" => "Nutrients off pace",
+        "data" => %{
+          "values" => %{
+            "off_pace" => "items",
+            "note" => "string",
+            "alt" => "string",
+            "caption" => "string"
+          }
+        },
+        "body" => %{
+          "type" => "tabs",
+          "tabs" => [
+            %{
+              "label" => "Today",
+              "body" => put_in(@pace["body"], ["empty"], %{"$value" => "note"})
+            },
+            %{"label" => "Radar", "body" => image}
+          ]
+        }
+      }
+
+      {:ok, _} = Widgets.create("nutrients-pace", spec)
+
+      for {name, value} <- [
+            {"note", "On pace\nall day"},
+            {"note", String.duplicate("a", 121)},
+            {"alt", "​​"},
+            {"alt", "one\ntwo"},
+            {"caption", String.duplicate("a", 300)}
+          ] do
+        assert {:error, {:invalid_data, [%{path: path}]}} =
+                 Widgets.set_data("nutrients-pace", %{name => value}),
+               "#{name}: #{inspect(value)}"
+
+        assert path == "/values/" <> name
+      end
+
+      assert {:ok, _} =
+               Widgets.set_data("nutrients-pace", %{
+                 "note" => "All on pace",
+                 "alt" => "Rain radar",
+                 "caption" => "Now"
+               })
+    end
   end
 end

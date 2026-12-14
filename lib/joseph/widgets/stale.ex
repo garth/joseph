@@ -23,7 +23,9 @@ defmodule Joseph.Widgets.Stale do
 
   `check/1` does the work. The process here runs it every
   `config :joseph, :widget_stale_check` milliseconds (a minute; `nil`,
-  as in tests, leaves the process out).
+  as in tests, leaves the process out), and first writes `WIDGETS.md`
+  again if an earlier write had to leave widgets as they were in it
+  (`Joseph.Widgets.retry_index/0`).
   """
 
   use GenServer
@@ -52,6 +54,12 @@ defmodule Joseph.Widgets.Stale do
 
   @impl true
   def handle_info(:check, every) do
+    try do
+      Widgets.retry_index()
+    rescue
+      error -> Logger.error("Writing the widgets' index failed: #{Exception.message(error)}")
+    end
+
     try do
       check()
     rescue

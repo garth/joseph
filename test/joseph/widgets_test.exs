@@ -118,6 +118,40 @@ defmodule Joseph.WidgetsTest do
       assert Jason.encode!(schema)
     end
 
+    test "the JSON Schema and the checks agree on null data, line breaks and Markdown" do
+      schema = Spec.json_schema()
+
+      # data.values and data.series are objects when given: null too is refused.
+      assert schema["properties"]["data"]["properties"]["values"]["type"] == "object"
+
+      for key <- ["values", "series"] do
+        spec = put_in(@calories, ["data", key], nil)
+        assert {:error, problems} = Spec.validate(spec)
+        assert "/data/#{key}" in Enum.map(problems, & &1.path)
+      end
+
+      # A line of text takes no line break, in the schema as in the checks.
+      # (JSON Schema writes \uXXXX where PCRE wants \x{XXXX}.)
+      pattern =
+        schema["properties"]["title"]["pattern"]
+        |> String.replace(~r/\\u([0-9A-F]{4})/, "\\x{\\1}")
+        |> Regex.compile!("u")
+
+      assert Regex.match?(pattern, "Calories today")
+      refute Regex.match?(pattern, "Calories\ntoday")
+      assert {:error, [%{path: "/title"}]} = Spec.validate(%{@calories | "title" => "a\nb"})
+
+      # Markdown is counted in characters, as maxLength counts them.
+      max =
+        schema["$defs"]["markdown"]["properties"]["text"]["anyOf"] |> hd() |> Map.get("maxLength")
+
+      assert max == Spec.max_markdown()
+      accented = String.duplicate("é", max)
+      assert byte_size(accented) > max
+      assert Spec.literal?(accented, "markdown")
+      refute Spec.literal?(accented <> "é", "markdown")
+    end
+
     test "every example the tool gives passes the checks" do
       {:ok, %{examples: examples}} = Joseph.MCP.WidgetTools.run(nil, "widget_schema", %{})
 
@@ -173,6 +207,52 @@ defmodule Joseph.WidgetsTest do
                Widgets.set_data("calories-today", %{"eaten" => 1})
     end
 
+    test "update repairs a widget whose spec fails the checks, as the refusal says", %{dir: dir} do
+      {:ok, _} = Widgets.create("calories-today", @calories, notes: "From the app.", by: "joseph")
+      {:ok, _} = Widgets.set_data("calories-today", %{"eaten" => 1840, "target" => 2300})
+      path = Path.join(dir, "calories-today/widget.md")
+
+      break = fn ->
+        File.write!(path, String.replace(File.read!(path), "\"progress\"", "\"script\""))
+      end
+
+      break.()
+
+      # What the front matter says is still read, so its identity holds.
+      assert {:ok, %Widget{spec: nil, version: 1, notes: "From the app."} = broken} =
+               Widgets.get("calories-today")
+
+      assert {:error, {:conflict, 1}} = Widgets.update("calories-today", @calories, version: 4)
+
+      assert {:ok, %Widget{version: 2, notes: "From the app.", requested_by: "joseph"}} =
+               Widgets.update("calories-today", @calories,
+                 version: 1,
+                 identity: Widgets.identity(broken)
+               )
+
+      assert {:ok, %Widget{version: 2, values: %{"eaten" => 1840, "target" => 2300}}} =
+               Widgets.get("calories-today")
+
+      # A repair that would lose a value data.json holds needs drop_data.
+      break.()
+
+      smaller =
+        @calories
+        |> put_in(["data", "values"], %{"eaten" => "number"})
+        |> put_in(["body", "max"], 2300)
+
+      assert {:error, {:drops_data, ["target"]}} = Widgets.update("calories-today", smaller)
+      assert File.read!(Path.join(dir, "calories-today/data.json")) =~ "2300"
+
+      assert {:ok, %Widget{version: 3}} =
+               Widgets.update("calories-today", smaller, drop_data: true)
+
+      assert {:ok, %Widget{values: %{"eaten" => 1840}, problems: []}} =
+               Widgets.get("calories-today")
+
+      refute File.read!(Path.join(dir, "calories-today/data.json")) =~ "2300"
+    end
+
     test "a link in the folder is not followed", %{dir: dir} do
       File.mkdir_p!(dir)
       outside = Path.join(dir, "../outside")
@@ -180,6 +260,56 @@ defmodule Joseph.WidgetsTest do
       File.ln_s!(outside, Path.join(dir, "linked"))
       assert Widgets.list() == []
       assert Widgets.get("linked") == {:error, :not_found}
+    end
+
+    @tag :capture_log
+    test "a widgets folder that is itself a link is not followed", %{dir: dir} do
+      outside = dir <> "-elsewhere"
+      File.mkdir_p!(Path.join(outside, "calories-today"))
+      {:ok, _} = Widgets.create("calories-today", @calories)
+      File.cp_r!(Path.join(dir, "calories-today"), Path.join(outside, "calories-today"))
+      File.rm_rf!(dir)
+      File.ln_s!(outside, dir)
+
+      assert Widgets.list() == []
+      assert Widgets.get("calories-today") == {:error, :not_found}
+      assert {:error, _} = Widgets.create("other", @calories)
+      refute File.exists?(Path.join(outside, "other"))
+    end
+
+    test "a data.json that cannot be read is never written over", %{dir: dir} do
+      {:ok, _} = Widgets.create("calories-today", @calories)
+      {:ok, _} = Widgets.set_data("calories-today", %{"eaten" => 1840, "target" => 2300})
+      path = Path.join(dir, "calories-today/data.json")
+
+      for bad <- [
+            ~s({"values": {"eaten": 1840, "target": 2300}),
+            <<0xFF, 0xFE, "{}">>,
+            "[1, 2]",
+            ~s({"values": {"eaten": 1840}, "pad": ") <> String.duplicate("x", 70_000) <> ~s("})
+          ] do
+        File.write!(path, bad)
+
+        assert {:ok, %Widget{values: %{}, data_problem: problem}} = Widgets.get("calories-today")
+        assert is_binary(problem)
+
+        assert {:error, {:unreadable_data, "calories-today", _}} =
+                 Widgets.set_data("calories-today", %{"eaten" => 1})
+
+        assert {:error, {:unreadable_data, "calories-today", _}} =
+                 Widgets.append_data("calories-today", %{"eaten" => 1}, %{})
+
+        assert {:error, {:unreadable_data, "calories-today", _}} =
+                 Widgets.remove_data("calories-today", ["eaten"], [])
+
+        assert File.read!(path) == bad
+      end
+
+      # A spec can still be replaced, which leaves data.json alone, and a
+      # delete keeps it in the deleted copy.
+      assert {:ok, _} = Widgets.update("calories-today", %{@calories | "title" => "Eaten"})
+      assert {:ok, where} = Widgets.delete("calories-today")
+      assert File.exists?(Path.join([dir, where, "data.json"]))
     end
 
     test "a value in data.json that no longer fits is left out and named", %{dir: dir} do
@@ -353,6 +483,25 @@ defmodule Joseph.WidgetsTest do
         Widgets.set_data("calories-today", %{"eaten" => 1}, now: ~U[2026-12-12 10:06:00Z])
 
       assert Widgets.unseen?(Widgets.marks())
+    end
+
+    test "a change in the same second as a look is not taken as seen" do
+      {:ok, _} =
+        Widgets.create("calories-today", @calories, now: ~U[2026-12-12 10:00:00.100000Z])
+
+      Widgets.mark_seen(~U[2026-12-12 10:00:00.300000Z])
+      refute Widgets.unseen?(Widgets.marks())
+
+      {:ok, _} =
+        Widgets.set_data("calories-today", %{"eaten" => 1}, now: ~U[2026-12-12 10:00:00.800000Z])
+
+      assert Widgets.unseen?(Widgets.marks())
+    end
+
+    test "the mark of a look never goes back" do
+      Widgets.mark_seen(~U[2026-12-12 10:05:00Z])
+      Widgets.mark_seen(~U[2026-12-12 10:01:00Z])
+      assert %{seen_at: ~U[2026-12-12 10:05:00Z]} = Widgets.marks()
     end
 
     test "a delete is not news" do

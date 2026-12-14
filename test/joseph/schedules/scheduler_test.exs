@@ -11,6 +11,11 @@ defmodule Joseph.Schedules.SchedulerTest do
   alias Joseph.Sessions.{Input, Session}
   alias Joseph.Tasks
 
+  import Joseph.VaultHelpers
+
+  # The vault, and the schedules in it, are this test's own.
+  setup :own_vault
+
   setup do
     stop_sessions_on_exit()
     Schedules.reload()

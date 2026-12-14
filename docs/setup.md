@@ -12,7 +12,7 @@ The words this guide uses:
 ## What it needs
 
 - tmux and git on the `PATH` of the server, and jq for the usage panel's Claude figures.
-- GNU coreutils, which the NixOS module puts on the `PATH`: `timeout` puts a time limit on git commands, `df` tells the clean-up of archived tasks when a disk runs short, and Copilot's catalogue and usage figures need a `dd` that takes `iflag=count_bytes`.
+- GNU coreutils, which the NixOS module puts on the `PATH`: `timeout` puts a time limit on git commands and, with `kill`, on the small `sh` helpers that open the files the server reads from the vault and the files areas (on Linux the server never opens such a file itself, so a FIFO put in its place cannot hold it up), `df` tells the clean-up of archived tasks when a disk runs short, and Copilot's catalogue and usage figures need a `dd` that takes `iflag=count_bytes`.
 - Claude Code, installed and logged in for the user the server runs as. Workers run as that user, with that user's tools, files and logins.
 - Optionally, OpenAI's Codex CLI, installed and logged in (`codex login`) for the same user. The server offers it as the harness `codex` when it finds `codex` on its `PATH`. See [Codex](#codex).
 - Optionally, GitHub Copilot CLI, installed and signed in for the same user (`copilot login`, or a `gh` sign-in, which Copilot uses). The server offers it as the harness `copilot` when it finds `copilot` on its `PATH`. See [GitHub Copilot](#github-copilot).

@@ -19,6 +19,15 @@ defmodule JosephWeb.WidgetComponents do
   alias Joseph.Widgets.{Bucket, Images, Spec, Widget}
   alias JosephWeb.WidgetChart
 
+  @doc """
+  The DOM id of a widget's card, from which the ids of everything in it
+  are made by adding `-` and a name (`-title`, `-body-1-0`). A widget's id
+  may hold `-` itself, so it is written here with `_` in its place, which
+  an id cannot hold: two widgets can then never give the same id, as
+  `fitness` with `-title` and `fitness-title` would.
+  """
+  def dom_id(id) when is_binary(id), do: "widget-" <> String.replace(id, "-", "_")
+
   @doc "A widget's card."
   attr :widget, Widget, required: true
   attr :now, :any, required: true
@@ -38,16 +47,16 @@ defmodule JosephWeb.WidgetComponents do
   def card(%{widget: %Widget{spec: nil}} = assigns) do
     ~H"""
     <article
-      id={"widget-#{@widget.id}"}
+      id={dom_id(@widget.id)}
       class="widget-card glass-solid"
       data-size={Widget.width(@widget)}
       data-widget={@widget.id}
       tabindex={@arranging && "-1"}
-      aria-labelledby={"widget-#{@widget.id}-title"}
+      aria-labelledby={"#{dom_id(@widget.id)}-title"}
     >
       <header class="flex items-center gap-2">
         <.icon name="hero-exclamation-triangle" class="size-5 shrink-0 text-[var(--glass-warning)]" />
-        <h3 id={"widget-#{@widget.id}-title"} class="min-w-0 flex-1 truncate font-semibold">
+        <h3 id={"#{dom_id(@widget.id)}-title"} class="min-w-0 flex-1 truncate font-semibold">
           {@widget.id}
         </h3>
         {render_slot(@actions)}
@@ -56,7 +65,7 @@ defmodule JosephWeb.WidgetComponents do
       <p class="mt-2 text-sm text-ink-muted">
         This widget's files do not pass the checks, so it cannot be shown. Ask Joseph to fix it.
       </p>
-      <ul id={"widget-#{@widget.id}-problems"} class="mt-2 space-y-1 text-xs text-ink-muted">
+      <ul id={"#{dom_id(@widget.id)}-problems"} class="mt-2 space-y-1 text-xs text-ink-muted">
         <li :for={p <- @widget.problems}>
           <code class="font-mono">{if p.path == "", do: "/", else: p.path}</code>: {p.message}
         </li>
@@ -74,7 +83,7 @@ defmodule JosephWeb.WidgetComponents do
         spec: widget.spec,
         stale: stale?,
         stale_text: stale? && stale_text(widget, assigns.now),
-        base: "widget-#{widget.id}",
+        base: dom_id(widget.id),
         data: %{
           widget: widget.id,
           images: widget.images,
@@ -330,12 +339,12 @@ defmodule JosephWeb.WidgetComponents do
     name = resolve(node["source"], data)
     meta = is_binary(name) && Images.name?(name) && (data[:images] || %{})[name]
     decorative? = node["decorative"] == true
-    caption = text_or_nil(resolve(node["caption"], data))
+    caption = line_or_nil(resolve(node["caption"], data))
 
     alt =
       cond do
         decorative? -> ""
-        text = text_or_nil(resolve(node["alt"], data)) -> text
+        text = line_or_nil(resolve(node["alt"], data)) -> text
         caption -> caption
         true -> "Image"
       end
@@ -473,14 +482,18 @@ defmodule JosephWeb.WidgetComponents do
     default = node["default"] || 0
     widget = assigns.data[:widget]
 
+    # The node's path in the card (body-0), which with the widget's own id
+    # names the device's choice; the card's ids are `dom_id/1`'s.
     path =
-      if widget, do: String.replace_prefix(assigns.id, "widget-#{widget}-", ""), else: assigns.id
+      if widget,
+        do: String.replace_prefix(assigns.id, dom_id(widget) <> "-", ""),
+        else: assigns.id
 
     assigns =
       assign(assigns,
         tabs: tabs,
         default: if(default < length(tabs), do: default, else: 0),
-        title: widget && "widget-#{widget}-title",
+        title: widget && dom_id(widget) <> "-title",
         store: "joseph:widget-tab:#{widget}:#{path}"
       )
 
@@ -701,6 +714,11 @@ defmodule JosephWeb.WidgetComponents do
       )
 
     unit_node = Map.put_new(node, "unit", axis["unit"] || hd(series).unit)
+    window = Spec.seconds(node["window"])
+
+    # The table lists the points the chart plots: those in its window, the
+    # latest 100 of each series.
+    shown = Enum.map(series, &{&1, WidgetChart.in_window(&1.points, window, data.now)})
 
     assigns =
       assign(assigns,
@@ -708,6 +726,8 @@ defmodule JosephWeb.WidgetComponents do
         series: series,
         refs: Enum.zip(refs, chart.refs),
         unit_node: unit_node,
+        rows: for({s, points} <- shown, {at, v} <- Enum.take(points, -100), do: {s, at, v}),
+        rows_cut: Enum.any?(shown, fn {_s, points} -> length(points) > 100 end),
         summary: chart_summary(node, series, unit_node, data),
         zone: data.zone,
         bucket: Bucket.parse(node["bucket"]),
@@ -808,7 +828,12 @@ defmodule JosephWeb.WidgetComponents do
            scrolling area thousands of pixels too long. --%>
       <div :if={!@chart.empty} class="sr-only">
         <table>
-          <caption>{@node["label"] || "Chart"}, the points</caption>
+          <caption>
+            {@node["label"] || "Chart"}, {if(@rows_cut,
+              do: "the latest 100 points of each series",
+              else: "the points"
+            )}
+          </caption>
           <thead>
             <tr>
               <th scope="col">Series</th><th scope="col">{period_heading(@bucket)}</th><th scope="col">
@@ -817,7 +842,7 @@ defmodule JosephWeb.WidgetComponents do
             </tr>
           </thead>
           <tbody>
-            <%= for s <- @series, {at, v} <- Enum.take(s.points, -100) do %>
+            <%= for {s, at, v} <- @rows do %>
               <tr>
                 <td>{s.label}</td>
                 <td>{period(at, @zone, @bucket)}</td>
@@ -1090,21 +1115,9 @@ defmodule JosephWeb.WidgetComponents do
         node_for = Map.put(unit_node, "unit", s.unit || unit_node["unit"])
         window = Spec.seconds(node["window"])
 
-        # The points the chart shows: those in the window, with the one
-        # before it for a line, which runs in from the edge.
-        points =
-          if window do
-            start = DateTime.add(data.now, -window)
-
-            {before, inside} =
-              Enum.split_while(s.points, &(DateTime.compare(elem(&1, 0), start) == :lt))
-
-            if node["kind"] == "bar" or before == [],
-              do: inside,
-              else: [List.last(before) | inside]
-          else
-            s.points
-          end
+        # The points as the chart draws them: those in the window, and a
+        # line's value where it crosses either edge.
+        points = WidgetChart.visible(s.points, window, data.now, node["kind"] || "line")
 
         case points do
           [] ->
@@ -1205,11 +1218,19 @@ defmodule JosephWeb.WidgetComponents do
   defp image_frame(_node, _meta),
     do: %{class: "widget-image-natural", style: "aspect-ratio: 16 / 9"}
 
-  defp text_or_nil(text) when is_binary(text) do
-    if String.trim(text) == "", do: nil, else: text
+  # An image's alt or caption, which may come from a value: one line of at
+  # most 200 characters, as a literal one is, whatever the data holds, and
+  # nil when blank.
+  defp line_or_nil(text) when is_binary(text) do
+    line =
+      text
+      |> String.replace(~r/[\x00-\x1f\x7f-\x9f\x{2028}\x{2029}]+/u, " ")
+      |> String.slice(0, 200)
+
+    if Joseph.Widgets.Spec.blank?(line), do: nil, else: line
   end
 
-  defp text_or_nil(_text), do: nil
+  defp line_or_nil(_text), do: nil
 
   # Values -----------------------------------------------------------------
 
@@ -1287,6 +1308,14 @@ defmodule JosephWeb.WidgetComponents do
 
   defp number(value, decimals),
     do: regroup(:erlang.float_to_binary(value * 1.0, decimals: decimals))
+
+  # The sign is kept apart, since the whole part of -0.5 is "-0", which
+  # as a number is 0 and would lose it. A figure that rounds to nothing
+  # has no sign.
+  defp regroup("-" <> text) do
+    digits = regroup(text)
+    if String.trim(digits, "0") in ["", "."], do: digits, else: "-" <> digits
+  end
 
   defp regroup(text) do
     case String.split(text, ".") do

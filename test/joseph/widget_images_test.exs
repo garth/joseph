@@ -297,11 +297,28 @@ defmodule Joseph.WidgetImagesTest do
     end
 
     test "an image replaced by other bytes or by a link is not served", %{dir: dir} do
-      {:ok, _} = Widgets.set_data("radar", %{}, images: %{"a.png" => {:bytes, png(2, 2)}})
+      red = png(2, 2, fn _x, _y -> {255, 0, 0} end, compress: :none)
+      blue = png(2, 2, fn _x, _y -> {0, 0, 255} end, compress: :none)
+      assert byte_size(red) == byte_size(blue) and red != blue
+
+      {:ok, _} = Widgets.set_data("radar", %{}, images: %{"a.png" => {:bytes, red}})
       path = Path.join(dir, "radar/images/a.png")
+      assert {:ok, ^red, _meta} = Widgets.image("radar", "a.png")
+
+      # Another real PNG of the same size and type: only its SHA-256 differs
+      # from what data.json holds.
+      File.write!(path, blue)
+      assert Widgets.image("radar", "a.png") == :error
 
       # The same size, so data.json still matches, but not a PNG.
-      File.write!(path, String.duplicate("<", byte_size(png(2, 2))))
+      File.write!(path, String.duplicate("<", byte_size(red)))
+      assert Widgets.image("radar", "a.png") == :error
+
+      # The right bytes, but under a second name (a hard link).
+      outside = Path.join(Path.dirname(dir), "linked.png")
+      File.write!(outside, red)
+      File.rm!(path)
+      File.ln!(outside, path)
       assert Widgets.image("radar", "a.png") == :error
 
       outside = Path.join(Path.dirname(dir), "outside.png")
@@ -405,6 +422,122 @@ defmodule Joseph.WidgetImagesTest do
       assert text =~ "over the limit of 10"
     end
 
+    test "how many images there would be is counted from the names, before any is read",
+         %{task: task} do
+      {:ok, _} = Widgets.create("radar", @radar, by: "joseph")
+      Application.put_env(:joseph, :widgets, max_images: 2)
+
+      # Every name points at a file that is not there: were any read, the
+      # answer would be that file's problem.
+      missing = "/files/#{task.id}/missing.png"
+
+      assert {:error, {:limit, text}} =
+               Widgets.set_data("radar", %{},
+                 images: %{"a.png" => missing, "b.png" => missing, "c.png" => missing}
+               )
+
+      assert text =~ "3 images of 2"
+    end
+
+    test "reading stops at the first picture the widget has no room for", %{task: task} do
+      {:ok, _} = Widgets.create("radar", @radar, by: "joseph")
+      big = png(64, 64, &{rem(&1 * 37 + &2, 256), rem(&2 * 11, 256), 7}, compress: :none)
+      File.write!(Path.join(Files.dir(task.id), "big.png"), big)
+      Application.put_env(:joseph, :widgets, max_widget_bytes: 2 * byte_size(big) + 4_000)
+      source = "/files/#{task.id}/big.png"
+
+      # Three names for one file, then one that is not there, which is
+      # never reached: the third read finds no room left.
+      assert {:error, {:limit, text}} =
+               Widgets.set_data("radar", %{},
+                 images: %{
+                   "a.png" => source,
+                   "b.png" => source,
+                   "c.png" => source,
+                   "z.png" => "/files/#{task.id}/missing.png"
+                 }
+               )
+
+      assert text =~ "radar would be over its limit"
+      assert {:ok, %{images: images}} = Widgets.get("radar")
+      assert images == %{}
+    end
+
+    test "an address with a user name, a query or a fragment is refused", %{task: task} do
+      scope = {:task, task.id}
+      base = Files.url(task.id, "radar.png")
+      %URI{} = uri = URI.parse(base)
+      with_user = URI.to_string(%{uri | userinfo: "joseph:hunter2"})
+
+      for source <- [
+            base <> "?token=abc",
+            base <> "#part",
+            "/files/#{task.id}/radar.png?x=1",
+            "radar.png?x=1",
+            "radar.png#x",
+            with_user
+          ] do
+        assert {:error, text} = Images.read_source(source, scope, limits()), source
+        assert text =~ "query"
+      end
+
+      assert {:ok, _} = Images.read_source(base, scope, limits())
+    end
+
+    test "a source that looks like a secret is refused, so no log keeps it", %{task: task} do
+      {:ok, _} = Widgets.create("radar", @radar, by: "joseph")
+      name = "password=hunter2hunter2.png"
+      File.write!(Path.join(Files.dir(task.id), name), png(2, 2))
+
+      assert {:error, :secret} =
+               Widgets.set_data("radar", %{}, images: %{"a.png" => "/files/#{task.id}/#{name}"})
+
+      # An ordinary address is not taken for one.
+      assert {:ok, _} =
+               Widgets.set_data("radar", %{},
+                 images: %{"a.png" => Files.url(task.id, "radar.png")}
+               )
+    end
+
+    test "a FIFO swapped in before the open is refused without holding the reader",
+         %{task: task} do
+      swap = fn path ->
+        File.rm!(path)
+        {_, 0} = System.cmd("mkfifo", [path])
+      end
+
+      {time, result} =
+        :timer.tc(fn ->
+          Images.read_source("radar.png", {:task, task.id}, limits(),
+            before_open: swap,
+            open_timeout: 200,
+            timeout: 4_000
+          )
+        end)
+
+      # The helper's open waits on the FIFO; the reader gives it up after
+      # its open_timeout, having opened nothing itself.
+      assert {:error, text} = result
+      assert text =~ "no such file"
+      assert time < 2_000_000
+    end
+
+    test "an open that never returns costs the reader only its time limit", %{task: task} do
+      stuck = fn _path -> Process.sleep(:infinity) end
+
+      {time, result} =
+        :timer.tc(fn ->
+          Images.read_source("radar.png", {:task, task.id}, limits(),
+            before_open: stuck,
+            open_timeout: 60_000,
+            timeout: 300
+          )
+        end)
+
+      assert {:error, "the file could not be read in time"} = result
+      assert time < 2_000_000
+    end
+
     test "set_data copies the file named into the widget", %{task: task, dir: dir} do
       {:ok, _} = Widgets.create("radar", @radar, by: "joseph")
 
@@ -417,6 +550,319 @@ defmodule Joseph.WidgetImagesTest do
       # The widget keeps its copy when the task's files go.
       Files.remove(task.id)
       assert {:ok, _bytes, _meta} = Widgets.image("radar", "radar.png")
+    end
+  end
+
+  describe "real images and their frames" do
+    test "real JPEG, WebP, GIF and PNG files pass, with their sizes" do
+      for name <- files() do
+        bytes = file(name)
+        assert {:ok, meta} = Images.check(name, bytes, limits()), name
+        assert {meta["width"], meta["height"]} == {12, 8}, name
+      end
+
+      assert {:ok, 2} = Images.frames("image/gif", file("animated.gif"), 12, 8)
+      assert {:ok, 2} = Images.frames("image/webp", file("animated.webp"), 12, 8)
+    end
+
+    test "a GIF frame outside the canvas is refused, a large first frame most of all" do
+      assert {:error, text} =
+               Images.check(
+                 "a.gif",
+                 gif_frames(10, 10, [{0, 0, 10, 10}, {5, 5, 10, 10}]),
+                 limits()
+               )
+
+      assert text =~ "outside its canvas"
+
+      # A canvas of one pixel, which some browsers grow to fit the frame.
+      assert {:error, _} =
+               Images.check("a.gif", gif_frames(1, 1, [{0, 0, 60_000, 60_000}]), limits())
+    end
+
+    test "an animated WebP frame outside the canvas is refused" do
+      # The second ANMF chunk is at byte 136 of the file, its payload 8
+      # bytes on, starting with its X offset in units of two pixels.
+      <<head::binary-size(144), _x::binary-3, rest::binary>> = file("animated.webp")
+      assert {:ok, _} = Images.check("a.webp", head <> <<0::little-24>> <> rest, limits())
+
+      assert {:error, text} = Images.check("a.webp", head <> <<4::little-24>> <> rest, limits())
+      assert text =~ "outside its canvas"
+    end
+
+    test "an extended WebP whose bitstream is larger than its canvas is refused" do
+      canvas = "VP8X" <> <<10::little-32, 0, 0::24, 9::little-24, 9::little-24>>
+
+      big =
+        webp(5000, 5000, :lossless)
+        |> binary_part(12, byte_size(webp(5000, 5000, :lossless)) - 12)
+
+      assert {:error, text} = Images.check("a.webp", riff(canvas <> big), limits())
+      assert text =~ "outside its canvas"
+    end
+
+    test "a GIF cut short, or with too many frames, is refused" do
+      whole = gif(4, 4)
+      assert {:ok, _} = Images.check("a.gif", whole, limits())
+
+      assert {:error, text} =
+               Images.check("a.gif", binary_part(whole, 0, byte_size(whole) - 1), limits())
+
+      assert text =~ "cut short"
+
+      many = gif_frames(4, 4, List.duplicate({0, 0, 4, 4}, 1001))
+      assert {:error, text} = Images.check("a.gif", many, limits())
+      assert text =~ "more than 1000 frames"
+    end
+  end
+
+  @charted %{
+    "title" => "Rain",
+    "data" => %{"values" => %{"radar" => "string"}, "series" => %{"rain" => %{"unit" => "mm"}}},
+    "body" => %{
+      "type" => "stack",
+      "children" => [
+        %{"type" => "image", "source" => %{"$value" => "radar"}, "alt" => "Rain radar"},
+        %{"type" => "sparkline", "series" => %{"$series" => "rain"}}
+      ]
+    }
+  }
+
+  describe "writing a widget's files together" do
+    setup %{dir: dir} do
+      {:ok, _} = Widgets.create("rain", @charted, by: "joseph")
+
+      {:ok, _} =
+        Widgets.set_data("rain", %{},
+          series: %{"rain" => [%{"t" => "2026-12-01T00:00:00Z", "v" => 1}]},
+          images: %{"old.png" => {:bytes, png(2, 2)}}
+        )
+
+      folder = Path.join(dir, "rain")
+      on_exit(fn -> File.chmod(Path.join(folder, "images"), 0o700) end)
+      %{folder: folder, csv: File.read!(Path.join(folder, "series/rain.csv"))}
+    end
+
+    defp names(folder) do
+      for sub <- ["", "series", "images"],
+          {:ok, names} <- [File.ls(Path.join(folder, sub))],
+          name <- names,
+          do: Path.join(sub, name)
+    end
+
+    test "a write that fails part way puts back every file", %{folder: folder, csv: csv} do
+      data = File.read!(Path.join(folder, "data.json"))
+
+      # The last picture cannot be put in place, a folder being in its way,
+      # after the series and the other picture are; data.json, which could
+      # be read, is never reached.
+      File.mkdir_p!(Path.join(folder, "images/zz.png/held"))
+      before = names(folder) |> Enum.sort()
+
+      assert {:error, {:file, "rain/images/zz.png", _reason}} =
+               Widgets.set_data("rain", %{"radar" => "zz.png"},
+                 series: %{"rain" => [%{"t" => "2026-12-02T00:00:00Z", "v" => 2}]},
+                 images: %{"old.png" => {:bytes, png(4, 4)}, "zz.png" => {:bytes, png(3, 3)}}
+               )
+
+      assert File.read!(Path.join(folder, "series/rain.csv")) == csv
+      assert File.read!(Path.join(folder, "images/old.png")) == png(2, 2)
+      assert File.stat!(Path.join(folder, "images/old.png")).links == 1
+      assert File.read!(Path.join(folder, "data.json")) == data
+      assert names(folder) |> Enum.sort() == before
+
+      assert {:ok, %{values: values, images: images, problems: []}} = Widgets.get("rain")
+      refute Map.has_key?(values, "radar")
+      assert Map.keys(images) == ["old.png"]
+    end
+
+    test "a picture that cannot be removed fails the write and stays described",
+         %{folder: folder} do
+      images = Path.join(folder, "images")
+      File.chmod!(images, 0o500)
+
+      # Running as root, the folder stays writable and there is nothing to test.
+      if match?({:error, _}, File.write(Path.join(images, "probe"), "")) do
+        assert {:error, {:file, _path, _reason}} =
+                 Widgets.set_data("rain", %{}, images: %{"old.png" => nil})
+
+        assert {:ok, %{images: %{"old.png" => _}}} = Widgets.get("rain")
+        assert File.exists?(Path.join(images, "old.png"))
+      end
+    end
+
+    test "removing points checks every size before a series is written", %{
+      folder: folder,
+      csv: csv
+    } do
+      size = byte_size(File.read!(Path.join(folder, "data.json")))
+      Application.put_env(:joseph, :widgets, max_data_bytes: size + 10)
+
+      # Emptying the series takes its entry out of data.json's series, so
+      # who removed it has to add more than that takes away.
+      assert {:error, {:limit, text}} =
+               Widgets.remove_data("rain", [], ["rain"], by: String.duplicate("x", 300))
+
+      assert text =~ "data.json"
+      assert File.read!(Path.join(folder, "series/rain.csv")) == csv
+    end
+
+    test "files left behind are swept, and what cannot be swept counts", %{folder: folder} do
+      File.write!(Path.join(folder, "images/.old.png.abcdefgh.old"), "left behind")
+      File.write!(Path.join(folder, "images/stray.png"), png(2, 2))
+      File.write!(Path.join(folder, "series/gone.csv"), "t,v\n")
+
+      assert {:ok, _} = Widgets.set_data("rain", %{"radar" => "old.png"})
+
+      refute File.exists?(Path.join(folder, "images/.old.png.abcdefgh.old"))
+      refute File.exists?(Path.join(folder, "images/stray.png"))
+      refute File.exists?(Path.join(folder, "series/gone.csv"))
+      assert File.exists?(Path.join(folder, "images/old.png"))
+
+      # A folder of the user's own is left, and counts towards the limit.
+      File.mkdir_p!(Path.join(folder, "mine"))
+      File.write!(Path.join(folder, "mine/big.bin"), :binary.copy("x", 6_000))
+      Application.put_env(:joseph, :widgets, max_widget_bytes: 5_000)
+
+      assert {:error, {:limit, text}} = Widgets.set_data("rain", %{"radar" => "old.png"})
+      assert text =~ "rain would be"
+      assert File.exists?(Path.join(folder, "mine/big.bin"))
+    end
+  end
+
+  describe "secrets in files changed by hand" do
+    setup %{dir: dir} do
+      {:ok, _} = Widgets.create("radar", @radar, by: "joseph", notes: "Kept by Joseph.")
+      {:ok, _} = Widgets.set_data("radar", %{"radar" => "radar.png", "count" => 3}, error: "late")
+      %{folder: Path.join(dir, "radar")}
+    end
+
+    defp edit(path, from, to) do
+      text = File.read!(path)
+      assert text =~ from
+      File.write!(path, String.replace(text, from, to))
+    end
+
+    test "a caption, alt text or notes holding a secret withhold the widget", %{folder: folder} do
+      for {from, to} <- [
+            {"Darker is heavier", "password: hunter2hunter2"},
+            {"Rain radar map of the region", "token: hunter2hunter2"},
+            {"Kept by Joseph.", "Notes. password: hunter2hunter2"}
+          ] do
+        path = Path.join(folder, "widget.md")
+        original = File.read!(path)
+        edit(path, from, to)
+
+        assert {:ok, %{spec: nil, problems: problems}} = Widgets.get("radar")
+        assert [%{path: "widget.md", message: message}] = problems
+        assert message =~ "password, token or key"
+        refute inspect(problems) =~ "hunter2"
+        refute Widgets.index_for_prompt() =~ "hunter2"
+
+        File.write!(path, original)
+        assert {:ok, %{spec: %{}}} = Widgets.get("radar")
+      end
+    end
+
+    test "a value or the card's message holding a secret is left out and named",
+         %{folder: folder} do
+      path = Path.join(folder, "data.json")
+      edit(path, ~s("radar.png"), ~s("password: hunter2hunter2"))
+      edit(path, ~s("late"), ~s("api_key=hunter2hunter2"))
+
+      assert {:ok, widget} = Widgets.get("radar")
+      assert widget.values == %{"count" => 3}
+      assert widget.error == nil
+      paths = Enum.map(widget.problems, & &1.path)
+      assert "data.json/values/radar" in paths
+      assert "data.json/error" in paths
+      refute inspect(widget) =~ "hunter2"
+    end
+  end
+
+  describe "alt text and captions" do
+    @bound %{
+      "title" => "Radar",
+      "data" => %{"values" => %{"radar" => "string", "words" => "string", "note" => "string"}},
+      "body" => %{
+        "type" => "image",
+        "source" => %{"$value" => "radar"},
+        "alt" => %{"$value" => "words"},
+        "caption" => %{"$value" => "note"}
+      }
+    }
+
+    test "alt text of only spaces is refused" do
+      assert {:error, [%{path: "/body/alt", message: message}]} =
+               Spec.validate(put_in(@radar, ["body", "alt"], "   "))
+
+      assert message =~ "only spaces"
+    end
+
+    test "a value bound to alt or a caption is held to a line of 200 characters" do
+      {:ok, _} = Widgets.create("radar", @bound, by: "joseph")
+
+      for {values, path} <- [
+            {%{"words" => "two\nlines"}, "/values/words"},
+            {%{"words" => String.duplicate("a", 201)}, "/values/words"},
+            {%{"words" => "   "}, "/values/words"},
+            {%{"note" => String.duplicate("b", 201)}, "/values/note"}
+          ] do
+        assert {:error, {:invalid_data, [%{path: ^path}]}} = Widgets.set_data("radar", values)
+      end
+
+      assert {:ok, _} =
+               Widgets.set_data("radar", %{"words" => "Rain over the hills", "note" => "  "})
+    end
+
+    # U+200B, U+FEFF, U+2800, U+3164, U+FFA0 and U+034F show nothing.
+    @invisible ["\u200B", "\uFEFF", "\u2800", "\u3164", "\uFFA0", " \u034F\u200B "]
+
+    test "alt text that shows nothing is refused, in the spec and from a value" do
+      for alt <- @invisible do
+        assert {:error, [%{path: "/body/alt", message: message}]} =
+                 Spec.validate(put_in(@radar, ["body", "alt"], alt))
+
+        assert message =~ "invisible"
+        assert Spec.blank?(alt)
+      end
+
+      {:ok, _} = Widgets.create("radar", @bound, by: "joseph")
+
+      for words <- ["" | @invisible] do
+        assert {:error, {:invalid_data, [%{path: "/values/words", message: message}]}} =
+                 Widgets.set_data("radar", %{"words" => words})
+
+        assert message =~ "blank"
+      end
+
+      refute Spec.blank?("Rain\u200B radar")
+    end
+
+    test "the Unicode line and paragraph separators and C1 controls are line breaks" do
+      for break <- ["\u2028", "\u2029", "\u0085", "\u009B"] do
+        assert {:error, [%{path: "/body/alt"}]} =
+                 Spec.validate(put_in(@radar, ["body", "alt"], "Rain#{break}radar"))
+
+        assert {:error, [%{path: "/title"}]} =
+                 Spec.validate(put_in(@radar, ["title"], "Rain#{break}radar"))
+      end
+
+      {:ok, _} = Widgets.create("radar", @bound, by: "joseph")
+
+      for break <- ["\u2028", "\u2029"], field <- ["words", "note"] do
+        assert {:error, {:invalid_data, [%{path: "/values/" <> ^field}]}} =
+                 Widgets.set_data("radar", %{field => "two#{break}lines"})
+      end
+
+      # The schema says so too.
+      pattern =
+        Spec.json_schema()["properties"]["title"]["pattern"]
+        |> String.replace(~r/\\u([0-9A-F]{4})/, "\\x{\\1}")
+        |> Regex.compile!("u")
+
+      refute Regex.match?(pattern, "Rain\u2028radar")
+      assert Regex.match?(pattern, "Rain radar")
     end
   end
 end

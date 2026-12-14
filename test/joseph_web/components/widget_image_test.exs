@@ -71,6 +71,24 @@ defmodule JosephWeb.WidgetImageTest do
     assert attr(html, "#widget-radar-body-img", "alt") == "Radar at noon"
   end
 
+  test "a bound alt or caption is drawn as one line of at most 200 characters" do
+    node = %{@node | "alt" => %{"$value" => "words"}, "caption" => %{"$value" => "words"}}
+    long = "Rain\nover the hills " <> String.duplicate("a", 300)
+
+    html = card(node, %{"words" => long})
+    alt = attr(html, "#widget-radar-body-img", "alt")
+    assert String.length(alt) == 200
+    assert alt =~ "Rain over the hills"
+    refute alt =~ "\n"
+
+    caption = html |> LazyHTML.query("figcaption") |> LazyHTML.text() |> String.trim()
+    assert String.length(caption) <= 200
+
+    # Blank, it falls back as an absent one does.
+    html = card(%{@node | "alt" => %{"$value" => "words"}}, %{"words" => " \n "})
+    assert attr(html, "#widget-radar-body-img", "alt") == "Darker is heavier"
+  end
+
   test "a name with no image shows an empty frame, labelled" do
     for values <- [%{}, %{"radar" => "gone.png"}, %{"radar" => "../x.png"}] do
       html = card(%{@node | "source" => %{"$value" => "radar"}}, values)
