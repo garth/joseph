@@ -20,6 +20,11 @@ defmodule Joseph.MCP.WidgetReviewTest do
   alias Joseph.Widgets
   alias Joseph.Widgets.Requests
 
+  import Joseph.VaultHelpers
+
+  # The vault, and the schedules in it, are this test's own.
+  setup :own_vault
+
   @spec_json %{
     "title" => "Calories",
     "icon" => "hero-fire",

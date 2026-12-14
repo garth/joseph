@@ -18,6 +18,11 @@ defmodule Joseph.MCP.NoRawTextTest do
   alias Joseph.Sessions
   alias Joseph.Tasks
 
+  import Joseph.VaultHelpers
+
+  # The vault, and the schedules in it, are this test's own.
+  setup :own_vault
+
   @token "ghp_R7xK2mQ9vL4pZ8wN3jH6tY1cF5bD0sA2gE7u"
   @password "hunter2-Xq9"
 

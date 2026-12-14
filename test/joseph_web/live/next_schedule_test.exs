@@ -8,6 +8,11 @@ defmodule JosephWeb.NextScheduleTest do
   alias Joseph.Schedules.Scheduler
   alias JosephWeb.NextScheduleComponent, as: Next
 
+  import Joseph.VaultHelpers
+
+  # The vault, and the schedules in it, are this test's own.
+  setup :own_vault
+
   @now ~U[2027-03-12 17:00:00Z]
 
   defp later(seconds), do: DateTime.add(@now, seconds, :second)

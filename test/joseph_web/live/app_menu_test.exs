@@ -7,6 +7,11 @@ defmodule JosephWeb.AppMenuTest do
   alias Joseph.Schedules
   alias Joseph.Schedules.Scheduler
 
+  import Joseph.VaultHelpers
+
+  # The vault, and the schedules in it, are this test's own.
+  setup :own_vault
+
   # The classes of the first element the selector finds.
   defp classes(view, selector) do
     view

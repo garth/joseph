@@ -16,6 +16,11 @@ defmodule Joseph.MCP.WidgetImageToolsTest do
 
   import Ecto.Query, only: [from: 2]
 
+  import Joseph.VaultHelpers
+
+  # The vault, and the schedules in it, are this test's own.
+  setup :own_vault
+
   @spec_json %{
     "title" => "Radar",
     "data" => %{"values" => %{"radar" => "string"}},

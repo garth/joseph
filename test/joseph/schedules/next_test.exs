@@ -5,6 +5,11 @@ defmodule Joseph.Schedules.NextTest do
   alias Joseph.Schedules
   alias Joseph.Schedules.Scheduler
 
+  import Joseph.VaultHelpers
+
+  # The vault, and the schedules in it, are this test's own.
+  setup :own_vault
+
   setup do
     Schedules.reload()
 
