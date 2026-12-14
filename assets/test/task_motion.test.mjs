@@ -91,3 +91,10 @@ test("the frames take back the item's room and its margin", () => {
   assert.deepEqual(enter[1], {marginBottom: "8px", clipPath: "inset(0 0 0 0)", opacity: 1})
   assert.deepEqual(leave, [enter[1], enter[0]])
 })
+
+test("an item at the end takes back the gap above it too", () => {
+  const {enter, leave} = frames(72, 0, 8)
+  assert.deepEqual(enter[0], {marginBottom: "-80px", clipPath: "inset(0 0 100% 0)", opacity: 0})
+  assert.deepEqual(enter[1], {marginBottom: "0px", clipPath: "inset(0 0 0 0)", opacity: 1})
+  assert.deepEqual(leave, [enter[1], enter[0]])
+})
