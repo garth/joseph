@@ -65,4 +65,68 @@ defmodule JosephWeb.DashboardMotionTest do
     render_patch(view, ~p"/?search=task-2")
     assert has_element?(view, "#tasks[data-motion=off]")
   end
+
+  # The conversation moves the same way (`data-motion` on `#messages`, which
+  # the `ScrollBottom` hook passes to `ListMotion`): a message that arrives
+  # live grows in, and a conversation read afresh does not move.
+  describe "the conversation" do
+    setup do
+      {:ok, coordinator} = Joseph.Coordinator.ensure_started()
+      :ok = Sessions.signal(coordinator.id, "ready")
+      %{coordinator: coordinator}
+    end
+
+    defp say(coordinator, text, topics \\ nil) do
+      joseph = Sessions.get_session(coordinator.id)
+      {:ok, event} = Joseph.Tasks.notify_user(joseph, text, nil, nil, topics)
+      event.seq
+    end
+
+    test "the first load moves nothing", %{conn: conn, coordinator: coordinator} do
+      seq = say(coordinator, "Already here.")
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      assert has_element?(view, "#messages[phx-hook=ScrollBottom][data-motion=off]")
+      assert has_element?(view, "#messages-#{seq}")
+      assert has_element?(view, "#messages-empty[data-motion-skip]")
+    end
+
+    test "a message that arrives live moves, Joseph's and the user's", %{
+      conn: conn,
+      coordinator: coordinator
+    } do
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      seq = say(coordinator, "Hello from Joseph.")
+      assert has_element?(view, "#messages-#{seq}")
+      assert has_element?(view, "#messages[data-motion=on]")
+
+      view |> form("#message-form", message: %{body: "Hello back."}) |> render_submit()
+      assert has_element?(view, "#messages > div[data-own]", "Hello back.")
+      assert has_element?(view, "#messages[data-motion=on]")
+    end
+
+    test "a change of filter draws the conversation afresh", %{
+      conn: conn,
+      coordinator: coordinator
+    } do
+      say(coordinator, "Your calendar is clear.", ["Calendar"])
+
+      calendar =
+        Enum.find_value(Joseph.Topics.list(coordinator.id), &(&1.name == "Calendar" && &1.id))
+
+      {:ok, view, _html} = live(conn, ~p"/")
+      say(coordinator, "Another one.")
+      assert has_element?(view, "#messages[data-motion=on]")
+
+      render_patch(view, ~p"/?topic=#{calendar}")
+      assert has_element?(view, "#messages[data-motion=off]")
+
+      # A message that arrives in the view live moves too.
+      say(coordinator, "More on the calendar.", ["Calendar"])
+      assert has_element?(view, "#messages[data-motion=on]")
+      render_patch(view, ~p"/")
+      assert has_element?(view, "#messages[data-motion=off]")
+    end
+  end
 end
