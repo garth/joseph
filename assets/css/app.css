@@ -1942,3 +1942,12 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
   outline: 2px solid var(--glass-accent);
   outline-offset: 3px;
 }
+
+/* The message a reply's quote led to is marked for a moment
+   (assets/js/reply.js). */
+[data-reply-flash] > :not(.glass-chip) {
+  outline: 2px solid var(--glass-accent);
+  outline-offset: 3px;
+}
+/* It takes the focus too, which the mark shows already. */
+#messages > [tabindex="-1"]:focus, #history-messages > [tabindex="-1"]:focus { outline: none; }
