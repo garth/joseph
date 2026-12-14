@@ -90,7 +90,28 @@ defmodule Joseph.SecretsBoundsTest do
             "--password ",
             ~s("password": "),
             ~S(\"token\":),
-            "a.b.c.key."
+            "a.b.c.key.",
+            "mysql ",
+            "mysql a ",
+            "mysql 'a ",
+            "sshpass -x ",
+            "| password | ",
+            "| a password |",
+            "?key=",
+            "&sig=a",
+            "https://a1",
+            "https://" <> String.duplicate("a1", 8),
+            "Cookie: a=",
+            "Set-Cookie: ",
+            "sk-ant-oat01-",
+            "tskey-auth-",
+            "**password**",
+            "_password_",
+            "pw:\u00A0",
+            "password\uFF1A",
+            "\u00A0=\u00A0",
+            "--token\", \"",
+            "pass"
           ] do
         text = String.duplicate(unit, div(200_000, byte_size(unit)))
         {micros, result} = :timer.tc(fn -> Scanner.mask(text) end)
@@ -121,7 +142,8 @@ defmodule Joseph.SecretsBoundsTest do
           "|"
         ] ++
           ["#", "Authorization", "Bearer ", "abc", "123", "://", "@", "é", ",", "u0022"] ++
-          ["-----BEGIN PRIVATE KEY-----"]
+          ["-----BEGIN PRIVATE KEY-----", "*", "_", "pw", "pass", "mysql -p", "sshpass -p "] ++
+          ["Cookie:", "?sig=", "&key=", "\u00A0", "\uFF1A", "sk-ant-oat01-", "--token"]
 
       for _ <- 1..5_000 do
         text = Enum.map_join(1..Enum.random(1..40), fn _ -> Enum.random(pieces) end)

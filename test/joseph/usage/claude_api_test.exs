@@ -231,7 +231,7 @@ defmodule Joseph.Usage.ClaudeApiTest do
   end
 
   test "a failure keeps the last figures, marked stale, and says why", %{credentials: path} do
-    answer()
+    answer(200, resetting_tomorrow())
     Collector.collect_claude_api(credentials: path)
 
     answer(429, "{}")
@@ -247,9 +247,25 @@ defmodule Joseph.Usage.ClaudeApiTest do
     Collector.collect_claude_api(credentials: path)
     assert [%{annotations: [%{kind: :signed_out}], windows: [_, _]}] = Usage.current()
 
-    answer()
+    answer(200, resetting_tomorrow())
     Collector.collect_claude_api(credentials: path)
     assert [%{annotations: [], windows: [%{stale: false}, _]}] = Usage.current()
+  end
+
+  # The fixture with every window resetting a day from now. The fixture's
+  # own reset times are fixed, and once one has passed its window reads
+  # as reset, not with the figure it was given.
+  defp resetting_tomorrow do
+    later = DateTime.utc_now() |> DateTime.add(1, :day) |> DateTime.to_iso8601()
+
+    @fixture
+    |> File.read!()
+    |> Jason.decode!()
+    |> update_in(["limits"], fn limits ->
+      for limit <- limits,
+          do: if(limit["resets_at"], do: Map.put(limit, "resets_at", later), else: limit)
+    end)
+    |> Jason.encode!()
   end
 
   test "another account behind the token clears the Claude figures", %{
