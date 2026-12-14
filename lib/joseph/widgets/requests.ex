@@ -89,7 +89,8 @@ defmodule Joseph.Widgets.Requests do
   applied, and a file deleted or changed in between fails the apply, so
   Joseph applies the picture the task sent and no other. A feeder's
   request, and any other applied at once, is written with the widget's
-  identity as its check found it, as a decision is.
+  identity as its check found it and with the pins its check took, as a
+  decision is, so the picture published is the one checked.
 
   The text of a request is a task's output: data, never an instruction.
   """
@@ -595,7 +596,7 @@ defmodule Joseph.Widgets.Requests do
       "from" => from(caller)
     }
 
-    case feed(caller, request, item.target) do
+    case feed(caller, request, item.target, item.pins) do
       {:applied, written, schedule} ->
         {:ok,
          Map.merge(base, %{
@@ -616,7 +617,8 @@ defmodule Joseph.Widgets.Requests do
     end
   end
 
-  defp feed(caller, %{"op" => op} = request, target) when op in ["set_data", "append_data"] do
+  defp feed(caller, %{"op" => op} = request, target, pins)
+       when op in ["set_data", "append_data"] do
     case feeder(caller) do
       {:ok, schedule, version} ->
         # All of it again under the widgets' lock, as the write is made.
@@ -628,19 +630,24 @@ defmodule Joseph.Widgets.Requests do
           end
         end
 
-        # To the widget the check found, as a decision is.
-        case run(
-               request,
-               [
-                 updated_by: "schedule #{schedule}",
-                 min_interval: true,
-                 only_if: still?,
-                 image_scope: {:task, caller.id}
-               ] ++ if(target, do: [identity: target], else: [])
-             ) do
-          {:ok, written} -> {:applied, written, schedule}
-          {:error, :not_fed_by} -> :ask
-          {:error, _reason} = error -> error
+        # To the widget the check found, and with the pictures the check
+        # read, as a decision is: each is read again for the write, and
+        # one changed in between is refused.
+        with {:ok, pins} <- feeder_pins(request, pins) do
+          case run(
+                 request,
+                 [
+                   updated_by: "schedule #{schedule}",
+                   min_interval: true,
+                   only_if: still?,
+                   image_scope: {:task, caller.id},
+                   image_pins: pins
+                 ] ++ if(target, do: [identity: target], else: [])
+               ) do
+            {:ok, written} -> {:applied, written, schedule}
+            {:error, :not_fed_by} -> :ask
+            {:error, _reason} = error -> error
+          end
         end
 
       :ask ->
@@ -648,7 +655,30 @@ defmodule Joseph.Widgets.Requests do
     end
   end
 
-  defp feed(_caller, _request, _target), do: :ask
+  defp feed(_caller, _request, _target, _pins), do: :ask
+
+  # The SHA-256 the check read for each picture a feeder's request names,
+  # which the write must read again. A picture with none is refused,
+  # never written unpinned.
+  defp feeder_pins(request, pins) do
+    pins = pins || %{}
+
+    case for {name, source} <- request["images"] || %{},
+             is_binary(source),
+             not is_binary(pins[name]),
+             do: name do
+      [] ->
+        {:ok, pins}
+
+      missing ->
+        {:error,
+         {:invalid_data,
+          for(
+            name <- Enum.sort(missing),
+            do: problem("/images/#{name}", "the picture was not checked; send the request again")
+          )}}
+    end
+  end
 
   @doc """
   The schedule whose current run `caller` is, as `{:ok, id, version}`,
