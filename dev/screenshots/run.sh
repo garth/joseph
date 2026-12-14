@@ -68,6 +68,8 @@ if [ "${1:-}" = charts ]; then export WIDGETS_CHARTS=1; fi
 if [ "${1:-}" = images ]; then export WIDGETS_IMAGES=1; fi
 # run.sh bars photographs bars nodes, which only it seeds.
 if [ "${1:-}" = bars ]; then export WIDGETS_BARS=1; fi
+# run.sh tabs photographs a widget with tabs, which only it seeds.
+if [ "${1:-}" = tabs ]; then export WIDGETS_TABS=1; fi
 # run.sh paging needs more tasks than one page holds.
 if [ "${1:-}" = paging ]; then export SEED_PAGING=1; fi
 # run.sh pager photographs the pager on the middle of three pages.
@@ -101,9 +103,10 @@ if [ -f "$SCREENSHOTS_RUN_DIR/running.txt" ]; then
 fi
 
 echo "Starting the server on port $PORT"
-if [ "${1:-}" = motion ]; then
-  # run.sh motion changes tasks while it records, so the server is a named
-  # node that only this machine can reach, with a cookie made for the run.
+if [ "${1:-}" = motion ] || [ "${1:-}" = tabs ]; then
+  # run.sh motion changes tasks while it records, and run.sh tabs changes a
+  # widget's data while a tab is chosen, so the server is a named node that
+  # only this machine can reach, with a cookie made for the run.
   CONTROL_NODE="shots$PORT@localhost"
   CONTROL_COOKIE=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
   export CONTROL_NODE CONTROL_COOKIE
