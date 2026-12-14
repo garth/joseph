@@ -758,6 +758,7 @@ In each case the run is in the log and on the Schedules page, and the next run c
 | `/schedules` | The schedules. |
 | `/usage` | Opens the usage panel over the dashboard (see [Plan usage](#plan-usage)). |
 | `/memory` | What Joseph remembers, for itself and for each repository. |
+| `/?workspaces=1` | Opens the workspaces overlay, the list of every workspace with its size, over the dashboard. Its header button is beside the widgets button. |
 | `/settings` | Notifications, the password, harness, model and effort, how much you hear of tasks' progress, how long archived tasks' files are kept, the memory switch, logged-in browsers, and a link to the server status page. |
 | `/login` | The login page. |
 | `/files/<session id>/<file>` | A file a task put out. |

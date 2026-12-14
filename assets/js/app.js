@@ -38,6 +38,7 @@ import {Dictation} from "./dictation"
 import {UsagePanel} from "./usage_panel"
 import {TopicPicker} from "./topic_picker"
 import {WidgetsArrange, WidgetsPanel, WidgetTime} from "./widgets"
+import {WorkspacesPanel} from "./workspaces"
 import {WidgetTabs} from "./widget_tabs"
 import {watchAndroid} from "./android"
 import {keepAwake} from "./wake_lock"
@@ -50,7 +51,7 @@ const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   // A function, so that the time zone is read again at each connection.
   params: () => ({_csrf_token: csrfToken, time_zone: timeZone()}),
-  hooks: {...colocatedHooks, AppMenu, ScrollBottom, ScrollTarget, Composer, ImageViewer, MarkdownViewer, LocalTime, Elapsed, NoteAge, Visibility, Notifications, ZonePicker, Activity, TaskSearch, Attach, GlassRefract, Underlay, Dictation, UsagePanel, TopicPicker, WidgetsArrange, WidgetsPanel, WidgetTabs, WidgetTime, TaskMotion, ReplyLine, Terminal: TerminalHook},
+  hooks: {...colocatedHooks, AppMenu, ScrollBottom, ScrollTarget, Composer, ImageViewer, MarkdownViewer, LocalTime, Elapsed, NoteAge, Visibility, Notifications, ZonePicker, Activity, TaskSearch, Attach, GlassRefract, Underlay, Dictation, UsagePanel, TopicPicker, WidgetsArrange, WidgetsPanel, WorkspacesPanel, WidgetTabs, WidgetTime, TaskMotion, ReplyLine, Terminal: TerminalHook},
 })
 
 // Show progress bar on live navigation and form submits
