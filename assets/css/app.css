@@ -457,15 +457,18 @@ html:has(.markdown-viewer[open]) { overflow: hidden; }
 }
 .topic-bar-end { background-position: right; }
 /* The user's own message is filled with the accent, which is a background
-   image too, so its edge goes over the gradient, with a hairline in the
-   accent's ink between them: a lavender or blue topic would melt into the
-   accent without it. */
+   image too, so its edge goes over the gradient. A colour near the accent
+   (indigo, sky) would melt into it, so a narrow seam lies between the two:
+   the accent's ink at 40%, which is a pale seam on the dark accent of the
+   light theme and a soft shadow on the light accent of the dark theme,
+   never the solid dark line it once was. */
 .topic-bar.topic-bar-on-accent {
+  --_seam: color-mix(in oklab, var(--glass-accent-ink) 40%, transparent);
   background-image:
     linear-gradient(to right,
       var(--_topic-bar) var(--topic-bar-width),
-      var(--glass-accent-ink) var(--topic-bar-width) calc(var(--topic-bar-width) + 1.5px),
-      transparent calc(var(--topic-bar-width) + 1.5px)),
+      var(--_seam) var(--topic-bar-width) calc(var(--topic-bar-width) + 2px),
+      transparent calc(var(--topic-bar-width) + 2px)),
     var(--glass-accent-image);
   background-position: left, 0 0;
   background-size: 100% 100%, 100% 100%;
