@@ -594,6 +594,7 @@ defmodule Joseph.Widgets do
   """
   def create(id, spec, opts \\ []) do
     now = now(opts)
+    opts = who(opts, :requested_by)
 
     with :ok <- check_id(id),
          {:ok, spec} <- check_spec(spec),
@@ -668,6 +669,7 @@ defmodule Joseph.Widgets do
   """
   def update(id, spec, opts \\ []) do
     now = now(opts)
+    opts = who(opts, :requested_by)
 
     with :ok <- check_version_given(opts[:version]),
          {:ok, spec} <- check_spec(spec),
@@ -762,6 +764,7 @@ defmodule Joseph.Widgets do
 
   defp write_points(id, values, series, mode, opts) do
     now = now(opts)
+    opts = who(opts, :updated_by)
     error = opts[:error]
 
     with :ok <- check_error(error),
@@ -851,6 +854,7 @@ defmodule Joseph.Widgets do
   """
   def remove_data(id, names, series, opts \\ []) do
     now = now(opts)
+    opts = who(opts, :updated_by)
 
     with {:ok, names} <- removal_names(names) do
       locked(fn -> remove_locked(id, names, series, now, opts) end)
@@ -2108,6 +2112,15 @@ defmodule Joseph.Widgets do
   defp strings(value), do: Widget.strings(value)
 
   defp now(opts), do: (opts[:now] || DateTime.utc_now()) |> DateTime.truncate(:second)
+
+  # `:by` as the files will keep it (`Joseph.Widgets.Widget.who/2`), made
+  # before the lock is taken.
+  defp who(opts, field) do
+    case opts[:by] do
+      nil -> opts
+      by -> Keyword.put(opts, :by, Widget.who(by, field))
+    end
+  end
 
   # The marks keep the time to the microsecond, unlike the files: a change
   # made in the second the user looked must still count as one not seen.

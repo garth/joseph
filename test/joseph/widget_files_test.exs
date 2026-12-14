@@ -235,6 +235,42 @@ defmodule Joseph.WidgetFilesTest do
     end
   end
 
+  describe "who asked, or set the data" do
+    # It can hold a task's name, which nothing checks when the task is
+    # started; read back unchecked, a secret in it withheld the whole
+    # widget.md, or named a problem on every read of data.json.
+    test "is masked as it is written, so no read is spoilt by it", %{folder: folder} do
+      by = "Joseph, for task #{@secret}"
+
+      assert {:ok, _} = Widgets.set_data("cal", %{"eaten" => 1}, by: by)
+      assert {:ok, widget} = Widgets.get("cal")
+      assert widget.problems == []
+      assert widget.updated_by =~ "Joseph, for task"
+      refute widget.updated_by =~ "hunter2"
+      refute File.read!(Path.join(folder, "data.json")) =~ "hunter2"
+
+      assert {:ok, _} = Widgets.remove_data("cal", ["eaten"], [], by: by)
+      assert {:ok, %{problems: [], updated_by: updated_by}} = Widgets.get("cal")
+      refute updated_by =~ "hunter2"
+
+      assert {:ok, _} = Widgets.create("cal-two", @calories, by: by)
+      assert {:ok, made} = Widgets.get("cal-two")
+      assert made.spec != nil and made.problems == []
+      refute made.requested_by =~ "hunter2"
+
+      assert {:ok, _} = Widgets.update("cal-two", Map.put(@calories, "title", "Two"), by: by)
+      assert {:ok, %{spec: %{"title" => "Two"}, problems: [], requested_by: requested_by}} =
+               Widgets.get("cal-two")
+
+      refute requested_by =~ "hunter2"
+    end
+
+    test "is kept as it is when it holds no secret" do
+      assert {:ok, _} = Widgets.set_data("cal", %{"eaten" => 2}, by: "Joseph, for task Calories")
+      assert {:ok, %{updated_by: "Joseph, for task Calories"}} = Widgets.get("cal")
+    end
+  end
+
   describe "a picture a write is replacing" do
     setup %{dir: dir} do
       spec = %{
@@ -363,7 +399,7 @@ defmodule Joseph.WidgetFilesTest do
     {:current_stacktrace, stack} = Process.info(pid, :current_stacktrace)
 
     cond do
-      Enum.any?(stack, &match?({:global, _, _, _}, &1)) -> true
+      Enum.any?(stack, &match?({m, _, _, _} when m in [:global, Joseph.Vault.Queue], &1)) -> true
       tries == 0 -> false
       true -> Process.sleep(10) && waiting_for_lock?(pid, tries - 1)
     end

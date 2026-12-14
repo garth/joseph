@@ -581,6 +581,30 @@ defmodule Joseph.Widgets.Widget do
 
   def item_strings(_value), do: []
 
+  @doc """
+  Who asked for a widget (`:requested_by`, in `widget.md`) or last set its
+  data (`:updated_by`, in `data.json`), as the files keep it. It can hold
+  a task's name, which nothing checks for a secret when the task is
+  started, and reading the file again withholds the whole `widget.md`,
+  or leaves `updated_by` out and names it, for one; so what a read would
+  refuse is masked here, and `nil` is kept when even the masked text
+  would be refused.
+  """
+  def who(nil, _field), do: nil
+
+  def who(text, field) when is_binary(text) do
+    if refused_who?(text, field) do
+      masked = Joseph.Secrets.masked(text)
+      if refused_who?(masked, field), do: nil, else: masked
+    else
+      text
+    end
+  end
+
+  # As `check/3` and `put_data/2` read the field back.
+  defp refused_who?(text, :requested_by), do: secret?(text)
+  defp refused_who?(text, :updated_by), do: secret_value?("updated_by", text)
+
   defp text_field(data, key) do
     case text_or_nil(data[key]) do
       nil -> {nil, []}
