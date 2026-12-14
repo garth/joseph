@@ -1075,13 +1075,20 @@ defmodule Joseph.MCP.Tools do
     result = %{task: task(task), decision: decision, rule: rule}
 
     case delegated do
-      %{input: %Input{} = input} -> {:ok, Map.put(result, :input, input(input))}
+      %{input: %Input{} = input} -> {:ok, Map.put(result, :input, echoed(input))}
       _ -> {:ok, result}
     end
   end
 
   defp result({:ok, %Workspace{} = workspace}), do: {:ok, %{workspace: workspace(workspace)}}
-  defp result({:ok, %Input{} = input}), do: {:ok, %{input: input(input)}}
+  defp result({:ok, %Input{} = input}), do: {:ok, %{input: echoed(input)}}
+
+  # A reaction quotes the start of the user's message, which an earlier
+  # conversation may have written (the reaction names the latest message
+  # the agent was given), so it is masked like the rest of the history.
+  defp result({:ok, %Event{type: "reacted_to_user"} = event}),
+    do: {:ok, %{event: %{event(event) | payload: Secrets.masked_strings(event.payload)}}}
+
   defp result({:ok, %Event{} = event}), do: {:ok, %{event: event(event)}}
 
   # The schedule tools shape their own results.
@@ -1237,11 +1244,29 @@ defmodule Joseph.MCP.Tools do
       {:error, reason} ->
         shown
         |> Map.take([:seq, :type, :inserted_at])
-        |> Map.put(:payload, %{"withheld" => Secrets.withheld(reason, Jason.encode!(text))})
+        |> Map.put(:payload, %{"withheld" => Secrets.withheld(reason, encoded(text))})
+    end
+  end
+
+  # The event as JSON, for the length a placeholder gives, or nothing for
+  # an event JSON cannot encode, which is withheld all the same.
+  defp encoded(text) do
+    case Jason.encode(text) do
+      {:ok, json} -> json
+      {:error, _reason} -> ""
     end
   end
 
   defp input(%Input{} = i), do: Map.take(i, [:seq, :state, :sender, :body, :idempotency_key])
+
+  # An input as start_task and send_to_task give it back, its body masked:
+  # a call with the idempotency key of an earlier input (which get_task
+  # lists) is given that input, which may have been sent in a conversation
+  # before this one. The body of a new input is what Joseph just wrote.
+  defp echoed(%Input{} = i), do: i |> input() |> Map.update!(:body, &masked_body/1)
+
+  defp masked_body(body) when is_binary(body), do: Secrets.masked(body)
+  defp masked_body(body), do: body
 
   defp message(:not_found), do: "no such task"
 

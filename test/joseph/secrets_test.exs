@@ -220,7 +220,60 @@ defmodule Joseph.SecretsTest do
 
       # A bare `=`, as a shell or an address writes it, ends at white space.
       assert mask("GH_TOKEN=abc make test") == "GH_TOKEN=[redacted] make test"
-      assert mask("https://x.test/?token=abc&page=2") == "https://x.test/?token=[redacted]&page=2"
+      # In an address's query, a value must look like a secret.
+      assert mask("https://x.test/?token=abc&page=2") == "https://x.test/?token=abc&page=2"
+
+      assert mask("https://x.test/?token=abc123def&page=2") ==
+               "https://x.test/?token=[redacted]&page=2"
+    end
+
+    test "leave prose after an article, and nothing that looks like a secret" do
+      # Review of PR #172, defect 3: a task's name is masked as it is read.
+      assert mask("Fix the token: refresh on expiry") == "Fix the token: refresh on expiry"
+      assert mask("Fix the token: x7Qp9#rL2") == "Fix the token: [redacted]"
+      assert mask("the password: swordfish") == "the password: [redacted]"
+
+      assert mask("the password: correct horse battery staple") ==
+               "the password: [redacted]"
+
+      assert mask("token: refresh on expiry") == "token: [redacted]"
+    end
+
+    test "mask a short name's value only when it looks like a secret" do
+      for text <- [
+            "PASS: test/joseph/secrets_test.exs",
+            "Pass: 2314\nFail: 0",
+            "PASS=1 FAIL=0",
+            "PWD=/var/lib/joseph/workspaces/joseph/fix-x",
+            "pwd: /home/garth/src/joseph",
+            "* pass: lint, format, tests"
+          ],
+          do: assert(mask(text) == text, text)
+
+      assert mask("pass: hunter2") == "pass: [redacted]"
+      assert mask("DB_PWD=hunter2") == "DB_PWD=[redacted]"
+      assert mask("pw: Tr0ub4dor9xQ2 to Bob") == "pw: [redacted]"
+    end
+
+    test "mask a table's code span unless it names a type" do
+      assert mask("| password | `correcthorsebatterystaple` |") == "| password | `[redacted]` |"
+      assert mask("| password | `string` |") == "| password | `string` |"
+      assert mask("| password | VARCHAR(255) |") == "| password | VARCHAR(255) |"
+      assert mask("| password | Tr0ub4dor9xQ2 |") == "| password | [redacted] |"
+    end
+
+    test "take gitleaks' generic names' values before punctuation" do
+      x = "Zx81kQp7Lm2Vn9Rt4Ws6Yb3Hd5Jf0Gc8"
+
+      for name <- ~w(auth creds access app_key consumer_key client_key ssh_key authkey api_auth),
+          text <- [
+            "The #{name}: #{x}, then",
+            "The #{name}: #{x}) ok",
+            "The #{name}: **#{x}** ok",
+            "The #{name}: <#{x}> ok",
+            "The #{name}: [#{x}] ok"
+          ],
+          do: refute(mask(text) =~ x, text)
     end
 
     test "leave what follows a value on the next line, escaped or not" do
@@ -468,6 +521,48 @@ defmodule Joseph.SecretsTest do
       for text <- [Jason.encode!(%{a: inner}), Jason.encode!(%{a: Jason.encode!(%{b: inner})})] do
         refute mask(text) =~ "hunter2", text
       end
+    end
+
+    test "masks a string in mask_data's data as masked/1 masks it alone" do
+      # Three levels of JSON inside JSON strings, the deepest holding a
+      # shape only the JSON walk knows: mask_data's own wrapping takes
+      # none of the levels (review of PR #172, defect 7).
+      deep =
+        Jason.encode!(%{a: Jason.encode!(%{b: Jason.encode!(%{session: "Tr0ub4dor9xQ2"})})})
+
+      refute Secrets.masked(deep) =~ "Tr0ub4dor9xQ2"
+
+      {:ok, masked} = Secrets.mask_data(%{"sender" => "x", "payload" => %{"body" => deep}})
+      refute Jason.encode!(masked) =~ "Tr0ub4dor9xQ2"
+    end
+
+    test "masks a short name's value, a session's and a cookie's only when it looks like one" do
+      for {text, kept} <- [
+            {~s({"pass": 2314, "fail": 0}), true},
+            {~s({"pwd": "/home/garth", "cwd": "/tmp"}), true},
+            {~s({"pass": "12 of 12"}), true},
+            {~s({"pass": "Tr0ub4dor9xQ2"}), false},
+            {~s({"session": "d85e4620-b199-4e1b-bd2d-269c3b57828f"}), true},
+            {~s({"session": "Tr0ub4dor9xQ2"}), false},
+            {~s({"cookie": "accepted"}), true},
+            {~s({"cookie": "sid=abc; theme=dark"}), false},
+            {~s({"cookies": [{"name": "sid", "value": "abc", "path": "/"}]}), false},
+            {~s(["--no-token", "next-arg"]), true},
+            {~s(["-token", "x"]), true},
+            {~s(["--pass", "2"]), true},
+            {~s(["--pass", "Tr0ub4dor9xQ2"]), false},
+            {~s(["-p", "8080:80"]), true},
+            {~s(["-p", "myproject"]), true},
+            {~s(["-p", "Tr0ub4dor9xQ2"]), false},
+            {~s({"jwt": "abc"}), false}
+          ] do
+        if kept,
+          do: assert(mask(text) == text, text),
+          else: assert(mask(text) =~ "[redacted]", text)
+      end
+
+      assert mask(~s({"cookies": [{"name": "sid", "value": "abc", "path": "/"}]})) ==
+               ~s({"cookies":[{"name":"sid","value":"[redacted]","path":"/"}]})
     end
 
     test "grows by no more than its markers however deep it is nested" do

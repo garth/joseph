@@ -26,6 +26,8 @@ defmodule Joseph.History.Masker do
   the older ones, so one bad batch holds none of them up. A sweep that
   passed anything over, or left a copy unwritten, is incomplete, and the
   next one starts after `:retry_sweep` (a minute) instead of an hour.
+  There is one sweep timer at most: a sweep asked for sooner replaces the
+  one waiting, and a timer that was replaced is ignored if it still fires.
 
   Tests leave it off (`config :joseph, :history_masker, false`, which
   `enabled: true` overrides) and call `Joseph.History.Masks.sweep/1`;
@@ -70,7 +72,8 @@ defmodule Joseph.History.Masker do
 
       true ->
         :ok = Sessions.subscribe_all()
-        send(self(), :sweep)
+        ref = make_ref()
+        send(self(), {:sweep, ref})
         opts = Keyword.merge(if(config == false, do: [], else: config), opts)
 
         {:ok,
@@ -83,6 +86,11 @@ defmodule Joseph.History.Masker do
            # test replaces with one that fails.
            write: Keyword.get(opts, :write, &Masks.write/1),
            step: Keyword.get(opts, :step, &Masks.step/2),
+           # What reads a session's kind, which a test replaces too.
+           session_kind: Keyword.get(opts, :session_kind, &session_kind/1),
+           # The one sweep timer, and the reference its message carries.
+           sweep_ref: ref,
+           sweep_timer: nil,
            cursor: nil,
            step_tries: 0,
            incomplete: false,
@@ -104,7 +112,9 @@ defmodule Joseph.History.Masker do
   def handle_info({:retry, %Event{} = event, attempt}, state),
     do: {:noreply, live(event, attempt, state)}
 
-  def handle_info(:sweep, %{cursor: nil} = state) do
+  def handle_info({:sweep, ref}, %{sweep_ref: ref, cursor: nil} = state) do
+    state = %{state | sweep_ref: nil, sweep_timer: nil}
+
     case guarded(&Masks.cursor/0, :error) do
       :error ->
         finish(%{state | incomplete: true})
@@ -115,7 +125,12 @@ defmodule Joseph.History.Masker do
     end
   end
 
-  def handle_info(:sweep, state), do: {:noreply, state}
+  # The timer fired during a sweep, whose end sets the next one.
+  def handle_info({:sweep, ref}, %{sweep_ref: ref} = state),
+    do: {:noreply, %{state | sweep_ref: nil, sweep_timer: nil}}
+
+  # A timer that was replaced.
+  def handle_info({:sweep, _ref}, state), do: {:noreply, state}
 
   def handle_info(:step, %{cursor: cursor} = state) when cursor != nil do
     case guarded(fn -> state.step.(cursor, @batch) end, :error) do
@@ -159,9 +174,25 @@ defmodule Joseph.History.Masker do
     Enum.each(state.waiting, &GenServer.reply(&1, answer(state)))
 
     next = if state.incomplete, do: state.retry_sweep, else: state.every
-    if next, do: Process.send_after(self(), :sweep, next)
+    state = schedule_sweep(state, next)
 
     {:noreply, %{state | waiting: [], incomplete: false}}
+  end
+
+  # The next sweep, `after_ms` from now, unless one is due sooner: the
+  # timer waiting is replaced, so there is never more than one.
+  defp schedule_sweep(state, nil), do: state
+
+  defp schedule_sweep(state, after_ms) do
+    left = state.sweep_timer && Process.read_timer(state.sweep_timer)
+
+    if is_integer(left) and left <= after_ms do
+      state
+    else
+      if state.sweep_timer, do: Process.cancel_timer(state.sweep_timer)
+      ref = make_ref()
+      %{state | sweep_ref: ref, sweep_timer: Process.send_after(self(), {:sweep, ref}, after_ms)}
+    end
   end
 
   # An event as it is written, or again after a failure: its copy is
@@ -184,8 +215,10 @@ defmodule Joseph.History.Masker do
             retry(event, attempt, %{state | unwritten: MapSet.put(state.unwritten, key)})
         end
 
+      # Not Joseph's: no copy, and nothing left to try, though an earlier
+      # try that could not read the kind marked it unwritten.
       {_kind, state} ->
-        state
+        %{state | unwritten: MapSet.delete(state.unwritten, key)}
 
       :error ->
         retry(event, attempt, %{state | unwritten: MapSet.put(state.unwritten, key)})
@@ -208,7 +241,7 @@ defmodule Joseph.History.Masker do
             %{state | unwritten: MapSet.delete(state.unwritten, key), incomplete: true}
 
           true ->
-            if state.retry_sweep, do: Process.send_after(self(), :sweep, state.retry_sweep)
+            state = schedule_sweep(state, state.retry_sweep)
             %{state | unwritten: MapSet.delete(state.unwritten, key), last: :incomplete}
         end
 
@@ -226,10 +259,17 @@ defmodule Joseph.History.Masker do
         {kind, state}
 
       _ ->
-        case Repo.get(Session, session_id) do
-          %Session{kind: kind} -> {kind, put_in(state.kinds[session_id], kind)}
+        case state.session_kind.(session_id) do
           nil -> {nil, state}
+          kind -> {kind, put_in(state.kinds[session_id], kind)}
         end
+    end
+  end
+
+  defp session_kind(session_id) do
+    case Repo.get(Session, session_id) do
+      %Session{kind: kind} -> kind
+      nil -> nil
     end
   end
 

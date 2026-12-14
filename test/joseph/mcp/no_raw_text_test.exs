@@ -3,8 +3,10 @@ defmodule Joseph.MCP.NoRawTextTest do
   Secrets put into a conversation with Joseph and into a task never come
   back out of any tool Joseph has, after a reset: what the user typed,
   what Joseph said, the brief, the task's name, its progress notes, its
-  report, an artefact's summary, its log, its screen and a report of a
-  prompt it waited at.
+  report, an artefact's summary, its log, its screen, a report of a
+  prompt it waited at, a message sent to it and a schedule's prompt. The
+  memory and the widgets refuse a secret when it is written, and are read
+  back too.
   """
 
   use Joseph.DataCase
@@ -18,6 +20,24 @@ defmodule Joseph.MCP.NoRawTextTest do
 
   @token "ghp_R7xK2mQ9vL4pZ8wN3jH6tY1cF5bD0sA2gE7u"
   @password "hunter2-Xq9"
+
+  @widget %{
+    "title" => "Deploys",
+    "icon" => "hero-check-circle",
+    "data" => %{"values" => %{"state" => "string"}},
+    "body" => %{"type" => "status", "label" => "Last deploy", "value" => %{"$value" => "state"}}
+  }
+
+  @memory """
+  ---
+  name: deploys
+  description: How deploys are run
+  type: project
+  source: user
+  ---
+
+  Deploys run from the CI.
+  """
 
   # What may not appear anywhere: the secrets, and a piece of each.
   @pieces [@token, "R7xK2mQ9vL4pZ8wN3", "jH6tY1cF5bD0sA2gE7u", @password, "hunter2"]
@@ -42,7 +62,8 @@ defmodule Joseph.MCP.NoRawTextTest do
     {:ok, _} =
       Tasks.notify_user(joseph, "Noted, password: #{@password} and #{@token}.", [], nil)
 
-    # Joseph starts a task that holds them in its brief and its name.
+    # Joseph starts a task that holds them in its brief and its name, and
+    # sends it a message that holds them.
     {:ok, task} =
       Tasks.start_task(joseph, %{
         brief: "Deploy with DB_PASSWORD=#{@password} and the token #{@token}.",
@@ -50,6 +71,57 @@ defmodule Joseph.MCP.NoRawTextTest do
       })
 
     task = Sessions.get_session(task.id)
+
+    {:ok, _} =
+      Tasks.send_to_task(joseph, task.id, "Use password: #{@password} and #{@token}", %{
+        idempotency_key: "deploy-secret"
+      })
+
+    # A schedule holds them in its prompt: nothing refuses them there.
+    assert {:ok, _} =
+             Tools.call(joseph, "create_schedule", %{
+               "id" => "deploy",
+               "when" => "0 9 * * *",
+               "time_zone" => "Europe/London",
+               "prompt" => "Deploy with GH_TOKEN=#{@token} and password: #{@password}"
+             })
+
+    # The memory and the widgets refuse them, and keep what holds none.
+    secret_memory = String.replace(@memory, "from the CI.", "with GH_TOKEN=#{@token}.")
+
+    assert {:error, _} =
+             Tools.call(joseph, "memory", %{
+               "command" => "create",
+               "path" => "/memories/deploys.md",
+               "file_text" => secret_memory
+             })
+
+    assert {:ok, _} =
+             Tools.call(joseph, "memory", %{
+               "command" => "create",
+               "path" => "/memories/deploys.md",
+               "file_text" => @memory
+             })
+
+    assert {:error, _} =
+             Tools.call(joseph, "create_widget", %{
+               "id" => "deploys",
+               "spec" => Map.put(@widget, "title", "Deploys with #{@token}")
+             })
+
+    assert {:ok, _} = Tools.call(joseph, "create_widget", %{"id" => "deploys", "spec" => @widget})
+
+    assert {:error, _} =
+             Tools.call(joseph, "set_widget_data", %{
+               "id" => "deploys",
+               "values" => %{"state" => "password: #{@password}"}
+             })
+
+    assert {:ok, _} =
+             Tools.call(joseph, "set_widget_data", %{
+               "id" => "deploys",
+               "values" => %{"state" => "passing"}
+             })
 
     # The task writes them in a progress note, its log and its terminal,
     # waits at a prompt with them on its screen, and reports them.
@@ -70,12 +142,15 @@ defmodule Joseph.MCP.NoRawTextTest do
         "message" => "Allow curl -H 'Authorization: Bearer #{@token}'?"
       })
 
-    {:ok, _} =
-      Tasks.complete_task(Sessions.get_session(task.id), %{
-        outcome: "Done. I used password: #{@password} and #{@token}.",
-        changes: ["Set DB_PASSWORD=#{@password}"],
-        artefacts: [%{path: "https://example.com/report", summary: "Report for #{@token}"}]
-      })
+    report = %{
+      outcome: "Done. I used password: #{@password} and #{@token}.",
+      changes: ["Set DB_PASSWORD=#{@password}"],
+      artefacts: [%{path: "https://example.com/report", summary: "Report for #{@token}"}]
+    }
+
+    # The first call hands over the message it may not have read.
+    {:error, {:unread_input, _}} = Tasks.complete_task(Sessions.get_session(task.id), report)
+    {:ok, _} = Tasks.complete_task(Sessions.get_session(task.id), report)
 
     # The user resets. Conversation 2 has none of this in its context.
     {:ok, second} = Coordinator.restart()
@@ -112,6 +187,54 @@ defmodule Joseph.MCP.NoRawTextTest do
 
     assert {:ok, %{entries: [_, _]}} =
              Tools.call(second, "read_task_log", %{"task_id" => task.id})
+
+    # The schedule, the widget and the memory were read, not refused.
+    assert {:ok, %{schedules: [schedule]}} = Tools.call(second, "list_schedules", %{})
+    assert schedule.id == "deploy"
+    assert schedule.prompt =~ "[redacted]"
+
+    assert {:ok, %{id: "deploys", values: %{"state" => "passing"}}} =
+             Tools.call(second, "get_widget", %{"id" => "deploys"})
+
+    assert {:ok, %{result: text}} =
+             Tools.call(second, "memory", %{"command" => "view", "path" => "/memories/deploys.md"})
+
+    assert text =~ "Deploys run from the CI."
+
+    # A message sent again with the key of one from the conversation before
+    # is given that one back, masked.
+    assert {:ok, %{input: input}} =
+             Tools.call(second, "send_to_task", %{
+               "task_id" => task.id,
+               "body" => "Thanks",
+               "idempotency_key" => "deploy-secret"
+             })
+
+    assert input.body =~ "[redacted]"
+  end
+
+  test "react_to_user gives back the quote of the user's message masked", %{session: session} do
+    {:ok, _} = Coordinator.send_message("Deploy with password: #{@password}")
+
+    assert {:ok, %{event: event}} = Tools.call(session, "react_to_user", %{"emoji" => "👍"})
+    refute inspect(event) =~ "hunter2"
+    assert inspect(event) =~ "[redacted]"
+  end
+
+  test "get_task withholds an event JSON cannot encode, and still answers", %{session: session} do
+    {:ok, task} = Tasks.start_task(Sessions.get_session(session.id), %{brief: "Count"})
+    {:ok, _} = Tasks.report_progress(Sessions.get_session(task.id), "first note")
+
+    # A sender with a byte that is not UTF-8, which the column takes.
+    Joseph.Repo.query!(
+      "UPDATE events SET sender = ? WHERE session_id = ? AND type = 'progress'",
+      [<<"session/", 255>>, task.id]
+    )
+
+    assert {:ok, %{events: events}} =
+             Tools.call(session, "get_task", %{"task_id" => task.id, "events" => 100})
+
+    assert %{payload: %{"withheld" => _}} = Enum.find(events, &(&1.type == "progress"))
   end
 
   test "get_task gives at most 100 events", %{session: session} do
@@ -138,7 +261,11 @@ defmodule Joseph.MCP.NoRawTextTest do
       "list_tasks" => %{"include_archived" => true},
       "get_task" => %{"task_id" => task_id, "events" => 100},
       "read_task_log" => %{"task_id" => task_id},
-      "send_to_task" => %{"task_id" => task_id, "body" => "Thanks"},
+      "send_to_task" => %{
+        "task_id" => task_id,
+        "body" => "Thanks",
+        "idempotency_key" => "deploy-secret"
+      },
       "cancel_task" => %{"task_id" => missing},
       "archive_task" => %{"task_id" => missing},
       "notify_user" => %{"message" => "Hello again"},
@@ -153,12 +280,12 @@ defmodule Joseph.MCP.NoRawTextTest do
       "list_artefacts" => %{},
       "create_schedule" => %{"id" => "nothing"},
       "list_schedules" => %{},
-      "pause_schedule" => %{"id" => "nothing", "paused" => true},
+      "pause_schedule" => %{"id" => "deploy", "paused" => true},
       "delete_schedule" => %{"id" => "nothing"},
       "list_conversations" => %{},
       "read_conversation" => %{"conversation" => 1, "reports" => true},
       "search_conversations" => %{"query" => "deploy"},
-      "memory" => %{"command" => "view", "path" => "/memories"},
+      "memory" => %{"command" => "view", "path" => "/memories/deploys.md"},
       "widget_schema" => %{},
       "create_widget" => %{"id" => "nothing"},
       "update_widget" => %{"id" => "nothing"},
@@ -169,7 +296,7 @@ defmodule Joseph.MCP.NoRawTextTest do
       "remove_widget_data" => %{"id" => "nothing"},
       "arrange_widgets" => %{},
       "list_widgets" => %{},
-      "get_widget" => %{"id" => "nothing"},
+      "get_widget" => %{"id" => "deploys"},
       "apply_widget_request" => %{"request" => "nothing", "decision" => "reject"}
     }
   end

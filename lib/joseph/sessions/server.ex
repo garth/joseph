@@ -1227,13 +1227,15 @@ defmodule Joseph.Sessions.Server do
   # Nothing has changed the status since the turn ended. The first stop
   # after a message from someone else gets the worker a reminder. The next
   # one is reported upstream. Any after that are only written down, until
-  # someone sends the worker another message.
+  # someone sends the worker another message. The worker's last message is
+  # text the harness hands over, like a screen, so it is masked, then
+  # shortened, before it is written or sent.
   defp unreported_stop(
          %{session: %Session{kind: "worker", status: "idle"}, status_seq: status_seq} = state,
          status_seq,
          text
        ) do
-    text = clip(text)
+    text = text |> masked() |> clip()
 
     case stops_since_input(state) do
       [] ->
@@ -1262,11 +1264,13 @@ defmodule Joseph.Sessions.Server do
   end
 
   defp report_stop(state, text, stops) do
+    # Written masked, but one written before that was not.
     earlier =
       stops
       |> Enum.map(& &1["last_message"])
       |> Enum.reject(&(&1 in [nil, text]))
       |> List.last()
+      |> masked()
 
     times = count_events(state, "stopped_without_report", "reported") + 1
 
@@ -1318,10 +1322,12 @@ defmodule Joseph.Sessions.Server do
     report? = not Enum.any?(earlier, &(&1["action"] == "reported"))
     times = count_events(state, "turn_failed", "reported") + 1
 
+    # The harness's error message can quote the request it failed on, so
+    # it is masked, then shortened, as a screen is.
     payload = %{
       action: if(report?, do: "reported", else: "noted"),
       error: failure.error,
-      message: clip(failure.message)
+      message: failure.message |> masked() |> clip()
     }
 
     {event, state} =

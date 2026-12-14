@@ -57,7 +57,7 @@ defmodule Joseph.Secrets do
     cond do
       byte_size(text) > @max_bytes -> {:error, :too_large}
       Scanner.quiet?(text) -> {:ok, text}
-      true -> bounded(text, Keyword.get(opts, :timeout, @timeout))
+      true -> bounded(text, Keyword.get(opts, :timeout, @timeout), Keyword.get(opts, :level, 0))
     end
   end
 
@@ -86,11 +86,13 @@ defmodule Joseph.Secrets do
   whole value under a secret's name (see `Joseph.Secrets.Json`). What
   comes back unchanged is `data` itself; anything changed comes back as
   JSON decodes it, with string keys. Data JSON cannot encode is an error.
-  Takes the options of `mask/2`.
+  The document made here takes none of the levels of JSON inside JSON
+  strings that are decoded, so a string in `data` is masked as `masked/2`
+  masks it alone. Takes the options of `mask/2`.
   """
   def mask_data(data, opts \\ []) when is_map(data) or is_list(data) do
     with {:ok, json} <- encode(data),
-         {:ok, masked} <- mask(json, opts) do
+         {:ok, masked} <- mask(json, Keyword.put(opts, :level, -1)) do
       if masked == json, do: {:ok, data}, else: {:ok, Jason.decode!(masked)}
     end
   end
@@ -132,13 +134,13 @@ defmodule Joseph.Secrets do
   # The scan in a process of its own, killed at the deadline or when its
   # heap passes the limit. Nothing links it to the caller, so a fault in
   # it cannot reach the caller, and the caller needs no supervisor.
-  defp bounded(text, timeout) do
+  defp bounded(text, timeout, level) do
     parent = self()
     ref = make_ref()
 
     {pid, monitor} =
       :erlang.spawn_opt(
-        fn -> send(parent, {ref, Scanner.mask(text)}) end,
+        fn -> send(parent, {ref, Scanner.mask(text, level)}) end,
         [:monitor, {:max_heap_size, %{size: @max_heap, kill: true, error_logger: false}}]
       )
 

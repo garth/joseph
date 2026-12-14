@@ -336,6 +336,23 @@ defmodule Joseph.FailedAndBlockedTurnTest do
       assert report["payload"]["screen"] =~ "GH_TOKEN=[redacted]\nDB_PASSWORD=[redacted]"
     end
 
+    test "and a failed turn's message are masked before they are shortened",
+         %{coordinator: coordinator, task: task} do
+      message = "API Error: 400 for request with Authorization: Bearer #{@token}"
+
+      :ok =
+        Sessions.signal(task.id, "turn_failed", %{
+          "error" => "invalid_request",
+          "last_assistant_message" => message
+        })
+
+      assert [report] = reports(coordinator)
+      assert report["type"] == "turn_failed"
+      text = Jason.encode!(report) <> inspect(events(task, "turn_failed"))
+      refute text =~ @token
+      assert report["payload"]["message"] =~ "[redacted]"
+    end
+
     test "is masked for a task whose turn has stalled", %{coordinator: coordinator, task: task} do
       Application.put_env(:joseph, :stall_after, 40)
       on_exit(fn -> Application.put_env(:joseph, :stall_after, nil) end)

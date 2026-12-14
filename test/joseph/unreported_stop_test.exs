@@ -61,6 +61,21 @@ defmodule Joseph.UnreportedStopTest do
       assert reports(coordinator) == []
     end
 
+    test "carries the worker's messages upstream masked, before they are shortened",
+         %{coordinator: coordinator, task: task} do
+      token = "ghp_R7xK2mQ9vL4pZ8wN3jH6tY1cF5bD0sA2gE7u"
+      :ok = stop(task, "I set GH_TOKEN=#{token}. Should I deploy?")
+      :ok = stop(task, String.duplicate("x", 5_000) <> "\npassword: hunter2-Xq9")
+
+      assert [report] = reports(coordinator)
+      assert report["type"] == "stopped_without_report"
+      text = Jason.encode!(report) <> inspect(Sessions.list_events(task.id))
+      refute text =~ token
+      refute text =~ "hunter2"
+      assert report["payload"]["last_message"] =~ "password: [redacted]"
+      assert report["payload"]["earlier_message"] =~ "GH_TOKEN=[redacted]"
+    end
+
     test "is reported upstream, with what the worker wrote, when it happens again",
          %{coordinator: coordinator, task: task} do
       :ok = stop(task)

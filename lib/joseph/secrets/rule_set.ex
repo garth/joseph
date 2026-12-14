@@ -25,10 +25,12 @@ defmodule Joseph.Secrets.RuleSet do
       comma, a bracket, Markdown's `**`, a colon or the rest of an
       address. The ending is replaced by `(?![A-Za-z0-9_-])`: no letter,
       digit, `_` or `-` may follow, so a token still cannot be the start
-      of a longer one. The generic rule (`generic-api-key`) keeps the
-      ending as written, since its value takes `.` and `=` and would then
-      reach into code (`key = config.get(...)`); Joseph's named-secret
-      rule covers its shapes in prose.
+      of a longer one. The generic rule (`generic-api-key`) is widened
+      less, since its value takes `.` and `=` and would then reach into
+      code (`key = config.get(...)`): it also takes a value followed by a
+      comma or a closing bracket, angle bracket or `*`, and one opened by
+      `<`, `[`, `(` or `*` (`app_key: <x>`, `**x**`), but not one followed
+      by `(`.
 
   Every rule's keywords are casefolded, and one pass of all of them over
   the casefolded text (`:binary.matches/2`, Aho-Corasick) says which rules
@@ -56,7 +58,13 @@ defmodule Joseph.Secrets.RuleSet do
   # the moduledoc).
   @terminator "(?:[\\x60'\"\\s;]|\\\\[nr]|$)"
   @token_end "(?![A-Za-z0-9_-])"
-  @keeps_terminator ~w(generic-api-key)
+
+  # The generic rule's ending and what may come before its value, and
+  # what they are replaced by.
+  @generic "generic-api-key"
+  @generic_end "(?:[\\x60'\"\\s;,)\\]>*]|\\\\[nr]|$)"
+  @generic_open "[\\x60'\"\\s=]{0,5}"
+  @generic_open_wide "[\\x60'\"\\s=<\\[(*]{0,5}"
 
   alias Joseph.Secrets.Rule
 
@@ -112,8 +120,13 @@ defmodule Joseph.Secrets.RuleSet do
       scheme: compile!(Joseph.Secrets.Rules.scheme_pattern()),
       names_own: compile!(Joseph.Secrets.Rules.names_own()),
       empty_values: compile!(Joseph.Secrets.Rules.empty_values()),
+      short_name: compile!(Joseph.Secrets.Rules.short_name_pattern()),
+      plain_value: compile!(Joseph.Secrets.Rules.plain_value()),
       string_name: compile!(Joseph.Secrets.Rules.string_name_pattern()),
+      cookie_name: compile!(Joseph.Secrets.Rules.cookie_name_pattern()),
+      token_value: compile!(Joseph.Secrets.Rules.token_value()),
       option: compile!(Joseph.Secrets.Rules.option_pattern()),
+      short_option: compile!(Joseph.Secrets.Rules.short_option_pattern()),
       version: version(fingerprint(raw, definitions))
     }
   end
@@ -172,7 +185,12 @@ defmodule Joseph.Secrets.RuleSet do
 
   defp gitleaks_rule(_path_only), do: []
 
-  defp token_end(source, id) when id in @keeps_terminator, do: source
+  defp token_end(source, @generic) do
+    source
+    |> String.replace(@terminator, @generic_end)
+    |> String.replace(@generic_open, @generic_open_wide)
+  end
+
   defp token_end(source, _id), do: String.replace(source, @terminator, @token_end)
 
   defp joseph_rule(definition) do
@@ -186,7 +204,10 @@ defmodule Joseph.Secrets.RuleSet do
       names: names,
       secret: definition.secret,
       extend: definition[:extend],
-      require: definition[:require] && compile!(definition.require),
+      require: definition[:require] && compile_each(definition.require),
+      reject: definition[:reject] && compile!(definition.reject),
+      prose: definition[:prose] && compile!(definition.prose),
+      query: definition[:query],
       allow: definition[:allow],
       keywords: Enum.map(definition.keywords, &fold/1),
       marker: definition[:marker] || :plain
@@ -222,6 +243,9 @@ defmodule Joseph.Secrets.RuleSet do
   defp target("match"), do: :match
   defp target("line"), do: :line
   defp target(_secret), do: :secret
+
+  defp compile_each(%{} = by_group), do: Map.new(by_group, fn {k, v} -> {k, compile!(v)} end)
+  defp compile_each(source), do: compile!(source)
 
   defp compile!(source) do
     case :re.compile(source, [:unicode]) do
