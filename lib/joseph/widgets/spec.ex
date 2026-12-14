@@ -157,7 +157,10 @@ defmodule Joseph.Widgets.Spec do
           "filled part takes the tone of the highest threshold reached, or over past max. " <>
           "A value past max stretches the bar, up to twice max, with a tick at max, so " <>
           "that how far over it is shows. style ring draws it as a circle and gauge as an " <>
-          "open arc, with the same sections, marks and words; the bar is the default.",
+          "open arc, with the same sections, marks and words; the bar is the default. show " <>
+          "picks the figure: value (the default) reads 9,820 of 10,980 kcal, amount only " <>
+          "9,820 kcal (a screen reader still hears the max), percent the share of max and " <>
+          "remaining how much is left or over.",
       # Fields that cannot be given together, with the reason.
       conflicts: [
         {"segments", "thresholds", "segments colour the bar by section, so thresholds go"},
@@ -171,7 +174,7 @@ defmodule Joseph.Widgets.Spec do
         "decimals" => {:integer, 0, 6},
         "currency" => :currency,
         "unit" => @unit,
-        "show" => {:enum, ~w(value percent remaining)},
+        "show" => {:enum, ~w(value percent remaining amount)},
         "style" => {:enum, ~w(bar ring gauge)},
         "over" => {:enum, @tones},
         "thresholds" => :thresholds,
