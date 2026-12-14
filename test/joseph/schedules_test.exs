@@ -5,6 +5,11 @@ defmodule Joseph.SchedulesTest do
   alias Joseph.Paths
   alias Joseph.Schedules
 
+  import Joseph.VaultHelpers
+
+  # The vault, and the schedules in it, are this test's own.
+  setup :own_vault
+
   @good "---\nevery: 6h\n---\nDo the thing.\n"
 
   setup do
