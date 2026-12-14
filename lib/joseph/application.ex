@@ -17,6 +17,9 @@ defmodule Joseph.Application do
       # The helpers that open files the server reads but does not trust
       # (`Joseph.VerifiedFile`), so that no open waits in the runtime.
       Joseph.VerifiedFile.Opener,
+      # The order in which writers take a vault folder, before anything
+      # that writes to the vault.
+      Joseph.Vault.Queue,
       JosephWeb.Presence,
       # Masks the history as it is written, so it starts before any
       # session does. Off in tests, which sweep themselves.

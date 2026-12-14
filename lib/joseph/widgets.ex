@@ -131,12 +131,17 @@ defmodule Joseph.Widgets do
   # widgets' lock is held for one write, so that a write never holds the
   # lock long enough to keep another, such as Joseph's own inside
   # `Joseph.Sessions.while_open/2` (15 seconds), from its turn. Pictures
-  # are read before the lock is taken, within `@images_timeout`.
+  # are read before the lock is taken, within `@images_timeout`, and a
+  # write waits for its turn at the lock at most `@lock_wait`, so the
+  # worst case of one of Joseph's writes is about 4 + 4 + 4 seconds and
+  # what the commit takes, inside the 15.
   @read_timeout 2_000
   @widget_read_budget 3_000
   @locked_read_budget 4_000
+  @lock_wait 4_000
   @deadline {__MODULE__, :read_deadline}
   @before_open {__MODULE__, :before_open}
+  @late "the file could not be read in time"
 
   @doc "The limits in force: `config :joseph, :widgets` over the defaults."
   def limits, do: Keyword.merge(@defaults, Application.get_env(:joseph, :widgets) || [])
@@ -153,7 +158,7 @@ defmodule Joseph.Widgets do
   checks it under the same lock (`Joseph.Widgets.Requests.feeder/1`).
   `fun` must never call a session's process.
   """
-  def exclusive(fun) when is_function(fun, 0), do: locked(fun)
+  def exclusive(fun) when is_function(fun, 0), do: locked(fun, :infinity)
 
   @doc """
   What binds a request to the widget it was made for: when the widget was
@@ -227,17 +232,22 @@ defmodule Joseph.Widgets do
   With no file, or one that cannot be read, it is empty, and the widgets
   show in the order they were made.
   """
-  def layout do
+  def layout, do: elem(read_layout(), 1)
+
+  # The layout, and `:late` instead of `:ok` when layout.json was there
+  # but not read in time, so that the index is not written in an order
+  # that is not the user's.
+  defp read_layout do
     with {:ok, text} <- read_text([@layout], @max_layout_bytes),
          {:ok, layout} <- Layout.parse(text) do
-      layout
+      {:ok, layout}
     else
       {:error, :enoent} ->
-        %Layout{}
+        {:ok, %Layout{}}
 
       {:error, reason} ->
         Logger.warning("The widgets' layout.json is passed over: #{inspect(reason)}")
-        %Layout{}
+        {if(reason == @late, do: :late, else: :ok), %Layout{}}
     end
   end
 
@@ -502,7 +512,7 @@ defmodule Joseph.Widgets do
         refused(segments)
 
       {:error, :timeout} ->
-        {:error, "the file could not be read in time"}
+        {:error, @late}
 
       {:error, reason} when is_atom(reason) ->
         {:error, "the file cannot be read: #{:file.format_error(reason)}"}
@@ -1799,8 +1809,14 @@ defmodule Joseph.Widgets do
     end
   end
 
-  # The reads made while the lock is held share `@locked_read_budget`.
-  defp locked(fun), do: Vault.locked(:widgets, fn -> within(@locked_read_budget, fun) end)
+  # The reads made while the lock is held share `@locked_read_budget`. A
+  # write waits at most `@lock_wait` for its turn (`Joseph.Vault.Queue`),
+  # and is otherwise refused with `:busy`.
+  defp locked(fun, wait \\ lock_wait()),
+    do: Vault.locked(:widgets, fn -> within(@locked_read_budget, fun) end, timeout: wait)
+
+  defp lock_wait,
+    do: Keyword.get(Application.get_env(:joseph, :widgets) || [], :lock_wait, @lock_wait)
 
   defp get_good(id) do
     with {:ok, widget} <- get(id),
@@ -2101,22 +2117,95 @@ defmodule Joseph.Widgets do
 
   # The index ----------------------------------------------------------------
 
-  # WIDGETS.md: one line for each widget, which Joseph is given at launch.
-  # It is written again whole after each change to the set or a layout.
+  # WIDGETS.md: one line for each widget, in the user's order. It is
+  # written again whole after each change to the set or a layout, under
+  # the lock and within what is left of its read budget. A widget whose
+  # widget.md could not be read in time is not left out: it keeps its
+  # line from the index being replaced, and when even that cannot be read
+  # the index is not written at all. Either way it is marked to be done
+  # again (`retry_index/0`, which `Joseph.Widgets.Stale` calls), so a slow
+  # read never leaves a widget out of it for long.
   defp write_index do
-    lines =
-      for %Widget{spec: spec} = widget <- heads(), spec != nil do
-        about = if spec["description"], do: ": " <> spec["description"], else: ""
-        hidden = if widget.hidden, do: " (hidden)", else: ""
-        fed = if widget.fed_by, do: " (fed by the schedule #{widget.fed_by})", else: ""
-        "- [#{spec["title"]}](#{widget.id}/widget.md)#{hidden}#{about}#{fed}"
+    {layout_read, layout} = read_layout()
+    heads = Layout.place(layout, heads_by_age())
+    late = for %Widget{} = widget <- heads, late?(widget), into: MapSet.new(), do: widget.id
+
+    kept =
+      cond do
+        layout_read == :late ->
+          :unknown
+
+        MapSet.size(late) == 0 ->
+          %{}
+
+        true ->
+          case read_text([@index], @max_layout_bytes) do
+            {:ok, text} -> index_lines(text)
+            {:error, :enoent} -> %{}
+            {:error, _reason} -> :unknown
+          end
       end
 
-    text =
-      "# Widgets\n\nOne line for each widget, in the user's order, kept by the server.\n\n" <>
-        Enum.join(lines, "\n") <> if(lines == [], do: "", else: "\n")
+    if kept == :unknown do
+      mark_index(:stale)
+      :ok
+    else
+      lines =
+        for %Widget{} = widget <- heads,
+            line = index_line(widget, kept),
+            line != nil,
+            do: line
 
-    commit([{@index, text}])
+      text =
+        "# Widgets\n\nOne line for each widget, in the user's order, kept by the server.\n\n" <>
+          Enum.join(lines, "\n") <> if(lines == [], do: "", else: "\n")
+
+      with :ok <- commit([{@index, text}]) do
+        mark_index(if(MapSet.size(late) == 0, do: :done, else: :stale))
+        :ok
+      end
+    end
+  end
+
+  defp index_line(%Widget{spec: nil} = widget, kept), do: if(late?(widget), do: kept[widget.id])
+
+  defp index_line(%Widget{spec: spec} = widget, _kept) do
+    about = if spec["description"], do: ": " <> spec["description"], else: ""
+    hidden = if widget.hidden, do: " (hidden)", else: ""
+    fed = if widget.fed_by, do: " (fed by the schedule #{widget.fed_by})", else: ""
+    "- [#{spec["title"]}](#{widget.id}/widget.md)#{hidden}#{about}#{fed}"
+  end
+
+  # The lines of an index, by the widget each links to.
+  defp index_lines(text) do
+    for line <- String.split(text, "\n"),
+        [_, id] <- [Regex.run(~r/\]\(([a-z0-9][a-z0-9-]*)\/widget\.md\)/, line)],
+        into: %{},
+        do: {id, line}
+  end
+
+  # A widget.md that was there but was not read in time.
+  defp late?(%Widget{spec_problem: :unreadable, problems: problems}),
+    do: Enum.any?(problems, &(&1.path == "widget.md" and &1.message == @late))
+
+  defp late?(_widget), do: false
+
+  defp mark_index(:stale), do: :persistent_term.put({__MODULE__, :index_stale}, true)
+
+  defp mark_index(:done) do
+    if :persistent_term.get({__MODULE__, :index_stale}, false),
+      do: :persistent_term.erase({__MODULE__, :index_stale})
+  end
+
+  @doc """
+  Writes `WIDGETS.md` again when an earlier write had to leave widgets
+  as they were in it, because their files could not be read in time.
+  Returns `:ok`, `:not_needed`, or an error such as `{:error, :busy}`.
+  """
+  def retry_index do
+    if :persistent_term.get({__MODULE__, :index_stale}, false),
+      do: locked(&write_index/0),
+      else: :not_needed
   end
 
   @prompt_widgets 200
