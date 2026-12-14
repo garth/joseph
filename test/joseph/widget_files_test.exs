@@ -259,6 +259,7 @@ defmodule Joseph.WidgetFilesTest do
       refute made.requested_by =~ "hunter2"
 
       assert {:ok, _} = Widgets.update("cal-two", Map.put(@calories, "title", "Two"), by: by)
+
       assert {:ok, %{spec: %{"title" => "Two"}, problems: [], requested_by: requested_by}} =
                Widgets.get("cal-two")
 
