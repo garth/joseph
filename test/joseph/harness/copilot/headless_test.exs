@@ -109,7 +109,10 @@ defmodule Joseph.Harness.Copilot.HeadlessTest do
              Headless.call([{"ping", %{}}],
                command: command,
                cd: dir,
-               env: [{"ANSWERS", path}, {"OUT", dir}]
+               env: [{"ANSWERS", path}, {"OUT", dir}],
+               # The limit must be what ends the call; a slow machine
+               # must not let the deadline get there first.
+               timeout: 120_000
              )
 
     refute_received {_port, {:data, _}}
