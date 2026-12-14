@@ -76,6 +76,22 @@ defmodule Joseph.MCP.WidgetRequestsTest do
     call(w, "request_widget_change", Map.merge(%{"widget" => "calories"}, args))
   end
 
+  # A request as the server writes it out to hash it: its keys sorted, at
+  # every depth.
+  defp canonical(%{} = map) do
+    pairs =
+      map
+      |> Enum.sort_by(fn {key, _value} -> to_string(key) end)
+      |> Enum.map(fn {key, value} -> [Jason.encode!(to_string(key)), ":", canonical(value)] end)
+
+    IO.iodata_to_binary(["{", Enum.intersperse(pairs, ","), "}"])
+  end
+
+  defp canonical(list) when is_list(list),
+    do: IO.iodata_to_binary(["[", Enum.intersperse(Enum.map(list, &canonical/1), ","), "]"])
+
+  defp canonical(value), do: Jason.encode!(value)
+
   @append %{
     "op" => "append_data",
     "values" => %{"eaten" => 1840},
@@ -167,6 +183,59 @@ defmodule Joseph.MCP.WidgetRequestsTest do
       assert {:ok, %{"request" => earlier}} = request(w, Map.put(@append, "key", "k2"))
       assert earlier == w.id <> ".earlier"
       refute earlier == id
+      assert length(events(w, "widget_requested")) == 2
+    end
+
+    test "a request with no key is known by an HMAC of it, and by a plain hash kept before",
+         %{worker: w} do
+      assert {:ok, request, reason} =
+               Requests.check(Map.put(@append, "widget", "calories"), w.id)
+
+      plain =
+        "hash:" <>
+          Base.encode16(
+            :crypto.hash(:sha256, canonical(%{"request" => request, "reason" => reason})),
+            case: :lower
+          )
+
+      assert {:ok, %{"request" => id}} = request(w, @append)
+      assert [%{payload: %{"key" => kept}}] = events(w, "widget_requested")
+      assert "request:" <> hex = kept
+      assert hex =~ ~r/\A[0-9a-f]{64}\z/
+      refute kept == plain
+      refute inspect(events(w, "widget_requested")) =~ String.replace_prefix(plain, "hash:", "")
+
+      # The same request again is that one.
+      assert {:ok, %{"request" => ^id}} = request(w, @append)
+
+      # A request an earlier release kept by its plain hash still matches.
+      other = put_in(@append, ["values", "eaten"], 1900)
+      {:ok, request, reason} = Requests.check(Map.put(other, "widget", "calories"), w.id)
+
+      legacy =
+        "hash:" <>
+          Base.encode16(
+            :crypto.hash(:sha256, canonical(%{"request" => request, "reason" => reason})),
+            case: :lower
+          )
+
+      {:ok, _} =
+        Sessions.append_event(w.id, %{
+          type: "widget_requested",
+          sender: "session/" <> w.id,
+          payload: %{
+            "id" => w.id <> ".earlier",
+            "widget" => "calories",
+            "op" => "append_data",
+            "key" => legacy,
+            "summary" => "append_data to calories",
+            "applied" => true,
+            "version" => 1
+          }
+        })
+
+      assert {:ok, %{"request" => earlier}} = request(w, other)
+      assert earlier == w.id <> ".earlier"
       assert length(events(w, "widget_requested")) == 2
     end
 
