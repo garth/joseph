@@ -351,6 +351,149 @@ defmodule Joseph.History.MasksTest do
     end
   end
 
+  # Review of PR #172: the sweeps that follow a failure, and the limits on
+  # trying again.
+  describe "after a failure" do
+    @describetag capture_log: true
+
+    # A text with many names of secrets, which takes the scanner some
+    # milliseconds, so that a deadline of 0 always passes first.
+    defp slow_text, do: String.duplicate("token: abc password: def\n", 4_000)
+
+    test "an incomplete sweep is followed by another soon, which finishes the work", %{
+      session: first
+    } do
+      say(first, "first conversation")
+      second = reset()
+      say(second, "second conversation")
+      {:ok, failing} = Agent.start_link(fn -> true end)
+
+      step = fn
+        %{sessions: [id | _]} = cursor, batch when id == second.id ->
+          if Agent.get(failing, & &1), do: raise("busy"), else: Masks.step(cursor, batch)
+
+        cursor, batch ->
+          Masks.step(cursor, batch)
+      end
+
+      start_supervised!(
+        {Masker,
+         enabled: true, sweep_every: nil, retry_sweep: 30, step: step, step_backoff: [1, 1, 1]}
+      )
+
+      assert {:error, :incomplete} = Masker.sync()
+      assert masks(second.id) == []
+
+      Agent.update(failing, fn _ -> false end)
+      assert eventually(fn -> Masker.sync() == :ok end)
+      assert [%Mask{kind: "joseph"}] = Enum.filter(masks(second.id), &(&1.kind == "joseph"))
+    end
+
+    test "keeps one sweep timer, however many live copies are given up on", %{
+      session: session
+    } do
+      {:ok, sweeps} = Agent.start_link(fn -> 0 end)
+
+      step = fn cursor, batch ->
+        result = Masks.step(cursor, batch)
+        if result == :done, do: Agent.update(sweeps, &(&1 + 1))
+        result
+      end
+
+      start_supervised!(
+        {Masker,
+         enabled: true,
+         sweep_every: 100,
+         retry_sweep: 10,
+         step: step,
+         write: fn _events -> raise "busy" end,
+         retry_backoff: []}
+      )
+
+      :ok = Masker.sync()
+      for n <- 1..8, do: say(session, "message #{n}")
+      Process.sleep(100)
+
+      # One chain of sweeps, every 100 ms: each copy given up on asks for
+      # the next sweep sooner, and none adds a chain of its own (which
+      # made it about 45 sweeps in this time).
+      before = Agent.get(sweeps, & &1)
+      Process.sleep(600)
+      assert Agent.get(sweeps, & &1) - before <= 12
+    end
+
+    test "a live copy withheld for a timeout is tried again, up to a limit", %{
+      session: session
+    } do
+      start_supervised!(
+        {Masker,
+         enabled: true,
+         sweep_every: nil,
+         retry_sweep: nil,
+         write: &Masks.write(&1, timeout: 0),
+         retry_backoff: [5, 5, 5, 5, 5]}
+      )
+
+      :ok = Masker.sync()
+      event = say(session, slow_text())
+      copy = fn -> Repo.get_by(Mask, session_id: session.id, seq: event.seq) end
+
+      # The first try and five more, live.
+      assert eventually(fn -> copy.() && copy.().withheld == "timeout:6" end)
+      assert copy.().payload["message"] =~ "[withheld:"
+
+      # Two sweeps try again, and then it stays withheld under this version.
+      assert Masks.sweep(timeout: 0) == 1
+      assert copy.().withheld == "timeout:7"
+      assert Masks.sweep(timeout: 0) == 1
+      assert copy.().withheld == "timeout:#{Masks.max_tries()}"
+      assert Masks.sweep(timeout: 0) == 0
+      assert Masks.sweep() == 0
+    end
+
+    test "a worker's event whose session could not be read is not left unwritten" do
+      {:ok, tries} = Agent.start_link(fn -> 0 end)
+
+      session_kind = fn id ->
+        if Agent.get_and_update(tries, &{&1, &1 + 1}) == 0,
+          do: raise("busy"),
+          else: Repo.get!(Joseph.Sessions.Session, id).kind
+      end
+
+      start_supervised!(
+        {Masker,
+         enabled: true,
+         sweep_every: nil,
+         retry_sweep: nil,
+         session_kind: session_kind,
+         retry_backoff: [5]}
+      )
+
+      :ok = Masker.sync()
+      worker = running_session()
+      {:ok, _} = Sessions.send_input(worker.id, %{body: "hello", sender: "user"})
+
+      assert eventually(fn -> Agent.get(tries, & &1) >= 2 end)
+      assert :ok = Masker.sync()
+    end
+
+    test "a step passes a conversation with nothing to mask as a step of its own", %{
+      session: first
+    } do
+      say(first, "first conversation")
+      second = reset()
+      say(second, "second conversation")
+      third = reset()
+      Masks.sweep()
+
+      # The newest has no events left to mask: the step ends there, so
+      # that a failure in the next is a failure at the next.
+      cursor = %{sessions: [third.id, second.id, first.id], below: nil}
+      assert {:more, %{sessions: [next | _]}, 0, 0} = Masks.step(cursor, 200)
+      assert next == second.id
+    end
+  end
+
   # Polls `fun` until it gives something truthy, for up to a second.
   defp eventually(fun, tries \\ 100) do
     case fun.() do

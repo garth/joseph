@@ -38,10 +38,13 @@ defmodule Joseph.Secrets.Scanner do
 
   @doc """
   `text` with every finding replaced, as `{:ok, masked}`, or `{:error,
-  reason}` when a rule passed its match limit.
+  reason}` when a rule passed its match limit. `level` is the level of
+  JSON the text is at: -1 for a document the server made round data of
+  its own (`Joseph.Secrets.mask_data/2`), whose wrapping takes none of the
+  levels the data's own strings get.
   """
-  def mask(text) when is_binary(text) do
-    {:ok, scan(valid(text), 0)}
+  def mask(text, level \\ 0) when is_binary(text) do
+    {:ok, scan(valid(text), level)}
   catch
     {__MODULE__, reason} -> {:error, reason}
   end
@@ -70,6 +73,34 @@ defmodule Joseph.Secrets.Scanner do
     do: :re.run(String.trim(name), RuleSet.get().name, [{:capture, :none}]) == :match
 
   @doc """
+  Whether `name`, as a whole, is a short name of a password (`pw`, `pass`,
+  `DB_PASS`; see `Joseph.Secrets.Rules.short_name_pattern/0`).
+  """
+  def short_name?(name) when is_binary(name),
+    do: :re.run(String.trim(name), RuleSet.get().short_name, [{:capture, :none}]) == :match
+
+  @doc """
+  Whether `value`, under a short name or option, looks like a secret: it
+  is not a number, a path or words with space between them (see
+  `Joseph.Secrets.Rules.plain_value/0`).
+  """
+  def secret_value?(value) when is_binary(value),
+    do: value != "" and not matches?(String.trim(value), RuleSet.get().plain_value)
+
+  def secret_value?(_value), do: false
+
+  @doc """
+  Whether `value`, under a session's name, looks like a token (see
+  `Joseph.Secrets.Rules.token_value/0`).
+  """
+  def token_value?(value) when is_binary(value), do: matches?(value, RuleSet.get().token_value)
+  def token_value?(_value), do: false
+
+  @doc "Whether `name`, as a whole, is one under which every string is a cookie."
+  def cookie_name?(name) when is_binary(name),
+    do: :re.run(String.trim(name), RuleSet.get().cookie_name, [{:capture, :none}]) == :match
+
+  @doc """
   Whether `name`, as a whole, is one whose string value is a secret: a
   cookie's or a session's (see `Joseph.Secrets.Rules.string_name_pattern/0`).
   """
@@ -79,6 +110,13 @@ defmodule Joseph.Secrets.Scanner do
   @doc "Whether `arg`, as a whole, is a long option whose value is a secret (`--token`)."
   def secret_option?(arg) when is_binary(arg),
     do: :re.run(arg, RuleSet.get().option, [{:capture, :none}]) == :match
+
+  @doc """
+  Whether `arg`, as a whole, is a short option for a password (`--pass`,
+  `-p`), whose value is a secret only when it looks like one.
+  """
+  def short_option?(arg) when is_binary(arg),
+    do: :re.run(arg, RuleSet.get().short_option, [{:capture, :none}]) == :match
 
   @doc "Whether `name`, as a whole, is an Authorization header's."
   def header_name?(name) when is_binary(name),
@@ -101,7 +139,7 @@ defmodule Joseph.Secrets.Scanner do
 
       indexes ->
         rules = Enum.map(indexes, &elem(set.rules, &1))
-        view = unescape_breaks(text)
+        view = text |> unescape_breaks() |> unemphasise()
         ctx = %{set: set, text: view, newlines: newlines(view, rules)}
 
         spans = rules |> Enum.flat_map(&findings(&1, ctx)) |> merge()
@@ -119,6 +157,22 @@ defmodule Joseph.Secrets.Scanner do
       Regex.replace(~r/(?<!\\)((?:\\\\)*)\\([nrt])/, text, fn _all, pairs, char ->
         pairs <> " " <> break(char)
       end)
+    else
+      text
+    end
+  end
+
+  # The text with Markdown's underscores round a word (`_x_`, `__x__`)
+  # written as spaces, keeping every byte where it was, so that a token
+  # in italics starts and ends a word as the patterns need. An underscore
+  # inside a name (`snake_case`, `DB_PASS`) stays.
+  defp unemphasise(text) do
+    if String.contains?(text, "_") do
+      Regex.replace(
+        ~r/(?:(?<=\A|[\s(\[*>])_{1,3}(?=[A-Za-z0-9])|(?<=[A-Za-z0-9])_{1,3}(?=\z|[\s.,;:!?)\]*]))/,
+        text,
+        fn underscores -> String.duplicate(" ", byte_size(underscores)) end
+      )
     else
       text
     end
@@ -169,13 +223,30 @@ defmodule Joseph.Secrets.Scanner do
     |> run(rule.regex, rule.names)
     |> Enum.reduce({[], 0}, fn values, {spans, covered} ->
       groups = Map.new(Enum.zip(rule.names, values))
-      found = joseph_spans(rule, groups, ctx)
-      {more, covered} = extend(rule, groups, ctx, covered)
-      covered = Enum.reduce(found, covered, fn {_from, to, _marker}, acc -> max(to, acc) end)
-      {more ++ found ++ spans, covered}
+
+      if query_parameter?(rule, groups, ctx.text) do
+        {spans, covered}
+      else
+        found = joseph_spans(rule, groups, ctx)
+        {more, covered} = extend(rule, groups, ctx, covered)
+        covered = Enum.reduce(found, covered, fn {_from, to, _marker}, acc -> max(to, acc) end)
+        {more ++ found ++ spans, covered}
+      end
     end)
     |> elem(0)
   end
+
+  # Whether the name a rule matched (`nm`) is a parameter of an address's
+  # query (`?token=abc`, `&access_token=abc`), which the rule leaves to the
+  # query rule: the name characters before it lead back to `?` or `&`.
+  defp query_parameter?(%Rule{query: :skip}, %{"nm" => {at, _length}}, text) when at > 0 do
+    case name_start(text, at, 64) do
+      0 -> false
+      start -> :binary.at(text, start - 1) in [??, ?&]
+    end
+  end
+
+  defp query_parameter?(_rule, _groups, _text), do: false
 
   defp run(text, regex, capture) do
     options = [:global, {:capture, capture, :index}, {:match_limit, @match_limit}, :report_errors]
@@ -316,20 +387,40 @@ defmodule Joseph.Secrets.Scanner do
         length = trim_trailing(ctx.text, at, length, [?\s, ?\t, ?\r]),
         length > 0,
         value = binary_part(ctx.text, at, length),
-        keep?(rule, name, value, ctx),
+        keep?(rule, name, value, ctx, groups),
         do: {at, at + length, rule.marker}
   end
 
   # Whether a value is masked. A YAML block indicator is left, since the
-  # block under it is what goes (see `extend/4`).
-  defp keep?(rule, name, value, ctx) do
+  # block under it is what goes (see `extend/4`), and so is a value the
+  # rule leaves alone: an empty one, one without the shape it requires,
+  # one it rejects, or prose after an article.
+  defp keep?(rule, name, value, ctx, groups \\ %{}) do
+    required = required(rule.require, name)
+
     cond do
       name == "l" and Regex.match?(@block_indicator, value) -> false
       rule.allow == :empty and matches?(value, ctx.set.empty_values) -> false
-      rule.require != nil and not matches?(value, rule.require) -> false
+      required != nil and not matches?(value, required) -> false
+      rule.reject != nil and matches?(value, rule.reject) -> false
+      prose?(rule, name, value, groups) -> false
       true -> true
     end
   end
+
+  defp required(%{} = by_group, name), do: Map.get(by_group, name)
+  defp required(require, _name), do: require
+
+  defp prose?(%Rule{prose: nil}, _name, _value, _groups), do: false
+
+  defp prose?(%Rule{prose: prose}, "l", value, groups) do
+    case Map.get(groups, "art", {-1, 0}) do
+      {at, length} when at >= 0 and length > 0 -> matches?(value, prose)
+      _ -> false
+    end
+  end
+
+  defp prose?(_rule, _name, _value, _groups), do: false
 
   # The lines a match takes after its own: for a name whose value is
   # empty or a YAML block indicator, the block indented under it, or for

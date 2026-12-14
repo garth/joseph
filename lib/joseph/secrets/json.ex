@@ -9,12 +9,22 @@ defmodule Joseph.Secrets.Json do
       whatever it holds, unless it is an empty string, `null`, `true`,
       `false`, `[]`, `{}` or already a marker; an Authorization header's
       keeps the scheme it begins with, if it is one the rules know;
+    * the value of a member whose name is a short name of a password
+      (`pw`, `pass`, `DB_PASS`) is replaced when it is a string that
+      looks like a secret, and not a number, a path or a sentence
+      (`{"pass": 2314}`, `{"pwd": "/home/garth"}` stay);
     * in an object whose `name` or `key` is a secret's name, so is the
       member `value` (`{"name": "DB_PASSWORD", "value": "..."}`);
-    * a string under a cookie's or a session's name (`{"session": "..."}`,
-      `Joseph.Secrets.Scanner.string_secret_name?/1`) is replaced;
+    * a string under a session's name (`{"session": "..."}`,
+      `Joseph.Secrets.Scanner.string_secret_name?/1`) is replaced when it
+      looks like a token, and not a UUID or a word;
+    * under a cookie's name (`cookie`, `cookies`, `set-cookie`) a string
+      that holds `=` or looks like a token is replaced, and in objects
+      there each `value` and every other string but a cookie's
+      attributes (`{"cookies": [{"name": "sid", "value": "..."}]}`);
     * in an array, the string after a long option that takes a secret is
-      replaced (`["--token", "..."]`), as an argument list;
+      replaced (`["--token", "..."]`), as an argument list, and the one
+      after a short option (`--pass`, `-p`) when it looks like a secret;
     * every other string, member names included, is masked as a text of
       its own, which decodes a string that is itself a JSON document, up
       to the scanner's limit of levels.
@@ -29,6 +39,11 @@ defmodule Joseph.Secrets.Json do
   alias Jason.OrderedObject
 
   @marker "[redacted]"
+
+  # A cookie's attributes in a cookie jar, which hold no secret.
+  @cookie_attributes ~w(name domain path expires expiry expirationdate httponly secure samesite
+                        size session hostonly priority sourcescheme sourceport partitionkey
+                        storeid max-age maxage comment version)
 
   @doc "Whether `text` could be a JSON object or array: its first character that is not white space opens one."
   def document?(text) when is_binary(text) do
@@ -68,15 +83,18 @@ defmodule Joseph.Secrets.Json do
 
     {members, changed?} =
       Enum.map_reduce(members, false, fn {name, value}, changed? ->
-        masked_name = Scanner.scan(name, level)
+        masked_name = cached({:scan, name, level}, fn -> Scanner.scan(name, level) end)
+        kind = cached({:kind, name}, fn -> kind(name) end)
 
         {value, value_changed?} =
           cond do
             kept?(value) -> {value, false}
-            Scanner.header_name?(name) -> {header(value), true}
-            Scanner.secret_name?(name) -> {@marker, true}
-            is_binary(value) and Scanner.string_secret_name?(name) -> {@marker, true}
-            paired? and String.downcase(name) == "value" -> {@marker, true}
+            kind == :header -> {header(value), true}
+            kind == :secret -> {@marker, true}
+            kind == :short and Scanner.secret_value?(value) -> {@marker, true}
+            kind == :cookie -> cookies(value, level)
+            kind == :session and Scanner.token_value?(value) -> {@marker, true}
+            paired? and kind == :value -> {@marker, true}
             true -> walk(value, level)
           end
 
@@ -87,27 +105,115 @@ defmodule Joseph.Secrets.Json do
   end
 
   # An item after a long option that takes a secret (`--token`) is its
-  # value.
+  # value, and so is one after a short option (`--pass`, `-p`) that looks
+  # like a secret; after `-p`, which also names a port or a project, it
+  # must have a letter and a digit too.
   defp walk(list, level) when is_list(list) do
-    {items, {changed?, _option?}} =
-      Enum.map_reduce(list, {false, false}, fn item, {changed?, option?} ->
+    {items, {changed?, _option}} =
+      Enum.map_reduce(list, {false, nil}, fn item, {changed?, option} ->
         {masked, item_changed?} =
-          if option? and is_binary(item) and not kept?(item),
+          if is_binary(item) and not kept?(item) and option_value?(option, item),
             do: {@marker, true},
             else: walk(item, level)
 
-        {masked, {changed? or item_changed?, is_binary(item) and Scanner.secret_option?(item)}}
+        {masked, {changed? or item_changed?, cached({:option, item}, fn -> option(item) end)}}
       end)
 
     {items, changed?}
   end
 
   defp walk(text, level) when is_binary(text) do
-    masked = Scanner.scan(text, level)
+    masked = cached({:scan, text, level}, fn -> Scanner.scan(text, level) end)
     {masked, masked != text}
   end
 
   defp walk(other, _level), do: {other, false}
+
+  # What a member's name says of its value.
+  defp kind(name) do
+    cond do
+      Scanner.header_name?(name) -> :header
+      Scanner.secret_name?(name) -> :secret
+      Scanner.short_name?(name) -> :short
+      Scanner.cookie_name?(name) -> :cookie
+      Scanner.string_secret_name?(name) -> :session
+      String.downcase(name) == "value" -> :value
+      true -> nil
+    end
+  end
+
+  # A document repeats its names, in an array of objects most of all, so
+  # what is worked out from a name is kept for the rest of the scan, in
+  # the dictionary of the process the scan runs in.
+  defp cached(key, fun) do
+    key = {__MODULE__, key}
+
+    case Process.get(key) do
+      nil ->
+        value = fun.()
+        Process.put(key, value)
+        value
+
+      value ->
+        value
+    end
+  end
+
+  defp option(item) when is_binary(item) do
+    cond do
+      Scanner.secret_option?(item) -> :long
+      item == "-p" -> :p
+      Scanner.short_option?(item) -> :short
+      true -> nil
+    end
+  end
+
+  defp option(_item), do: nil
+
+  defp option_value?(:long, _item), do: true
+  defp option_value?(:short, item), do: Scanner.secret_value?(item)
+
+  defp option_value?(:p, item),
+    do: Scanner.secret_value?(item) and item =~ ~r/[A-Za-z]/ and item =~ ~r/[0-9]/
+
+  defp option_value?(nil, _item), do: false
+
+  # What a cookie's name holds: a string that holds `=` (a header) or
+  # looks like a token goes whole; in a jar, every string but the
+  # attributes.
+  defp cookies(value, level) when is_binary(value) do
+    if String.contains?(value, "=") or Scanner.token_value?(value),
+      do: {@marker, true},
+      else: walk(value, level)
+  end
+
+  defp cookies(list, level) when is_list(list) do
+    {items, changed} = Enum.map(list, &cookies(&1, level)) |> Enum.unzip()
+    {items, Enum.any?(changed)}
+  end
+
+  defp cookies(%OrderedObject{values: members}, level) do
+    {members, changed} =
+      members
+      |> Enum.map(fn {name, value} ->
+        masked_name = cached({:scan, name, level}, fn -> Scanner.scan(name, level) end)
+
+        {value, changed?} =
+          cond do
+            kept?(value) -> {value, false}
+            String.downcase(name) in @cookie_attributes -> walk(value, level)
+            is_binary(value) -> {@marker, true}
+            true -> cookies(value, level)
+          end
+
+        {{masked_name, value}, changed? or masked_name != name}
+      end)
+      |> Enum.unzip()
+
+    {%OrderedObject{values: members}, Enum.any?(changed)}
+  end
+
+  defp cookies(other, level), do: walk(other, level)
 
   # An Authorization header's value keeps a scheme it names, and loses
   # the rest.
@@ -124,7 +230,7 @@ defmodule Joseph.Secrets.Json do
   defp pairs_secret?(members) do
     Enum.any?(members, fn {name, value} ->
       String.downcase(name) in ["name", "key"] and is_binary(value) and
-        Scanner.secret_name?(value)
+        cached({:secret_name, value}, fn -> Scanner.secret_name?(value) end)
     end)
   end
 

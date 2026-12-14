@@ -50,6 +50,13 @@ defmodule Joseph.History.Masks do
   # scan ran past its deadline on a busy machine, or failed.
   @retried ~w(timeout error)
 
+  # How many times, at most, a copy is made under one version while it
+  # keeps being withheld for one of those reasons: the first time, the
+  # masker's five live retries and two sweeps. After that it stays
+  # withheld until the version changes, so a text that always runs out of
+  # time costs this much once, and not five seconds in every sweep.
+  @max_tries 8
+
   @pending "[not yet checked for secrets]"
 
   # How long one string may take to scan here, where nobody waits on it.
@@ -75,6 +82,22 @@ defmodule Joseph.History.Masks do
   past the match limit is withheld again on every try, so it is not.
   """
   def retried, do: @retried
+
+  @doc """
+  The most times a copy is made under one version while it keeps being
+  withheld for a reason in `retried/0`. A copy's `withheld` counts them:
+  `timeout` the first time, then `timeout:2` and so on; one marked
+  `timeout:#{@max_tries}` is not tried again under this version.
+  """
+  def max_tries, do: @max_tries
+
+  # The `withheld` values a sweep and the masker try again.
+  @tried_again for reason <- @retried,
+                   tries <- 1..(@max_tries - 1),
+                   do: if(tries == 1, do: reason, else: "#{reason}:#{tries}")
+
+  @doc "The values of `withheld` that are made again: a reason in `retried/0` short of `max_tries/0`."
+  def tried_again, do: @tried_again
 
   @doc "Whether `event` is of a type that gets a copy (its session must be Joseph's too)."
   def maskable?(%Event{type: type}), do: type in @types
@@ -243,6 +266,9 @@ defmodule Joseph.History.Masks do
   copy the database would not take; `:retry`, the events whose copy was
   written but withholds a string for a reason in `retried/0`.
 
+  A copy withheld for a reason in `retried/0` counts its tries
+  (`max_tries/0`); only one short of the limit is named in `:retry`.
+
   The copies go in one insert. When the database refuses it, they go in
   again one at a time, so that one bad row costs only itself; after three
   refusals in a row with none taken the rest are given up as failed,
@@ -253,9 +279,11 @@ defmodule Joseph.History.Masks do
   def write([], _opts), do: %{kept: 0, failed: [], retry: []}
 
   def write(events, opts) do
-    # What inserts the rows, which a test replaces with one that refuses.
+    # What inserts the rows, which a test replaces with one that refuses,
+    # and the deadline of each scan (`make/2`'s `:timeout`).
     insert = Keyword.get(opts, :insert, &insert/1)
-    rows = Enum.map(events, &make/1)
+    make_opts = Keyword.take(opts, [:timeout])
+    rows = events |> Enum.map(&make(&1, make_opts)) |> count_tries()
 
     failed =
       try do
@@ -269,7 +297,7 @@ defmodule Joseph.History.Masks do
 
     retry =
       for {event, row} <- Enum.zip(events, rows),
-          row.withheld in @retried,
+          row.withheld in @tried_again,
           not MapSet.member?(failed, key.(event)),
           do: event
 
@@ -278,6 +306,52 @@ defmodule Joseph.History.Masks do
       failed: Enum.filter(events, &MapSet.member?(failed, key.(&1))),
       retry: retry
     }
+  end
+
+  # Each row withheld for a reason worth another try counts how many times
+  # its copy has been made so under this version: one more than the copy
+  # it replaces.
+  defp count_tries(rows) do
+    if Enum.any?(rows, &(&1.withheld in @retried)) do
+      before = withheld_before(Enum.filter(rows, &(&1.withheld in @retried)))
+
+      Enum.map(rows, fn row ->
+        if row.withheld in @retried do
+          tries = tries(before[{row.session_id, row.seq}], row.withheld) + 1
+          %{row | withheld: if(tries == 1, do: row.withheld, else: "#{row.withheld}:#{tries}")}
+        else
+          row
+        end
+      end)
+    else
+      rows
+    end
+  end
+
+  defp withheld_before(rows) do
+    version = version()
+
+    rows
+    |> Enum.group_by(& &1.session_id, & &1.seq)
+    |> Enum.flat_map(fn {session_id, seqs} ->
+      from(m in Mask,
+        where: m.session_id == ^session_id and m.seq in ^seqs and m.version == ^version,
+        select: {{m.session_id, m.seq}, m.withheld}
+      )
+      |> Repo.all()
+    end)
+    |> Map.new()
+  end
+
+  # How many times a copy withheld as `withheld` was made for `reason`.
+  defp tries(nil, _reason), do: 0
+  defp tries(reason, reason), do: 1
+
+  defp tries(withheld, reason) do
+    case String.split(withheld, ":") do
+      [^reason, count] -> with {n, ""} <- Integer.parse(count), do: n, else: (_ -> 0)
+      _other -> 0
+    end
   end
 
   defp insert(rows) do
@@ -311,16 +385,17 @@ defmodule Joseph.History.Masks do
   @doc """
   Masks every event of Joseph's conversations that has no copy of the
   current version, newest conversation first and newest event first in
-  each, `:batch` at a time (200). Returns how many it masked.
+  each, `:batch` at a time (200). Returns how many it masked. Takes the
+  `:timeout` of `make/2` too.
   """
   def sweep(opts \\ []) do
     batch = Keyword.get(opts, :batch, @batch)
-    sweep_from(cursor(), batch, 0)
+    sweep_from(cursor(), batch, Keyword.take(opts, [:timeout]), 0)
   end
 
-  defp sweep_from(cursor, batch, count) do
-    case step(cursor, batch) do
-      {:more, cursor, done, _failed} -> sweep_from(cursor, batch, count + done)
+  defp sweep_from(cursor, batch, opts, count) do
+    case step(cursor, batch, opts) do
+      {:more, cursor, done, _failed} -> sweep_from(cursor, batch, opts, count + done)
       :done -> count
     end
   end
@@ -344,17 +419,22 @@ defmodule Joseph.History.Masks do
   would not take, or `:done` when there are none left. Each conversation
   is read by `seq` down from where the last step stopped, so a sweep
   reads each event once, and a batch that fails is passed over, not read
-  again.
+  again. `opts` are `write/2`'s.
   """
-  def step(%{sessions: []}, _batch), do: :done
+  def step(cursor, batch, opts \\ [])
 
-  def step(%{sessions: [session | rest], below: below} = cursor, batch) do
+  def step(%{sessions: []}, _batch, _opts), do: :done
+
+  def step(%{sessions: [session | rest], below: below} = cursor, batch, opts) do
     case unmasked(session, below, batch) do
+      # A conversation with nothing left is a step of its own, so that a
+      # step that fails is always at the conversation it could not read,
+      # which `skip/1` then passes over.
       [] ->
-        step(%{cursor | sessions: rest, below: nil}, batch)
+        {:more, %{cursor | sessions: rest, below: nil}, 0, 0}
 
       events ->
-        result = write(events)
+        result = write(events, opts)
         {:more, %{cursor | below: List.last(events).seq}, result.kept, length(result.failed)}
     end
   end
@@ -378,7 +458,7 @@ defmodule Joseph.History.Masks do
         left_join: m in Mask,
         on: m.session_id == e.session_id and m.seq == e.seq,
         where: e.session_id == ^session_id and e.type in ^@types,
-        where: is_nil(m.seq) or m.version != ^version or m.withheld in ^@retried,
+        where: is_nil(m.seq) or m.version != ^version or m.withheld in ^@tried_again,
         order_by: [desc: e.seq],
         limit: ^batch
       )
