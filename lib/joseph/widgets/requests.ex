@@ -747,10 +747,13 @@ defmodule Joseph.Widgets.Requests do
     %{stored: stored, forms: forms}
   end
 
+  # One made from the request is an HMAC of it too, as `hash_key/1` makes
+  # one, so that the log never holds a plain hash of a request's data; an
+  # earlier release kept a plain SHA-256 (`hash:`), which still matches.
   defp key(nil, request, reason) do
-    digest = :crypto.hash(:sha256, canonical(%{"request" => request, "reason" => reason}))
-    stored = "hash:" <> Base.encode16(digest, case: :lower)
-    %{stored: stored, forms: [stored]}
+    content = canonical(%{"request" => request, "reason" => reason})
+    stored = "request:" <> hmac(content)
+    %{stored: stored, forms: [stored, "hash:" <> sha256(content)]}
   end
 
   @doc """
@@ -761,8 +764,7 @@ defmodule Joseph.Widgets.Requests do
   server's own secret (the endpoint's `secret_key_base`, kept as the
   server keeps it and never given out) and never stored.
   """
-  def hash_key(key) when is_binary(key),
-    do: "hmac:" <> Base.encode16(:crypto.mac(:hmac, :sha256, key_secret(), key), case: :lower)
+  def hash_key(key) when is_binary(key), do: "hmac:" <> hmac(key)
 
   @doc """
   Every form a log may hold `key` in, the one `hash_key/1` makes first:
@@ -772,8 +774,12 @@ defmodule Joseph.Widgets.Requests do
   new, which is safe: keys guard a retry made soon after its call, and
   the write a repeat makes is checked as any other is.
   """
-  def key_forms(key) when is_binary(key),
-    do: [hash_key(key), "key:" <> Base.encode16(:crypto.hash(:sha256, key), case: :lower)]
+  def key_forms(key) when is_binary(key), do: [hash_key(key), "key:" <> sha256(key)]
+
+  defp hmac(data),
+    do: Base.encode16(:crypto.mac(:hmac, :sha256, key_secret(), data), case: :lower)
+
+  defp sha256(data), do: Base.encode16(:crypto.hash(:sha256, data), case: :lower)
 
   defp key_secret do
     base = Application.fetch_env!(:joseph, JosephWeb.Endpoint)[:secret_key_base]
