@@ -16,6 +16,7 @@ defmodule Joseph.MCP.ScheduleTools do
 
   alias Joseph.Schedules
   alias Joseph.Schedules.{Schedule, Scheduler, Zone}
+  alias Joseph.Secrets
   alias Joseph.Sessions.Session
 
   @string %{type: "string"}
@@ -286,7 +287,7 @@ defmodule Joseph.MCP.ScheduleTools do
        user_time_zone: zone,
        user_time_zone_source: source(source),
        schedules: Enum.map(Schedules.overview(now), &describe(&1, zone)),
-       problems: Schedules.problems()
+       problems: Secrets.masked_strings(Schedules.problems())
      }}
   end
 
@@ -488,7 +489,8 @@ defmodule Joseph.MCP.ScheduleTools do
 
   # A schedule that names times on the clock is described in its own
   # zone. One that does not has no zone, and its instants are said in the
-  # user's.
+  # user's. Its prompt is masked: an earlier conversation may have written
+  # it, and nothing refuses a secret in a schedule's file.
   defp describe(%{schedule: %Schedule{} = schedule} = entry, user_zone) do
     {trigger, zone} = trigger_and_zone(schedule)
     said_in = zone || user_zone
@@ -506,7 +508,7 @@ defmodule Joseph.MCP.ScheduleTools do
       missed: schedule.missed,
       report: schedule.report,
       paused: schedule.paused,
-      prompt: schedule.prompt,
+      prompt: Secrets.masked_strings(schedule.prompt),
       next_run: entry.next_run_at && Zone.describe(entry.next_run_at, said_in),
       last_run: entry.last_run_at && Zone.describe(entry.last_run_at, said_in),
       last_outcome: entry.last_outcome,

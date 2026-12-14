@@ -1227,13 +1227,15 @@ defmodule Joseph.Sessions.Server do
   # Nothing has changed the status since the turn ended. The first stop
   # after a message from someone else gets the worker a reminder. The next
   # one is reported upstream. Any after that are only written down, until
-  # someone sends the worker another message.
+  # someone sends the worker another message. The worker's last message is
+  # text the harness hands over, like a screen, so it is masked, then
+  # shortened, before it is written or sent.
   defp unreported_stop(
          %{session: %Session{kind: "worker", status: "idle"}, status_seq: status_seq} = state,
          status_seq,
          text
        ) do
-    text = clip(text)
+    text = text |> masked() |> clip()
 
     case stops_since_input(state) do
       [] ->
@@ -1262,11 +1264,13 @@ defmodule Joseph.Sessions.Server do
   end
 
   defp report_stop(state, text, stops) do
+    # Written masked, but one written before that was not.
     earlier =
       stops
       |> Enum.map(& &1["last_message"])
       |> Enum.reject(&(&1 in [nil, text]))
       |> List.last()
+      |> masked()
 
     times = count_events(state, "stopped_without_report", "reported") + 1
 
@@ -1318,10 +1322,12 @@ defmodule Joseph.Sessions.Server do
     report? = not Enum.any?(earlier, &(&1["action"] == "reported"))
     times = count_events(state, "turn_failed", "reported") + 1
 
+    # The harness's error message can quote the request it failed on, so
+    # it is masked, then shortened, as a screen is.
     payload = %{
       action: if(report?, do: "reported", else: "noted"),
       error: failure.error,
-      message: clip(failure.message)
+      message: failure.message |> masked() |> clip()
     }
 
     {event, state} =
@@ -1402,8 +1408,8 @@ defmodule Joseph.Sessions.Server do
   defp blocked(state, waiting) do
     payload = %{
       kind: waiting.kind,
-      message: waiting.message,
-      screen: clip(Harness.screen_tail(state.session))
+      message: masked(waiting.message),
+      screen: screen_tail(state.session)
     }
 
     {event, state} =
@@ -1453,6 +1459,16 @@ defmodule Joseph.Sessions.Server do
     )
     |> Enum.count(&(&1["action"] == action))
   end
+
+  # The end of the agent's screen for a report upstream, which reaches
+  # Joseph's context and stays in this log: masked as `read_task_log`
+  # masks the screen (`Joseph.Secrets`, withheld when it cannot be
+  # checked), and only then shortened, so that a cut never leaves part of
+  # a secret the whole would have matched.
+  defp screen_tail(session), do: session |> Harness.screen_tail() |> masked() |> clip()
+
+  defp masked(text) when is_binary(text), do: Joseph.Secrets.masked(text)
+  defp masked(other), do: other
 
   defp clip(text) when is_binary(text) do
     if String.length(text) > @last_message_limit,
@@ -1514,7 +1530,7 @@ defmodule Joseph.Sessions.Server do
       quiet_minutes: div(quiet_ms(quiet_since), 60_000),
       reported: report?,
       # The end of the screen, which shows a prompt if it is stuck at one.
-      screen: if(report?, do: clip(Harness.screen_tail(state.session)))
+      screen: if(report?, do: screen_tail(state.session))
     }
 
     {event, quiet} =

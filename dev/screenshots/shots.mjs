@@ -1,6 +1,7 @@
 // Logs in to the isolated server and photographs each page as a PNG in
 // RAW_DIR. run.sh sets the environment and turns the PNGs into WebP.
 // With an argument, takes only the screenshot of that name.
+import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -318,6 +319,207 @@ if (only === 'images') {
     await page.screenshot({ path: join(RAW_DIR, `widgets-images-${label}.png`) });
     await context.close();
     console.log(`Took widgets-images-${label}`);
+  }
+}
+
+// Bars nodes alone in the overlay, light and dark, on a desktop and a
+// phone: an empty list, two bars, five (one past the scale) and the five
+// stood up, each card also on its own as widgets-bars-<label>-<id>. Taken
+// only when asked for by name (run.sh bars), which seeds those widgets.
+// Fails if a bar or a label runs past its card.
+if (only === 'bars') {
+  const keep = ['pace-none', 'pace-two', 'pace-five', 'pace-five-up'];
+  for (const [label, opts] of [
+    ['desktop-light', {}],
+    ['desktop-dark', { scheme: 'dark' }],
+    ['phone-light', { ...phone, scheme: 'light' }],
+    ['phone-dark', phone],
+  ]) {
+    const context = await browser.newContext({
+      storageState,
+      timezoneId: 'Europe/London',
+      locale: 'en-GB',
+      colorScheme: opts.scheme || 'light',
+      viewport: opts.viewport || { width: 1440, height: 1000 },
+      deviceScaleFactor: opts.dpr || 1,
+      isMobile: !!opts.mobile,
+      hasTouch: !!opts.mobile,
+    });
+    const page = await context.newPage();
+    await page.goto(BASE_URL + '/');
+    await page.waitForTimeout(2500);
+    await page.locator('#widgets-toggle').click({ force: true });
+    await page.locator('#widgets-panel').waitFor();
+    await page.evaluate(ids => {
+      for (const el of document.querySelectorAll('#widgets-grid > *')) {
+        if (!ids.includes(el.dataset.widget)) el.remove();
+      }
+    }, keep);
+    await page.waitForTimeout(800);
+    const report = await page.evaluate(() =>
+      [...document.querySelectorAll('#widgets-grid .widget-bars')].map(fig => {
+        const card = fig.closest('article').getBoundingClientRect();
+        const parts = [...fig.querySelectorAll('.widget-bars-track, .widget-bars-name, .widget-bars-figure, .widget-bars-ref-label')];
+        return {
+          id: fig.id,
+          bars: fig.querySelectorAll('.widget-bars-item').length,
+          inside: parts.every(el => {
+            const box = el.getBoundingClientRect();
+            return box.left >= card.left - 1 && box.right <= card.right + 1;
+          }),
+        };
+      }));
+    console.log(label, JSON.stringify(report));
+    if (report.some(r => !r.inside)) throw new Error(`a bar or label overflows its card (${label})`);
+    await page.screenshot({ path: join(RAW_DIR, `widgets-bars-${label}.png`) });
+    for (const id of keep) {
+      const card = page.locator(`#widgets-grid [data-widget="${id}"]`);
+      // Each card shown alone at the top of the overlay, unscrolled, and a
+      // clip of the page: a scrolled sheet on a phone was drawn in the
+      // picture without the blur behind it, which no reader sees.
+      await page.evaluate(keepId => {
+        for (const el of document.querySelectorAll('#widgets-grid > *')) {
+          el.style.display = el.dataset.widget === keepId ? '' : 'none';
+        }
+        document.getElementById('widgets-body').scrollTop = 0;
+      }, id);
+      await page.waitForTimeout(800);
+      const clip = await card.boundingBox();
+      await page.screenshot({ path: join(RAW_DIR, `widgets-bars-${label}-${id}.png`), clip });
+    }
+    await context.close();
+    console.log(`Took widgets-bars-${label}`);
+  }
+}
+
+// A tabs node (run.sh tabs, which seeds pace-tabs and runs the server as
+// a named node): the card alone in the overlay, light and dark, on a
+// desktop and a phone, once with each tab chosen, as
+// widgets-tabs-<label>-today and -week. Checks the keys, that the choice
+// outlives a reload, and, last of all, that it outlives a change to the widget's
+// data, which LiveView patches into the card while the second tab shows.
+if (only === 'tabs') {
+  const { CONTROL_NODE, CONTROL_COOKIE } = process.env;
+  let calls = 0;
+  const rpc = code => execFileSync(
+    'elixir',
+    ['--sname', `tabs${process.pid}x${++calls}@localhost`, '--cookie', CONTROL_COOKIE,
+     '--erl', '-kernel inet_dist_use_interface {127,0,0,1}', '--rpc-eval', CONTROL_NODE, code],
+    { encoding: 'utf8' },
+  ).trim();
+
+  const card = '#widgets-grid [data-widget="pace-tabs"]';
+  const base = '#widget-pace-tabs-body-0';
+  const state = page => page.evaluate(base => ({
+    selected: [...document.querySelectorAll(`${base}-list > [role=tab]`)].map(t => t.getAttribute('aria-selected')),
+    tabindex: [...document.querySelectorAll(`${base}-list > [role=tab]`)].map(t => t.tabIndex),
+    hidden: [...document.querySelectorAll(`${base} > [role=tabpanel]`)].map(p => p.hidden),
+    focus: document.activeElement && document.activeElement.id,
+    weekBars: document.querySelectorAll(`${base}-panel-1 .widget-bars-item`).length,
+  }), base);
+  const expect = (what, got, want) => {
+    if (JSON.stringify(got) !== JSON.stringify(want)) {
+      throw new Error(`${what}: expected ${JSON.stringify(want)}, got ${JSON.stringify(got)}`);
+    }
+  };
+  const open = async page => {
+    await page.goto(BASE_URL + '/');
+    await page.waitForTimeout(2500);
+    await page.locator('#widgets-toggle').click({ force: true });
+    await page.locator('#widgets-panel').waitFor();
+    await page.evaluate(() => {
+      for (const el of document.querySelectorAll('#widgets-grid > *')) {
+        if (el.dataset.widget !== 'pace-tabs') el.remove();
+      }
+      document.getElementById('widgets-body').scrollTop = 0;
+    });
+    await page.waitForTimeout(600);
+  };
+  const photo = async (page, name) => {
+    const clip = await page.locator(card).boundingBox();
+    await page.screenshot({ path: join(RAW_DIR, `${name}.png`), clip });
+  };
+
+  for (const [label, opts] of [
+    ['desktop-light', {}],
+    ['desktop-dark', { scheme: 'dark' }],
+    ['phone-light', { ...phone, scheme: 'light' }],
+    ['phone-dark', phone],
+  ]) {
+    const context = await browser.newContext({
+      storageState,
+      timezoneId: 'Europe/London',
+      locale: 'en-GB',
+      colorScheme: opts.scheme || 'light',
+      viewport: opts.viewport || { width: 1440, height: 1000 },
+      deviceScaleFactor: opts.dpr || 1,
+      isMobile: !!opts.mobile,
+      hasTouch: !!opts.mobile,
+    });
+    const page = await context.newPage();
+    await open(page);
+    expect(`${label}: first`, (await state(page)).selected, ['true', 'false']);
+    await photo(page, `widgets-tabs-${label}-today`);
+
+    if (opts.mobile) await page.locator(`${base}-tab-1`).tap();
+    else await page.locator(`${base}-tab-1`).click();
+    await page.waitForTimeout(300);
+    let now = await state(page);
+    expect(`${label}: after a click`, [now.selected, now.tabindex, now.hidden],
+      [['false', 'true'], [-1, 0], [true, false]]);
+    // Take the focus ring off before the picture.
+    await page.evaluate(() => document.activeElement && document.activeElement.blur());
+    await photo(page, `widgets-tabs-${label}-week`);
+
+    if (!opts.mobile) {
+      await page.locator(`${base}-tab-1`).focus();
+      await page.keyboard.press('ArrowRight');
+      now = await state(page);
+      expect(`${label}: ArrowRight wraps`, [now.selected, now.focus], [['true', 'false'], `${base.slice(1)}-tab-0`]);
+      await page.keyboard.press('End');
+      now = await state(page);
+      expect(`${label}: End`, [now.selected, now.focus], [['false', 'true'], `${base.slice(1)}-tab-1`]);
+      await page.keyboard.press('Tab');
+      now = await state(page);
+      expect(`${label}: Tab goes to the view`, now.focus, `${base.slice(1)}-panel-1`);
+    }
+
+    // The choice outlives a reload.
+    await open(page);
+    now = await state(page);
+    expect(`${label}: after a reload`, [now.selected, now.hidden], [['false', 'true'], [true, false]]);
+
+    // A change to the data while the second tab shows: the card is
+    // patched, and the second tab stays chosen with the new bars in it.
+    if (label === 'phone-dark') {
+      const before = now.weekBars;
+      rpc(`{:ok, _} = Joseph.Widgets.set_data("pace-tabs", %{"off_pace_week" => [
+        %{"label" => "Fibre", "value" => 0.6, "tone" => "info"},
+        %{"label" => "Iron", "value" => 0.5, "tone" => "info"},
+        %{"label" => "Vitamin D", "value" => 0.35, "tone" => "info"},
+        %{"label" => "Saturated fat", "value" => 1.34, "tone" => "warn"}]}, by: "Joseph")`);
+      await page.waitForFunction(
+        ([sel, n]) => document.querySelectorAll(sel).length === n,
+        [`${base}-panel-1 .widget-bars-item`, before + 1],
+      );
+      now = await state(page);
+      expect(`${label}: after a live change`, [now.selected, now.hidden, now.weekBars],
+        [['false', 'true'], [true, false], before + 1]);
+      console.log(`${label}: the tab stayed chosen through a live change (${before} -> ${now.weekBars} bars)`);
+    }
+
+    const report = await page.evaluate(card => {
+      const box = document.querySelector(card).getBoundingClientRect();
+      return [...document.querySelectorAll(`${card} [role=tab]`)].map(t => {
+        const r = t.getBoundingClientRect();
+        return { id: t.id, height: Math.round(r.height), inside: r.left >= box.left - 1 && r.right <= box.right + 1 };
+      });
+    }, card);
+    console.log(label, JSON.stringify(report));
+    if (report.some(r => !r.inside)) throw new Error(`a tab overflows its card (${label})`);
+    if (opts.mobile && report.some(r => r.height < 44)) throw new Error(`a tab is under 44 pixels tall (${label})`);
+    await context.close();
+    console.log(`Took widgets-tabs-${label}`);
   }
 }
 
@@ -894,18 +1096,24 @@ if (only === 'topics') {
       await openPicker(page);
     });
     await shot(`topics-filtered-phone-${scheme}`, '/', { ...phone, scheme }, choose);
-    // The drift prompt: a message sent under Pricing page that names
-    // another topic, which the word match (the isolated server has no
-    // local model) guesses at a moment later.
-    const drift = async page => {
+    // The unseen dot: a message sent from another page in All topics
+    // arrives with no topic while Pricing page is in view, so it stays
+    // out of the view and puts a dot on the topic button.
+    const unseen = async page => {
       await choose(page);
-      await page.locator('#message-body').fill('How is the recipes merge going?');
-      await page.locator('#message-send').click();
-      await page.locator('#topic-drift').waitFor({ timeout: 8000 });
-      await page.waitForTimeout(600);
+      const other = await page.context().newPage();
+      await other.goto(new URL('/', page.url()).href);
+      await other.locator('#message-body').fill('How is the recipes merge going?');
+      await other.locator('#message-send').click();
+      await other.waitForTimeout(800);
+      await other.close();
+      await page.locator('#topic-picker-unseen').waitFor({ timeout: 8000 });
+      const label = await page.locator('#topic-picker-toggle').getAttribute('aria-label');
+      if (!label.includes('new messages in other topics')) throw new Error(`The button says: ${label}`);
+      await page.waitForTimeout(400);
     };
-    await shot(`topics-drift-desktop-${scheme}`, '/', { ...wide, scheme }, drift);
-    await shot(`topics-drift-phone-${scheme}`, '/', { ...phone, scheme }, drift);
+    await shot(`topics-unseen-desktop-${scheme}`, '/', { ...wide, scheme }, unseen);
+    await shot(`topics-unseen-phone-${scheme}`, '/', { ...phone, scheme }, unseen);
     await shot(`topics-all-320-${scheme}`, '/', { ...phone, viewport: { width: 320, height: 640 }, scheme }, async page => {
       const overflow = await page.evaluate(() => {
         const bar = document.querySelector('#conversation-top header');

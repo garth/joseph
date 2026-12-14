@@ -1723,6 +1723,11 @@ defmodule Joseph.Widgets do
     end
   end
 
+  # The labels and notes of items values, each also checked alone, as a
+  # spec's strings are. A longer list than an items value may be is
+  # refused by `check_values/2`.
+  defp item_strings(pairs), do: Enum.flat_map(pairs, fn {_name, v} -> Widget.item_strings(v) end)
+
   defp check_error(nil), do: :ok
 
   defp check_error(error) when is_binary(error) do
@@ -1855,6 +1860,7 @@ defmodule Joseph.Widgets do
       {:ok, json} -> [json]
       {:error, _} -> []
     end)
+    |> Kernel.++(item_strings(pairs))
     |> check_secret()
   end
 

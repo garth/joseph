@@ -74,17 +74,14 @@ defmodule JosephWeb.DashboardLive do
       |> assign(:topic, nil)
       |> assign(:topics, [])
       |> assign(:card_topics, %{})
-      |> assign(:unread_topics, MapSet.new())
+      |> assign(:unseen, %{})
       |> assign(:shown_ids, MapSet.new())
       |> assign(:pinned, MapSet.new())
-      |> assign(:drift, nil)
-      |> assign(:drift_seen, MapSet.new())
-      |> assign(:drift_muted, %{})
-      |> assign(:drift_status, "")
       |> assign(:hidden_count, 0)
       |> assign(:filter_status, "")
       |> assign(:task_action_status, "")
       |> assign(:last_card_action, nil)
+      |> assign(:task_motion, false)
       |> stream_configure(:tasks, dom_id: &task_dom_id/1)
       |> stream(:messages, [])
       # The messages are read in handle_params, which knows the filter.
@@ -108,9 +105,11 @@ defmodule JosephWeb.DashboardLive do
     collapsed = collapsed_groups(params)
     search = search_text(params["search"])
 
-    listing? =
-      first? or page != socket.assigns.page or collapsed != socket.assigns.collapsed or
-        search != socket.assigns.search
+    # A group opened or closed changes the list in place, and its tasks
+    # grow in or shrink away. The first load, another page or a search
+    # draws the list afresh, with no motion.
+    redrawn? = first? or page != socket.assigns.page or search != socket.assigns.search
+    listing? = redrawn? or collapsed != socket.assigns.collapsed
 
     was = socket.assigns.filter
     was_view = view_key(socket.assigns)
@@ -125,22 +124,23 @@ defmodule JosephWeb.DashboardLive do
       |> assign_search(search)
       |> assign(:filter, filter)
       |> assign(:topic, topic)
-      |> update(:unread_topics, &if(topic, do: MapSet.delete(&1, topic.id), else: &1))
+      |> update(:unseen, &seen_in(&1, topic))
 
     socket =
       cond do
-        listing? -> load_tasks(socket)
+        listing? -> load_tasks(socket, not redrawn?)
         filter_id(was) != filter_id(filter) -> refresh_cards(socket, [was, filter])
         true -> socket
       end
 
-    # A page that was turned to starts at its top.
+    # A page that was turned to, or a search, starts at its top. A group
+    # opened or closed leaves the list where the reader has it.
     socket =
-      if listing? and not first?, do: push_event(socket, "tasks:page", %{}), else: socket
+      if redrawn? and not first?, do: push_event(socket, "tasks:page", %{}), else: socket
 
     socket =
       if first? or was_view != view_key(socket.assigns),
-        do: socket |> assign(:drift, nil) |> filtered(),
+        do: filtered(socket),
         else: socket
 
     # A task or a topic that cannot be filtered by is taken out of the
@@ -329,7 +329,7 @@ defmodule JosephWeb.DashboardLive do
         topic={@topic}
         task={@filter}
         topics={@topics}
-        unread={@unread_topics}
+        unread={unseen_topics(@unseen)}
         all_path={tasks_path(@page, @collapsed, @search)}
         topic_path={&tasks_path(@page, @collapsed, @search, {:topic, &1})}
       />
@@ -364,7 +364,7 @@ defmodule JosephWeb.DashboardLive do
                 :if={@coordinator}
                 topic={@topic}
                 task={@filter}
-                hidden_count={@hidden_count}
+                unseen?={@unseen != %{}}
               />
               <%!-- Idle, starting and running need no chip: the "Working" line above
               the composer is the cue for a turn. Anything else, and a session
@@ -533,10 +533,6 @@ defmodule JosephWeb.DashboardLive do
                 Start Joseph
               </.action>
             </div>
-
-            <.drift_prompt :if={@drift} drift={@drift} />
-            <%!-- Read out when the user answers the drift prompt. --%>
-            <p id="topic-drift-status" role="status" class="sr-only">{@drift_status}</p>
 
             <%!-- The stash button sits inside the box after the paperclip.
             Its place is kept while one of its buttons shows. When none does
@@ -792,11 +788,14 @@ defmodule JosephWeb.DashboardLive do
               <div
                 id="tasks"
                 phx-update="stream"
+                phx-hook="TaskMotion"
+                data-motion={if(@task_motion, do: "on", else: "off")}
                 data-searching={@search != "" && "true"}
                 class="space-y-2"
               >
                 <div
                   id="tasks-empty"
+                  data-motion-skip
                   class="glass glass-card glass-solid hidden p-6 text-center text-sm text-ink-muted only:block"
                 >
                   No tasks yet.
@@ -815,7 +814,7 @@ defmodule JosephWeb.DashboardLive do
                       phx-value-group={item.heading}
                       aria-expanded={to_string(not item.collapsed?)}
                       aria-controls="tasks"
-                      class="flex min-h-9 w-full items-center justify-between gap-2 rounded-[inherit] pr-3 pl-[0.8rem] text-left focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary"
+                      class="flex min-h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-[inherit] pr-3 pl-[0.8rem] text-left focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-primary"
                     >
                       <span>
                         {group_title(item.heading)}
@@ -1038,15 +1037,16 @@ defmodule JosephWeb.DashboardLive do
   end
 
   # The topic picker's button, in the conversation's toolbar just before the
-  # status: the topic in view, or All topics, and the count of messages that
-  # came meanwhile in other topics. While a task filters the conversation it
+  # status: the topic in view, or All topics, and in a topic view a dot
+  # while messages that came meanwhile in other topics, or in none yet,
+  # are unseen. While a task filters the conversation it
   # says so, since the two filters are one or the other. It is the one
   # control at every width: the multiple-tags icon with "All topics", and
   # the solid tag with the topic's name, both truncated, with a tooltip. The list it opens has All topics to clear
   # the filter.
   attr :topic, :map, default: nil
   attr :task, :map, default: nil
-  attr :hidden_count, :integer, default: 0
+  attr :unseen?, :boolean, default: false
 
   defp topic_button(assigns) do
     assigns =
@@ -1062,7 +1062,7 @@ defmodule JosephWeb.DashboardLive do
       aria-haspopup="listbox"
       aria-controls="topic-picker"
       aria-expanded="false"
-      aria-label={topic_button_label(@text, @topic && @hidden_count)}
+      aria-label={topic_button_label(@text, @topic != nil and @unseen?)}
       title={@text}
       phx-click={toggle_topics()}
       class={[
@@ -1073,21 +1073,20 @@ defmodule JosephWeb.DashboardLive do
       <%!-- The tag of a topic in view is in the topic's colour. --%>
       <span
         id="topic-picker-icon"
-        class="inline-flex shrink-0"
+        class="relative inline-flex shrink-0"
         style={@topic && @topic[:colour] && "color: #{topic_colour(@topic.colour)}"}
       >
         <.icon name={if(@filtered?, do: "hero-tag-solid", else: "app-tags")} class="size-4" />
+        <%!-- On the tag itself: unseen messages in other topics. --%>
+        <span
+          :if={@topic && @unseen?}
+          id="topic-picker-unseen"
+          aria-hidden="true"
+          class="topic-unseen-dot absolute -right-1 -top-1 size-2.5 rounded-full"
+        />
       </span>
       <span id="topic-picker-current" class="truncate">
         {@text}
-      </span>
-      <span
-        :if={@topic && @hidden_count > 0}
-        id="topic-picker-hidden"
-        aria-hidden="true"
-        class="absolute -right-1 -top-1 grid h-4 min-w-4 place-items-center rounded-full bg-primary px-1 text-[10px] font-semibold tabular-nums text-primary-content"
-      >
-        {@hidden_count}
       </span>
     </button>
     """
@@ -1097,10 +1096,10 @@ defmodule JosephWeb.DashboardLive do
   defp topic_button_text(nil, %{name: name}), do: "Task: #{name}"
   defp topic_button_text(nil, nil), do: "All topics"
 
-  defp topic_button_label(text, count) when is_integer(count) and count > 0,
-    do: "Topic: #{text}, #{count} new in other topics. Choose a topic"
+  defp topic_button_label(text, true),
+    do: "Topic: #{text}, new messages in other topics. Choose a topic"
 
-  defp topic_button_label(text, _count), do: "Topic: #{text}. Choose a topic"
+  defp topic_button_label(text, _unseen?), do: "Topic: #{text}. Choose a topic"
 
   # The list the button opens: All topics, then this conversation's topics,
   # the most recently used first, with their counts and a dot on one that
@@ -1211,59 +1210,6 @@ defmodule JosephWeb.DashboardLive do
     |> JS.focus(to: "#topic-picker-toggle")
   end
 
-  # The drift prompt, above the message box: the message just sent in this
-  # topic seems to belong to another one, or to none. Its words are read
-  # out as it appears; it takes no focus.
-  attr :drift, :map, required: true
-
-  defp drift_prompt(assigns) do
-    ~H"""
-    <div
-      id="topic-drift"
-      data-seq={@drift.seq}
-      class="glass flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-2xl px-3.5 py-2 text-xs"
-    >
-      <.icon name="hero-arrows-right-left-mini" class="size-4 shrink-0 text-primary" />
-      <p id="topic-drift-text" aria-live="polite" class="min-w-0 flex-1 text-ink">
-        <%= if @drift.suggestion == :new do %>
-          That message doesn't sound like <strong>{@drift.topic.name}</strong>.
-        <% else %>
-          That message sounds like <strong>{@drift.suggestion.name}</strong>.
-        <% end %>
-      </p>
-      <div class="flex flex-wrap items-center gap-1.5">
-        <button
-          :if={@drift.suggestion != :new}
-          type="button"
-          id="topic-drift-switch"
-          phx-click="drift_switch"
-          class="glass-btn glass-btn-primary min-h-9 rounded-full px-3 text-xs"
-        >
-          Switch to {@drift.suggestion.name}
-        </button>
-        <button
-          type="button"
-          id="topic-drift-all"
-          phx-click="drift_all"
-          class="glass-btn min-h-9 rounded-full px-3 text-xs"
-        >
-          Show all topics
-        </button>
-        <button
-          type="button"
-          id="topic-drift-keep"
-          phx-click="drift_keep"
-          class="glass-btn glass-btn-quiet min-h-9 rounded-full px-3 text-xs"
-        >
-          Keep here
-        </button>
-      </div>
-    </div>
-    """
-  end
-
-  defp put_drift_status(socket, text), do: assign(socket, :drift_status, text)
-
   # The bar above a filtered conversation: the task's name, with its
   # topic's colour on the edge, the way to its session, and the control that shows the whole
   # conversation again, with the count of messages that came meanwhile
@@ -1341,6 +1287,7 @@ defmodule JosephWeb.DashboardLive do
     <div
       id={@id}
       data-task-card
+      data-group={Sessions.group(@task.session)}
       data-colour={@task.colour}
       title={topic_title(@task.topics)}
       style={topic_bar_style(@task.colour)}
@@ -1728,48 +1675,6 @@ defmodule JosephWeb.DashboardLive do
     end
   end
 
-  def handle_event(
-        "drift_switch",
-        _params,
-        %{assigns: %{drift: %{suggestion: %{} = to}}} = socket
-      ) do
-    %{drift: drift, coordinator: coordinator} = socket.assigns
-    Topics.choose(coordinator.id, drift.seq, to.name, socket.assigns.current_device.id)
-    %{page: page, collapsed: collapsed, search: search} = socket.assigns
-
-    {:noreply,
-     socket
-     |> assign(:drift, nil)
-     |> push_patch(to: tasks_path(page, collapsed, search, {:topic, to.id}))}
-  end
-
-  def handle_event("drift_all", _params, socket) do
-    %{page: page, collapsed: collapsed, search: search} = socket.assigns
-
-    {:noreply,
-     socket |> assign(:drift, nil) |> push_patch(to: tasks_path(page, collapsed, search))}
-  end
-
-  def handle_event("drift_keep", _params, %{assigns: %{drift: %{} = drift}} = socket) do
-    Topics.choose(
-      socket.assigns.coordinator.id,
-      drift.seq,
-      drift.topic.name,
-      socket.assigns.current_device.id
-    )
-
-    until = System.monotonic_time(:second) + 30 * 60
-
-    {:noreply,
-     socket
-     |> assign(:drift, nil)
-     |> update(:drift_muted, &Map.put(&1, drift.topic.id, until))
-     |> put_drift_status("Kept in #{drift.topic.name}.")}
-  end
-
-  def handle_event(event, _params, socket) when event in ["drift_switch", "drift_keep"],
-    do: {:noreply, socket}
-
   def handle_event("send", %{"message" => %{"body" => body}}, socket) do
     # A browser may send a line break as a carriage return and a line feed.
     # The line breaks inside the message are kept. White space around it is
@@ -1813,7 +1718,6 @@ defmodule JosephWeb.DashboardLive do
           {:noreply,
            socket
            |> assign(:form, message_form())
-           |> assign(:drift, nil)
            |> push_event("composer:clear", %{})}
       end
     end
@@ -1969,7 +1873,7 @@ defmodule JosephWeb.DashboardLive do
   # The events of Joseph's session that can file a message or make, rename
   # or merge a topic.
   @topic_events ~w(user_notified topics_set reacted_to_user input_queued topic_renamed
-                   topic_guessed)
+                   topics_moved)
 
   # A new session for Joseph replaces the conversation; events of the current one
   # add to it.
@@ -2008,8 +1912,6 @@ defmodule JosephWeb.DashboardLive do
       if event.type in @topic_events,
         do: socket |> load_topics() |> recolour_tasks(),
         else: socket
-
-    socket = drift_check(socket, id, event)
 
     if event.type in ["status_changed", "settings_in_use"],
       do: load_coordinator(socket, false),
@@ -2107,7 +2009,7 @@ defmodule JosephWeb.DashboardLive do
       socket
       |> assign(:hidden_count, 0)
       |> assign(:topic, nil)
-      |> assign(:unread_topics, MapSet.new())
+      |> assign(:unseen, %{})
       |> load_coordinator()
       |> recolour_tasks()
 
@@ -2133,12 +2035,11 @@ defmodule JosephWeb.DashboardLive do
         do: seq
   end
 
-  # A sure guess files the user's message unless something stronger has.
-  defp refiled(%{type: "topic_guessed", payload: payload}) do
-    case {field(payload, "sure"), field(payload, "seq")} do
-      {true, seq} when is_integer(seq) -> [seq]
-      _ -> []
-    end
+  defp refiled(%{type: "topics_moved", payload: payload}) do
+    for %{} = move <- List.wrap(field(payload, "moves")),
+        seq = move["seq"] || move[:seq],
+        is_integer(seq),
+        do: seq
   end
 
   defp refiled(_event), do: []
@@ -2171,6 +2072,7 @@ defmodule JosephWeb.DashboardLive do
     shown_ids = socket.assigns.shown_ids
     now? = shown?(message, view, socket.assigns.pinned)
     before? = MapSet.member?(shown_ids, message.id)
+    socket = update(socket, :unseen, &refiled_unseen(&1, message, now?))
 
     cond do
       now? and before? ->
@@ -2197,9 +2099,9 @@ defmodule JosephWeb.DashboardLive do
   end
 
   # A new message: shown if the filter lets it through, and otherwise
-  # counted. A message the user sends in a topic view belongs to that view,
-  # and so does Joseph's answer to it. A message of Joseph's in another
-  # topic marks that topic as having news.
+  # counted. A message the user sends in a topic view shows there until
+  # Joseph files it. In a topic view a message that is not shown is unseen:
+  # it puts a dot on the topic button, and in the list on its topics.
   defp add_message(socket, message) do
     view = view(socket.assigns)
 
@@ -2208,103 +2110,48 @@ defmodule JosephWeb.DashboardLive do
         do: update(socket, :pinned, &MapSet.put(&1, message.id)),
         else: socket
 
-    socket =
-      case {view, message} do
-        {{:topic, topic}, %{who: :joseph, topics: topics}} ->
-          ids = for %{id: id} <- topics, id != topic.id, do: id
-          update(socket, :unread_topics, &MapSet.union(&1, MapSet.new(ids)))
-
-        _ ->
-          socket
-      end
-
     if shown?(message, view, socket.assigns.pinned) do
       socket
       |> stream_insert(:messages, for_view(message, view))
       |> update(:shown_ids, &MapSet.put(&1, message.id))
       |> update(:shown_count_messages, &(&1 + 1))
     else
-      update(socket, :hidden_count, &(&1 + 1))
-    end
-  end
+      socket = update(socket, :hidden_count, &(&1 + 1))
 
-  # The drift check: while a topic is in view, a message the user sent in
-  # it that seems to belong elsewhere gets a prompt above the message box,
-  # which offers to switch to that topic, to show all topics, or to keep
-  # the message here. It comes from two signals, both after the message is
-  # drawn: the quick guess (`Joseph.Topics.Classifier`, a `topic_guessed`
-  # event) naming another topic or none, surely, and Joseph's answer
-  # filing the message under topics that leave this one out. One prompt for
-  # a message at most, none for a message of fewer than four words, and
-  # none for half an hour in a topic after Keep here there.
-  defp drift_check(%{assigns: %{topic: %{} = topic}} = socket, session_id, event) do
-    case event do
-      %{type: "topic_guessed", payload: %{"seq" => seq, "sure" => true} = payload} ->
-        in_view? =
-          is_binary(payload["in_view"]) and
-            Topics.key(payload["in_view"]) == Topics.key(topic.name)
+      case view do
+        {:topic, _topic} when message.who in [:joseph, :user] ->
+          update(socket, :unseen, &Map.put(&1, message.id, topic_ids(message)))
 
-        suggestion =
-          case payload["topics"] do
-            [] ->
-              :new
-
-            [name | _] when is_binary(name) ->
-              if Topics.key(name) != Topics.key(topic.name), do: name
-
-            _ ->
-              nil
-          end
-
-        if in_view? and suggestion, do: prompt(socket, session_id, seq, suggestion), else: socket
-
-      %{type: "user_notified", payload: payload} ->
-        answered =
-          Enum.filter(List.wrap(payload["answers"]), &MapSet.member?(socket.assigns.pinned, &1))
-
-        filed = Topics.of_messages(session_id, answered)
-
-        Enum.reduce(answered, socket, fn seq, socket ->
-          topics = Map.get(filed, seq, [])
-
-          if topics != [] and Enum.all?(topics, &(&1.source == "joseph")) and
-               not Enum.any?(topics, &(&1.id == topic.id)),
-             do: prompt(socket, session_id, seq, hd(topics).name),
-             else: socket
-        end)
-
-      _ ->
-        socket
-    end
-  end
-
-  defp drift_check(socket, _session_id, _event), do: socket
-
-  defp prompt(socket, session_id, seq, suggestion) do
-    %{topic: topic, drift_seen: seen, drift_muted: muted, topics: topics} = socket.assigns
-    # The monotonic clock can be below zero, so no time is not 0.
-    muted? =
-      case Map.fetch(muted, topic.id) do
-        {:ok, until} -> until > System.monotonic_time(:second)
-        :error -> false
+        _ ->
+          socket
       end
-
-    suggestion =
-      case suggestion do
-        :new -> :new
-        name -> Enum.find(topics, &(Topics.key(&1.name) == Topics.key(name)))
-      end
-
-    with false <- MapSet.member?(seen, seq) or muted? or suggestion == nil,
-         %{} = event <- Sessions.get_event(session_id, seq),
-         true <- Topics.Classifier.enough_words?(event.payload["text"] || event.payload["body"]) do
-      socket
-      |> assign(:drift, %{seq: seq, topic: topic, suggestion: suggestion})
-      |> update(:drift_seen, &MapSet.put(&1, seq))
-    else
-      _ -> socket
     end
   end
+
+  # The messages unseen in a topic view, by `seq`, each with the ids of the
+  # topics it is filed under, none while it is not filed yet. They are kept
+  # for this page alone, and only while a topic is in view.
+  defp topic_ids(message), do: Enum.map(message.topics, & &1.id)
+
+  # A message filed again: one now shown is seen, and one still not shown
+  # moves to the topics it is filed under now. Only a message already
+  # unseen is touched, so sorting older messages lights nothing.
+  defp refiled_unseen(unseen, message, shown?) do
+    cond do
+      not Map.has_key?(unseen, message.id) -> unseen
+      shown? -> Map.delete(unseen, message.id)
+      true -> Map.put(unseen, message.id, topic_ids(message))
+    end
+  end
+
+  # Choosing a topic sees its messages; All topics, or a task, sees them all.
+  defp seen_in(unseen, %{id: id}),
+    do: Map.reject(unseen, fn {_seq, ids} -> id in ids end)
+
+  defp seen_in(_unseen, nil), do: %{}
+
+  # The topics that hold unseen messages, for the dots in the list.
+  defp unseen_topics(unseen), do: unseen |> Map.values() |> List.flatten() |> MapSet.new()
 
   defp load_topics(%{assigns: %{coordinator: %Session{id: id}}} = socket),
     do: assign(socket, :topics, Topics.list(id))
@@ -2384,8 +2231,11 @@ defmodule JosephWeb.DashboardLive do
   @per_page 20
 
   # Reads the page of tasks the address asks for. A page past the end
-  # shows the last one there is.
-  defp load_tasks(socket) do
+  # shows the last one there is. `motion` says whether the browser
+  # animates what came and went (the `TaskMotion` hook): yes for a live
+  # change, which is the default.
+  defp load_tasks(socket, motion \\ true) do
+    socket = assign(socket, :task_motion, motion)
     filter = list_filter(socket)
     listed = Tasks.count_tasks(filter)
     page_count = max(ceil(listed / @per_page), 1)
@@ -2747,10 +2597,10 @@ defmodule JosephWeb.DashboardLive do
 
   # Whether a message is shown in `view`: every message when there is no
   # filter. Under a task, Joseph's messages about the task. Under a topic,
-  # the messages filed under it, the user's messages sent while it was in
-  # view (`pinned`) and Joseph's answers to those, wherever Joseph filed
-  # them, since hiding the answer to what was just asked would be
-  # confusing. A marker is about the whole conversation and is always
+  # the messages filed under it, and the user's messages sent while it was
+  # in view (`pinned`) as long as nothing has filed them, so that the user
+  # sees what they typed. The view itself files nothing: once Joseph files
+  # such a message elsewhere it leaves the view. A marker is about the whole conversation and is always
   # shown, so a compaction started from a filtered view is seen to end.
   defp shown?(_message, nil, _pinned), do: true
   defp shown?(%{who: :marker}, _view, _pinned), do: true
@@ -2758,22 +2608,17 @@ defmodule JosephWeb.DashboardLive do
   defp shown?(_message, {:task, _task}, _pinned), do: false
 
   defp shown?(message, {:topic, %{id: id}}, pinned) do
-    Enum.any?(message.topics, &(&1.id == id)) or MapSet.member?(pinned, message.id) or
-      (message.who == :joseph and Enum.any?(message.answers, &MapSet.member?(pinned, &1)))
+    Enum.any?(message.topics, &(&1.id == id)) or
+      (message.topics == [] and MapSet.member?(pinned, message.id))
   end
 
-  # A message with the topics it is filed under, the topic it was sent in
-  # (the user's) and the user's messages it answers (Joseph's).
+  # A message with the topics it is filed under and the topic it was sent
+  # in (the user's).
   defp enrich(message, event, filed) do
     Map.merge(message, %{
       topics:
         for(topic <- Map.get(filed, message.id, []), do: Map.take(topic, [:id, :name, :colour])),
-      sent_in: if(message.who == :user, do: event.payload["topic"]),
-      answers:
-        if(message.who == :joseph,
-          do: Enum.filter(List.wrap(event.payload["answers"]), &is_integer/1),
-          else: []
-        )
+      sent_in: if(message.who == :user, do: event.payload["topic"])
     })
   end
 

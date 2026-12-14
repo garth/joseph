@@ -21,7 +21,17 @@ defmodule Joseph.Secrets.Rules do
       the YAML block under a name whose value is empty or a block
       indicator, or else the next line; `:header` does the same and also
       takes the lines a header's value goes on to after a trailing comma
-    * `:require` (optional), a pattern a masked value must match
+    * `:require` (optional), a pattern a masked value must match, or a
+      map of such patterns by group name, for the groups that need one
+    * `:reject` (optional), a pattern a masked value must not match: a
+      value that does is left alone (a count after `pass:`, a type in a
+      table)
+    * `:prose` (optional), a pattern for a value that runs to the end of
+      the line and is left alone when the match began with an article
+      (the group `art`): "Fix the token: refresh on expiry"
+    * `:query` (optional), `:skip` to leave a name (the group `nm`) that
+      is a parameter of an address's query (`?token=abc`) to the query
+      rule, which wants a value that looks like a secret
     * `:allow` (optional), values that are left alone: `:empty` is an
       empty value, `null`, `nil`, `none`, `true`, `false` or a marker
     * `:marker` (optional), `:key` for `[private key redacted]`
@@ -44,12 +54,66 @@ defmodule Joseph.Secrets.Rules do
   # Words a secret's name ends in, any case. A name ends where the next
   # character is not a letter, digit, `_`, `.` or `-`, so `tokens`,
   # `max_tokens` and `token_url` are not names of secrets.
-  @words "pass(?:word|wd|phrase)|secret|token|credentials?|api[_.-]?key|apikey|" <>
-           "(?:private|secret|signing|access|encryption|master)[_.-]?key"
+  # `API key` may be written with a space, as it is in prose; the other
+  # two-word names may not, so that "A private key: ..." stays.
+  @words "pass(?:word|wd|phrase)|secret|token|credentials?|api[ _.-]?key|apikey|" <>
+           "(?:private|secret|signing|access|encryption|master|licen[cs]e)[_.-]?key|" <>
+           "secret[_.-]?key[_.-]?base"
 
-  # A secret's name: one of the words, or a capitalised name ending in
-  # KEY (`X-SIGNING-KEY`, `STRIPE_KEY`).
-  @name "(?:(?i:#{@words})|(?<![a-z])KEY)(?![\\w.-])"
+  # Short names. `pw` and `pwd` mark a password as a whole word or after
+  # a separator (`pwd=`, `db_pw:`, `DB_PWD=`), never inside a word; `PWD`
+  # in capitals and alone is the shell's working directory, and no name.
+  # `pass` does after a separator (`DB_PASS`), before a bare `=` (`PASS=x`)
+  # or as the first word of a line (`pass: x`, `- pass: x`) or in quotes
+  # (`"pass": "x"`), but not in a sentence ("tests pass: all green") or
+  # Go's test output (`--- PASS: TestName`). These words also name counts,
+  # results and folders, so a value under one is masked only when it
+  # looks like a secret (`@plain_value`).
+  @short "(?:(?<![A-Za-z0-9])(?:(?<=[_.-])(?i:pwd)|(?!PWD)(?i:pwd)|(?i:pw))|" <>
+           "(?<=[_.-])(?i:pass)|" <>
+           "(?<![A-Za-z0-9])(?i:pass)(?==)|(?<=[\"'`])(?i:pass)(?=\\\\*[\"'`])|" <>
+           "(?m:^)[ \\t]*(?:[-*][ \\t]+)?(?i:pass))"
+
+  # Markdown emphasis that may close round a name (`**Password**:`,
+  # `_password_:`).
+  @name_end "(?:(?![\\w.-])(?:\\*{1,3}|~~)?|_{1,3}(?![\\w.-]))"
+
+  # A secret's name: one of the words or a capitalised name ending in KEY
+  # (`X-SIGNING-KEY`, `STRIPE_KEY`).
+  @name "(?:(?i:#{@words})|(?<![a-z])KEY)" <> @name_end
+
+  # A short name, with the same Markdown.
+  @short_name @short <> @name_end
+
+  # A value under a short name or a short option that is no secret: one
+  # that begins with a number or a count (`2314`, `12,345`, `8080:80`,
+  # `100%`, `2314 tests`) or a path (`/home/garth`, `~/src`, `.`,
+  # `test/joseph/x_test.exs`), or a word of letters followed by more words
+  # (`lint, format, tests`). A word with a digit or a symbol followed by
+  # more ("x7#q to Bob") is a secret in a sentence.
+  @plain_value "\\A(?:(?:[+-]?[0-9][0-9,._:]*%?|(?:~|\\.{1,2})?/\\S*|~|\\.{1,2}|" <>
+                 "[\\w.-]+(?:/[\\w.-]+)*/[\\w.-]*\\.[A-Za-z][A-Za-z0-9]{0,7})(?:\\s[\\s\\S]*)?|" <>
+                 "[A-Za-z]+[,.;:!?]?\\s[\\s\\S]*)\\z"
+
+  # A word that can stand before a secret's name in a sentence, and the
+  # words of a sentence, at least one of them a word no password is made
+  # of: "the token: refresh on expiry" is prose, "the password: x7#q" is
+  # not.
+  @article "(?<art>(?<![\\w])(?i:the|an|a|my|our|your|this|that|its|their)[ \\t]+)"
+  @prose "\\A(?=[\\s\\S]*\\b(?:on|in|at|to|for|of|and|or|but|the|a|an|with|from|after|before|" <>
+           "by|is|are|was|were|be|been|when|if|then|not|into|over|until|via|per|as|it|its|" <>
+           "this|that|so|we|you|they|need|needs|should|will|can)\\b)" <>
+           "[a-z]+(?:,?[ \\t]+[a-z]+)+[.!?]?\\z"
+
+  # Space within a line: a space, a tab, and the Unicode spaces a phone or
+  # a word processor puts in (no-break, thin, ideographic, zero-width).
+  @hs "[ \\t\\x{00A0}\\x{2000}-\\x{200D}\\x{202F}\\x{205F}\\x{2060}\\x{3000}\\x{FEFF}]"
+
+  # The same, inside a negated class.
+  @hs_chars "\\x{00A0}\\x{2000}-\\x{200D}\\x{202F}\\x{205F}\\x{2060}\\x{3000}\\x{FEFF}"
+
+  # A colon, ASCII (not `::` or `://`) or full-width.
+  @colon "(?::(?![:/])|\\x{FF1A}|\\x{FE55})"
 
   @header_name "(?i:(?:proxy[_-]?)?authori[sz]ation)(?![\\w.-])"
 
@@ -88,7 +152,7 @@ defmodule Joseph.Secrets.Rules do
 
   # A value with no quotes after a bare `=`, as a shell or an address
   # writes it: up to white space, a quote, `; , & )` or an escape.
-  @word "(?<w>(?:[^\\s\"'`;,&)\\\\]|\\\\(?![nrt\"'`\\\\]))+)"
+  @word "(?<w>(?:[^\\s\"'`;,&)\\\\#{@hs_chars}]|\\\\(?![nrt\"'`\\\\]))+)"
 
   # A marker this scanner wrote, standing alone as the value: left as it
   # is, so that masking twice changes nothing. A value that only begins
@@ -96,8 +160,50 @@ defmodule Joseph.Secrets.Rules do
   @marker "\\[(?:private key )?redacted\\]"
 
   # An operator after which a value runs to the end of the line: `:` and
-  # its kin, or `=` with space on either side.
-  @line_op "(?:[ \\t]*(?::=|=>|\\?=|:(?![:/]))[ \\t]*|[ \\t]+={1,3}[ \\t]*|={1,3}[ \\t]+)"
+  # its kin (full-width too), or `=` with space on either side, then any
+  # Markdown emphasis that closes after it (`**Password:** x`).
+  @line_op "(?:#{@hs}*(?::=|=>|\\?=|#{@colon})#{@hs}*|#{@hs}+={1,3}#{@hs}*|={1,3}#{@hs}+|" <>
+             "#{@hs}*\\x{FF1D}#{@hs}*)(?:(?:\\*{1,3}|_{1,3})#{@hs}*)?"
+
+  # An argument of a command: quoted, or a word.
+  @arg "(?:\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'|[^\\s\"'|;&<>]+)"
+
+  # A command's password option's value, straight after the option: in
+  # quotes, which a log may have escaped (`-p\\"x\\"`), to the same quote
+  # with the same backslashes, or a word.
+  @option_value "(?:(?<qb>\\\\*)\"(?<q>(?:(?!\\k<qb>\")[^\\r\\n])*)\\k<qb>\"|" <>
+                  "(?<sb>\\\\*)'(?<s>(?:(?!\\k<sb>')[^\\r\\n])*)\\k<sb>'|(?<w>[^\\s\"'`|;&<>]+))"
+
+  # The names of long options that take a secret.
+  @option_words "pass(?:word|wd|phrase)|secret|token|api[_-]?key|apikey|credentials?|cookie"
+
+  # Short option names, whose value is masked only when it looks like a
+  # secret (`--pass 2` is a count).
+  @short_option_words "pass|pwd|pw"
+
+  # Words a table's second cell holds that name a type or a state, not a
+  # secret.
+  @table_words "string|str|text|varchar2?|n?varchar|char|integer|int|bigint|smallint|boolean|" <>
+                 "bool|bytes|bytea|binary|blob|json|jsonb|uuid|number|float|double|decimal|" <>
+                 "date|datetime|timestamp|timestamptz|required|optional|secret|hidden|masked|" <>
+                 "redacted|missing|unset|none|null|n/a|todo|tbd|yes|no|value|values|bearer|" <>
+                 "basic|digest|any|unknown|default|empty|generated|rotated|expired|valid|invalid"
+
+  # A table cell's value that is no secret: a number, a capitalised name
+  # (`AWS_SECRET_ACCESS_KEY`, `VALUE`, `TEXT`), anything with brackets
+  # (`VARCHAR(255)`, `String.t()`), an atom (`:string`), a module
+  # (`Joseph.Secrets`) or one of the words above.
+  @table_plain "\\A(?:[+-]?[0-9][0-9,._]*%?|[A-Z]+(?:_[A-Z0-9]+)*|[^()]*\\([^()]*\\)[^()]*|" <>
+                 ":[a-z_]\\w*|[A-Z]\\w*(?:\\.[A-Z]\\w*)+|(?i:#{@table_words}))\\z"
+
+  # A query value that can be a secret: six characters or more with a
+  # letter, and a digit or sixteen characters (`?key=value`, `?auth=1` and
+  # `?token=abc` stay).
+  @query_value "\\A(?=[\\s\\S]*[A-Za-z])(?=[\\s\\S]*[0-9]|[\\s\\S]{16})[A-Za-z0-9%._~+/=:-]{6,}\\z"
+
+  # Cookie attributes, which begin no cookie of their own
+  # (`Set-Cookie: SameSite=Lax is required`).
+  @cookie_attributes "samesite|path|domain|expires|max-age|secure|httponly|partitioned|priority"
 
   @doc "Joseph's rules, as described in the moduledoc."
   def definitions do
@@ -105,38 +211,45 @@ defmodule Joseph.Secrets.Rules do
       %{
         id: "joseph-named-secret",
         # After `:` or a spaced `=` (`lop`) the value runs to the end of
-        # the line; after a bare `=` it is a word.
-        regex:
-          @name <>
-            @close_name <>
-            "(?:(?<lop>" <>
-            @line_op <>
-            ")|={1,3})(?:" <>
-            @double <>
-            "|" <>
-            @single <>
-            "|" <>
-            @bracket <>
-            "|(?(<lop>)(?:" <>
-            @marker <>
-            "(?=[ \\t]*(?:\\r?\\n|\\z))|" <>
-            @line <>
-            ")|(?:" <>
-            @marker <> "(?=[\\s\"'`;,&)\\\\]|\\z)|" <> @word <> "))|" <> @empty <> ")",
+        # the line; after a bare `=` it is a word. After an article ("the
+        # token: refresh on expiry") a value of plain words is prose.
+        regex: @article <> "?" <> named(@name),
         keywords: ["pass", "secret", "token", "credential", "key"],
         secret: ["q", "qt", "s", "br", "l", "w"],
         extend: :named,
-        allow: :empty
+        allow: :empty,
+        prose: @prose,
+        query: :skip
+      },
+      %{
+        id: "joseph-short-secret",
+        # The same after a short name (`pw: x`, `DB_PASS=x`), whose value
+        # must look like a secret.
+        regex: named(@short_name),
+        keywords: ["pass", "pw"],
+        secret: ["q", "qt", "s", "br", "l", "w"],
+        extend: :named,
+        allow: :empty,
+        reject: @plain_value,
+        query: :skip
       },
       %{
         id: "joseph-secret-option",
-        regex:
-          "(?i:--[a-z0-9_-]*(?:pass(?:word|wd|phrase)?|secret|token|api[_-]?key|apikey|credentials?))" <>
-            "(?![\\w.-])[ \\t]+(?:" <>
-            @double <> "|" <> @single <> "|" <> @marker <> "(?=\\s|\\z)|(?<w>(?!-)[^\\s\"'`]+))",
+        # The value follows a space, or, in an argument list written as
+        # JSON (`"--token", "x"`), a quote, a comma and a quote. A
+        # negated option (`--no-token`) takes no value.
+        regex: option("(?i:--(?!no-)[a-z0-9_-]*(?:#{@option_words}))"),
         keywords: ["--"],
         secret: ["q", "qt", "s", "w"],
         allow: :empty
+      },
+      %{
+        id: "joseph-short-option",
+        regex: option("(?i:--(?:#{@short_option_words}))"),
+        keywords: ["--pass", "--pw"],
+        secret: ["q", "qt", "s", "w"],
+        allow: :empty,
+        reject: @plain_value
       },
       %{
         id: "joseph-authorization",
@@ -184,17 +297,268 @@ defmodule Joseph.Secrets.Rules do
         keywords: ["private key"],
         secret: ["k"],
         marker: :key
+      },
+      %{
+        id: "joseph-provider-token",
+        # Tokens gitleaks has no rule for: every Anthropic key and OAuth
+        # token (`sk-ant-oat01-`, `sk-ant-ort01-`, `sk-ant-api03-` of any
+        # length) and Tailscale keys (`tskey-auth-`, `tskey-api-`). The
+        # token runs as far as its characters do, so what follows it
+        # (a full stop, a bracket, a slash) does not matter. The scanner
+        # reads Markdown's underscores round a token as spaces
+        # (`_sk-ant-..._`).
+        regex:
+          "(?<![A-Za-z0-9_-])(?<t>sk-ant-[a-z]{2,12}[0-9]{2}-[A-Za-z0-9_-]{16,}|" <>
+            "tskey-[a-z]{2,12}-[A-Za-z0-9_-]{8,})",
+        keywords: ["sk-ant-", "tskey-"],
+        secret: ["t"]
+      },
+      %{
+        id: "joseph-cookie",
+        # A Cookie or Set-Cookie header: everything after the colon, from
+        # the first `name=value` to the quote that closes the header
+        # (`cq`, with JSON's backslashes), or else the end of the line, so
+        # a value in quotes of its own goes too (`sid="x"`). A header that
+        # begins with an attribute (`SameSite=Lax`) holds no cookie, nor
+        # does one with no value of six characters (`chocolate=chip`).
+        regex:
+          "(?i:(?<![\\w-])(?:set-)?cookie)" <>
+            @close_name <>
+            "[ \\t]*:[ \\t]*(?<cq>\\\\*[\"'`])?" <>
+            "(?!(?i:#{@cookie_attributes})(?:=|[ \\t;]|$))" <>
+            "(?<c>[^\\s=;,\"'`\\\\]+=" <>
+            "(?(<cq>)(?:(?!(?<!\\\\)\\k<cq>)[^\\r\\n])*|[^\\r\\n]*))",
+        keywords: ["cookie"],
+        secret: ["c"],
+        require: "=(?:\\\\*[\"'])?[^\\s;,\"'`\\\\=]{6}"
+      },
+      %{
+        id: "joseph-address-token",
+        # A token as the user of an address, with no password after it
+        # (`https://<token>@github.com/...`): sixteen characters or more,
+        # with a letter and a digit, so that `git@` and a name stay.
+        regex: "(?i:\\b[a-z][a-z0-9+.-]{0,30}://)(?<u>[A-Za-z0-9._~%+-]{16,256})@",
+        keywords: ["://"],
+        secret: ["u"],
+        require: "\\A(?=[^0-9]*[0-9])(?=[^A-Za-z]*[A-Za-z])"
+      },
+      %{
+        id: "joseph-query-secret",
+        # A query or path parameter that carries a secret: a signature, a
+        # token, a key, a password, a session or a code (`?sig=`,
+        # `&X-Amz-Signature=`, `?key=`, `;jsessionid=`), whose value looks
+        # like one (`@query_value`).
+        regex:
+          "[?&;#](?i:sig|signature|x-amz-signature|x-amz-credential|x-amz-security-token|" <>
+            "x-goog-signature|x-goog-credential|token|access_token|refresh_token|id_token|" <>
+            "auth|key|api_key|apikey|api-key|secret|client_secret|password|passwd|pwd|pw|" <>
+            "pass|code|session|sessionid|session_id|jsessionid|phpsessid|sid|jwt)" <>
+            "=(?<w>[^&#;\\s\"'<>`\\\\]+)",
+        keywords: ~w(sig= signature= credential= token= auth= key= secret= password= passwd=
+                     pwd= pw= pass= code= session= sessionid= session_id= sessid= sid= jwt=),
+        secret: ["w"],
+        allow: :empty,
+        require: @query_value
+      },
+      command(
+        "joseph-mysql-password",
+        # A password written straight after `-p` in a MySQL or MariaDB
+        # client (`mysql -u root -pX`; `-p X` asks for one instead).
+        "mysql(?:dump|admin|import|show|check|pump|slap)?|mariadb(?:-?dump|-?admin)?",
+        "-p",
+        ["mysql", "mariadb"]
+      ),
+      command("joseph-sshpass-password", "sshpass", "-p[ \\t]*", ["sshpass"]),
+      command(
+        "joseph-login-password",
+        "(?:docker|podman|nerdctl|buildah|skopeo|helm[ \\t]+registry)[ \\t]+login",
+        "-p[ \\t]+",
+        ["login"]
+      ),
+      command("joseph-redis-password", "redis-cli|valkey-cli|keydb-cli", "-a[ \\t]+", [
+        "-cli"
+      ]),
+      command(
+        "joseph-mongo-password",
+        "mongosh|mongo|mongodump|mongorestore|mongoexport|mongoimport|mongostat|mongotop",
+        "-p[ \\t]+",
+        ["mongo"]
+      ),
+      command("joseph-7z-password", "7z|7za|7zz|7zr", "-p", ["7z"]),
+      command("joseph-zip-password", "zip|zipcloak", "-P[ \\t]+", ["zip"]),
+      command(
+        "joseph-ldap-password",
+        "ldapsearch|ldapadd|ldapmodify|ldapdelete|ldapwhoami|ldappasswd|ldapcompare|ldapmodrdn",
+        "-w[ \\t]+",
+        ["ldap"]
+      ),
+      command(
+        "joseph-openssl-password",
+        "openssl",
+        "-pass(?:in|out|word)?[ \\t]+pass:",
+        ["openssl"]
+      ),
+      command("joseph-smbclient-password", "smbclient|rpcclient", "-U[ \\t]*[^\\s%]+%", [
+        "smb",
+        "rpc"
+      ]),
+      Map.put(
+        command("joseph-curl-cookie", "curl", "-b[ \\t]*", ["curl"]),
+        # `-b` names a file, too: only `name=value` is a cookie.
+        :require,
+        "="
+      ),
+      %{
+        id: "joseph-user-pass",
+        # A password beside a user's name on one line
+        # (`user: bob pass: x`, `login/pass: admin/x`).
+        regex:
+          "(?i:\\b(?:user(?:name)?|login|usr)[ \\t]*[:=][ \\t]*)[^\\s,;:=/]+[ \\t]*[,;]?[ \\t]+" <>
+            "(?i:pass(?:wd|word)?|pwd|pw)[ \\t]*[:=][ \\t]*" <>
+            @option_value <>
+            "|(?i:\\b(?:user(?:name)?|login)/(?:pass(?:wd|word)?|pwd|pw)[ \\t]*:[ \\t]*)" <>
+            "[^\\s/]+/(?<w2>[^\\s\"'`]+)",
+        keywords: ["user", "login", "usr"],
+        secret: ["q", "s", "w", "w2"],
+        allow: :empty
+      },
+      %{
+        id: "joseph-heading-secret",
+        # A Markdown heading that is a secret's name, with the value on the
+        # line under it: one word, so that a sentence stays.
+        regex:
+          "(?m:^)[ \\t]{0,3}[#]{1,6}[ \\t]+(?:\\*\\*|__)?(?:[A-Za-z0-9][A-Za-z0-9 _.-]{0,30}[ _.-])?" <>
+            "(?:(?i:#{@words})|(?<![a-z])KEY)(?:\\*\\*|__)?[ \\t]*:?[ \\t]*(?<e>)(?=\\r?\\n)",
+        keywords: ["pass", "secret", "token", "credential", "key"],
+        secret: [],
+        extend: :named,
+        require: "\\A\\S{4,}\\z"
+      },
+      %{
+        id: "joseph-table-secret",
+        # A Markdown table row whose first cell names a secret, with its
+        # value in the second: one word with a digit, a symbol or a capital
+        # after its first character, or a code span, so that a description
+        # stays, and not a type, a number or a name (`@table_plain`). The
+        # row must begin its line with a pipe, so that alternatives in a
+        # pattern (`a|token|b`) are no row.
+        regex:
+          "(?m:^)[ \\t]*\\|[ \\t]*(?:\\*\\*|__|`)?[A-Za-z0-9 _.-]{0,40}?(?:(?i:#{@words})|(?<![a-z])KEY|" <>
+            @short <>
+            ")(?:\\*\\*|__|`)?[ \\t]*\\|[ \\t]*(?:`(?<c>[^`\\r\\n|]+)`|(?<w>[^\\s|`]{4,}))" <>
+            "[ \\t]*(?=\\|)",
+        keywords: ["pass", "secret", "token", "credential", "key", "pw"],
+        secret: ["c", "w"],
+        require: %{"w" => "\\A.+[A-Z0-9._~+/=:!@#$%^&*-]"},
+        reject: @table_plain,
+        allow: :empty
       }
     ]
+  end
+
+  # The named-secret pattern after `name`, which is the group `nm`.
+  defp named(name) do
+    "(?<nm>" <>
+      name <>
+      ")" <>
+      @close_name <>
+      "(?:(?<lop>" <>
+      @line_op <>
+      ")|={1,3})(?:" <>
+      @double <>
+      "|" <>
+      @single <>
+      "|" <>
+      @bracket <>
+      "|(?(<lop>)(?:" <>
+      @marker <>
+      "(?=[ \\t]*(?:\\r?\\n|\\z))|" <>
+      @line <>
+      ")|(?:" <>
+      @marker <> "(?=[\\s\"'`;,&)\\\\]|\\z)|" <> @word <> "))|" <> @empty <> ")"
+  end
+
+  # An option pattern: the option, then its value.
+  defp option(option) do
+    option <>
+      "(?![\\w.-])(?:[ \\t]+|\\\\*[\"'][ \\t]*,[ \\t]*(?=\\\\*[\"']))(?:" <>
+      @double <> "|" <> @single <> "|" <> @marker <> "(?=\\s|\\z)|(?<w>(?!-)[^\\s\"'`]+))"
+  end
+
+  # A command's password, after `flag` within sixteen arguments of the
+  # command, so that each start costs a bounded amount of work. The flag
+  # is matched as written, so `-p` is not `-P`.
+  defp command(id, command, flag, keywords) do
+    %{
+      id: id,
+      regex:
+        "(?i:\\b(?:#{command}))(?![\\w.-])(?:[ \\t]+(?!#{flag})" <>
+          @arg <> "){0,16}?[ \\t]+" <> flag <> @option_value,
+      keywords: keywords,
+      secret: ["q", "s", "w"]
+    }
   end
 
   @doc """
   A pattern that matches a whole name, such as a JSON member's, that is
   a secret's: it ends in one of the words, is a capitalised name ending
-  in `KEY`, or is an Authorization header's.
+  in `KEY`, is a JSON Web Token's or a bearer token's (`jwt`, `bearer`),
+  or is an Authorization header's. Short names are `short_name_pattern/0`.
   """
   def name_pattern,
-    do: "(?:(?i:#{@words}|(?:proxy[_-]?)?authori[sz]ation)|(?<![a-z])KEY)\\z"
+    do: "(?:(?i:#{@words}|(?:proxy[_-]?)?authori[sz]ation|jwt|bearer)|(?<![a-z])KEY)\\z"
+
+  @doc """
+  A pattern that matches a whole name that is a short name of a password
+  (`pw`, `pwd`, `pass`, `DB_PASS`), whose value is a secret only when it
+  looks like one (`plain_value/0` says what does not).
+  """
+  def short_name_pattern, do: "(?:\\A|(?<=[_.-]))(?i:pwd|pw|pass)\\z"
+
+  @doc """
+  A pattern for a value under a short name, a short option or a
+  session's name that is no secret: a number, a path, or words with space
+  between them.
+  """
+  def plain_value, do: @plain_value
+
+  @doc """
+  A pattern that matches a whole name whose value is a secret when it is
+  a string that looks like one: a session's (`{"session": "..."}`). An
+  object under such a name is walked as any other.
+  """
+  def string_name_pattern,
+    do: "\\A(?i:session|sessionid|session_id|sessid|sid|jsessionid|phpsessid)\\z"
+
+  @doc """
+  A pattern that matches a whole name under which every string is a
+  cookie (`cookie`, `cookies`, `set-cookie`).
+  """
+  def cookie_name_pattern, do: "\\A(?i:(?:set-)?cookies?)\\z"
+
+  @doc """
+  A pattern for a session's value that looks like a token: eight
+  characters or more with no space, a letter and a digit, and not a UUID,
+  which names a session the server knows, such as a task's.
+  """
+  def token_value,
+    do:
+      "\\A(?![0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\z)" <>
+        "(?=[^0-9]*[0-9])(?=[^A-Za-z]*[A-Za-z])\\S{8,}\\z"
+
+  @doc """
+  A pattern that matches a whole argument that is a long option taking a
+  secret (`--token`, `--password`), whose value is the next argument. A
+  negated one (`--no-token`) and one with a single dash (`-token`) are not.
+  """
+  def option_pattern, do: "\\A--(?!no-)(?i:[a-z0-9_-]*(?:#{@option_words}))\\z"
+
+  @doc """
+  A pattern that matches a whole argument that is a short option for a
+  password (`--pass`, `--pw`, `-p`), whose value is masked only when it
+  looks like a secret.
+  """
+  def short_option_pattern, do: "\\A(?:--(?i:#{@short_option_words})|-p)\\z"
 
   @doc "A pattern that matches a whole name that is an Authorization header's."
   def header_pattern, do: "\\A(?i:(?:proxy[_-]?)?authori[sz]ation)\\z"

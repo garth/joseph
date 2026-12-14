@@ -1286,9 +1286,5 @@ defmodule Joseph.Widgets.Requests do
   defp noun_values(0), do: []
   defp noun_values(n), do: [Tasks.count(n, "value")]
 
-  defp count_nodes(%{} = node) do
-    1 + (node |> Map.get("children", []) |> List.wrap() |> Enum.map(&count_nodes/1) |> Enum.sum())
-  end
-
-  defp count_nodes(_other), do: 0
+  defp count_nodes(node), do: Joseph.Widgets.Spec.count_nodes(node)
 end

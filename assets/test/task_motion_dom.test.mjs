@@ -1,0 +1,246 @@
+// The task list's motion hook (assets/js/task_motion.js) in a real browser:
+// Chromium, driven by playwright-core. The page stands in for LiveView: a
+// patch takes every item of the stream out and puts back the ones it
+// keeps, in the new order, as LiveView does when it resets a stream, and
+// then calls the hook's `updated`.
+//
+// It needs playwright-core in dev/screenshots/node_modules (run.sh there
+// installs it, or `npm install --prefix dev/screenshots`) and a Chromium:
+// CHROMIUM_PATH, or the newest in ~/.cache/ms-playwright. Without either
+// it is skipped, saying why.
+import {test} from "node:test"
+import assert from "node:assert/strict"
+import {existsSync, readdirSync, readFileSync} from "node:fs"
+import {homedir} from "node:os"
+import {join} from "node:path"
+import {fileURLToPath, pathToFileURL} from "node:url"
+
+const root = fileURLToPath(new URL("../..", import.meta.url))
+const js = join(root, "assets", "js")
+const driver = join(root, "dev", "screenshots", "node_modules", "playwright-core", "index.mjs")
+
+function chromiumPath() {
+  if (process.env.CHROMIUM_PATH) return process.env.CHROMIUM_PATH
+  const cache = join(homedir(), ".cache", "ms-playwright")
+  if (!existsSync(cache)) return null
+  return (
+    readdirSync(cache)
+      .filter(name => /^chromium-\d+$/.test(name))
+      .sort((a, b) => Number(b.split("-")[1]) - Number(a.split("-")[1]))
+      .map(name => join(cache, name, "chrome-linux64", "chrome"))
+      .find(existsSync) || null
+  )
+}
+
+const chrome = chromiumPath()
+const skip = !existsSync(driver)
+  ? "playwright-core is not installed in dev/screenshots"
+  : !chrome
+    ? "no Chromium found; set CHROMIUM_PATH"
+    : false
+
+const ORIGIN = "http://joseph.test"
+
+const PAGE = `<!doctype html>
+<html><head><style>
+  #tasks > * { height: 60px; }
+  #tasks > :not(:last-child) { margin-bottom: 8px; }
+  [data-motion-skip] { display: none; }
+</style></head><body>
+<div id="tasks" data-motion="on"><div id="tasks-empty" data-motion-skip>No tasks yet.</div></div>
+<script type="module">
+  import {TaskMotion} from "/js/task_motion.js"
+  const list = document.getElementById("tasks")
+
+  // An item is "id" or "id:group"; a card has a button inside.
+  function make(spec) {
+    const [id, group] = spec.split(":")
+    const el = document.createElement("div")
+    el.id = id
+    if (group) el.dataset.group = group
+    el.innerHTML = '<button id="' + id + '-button">' + id + '</button>'
+    return el
+  }
+
+  function place(specs) {
+    for (const el of Array.from(list.children)) {
+      if (el.hasAttribute("data-phx-stream")) el.remove()
+    }
+    for (const spec of specs) {
+      const [id, group] = spec.split(":")
+      const el = window.kept.get(id) || make(spec)
+      if (group) el.dataset.group = group
+      el.setAttribute("data-phx-stream", "0")
+      window.kept.set(id, el)
+      list.appendChild(el)
+    }
+    for (const id of Array.from(window.kept.keys())) {
+      if (!specs.some(spec => spec.split(":")[0] === id)) window.kept.delete(id)
+    }
+  }
+
+  window.kept = new Map()
+  // LiveView copies a hook's functions onto the object it calls them on.
+  window.hook = Object.assign(Object.create(TaskMotion), {el: list})
+  window.load = (specs) => {
+    place(specs)
+    window.hook.mounted()
+  }
+  window.patch = (specs) => {
+    place(specs)
+    window.hook.updated()
+  }
+  // The ids of the list's children in order, ghosts as "ghost".
+  window.order = () =>
+    Array.from(list.children)
+      .filter(el => !el.hasAttribute("data-motion-skip"))
+      .map(el => (el.hasAttribute("data-ghost") ? "ghost" : el.id))
+  window.moving = () =>
+    document.getAnimations().map(a => [a.id, a.effect.target.hasAttribute("data-ghost") ? "ghost" : a.effect.target.id])
+  window.ready = true
+</script>
+</body></html>`
+
+test("the task list's motion in a browser", {skip}, async t => {
+  const {chromium} = await import(pathToFileURL(driver).href)
+  const browser = await chromium.launch({executablePath: chrome})
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  page.setDefaultTimeout(5_000)
+
+  await page.route(`${ORIGIN}/**`, route => {
+    const {pathname} = new URL(route.request().url())
+    if (pathname === "/") return route.fulfill({contentType: "text/html", body: PAGE})
+    if (pathname.startsWith("/js/")) {
+      const file = join(js, pathname.slice(4))
+      if (existsSync(file)) {
+        return route.fulfill({contentType: "text/javascript", body: readFileSync(file, "utf8")})
+      }
+    }
+    return route.fulfill({status: 404, body: ""})
+  })
+
+  const fresh = async (specs, motion = "on") => {
+    await page.emulateMedia({reducedMotion: "no-preference"})
+    await page.goto(`${ORIGIN}/`)
+    await page.waitForFunction(() => window.ready === true)
+    await page.evaluate(m => (document.getElementById("tasks").dataset.motion = m), motion)
+    await page.evaluate(specs => window.load(specs), specs)
+  }
+  const patch = specs => page.evaluate(specs => window.patch(specs), specs)
+  const order = () => page.evaluate(() => window.order())
+  const moving = () => page.evaluate(() => window.moving())
+  const settle = () => page.waitForTimeout(400)
+
+  await t.test("the first load moves nothing", async () => {
+    await fresh(["h-active", "a:active", "b:active"])
+    assert.deepEqual(await moving(), [])
+  })
+
+  await t.test("a new task grows in", async () => {
+    await fresh(["h-active", "a:active"])
+    await patch(["h-active", "new:active", "a:active"])
+    assert.deepEqual(await moving(), [["task-enter", "new"]])
+    assert.deepEqual(await order(), ["h-active", "new", "a"])
+  })
+
+  await t.test("a task that leaves shrinks away as an inert ghost where it was", async () => {
+    await fresh(["h-finished", "a:finished", "b:finished", "c:finished"])
+    await patch(["h-finished", "a:finished", "c:finished"])
+    assert.deepEqual(await order(), ["h-finished", "a", "ghost", "c"])
+    assert.deepEqual(await moving(), [["task-leave", "ghost"]])
+
+    const ghost = await page.evaluate(() => {
+      const el = document.querySelector("[data-ghost]")
+      return {
+        hidden: el.getAttribute("aria-hidden"),
+        inert: el.inert,
+        ids: el.querySelectorAll("[id]").length,
+        stream: el.hasAttribute("data-phx-stream"),
+      }
+    })
+    assert.deepEqual(ghost, {hidden: "true", inert: true, ids: 0, stream: false})
+
+    await settle()
+    assert.deepEqual(await order(), ["h-finished", "a", "c"])
+  })
+
+  await t.test("a patch that changes nothing keeps a ghost in its place", async () => {
+    await fresh(["h-finished", "a:finished", "b:finished", "c:finished"])
+    await patch(["h-finished", "a:finished", "c:finished"])
+    // LiveView puts every kept item back at the end, after the ghost.
+    await patch(["h-finished", "a:finished", "c:finished"])
+    assert.deepEqual(await order(), ["h-finished", "a", "ghost", "c"])
+    assert.deepEqual(await moving(), [["task-leave", "ghost"]])
+  })
+
+  await t.test("ghosts that share a place keep their order", async () => {
+    await fresh(["h-active", "a:active", "b:active", "h-finished", "c:finished"])
+    await patch(["h-finished", "c:finished"])
+    const first = await page.evaluate(() =>
+      Array.from(document.querySelectorAll("[data-ghost]")).map(el => el.textContent),
+    )
+    assert.deepEqual(first, ["h-active", "a", "b"])
+    await patch(["h-finished", "c:finished"])
+    const again = await page.evaluate(() =>
+      Array.from(document.querySelectorAll("[data-ghost]")).map(el => el.textContent),
+    )
+    assert.deepEqual(again, ["h-active", "a", "b"])
+    assert.deepEqual(await order(), ["ghost", "ghost", "ghost", "h-finished", "c"])
+  })
+
+  await t.test("the last items leave in order at the end", async () => {
+    await fresh(["h-finished", "a:finished", "b:finished", "c:finished"])
+    await patch(["h-finished", "a:finished"])
+    const ghosts = await page.evaluate(() =>
+      Array.from(document.querySelectorAll("[data-ghost]")).map(el => el.textContent),
+    )
+    assert.deepEqual(ghosts, ["b", "c"])
+    assert.deepEqual(await order(), ["h-finished", "a", "ghost", "ghost"])
+  })
+
+  await t.test("a task moving to another group leaves its old place and grows into the new", async () => {
+    await fresh(["h-active", "a:active", "b:active", "h-finished", "c:finished"])
+    await patch(["h-active", "b:active", "h-finished", "a:finished", "c:finished"])
+    assert.deepEqual(await order(), ["h-active", "ghost", "b", "h-finished", "a", "c"])
+    assert.deepEqual((await moving()).sort(), [["task-enter", "a"], ["task-leave", "ghost"]])
+  })
+
+  await t.test("a re-sort within a group moves nothing", async () => {
+    await fresh(["h-paused", "a:paused", "b:paused"])
+    await patch(["h-paused", "b:paused", "a:paused"])
+    assert.deepEqual(await moving(), [])
+    assert.deepEqual(await order(), ["h-paused", "b", "a"])
+  })
+
+  await t.test("a change the server says is a redraw moves nothing", async () => {
+    await fresh(["h-active", "a:active"], "off")
+    await patch(["h-finished", "x:finished"])
+    assert.deepEqual(await moving(), [])
+    assert.deepEqual(await order(), ["h-finished", "x"])
+  })
+
+  await t.test("reduced motion moves nothing", async () => {
+    await fresh(["h-active", "a:active", "b:active"])
+    await page.emulateMedia({reducedMotion: "reduce"})
+    await patch(["h-active", "b:active", "new:active"])
+    assert.deepEqual(await moving(), [])
+    assert.deepEqual(await order(), ["h-active", "b", "new"])
+  })
+
+  await t.test("the focus stays on a card that moves", async () => {
+    await fresh(["h-active", "a:active", "b:active", "h-finished", "c:finished"])
+    await page.focus("#a-button")
+    await patch(["h-active", "b:active", "h-finished", "a:finished", "c:finished"])
+    assert.equal(await page.evaluate(() => document.activeElement.id), "a-button")
+  })
+
+  await t.test("the focus is not taken back once the reader has moved it", async () => {
+    await fresh(["h-active", "a:active", "b:active"])
+    await page.focus("#a-button")
+    await page.evaluate(() => document.activeElement.blur())
+    await page.waitForTimeout(50)
+    await patch(["h-active", "b:active", "a:active"])
+    assert.equal(await page.evaluate(() => document.activeElement === document.body), true)
+  })
+})
