@@ -255,7 +255,9 @@ defmodule JosephWeb.WorkspacesComponent do
                   </h2>
                   <p id="workspaces-summary" class="text-xs text-ink-muted">
                     {count_label(length(@entries))}<span :if={@any_measured} id="workspaces-total">, {if(
-                      @partial, do: "at least ")}{size_label(@total)} in all</span><span
+                      @partial,
+                      do: "at least "
+                    )}{size_label(@total)} in all</span><span
                       :if={@pending > 0}
                       id="workspaces-pending"
                     >, {@pending} still measuring</span>
@@ -451,14 +453,20 @@ defmodule JosephWeb.WorkspacesComponent do
 
   defp kind_label(:repo), do: "repo"
   defp kind_label(:worktree), do: "worktree"
-  defp kind_label(:clone), do: "direct clone"
+  defp kind_label(:clone), do: "old direct clone"
   defp kind_label(:named), do: "named"
   defp kind_label(:scratch), do: "scratch"
   defp kind_label(:none), do: "none"
 
   defp kind_title(:repo), do: "A repository listed in the server's configuration"
   defp kind_title(:worktree), do: "A git worktree on a task branch"
-  defp kind_title(:clone), do: "The clone where tasks work on the default branch"
+
+  defp kind_title(:clone),
+    do:
+      "The clone where tasks worked on the default branch before they worked in the " <>
+        "listed checkout. The next task on the direct lane moves to the listed checkout, if " <>
+        "nothing is left here that exists nowhere else"
+
   defp kind_title(:named), do: "A named workspace in the vault, kept from task to task"
   defp kind_title(:scratch), do: "A task's scratch area"
   defp kind_title(:none), do: "The private folder of a task with no workspace"
@@ -475,13 +483,17 @@ defmodule JosephWeb.WorkspacesComponent do
   defp kind_icon(:scratch), do: "hero-beaker"
   defp kind_icon(:none), do: "hero-folder"
 
-  defp task_word(%{kind: kind}) when kind in [:named, :clone], do: "Last used by"
+  defp task_word(%{kind: kind}) when kind in [:repo, :named, :clone], do: "Last used by"
   defp task_word(_entry), do: "Task"
 
   @doc false
   # The git facts of an entry, in words: "git mode mixed (default lane
-  # branch)" for a listed repository, and the repository, lane, branch and
-  # mode for a worktree or a clone.
+  # branch)" for a listed repository, with "direct lane on main" when
+  # tasks have worked there on the direct lane, and the repository, lane,
+  # branch and mode for a worktree or an old clone.
+  def git_line(%{kind: :repo, lane: "direct", branch: branch} = entry) when is_binary(branch),
+    do: mode_words(entry) <> " · direct lane on #{branch}"
+
   def git_line(%{kind: :repo} = entry), do: mode_words(entry)
 
   def git_line(entry) do

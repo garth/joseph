@@ -136,7 +136,12 @@ defmodule Joseph.WorkspacesTest do
       assert %Workspace{type: "repo", repo: "app", branch: "WEB-12-fix-login", path: path} =
                Workspaces.get(task.workspace_id)
 
-      assert String.starts_with?(path, Path.join(Paths.get(:workspaces), "app/WEB-12-fix-login-"))
+      assert String.starts_with?(
+               path,
+               Path.join(Paths.get(:workspaces), "app/worktrees/WEB-12-fix-login-")
+             )
+
+      assert Workspaces.worktrees_dir("app") == Path.join(Paths.get(:workspaces), "app/worktrees")
       assert File.read!(Path.join(path, "README.md")) == "hello\n"
       assert git!(path, ["branch", "--show-current"]) == "WEB-12-fix-login"
       assert git!(source, ["branch", "--show-current"]) == "main"
@@ -232,6 +237,38 @@ defmodule Joseph.WorkspacesTest do
       assert id == workspace.id
       refute File.exists?(workspace.path)
       assert last_event(task, "workspace_removed").payload["reason"] == "retried"
+    end
+
+    test "a worktree in the old flat layout keeps working from the path its row stores",
+         %{source: source, coordinator: coordinator} do
+      # As the old code made it: `<workspaces>/app/<branch>-<id>`.
+      flat = Path.join([Paths.get(:workspaces), "app", "flat-work-0123abcd"])
+      git!(source, ["worktree", "add", "--quiet", "-b", "flat-work", flat])
+
+      workspace =
+        Joseph.Repo.insert!(%Workspace{
+          type: "repo",
+          repo: "app",
+          branch: "flat-work",
+          path: flat
+        })
+
+      spec = %{type: "repo", repo: "app", branch: "flat-work"}
+      {:ok, first} = Tasks.start_task(coordinator, %{brief: "a", workspace: spec})
+      assert first.workspace_id == workspace.id
+      assert Harness.context(first).cwd == flat
+
+      # Kept at archive while it has work that is not committed, then swept.
+      File.write!(Path.join(flat, "README.md"), "changed\n")
+      finish_and_archive(coordinator, first)
+      assert File.dir?(flat)
+      assert Workspaces.sweep() == []
+
+      git!(flat, ["checkout", "--quiet", "README.md"])
+      assert [%Workspace{id: id}] = Workspaces.sweep()
+      assert id == workspace.id
+      refute File.exists?(flat)
+      refute File.exists?(Workspaces.worktrees_dir("app"))
     end
 
     test "bad requests create nothing", %{coordinator: coordinator} do

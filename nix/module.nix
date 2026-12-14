@@ -39,7 +39,13 @@ let
     options = {
       path = mkOption {
         type = types.path;
-        description = "The path of a checkout of the repository that the user can write to.";
+        description = ''
+          The path of a checkout of the repository that the user can write
+          to, such as `<paths.workspaces>/<name>/repo`, so that one folder
+          holds the repository and its task worktrees. Tasks on the direct
+          lane work in this checkout itself, so under `direct` and `mixed`
+          keep it on the default branch and clean.
+        '';
       };
       mode = mkOption {
         type = types.nullOr (
@@ -61,12 +67,14 @@ let
           whose changes should all be reviewed.
 
           `direct`: every task works on the default branch, one task at a
-          time, in a clone that the server keeps under `paths.workspaces`.
-          The clone is brought up to date with the remote before each
-          task starts, and the task commits and pushes to the default
-          branch, with no pull request. Use it for a repository where
-          each piece of work builds on the last, such as a log. The
-          repository needs a remote.
+          time, in the checkout at `path` itself. Before each task starts
+          the server checks that the checkout is on the default branch
+          with nothing uncommitted and nothing the remote lacks, and then
+          fast-forwards it to the remote; anything else stops the task and
+          leaves the checkout untouched. The task commits and pushes to
+          the default branch, with no pull request. Use it for a
+          repository where each piece of work builds on the last, such as
+          a log. The repository needs a remote.
 
           `mixed`: both, and Joseph chooses for each task. A
           task gets a branch of its own unless Joseph asks for
@@ -294,8 +302,9 @@ in
         type = types.path;
         default = "/var/lib/joseph/workspaces";
         description = ''
-          Where the git worktrees of tasks are made, and the clone that
-          each repository's direct lane works in.
+          Where the git worktrees of tasks are made, each at
+          `<workspaces>/<repo>/worktrees/<branch>-<id>`. A good place for
+          each listed checkout too, at `<workspaces>/<repo>/repo`.
         '';
       };
       files = mkOption {

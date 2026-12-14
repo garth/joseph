@@ -1,7 +1,8 @@
 defmodule Joseph.GitModesTest do
-  # The three git modes of a repository, and the direct lane. Works on real
-  # git repositories in the temporary directory: a bare one as the remote,
-  # the listed checkout, and a second clone that plays another writer.
+  # The three git modes of a repository, and the direct lane, which works in
+  # the listed checkout itself. Works on real git repositories in the
+  # temporary directory: a bare one as the remote, the listed checkout, and
+  # a second clone that plays another writer.
   use Joseph.DataCase
 
   import Joseph.SessionHelpers
@@ -237,17 +238,17 @@ defmodule Joseph.GitModesTest do
                Workspaces.get(task.workspace_id)
 
       assert git!(path, ["symbolic-ref", "--short", "HEAD"]) == "task-one"
-      refute Path.basename(path) == "direct"
+      assert path == Path.join(Workspaces.worktrees_dir("app"), Path.basename(path))
     end
 
-    test "Joseph can ask for either lane", %{coordinator: coordinator} do
+    test "Joseph can ask for either lane", %{coordinator: coordinator, source: source} do
       assert {:ok, %{task: task}} = start(coordinator, %{lane: "branch"})
       assert %Workspace{lane: nil, branch: "task-one"} = Workspaces.get(task.workspace_id)
 
       {task, workspace} = direct_task(coordinator)
       assert task.status == "running"
       assert %Workspace{lane: "direct", branch: "main"} = workspace
-      assert workspace.path == Path.join([Paths.get(:workspaces), "app", "direct"])
+      assert workspace.path == source
     end
 
     test "the direct lane takes no branch, and no lane is called anything else",
@@ -364,52 +365,73 @@ defmodule Joseph.GitModesTest do
   end
 
   describe "the direct lane's checkout" do
-    test "is a clone that Joseph keeps, apart from the listed checkout",
-         %{coordinator: coordinator, source: source, remote: remote} do
+    test "is the listed checkout itself, with no clone of Joseph's",
+         %{coordinator: coordinator, source: source} do
       {task, workspace} = direct_task(coordinator)
 
-      assert File.dir?(Path.join(workspace.path, ".git"))
-      assert git!(workspace.path, ["remote", "get-url", "origin"]) == remote
-      assert git!(workspace.path, ["symbolic-ref", "--short", "HEAD"]) == "main"
-      # It does not borrow the listed checkout's objects.
-      refute File.exists?(Path.join(workspace.path, ".git/objects/info/alternates"))
-      # Whoever commits in the listed checkout commits here.
-      assert git!(workspace.path, ["config", "user.email"]) == "test@example.com"
-      refute git!(source, ["worktree", "list"]) =~ workspace.path
+      assert task.status == "running"
+      assert workspace.path == source
+      assert git!(source, ["symbolic-ref", "--short", "HEAD"]) == "main"
+      refute File.exists?(Path.join([Paths.get(:workspaces), "app", "direct"]))
 
-      assert [%{"branch" => "main", "path" => path}] = events(task, "workspace_prepared")
-      assert path == workspace.path
+      assert [%{"branch" => "main", "path" => ^source}] = events(task, "workspace_prepared")
 
       context = Harness.context(task)
-      assert context.cwd == workspace.path
-      assert context.trust_dir == workspace.path
+      assert context.cwd == source
+      assert context.trust_dir == source
     end
 
-    test "starts from what the remote has, however old the listed checkout is",
+    test "is brought forward to what the remote has before the task starts",
          %{coordinator: coordinator, source: source} = context do
       push_from_elsewhere(context, "elsewhere.txt")
-
-      {task, workspace} = direct_task(coordinator)
-      assert task.status == "running"
-      assert File.exists?(Path.join(workspace.path, "elsewhere.txt"))
       refute File.exists?(Path.join(source, "elsewhere.txt"))
 
-      # The next task finds the clone there and brings it forward.
+      {task, _workspace} = direct_task(coordinator)
+      assert task.status == "running"
+      assert File.exists?(Path.join(source, "elsewhere.txt"))
+
+      # The next task brings it forward again.
       {:ok, _} = Tasks.complete_task(task, %{outcome: "read"})
       push_from_elsewhere(context, "later.txt")
 
       {second, again} = direct_task(coordinator, "second")
       assert second.status == "running"
-      assert again.id == workspace.id
-      assert File.exists?(Path.join(workspace.path, "later.txt"))
+      assert again.path == source
+      assert File.exists?(Path.join(source, "later.txt"))
+      assert git!(source, ["status", "--porcelain"]) == ""
     end
 
-    test "is kept when its task is archived", %{coordinator: coordinator} do
+    test "uses the checkout's own remote, whatever it is called",
+         %{coordinator: coordinator, source: source} = context do
+      git!(source, ["remote", "rename", "origin", "upstream"])
+      push_from_elsewhere(context, "elsewhere.txt")
+
+      {task, workspace} = direct_task(coordinator)
+      assert task.status == "running"
+      assert workspace.branch == "main"
+      assert File.exists?(Path.join(source, "elsewhere.txt"))
+      assert Harness.context(task).instructions =~ "git push upstream main"
+
+      commit(source, "entry.txt")
+
+      assert {:error, message} = Tools.call(task, "complete_task", %{"outcome" => "done"})
+      assert message =~ "git push upstream main"
+      assert message =~ "git pull --rebase upstream main"
+
+      git!(source, ["push", "--quiet", "upstream", "main"])
+      assert {:ok, %Session{status: "completed"}} = Tasks.complete_task(task, %{outcome: "done"})
+      assert "entry.txt" in remote_files(context)
+    end
+
+    test "is kept when its task is archived", %{coordinator: coordinator, source: source} do
       {task, workspace} = direct_task(coordinator)
       {:ok, _} = Tasks.complete_task(task, %{outcome: "read"})
       {:ok, _} = Tasks.archive_task(coordinator, task.id)
 
       assert File.dir?(workspace.path)
+      assert Workspaces.release(workspace) == {:kept, :direct}
+      assert File.dir?(Path.join(source, ".git"))
+      assert File.read!(Path.join(source, "log.txt")) == "one\n"
       assert %Workspace{removed_at: nil} = Workspaces.get(workspace.id)
       assert Workspaces.sweep() == []
       assert events(task, "workspace_removed") == []
@@ -578,7 +600,7 @@ defmodule Joseph.GitModesTest do
       {second, _workspace} = direct_task(coordinator, "second")
       assert second.status == "failed"
       assert [%{"reason" => reason}] = events(second, "workspace_not_ready")
-      assert reason =~ "could not bring its checkout of the default branch at #{workspace.path}"
+      assert reason =~ "could not bring the checkout of the default branch at #{workspace.path}"
     end
   end
 
@@ -676,53 +698,133 @@ defmodule Joseph.GitModesTest do
     end
   end
 
-  describe "the listed checkout after a push on the direct lane" do
-    defp pushed_task(coordinator) do
+  describe "the listed checkout holds the task branches too" do
+    test "a commit on the default branch that is not pushed stops completion, though a task branch has it",
+         %{coordinator: coordinator, source: source} do
+      {task, _workspace} = direct_task(coordinator)
+      commit(source, "entry.txt")
+      # A local branch that contains the same commit, as a task branch
+      # cut from here could.
+      git!(source, ["branch", "side", "main"])
+
+      assert {:error, {:work_not_saved, %{lane: "direct", unpushed: 1, uncommitted: []}}} =
+               Tasks.complete_task(task, %{outcome: "done"})
+
+      assert Sessions.get_session(task.id).status == "running"
+    end
+
+    test "a task branch pushed elsewhere does not count against the default branch",
+         %{coordinator: coordinator, source: source} do
+      {:ok, %{task: branch_task}} = start(coordinator, %{}, "side-work")
+      side = Workspaces.get(branch_task.workspace_id)
+      commit(side.path, "side.txt")
+
+      {task, _workspace} = direct_task(coordinator)
+      assert task.status == "running"
+      assert {:ok, %Session{status: "completed"}} = Tasks.complete_task(task, %{outcome: "read"})
+      assert git!(source, ["status", "--porcelain"]) == ""
+    end
+
+    test "the server no longer moves anything after a push", %{coordinator: coordinator} do
       {task, workspace} = direct_task(coordinator)
       commit(workspace.path, "entry.txt")
       git!(workspace.path, ["push", "--quiet", "origin", "main"])
-      {:ok, _} = Tasks.complete_task(task, %{outcome: "logged"})
-      task
+
+      assert {:ok, %Session{status: "completed"}} =
+               Tasks.complete_task(task, %{outcome: "logged"})
+
+      assert events(task, "checkout_caught_up") == []
+    end
+  end
+
+  describe "a direct-lane row from before, at Joseph's old clone" do
+    # A row as the old code made it, pointing at a clone of the remote in
+    # `<workspaces>/app/direct`, used by one finished task.
+    defp old_row(%{remote: remote, coordinator: coordinator}) do
+      old = Path.join([Paths.get(:workspaces), "app", "direct"])
+      File.mkdir_p!(Path.dirname(old))
+      git!(Path.dirname(old), ["clone", "--quiet", remote, old])
+      identify(old)
+
+      workspace =
+        Joseph.Repo.insert!(%Workspace{
+          type: "repo",
+          repo: "app",
+          lane: "direct",
+          branch: "main",
+          path: old
+        })
+
+      earlier =
+        create_session(%{name: "earlier", workspace_id: workspace.id, parent_id: coordinator.id})
+
+      {:ok, _} = Sessions.set_status(earlier.id, "starting")
+      {:ok, _} = Sessions.set_status(earlier.id, "running")
+      {:ok, earlier} = Sessions.set_status(earlier.id, "completed")
+
+      {workspace, old, earlier}
     end
 
-    test "is moved forward when it is clean and on the default branch",
-         %{coordinator: coordinator, source: source} do
-      task = pushed_task(coordinator)
+    test "is pointed at the listed checkout when the clone is as a task leaves it",
+         %{coordinator: coordinator, source: source} = context do
+      {workspace, old, earlier} = old_row(context)
 
-      assert File.exists?(Path.join(source, "entry.txt"))
-      assert git!(source, ["status", "--porcelain"]) == ""
+      {task, again} = direct_task(coordinator)
+      assert task.status == "running"
+      assert again.id == workspace.id
+      assert again.path == source
+      assert Harness.context(task).cwd == source
 
-      assert [%{"action" => "fast_forwarded", "path" => ^source}] =
-               events(task, "checkout_caught_up")
+      # The old clone is left for a person to delete.
+      assert File.dir?(Path.join(old, ".git"))
+      assert [%{"from" => ^old, "to" => ^source}] = events(earlier, "workspace_moved")
     end
 
-    test "is left alone when it has changes that are not committed",
-         %{coordinator: coordinator, source: source} do
-      File.write!(Path.join(source, "log.txt"), "one\nmine\n")
-      head = git!(source, ["rev-parse", "HEAD"])
+    test "is pointed at the listed checkout when the clone has gone",
+         %{coordinator: coordinator, source: source} = context do
+      {workspace, old, _earlier} = old_row(context)
+      File.rm_rf!(old)
 
-      task = pushed_task(coordinator)
-
-      assert git!(source, ["rev-parse", "HEAD"]) == head
-      assert File.read!(Path.join(source, "log.txt")) == "one\nmine\n"
-      refute File.exists?(Path.join(source, "entry.txt"))
-
-      assert [%{"action" => "left", "reason" => "it has changes that are not committed"}] =
-               events(task, "checkout_caught_up")
+      {task, again} = direct_task(coordinator)
+      assert task.status == "running"
+      assert again.id == workspace.id
+      assert again.path == source
     end
 
-    test "is left alone when it is on another branch",
-         %{coordinator: coordinator, source: source} do
-      git!(source, ["checkout", "--quiet", "-b", "mine"])
-      head = git!(source, ["rev-parse", "HEAD"])
+    test "stays when the clone holds files that are not committed",
+         %{coordinator: coordinator} = context do
+      {workspace, old, _earlier} = old_row(context)
+      File.write!(Path.join(old, "half.txt"), "half\n")
 
-      task = pushed_task(coordinator)
+      {task, _workspace} = direct_task(coordinator)
+      assert task.status == "failed"
+      assert [%{"reason" => reason}] = events(task, "workspace_not_ready")
+      assert reason =~ old
+      assert reason =~ "half.txt"
+      assert Workspaces.get(workspace.id).path == old
+      assert File.read!(Path.join(old, "half.txt")) == "half\n"
+    end
 
-      assert git!(source, ["rev-parse", "HEAD"]) == head
-      assert git!(source, ["rev-parse", "main"]) == head
+    test "stays when the clone holds commits the remote lacks",
+         %{coordinator: coordinator} = context do
+      {workspace, old, _earlier} = old_row(context)
+      commit(old, "unpushed.txt")
 
-      assert [%{"action" => "left", "reason" => "it is not on main"}] =
-               events(task, "checkout_caught_up")
+      {task, _workspace} = direct_task(coordinator)
+      assert task.status == "failed"
+      assert [%{"reason" => reason}] = events(task, "workspace_not_ready")
+      assert reason =~ "1 commit on main that the remote does not have"
+      assert reason =~ old
+      assert Workspaces.get(workspace.id).path == old
+    end
+
+    test "stays when the clone is on another branch", %{coordinator: coordinator} = context do
+      {workspace, old, _earlier} = old_row(context)
+      git!(old, ["checkout", "--quiet", "-b", "side"])
+
+      {task, _workspace} = direct_task(coordinator)
+      assert task.status == "failed"
+      assert Workspaces.get(workspace.id).path == old
     end
   end
 
