@@ -91,7 +91,7 @@ mix run "$HERE/seed.exs" >"$SCREENSHOTS_RUN_DIR/seed.log" 2>&1 || {
 tmux -L joseph-dev new-session -d -s "joseph-$PRICING_ID" -x 140 -y 40 "$HERE/mock-agent.sh"
 # run.sh topics sends a message to Joseph, whose session fails when its
 # agent is not there, so Joseph gets a mock terminal too.
-if [ "${1:-}" = topics ]; then
+if [ "${1:-}" = topics ] || [ "${1:-}" = motion ]; then
   tmux -L joseph-dev new-session -d -s "joseph-$COORDINATOR_ID" -x 140 -y 40 "$HERE/mock-agent.sh"
 fi
 
@@ -130,7 +130,8 @@ curl -sf -o /dev/null "http://localhost:$PORT/health" || {
 LOGIN_URL=$(bin/joseph login 2>&1 | grep -o "http://localhost:$PORT/[^ ]*" | head -1)
 [ -n "$LOGIN_URL" ] || { echo "No login link from bin/joseph login" >&2; exit 1; }
 
-# run.sh motion records videos and frames of the task list's motion into
+# run.sh motion records videos and frames of the task list's and the
+# conversation's motion (MOTION_ONLY=tasks or messages for one of them) into
 # MOTION_OUT (by default the run's folder, kept with SCREENSHOTS_KEEP=1),
 # and nothing goes to docs/screenshots.
 if [ "${1:-}" = motion ]; then
