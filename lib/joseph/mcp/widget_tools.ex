@@ -12,9 +12,9 @@ defmodule Joseph.MCP.WidgetTools do
   Joseph to apply or reject with `apply_widget_request`
   (`Joseph.Widgets.Requests`). Each change Joseph makes is a
   `widget_changed` event in Joseph's log, with the widget, the operation,
-  the version, the idempotency key (or the request and the task) and the
-  result, never the data. A call that gives a `key` already in such an
-  event gets that event's result back and changes nothing.
+  the version, the idempotency key as a hash (or the request and the
+  task) and the result, never the data. A call that gives a `key` already
+  in such an event gets that event's result back and changes nothing.
 
   What `get_widget` and `list_widgets` return goes out under a line that
   says it is data, as `read_task_log` does.
@@ -102,10 +102,11 @@ defmodule Joseph.MCP.WidgetTools do
       description:
         "For set_data and append_data: pictures for image nodes, by name (such as " <>
           "radar.png), each a PNG, JPEG, WebP or GIF file in your own files area, as a path " <>
-          "in it (radar.png) or its address; null removes one. At most " <>
-          "#{div(Joseph.Widgets.limits()[:max_image_bytes], 1024 * 1024)} MB and " <>
+          "in it (radar.png) or its address, with no query or fragment; null removes one. " <>
+          "At most #{div(Joseph.Widgets.limits()[:max_image_bytes], 1024 * 1024)} MB and " <>
           "#{Joseph.Widgets.limits()[:max_image_side]} pixels a side. The file is copied " <>
-          "into the widget when the request is applied, so leave it in place until then.",
+          "into the widget when the request is applied, and must then be as it was when " <>
+          "you asked, so leave it in place and unchanged until then.",
       additionalProperties: %{type: ["string", "null"]}
     },
     error: %{
@@ -455,23 +456,26 @@ defmodule Joseph.MCP.WidgetTools do
   @changes ~w(create_widget update_widget delete_widget restore_widget set_widget_data
               append_widget_data remove_widget_data arrange_widgets)
 
-  @doc "Runs a widget tool for `caller`. Returns `{:ok, result}` or `{:error, message}`."
+  @doc """
+  Runs a widget tool for `caller`. Returns `{:ok, result}` or `{:error,
+  message}`.
+
+  A change is made in Joseph's own session process, only while that
+  conversation is open, and its `widget_changed` event is written there
+  with it (`Joseph.Sessions.while_open/2`). So a reset that comes after
+  `Joseph.MCP.Tools` checked the caller cannot let a write through, and no
+  write is made without its record.
+  """
   def run(%Session{} = caller, name, args) when name in @changes do
-    key = text(args["key"])
+    result =
+      case text(args["key"]) do
+        nil -> in_conversation(caller, name, args, nil)
+        key -> keyed(caller, name, args, key)
+      end
 
-    case key && earlier(caller, key) do
-      %{} = result ->
-        {:ok, result}
-
-      _ ->
-        case change(name, args) do
-          {:ok, result, version} ->
-            record(caller, name, widget_ref(name, args), version, key, result)
-            {:ok, result}
-
-          {:error, reason} ->
-            {:error, message(reason)}
-        end
+    case result do
+      {:ok, result} -> {:ok, result}
+      {:error, reason} -> {:error, message(reason)}
     end
   end
 
@@ -550,30 +554,47 @@ defmodule Joseph.MCP.WidgetTools do
   end
 
   def run(_caller, "get_widget", args) do
-    case Widgets.get(args["id"]) do
-      {:ok, widget} ->
-        {:ok,
-         %{
-           about: @about,
-           id: widget.id,
-           spec: widget.spec,
-           notes: widget.notes,
-           version: widget.version,
-           requested_by: widget.requested_by,
-           fed_by: widget.fed_by,
-           created: widget.created,
-           modified: widget.modified,
-           values: widget.values,
-           series: series_out(widget, args["data"] == "full", args["since"]),
-           images: images_out(widget),
-           updated_at: widget.updated_at,
-           updated_by: widget.updated_by,
-           error: widget.error,
-           problems: widget.problems
-         }}
+    with {:ok, widget} <- get(args["id"]),
+         {:ok, from} <- since(args["since"], widget) do
+      {:ok,
+       %{
+         about: @about,
+         id: widget.id,
+         spec: widget.spec,
+         notes: widget.notes,
+         version: widget.version,
+         requested_by: widget.requested_by,
+         fed_by: widget.fed_by,
+         created: widget.created,
+         modified: widget.modified,
+         values: widget.values,
+         series: series_out(widget, args["data"] == "full", from),
+         images: images_out(widget),
+         updated_at: widget.updated_at,
+         updated_by: widget.updated_by,
+         error: widget.error,
+         problems: widget.problems
+       }}
+    else
+      {:error, reason} -> {:error, message(reason)}
+    end
+  end
 
-      {:error, reason} ->
-        {:error, message({reason, args["id"]})}
+  defp get(id) do
+    case Widgets.get(id) do
+      {:ok, widget} -> {:ok, widget}
+      {:error, reason} -> {:error, {reason, id}}
+    end
+  end
+
+  # The instant `since` names, in the widget's zone; one given that names
+  # none is refused rather than read as no bound at all.
+  defp since(nil, _widget), do: {:ok, nil}
+
+  defp since(since, widget) do
+    case Spec.instant(since, Widgets.zone(widget)) do
+      %DateTime{} = from -> {:ok, from}
+      nil -> {:error, {:invalid_since, since}}
     end
   end
 
@@ -589,7 +610,9 @@ defmodule Joseph.MCP.WidgetTools do
   end
 
   defp change("update_widget", args) do
-    version = if is_integer(args["version"]), do: args["version"]
+    # Anything given as the version goes on to be checked: one that is not
+    # a whole number above 0 is refused, never taken as none.
+    version = args["version"]
 
     with {:ok, fed_by} <- fed_by(args),
          {:ok, widget} <-
@@ -798,10 +821,7 @@ defmodule Joseph.MCP.WidgetTools do
     end)
   end
 
-  defp series_out(widget, full?, since) do
-    zone = Widgets.zone(widget)
-    from = since && Spec.instant(since, zone)
-
+  defp series_out(widget, full?, from) do
     Map.new(widget.series, fn {name, points} ->
       summary = %{
         count: length(points),
@@ -825,36 +845,134 @@ defmodule Joseph.MCP.WidgetTools do
   defp point_out(nil), do: nil
   defp point_out({at, v}), do: %{t: DateTime.to_iso8601(at), v: v}
 
-  # The result of an earlier call with this key, from its event.
-  defp earlier(caller, key) do
+  # Calls with the same key are made one at a time, under a lock of the
+  # key's own, and each leaves a `widget_changing` mark in Joseph's log
+  # before it writes, which its `widget_changed` (or, when the write is
+  # refused, `widget_change_failed`) event closes. A later call with the key
+  # gets the first one's result back and changes nothing. One that finds a
+  # mark still open, from a call cut off between its write and its record,
+  # is refused, since that write may have been made. The log keeps the
+  # key only as a hash.
+  defp keyed(caller, name, args, key) do
+    [hashed | _] = forms = Requests.key_forms(key)
+
+    :global.trans(
+      {{__MODULE__, caller.id, hashed}, self()},
+      fn ->
+        case outcome(caller, forms ++ [key]) do
+          {:done, result} ->
+            {:ok, result}
+
+          :open ->
+            {:error, :outcome_unknown}
+
+          :none ->
+            attempt = Ecto.UUID.generate()
+
+            case mark(caller, name, args, hashed, attempt) do
+              {:ok, _event} -> in_conversation(caller, name, args, {hashed, attempt})
+              {:error, :conversation_ended} -> {:error, :conversation_ended}
+              {:error, _reason} -> {:error, :not_recorded}
+            end
+        end
+      end,
+      [node()]
+    )
+  end
+
+  # What became of the last call with this key: its result, a mark with no
+  # outcome yet, or nothing (none, or one refused). `forms` are what the
+  # log may hold for the key: as `Requests.hash_key/1` makes it, as the
+  # plain hash an earlier release kept, and as it was given, in events
+  # written before keys were hashed.
+  defp outcome(caller, forms) do
     Repo.one(
       from e in Event,
         where:
-          e.session_id == ^caller.id and e.type == "widget_changed" and
-            fragment("json_extract(?, '$.key') = ?", e.payload, ^key),
+          e.session_id == ^caller.id and
+            e.type in ["widget_changed", "widget_changing", "widget_change_failed"] and
+            fragment("json_extract(?, '$.key')", e.payload) in ^forms,
         order_by: [desc: e.seq],
         limit: 1,
-        select: e.payload
+        select: {e.type, e.payload}
     )
     |> case do
-      %{"result" => result} -> result
-      _ -> nil
+      {"widget_changed", %{"result" => result}} -> {:done, result}
+      {"widget_changing", _payload} -> :open
+      _ -> :none
     end
   end
 
-  defp record(caller, name, id, version, key, result) do
+  defp mark(caller, name, args, hashed, attempt) do
     Sessions.append_event(caller.id, %{
-      type: "widget_changed",
+      type: "widget_changing",
       sender: "session/#{caller.id}",
-      payload: %{
-        widget: id,
-        op: op(name),
-        version: version,
-        key: key,
-        result: result
-      }
+      payload: %{widget: widget_ref(name, args), op: op(name), key: hashed, attempt: attempt}
     })
   end
+
+  # The write and its record, in Joseph's session process. A call that
+  # gets no answer from it (it timed out, or the process stopped) cannot
+  # say whether the write was made.
+  defp in_conversation(caller, name, args, key) do
+    caller.id
+    |> Sessions.while_open(fn ->
+      case change(name, args) do
+        {:ok, result, version} ->
+          {:ok, {:ok, result},
+           record(caller, name, args, key, %{version: version, result: result})}
+
+        {:error, reason} when key != nil ->
+          {:ok, {:error, reason}, failed(caller, name, args, key, reason)}
+
+        {:error, reason} ->
+          {:error, reason}
+      end
+    end)
+    |> case do
+      {:ok, {:ok, result}} -> {:ok, result}
+      {:ok, {:error, reason}} -> {:error, reason}
+      {:error, :closed} -> {:error, :conversation_ended}
+      {:error, {:raised, _text}} -> {:error, :outcome_unknown}
+      {:error, reason} -> {:error, reason}
+    end
+  catch
+    :exit, _reason -> {:error, :outcome_unknown}
+  end
+
+  defp record(caller, name, args, key, fields) do
+    {hashed, attempt} = key || {nil, nil}
+
+    %{
+      type: "widget_changed",
+      sender: "session/#{caller.id}",
+      payload:
+        Map.merge(
+          %{widget: widget_ref(name, args), op: op(name), key: hashed},
+          if(attempt, do: Map.put(fields, :attempt, attempt), else: fields)
+        )
+    }
+  end
+
+  # A refused write closes its mark. Only the kind of error is kept, since
+  # the words may quote the data.
+  defp failed(caller, name, args, {hashed, attempt}, reason) do
+    %{
+      type: "widget_change_failed",
+      sender: "session/#{caller.id}",
+      payload: %{
+        widget: widget_ref(name, args),
+        op: op(name),
+        key: hashed,
+        attempt: attempt,
+        error: error_kind(reason)
+      }
+    }
+  end
+
+  defp error_kind(reason) when is_atom(reason), do: Atom.to_string(reason)
+  defp error_kind(reason) when is_tuple(reason), do: reason |> elem(0) |> error_kind()
+  defp error_kind(_reason), do: "error"
 
   defp op("arrange_widgets"), do: "arrange"
   defp op(name), do: String.replace_suffix(name, "_widget", "") |> String.replace("_widget_", "_")
@@ -884,6 +1002,55 @@ defmodule Joseph.MCP.WidgetTools do
       "invalid_spec: the files of #{id} do not pass the checks, so nothing was changed. " <>
         "Replace its spec with update_widget, or delete it:\n" <> problems(problems)
 
+  def message({:invalid_version, given}),
+    do:
+      "invalid_version: version is the whole number get_widget gives, such as 3, or left " <>
+        "out; #{inspect(given)} is neither, so nothing was changed"
+
+  def message({:unreadable_data, id, problem}),
+    do:
+      "unreadable_data: data.json of #{id} cannot be read (#{problem}), so nothing was " <>
+        "written: a write would replace the values it holds. The server clears away what " <>
+        "its own writes leave behind before it looks, so this is not one of those, and " <>
+        "trying again will not help. You can replace the spec with update_widget, which " <>
+        "leaves data.json alone; to start the data again, delete the widget, which keeps " <>
+        "the file in the deleted copy, and make it again. Tell the user only if what it " <>
+        "held matters"
+
+  def message({:unreadable_series, id, name, problem}),
+    do:
+      "unreadable_series: the file of the series #{name} of #{id} cannot be read " <>
+        "(#{problem}), so nothing was written: the write would replace the points it holds, " <>
+        "or take points out of what is not known. Writes that leave that series alone still " <>
+        "work. If the file could not be read in time, try again shortly. Otherwise, to start " <>
+        "the series again, remove it whole with remove_widget_data (series: [\"#{name}\"]), " <>
+        "which discards whatever it held; tell the user first if those points matter, since " <>
+        "the user can repair the file"
+
+  def message({:unreadable_spec, id, problem}),
+    do:
+      "unreadable_spec: widget.md of #{id} cannot be read (#{problem}), so nothing was " <>
+        "changed: what it holds is unknown, so it is not repaired or written over. Delete " <>
+        "the widget, which keeps its files in the deleted copy, and make it again, or tell " <>
+        "the user, who can repair the file"
+
+  def message(:outcome_unknown),
+    do:
+      "outcome_unknown: the change was not seen through: either an earlier call with this " <>
+        "key was cut off before its outcome was recorded, or this call waited too long for " <>
+        "its turn (another write to the widgets held it up), and the change may still be " <>
+        "made. Call again with the same key in a few seconds: once the outcome is recorded " <>
+        "you get it. If this answer comes again, read the widget with get_widget, and if the " <>
+        "change is still wanted, call with a new key"
+
+  def message(:not_recorded),
+    do: "not_recorded: the change could not be recorded in the log, so it was not made"
+
+  def message({:invalid_since, since}),
+    do:
+      "invalid_since: since is a date such as 2026-12-11 or an instant with an offset; " <>
+        "#{inspect(since)} is neither"
+
   def message({:conflict, version}),
     do:
       "conflict: the widget has changed since you read it and is now at version #{version}. " <>
@@ -906,7 +1073,8 @@ defmodule Joseph.MCP.WidgetTools do
       "refused: it looks like it holds a password, token or key, and secrets are never kept " <>
         "in a widget. Leave the secret out"
 
-  def message({:file, path, reason}), do: "#{path}: #{inspect(reason)}"
+  def message({:file, path, reason}),
+    do: "file: #{path} could not be changed (#{inspect(reason)}), so nothing was"
 
   def message({:invalid_request, problems}), do: "invalid_request:\n" <> problems(problems)
 
@@ -943,6 +1111,11 @@ defmodule Joseph.MCP.WidgetTools do
         {i, reason} -> "- widget_requests/#{i}: " <> message(reason)
       end)
   end
+
+  def message(:busy),
+    do:
+      "busy: other writes to the widgets held this one up for longer than a write waits, " <>
+        "so nothing was changed. Try again in a few seconds"
 
   def message(other), do: inspect(other)
 

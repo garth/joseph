@@ -276,7 +276,66 @@ defmodule JosephWeb.WidgetsPanelTest do
     assert found?(view, "#widget-fitness-fresh")
   end
 
+  test "two widgets never give the same DOM id, whatever their ids", %{conn: conn} do
+    # fitness's title would be widget-fitness-title, the card of fitness-title.
+    {:ok, _} = Widgets.create("fitness", @fitness)
+    {:ok, _} = Widgets.create("fitness-title", %{@fitness | "title" => "Other"})
+    {:ok, view, _html} = live(conn, ~p"/")
+    toggle(view)
+
+    ids = view |> panel() |> LazyHTML.query("[id]") |> LazyHTML.attribute("id")
+    assert ids -- Enum.uniq(ids) == []
+
+    assert found?(view, ~s(#widget-fitness_title[data-widget="fitness-title"]))
+    assert text(view, "#widget-fitness_title-title") == "Other"
+    assert text(view, "#widget-fitness-title") == "Calories today"
+  end
+
+  test "a change to one widget reads that widget alone", %{conn: conn} do
+    {:ok, _} = Widgets.create("fitness", @fitness)
+    {:ok, _} = Widgets.create("other", %{@fitness | "title" => "Other"})
+    {:ok, view, _html} = live(conn, ~p"/")
+    toggle(view)
+
+    # A change to another widget's files that no one has told the page of.
+    path = Path.join(Widgets.dir(), "other/widget.md")
+    File.write!(path, String.replace(File.read!(path), "\"progress\"", "\"iframe\""))
+
+    {:ok, _} = Widgets.set_data("fitness", %{"eaten" => 2000, "aim" => 2300})
+    eventually(fn -> text(view, "#widget-fitness-body-0-figure") == "300 kcal left" end)
+    refute found?(view, "#widget-other-problems")
+
+    # The next look reads them all.
+    toggle(view)
+    toggle(view)
+    assert found?(view, "#widget-other-problems")
+  end
+
   describe "the mark for changes not seen" do
+    test "closing marks as seen only what the overlay drew", %{conn: conn} do
+      made = DateTime.add(DateTime.utc_now(), -60)
+      {:ok, _} = Widgets.create("fitness", @fitness, now: made)
+      {:ok, view, _html} = live(conn, ~p"/")
+      toggle(view)
+      refute Widgets.unseen?(Widgets.marks())
+
+      # The look, then a change whose word has not reached this page when
+      # it closes, both before now.
+      put = fn key, at ->
+        Joseph.Repo.insert!(
+          %Joseph.Preferences.Preference{key: key, value: DateTime.to_iso8601(at)},
+          on_conflict: {:replace, [:value, :updated_at]},
+          conflict_target: :key
+        )
+      end
+
+      put.("widgets.seen_at", DateTime.add(made, 10))
+      put.("widgets.changed_at", DateTime.add(made, 20))
+
+      toggle(view)
+      assert Widgets.unseen?(Widgets.marks())
+    end
+
     test "a change puts a dot on the button, and opening clears it on every page", %{conn: conn} do
       {:ok, phone, _html} = live(conn, ~p"/")
       {:ok, desktop, _html} = live(conn, ~p"/settings")

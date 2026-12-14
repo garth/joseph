@@ -25,7 +25,8 @@ defmodule Joseph.Widgets.Images do
   bytes, never by its name, and never SVG, which can hold script. Its name
   is a lower-case word with the extension of the type its bytes are
   (`radar.png`, `photo.jpg`). Its width and height are read from its header
-  and must each be at most `max_image_side` pixels; its size at most
+  and must each be at most `max_image_side` pixels, and every frame of an
+  animated GIF or WebP must lie inside them (`frames/4`); its size at most
   `max_image_bytes`, and a widget holds at most `max_images`
   (`Joseph.Widgets.limits/0`). Whatever fails is refused whole, never
   trimmed.
@@ -87,14 +88,20 @@ defmodule Joseph.Widgets.Images do
                    "#{max_side}. Make it smaller"}
 
               true ->
-                {:ok,
-                 %{
-                   "type" => type,
-                   "bytes" => byte_size(bytes),
-                   "width" => width,
-                   "height" => height,
-                   "sha256" => digest(bytes)
-                 }}
+                case frames(type, bytes, width, height) do
+                  {:ok, _count} ->
+                    {:ok,
+                     %{
+                       "type" => type,
+                       "bytes" => byte_size(bytes),
+                       "width" => width,
+                       "height" => height,
+                       "sha256" => digest(bytes)
+                     }}
+
+                  {:error, text} ->
+                    {:error, text}
+                end
             end
 
           :error ->
@@ -198,6 +205,184 @@ defmodule Joseph.Widgets.Images do
 
   defp webp(_rest), do: :error
 
+  # Frames -------------------------------------------------------------------
+
+  @max_frames 1000
+
+  @doc """
+  Walks the frames of an animated GIF or WebP, whose canvas `sniff/1` read
+  as `width` by `height`, and checks that each lies inside it, so that no
+  frame draws more pixels than the canvas the limits were checked
+  against. Some browsers grow a GIF's canvas to fit a first frame larger
+  than it. A file whose structure cannot be walked to its end, or with
+  more than #{@max_frames} frames, is refused. A PNG and a JPEG have the
+  size their header says. Returns `{:ok, frames}` or `{:error, text}`.
+  """
+  def frames(type, bytes, width, height)
+
+  def frames("image/gif", bytes, width, height) do
+    case gif(bytes, width, height) do
+      {:ok, count} -> {:ok, count}
+      error -> frame_error(error, "GIF")
+    end
+  end
+
+  def frames("image/webp", bytes, width, height) do
+    case webp_frames(bytes, width, height) do
+      {:ok, count} -> {:ok, count}
+      error -> frame_error(error, "WebP")
+    end
+  end
+
+  def frames(_type, _bytes, _width, _height), do: {:ok, 1}
+
+  defp frame_error({:error, :outside}, kind),
+    do:
+      {:error,
+       "a frame of the #{kind} lies outside its canvas, so it would draw more than its size says"}
+
+  defp frame_error({:error, :too_many}, kind),
+    do: {:error, "the #{kind} has more than #{@max_frames} frames"}
+
+  defp frame_error(_error, kind),
+    do: {:error, "the #{kind} is damaged or cut short, so it cannot be checked"}
+
+  # A GIF: the logical screen, its colour table, then extensions and
+  # image descriptors, each followed by sub-blocks, to the trailer.
+  defp gif(
+         <<"GIF8", _v, "a", _w::little-16, _h::little-16, flags, _bg, _aspect, rest::binary>>,
+         w,
+         h
+       ) do
+    with {:ok, rest} <- colour_table(rest, flags), do: gif_blocks(rest, w, h, 0)
+  end
+
+  defp gif(_bytes, _w, _h), do: {:error, :structure}
+
+  defp gif_blocks(<<0x3B, _::binary>>, _w, _h, frames) when frames > 0, do: {:ok, frames}
+
+  defp gif_blocks(<<0x21, _label, rest::binary>>, w, h, frames) do
+    with {:ok, rest} <- sub_blocks(rest), do: gif_blocks(rest, w, h, frames)
+  end
+
+  defp gif_blocks(
+         <<0x2C, left::little-16, top::little-16, fw::little-16, fh::little-16, flags,
+           rest::binary>>,
+         w,
+         h,
+         frames
+       ) do
+    cond do
+      frames >= @max_frames ->
+        {:error, :too_many}
+
+      left + fw > w or top + fh > h ->
+        {:error, :outside}
+
+      true ->
+        with {:ok, <<_min_code_size, rest::binary>>} <- colour_table(rest, flags),
+             {:ok, rest} <- sub_blocks(rest) do
+          gif_blocks(rest, w, h, frames + 1)
+        else
+          _ -> {:error, :structure}
+        end
+    end
+  end
+
+  defp gif_blocks(_rest, _w, _h, _frames), do: {:error, :structure}
+
+  defp colour_table(rest, flags) when Bitwise.band(flags, 0x80) != 0 do
+    size = 3 * Bitwise.bsl(1, Bitwise.band(flags, 0x07) + 1)
+
+    case rest do
+      <<_table::binary-size(^size), rest::binary>> -> {:ok, rest}
+      _ -> {:error, :structure}
+    end
+  end
+
+  defp colour_table(rest, _flags), do: {:ok, rest}
+
+  defp sub_blocks(<<0, rest::binary>>), do: {:ok, rest}
+  defp sub_blocks(<<n, _data::binary-size(n), rest::binary>>), do: sub_blocks(rest)
+  defp sub_blocks(_rest), do: {:error, :structure}
+
+  # A WebP: its chunks, within the size its RIFF header gives. A simple
+  # one is one bitstream; an extended one (VP8X) a canvas with either one
+  # bitstream of the canvas's size or animation frames (ANMF), each at an
+  # offset inside the canvas and holding a bitstream of the frame's size.
+  defp webp_frames(<<"RIFF", size::little-32, "WEBP", rest::binary>>, w, h)
+       when size >= 4 and size - 4 <= byte_size(rest) do
+    with {:ok, chunks} <- chunks(binary_part(rest, 0, size - 4), []) do
+      case chunks do
+        [{"VP8X", _} | more] -> extended(more, w, h, 0)
+        [{kind, _} | _] when kind in ["VP8 ", "VP8L"] -> {:ok, 1}
+        _ -> {:error, :structure}
+      end
+    end
+  end
+
+  defp webp_frames(_bytes, _w, _h), do: {:error, :structure}
+
+  defp chunks(<<>>, acc), do: {:ok, Enum.reverse(acc)}
+
+  defp chunks(<<kind::binary-4, size::little-32, rest::binary>>, acc)
+       when size <= byte_size(rest) do
+    <<payload::binary-size(^size), rest::binary>> = rest
+    pad = min(rem(size, 2), byte_size(rest))
+    <<_pad::binary-size(^pad), rest::binary>> = rest
+    chunks(rest, [{kind, payload} | acc])
+  end
+
+  defp chunks(_rest, _acc), do: {:error, :structure}
+
+  defp extended([], _w, _h, frames) when frames > 0, do: {:ok, frames}
+  defp extended([], _w, _h, _frames), do: {:error, :structure}
+  defp extended(_chunks, _w, _h, frames) when frames >= @max_frames, do: {:error, :too_many}
+
+  defp extended([{kind, payload} | rest], w, h, frames) when kind in ["VP8 ", "VP8L"] do
+    if bitstream_size(kind, payload) == {w, h},
+      do: extended(rest, w, h, frames + 1),
+      else: {:error, :outside}
+  end
+
+  defp extended(
+         [
+           {"ANMF",
+            <<x::little-24, y::little-24, fw::little-24, fh::little-24, _duration::little-24,
+              _flags, data::binary>>}
+           | rest
+         ],
+         w,
+         h,
+         frames
+       ) do
+    {fw, fh} = {fw + 1, fh + 1}
+
+    with true <- x * 2 + fw <= w and y * 2 + fh <= h,
+         {:ok, inner} <- chunks(data, []),
+         [{kind, payload} | _] <- Enum.filter(inner, &(elem(&1, 0) in ["VP8 ", "VP8L"])),
+         true <- bitstream_size(kind, payload) == {fw, fh} do
+      extended(rest, w, h, frames + 1)
+    else
+      {:error, _} = error -> error
+      _ -> {:error, :outside}
+    end
+  end
+
+  defp extended([{"ANMF", _payload} | _rest], _w, _h, _frames), do: {:error, :structure}
+  defp extended([_other | rest], w, h, frames), do: extended(rest, w, h, frames)
+
+  defp bitstream_size(
+         "VP8 ",
+         <<_tag::binary-3, 0x9D, 0x01, 0x2A, w::little-16, h::little-16, _::binary>>
+       ),
+       do: {Bitwise.band(w, 0x3FFF), Bitwise.band(h, 0x3FFF)}
+
+  defp bitstream_size("VP8L", <<0x2F, bits::little-32, _::binary>>),
+    do: {Bitwise.band(bits, 0x3FFF) + 1, Bitwise.band(Bitwise.bsr(bits, 14), 0x3FFF) + 1}
+
+  defp bitstream_size(_kind, _payload), do: nil
+
   # Where the bytes come from ------------------------------------------------------
 
   @doc """
@@ -205,18 +390,29 @@ defmodule Joseph.Widgets.Images do
   `/files/<task id>/<path>` or the same with this server's scheme and host
   in front, or, when `scope` is `{:task, id}`, a path in that task's own
   files area. `{:task, id}` may name only that task's files area; `:any`
-  may name any. Returns `{:ok, bytes}` or `{:error, text}`.
+  may name any. An address with a user name or password, a query (`?`) or
+  a fragment (`#`) is refused, since what is given is kept in the logs.
+
+  At most `max_image_bytes` are read, or fewer when `opts` gives `:max`,
+  what is left of the widget's room; the file is opened and read in a
+  process of its own within `:timeout` milliseconds
+  (`Joseph.Files.read_file/4`). Returns `{:ok, bytes}`, `{:error, text}`,
+  or `{:error, :no_room}` when the file is within `max_image_bytes` but
+  over `:max`.
   """
-  def read_source(source, scope, limits) when is_binary(source) do
-    max = Keyword.fetch!(limits, :max_image_bytes)
+  def read_source(source, scope, limits, opts \\ [])
+
+  def read_source(source, scope, limits, opts) when is_binary(source) do
+    per_image = Keyword.fetch!(limits, :max_image_bytes)
+    max = min(per_image, Keyword.get(opts, :max, per_image))
 
     with {:ok, session_id, segments} <- locate(source, scope),
          :ok <- allowed(session_id, scope) do
-      read(session_id, segments, max)
+      read(session_id, segments, max, per_image, opts)
     end
   end
 
-  def read_source(_source, _scope, _limits),
+  def read_source(_source, _scope, _limits, _opts),
     do:
       {:error,
        "expected the address of a file in a files area, such as /files/<task id>/chart.png"}
@@ -225,6 +421,11 @@ defmodule Joseph.Widgets.Images do
     uri = URI.parse(source)
 
     cond do
+      uri.userinfo != nil or uri.query != nil or uri.fragment != nil ->
+        {:error,
+         "an address with a user name or password, a query (?) or a fragment (#) is not " <>
+           "taken; give the file's address alone"}
+
       uri.scheme in ["http", "https"] ->
         if origin(uri) == JosephWeb.Endpoint.url(),
           do: files_path(uri.path),
@@ -288,33 +489,40 @@ defmodule Joseph.Widgets.Images do
   defp allowed(_session_id, {:task, _id}),
     do: {:error, "a task may use only a file in its own files area"}
 
-  # The file is opened and checked by `Files.open/2`, and read from that
+  # The file is opened and checked by `Files.open/2` and read from that
   # handle, never more than the limit and a byte, so neither a link put in
-  # its place nor a file that grows gets past the checks.
-  defp read(session_id, segments, max) do
-    case Files.open(session_id, segments) do
-      {:ok, %{size: size} = file} when size > max ->
-        Files.close(file)
-        {:error, "the file is #{size} bytes, over the limit of #{max}"}
+  # its place nor a file that grows gets past the checks; and in a process
+  # of its own, so that a FIFO put in its place holds nobody.
+  defp read(session_id, segments, max, per_image, opts) do
+    case Files.read_file(
+           session_id,
+           segments,
+           max,
+           Keyword.take(opts, [:timeout, :before_open, :open_timeout])
+         ) do
+      {:ok, bytes} ->
+        {:ok, bytes}
 
-      {:ok, file} ->
-        try do
-          case Files.read(file, max) do
-            {:ok, bytes} ->
-              {:ok, bytes}
+      {:error, {:too_large, size}} when is_integer(size) and size > per_image ->
+        {:error, "the file is #{size} bytes, over the limit of #{per_image}"}
 
-            {:error, :too_large} ->
-              {:error, "the file is over the limit of #{max} bytes"}
+      {:error, {:too_large, _size}} when max < per_image ->
+        {:error, :no_room}
 
-            {:error, reason} ->
-              {:error, "the file cannot be read: #{:file.format_error(reason)}"}
-          end
-        after
-          Files.close(file)
-        end
+      {:error, {:too_large, _size}} ->
+        {:error, "the file is over the limit of #{per_image} bytes"}
 
-      :error ->
+      {:error, :not_found} ->
         {:error, "there is no such file in the files area (links are not followed)"}
+
+      {:error, :timeout} ->
+        {:error, "the file could not be read in time"}
+
+      {:error, reason} when is_atom(reason) ->
+        {:error, "the file cannot be read: #{:file.format_error(reason)}"}
+
+      {:error, _reason} ->
+        {:error, "the file cannot be read"}
     end
   end
 end

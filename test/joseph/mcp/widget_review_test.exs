@@ -20,6 +20,11 @@ defmodule Joseph.MCP.WidgetReviewTest do
   alias Joseph.Widgets
   alias Joseph.Widgets.Requests
 
+  import Joseph.VaultHelpers
+
+  # The vault, and the schedules in it, are this test's own.
+  setup :own_vault
+
   @spec_json %{
     "title" => "Calories",
     "icon" => "hero-fire",
@@ -130,12 +135,13 @@ defmodule Joseph.MCP.WidgetReviewTest do
 
   defp pid(session), do: GenServer.whereis(Joseph.Sessions.Server.via(session.id))
 
-  # Waits until `pid` is waiting for a `:global` lock.
+  # Waits until `pid` is waiting for a lock: a `:global` one, or its turn
+  # at a vault folder's (`Joseph.Vault.Queue`).
   defp wait_for_lock(pid, tries \\ 200) do
     {:current_stacktrace, stack} = Process.info(pid, :current_stacktrace)
 
     cond do
-      Enum.any?(stack, &(elem(&1, 0) == :global)) -> :ok
+      Enum.any?(stack, &(elem(&1, 0) in [:global, Joseph.Vault.Queue])) -> :ok
       tries == 0 -> flunk("#{inspect(pid)} never waited for the lock")
       true -> Process.sleep(10) && wait_for_lock(pid, tries - 1)
     end
