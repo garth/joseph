@@ -338,10 +338,12 @@ defmodule Joseph.Vault do
   given the file's path and its candidates, every regular file among the
   file itself (first, when it is there), its kept copies and its
   temporary files, and returns `{:keep, candidate}`, which puts that one
-  in place and removes the others; `:leave`, which changes nothing; or
-  `:default`. A caller with a record of what each file should hold, such
-  as `data.json` for a widget's pictures, uses it so that the copy that
-  matches the record is never the one removed.
+  in place and removes the others; `:remove`, which removes them all, the
+  file itself included, for a file the caller's record says should not be
+  there; `:leave`, which changes nothing; or `:default`. A caller with a
+  record of what each file should hold, such as `data.json` for a
+  widget's pictures and series, uses it so that the copy that matches the
+  record is never the one removed.
 
   What cannot be put right is logged and left.
   """
@@ -393,6 +395,12 @@ defmodule Joseph.Vault do
           else: sweep_failed(path, {:not_a_candidate, chosen})
 
       {:keep, _chosen} ->
+        sweep_failed(path, :not_a_file)
+
+      :remove when in_place? or not present? ->
+        remove_all(candidates)
+
+      :remove ->
         sweep_failed(path, :not_a_file)
 
       :leave ->

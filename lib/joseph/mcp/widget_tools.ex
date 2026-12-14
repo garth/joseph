@@ -1017,6 +1017,16 @@ defmodule Joseph.MCP.WidgetTools do
         "the file in the deleted copy, and make it again. Tell the user only if what it " <>
         "held matters"
 
+  def message({:unreadable_series, id, name, problem}),
+    do:
+      "unreadable_series: the file of the series #{name} of #{id} cannot be read " <>
+        "(#{problem}), so nothing was written: the write would replace the points it holds, " <>
+        "or take points out of what is not known. Writes that leave that series alone still " <>
+        "work. If the file could not be read in time, try again shortly. Otherwise, to start " <>
+        "the series again, remove it whole with remove_widget_data (series: [\"#{name}\"]), " <>
+        "which discards whatever it held; tell the user first if those points matter, since " <>
+        "the user can repair the file"
+
   def message({:unreadable_spec, id, problem}),
     do:
       "unreadable_spec: widget.md of #{id} cannot be read (#{problem}), so nothing was " <>

@@ -41,12 +41,20 @@ defmodule Joseph.Widgets do
   write that is not a dry run first puts right what a crash part way
   through a write, or a copy that could not be removed, left there
   (`Joseph.Vault.sweep/3`), before it reads the widget, so such a
-  leftover never stands in the way of the write. Each picture keeps the
-  copy `data.json` describes, to the size and the SHA-256, wherever the
-  crash left it, and nothing is removed while that cannot be told. The
-  pictures `data.json` does not describe and the series files of series
-  the spec does not declare are removed with the write's own changes, so
-  a write refused or failing part way loses none of them.
+  leftover never stands in the way of the write. Each picture and each
+  series file keeps the copy `data.json` describes, to the size and the
+  SHA-256, wherever the crash left it, so the widget reads as all the
+  old write or all the new one, and nothing is removed while that cannot
+  be told. The pictures `data.json` does not describe and the series
+  files of series the spec does not declare, or that `data.json` does
+  not name, are removed with the write's own changes, so a write refused
+  or failing part way loses none of them.
+
+  A file that is there but cannot be read is never taken for an empty
+  one: a `data.json` that cannot be read refuses every data write
+  (`unreadable_data`), and a series file that cannot be read refuses
+  every write that would replace it, take points out of it or drop it
+  with a new spec without `drop_data` (`unreadable_series`).
 
   Reads are made within time limits, and those made while the folder's
   lock is held for one write share one budget, so that no write holds
@@ -128,6 +136,7 @@ defmodule Joseph.Widgets do
   @widget_read_budget 3_000
   @locked_read_budget 4_000
   @deadline {__MODULE__, :read_deadline}
+  @before_open {__MODULE__, :before_open}
 
   @doc "The limits in force: `config :joseph, :widgets` over the defaults."
   def limits, do: Keyword.merge(@defaults, Application.get_env(:joseph, :widgets) || [])
@@ -313,24 +322,71 @@ defmodule Joseph.Widgets do
     end
   end
 
+  # A series file that is there but cannot be read (a link, a second
+  # name, too big, not UTF-8, not opened or read in time) is named and
+  # marked, as data.json is, so that no write replaces the points it
+  # holds with only those the write gives, or drops it unasked: it is
+  # shown with no points, and `check_series/2` refuses a write that
+  # changes it.
+  #
+  # Once data.json names the series files (`Joseph.Widgets.Widget`), a
+  # file it does not name is not read: it is what a write cut off before
+  # its data.json was in place began, so the series reads as data.json
+  # has it, and the next write removes the file (`strays/1`).
   defp read_series(widget) do
     Enum.reduce(widget.spec["data"]["series"], widget, fn {name, _about}, widget ->
-      case read_text([widget.id, "series", name <> ".csv"], limit(:max_series_bytes)) do
-        {:ok, text} ->
-          Widget.put_series(widget, name, text)
-
-        {:error, :enoent} ->
-          Widget.put_series(widget, name, "")
-
-        {:error, reason} ->
-          %{
-            widget
-            | series: Map.put(widget.series, name, []),
-              problems: widget.problems ++ [%{path: "series/#{name}.csv", message: reason}]
-          }
-      end
+      read_series(widget, name, named_series?(widget.described_series, name))
     end)
   end
+
+  defp read_series(widget, name, false) do
+    widget = Widget.put_series(widget, name, "")
+
+    case Vault.resolve(:widgets, series_path(widget.id, name)) do
+      {:ok, path} when is_binary(path) ->
+        if File.exists?(path),
+          do: %{
+            widget
+            | problems:
+                widget.problems ++
+                  [
+                    %{
+                      path: "series/#{name}.csv",
+                      message:
+                        "data.json does not name this file, so it is not read: a write cut " <>
+                          "off part way left it, and the next write removes it"
+                    }
+                  ]
+          },
+          else: widget
+
+      _ ->
+        widget
+    end
+  end
+
+  defp read_series(widget, name, true) do
+    case read_text([widget.id, "series", name <> ".csv"], limit(:max_series_bytes)) do
+      {:ok, text} ->
+        Widget.put_series(widget, name, text)
+
+      {:error, :enoent} ->
+        Widget.put_series(widget, name, "")
+
+      {:error, reason} ->
+        %{
+          widget
+          | series: Map.put(widget.series, name, []),
+            series_problems: Map.put(widget.series_problems, name, reason),
+            problems: widget.problems ++ [%{path: "series/#{name}.csv", message: reason}]
+        }
+    end
+  end
+
+  # Whether data.json names the series file: always, when it says nothing
+  # of the files (an earlier release, or a record that cannot be read).
+  defp named_series?(%{} = described, name), do: Map.has_key?(described, name)
+  defp named_series?(_described, _name), do: true
 
   # An image data.json describes must be there, a regular file with one
   # name of the size described (a second name that is `Joseph.Vault`'s own
@@ -425,7 +481,12 @@ defmodule Joseph.Widgets do
     result =
       if timeout <= 0,
         do: {:error, :timeout},
-        else: VerifiedFile.read_whole(dir(), segments, max, timeout: timeout, backup: true)
+        else:
+          VerifiedFile.read_whole(dir(), segments, max,
+            timeout: timeout,
+            backup: true,
+            before_open: before_open()
+          )
 
     case result do
       {:ok, text} ->
@@ -506,6 +567,12 @@ defmodule Joseph.Widgets do
       deadline -> deadline - System.monotonic_time(:millisecond)
     end
   end
+
+  # A test makes a read wait or fail where it chooses with a function
+  # under `@before_open` in the reading process's dictionary, which is
+  # given each path just before it is opened (`Joseph.VerifiedFile`'s
+  # `:before_open`, run in the process that opens).
+  defp before_open, do: Process.get(@before_open)
 
   # Writing ----------------------------------------------------------------
 
@@ -706,6 +773,7 @@ defmodule Joseph.Widgets do
              :ok <- check_rate(written_at(before), opts),
              {:ok, values} <- check_values(values || %{}, before),
              {:ok, points} <- check_points(series, before),
+             :ok <- check_series(before, Map.keys(points)),
              :ok <- check_image_count(before, wanted),
              {:ok, images} <- pictures do
           merged =
@@ -767,7 +835,9 @@ defmodule Joseph.Widgets do
   Removes values, by name, and points: each item of `series` is a series'
   name, which empties it, or `%{"name" => name, "from" => time, "to" =>
   time}`, which takes away the points from `from` to `to`, both included
-  and either left out for no bound. `opts`: `:by` and `:now`.
+  and either left out for no bound. `opts`: `:by` and `:now`. A series
+  whose file cannot be read can only be emptied whole, which keeps
+  nothing of it whatever it held.
   """
   def remove_data(id, names, series, opts \\ []) do
     now = now(opts)
@@ -796,7 +866,9 @@ defmodule Joseph.Widgets do
          :ok <- check_identity(widget, opts),
          :ok <- check_rate(written_at(widget), opts),
          {:ok, values} <- check_values(names, widget),
-         {:ok, cuts} <- check_cuts(series || [], widget) do
+         {:ok, cuts} <- check_cuts(series || [], widget),
+         :ok <-
+           check_series(widget, for({name, from, to} <- cuts, {from, to} != {nil, nil}, do: name)) do
       # Each cut takes its points from what the cuts before it left, so
       # two ranges of one series both go.
       changed_series =
@@ -806,8 +878,8 @@ defmodule Joseph.Widgets do
         end)
 
       strays = strays(widget)
-      extra = extra(id, own_files(widget) ++ strays)
       names = Map.keys(changed_series)
+      extra = extra(id, own_files(widget) ++ strays ++ Enum.map(names, &series_path(id, &1)))
 
       widget = %{
         widget
@@ -1114,49 +1186,62 @@ defmodule Joseph.Widgets do
   # so such a leftover never stands in the way of the write.
   #
   # data.json goes first: the one in place is whole, since it is changed
-  # in one rename, and it is the last change of a commit. Each picture
-  # then keeps the copy data.json describes, to the size and the SHA-256,
-  # wherever that copy is: a crash after a picture's rename but before
-  # data.json's leaves the old picture kept beside the new one, and it is
-  # the old one data.json still describes. Nothing is removed while that
-  # cannot be told: data.json cannot be read, or a copy cannot be read in
-  # time.
+  # in one rename, and it is the last change of a data write. Each series
+  # file and each picture then keeps the copy data.json describes, to the
+  # size and the SHA-256, wherever that copy is: a crash after a file's
+  # rename but before data.json's leaves the old file kept beside the new
+  # one, and it is the old one data.json still describes; a crash after
+  # data.json's rename leaves the new one in place and data.json
+  # describing it. A series file data.json says there is none of (a
+  # series the write emptied, or one it began) goes with its copies, so
+  # the series reads as data.json has it, all the old write or all the
+  # new. Nothing is removed while that cannot be told: data.json cannot
+  # be read, a description cannot be read, or a copy cannot be read in
+  # time. A data.json from an earlier release, which says nothing of the
+  # series files, leaves them to the vault's own rule.
   defp sweep(id, opts) do
     if Spec.id?(id) and opts[:dry_run] != true do
-      Vault.sweep(:widgets, [id, id <> "/series"])
-      described = described_images(id)
+      Vault.sweep(:widgets, [id])
+      {images, series} = described(id)
+
+      Vault.sweep(:widgets, [id <> "/series"],
+        choose: fn path, candidates -> choose_series(id, series, path, candidates) end
+      )
 
       Vault.sweep(:widgets, [id <> "/images"],
-        choose: fn path, candidates -> choose_picture(id, described, path, candidates) end
+        choose: fn path, candidates -> choose_picture(id, images, path, candidates) end
       )
     end
 
     :ok
   end
 
-  # The pictures data.json describes, by name, as `{bytes, sha256}`, or
+  # What data.json says of the pictures and of the series files, as
+  # `{images, series}`. The pictures by name, as `{bytes, sha256}`, or
   # `:unknown` for one whose description cannot be read; none without a
-  # data.json, and `:unknown` for them all when it cannot be read.
-  defp described_images(id) do
+  # data.json, and `:unknown` for them all when it cannot be read. The
+  # series as `Joseph.Widgets.Widget.described_series/1` gives them,
+  # `nil` (nothing said) without a data.json and `:unknown` when it
+  # cannot be read.
+  defp described(id) do
     with {:ok, text} <- read_text([id, "data.json"], limit(:max_data_bytes)),
          {:ok, %{} = data} <- Jason.decode(text) do
-      case data["images"] do
-        nil ->
-          %{}
-
-        %{} = images ->
-          Map.new(images, fn {name, meta} ->
-            {name, if(Images.meta?(meta), do: {meta["bytes"], meta["sha256"]}, else: :unknown)}
-          end)
-
-        _other ->
-          :unknown
-      end
+      {described_images(data["images"]), Widget.described_series(data["series"])}
     else
-      {:error, :enoent} -> %{}
-      _unreadable -> :unknown
+      {:error, :enoent} -> {%{}, nil}
+      _unreadable -> {:unknown, :unknown}
     end
   end
+
+  defp described_images(nil), do: %{}
+
+  defp described_images(%{} = images) do
+    Map.new(images, fn {name, meta} ->
+      {name, if(Images.meta?(meta), do: {meta["bytes"], meta["sha256"]}, else: :unknown)}
+    end)
+  end
+
+  defp described_images(_other), do: :unknown
 
   defp choose_picture(_id, :unknown, _path, _candidates), do: :leave
 
@@ -1164,16 +1249,34 @@ defmodule Joseph.Widgets do
     case Map.get(described, Path.basename(path)) do
       nil -> :default
       :unknown -> :leave
-      {bytes, sha256} -> matching_copy(id, candidates, bytes, sha256)
+      {bytes, sha256} -> matching_copy(id, "images", candidates, bytes, sha256)
     end
   end
 
-  # The first copy that is the picture described, read whole and checked
-  # to the SHA-256. A copy that is another name of one already read (the
-  # hard link `Joseph.Vault.commit/2` keeps) is taken as that one. With no
+  defp choose_series(_id, nil, _path, _candidates), do: :default
+  defp choose_series(_id, :unknown, _path, _candidates), do: :leave
+
+  defp choose_series(id, described, path, candidates) do
+    name = Path.basename(path)
+
+    with true <- String.ends_with?(name, ".csv"),
+         {:ok, entry} <- Map.fetch(described, Path.rootname(name, ".csv")) do
+      case entry do
+        {bytes, sha256} -> matching_copy(id, "series", candidates, bytes, sha256)
+        :unknown -> :leave
+      end
+    else
+      false -> :default
+      :error -> :remove
+    end
+  end
+
+  # The first copy that is the file described, read whole and checked to
+  # the SHA-256. A copy that is another name of one already read (the hard
+  # link `Joseph.Vault.commit/2` keeps) is taken as that one. With no
   # match, the default, unless a copy could not be read: it might be the
   # one, so then nothing is decided.
-  defp matching_copy(id, candidates, bytes, sha256) do
+  defp matching_copy(id, sub, candidates, bytes, sha256) do
     candidates
     |> Enum.reduce_while({:default, %{}}, fn candidate, {decision, seen} ->
       inode =
@@ -1183,7 +1286,7 @@ defmodule Joseph.Widgets do
         end
 
       result =
-        Map.get_lazy(seen, inode, fn -> picture_matches?(id, candidate, bytes, sha256) end)
+        Map.get_lazy(seen, inode, fn -> copy_matches?(id, sub, candidate, bytes, sha256) end)
 
       case result do
         true -> {:halt, {{:keep, candidate}, seen}}
@@ -1194,7 +1297,7 @@ defmodule Joseph.Widgets do
     |> elem(0)
   end
 
-  defp picture_matches?(id, path, bytes, sha256) do
+  defp copy_matches?(id, sub, path, bytes, sha256) do
     timeout = min(@read_timeout, time_left())
 
     cond do
@@ -1205,9 +1308,10 @@ defmodule Joseph.Widgets do
         :unknown
 
       true ->
-        case VerifiedFile.read_whole(dir(), [id, "images", Path.basename(path)], bytes,
+        case VerifiedFile.read_whole(dir(), [id, sub, Path.basename(path)], bytes,
                timeout: timeout,
-               backup: true
+               backup: true,
+               before_open: before_open()
              ) do
           {:ok, read} -> byte_size(read) == bytes and Images.digest(read) == sha256
           {:error, {:too_large, _size}} -> false
@@ -1218,11 +1322,12 @@ defmodule Joseph.Widgets do
 
   # The files in a widget's folder that a crash or a failed removal left
   # and that no write accounts for, as paths in the widgets folder: the
-  # series files of series its spec does not declare, and the pictures
-  # data.json does not describe. A picture counts only when data.json was
-  # read whole, and a series file only when the spec was: while either
-  # cannot be read, its files all stay. A write removes them together with
-  # its own changes, so a write refused or failing part way loses none.
+  # series files of series its spec does not declare, or that data.json
+  # does not name once it names them, and the pictures data.json does not
+  # describe. A picture counts only when data.json was read whole, and a
+  # series file only when the spec was: while either cannot be read, its
+  # files all stay. A write removes them together with its own changes,
+  # so a write refused or failing part way loses none.
   defp strays(%Widget{id: id} = widget) do
     series =
       case widget.spec do
@@ -1230,8 +1335,9 @@ defmodule Joseph.Widgets do
           declared = spec["data"]["series"]
 
           for name <- files_in(id, "series"),
-              not (String.ends_with?(name, ".csv") and
-                     Map.has_key?(declared, Path.rootname(name, ".csv"))),
+              series = Path.rootname(name, ".csv"),
+              not (String.ends_with?(name, ".csv") and Map.has_key?(declared, series) and
+                     named_series?(widget.described_series, series)),
               do: "#{id}/series/#{name}"
 
         nil ->
@@ -1264,10 +1370,12 @@ defmodule Joseph.Widgets do
     end
   end
 
-  # The files a widget holds, as paths in the widgets folder.
+  # The files a widget holds, as paths in the widgets folder. A series
+  # file that cannot be read is not counted as its points (none), so it
+  # counts as what else the folder holds (`extra/2`).
   defp own_files(%Widget{id: id} = widget) do
     [id <> "/widget.md", id <> "/data.json"] ++
-      Enum.map(Map.keys(widget.series), &series_path(id, &1)) ++
+      Enum.map(Map.keys(widget.series) -- Map.keys(widget.series_problems), &series_path(id, &1)) ++
       Enum.map(Map.keys(widget.images), &image_path(id, &1))
   end
 
@@ -1857,6 +1965,18 @@ defmodule Joseph.Widgets do
   defp check_data(%Widget{id: id, data_problem: problem}),
     do: {:error, {:unreadable_data, id, problem}}
 
+  # A write that would change a series file that cannot be read, putting
+  # in its place only the points the write gives or taking points out of
+  # what it does not know, is refused, as one over a data.json that cannot
+  # be read is. `names` are the series the write changes; emptying one
+  # whole, which keeps nothing of it whatever it held, is not among them.
+  defp check_series(%Widget{id: id, series_problems: problems}, names) do
+    case Enum.find(Enum.sort(names), &Map.has_key?(problems, &1)) do
+      nil -> :ok
+      name -> {:error, {:unreadable_series, id, name, problems[name]}}
+    end
+  end
+
   # The widget, the values a new spec still declares with the same type,
   # the series that it no longer declares, and whether data.json has to be
   # written again without some values. Losing any value, or a series with
@@ -1874,7 +1994,14 @@ defmodule Joseph.Widgets do
     gone =
       for {name, _} <- widget.series, not Map.has_key?(spec["data"]["series"], name), do: name
 
-    lost_names = Enum.map(lost, &elem(&1, 0)) ++ Enum.reject(gone, &(widget.series[&1] == []))
+    # A series whose file cannot be read may hold points: it is lost only
+    # with drop_data, as `series_points?/2` has it for a repair.
+    lost_names =
+      Enum.map(lost, &elem(&1, 0)) ++
+        Enum.reject(
+          gone,
+          &(widget.series[&1] == [] and not Map.has_key?(widget.series_problems, &1))
+        )
 
     cond do
       lost_names == [] or drop? -> {:ok, widget, Map.new(kept), gone, lost != []}
