@@ -64,25 +64,35 @@ defmodule Joseph.SecretsTest do
       assert mask("my_service_api_key = #{key}") == "my_service_api_key = [redacted]"
     end
 
-    test "find the tokens of known providers by their shape" do
-      for secret <- [
-            token("ghp_", 36),
-            token("github_pat_", 82),
-            token("glpat-", 20),
-            "AKIA" <> token("", 16, ~c"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"),
-            token("sk-ant-api03-", 93) <> "AA",
-            token("sk-proj-", 74) <> "T3BlbkFJ" <> token("", 74),
-            "xoxb-1234567890-1234567890" <> token("", 24),
-            token("sk_live_", 24),
-            token("AIza", 35),
-            token("npm_", 36, ~c"abcdefghijklmnopqrstuvwxyz0123456789")
-          ] do
-        for text <- shapes("pushed it with #{secret} today") do
-          masked = mask(text)
-          refute masked =~ secret, text
-          assert masked =~ "today", text
-        end
+    test "find the tokens of known providers by their shape, whatever follows them" do
+      # Gitleaks ends most of its patterns with a quote, white space, a
+      # semicolon or the end of the text. In a message a token is as often
+      # followed by a full stop, a bracket, Markdown or the rest of an
+      # address, so every shape is tried, in JSON and in prose too.
+      for {provider, secret} <- provider_tokens(),
+          {shape, text} <- token_shapes(secret),
+          text <- shapes(text) do
+        masked = mask(text)
+        refute masked =~ secret, "#{provider} #{shape}: #{text}"
+        assert masked =~ "[redacted]", "#{provider} #{shape}: #{text}"
       end
+    end
+
+    test "keep the text round a token" do
+      key = token("sk-ant-api03-", 93) <> "AA"
+      assert mask("The key is #{key}.") == "The key is [redacted]."
+      assert mask("Key: **#{key}**, then go") == "Key: **[redacted]**, then go"
+      assert mask("the key (#{key}) works") == "the key ([redacted]) works"
+
+      assert mask("https://api.example.com/hook/#{key}/send") ==
+               "https://api.example.com/hook/[redacted]/send"
+    end
+
+    test "still need a token to end where its characters do" do
+      # A token followed by more of its own characters is no token of that
+      # shape, as before.
+      longer = token("sk_live_", 24) <> "_and_more_words"
+      assert mask("see #{longer} here") =~ "_and_more_words"
     end
 
     test "find a JSON Web Token" do
@@ -486,9 +496,76 @@ defmodule Joseph.SecretsTest do
     end
   end
 
-  test "the version changes with the rules" do
-    version = Secrets.version()
-    assert version =~ ~r/\A[0-9a-f]{16}\z/
-    assert Secrets.version() == version
+  describe "the version" do
+    test "is a hash of the rules, the code that applies them and what it runs on" do
+      raw = File.read!(RuleSet.gitleaks_path())
+      fingerprint = RuleSet.fingerprint(raw, Joseph.Secrets.Rules.definitions())
+
+      assert Secrets.version() =~ ~r/\A[0-9a-f]{16}\z/
+      assert RuleSet.version(fingerprint) == Secrets.version()
+
+      for {part, value} <- fingerprint do
+        changed = Map.put(fingerprint, part, changed(value))
+        refute RuleSet.version(changed) == Secrets.version(), "#{part} is not in the version"
+      end
+    end
+
+    test "covers every module that decides what is masked" do
+      names = Enum.map(RuleSet.sources(), &Path.basename/1)
+
+      for module <- ~w(rules.ex rule_set.ex rule.ex scanner.ex json.ex secrets.ex) do
+        assert module in names
+      end
+
+      assert Enum.all?(RuleSet.sources(), &File.exists?/1)
+    end
+  end
+
+  defp changed(value) when is_binary(value), do: value <> "."
+  defp changed(value) when is_list(value), do: tl(value)
+  defp changed(value) when is_tuple(value), do: Tuple.insert_at(value, 0, 0)
+
+  defp provider_tokens do
+    jwt =
+      "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9." <>
+        "eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvIiwiaWF0IjoxNTE2MjM5MDIyfQ." <> token("", 43)
+
+    [
+      {"GitHub", token("ghp_", 36)},
+      {"GitHub fine-grained", token("github_pat_", 82)},
+      {"GitLab", token("glpat-", 20)},
+      {"AWS", "AKIA" <> token("", 16, ~c"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567")},
+      {"Anthropic", token("sk-ant-api03-", 93) <> "AA"},
+      {"Claude Code OAuth", token("sk-ant-oat01-", 93) <> "AA"},
+      {"Claude Code refresh", token("sk-ant-ort01-", 93) <> "AA"},
+      {"OpenAI", token("sk-proj-", 74) <> "T3BlbkFJ" <> token("", 74)},
+      {"Slack", "xoxb-1234567890-1234567890" <> token("", 24)},
+      {"Stripe", token("sk_live_", 24)},
+      {"Google", token("AIza", 35)},
+      {"npm", token("npm_", 36, ~c"abcdefghijklmnopqrstuvwxyz0123456789")},
+      {"Hugging Face",
+       token("hf_", 34, ~c"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")},
+      {"Tailscale auth", "tskey-auth-k" <> token("", 11) <> "CNTRL-" <> token("", 32)},
+      {"Tailscale API", "tskey-api-k" <> token("", 11) <> "CNTRL-" <> token("", 32)},
+      {"JWT", jwt}
+    ]
+  end
+
+  defp token_shapes(secret) do
+    [
+      {"at the end", "The key is #{secret}"},
+      {"alone", secret},
+      {"before a space", "Use #{secret} for it"},
+      {"before a full stop", "The key is #{secret}."},
+      {"before a comma", "Use #{secret}, then tell me"},
+      {"in brackets", "the key (#{secret}) works"},
+      {"in square brackets", "the key [#{secret}] works"},
+      {"in Markdown bold", "Key: **#{secret}**"},
+      {"in angle brackets", "<#{secret}>"},
+      {"before a colon", "#{secret}: that is the key"},
+      {"in an address's path", "https://api.example.com/hook/#{secret}/send"},
+      {"as an address's user", "https://#{secret}@github.com/o/r.git"},
+      {"in a query", "https://x.example/a?t=#{secret}&b=1"}
+    ]
   end
 end

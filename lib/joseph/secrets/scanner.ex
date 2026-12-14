@@ -69,6 +69,17 @@ defmodule Joseph.Secrets.Scanner do
   def secret_name?(name) when is_binary(name),
     do: :re.run(String.trim(name), RuleSet.get().name, [{:capture, :none}]) == :match
 
+  @doc """
+  Whether `name`, as a whole, is one whose string value is a secret: a
+  cookie's or a session's (see `Joseph.Secrets.Rules.string_name_pattern/0`).
+  """
+  def string_secret_name?(name) when is_binary(name),
+    do: :re.run(String.trim(name), RuleSet.get().string_name, [{:capture, :none}]) == :match
+
+  @doc "Whether `arg`, as a whole, is a long option whose value is a secret (`--token`)."
+  def secret_option?(arg) when is_binary(arg),
+    do: :re.run(arg, RuleSet.get().option, [{:capture, :none}]) == :match
+
   @doc "Whether `name`, as a whole, is an Authorization header's."
   def header_name?(name) when is_binary(name),
     do: :re.run(String.trim(name), RuleSet.get().header, [{:capture, :none}]) == :match
