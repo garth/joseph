@@ -135,6 +135,14 @@ PNG of each change with its animations held part way through
 on the server: for this name only, run.sh starts the server as the Erlang
 node `shots<port>@localhost`, listening on 127.0.0.1 alone with a cookie
 made for the run, and `motion.mjs` sends it code with `elixir --rpc-eval`.
+Then it records the conversation's motion (the same `ListMotion`, run by
+the `ScrollBottom` hook): a message from Joseph, one the user sends from the
+box and Joseph's answer, each growing in with the list keeping to its end,
+as `messages-desktop.webm` and `messages-phone.webm`, and PNGs held near the
+start of each (`messages-<device>-joseph`, `-user`, `-answer`, with
+`-before` and `-after` for the first). Run with `MOTION_ONLY=tasks` or
+`MOTION_ONLY=messages` for one of the two. Joseph's session gets a mock
+terminal, as for `run.sh topics`, so that the user's message can be sent.
 Everything goes to `MOTION_OUT` (by default `motion/` in the run's
 temporary folder, so set `SCREENSHOTS_KEEP=1` or a `MOTION_OUT` of your own)
 and nothing to `docs/screenshots/`.

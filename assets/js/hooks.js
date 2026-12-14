@@ -3,6 +3,7 @@
 import {searchKey, matchZones} from "./zone_search"
 import {withAsk} from "./widget_arrange"
 import {viewers} from "./viewers"
+import {ListMotion} from "./list_motion.js"
 
 // Keeps a scrolling list at its end as items arrive, unless the reader
 // has scrolled back to look at something. It also stays at its end when
@@ -12,8 +13,14 @@ import {viewers} from "./viewers"
 // While the reader is scrolled back, the button named by data-jump (see
 // jump_to_end/1) shows, with a count of the items that have arrived
 // since. Items marked data-own are the reader's own and are not counted.
+//
+// A list with data-motion (the conversation) also animates what a live
+// change adds or takes away, as the task list does (`ListMotion`, in
+// list_motion.js), and while it is at its end it follows an item that
+// grows in, so the item stays in sight as it opens.
 export const ScrollBottom = {
   mounted() {
+    if ("motion" in this.el.dataset) this.motion = new ListMotion(this.el, {name: "message"})
     this.atEnd = true
     this.jumping = false
     this.unseen = 0
@@ -52,6 +59,7 @@ export const ScrollBottom = {
     this.toEnd()
   },
   updated() {
+    const moving = this.motion ? this.motion.update() : []
     // A new filter, or none, is a list read afresh: it starts at its end,
     // and nothing in it counts as new.
     if (this.el.dataset.filter !== this.filter) {
@@ -67,7 +75,7 @@ export const ScrollBottom = {
     }
     const fresh = this.fresh()
     if (this.atEnd) {
-      this.toEnd()
+      this.follow(moving)
     } else if (fresh > 0) {
       this.unseen += fresh
       this.show()
@@ -77,20 +85,27 @@ export const ScrollBottom = {
     this.resized.disconnect()
     window.removeEventListener("joseph:underlay", this.underlay)
     clearTimeout(this.timer)
+    cancelAnimationFrame(this.following)
+    if (this.motion) this.motion.destroy()
   },
   // Counts the items that were not here before. It goes by id, so an item
   // that is patched, or sent again after a reconnect, is not counted twice.
+  // A copy of an item that is leaving (`data-ghost`) is not an item.
   fresh() {
     let fresh = 0
     for (const item of this.el.children) {
-      if (!item.id || this.seen.has(item.id)) continue
+      if (!item.id || "ghost" in item.dataset || this.seen.has(item.id)) continue
       this.seen.add(item.id)
       if (!("own" in item.dataset)) fresh += 1
     }
     return fresh
   },
   scrolled() {
-    const atEnd = this.el.scrollHeight - this.el.scrollTop - this.el.clientHeight < 40
+    // While the list follows an item that grows in, the end moves on
+    // between a scroll and its event: only a scroll back from where the
+    // list was put leaves the end.
+    const following = this.following != null && this.el.scrollTop >= this.placed - 1
+    const atEnd = following || this.endTop() - this.el.scrollTop < 40
     // On the way down the list is not at its end yet, but it is meant to be.
     if (this.jumping && !atEnd) return
     this.jumping = false
@@ -128,7 +143,41 @@ export const ScrollBottom = {
     if (focused && this.atEnd) this.el.focus({preventScroll: true})
   },
   toEnd() {
-    this.el.scrollTop = this.el.scrollHeight
+    this.el.scrollTop = this.endTop()
+  },
+  // The scroll position of the list's end. While the last item grows in or
+  // shrinks away, a negative margin takes its room back but its whole box
+  // still counts towards scrollHeight, so the end is where the items' flow
+  // ends, with the list's padding after it.
+  endTop() {
+    const max = this.el.scrollHeight - this.el.clientHeight
+    const last = this.el.lastElementChild
+    if (!this.motion || !last || last.getAnimations().length === 0) return max
+    const list = getComputedStyle(this.el)
+    const px = (value) => parseFloat(value) || 0
+    const flowEnd =
+      last.getBoundingClientRect().bottom +
+      px(getComputedStyle(last).marginBottom) -
+      this.el.getBoundingClientRect().top -
+      px(list.borderTopWidth) +
+      this.el.scrollTop
+    return Math.max(0, Math.min(max, flowEnd + px(list.paddingBottom) - this.el.clientHeight))
+  },
+  // Goes to the end, and stays there frame by frame while the animations
+  // run, since an item growing in moves the end with it. It stops when the
+  // reader scrolls back or a jump begins.
+  follow(animations) {
+    cancelAnimationFrame(this.following)
+    this.following = null
+    const running = () => animations.some((run) => run.playState === "running" || run.pending)
+    const step = () => {
+      this.following = null
+      if (!this.atEnd || this.jumping) return
+      this.toEnd()
+      this.placed = this.el.scrollTop
+      if (running()) this.following = requestAnimationFrame(step)
+    }
+    step()
   },
 }
 
