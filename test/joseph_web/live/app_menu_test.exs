@@ -51,7 +51,7 @@ defmodule JosephWeb.AppMenuTest do
       {:ok, view, _html} = live(conn, ~p"/")
 
       # Moved to the menu: shown from the sm width up only.
-      for id <- ~w(nav-schedules memories-toggle history-toggle workspaces-toggle nav-settings) do
+      for id <- ~w(nav-schedules memories-toggle history-toggle workspaces-toggle settings-toggle) do
         classes = classes(view, "##{id}")
         assert "hidden" in classes, "##{id} should be hidden on a phone"
         assert Enum.any?(classes, &String.starts_with?(&1, "sm:")), "##{id} should show from sm"
@@ -133,7 +133,7 @@ defmodule JosephWeb.AppMenuTest do
 
   describe "the Joseph icon in the header" do
     test "links home from every page and marks the conversation", %{conn: conn} do
-      for path <- [~p"/", ~p"/schedules", ~p"/memory", ~p"/settings"] do
+      for path <- [~p"/", ~p"/schedules", ~p"/memory"] do
         {:ok, view, _html} = live(conn, path)
         assert has_element?(view, "#nav-home[href='/']")
         assert has_element?(view, "#nav-home[aria-current='page']") == (path == ~p"/")
@@ -143,7 +143,7 @@ defmodule JosephWeb.AppMenuTest do
 
   describe "the menu" do
     test "is a modal dialog, closed at first, with a close button", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/settings")
+      {:ok, view, _html} = live(conn, ~p"/schedules")
 
       assert has_element?(
                view,
@@ -164,14 +164,15 @@ defmodule JosephWeb.AppMenuTest do
       {:ok, view, _html} = live(conn, ~p"/")
 
       assert has_element?(view, "#app-menu a#menu-home[href='/']", "Home")
-      assert has_element?(view, "#app-menu a#menu-settings[href='/settings']", "Settings")
 
-      # Schedules, Memory, Workspaces and History open their overlays.
+      # Schedules, Memory, Workspaces, History and Settings open their
+      # overlays.
       for {item, overlay} <- [
             {"menu-schedules", "schedules-menu"},
             {"menu-memory", "memories-menu"},
             {"menu-workspaces", "workspaces-menu"},
-            {"menu-history", "history-menu"}
+            {"menu-history", "history-menu"},
+            {"menu-settings", "settings-menu"}
           ] do
         html = view |> element("#app-menu button##{item}[aria-haspopup='dialog']") |> render()
         assert html =~ "&quot;event&quot;:&quot;open&quot;", "##{item} does not open an overlay"
@@ -220,10 +221,7 @@ defmodule JosephWeb.AppMenuTest do
     end
 
     test "marks the page it is on", %{conn: conn} do
-      for {path, id} <- [
-            {~p"/", "menu-home"},
-            {~p"/settings", "menu-settings"}
-          ] do
+      for {path, id} <- [{~p"/", "menu-home"}] do
         {:ok, view, _html} = live(conn, path)
         assert has_element?(view, "##{id}[aria-current='page']")
 
@@ -298,7 +296,7 @@ defmodule JosephWeb.AppMenuTest do
     end
 
     test "follows a change to the schedules without a reload", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/settings")
+      {:ok, view, _html} = live(conn, ~p"/memory")
       refute has_element?(view, "#menu-schedules-next")
 
       write("resume-pr91-review", "every: 2h")
