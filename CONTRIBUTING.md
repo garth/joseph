@@ -38,4 +38,5 @@ Run `mix precommit` before you open a pull request and keep each pull request to
 - Call the agent the user talks to Joseph. `coordinator` survives only in identifiers.
 - If you develop on a machine that also runs an installed Joseph service, keep your development server off its state: run `. dev/isolated-env.sh` first, which drops the service's settings from the shell and points the database, folders, socket and tmux server at a temporary folder. Tests set their own.
 - After changing dependencies, update the `hash` in `nix/package.nix`.
+- Leave AI attribution out of commit messages and pull request text: no `Co-Authored-By:` trailer naming an AI tool, no "Generated with" line and no robot emoji. `mix setup` turns on the `commit-msg` hook in `.githooks/` that refuses them, and the "No AI attribution" check fails a pull request that has one.
 - Retake the README's screenshots when you change a page they show ([dev/screenshots/README.md](dev/screenshots/README.md)).
