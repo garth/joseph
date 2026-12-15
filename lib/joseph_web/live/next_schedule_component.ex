@@ -1,8 +1,10 @@
 defmodule JosephWeb.NextScheduleComponent do
   @moduledoc """
-  The schedules link in the header, with the schedule that fires next
+  The schedules button in the header, with the schedule that fires next
   beside the clock: its name on top and how long until it runs below
-  ("in 35 min"). Icon and text are one link. With no firing to come the
+  ("in 35 min"). Icon and text are one button, which opens and closes the
+  schedules overlay (`JosephWeb.SchedulesComponent`); the overlay tells
+  it whether it is open (`overlay_open`). With no firing to come the
   link is the icon alone. Below the `sm` width the header leaves it out,
   and the menu has it instead (below).
 
@@ -26,6 +28,8 @@ defmodule JosephWeb.NextScheduleComponent do
   """
 
   use JosephWeb, :live_component
+
+  import JosephWeb.OverlayComponents, only: [toggle_attrs: 3]
 
   alias Joseph.Schedules
   alias Joseph.Schedules.Zone
@@ -65,6 +69,12 @@ defmodule JosephWeb.NextScheduleComponent do
 
   defp changed(:schedule_runs_changed, socket) do
     update_all(refresh: true)
+    # The schedules overlay reads the list again if it is open.
+    send_update(JosephWeb.SchedulesComponent,
+      id: JosephWeb.SchedulesComponent.id(),
+      refresh: true
+    )
+
     {:halt, socket}
   end
 
@@ -89,7 +99,8 @@ defmodule JosephWeb.NextScheduleComponent do
        zone: nil,
        next: nil,
        now: DateTime.utc_now(),
-       timer: nil
+       timer: nil,
+       overlay_open: false
      )}
   end
 
@@ -150,12 +161,14 @@ defmodule JosephWeb.NextScheduleComponent do
     # so the words are all there is; a screen reader hears them in full.
     ~H"""
     <div id={@id} class="contents">
-      <.link
-        navigate={~p"/schedules"}
+      <button
+        type="button"
         id="menu-schedules"
-        aria-current={@current && "page"}
-        phx-click={@on_choose}
-        class="app-menu-link"
+        aria-haspopup="dialog"
+        phx-click={
+          (@on_choose || %JS{}) |> JS.push("open", target: "#" <> JosephWeb.SchedulesComponent.id())
+        }
+        class="app-menu-link w-full text-left"
       >
         <.icon name="hero-clock" class="size-5 shrink-0" />
         <span class="flex min-w-0 flex-col gap-0.5">
@@ -175,7 +188,7 @@ defmodule JosephWeb.NextScheduleComponent do
             <span class="sr-only">{spoken(@next.next_run_at, @now)}</span>
           </span>
         </span>
-      </.link>
+      </button>
     </div>
     """
   end
@@ -187,14 +200,16 @@ defmodule JosephWeb.NextScheduleComponent do
     # link is a function component, so it sits in a box the layout ignores.
     ~H"""
     <div id={@id} class="contents">
-      <.link
-        navigate={~p"/schedules"}
+      <button
+        type="button"
         id="nav-schedules"
         title={@label.title}
         aria-label={@label.aria}
+        {toggle_attrs("schedules", @overlay_open, "#" <> JosephWeb.SchedulesComponent.id())}
         class={[
           "glass-btn glass-btn-quiet glass-btn-icon hidden sm:inline-flex",
-          @next && "next-run sm:w-auto sm:justify-start sm:gap-2 sm:pr-3.5 sm:pl-2.5"
+          @next && "next-run sm:w-auto sm:justify-start sm:gap-2 sm:pr-3.5 sm:pl-2.5",
+          @overlay_open && "widgets-open"
         ]}
       >
         <.icon name="hero-clock" class="size-5 shrink-0" />
@@ -217,7 +232,7 @@ defmodule JosephWeb.NextScheduleComponent do
           </span>
         </span>
         <span :if={!@next} class="sr-only">Schedules</span>
-      </.link>
+      </button>
     </div>
     """
   end

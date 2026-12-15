@@ -86,7 +86,7 @@ defmodule JosephWeb.NextScheduleTest do
 
       assert has_element?(
                view,
-               "#nav-schedules[href='/schedules'] #nav-schedules-name",
+               "button#nav-schedules[aria-haspopup='dialog'] #nav-schedules-name",
                "resume-pr91-review"
              )
 
@@ -112,7 +112,7 @@ defmodule JosephWeb.NextScheduleTest do
 
       {:ok, view, _html} = live(conn, ~p"/")
 
-      assert has_element?(view, "#nav-schedules[href='/schedules']")
+      assert has_element?(view, "button#nav-schedules[aria-expanded='false']")
       refute has_element?(view, "#nav-schedules-next")
       refute has_element?(view, "#nav-schedules[aria-label]")
     end
