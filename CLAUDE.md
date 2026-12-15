@@ -172,6 +172,7 @@ Code:
 - The transcripts, hooks, screens and headless methods of Claude Code, Codex and Copilot, and openvscode-server's routes, are not stable interfaces. Check the adapter's modules when one is updated ([harnesses.md](docs/architecture/harnesses.md), [editor.md](docs/architecture/editor.md)).
 - `Joseph.Widgets.Spec`'s table is the one source for node types and fields: add a field there and nowhere else. Its icons are written out as full `hero-*` names for Tailwind's `@source` ([widgets.md](docs/architecture/widgets.md)).
 - No scheduling code may read the machine's local time or zone, and every `DateTime` call that takes a zone gets `Joseph.Schedules.Zone.database/0` ([schedules.md](docs/architecture/schedules.md)).
+- Anything that lets a script run in the app's origin (`JosephWeb.Markdown`, served files, widgets) becomes a shell as the server's user, because the editor's terminal is one ([editor.md](docs/architecture/editor.md)).
 - The session cookie keeps its name, `_joseph_key`: another name logs every device out ([operations.md](docs/architecture/operations.md)).
 
 Web UI:

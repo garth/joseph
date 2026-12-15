@@ -31,8 +31,9 @@ defmodule Joseph.DocsTest do
     Joseph.PubSub
   )
 
-  # Files the notes name that are a developer's own and not in git.
-  @local_files ~w(android/local.properties)
+  # Files and folders the notes name that are a developer's own and not
+  # in git: they exist on one machine and not in a fresh clone.
+  @local_files ~w(android/local.properties dev/screenshots/node_modules)
 
   test "the modules, functions and paths the notes name exist" do
     modules = app_modules()
@@ -45,6 +46,47 @@ defmodule Joseph.DocsTest do
           do: "#{Path.relative_to(path, @root)}: `#{span}` #{problem}"
 
     assert problems == [], Enum.join(Enum.uniq(problems), "\n")
+  end
+
+  # A path is in the repository when git tracks it, or a file under it.
+  # A fresh clone has no ignored files, so what is on disk is not the test.
+  defp tracked?(path) do
+    case tracked_paths() do
+      nil ->
+        File.exists?(Path.join(@root, path))
+
+      set ->
+        MapSet.member?(set, path) or
+          Enum.any?(set, &String.starts_with?(&1, path <> "/"))
+    end
+  end
+
+  defp tracked_paths do
+    case :persistent_term.get({__MODULE__, :tracked}, :unset) do
+      :unset ->
+        paths = git_files()
+        :persistent_term.put({__MODULE__, :tracked}, paths)
+        paths
+
+      paths ->
+        paths
+    end
+  end
+
+  defp git_files do
+    case System.cmd("git", ["ls-files", "-z"], cd: @root, stderr_to_stdout: true) do
+      {out, 0} -> out |> String.split("\0", trim: true) |> MapSet.new()
+      _ -> nil
+    end
+  rescue
+    _ -> nil
+  end
+
+  test "a function named with the wrong arity is a problem" do
+    modules = app_modules()
+
+    assert check("Joseph.Sessions.while_open/2", modules) == nil
+    assert check("Joseph.Sessions.while_open/9", modules) =~ "is not defined"
   end
 
   # The code spans of a Markdown text, fenced blocks left out.
@@ -64,7 +106,7 @@ defmodule Joseph.DocsTest do
         function_problem(module, name, String.to_integer(arity), modules)
 
       Regex.match?(@path, span) ->
-        if span in @local_files or File.exists?(Path.join(@root, span)),
+        if span in @local_files or tracked?(span),
           do: nil,
           else: "is not a file in the repository"
 
@@ -105,18 +147,64 @@ defmodule Joseph.DocsTest do
     atom = String.to_atom(name)
 
     function_exported?(module, atom, arity) or macro_exported?(module, atom, arity) or
-      in_source?(module, name)
+      in_source?(module, name, arity)
   end
 
-  defp in_source?(module, name) do
+  defp in_source?(module, name, arity) do
     with source when is_list(source) <- module.module_info(:compile)[:source],
          {:ok, text} <- File.read(List.to_string(source)) do
-      Regex.match?(
-        ~r/^\s*def(?:p|macro|macrop|delegate)?\s+#{Regex.escape(name)}(?=[\s(,]|$)/m,
-        text
-      )
+      ~r/^\s*def(?:p|macro|macrop|delegate)?\s+#{Regex.escape(name)}(?=[\s(,]|$)/m
+      |> Regex.scan(text, return: :index)
+      |> Enum.any?(fn [{start, len}] ->
+        rest = binary_part(text, start + len, byte_size(text) - start - len)
+        arity in arities(rest)
+      end)
     else
       _ -> false
+    end
+  end
+
+  # The arities a definition allows, read from the text after its name:
+  # the parenthesised arguments, or none. Arguments with a default
+  # (`\\`) can be left out, so the range runs from the ones without to all.
+  defp arities("(" <> rest) do
+    args = rest |> balanced(1, []) |> split_args()
+    total = length(args)
+    defaults = Enum.count(args, &String.contains?(&1, "\\\\"))
+    Enum.to_list((total - defaults)..total//1)
+  end
+
+  defp arities(_), do: [0]
+
+  # The text up to the parenthesis that closes the one already open.
+  defp balanced(<<c, rest::binary>>, depth, acc) when c in [?(, ?[, ?{],
+    do: balanced(rest, depth + 1, [c | acc])
+
+  defp balanced(<<?), _::binary>>, 1, acc),
+    do: acc |> Enum.reverse() |> List.to_string()
+
+  defp balanced(<<c, rest::binary>>, depth, acc) when c in [?), ?], ?}],
+    do: balanced(rest, depth - 1, [c | acc])
+
+  defp balanced(<<c, rest::binary>>, depth, acc), do: balanced(rest, depth, [c | acc])
+  defp balanced(<<>>, _, acc), do: acc |> Enum.reverse() |> List.to_string()
+
+  # Arguments split at the commas that are not inside brackets.
+  defp split_args(args) do
+    if String.trim(args) == "" do
+      []
+    else
+      {parts, current, _} =
+        args
+        |> String.to_charlist()
+        |> Enum.reduce({[], [], 0}, fn
+          c, {parts, cur, depth} when c in [?(, ?[, ?{] -> {parts, [c | cur], depth + 1}
+          c, {parts, cur, depth} when c in [?), ?], ?}] -> {parts, [c | cur], depth - 1}
+          ?,, {parts, cur, 0} -> {[Enum.reverse(cur) | parts], [], 0}
+          c, {parts, cur, depth} -> {parts, [c | cur], depth}
+        end)
+
+      Enum.reverse([Enum.reverse(current) | parts]) |> Enum.map(&List.to_string/1)
     end
   end
 

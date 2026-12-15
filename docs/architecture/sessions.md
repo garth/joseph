@@ -52,7 +52,7 @@ Neither the model and effort check nor `Joseph.Sessions.backfill_in_use/0` write
 At the default level a routine note goes no further, and one marked `important: true` also goes upstream at once as a `task_progress` report.
 How much goes upstream follows the progress level, `off`, `important` (default) or `all`: the session's own `progress` from `start_task`, else the user's setting (`Joseph.Preferences.progress/0`).
 Under `all` the session server sends routine notes as `task_progress_batch`, at most once in `:progress_batch_every`.
-A worker `running` with no `attention` and no note for `:progress_reminder_after` gets one reminder typed in during the turn (`progress_reminded`; never counted as unread input, and cancelled if still queued at the end of the turn), and a spell that began with a reminder and lasts `:no_progress_report_after` is reported as `task_no_progress` (`no_progress`), at most once in `:no_progress_report_every`.
+A worker `running` with no `attention` and no note for `:progress_reminder_after` gets one reminder typed in during the turn (`progress_reminded`; never counted as unread input, and cancelled if still queued at the end of the turn), and a spell that began with a reminder and lasts `:no_progress_report_after` is reported as `task_no_progress` (`no_progress`), at most once in `:no_progress_report_every` (`test/joseph/progress_watch_test.exs` tests the reminder and the report, and that a quiet spell gets one of `task_no_progress` and `task_stalled`, never both).
 Neither runs for a session that has shown no sign of life within `stall_after`, which is the stall check's.
 The card and the page show "No progress note for N min" (`no_note_line`, the `NoteAge` hook).
 Tests turn the reminder off in `config/test.exs`.
