@@ -131,7 +131,7 @@ All three run as a user of their own (`DynamicUser`), see no device but the GPU'
 | `services.joseph.dictation.correction.local.idleUnloadSeconds` | `900` | Seconds without a request after which `llama-server` frees the model's memory. Opening the microphone loads it again, which takes about 2 s and overlaps your speech. `-1` keeps it loaded. |
 | `services.joseph.dictation.correction.local.port`, `extraArgs` | `8782`, `[ ]` | |
 
-Without the module, run `whisper-server` yourself and set the variables in [Environment variables](setup.md#environment-variables): `JOSEPH_WHISPER_URL` turns dictation on.
+Without the module, run `whisper-server` yourself and set the variables in [Environment variables](configuration.md#environment-variables): `JOSEPH_WHISPER_URL` turns dictation on.
 
 ## Hardware requirements
 
