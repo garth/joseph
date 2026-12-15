@@ -383,6 +383,19 @@ Only one session works on a repository's direct lane at a time, so a run can fin
 
 In each case the run is in the log and in the schedules overlay, and the next run comes at its usual time.
 
+## Things you change by asking Joseph
+
+Some settings are used rarely enough that a form for them would only crowd the pages. They have no control in the web app. Tell Joseph what you want in the conversation and it makes the change with its tools, then says what it did. Where it helps, the app shows the current value without a way to edit it.
+
+| Change | Ask | Joseph uses |
+| --- | --- | --- |
+| Move a schedule to another time zone | "Move the weekly report schedule to London time." The same times on the clock then apply in the new zone, and Joseph tells you the next run in your own zone. See [Time zones](#time-zones). | `create_schedule` |
+| Rename a topic | "Rename the Fitness topic to Health." | `rename_topic` |
+| Merge two topics | "Merge Cooking into Food." Naming a topic that already exists merges the two. | `rename_topic` |
+| Move messages to another topic | "Move the soup messages into Cooking." | `move_messages` |
+
+If you want to change something that is not here, ask anyway. Joseph says if it has no tool for it, and a missing tool is a reason to add one, not a form. The rule behind this is the ninth of the [design principles](design-spec.md#design-principles).
+
 ## The editor
 
 With `services.joseph.editor.enable = true`, a workspace opens in VS Code in the browser. The workspaces overlay has a pencil button on each row, **Open in VS Code**, and a task's page has the link beside its workspace, for the task's own folder (worktree, scratch area, named workspace or direct-lane checkout). It is left out for a task with no folder, and once the folder is removed or gone. The link opens a new tab with that folder: the file tree, search, the git view, extensions and a terminal.
