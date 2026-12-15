@@ -63,7 +63,6 @@ defmodule JosephWeb.Layouts do
         <div
           id="app-bar"
           phx-hook="GlassRefract"
-          data-glass-lens="--app-bar-lens"
           data-glass-bezel="14"
           data-glass-strength="22"
           class="glass glass-bar glass-shine glass-refract mx-auto flex h-14 w-full max-w-[calc(80rem-2*var(--app-gutter))] items-center gap-1 pl-2 pr-2 sm:pl-4"

@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, renameSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { chromium } from 'playwright-core';
+import { chromium, webkit } from 'playwright-core';
 
 const { BASE_URL, LOGIN_URL, MOTION_OUT, CONTROL_NODE, CONTROL_COOKIE, MOTION_ONLY } = process.env;
 mkdirSync(MOTION_OUT, { recursive: true });
@@ -75,7 +75,12 @@ function josephSays(text) {
 {:ok, _} = Joseph.Tasks.notify_user(Sessions.coordinator(), ${JSON.stringify(text)}, nil, nil, nil)`);
 }
 
-const browser = await chromium.launch({ executablePath: chromiumPath() });
+// MOTION_BROWSER=webkit runs it in Playwright's WebKit, the engine of
+// every browser on an iPhone, in place of Chromium.
+const browser =
+  process.env.MOTION_BROWSER === 'webkit'
+    ? await webkit.launch()
+    : await chromium.launch({ executablePath: chromiumPath() });
 
 const login = await browser.newContext();
 {

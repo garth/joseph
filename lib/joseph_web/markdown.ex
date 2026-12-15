@@ -23,6 +23,8 @@ defmodule JosephWeb.Markdown do
   document's folder.
   """
 
+  alias JosephWeb.Markdown.Cache
+
   @blocks ~w(p ul ol li blockquote pre h1 h2 h3 h4 h5 h6 table thead tbody tr th td)
   @headings ~w(h1 h2 h3 h4 h5 h6)
   @inline ~w(strong em del code)
@@ -55,14 +57,20 @@ defmodule JosephWeb.Markdown do
   @doc """
   Renders `text` as HTML, marked safe for a template. A text that would
   come out too large, or take too long, is shown as it was written.
+
+  The HTML of a text that rendered is kept (`JosephWeb.Markdown.Cache`),
+  so a message is rendered once however often it is drawn. A render that
+  failed is not kept, since one that ran out of time may do better later.
   """
   def to_html(text) when is_binary(text) do
     rendered =
-      within(@message_budget, @message_timeout, fn ->
-        case EarmarkParser.as_ast(text, gfm: true, breaks: true) do
-          {:ok, ast, _messages} -> render(ast, %{ids: :erlang.phash2(text)})
-          {:error, ast, _messages} -> render(ast, %{ids: :erlang.phash2(text)})
-        end
+      Cache.fetch(cache_key(text), fn ->
+        within(@message_budget, @message_timeout, fn ->
+          case EarmarkParser.as_ast(text, gfm: true, breaks: true) do
+            {:ok, ast, _messages} -> render(ast, %{ids: :erlang.phash2(text)})
+            {:error, ast, _messages} -> render(ast, %{ids: :erlang.phash2(text)})
+          end
+        end)
       end)
 
     case rendered do
@@ -73,6 +81,17 @@ defmodule JosephWeb.Markdown do
   end
 
   def to_html(_text), do: {:safe, ""}
+
+  # What a kept render is found by: a hash of the text and of the two
+  # other things the HTML depends on. One is the app's own host, which
+  # decides whether a link is to a file of a task (`own_file/1`). The other
+  # is this module as compiled, so that a change to the renderer, which a
+  # development server loads while it runs, is not answered from what the
+  # old one wrote.
+  defp cache_key(text) do
+    host = to_string(JosephWeb.Endpoint.config(:url)[:host])
+    :crypto.hash(:sha256, [__MODULE__.module_info(:md5), host, 0, text])
+  end
 
   @doc """
   Renders a Markdown document from a task's files area, whose address on

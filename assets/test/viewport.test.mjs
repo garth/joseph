@@ -132,10 +132,33 @@ function browser({fills = true, touch = true, height = 664} = {}) {
       fire: name => (listeners[name] || []).forEach(fn => fn({type: name})),
     }
   }
-  const style = new Map()
   const classes = new Set()
   const timers = new Map()
   let nextTimer = 1
+  // An element as far as the script writes on one. `writes` counts what
+  // was written on it.
+  const element = () => {
+    const style = new Map()
+    const el = {
+      writes: 0,
+      values: style,
+      style: {
+        getPropertyValue: name => style.get(name) ?? "",
+        setProperty: (name, value) => (el.writes++, style.set(name, value)),
+        removeProperty: name => style.delete(name),
+      },
+    }
+    return el
+  }
+  // The page (#app) and its header, which take the measurements.
+  const page = () => {
+    const app = element()
+    app.header = element()
+    app.querySelectorAll = selector => (selector === ":scope > header" ? [app.header] : [])
+    return app
+  }
+  const app = page()
+  const style = app.values
 
   const win = {
     ...target(),
@@ -143,6 +166,8 @@ function browser({fills = true, touch = true, height = 664} = {}) {
     scrollY: 0,
     scrolls: [],
     fills,
+    app,
+    page,
     style,
     classes,
     visualViewport: {...target(), width: 390, height, offsetTop: 0, scale: 1},
@@ -163,12 +188,15 @@ function browser({fills = true, touch = true, height = 664} = {}) {
     activeElement: null,
     documentElement: {
       clientHeight: height,
-      classList: {add: name => classes.add(name), remove: name => classes.delete(name)},
-      style: {
-        setProperty: (name, value) => style.set(name, value),
-        removeProperty: name => style.delete(name),
+      classList: {
+        add: name => classes.add(name),
+        remove: name => classes.delete(name),
+        contains: name => classes.has(name),
       },
+      // Nothing is written on <html>: a write there would throw.
+      style: {},
     },
+    getElementById: id => (id === "app" ? win.app : null),
     querySelector: selector => (selector === ".app-fill" && win.fills ? {} : null),
   }
   // Runs every timer that is waiting, as the passing of time would.
@@ -216,6 +244,72 @@ test("the dashboard shrinks when the keyboard opens and grows back when it close
   win.visualViewport.height = 664
   win.wait()
   assert.equal(win.style.size, 0)
+  assert.equal(win.classes.size, 0)
+})
+
+test("the measurements go on the page and its header, and are written once", () => {
+  const win = browser()
+  const kept = []
+  watchViewport(win, {keep: element => kept.push(element)})
+  win.focus(field())
+  win.visualViewport.height = 328
+  win.visualViewport.fire("resize")
+  const {app} = win
+  assert.equal(app.header.values.get("--viewport-offset-top"), "0px")
+  assert.equal(app.header.values.get("--viewport-height"), "328px")
+  // LiveView is told of each of the two, once.
+  assert.deepEqual(kept, [app, app.header])
+  assert.equal(app.writes, 3)
+
+  // Every later look that finds the keyboard as it was writes nothing.
+  win.wait()
+  win.visualViewport.fire("scroll")
+  assert.equal(app.writes, 3)
+  assert.equal(app.header.writes, 3)
+  assert.deepEqual(kept, [app, app.header])
+
+  win.visualViewport.height = 300
+  win.visualViewport.fire("resize")
+  assert.equal(app.values.get("--viewport-height"), "300px")
+  assert.equal(app.values.get("--keyboard-inset"), "364px")
+  assert.equal(app.writes, 5)
+})
+
+test("a page drawn afresh while the keyboard is open takes the measurements", () => {
+  const win = browser()
+  const kept = []
+  watchViewport(win, {keep: element => kept.push(element)})
+  win.focus(field())
+  win.visualViewport.height = 328
+  win.visualViewport.fire("resize")
+  const old = win.app
+
+  // A live navigation: another page, with another #app.
+  win.app = win.page()
+  win.fire("phx:page-loading-stop")
+  assert.equal(win.app.values.get("--viewport-height"), "328px")
+  assert.equal(win.app.header.values.get("--keyboard-inset"), "336px")
+  assert.deepEqual(kept, [old, old.header, win.app, win.app.header])
+
+  win.blur()
+  win.visualViewport.height = 664
+  win.wait()
+  assert.equal(win.app.values.size, 0)
+  assert.equal(win.app.header.values.size, 0)
+  assert.equal(win.classes.size, 0)
+})
+
+test("a page with no #app only gets the class", () => {
+  const win = browser()
+  win.app = null
+  watchViewport(win)
+  win.focus(field())
+  win.visualViewport.height = 328
+  win.visualViewport.fire("resize")
+  assert.ok(win.classes.has("keyboard-open"))
+  win.blur()
+  win.visualViewport.height = 664
+  win.wait()
   assert.equal(win.classes.size, 0)
 })
 

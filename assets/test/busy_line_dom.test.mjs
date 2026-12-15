@@ -4,12 +4,14 @@
 // room and back down after it. The page has the app's own style sheet,
 // read as it is (the browser passes over Tailwind's own at-rules), the
 // `Underlay` hook on the lower stack and `ScrollBottom` on the list, and
-// stands in for LiveView by changing the line's `data-shown`.
+// stands in for LiveView by changing the line's `data-shown` and, as the
+// server does beside it, the list's `data-float-shown`.
 //
 // It needs playwright-core in dev/screenshots/node_modules (run.sh there
 // installs it, or `npm install --prefix dev/screenshots`) and a Chromium:
 // CHROMIUM_PATH, or the newest in ~/.cache/ms-playwright. Without either
-// it is skipped, saying why.
+// it is skipped, saying why. DOM_TEST_BROWSER=webkit runs it in
+// Playwright's WebKit, the engine of every browser on an iPhone.
 import {test} from "node:test"
 import assert from "node:assert/strict"
 import {existsSync, readdirSync, readFileSync} from "node:fs"
@@ -34,10 +36,11 @@ function chromiumPath() {
   )
 }
 
+const engine = process.env.DOM_TEST_BROWSER === "webkit" ? "webkit" : "chromium"
 const chrome = chromiumPath()
 const skip = !existsSync(driver)
   ? "playwright-core is not installed in dev/screenshots"
-  : !chrome
+  : engine === "chromium" && !chrome
     ? "no Chromium found; set CHROMIUM_PATH"
     : false
 
@@ -64,7 +67,7 @@ const PAGE = `<!doctype html>
   <div id="messages" class="under-scroll" data-motion="on" data-jump="messages-jump" data-filter="all">
     <div id="messages-empty" data-motion-skip>Nothing yet.</div>
   </div>
-  <div id="conversation-bottom" class="under-bottom" data-underlay="--conversation-bottom">
+  <div id="conversation-bottom" class="under-bottom" data-underlay="--under-bottom">
     <div id="messages-jump" class="h-0"><button data-label="Go to the latest message"><span data-count hidden></span></button></div>
     <div id="coordinator-busy" class="under-float" data-underlay-float data-shown="false">Working</div>
     <div id="box">Message Joseph</div>
@@ -85,13 +88,16 @@ const PAGE = `<!doctype html>
       el.textContent = "message " + i
       list.appendChild(el)
     }
-    line.dataset.shown = String(shown)
+    window.show(shown)
     window.scroll = Object.assign(Object.create(ScrollBottom), {el: list})
     window.scroll.mounted()
     window.underlay = Object.assign(Object.create(Underlay), {el: document.getElementById("conversation-bottom")})
     window.underlay.mounted()
   }
-  window.show = shown => (line.dataset.shown = String(shown))
+  window.show = shown => {
+    line.dataset.shown = String(shown)
+    list.dataset.floatShown = String(shown)
+  }
   window.moving = () =>
     document
       .getAnimations()
@@ -118,8 +124,8 @@ const steady = (values, direction) =>
   values.every((value, i) => i === 0 || direction * (value - values[i - 1]) >= 0)
 
 test("the Working line in a browser", {skip}, async t => {
-  const {chromium} = await import(pathToFileURL(driver).href)
-  const browser = await chromium.launch({executablePath: chrome})
+  const {chromium, webkit} = await import(pathToFileURL(driver).href)
+  const browser = engine === "webkit" ? await webkit.launch() : await chromium.launch({executablePath: chrome})
   t.after(() => browser.close())
   const page = await browser.newPage()
   page.setDefaultTimeout(5_000)
@@ -203,6 +209,77 @@ test("the Working line in a browser", {skip}, async t => {
     assert.equal(await gap(), 0)
     assert.equal(await padding(), busy - ROOM)
     assert.equal(await top(), before - ROOM)
+  })
+
+  await t.test("the room slides with the messages' timings, in for the way in and out for the way out", async () => {
+    const timing = () =>
+      page.evaluate(() => {
+        const style = getComputedStyle(document.getElementById("messages"))
+        return [style.transitionProperty, style.transitionDuration, style.transitionTimingFunction]
+      })
+    await fresh({shown: true})
+    assert.deepEqual(await timing(), ["--under-float-room", "0.24s", "cubic-bezier(0.2, 0, 0, 1)"])
+    await show(false)
+    assert.deepEqual(await timing(), ["--under-float-room", "0.22s", "cubic-bezier(0.4, 0, 0.2, 1)"])
+    const running = await page.evaluate(() =>
+      document.getAnimations().filter(run => run.transitionProperty === "--under-float-room").map(run => run.effect.getTiming().duration),
+    )
+    assert.deepEqual(running, [220])
+    await settle()
+    await show(true)
+    const back = await page.evaluate(() =>
+      document.getAnimations().filter(run => run.transitionProperty === "--under-float-room").map(run => run.effect.getTiming().duration),
+    )
+    assert.deepEqual(back, [240])
+  })
+
+  await t.test("the sizes are written on the list and the stack, and nothing on the page above them", async () => {
+    await fresh({shown: true})
+    const found = await page.evaluate(() => {
+      const names = el => Array.from(el.style).sort()
+      return {
+        root: names(document.documentElement),
+        box: names(document.getElementById("conversation")),
+        list: names(document.getElementById("messages")),
+        stack: names(document.getElementById("conversation-bottom")),
+        room: document.getElementById("messages").style.getPropertyValue("--under-bottom-float"),
+        // A message does not take the list's own properties.
+        handedDown: getComputedStyle(document.getElementById("m0")).getPropertyValue("--under-bottom"),
+        marks: document.querySelectorAll("[data-underlay-settling]").length,
+      }
+    })
+    assert.deepEqual(found, {
+      root: [],
+      box: [],
+      list: ["--under-bottom", "--under-bottom-float"],
+      stack: ["--under-bottom-edge", "--under-bottom-radius"],
+      room: `${ROOM}px`,
+      handedDown: "",
+      marks: 0,
+    })
+  })
+
+  await t.test("a size that changes is written once, and a look that finds nothing new writes nothing", async () => {
+    await fresh()
+    const writes = await page.evaluate(async () => {
+      const list = document.getElementById("messages")
+      let count = 0
+      const set = list.style.setProperty.bind(list.style)
+      list.style.setProperty = (...args) => (count++, set(...args))
+      const events = []
+      window.addEventListener("joseph:underlay", () => events.push(count))
+      const frame = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+      window.underlay.updated()
+      await frame()
+      const idle = [count, events.length]
+      document.getElementById("box").style.height = "90px"
+      await frame()
+      return {idle, grown: [count, events.length], bottom: list.style.getPropertyValue("--under-bottom")}
+    })
+    assert.deepEqual(writes.idle, [0, 0])
+    // Only the stack's height changed, and the lists were told once.
+    assert.deepEqual(writes.grown, [1, 1])
+    assert.equal(writes.bottom, "106px")
   })
 
   await t.test("a reader scrolled back is left where they are", async () => {

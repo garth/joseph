@@ -31,6 +31,8 @@ defmodule Joseph.Application do
       # that writes to the vault.
       Joseph.Vault.Queue,
       JosephWeb.Presence,
+      # The HTML of the messages rendered so far, before any page is drawn.
+      JosephWeb.Markdown.Cache,
       # Restarts the editor when a device is logged out, and keeps it shut
       # until it has restarted.
       Joseph.Editor.Guard,

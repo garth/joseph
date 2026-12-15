@@ -6,9 +6,9 @@
 // the header off the screen. Neither `dvh` nor the viewport meta tag
 // changes that there, so this script is the only thing that can.
 //
-// While a keyboard is open the script puts on <html>:
+// While a keyboard is open the script puts the class `keyboard-open` on
+// <html>, and on the page (#app) and its header:
 //
-//   the class `keyboard-open`
 //   --viewport-height      the height left above the keyboard
 //   --keyboard-inset       how much shorter that is than the full height
 //   --viewport-offset-top  how far the browser has moved the visual
@@ -19,6 +19,15 @@
 // Any other page (a session) keeps scrolling as a document: its header
 // follows the visual viewport, and the field with the focus is brought
 // above the keyboard.
+//
+// The three are on the two elements that use them and not on <html>: a
+// custom property is inherited, so one written there made the browser
+// work out the style of everything on the page again, every message of a
+// long conversation included, each time the keyboard came or went.
+// app.css registers them as not inherited, so they stop where they are
+// written. LiveView takes away a style it did not render when it next
+// draws an element, so `keep` (app.js) has it leave these two alone, and
+// each look writes them again on a page that has just been drawn.
 //
 // How a keyboard is told from anything else is in `step` below.
 
@@ -106,7 +115,11 @@ export function revealBy(bottom, keyboard, margin = 8) {
   return Math.max(0, Math.round(bottom + margin - (keyboard.offsetTop + keyboard.height)))
 }
 
-export function watchViewport(win = window) {
+const PROPERTIES = ["--viewport-height", "--keyboard-inset", "--viewport-offset-top"]
+
+// `keep` is told of each element the script writes on, once, so that
+// LiveView can be made to leave its style alone.
+export function watchViewport(win = window, {keep = () => {}} = {}) {
   const viewport = win.visualViewport
   if (!viewport) return
 
@@ -116,6 +129,31 @@ export function watchViewport(win = window) {
 
   let state = initialState()
   let open = false
+  // The elements that carry the measurements now.
+  let written = new Set()
+  const kept = new WeakSet()
+
+  // The page and its header, which are the two that use the measurements.
+  const targets = () => {
+    const app = doc.getElementById("app")
+    return app ? [app, ...app.querySelectorAll(":scope > header")] : []
+  }
+
+  // Writes the measurements where they are not there already, so a look
+  // that finds nothing changed writes nothing.
+  const write = values => {
+    const now = new Set(targets())
+    for (const element of now) {
+      if (!kept.has(element)) {
+        kept.add(element)
+        keep(element)
+      }
+      for (const [name, value] of values) {
+        if (element.style.getPropertyValue(name) !== value) element.style.setProperty(name, value)
+      }
+    }
+    written = now
+  }
   // What was last brought above the keyboard, and at which height.
   let revealed = null
 
@@ -131,9 +169,10 @@ export function watchViewport(win = window) {
 
   const close = () => {
     root.classList.remove("keyboard-open")
-    for (const name of ["--viewport-height", "--keyboard-inset", "--viewport-offset-top"]) {
-      root.style.removeProperty(name)
+    for (const element of new Set([...written, ...targets()])) {
+      for (const name of PROPERTIES) element.style.removeProperty(name)
     }
+    written = new Set()
   }
 
   // On a page that scrolls as a document, the field in focus goes above
@@ -176,10 +215,12 @@ export function watchViewport(win = window) {
       offsetTop = Math.max(0, Math.round(viewport.offsetTop))
     }
 
-    root.classList.add("keyboard-open")
-    root.style.setProperty("--viewport-height", `${keyboard.height}px`)
-    root.style.setProperty("--keyboard-inset", `${keyboard.inset}px`)
-    root.style.setProperty("--viewport-offset-top", `${offsetTop}px`)
+    if (!root.classList.contains("keyboard-open")) root.classList.add("keyboard-open")
+    write([
+      ["--viewport-height", `${keyboard.height}px`],
+      ["--keyboard-inset", `${keyboard.inset}px`],
+      ["--viewport-offset-top", `${offsetTop}px`],
+    ])
 
     if (!fills) reveal({...keyboard, offsetTop})
   }

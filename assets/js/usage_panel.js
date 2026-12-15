@@ -6,9 +6,9 @@
 // title when it opens, and gives the focus back to the button when it
 // closes, unless the user has put the focus somewhere else meanwhile.
 //
-// The place is written to <html> as --usage-top and --usage-right, not
-// to the panel, because LiveView takes away a style it did not render
-// when it next draws the panel.
+// The place is written on the panel as --usage-top and --usage-right.
+// LiveView takes away a style it did not render when it next draws an
+// element, so the hook has it leave the panel's style alone.
 //
 // Back in the Android app and a phone browser's back gesture close it
 // (viewers.js).
@@ -43,9 +43,13 @@ export const UsagePanel = {
         width: root.clientWidth,
         gutter: gutterOf(root),
       })
-      root.style.setProperty("--usage-top", `${top}px`)
-      root.style.setProperty("--usage-right", `${right}px`)
+      // On the panel itself: a custom property on <html> is handed down
+      // to every element of the page.
+      this.el.style.setProperty("--usage-top", `${top}px`)
+      this.el.style.setProperty("--usage-right", `${right}px`)
     }
+    // LiveView leaves the panel's style as the hook left it.
+    this.js().ignoreAttributes(this.el, ["style"])
     this.place()
     window.addEventListener("resize", this.place)
     document.getElementById("usage-title")?.focus({preventScroll: true})
