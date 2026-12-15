@@ -10,7 +10,10 @@
 // followReply is the click on the quote at the top of a sent reply. The
 // quote is a link to the message on the History page; when the message is
 // on this page already, the page scrolls to it instead and marks it for a
-// moment.
+// moment. The dashboard draws its conversation a page at a time, so the
+// message may be one it has not loaded: the quote then asks the list it is
+// in (`joseph:show-message`, which ScrollBottom in hooks.js takes) to load
+// back to it, and only a list that cannot leaves the click to the link.
 
 // Whether an Escape keydown cancels the reply. `active` is the element
 // with the focus and `form` the message form.
@@ -42,12 +45,8 @@ const ownClick = event =>
   event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey ||
   event.shiftKey || event.altKey
 
-export const followReply = event => {
-  const link = event.target instanceof Element && event.target.closest("a[data-reply-to]")
-  if (!link || ownClick(event)) return
-  const target = document.getElementById(link.dataset.replyTo)
-  if (!target) return
-  event.preventDefault()
+// Scrolls to a message on the page and marks it for a moment.
+export const reveal = target => {
   const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches
   target.scrollIntoView({block: "center", behavior: reduce ? "auto" : "smooth"})
   // The message takes the focus, so a screen reader goes on from there.
@@ -56,4 +55,32 @@ export const followReply = event => {
   target.dataset.replyFlash = "true"
   clearTimeout(target.replyFlash)
   target.replyFlash = setTimeout(() => delete target.dataset.replyFlash, 1600)
+}
+
+// The number of the message an element id names (`messages-412`), or null.
+export const messageSeq = id => {
+  const found = /^messages-(\d+)$/.exec(id || "")
+  return found ? Number(found[1]) : null
+}
+
+export const followReply = event => {
+  const link = event.target instanceof Element && event.target.closest("a[data-reply-to]")
+  if (!link || ownClick(event)) return
+  const id = link.dataset.replyTo
+  const target = document.getElementById(id)
+  if (target) {
+    event.preventDefault()
+    reveal(target)
+    return
+  }
+  // Not on the page. A list that can load the message says so by
+  // cancelling the event, and the link is then not followed.
+  const seq = messageSeq(id)
+  if (seq === null) return
+  const ask = new CustomEvent("joseph:show-message", {
+    bubbles: true,
+    cancelable: true,
+    detail: {id, seq, href: link.href},
+  })
+  if (!link.dispatchEvent(ask)) event.preventDefault()
 }

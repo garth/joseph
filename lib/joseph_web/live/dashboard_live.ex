@@ -29,6 +29,15 @@ defmodule JosephWeb.DashboardLive do
   to the task's session page. Every link that changes the page, the
   archived tasks, the search or the filter is made by `tasks_path/4` and
   keeps the other three.
+
+  The conversation is drawn a page at a time: the latest hundred messages
+  of what the filter shows, and a hundred more above them each time the
+  reader nears the first of them or presses the line at the head of the
+  list. `shown_ids` holds the number of every message the filter shows and
+  `loaded_from` the number of the first one on the page, so every message
+  from there on is on the page and none before it is. A reply's quote that
+  leads to a message before the page loads the messages back to it
+  (`show_message`).
   """
 
   use JosephWeb, :live_view
@@ -54,6 +63,17 @@ defmodule JosephWeb.DashboardLive do
   @group_names Map.new(Sessions.groups(), &{Atom.to_string(&1), &1})
   @collapsed_by_default MapSet.new([:archived])
 
+  # The messages drawn at first, and the messages each step back adds
+  # above them.
+  @page_size 100
+  # The messages loaded before one that a reply's quote leads to, so that
+  # it does not stand at the very head of the list.
+  @lead_in 5
+  # The line at the head of the list that loads earlier messages. It is an
+  # item of the stream, so that it can be put first again when messages are
+  # added above it and taken away with the last of them.
+  @earlier %{id: "earlier", who: :earlier}
+
   @impl true
   def mount(_params, _session, socket) do
     if connected?(socket), do: Sessions.subscribe_all()
@@ -77,6 +97,8 @@ defmodule JosephWeb.DashboardLive do
       |> assign(:card_topics, %{})
       |> assign(:unseen, %{})
       |> assign(:shown_ids, MapSet.new())
+      |> assign(:loaded_from, nil)
+      |> assign(:earlier?, false)
       |> assign(:pinned, MapSet.new())
       |> assign(:hidden_count, 0)
       |> assign(:filter_status, "")
@@ -90,7 +112,7 @@ defmodule JosephWeb.DashboardLive do
       |> stream_configure(:tasks, dom_id: &task_dom_id/1)
       |> stream(:messages, [])
       # The messages are read in handle_params, which knows the filter.
-      |> load_coordinator(false)
+      |> load_coordinator(:keep)
       |> load_permissions()
       |> load_drafts()
       |> AttachmentUploads.init()
@@ -441,6 +463,7 @@ defmodule JosephWeb.DashboardLive do
             data-jump="messages-jump"
             data-filter={view_key(assigns)}
             data-float-shown={@coordinator && busy_shown(@coordinator)}
+            data-earlier={to_string(@earlier?)}
             aria-label={messages_label(view(assigns))}
             tabindex="-1"
             class="under-scroll -mx-2 space-y-3.5 overflow-y-auto px-2 outline-none"
@@ -501,19 +524,34 @@ defmodule JosephWeb.DashboardLive do
                   </div>
               <% end %>
             </div>
+            <%!-- The first item is the line that loads earlier messages,
+            while there are any (`@earlier`). ScrollBottom presses it as the
+            reader nears it, and passes it over as it does the empty line
+            (`data-motion-skip`). --%>
             <div
               :for={{id, message} <- @streams.messages}
               id={id}
               data-own={message.who == :user}
+              data-motion-skip={message.who == :earlier}
               class={[
                 "flex",
                 message.who == :user && "justify-end",
-                message.who == :marker && "justify-center"
+                message.who in [:marker, :earlier] && "justify-center"
               ]}
             >
+              <button
+                :if={message.who == :earlier}
+                type="button"
+                id={"#{id}-button"}
+                phx-click="earlier"
+                phx-value-by="button"
+                class="glass-btn min-h-10 gap-1.5 text-xs"
+              >
+                <.icon name="hero-arrow-up-mini" class="size-4" /> Earlier messages
+              </button>
               <.marker :if={message.who == :marker} id={id} message={message} />
               <.bubble
-                :if={message.who != :marker}
+                :if={message.who not in [:marker, :earlier]}
                 id={id}
                 message={message}
                 reply={@coordinator != nil}
@@ -1814,6 +1852,39 @@ defmodule JosephWeb.DashboardLive do
   def handle_event("cancel_reply", _params, socket),
     do: {:noreply, assign(socket, :reply_to, nil)}
 
+  # The page of messages before the first on the page: the line at the
+  # head of the list, pressed by the reader or by ScrollBottom as the
+  # reader nears it. A press of the reader's own is told to a screen
+  # reader, which a scroll is not, since it would speak again and again.
+  def handle_event("earlier", params, socket) do
+    socket = load_earlier(socket, &Enum.split(&1, @page_size))
+
+    socket =
+      if params["by"] == "button",
+        do: assign(socket, :filter_status, earlier_status(socket.assigns)),
+        else: socket
+
+    {:noreply, socket}
+  end
+
+  # A reply's quote leads to a message that is not on the page
+  # (`assets/js/reply.js`). If the filter shows it, the messages back to it
+  # are loaded, with a few before it. The page is told either way, and
+  # goes to the message or, when it is not to be had here, follows the
+  # quote's link to the History page.
+  def handle_event("show_message", %{"seq" => seq}, socket) when is_integer(seq) do
+    shown? = MapSet.member?(socket.assigns.shown_ids, seq)
+
+    socket =
+      if shown? and not on_page?(socket.assigns, seq),
+        do: load_earlier(socket, &lead_to(&1, seq)),
+        else: socket
+
+    {:noreply, push_event(socket, "messages:show", %{seq: seq, shown: shown?})}
+  end
+
+  def handle_event("show_message", _params, socket), do: {:noreply, socket}
+
   # The buttons on a finished or archived task's card. The card is put
   # right here, with what the session broadcasts doing the same again
   # later, so that the focus can move once the page shows the change. A
@@ -2005,7 +2076,7 @@ defmodule JosephWeb.DashboardLive do
         else: socket
 
     if event.type in ["status_changed", "settings_in_use"],
-      do: load_coordinator(socket, false),
+      do: load_coordinator(socket, :keep),
       else: socket
   end
 
@@ -2062,7 +2133,7 @@ defmodule JosephWeb.DashboardLive do
           assign(socket, :topic, %{id: new_id, name: name, colour: current.colour})
       end
 
-    socket = load_coordinator(socket)
+    socket = load_coordinator(socket, :same)
 
     if current != nil and current.id == topic.id do
       socket
@@ -2077,7 +2148,7 @@ defmodule JosephWeb.DashboardLive do
 
   # Outside a topic view a rename or a merge changes the names above
   # Joseph's messages, and a merge the colour of the messages it moves.
-  defp renamed(socket, %{type: "topic_renamed"}), do: load_coordinator(socket)
+  defp renamed(socket, %{type: "topic_renamed"}), do: load_coordinator(socket, :same)
   defp renamed(socket, _event), do: socket
 
   # A reaction changes a message that is already in the conversation, so
@@ -2157,38 +2228,136 @@ defmodule JosephWeb.DashboardLive do
   # stands: in its place if it was shown and still is, taken out if the
   # filter no longer shows it, and put in if it now does. One that comes
   # into a filtered view before the last message shown has its place in
-  # the middle, which a stream cannot give it, so the conversation is read
-  # again.
+  # the middle, which a stream cannot give it, so the page is read again
+  # from where it begins.
+  #
+  # A message from before the page is not drawn at all: a stream would put
+  # it at the end. Only what is counted changes, and the message is drawn
+  # as it then stands when the reader goes back to it.
   defp redraw(socket, message) do
     socket = assign(socket, :message_motion, true)
     view = view(socket.assigns)
     shown_ids = socket.assigns.shown_ids
     now? = shown?(message, view, socket.assigns.pinned)
     before? = MapSet.member?(shown_ids, message.id)
+    on_page? = on_page?(socket.assigns, message.id)
     socket = update(socket, :unseen, &refiled_unseen(&1, message, now?))
 
     cond do
-      now? and before? ->
+      now? and before? and on_page? ->
         stream_insert(socket, :messages, for_view(message, view))
+
+      now? and before? ->
+        socket
 
       now? and Enum.all?(shown_ids, &(&1 < message.id)) ->
         socket
         |> stream_insert(:messages, for_view(message, view))
-        |> update(:shown_ids, &MapSet.put(&1, message.id))
-        |> update(:shown_count_messages, &(&1 + 1))
+        |> shown(message.id)
+
+      now? and on_page? ->
+        load_coordinator(socket, :same)
 
       now? ->
-        load_coordinator(socket)
+        socket |> shown(message.id) |> head_line()
 
       before? ->
+        socket =
+          if on_page?, do: stream_delete(socket, :messages, message), else: socket
+
         socket
-        |> stream_delete(:messages, message)
         |> update(:shown_ids, &MapSet.delete(&1, message.id))
         |> update(:shown_count_messages, &max(&1 - 1, 0))
+        |> head_line()
 
       true ->
         socket
     end
+  end
+
+  # A message the filter now shows is counted. The first one of all is
+  # where the page begins.
+  defp shown(socket, id) do
+    socket
+    |> update(:shown_ids, &MapSet.put(&1, id))
+    |> update(:shown_count_messages, &(&1 + 1))
+    |> update(:loaded_from, &(&1 || id))
+  end
+
+  # Whether message `id` is on the page, if the filter shows it: the page
+  # holds every shown message from `loaded_from` on.
+  defp on_page?(%{loaded_from: from}, id), do: is_integer(from) and id >= from
+
+  # Puts the line that loads earlier messages at the head of the list
+  # while the filter shows messages before the page, and takes it away
+  # when it shows none. `first?` puts it first again, after messages were
+  # added above it: it is taken out and put in afresh, since a stream
+  # leaves an item that is on the page where it is whatever place it is
+  # inserted at.
+  defp head_line(socket, first? \\ false) do
+    %{shown_ids: shown_ids, loaded_from: from, earlier?: was?} = socket.assigns
+    now? = is_integer(from) and Enum.any?(shown_ids, &(&1 < from))
+
+    cond do
+      now? and was? and first? ->
+        socket |> stream_delete(:messages, @earlier) |> stream_insert(:messages, @earlier, at: 0)
+
+      now? and not was? ->
+        socket |> assign(:earlier?, true) |> stream_insert(:messages, @earlier, at: 0)
+
+      was? and not now? ->
+        socket |> assign(:earlier?, false) |> stream_delete(:messages, @earlier)
+
+      true ->
+        socket
+    end
+  end
+
+  # Adds messages above the first on the page: those `take` picks from
+  # the numbers of the shown messages before it, which it is given newest
+  # first and splits in two. The browser keeps the reader where they are
+  # (ScrollBottom), and nothing moves as it does for a new message.
+  defp load_earlier(
+         %{assigns: %{coordinator: %Session{id: id}, loaded_from: from}} = socket,
+         take
+       )
+       when is_integer(from) do
+    {seqs, _left} =
+      socket.assigns.shown_ids |> Enum.filter(&(&1 < from)) |> Enum.sort(:desc) |> take.()
+
+    if seqs == [] do
+      head_line(socket)
+    else
+      view = view(socket.assigns)
+      reactions = Joseph.History.reactions_for(id, seqs)
+      topics = Topics.of_messages(id, seqs)
+
+      # Newest first: each goes in above the one before it.
+      messages =
+        for event <- Sessions.events_at(id, seqs),
+            message = message(event, reactions),
+            do: message |> enrich(event, topics) |> for_view(view)
+
+      socket
+      |> assign(:message_motion, false)
+      |> assign(:loaded_from, Enum.min(seqs))
+      |> stream(:messages, messages, at: 0)
+      |> head_line(true)
+    end
+  end
+
+  defp load_earlier(socket, _take), do: socket
+
+  # The messages back to number `seq`, and a few before it.
+  defp lead_to(seqs, seq) do
+    {back, before} = Enum.split_while(seqs, &(&1 >= seq))
+    {lead, left} = Enum.split(before, @lead_in)
+    {back ++ lead, left}
+  end
+
+  defp earlier_status(%{shown_ids: shown_ids, loaded_from: from}) do
+    on_page = Enum.count(shown_ids, &(is_integer(from) and &1 >= from))
+    "Showing the latest #{on_page} of #{messages_count(MapSet.size(shown_ids))}."
   end
 
   # A new message: shown if the filter lets it through, and otherwise
@@ -2207,8 +2376,7 @@ defmodule JosephWeb.DashboardLive do
     if shown?(message, view, socket.assigns.pinned) do
       socket
       |> stream_insert(:messages, for_view(message, view))
-      |> update(:shown_ids, &MapSet.put(&1, message.id))
-      |> update(:shown_count_messages, &(&1 + 1))
+      |> shown(message.id)
     else
       socket = update(socket, :hidden_count, &(&1 + 1))
 
@@ -2639,31 +2807,32 @@ defmodule JosephWeb.DashboardLive do
     |> JS.pop_focus()
   end
 
-  # Reads Joseph's session and, unless told not to, the conversation
-  # afresh, which the browser does not animate (`data-motion` on
-  # `#messages`, which `add_message/2` and `redraw/2` turn on for a live
-  # change).
-  defp load_coordinator(socket, reset_messages? \\ true) do
+  # Reads Joseph's session and, unless `messages` is `:keep`, the
+  # conversation afresh, which the browser does not animate (`data-motion`
+  # on `#messages`, which `add_message/2` and `redraw/2` turn on for a
+  # live change). `:latest` draws the latest page of it, and `:same` every
+  # message from the first that is on the page now, so that a reader who
+  # went back stays where they are.
+  defp load_coordinator(socket, messages \\ :latest)
+
+  defp load_coordinator(socket, :keep), do: assign(socket, :coordinator, Sessions.coordinator())
+
+  defp load_coordinator(socket, messages) when messages in [:latest, :same] do
     coordinator = Sessions.coordinator()
+    socket = socket |> assign(:coordinator, coordinator) |> assign(:message_motion, false)
 
-    socket = assign(socket, :coordinator, coordinator)
-
-    socket =
-      if reset_messages?, do: assign(socket, :message_motion, false), else: socket
-
-    cond do
-      not reset_messages? ->
-        socket
-
-      coordinator == nil ->
+    case coordinator do
+      nil ->
         socket
         |> assign(:shown_count_messages, 0)
         |> assign(:shown_ids, MapSet.new())
+        |> assign(:loaded_from, nil)
+        |> assign(:earlier?, false)
         |> assign(:pinned, MapSet.new())
         |> assign(:topics, [])
         |> stream(:messages, [], reset: true)
 
-      true ->
+      %Session{} ->
         events = Sessions.list_events(coordinator.id)
         reactions = Reactions.of(events)
         filed = Topics.of_conversation(coordinator.id)
@@ -2675,15 +2844,31 @@ defmodule JosephWeb.DashboardLive do
               do: enrich(message, event, filed)
 
         pinned = for message <- all, sent_here?(message, view), into: MapSet.new(), do: message.id
-        messages = for message <- all, shown?(message, view, pinned), do: for_view(message, view)
+        shown = for message <- all, shown?(message, view, pinned), do: message
+        page = page(shown, messages == :same && socket.assigns.loaded_from)
+        earlier? = length(page) < length(shown)
+        items = for message <- page, do: for_view(message, view)
 
         socket
-        |> assign(:shown_count_messages, length(messages))
-        |> assign(:shown_ids, MapSet.new(messages, & &1.id))
+        |> assign(:shown_count_messages, length(shown))
+        |> assign(:shown_ids, MapSet.new(shown, & &1.id))
+        |> assign(:loaded_from, first_id(page))
+        |> assign(:earlier?, earlier?)
         |> assign(:pinned, pinned)
         |> load_topics()
-        |> stream(:messages, messages, reset: true)
+        |> stream(:messages, if(earlier?, do: [@earlier | items], else: items), reset: true)
     end
+  end
+
+  defp first_id([%{id: id} | _]), do: id
+  defp first_id([]), do: nil
+
+  # The messages to draw of those the filter shows: the latest page, or
+  # every message from number `from` on when that is more.
+  defp page(shown, from) do
+    latest = Enum.take(shown, -@page_size)
+    kept = if is_integer(from), do: Enum.drop_while(shown, &(&1.id < from)), else: []
+    if length(kept) > length(latest), do: kept, else: latest
   end
 
   defp load_permissions(socket) do
