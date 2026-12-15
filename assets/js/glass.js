@@ -9,11 +9,12 @@
 // creativoma/liquid-glass and Liqvued (both MIT) and @sofyan/glass (MIT);
 // this code is new.
 //
-// The filter is named in a custom property on <html>, which the element's
-// data-glass-lens gives (--app-bar-lens for the header), and a rule in
-// app.css hands it to the element as --glass-lens. It is not set on the
-// element itself, because LiveView takes away what it did not render when
-// it next draws the element.
+// The filter is named in the element's own --glass-lens, which glass.css
+// puts in its backdrop-filter. LiveView takes away what it did not render
+// when it next draws an element, so the hook has it leave the element's
+// style alone (`ignoreAttributes`). The property is not on <html>: a
+// custom property is inherited, and one written there made the browser
+// work out the style of the whole page again.
 //
 // Each lens is one more pass over the backdrop for the browser, so keep
 // it to one or two large surfaces. The header is the only one.
@@ -120,20 +121,21 @@ function ensureDefs() {
 }
 
 let next = 0
-// Which hook last took each property: on the way from one page to the
-// next, the new page's header may be there before the old one is told it
-// has gone, and the old one must then leave the property alone.
-const owners = new Map()
+// Which hook last gave each element its lens: on the way from one page to
+// the next, LiveView may keep the header's element for the new page, whose
+// hook is there before the old one is told it has gone, and the old one
+// must then leave the lens alone.
+const owners = new WeakMap()
 
-// The lens of one element. `data-glass-lens` names the custom property
-// that carries the filter; `data-glass-bezel` and `data-glass-strength`
+// The lens of one element. `data-glass-bezel` and `data-glass-strength`
 // tune it.
 export const GlassRefract = {
   mounted() {
-    this.property = this.el.dataset.glassLens
-    if (!this.property || !wantsRefraction()) return
-    document.documentElement.setAttribute("data-glass-refraction", "")
-    owners.set(this.property, this)
+    if (!wantsRefraction()) return
+    const root = document.documentElement
+    if (!root.hasAttribute("data-glass-refraction")) root.setAttribute("data-glass-refraction", "")
+    owners.set(this.el, this)
+    this.js().ignoreAttributes(this.el, ["style"])
     this.id = `glass-lens-${next++}`
     this.size = ""
     // Redraw the map when the element changes size, at most once a frame.
@@ -151,9 +153,9 @@ export const GlassRefract = {
     this.observer.disconnect()
     cancelAnimationFrame(this.frame)
     document.getElementById(this.id)?.remove()
-    if (owners.get(this.property) !== this) return
-    owners.delete(this.property)
-    document.documentElement.style.removeProperty(this.property)
+    if (owners.get(this.el) !== this) return
+    owners.delete(this.el)
+    this.el.style.removeProperty("--glass-lens")
   },
   draw() {
     const box = this.el.getBoundingClientRect()
@@ -195,6 +197,6 @@ export const GlassRefract = {
     // A negative scale samples from inside the edge, which magnifies the
     // rim a little, as a convex edge does.
     filter.querySelector("feDisplacementMap").setAttribute("scale", -strength)
-    document.documentElement.style.setProperty(this.property, `url(#${this.id})`)
+    this.el.style.setProperty("--glass-lens", `url(#${this.id})`)
   },
 }

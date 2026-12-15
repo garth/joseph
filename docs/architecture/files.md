@@ -19,6 +19,10 @@ Workers' instructions give the folder and address outright.
 
 ### Files in the conversation, and the image viewer
 
+A message's Markdown is rendered once: `JosephWeb.Markdown.to_html/1` keeps the HTML in `JosephWeb.Markdown.Cache`, an ETS table under a hash of the text, of the app's own host (which decides what a link to a task's file becomes) and of the renderer as compiled, so nothing ever has to be invalidated.
+It holds 32 MB of HTML at most and then drops what was read longest ago; a render that failed or ran out of time is not kept, and nor is `document/2`'s, which depends on where the document is.
+A page is drawn twice for each visit, once for the HTTP reply and again when its LiveView connects, and without the cache a conversation of 900 messages cost the server half a second of Markdown each time.
+
 In the conversation, `JosephWeb.Markdown` shows a picture from a files area in place, a Markdown document as a link to the document viewer, another page or document as a new-tab link and anything else as a download; pictures from any other address are not loaded.
 A click on a picture opens it full screen in the same window: the `image_viewer` component in `JosephWeb.JosephComponents` is a native modal `<dialog>` that the `ImageViewer` hook opens and closes in the browser.
 A link to a picture in a files area (`a.file-view`) opens in the same viewer, and the viewer steps through the pictures and picture links of one message.

@@ -2,21 +2,32 @@
 // by as much and scroll under it (the "scrolling under the glass" rules
 // in app.css).
 //
-// The element names a custom property in data-underlay, such as
-// --conversation-bottom for the message box and what floats with it. The
-// hook keeps that property on <html> at the element's height in pixels,
-// as the element grows and shrinks: the message box as lines are typed,
-// the strip above the conversation when a filter is on. When the element
+// The element names a custom property in data-underlay: --under-top for
+// a stack over the head of a list (.under-top), --under-bottom for one
+// over its end (.under-bottom, the message box and what floats with it).
+// The hook keeps that property at the element's height in pixels, as the
+// element grows and shrinks: the message box as lines are typed, the
+// strip above the conversation when a filter is on. When the element
 // goes, so does the property, and the style sheet's own value applies.
 //
-// The property is on <html> and not on the list, because LiveView takes
-// away what it did not render when it next draws an element.
+// The property is written on the elements that use it and on nothing
+// above them: a stack's height on the list beside it (the .under-scroll
+// of the same .under box), and anything else's (the requests for a
+// decision, --permissions-space) on the elements its data-underlay-for
+// selects. A custom property is inherited, so one written on <html>, or
+// on the box, made the browser work out the style of every message again
+// each time a size changed. app.css registers these as not inherited, so
+// one written on the list stops at the list.
+//
+// LiveView takes away what it did not render when it next draws an
+// element, so the hook has it leave the style of these elements alone
+// (`ignoreAttributes`).
 //
 // A stack also has an edge: the bar nearest the open part of the list
 // (the last one in an upper stack, the first in a lower one). The frost
 // behind the stack takes that bar's rounded outline where it meets the
-// open part, so the hook writes the bar's height and corner radius as
-// `<property>-edge` and `<property>-edge-radius`.
+// open part, so the hook writes the bar's height and corner radius on the
+// stack itself, as `<property>-edge` and `<property>-radius`.
 //
 // Something marked data-underlay-float (the "Working" line over the
 // message box) floats outside the stack, over the list. It is no part of
@@ -27,6 +38,10 @@
 // not slide the stack's own height (the message box as lines are typed).
 // A float marked data-shown="false" is there but hidden, fading out or
 // away, and takes no room.
+//
+// Every hook on the page is measured in one go and then written in one
+// go: a write between two readings would make the browser lay the page
+// out again for the second.
 
 // The height to write for an element `height` pixels tall: whole pixels,
 // rounded up so the list is never padded by less than the glass covers.
@@ -51,103 +66,200 @@ export const floatRoom = (floats, gap) =>
 // Whether a part of a stack is a float that takes no room now.
 const hiddenFloat = el => el.hasAttribute("data-underlay-float") && el.dataset.shown === "false"
 
+// What the hook writes on elements LiveView draws, which LiveView is
+// told to leave as the hook left it.
+const SETTLING = "data-underlay-settling"
+const KEPT = ["style", SETTLING]
+const kept = new WeakSet()
+const keep = (hook, el) => {
+  if (kept.has(el)) return
+  kept.add(el)
+  // A hook that a test made by hand has no LiveView behind it.
+  if (typeof hook.js === "function") hook.js().ignoreAttributes(el, KEPT)
+}
+
 // While a page's stacks are first measured, or measured afresh after a
 // live navigation, the list's padding takes the room at once: it is not
-// a change the reader saw. The class on <html> holds app.css's slide back
-// for two frames, so the first style the list gets is the measured one.
+// a change the reader saw. The mark on the lists and their lower stacks
+// holds app.css's slide back for two frames, so the first style the list
+// gets is the measured one. It is on those elements and not on <html>,
+// where a class made the browser look at the whole page again.
 let settling = 0
-const settle = () => {
+const settle = hook => {
   const token = ++settling
-  const root = document.documentElement
-  root.classList.add("underlay-settling")
+  const marked = [...document.querySelectorAll(".under-scroll, .under-bottom")]
+  for (const el of marked) {
+    keep(hook, el)
+    el.setAttribute(SETTLING, "")
+  }
   requestAnimationFrame(() =>
     requestAnimationFrame(() => {
-      if (token === settling) root.classList.remove("underlay-settling")
+      if (token !== settling) return
+      for (const el of document.querySelectorAll(`[${SETTLING}]`)) el.removeAttribute(SETTLING)
     }),
   )
 }
 
-// Which hook last took each property. On the way from one page to the
-// next, the new page's element may be measured before the old one is told
-// it has gone, and the old one must then leave the property alone.
-const owners = new Map()
+// Which hook last wrote each property of an element. On the way from one
+// page to the next, the new page's element may be measured before the old
+// one is told it has gone, and the old one must then leave alone what the
+// two share.
+const owners = new WeakMap()
+const own = (hook, el, name) => {
+  if (!owners.has(el)) owners.set(el, new Map())
+  owners.get(el).set(name, hook)
+}
 
 // Tells the lists that the room at their ends has changed, so that one
 // that is at its end can stay there (ScrollBottom in hooks.js). The
 // padding changes no size an observer would see.
-const changed = property =>
-  window.dispatchEvent(new CustomEvent("joseph:underlay", {detail: {property}}))
+const changed = () => window.dispatchEvent(new CustomEvent("joseph:underlay"))
+
+// One observer for every hook, so that stacks that change size in the
+// same frame are measured together.
+const hooks = new WeakMap()
+const sizes =
+  typeof ResizeObserver === "function"
+    ? new ResizeObserver(entries => {
+        for (const entry of entries) {
+          const hook = hooks.get(entry.target)
+          if (hook) schedule(hook)
+        }
+      })
+    : null
+
+// The hooks to measure, once whatever asked has finished: all of them are
+// read first and written after.
+const waiting = new Set()
+let queued = false
+const schedule = hook => {
+  waiting.add(hook)
+  if (queued) return
+  queued = true
+  queueMicrotask(flush)
+}
+const flush = () => {
+  queued = false
+  const now = [...waiting].filter(hook => hook.watching && hook.el.isConnected)
+  waiting.clear()
+  const read = now.map(hook => [hook, hook.read()])
+  let room = false
+  for (const [hook, found] of read) room = hook.write(found) || room
+  if (room) changed()
+}
 
 export const Underlay = {
   mounted() {
     this.property = this.el.dataset.underlay
     if (!this.property) return
-    owners.set(this.property, this)
+    this.stack = this.el.classList.contains("under-top") || this.el.classList.contains("under-bottom")
     this.side = this.el.classList.contains("under-top") ? "top" : "bottom"
-    settle()
-    this.measure = () => {
-      const root = document.documentElement.style
-      const children = [...this.el.children]
-      // A float's height is its layout box's, which its fade's transform
-      // leaves alone.
-      const parts = children.map(child => {
-        const float = child.hasAttribute("data-underlay-float")
-        const height = float ? (hiddenFloat(child) ? 0 : child.offsetHeight) : child.getBoundingClientRect().height
-        return {height, float}
-      })
-      const gap = parseFloat(getComputedStyle(this.el).rowGap) || 0
-      const floats = parts.filter(part => part.float).map(part => part.height)
-      const i = edgeIndex(parts, this.side)
-      const corner = this.side === "top" ? "borderBottomLeftRadius" : "borderTopLeftRadius"
-      const edge = i < 0 ? "0px" : `${parts[i].height}px`
-      const radius = i < 0 ? "0px" : getComputedStyle(children[i])[corner]
-      if (edge !== this.edge || radius !== this.radius) {
-        this.edge = edge
-        this.radius = radius
-        root.setProperty(`${this.property}-edge`, edge)
-        root.setProperty(`${this.property}-edge-radius`, radius)
-      }
-      const value = measured(this.el.getBoundingClientRect().height)
-      const float = measured(floatRoom(floats, gap))
-      if (value === this.value && float === this.float) return
-      this.value = value
-      this.float = float
-      root.setProperty(this.property, value)
-      root.setProperty(`${this.property}-float`, float)
-      changed(this.property)
-    }
-    this.observer = new ResizeObserver(this.measure)
+    this.watching = true
+    this.watched = new Set()
+    this.written = new Map()
+    settle(this)
     // A part that comes or goes may leave the stack's height as it was
     // (the floating line) and still change the edge or the room, and so
     // may a float that shows or hides.
     this.parts = new MutationObserver(() => {
       this.observe()
-      this.measure()
+      schedule(this)
     })
     this.parts.observe(this.el, {childList: true, subtree: true, attributeFilter: ["data-shown"]})
     this.observe()
-    this.measure()
+    schedule(this)
   },
   // The stack and what floats beside it: the stack's own height leaves
   // the floating parts out, so they are watched one by one.
   observe() {
-    this.observer.disconnect()
-    this.observer.observe(this.el)
-    for (const child of this.el.querySelectorAll(":scope > [data-underlay-float]")) this.observer.observe(child)
+    if (!sizes) return
+    const wanted = new Set([this.el, ...this.el.querySelectorAll(":scope > [data-underlay-float]")])
+    for (const el of this.watched) {
+      if (wanted.has(el)) continue
+      sizes.unobserve(el)
+      hooks.delete(el)
+    }
+    for (const el of wanted) {
+      if (this.watched.has(el)) continue
+      hooks.set(el, this)
+      sizes.observe(el)
+    }
+    this.watched = wanted
+  },
+  // The elements that take the element's height: the list beside a
+  // stack, or whatever data-underlay-for selects.
+  targets() {
+    if (this.el.dataset.underlayFor) return [...document.querySelectorAll(this.el.dataset.underlayFor)]
+    const box = this.el.parentElement
+    return box ? [...box.querySelectorAll(":scope > .under-scroll")] : []
+  },
+  // Everything the hook needs from the page, and no write.
+  read() {
+    const value = measured(this.el.getBoundingClientRect().height)
+    if (!this.stack) return {value}
+    const children = [...this.el.children]
+    // A float's height is its layout box's, which its fade's transform
+    // leaves alone.
+    const parts = children.map(child => {
+      const float = child.hasAttribute("data-underlay-float")
+      const height = float ? (hiddenFloat(child) ? 0 : child.offsetHeight) : child.getBoundingClientRect().height
+      return {height, float}
+    })
+    const gap = parseFloat(getComputedStyle(this.el).rowGap) || 0
+    const floats = parts.filter(part => part.float).map(part => part.height)
+    const i = edgeIndex(parts, this.side)
+    const corner = this.side === "top" ? "borderBottomLeftRadius" : "borderTopLeftRadius"
+    return {
+      value,
+      float: measured(floatRoom(floats, gap)),
+      edge: i < 0 ? "0px" : `${parts[i].height}px`,
+      radius: i < 0 ? "0px" : getComputedStyle(children[i])[corner],
+    }
+  },
+  // Writes what was read, where it differs from what is there. Says
+  // whether the room a list keeps has changed.
+  write({value, float, edge, radius}) {
+    let room = false
+    for (const el of this.targets()) {
+      room = this.set(el, this.property, value) || room
+      if (this.stack) room = this.set(el, `${this.property}-float`, float) || room
+    }
+    if (this.stack) {
+      this.set(this.el, `${this.property}-edge`, edge)
+      this.set(this.el, `${this.property}-radius`, radius)
+    }
+    return room
+  },
+  set(el, name, value) {
+    own(this, el, name)
+    if (!this.written.has(el)) this.written.set(el, new Set())
+    this.written.get(el).add(name)
+    if (el.style.getPropertyValue(name) === value) return false
+    keep(this, el)
+    el.style.setProperty(name, value)
+    return true
   },
   updated() {
-    if (!this.measure) return
+    if (!this.watching) return
     this.observe()
-    this.measure()
+    schedule(this)
   },
   destroyed() {
-    if (!this.observer) return
-    this.observer.disconnect()
+    if (!this.watching) return
+    this.watching = false
     this.parts.disconnect()
-    if (owners.get(this.property) !== this) return
-    owners.delete(this.property)
-    const root = document.documentElement.style
-    for (const suffix of ["", "-float", "-edge", "-edge-radius"]) root.removeProperty(this.property + suffix)
-    changed(this.property)
+    if (sizes) for (const el of this.watched) sizes.unobserve(el)
+    for (const el of this.watched) hooks.delete(el)
+    let room = false
+    for (const [el, names] of this.written) {
+      for (const name of names) {
+        if (owners.get(el)?.get(name) !== this) continue
+        owners.get(el).delete(name)
+        if (el.style.getPropertyValue(name) === "") continue
+        el.style.removeProperty(name)
+        room = room || el !== this.el
+      }
+    }
+    if (room) changed()
   },
 }

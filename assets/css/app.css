@@ -23,8 +23,15 @@
    Make sure to look at the daisyUI changelog: https://daisyui.com/docs/changelog/ */
 @plugin "../vendor/daisyui" {
   themes: false;
-  /* daisyUI has a `glass` class of its own, which would fight glass.css's. */
-  exclude: glass;
+  /* daisyUI has a `glass` class of its own, which would fight glass.css's.
+     Its button is left out for what one of its rules costs: `.prose
+     :where(a.btn)…:not(:where([class~="not-prose"] *))` names every
+     descendant of an element by its class attribute, so Chromium worked
+     out the style of everything inside an element again whenever a class
+     on it changed: 100 ms and more for a class on the conversation or the
+     page, such as LiveView's own phx-* classes. The app's buttons are
+     glass-btn (glass.css). */
+  exclude: glass, button;
 }
 
 /* The two themes are Catppuccin (catppuccin.com): Mocha when the device is
@@ -516,12 +523,21 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
    their pager). The box (.under) is as tall as the page. The list
    (.under-scroll) fills it from edge to edge, and the two stacks
    (.under-top, .under-bottom) lie over its ends. The Underlay hook
-   measures each stack and writes its height to a custom property on
-   <html>; the box hands them on as --under-top and --under-bottom, and
-   the list is padded by as much, so its first and last items can be
-   scrolled clear of the glass and its end lands above the lower stack.
-   --under-offset is how far down the upper stack starts. Until the hook
-   has measured, the heights are guesses on the generous side.
+   measures each stack and writes its height on the list, as --under-top
+   and --under-bottom, and the list is padded by as much, so its first
+   and last items can be scrolled clear of the glass and its end lands
+   above the lower stack. --under-offset is how far down the upper stack
+   starts. Until the hook has measured, the heights are the box's guesses
+   (--under-top-guess, --under-bottom-guess), on the generous side.
+
+   What the hook writes on a list is registered below as not inherited,
+   and so is --under-offset, which the list works out for itself. A
+   custom property is otherwise handed down to everything inside, and each
+   change of a size then had the browser work out the style of every
+   message in the conversation again. Nothing here may be set on <html> or
+   on the box for the same reason. A pseudo-element does not see a
+   property that is not inherited, so the upper stack hands its offset to
+   its frost as --_offset.
 
    What floats beside the lower stack (.under-float, the "Working" line)
    has its room apart, --under-bottom-float, and the list's padding
@@ -539,6 +555,12 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
   --motion-leave-ease: cubic-bezier(0.4, 0, 0.2, 1);
 }
 @property --under-float-room { syntax: "<length>"; inherits: false; initial-value: 0px; }
+@property --under-top { syntax: "*"; inherits: false; }
+@property --under-top-float { syntax: "*"; inherits: false; }
+@property --under-bottom { syntax: "*"; inherits: false; }
+@property --under-bottom-float { syntax: "*"; inherits: false; }
+@property --under-offset { syntax: "*"; inherits: false; }
+@property --permissions-space { syntax: "*"; inherits: false; }
 @layer components {
   .under { position: relative; height: 100%; min-height: 0; min-width: 0; }
   .under-top, .under-bottom {
@@ -551,7 +573,11 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
     gap: 0.5rem;
     pointer-events: none;
   }
-  .under-top { top: var(--under-offset, 0px); padding-bottom: 0.5rem; }
+  .under-top {
+    --_offset: var(--under-offset, 0px);
+    top: var(--_offset);
+    padding-bottom: 0.5rem;
+  }
   .under-bottom { bottom: 0; padding-top: 0.5rem; padding-bottom: var(--app-foot-space); }
   .under-top > *, .under-bottom > * { pointer-events: auto; }
   /* The button that goes to the end of a list is in a wrapper of no
@@ -561,14 +587,20 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
     height: 100%;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding-top: calc(var(--under-offset, 0px) + var(--under-top, 4.25rem));
+    /* Written out each time: a property of the list's own that held the
+       sum would be handed down to every item. */
+    padding-top: calc(var(--under-offset, 0px) + var(--under-top, var(--under-top-guess, 4.25rem)));
     --under-float-room: var(--under-bottom-float, 0px);
-    padding-bottom: calc(var(--under-bottom, 5.5rem) + var(--under-float-room));
-    scroll-padding-top: calc(var(--under-offset, 0px) + var(--under-top, 4.25rem));
-    scroll-padding-bottom: calc(var(--under-bottom, 5.5rem) + var(--under-float-room));
+    padding-bottom: calc(var(--under-bottom, var(--under-bottom-guess, 5.5rem)) + var(--under-float-room));
+    scroll-padding-top: calc(var(--under-offset, 0px) + var(--under-top, var(--under-top-guess, 4.25rem)));
+    scroll-padding-bottom: calc(var(--under-bottom, var(--under-bottom-guess, 5.5rem)) + var(--under-float-room));
     transition: --under-float-room var(--motion-enter) var(--motion-enter-ease);
   }
-  .under:has(> .under-bottom > .under-float[data-shown="false"]) > .under-scroll {
+  /* On the way out the room goes with the float's own timing. The list
+     says which way it is going itself (data-float-shown, which the server
+     gives it beside the float's data-shown): a :has() on the box here
+     made every change inside the conversation restyle all of it. */
+  .under-scroll[data-float-shown="false"] {
     transition-duration: var(--motion-leave);
     transition-timing-function: var(--motion-leave-ease);
   }
@@ -594,9 +626,9 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
      to: the whole width down to a corner's height into the edge bar, then
      the bar's own width, with its two rounded corners. Beside the edge bar,
      below that line, there is no blur. The Underlay hook measures the edge
-     bar's height and corner radius (--under-*-edge, --under-*-radius, set
-     below for each list); until it has, both are 0 and the sheet is a
-     plain rectangle. --_gl and --_gr are how far the bar is in from the
+     bar's height and corner radius and writes them on the stack
+     (--under-*-edge, --under-*-radius); until it has, both are 0 and the
+     sheet is a plain rectangle. --_gl and --_gr are how far the bar is in from the
      sheet's sides, --_e its height and --_r the radius, kept to half the
      height. */
   .under-top::before, .under-bottom::before {
@@ -617,7 +649,7 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
   .under-top::before {
     --_e: var(--under-top-edge, 0px);
     --_r: min(var(--under-top-radius, 0px), var(--_e) / 2);
-    top: calc(-1 * var(--under-offset, 0px));
+    top: calc(-1 * var(--_offset, 0px));
     bottom: 0.5rem;
     -webkit-mask-image:
       linear-gradient(#000 0 0), linear-gradient(#000 0 0), linear-gradient(#000 0 0),
@@ -727,15 +759,17 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
       scale var(--motion-leave) var(--motion-leave-ease),
       visibility 0s linear var(--motion-leave);
   }
-  /* Nothing slides while a page's stacks are first measured (underlay.js),
-     nor for a reader who asks for less motion. */
-  html.underlay-settling :is(.under-scroll, .under-bottom > .under-float),
-  html.underlay-settling .under-bottom > .under-float[data-shown="false"] {
+  /* Nothing slides while a page's stacks are first measured (underlay.js
+     marks the lists and their lower stacks for two frames), nor for a
+     reader who asks for less motion. */
+  .under-scroll[data-underlay-settling],
+  .under-bottom[data-underlay-settling] > .under-float,
+  .under-bottom[data-underlay-settling] > .under-float[data-shown="false"] {
     transition: none;
   }
   @media (prefers-reduced-motion: reduce) {
     .under-scroll,
-    .under:has(> .under-bottom > .under-float[data-shown="false"]) > .under-scroll,
+    .under-scroll[data-float-shown="false"],
     .under-bottom > .under-float,
     .under-bottom > .under-float[data-shown="false"] {
       transition: none;
@@ -764,37 +798,37 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
    tasks are in a sheet with no header over it. On a wide one the
    requests head the tasks' column. */
 #conversation {
-  --under-top-edge: var(--conversation-top-edge, 0px);
-  --under-top-radius: var(--conversation-top-edge-radius, 0px);
-  --under-bottom-edge: var(--conversation-bottom-edge, 0px);
-  --under-bottom-radius: var(--conversation-bottom-edge-radius, 0px);
   --under-bleed: 0.5rem;
-  --under-offset: calc(var(--app-bar-space) + var(--permissions-space, 0px));
-  --under-top: var(--conversation-top, 4.25rem);
-  --under-bottom: var(--conversation-bottom, 5.5rem);
-  --under-bottom-float: var(--conversation-bottom-float, 0px);
+  --under-top-guess: 4.25rem;
+  --under-bottom-guess: 5.5rem;
 }
 #tasks-panel {
-  --under-top-edge: var(--tasks-top-edge, 0px);
-  --under-top-radius: var(--tasks-top-edge-radius, 0px);
-  --under-bottom-edge: var(--tasks-bottom-edge, 0px);
-  --under-bottom-radius: var(--tasks-bottom-edge-radius, 0px);
-  --under-offset: calc(env(safe-area-inset-top, 0px) + 0.5rem);
   --under-inset: 0.5rem;
   --under-inset-right: calc(0.5rem + env(safe-area-inset-right, 0px));
-  --under-top: var(--tasks-top, 4rem);
-  --under-bottom: var(--tasks-bottom, 4.5rem);
-  --under-bottom-float: var(--tasks-bottom-float, 0px);
+  --under-top-guess: 4rem;
+  --under-bottom-guess: 4.5rem;
   /* The sheet has no panel of its own, so its frost runs on to the left
      edge of the screen: stopping at the sheet's edge would leave a hard
      seam in the blur above the header and below the pager. 22rem and 88vw
      are the sheet's width (dashboard_live.ex). */
   --under-bleed-left: calc(100vw - min(22rem, 88vw));
 }
+/* How far down each upper stack starts, set on the two elements that use
+   it (see "scrolling under the glass"). The Underlay hook on the requests
+   writes their height, --permissions-space, on the same two of each
+   list, and the list they float over takes it. */
+#conversation > :is(.under-top, .under-scroll) {
+  --under-offset: calc(var(--app-bar-space) + var(--permissions-space, 0px));
+}
+#tasks-panel > :is(.under-top, .under-scroll) {
+  --under-offset: calc(env(safe-area-inset-top, 0px) + 0.5rem);
+}
 @media (min-width: 64rem) {
-  #conversation { --under-offset: var(--app-bar-space); }
-  #tasks-panel {
+  #conversation > :is(.under-top, .under-scroll) { --under-offset: var(--app-bar-space); }
+  #tasks-panel > :is(.under-top, .under-scroll) {
     --under-offset: calc(var(--app-bar-space) + var(--permissions-space, 0px));
+  }
+  #tasks-panel {
     --under-inset: 0px;
     --under-inset-right: 0px;
     --under-bleed: 0.5rem;
@@ -804,19 +838,27 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
 
 /* The on-screen keyboard. An iPhone draws it over the page and no unit of
    height follows it, so viewport.js measures what is left and, while a
-   keyboard is open, puts `keyboard-open` on <html> with --viewport-height,
-   --keyboard-inset and --viewport-offset-top (how far the browser has
-   moved the visible part down the page). The rules below need that class,
-   so nothing changes where the browser resizes the page itself.
+   keyboard is open, puts `keyboard-open` on <html>, and on the page and
+   its header --viewport-height, --keyboard-inset and --viewport-offset-top
+   (how far the browser has moved the visible part down the page). The
+   rules below need that class, so nothing changes where the browser
+   resizes the page itself. The three are registered as not inherited, so
+   that writing them does not have the browser work out the style of
+   everything inside the page again.
 
    A page that fills the screen takes the height above, and viewport.js
    scrolls it back to the top. If the browser keeps the visible part lower
    all the same, the page moves down to it. */
+@property --viewport-height { syntax: "*"; inherits: false; }
+@property --keyboard-inset { syntax: "*"; inherits: false; }
+@property --viewport-offset-top { syntax: "*"; inherits: false; }
 html.keyboard-open .app-fill { position: relative; top: var(--viewport-offset-top, 0px); }
 
 /* Over the keyboard the home indicator is out of the way, so what floats
-   at the foot of the page needs no room for it. */
-html.keyboard-open { --app-foot-space: 0.5rem; }
+   at the foot of the page needs no room for it. Set on the two that use
+   it: on <html> it would be handed down to every element of the page. */
+html.keyboard-open .under-bottom,
+html.keyboard-open .topic-picker { --app-foot-space: 0.5rem; }
 
 /* Any other page scrolls as a document. Its header sticks to the top of
    the visible part, which may be lower than the top of the window, and the
@@ -1072,10 +1114,6 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
   .reaction-in { animation: reaction-in 180ms cubic-bezier(0.34, 1.56, 0.64, 1); }
 }
 
-/* The header's lens: the GlassRefract hook names its filter in
-   --app-bar-lens on <html>, and the bar takes it from there. */
-#app-bar.glass-refract { --glass-lens: var(--app-bar-lens,); }
-
 /* The microphone button in the message box (the Dictation hook). One
    icon shows for each state, which the hook keeps in the button's
    data-state: the span around it is phx-update="ignore", whose data-
@@ -1231,7 +1269,7 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
    to the page outside the toolbar, whose glass would clip it. It drops
    down under the button at every width, as a select list does: the
    TopicPicker hook (assets/js/topic_picker.js) writes --topics-top,
-   --topics-left and --topics-max-height on <html> from the button and
+   --topics-left and --topics-max-height on the panel from the button and
    the visible part of the window, so its left edge is the button's but
    it never comes closer than the gutter to either side, and it never
    runs past the bottom of the window. The options scroll inside it. */

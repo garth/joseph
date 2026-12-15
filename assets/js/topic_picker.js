@@ -5,9 +5,9 @@
 //
 // - drops the list down under the button at every width, as a select
 //   list does, through --topics-top, --topics-left and --topics-max-height
-//   on <html>, since LiveView takes away a style it did not render; it
-//   places it again when the window or its visible part changes size or
-//   anything scrolls while it is open;
+//   on the panel, whose style LiveView is told to leave alone; it places
+//   it again when the window or its visible part changes size or anything
+//   scrolls while it is open;
 // - moves the focus to the chosen option when the list opens;
 // - arrow keys, Home and End move between the options, and a letter goes
 //   to the next topic that begins with it;
@@ -104,10 +104,16 @@ export const TopicPicker = {
         margins,
         maxHeight: 28 * rem,
       })
-      root.style.setProperty("--topics-top", `${top}px`)
-      root.style.setProperty("--topics-left", `${left}px`)
-      root.style.setProperty("--topics-max-height", `${maxHeight}px`)
+      // On the panel itself, and only what has changed: a custom property
+      // on <html> is handed down to every element of the page, and this
+      // runs for each scroll while the list is open.
+      const style = this.el.style
+      for (const [name, px] of [["--topics-top", top], ["--topics-left", left], ["--topics-max-height", maxHeight]]) {
+        if (style.getPropertyValue(name) !== `${px}px`) style.setProperty(name, `${px}px`)
+      }
     }
+    // LiveView leaves the panel's style as the hook left it.
+    this.js().ignoreAttributes(this.el, ["style"])
 
     this.reflow = event => {
       if (!this.open()) return

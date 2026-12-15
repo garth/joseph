@@ -156,8 +156,14 @@ export const ScrollBottom = {
     this.jumping = false
     this.scrolled()
   },
+  // The button as it should now be. It is written only when that differs
+  // from what it shows: a scroll calls this for every event, and a write
+  // that changes nothing still makes the browser look at the page again.
   show() {
     if (!this.button) return
+    const shown = `${this.atEnd}:${this.unseen}`
+    if (shown === this.shown) return
+    this.shown = shown
     const focused = document.activeElement === this.button
     const label = this.button.dataset.label
     const text = this.unseen > 0 ? `${label}, ${this.unseen} new` : label

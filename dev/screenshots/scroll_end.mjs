@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { chromium } from 'playwright-core';
+import { chromium, webkit } from 'playwright-core';
 
 const { BASE_URL, LOGIN_URL, MOTION_OUT, CONTROL_NODE, CONTROL_COOKIE, COORDINATOR_ID, FILES_DIR } = process.env;
 mkdirSync(MOTION_OUT, { recursive: true });
@@ -67,7 +67,12 @@ const markdown = [
 ].join('\n');
 const picture = `The chart is ready:\n\n![chart](/files/${COORDINATOR_ID}/chart.png)\n\nIt shows the last week.`;
 
-const browser = await chromium.launch({ executablePath: chromiumPath() });
+// MOTION_BROWSER=webkit runs it in Playwright's WebKit, the engine of
+// every browser on an iPhone, in place of Chromium.
+const browser =
+  process.env.MOTION_BROWSER === 'webkit'
+    ? await webkit.launch()
+    : await chromium.launch({ executablePath: chromiumPath() });
 const login = await browser.newContext();
 {
   const page = await login.newPage();

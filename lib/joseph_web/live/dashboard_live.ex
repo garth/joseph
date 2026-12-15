@@ -173,6 +173,10 @@ defmodule JosephWeb.DashboardLive do
   defp toolbar_status?(%{attention: attention}) when is_binary(attention), do: true
   defp toolbar_status?(%{status: status}), do: status not in ~w(idle starting running)
 
+  # Whether the "Working" line shows, as the word its `data-shown` and the
+  # list's `data-float-shown` carry.
+  defp busy_shown(%Session{status: status}), do: to_string(status in ~w(starting running))
+
   defp filter_task(id, coordinator) when is_binary(id) do
     with {:ok, id} <- Ecto.UUID.cast(id),
          %Session{kind: kind, status: status} = session
@@ -355,7 +359,7 @@ defmodule JosephWeb.DashboardLive do
           <div
             id="conversation-top"
             phx-hook="Underlay"
-            data-underlay="--conversation-top"
+            data-underlay="--under-top"
             class="under-top"
           >
             <%!-- On a narrow screen the two buttons are icons only, so that they
@@ -436,6 +440,7 @@ defmodule JosephWeb.DashboardLive do
             data-motion={if(@message_motion, do: "on", else: "off")}
             data-jump="messages-jump"
             data-filter={view_key(assigns)}
+            data-float-shown={@coordinator && busy_shown(@coordinator)}
             aria-label={messages_label(view(assigns))}
             tabindex="-1"
             class="under-scroll -mx-2 space-y-3.5 overflow-y-auto px-2 outline-none"
@@ -523,11 +528,13 @@ defmodule JosephWeb.DashboardLive do
           (`data-underlay-float`), so the frost behind the message box does
           not grow when it shows. The line is always drawn while Joseph
           runs, and `data-shown` says whether it shows, so that app.css can
-          fade it in and out while the list's end slides to make room. --%>
+          fade it in and out while the list's end slides to make room. The
+          list has the same word as `data-float-shown`, which picks the
+          timing of that slide. --%>
           <div
             id="conversation-bottom"
             phx-hook="Underlay"
-            data-underlay="--conversation-bottom"
+            data-underlay="--under-bottom"
             class="under-bottom"
           >
             <.jump_to_end id="messages-jump" label="Go to the latest message" />
@@ -536,7 +543,7 @@ defmodule JosephWeb.DashboardLive do
               :if={@coordinator}
               id="coordinator-busy"
               data-underlay-float
-              data-shown={to_string(@coordinator.status in ~w(starting running))}
+              data-shown={busy_shown(@coordinator)}
               class="under-float glass flex items-center gap-2 rounded-full px-3 py-1 text-xs text-ink-muted"
             >
               <span class="size-1.5 rounded-full bg-info motion-safe:animate-pulse" />
@@ -594,7 +601,8 @@ defmodule JosephWeb.DashboardLive do
         <aside class="contents lg:relative lg:block lg:h-full lg:min-h-0">
           <%!-- The requests take no more than two fifths of the screen's
           height and scroll past that, so the conversation and the tasks keep
-          their room. The Underlay hook tells the lists how much they take.
+          their room. The Underlay hook tells the lists and their upper
+          stacks (`data-underlay-for`) how much they take.
           The padding leaves space for the cards' shadows and outlines.
           They are on z-20, one above the stacks that float over the lists
           (z-10 in app.css). At the lg width the tasks' upper stack comes
@@ -606,6 +614,7 @@ defmodule JosephWeb.DashboardLive do
             id="permissions"
             phx-hook="Underlay"
             data-underlay="--permissions-space"
+            data-underlay-for="#conversation-top, #messages, #tasks-top, #tasks-scroll"
             class="pointer-events-none absolute inset-x-0 top-(--app-bar-space) z-20 pb-2"
           >
             <div class="pointer-events-auto -m-1 max-h-[40dvh] space-y-2 overflow-y-auto overscroll-contain p-1">
@@ -653,7 +662,7 @@ defmodule JosephWeb.DashboardLive do
               "max-lg:data-[open]:transition-[translate]"
             ]}
           >
-            <div id="tasks-top" phx-hook="Underlay" data-underlay="--tasks-top" class="under-top">
+            <div id="tasks-top" phx-hook="Underlay" data-underlay="--under-top" class="under-top">
               <%!-- The magnifying glass opens the search in place of the
               heading. The TaskSearch hook opens and closes it in the browser,
               so the box can take the focus inside the tap (a phone only shows
@@ -857,7 +866,7 @@ defmodule JosephWeb.DashboardLive do
             <div
               id="tasks-bottom"
               phx-hook="Underlay"
-              data-underlay="--tasks-bottom"
+              data-underlay="--under-bottom"
               class="under-bottom"
             >
               <nav

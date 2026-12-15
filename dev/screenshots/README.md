@@ -180,6 +180,9 @@ the list is from its end, which must be 0, and it fails when any is not.
 It records `scroll-end-desktop.webm` and `scroll-end-phone.webm` into
 `MOTION_OUT`, as `run.sh motion` does (`scroll_end.mjs`).
 
+Both run in Chromium. `MOTION_BROWSER=webkit` runs either in Playwright's
+WebKit, the engine of every browser on an iPhone.
+
 Two more names take pictures for a check by eye after a change, and neither
 set is in the README: `run.sh headers` photographs the phone header alone at
 280, 320, 360 and 430 pixels wide, and at 320 with the text one and a half

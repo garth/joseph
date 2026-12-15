@@ -115,6 +115,7 @@ The server speaks plain HTTP on `listenAddress` and `port`. To reach it over HTT
 ```
 
 - `proxyWebsockets` matters: the pages, the terminal, dictation and the editor all use WebSockets, and without it the app falls back to long polling and the terminal and the editor do not work.
+- The pages' WebSocket is compressed (permessage-deflate), which makes the first reply of a long conversation about an eighth of its size. nginx needs no setting for it: it hands the browser's offer to the server and passes the frames on as they are. A proxy that takes `Sec-WebSocket-Extensions` out of the request only turns the compression off.
 - The one location covers everything, `/vscode` included. The editor needs no location of its own, since its pages and its websocket come through the app (see [The editor](#running-the-editor)).
 - `url` must be the address in the browser's address bar, scheme and all. Login links and the addresses of tasks' files are made from it, the session cookie is `Secure` when it is `https`, and the app's sockets refuse any other origin. If you also reach the app by another address, such as an IP address on a private network, list it in `origins`.
 - Attaching files needs no larger `client_max_body_size` (see [Attaching files](using.md#attaching-files)).

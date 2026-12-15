@@ -94,7 +94,9 @@ defmodule JosephWeb.CoreComponents do
   end
 
   @doc """
-  Renders a button with navigation support.
+  Renders a button with navigation support, in the app's own glass
+  (`glass-btn` in `assets/css/glass.css`). daisyUI's `btn` is left out of
+  the style sheet (see `assets/css/app.css`).
 
   ## Examples
 
@@ -108,11 +110,11 @@ defmodule JosephWeb.CoreComponents do
   slot :inner_block, required: true
 
   def button(%{rest: rest} = assigns) do
-    variants = %{"primary" => "btn-primary", nil => "btn-primary btn-soft"}
+    variants = %{"primary" => "glass-btn-primary", nil => nil}
 
     assigns =
       assign_new(assigns, :class, fn ->
-        ["btn", Map.fetch!(variants, assigns[:variant])]
+        ["glass-btn", Map.fetch!(variants, assigns[:variant])]
       end)
 
     if rest[:href] || rest[:navigate] || rest[:patch] do

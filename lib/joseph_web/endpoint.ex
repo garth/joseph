@@ -14,9 +14,13 @@ defmodule JosephWeb.Endpoint do
   ]
 
   # A socket only reads the cookie, so what `session_options/0` adds to
-  # the way it is set makes no difference here.
+  # the way it is set makes no difference here. The pages' socket offers
+  # compression (permessage-deflate): a page's first reply is all of its
+  # HTML again, which shrinks to about an eighth, and so does everything
+  # that is drawn afresh later. The terminal's and the dictation's socket
+  # below carries bytes that do not compress, and is left as it is.
   socket "/live", Phoenix.LiveView.Socket,
-    websocket: [connect_info: [session: @session_options]],
+    websocket: [connect_info: [session: @session_options], compress: true],
     longpoll: [connect_info: [session: @session_options]]
 
   socket "/socket", JosephWeb.UserSocket, websocket: true, longpoll: false

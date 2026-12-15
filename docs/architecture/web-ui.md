@@ -95,21 +95,39 @@ The accent is lavender: `--glass-accent` is the flat colour (focus rings, links,
 The page-load bar in `assets/js/app.js`, the image viewer's focus outlines and the terminal's copy-ready dot on the session page repeat the accent by hand.
 Text on glass uses the inks, never `text-base-content/NN`, which falls below 4.5 to 1 on the picture.
 The picture is `priv/static/images/backdrop.svg`.
-The page header (`Layouts.app`) floats as a rounded bar; in Chromium its rim refracts through an SVG filter that the `GlassRefract` hook (`assets/js/glass.js`) draws and names in `--app-bar-lens` on `<html>`.
+The page header (`Layouts.app`) floats as a rounded bar; in Chromium its rim refracts through an SVG filter that the `GlassRefract` hook (`assets/js/glass.js`) draws and names in the bar's own `--glass-lens`.
 
 ### Lists under floating bars: the underlay and the frost
 
-On the dashboard the conversation and the tasks scroll the whole height of the page under what floats over them (`.under`, `.under-top`, `.under-scroll`, `.under-bottom` in `app.css`): the `Underlay` hook (`assets/js/underlay.js`) writes each floating stack's height to a custom property on `<html>` and sends `joseph:underlay`, which `ScrollBottom` takes to stay at the end.
+On the dashboard the conversation and the tasks scroll the whole height of the page under what floats over them (`.under`, `.under-top`, `.under-scroll`, `.under-bottom` in `app.css`): the `Underlay` hook (`assets/js/underlay.js`) writes each floating stack's height on the list beside it, as `--under-top` and `--under-bottom`, and sends `joseph:underlay`, which `ScrollBottom` takes to stay at the end.
+The requests for a decision (`#permissions`) name the elements that take their height in `data-underlay-for`.
+Every hook on the page is read in one go and then written in one go (a microtask, and one `ResizeObserver` for all of them), and a value is written only when it differs from what is there.
 Each blurred surface costs the browser a pass over what is behind it, so messages and the cards in the phone's task sheet are `glass-solid`, with no blur.
 Behind each floating stack is one sheet of frost (`.under-top::before`, `.under-bottom::before`) that runs from the edge of the screen to the far edge of the last bar, with no fade, so the gaps between the bars are blurred too and the open part of the list between the stacks never is.
-Where it meets the open part a mask gives it the outline of the edge bar (the last bar of an upper stack, the first of a lower one), rounded corners and all, with no blur beside that bar; the `Underlay` hook writes the bar's height and radius as `<property>-edge` and `<property>-edge-radius`, and until it has the sheet is a plain rectangle.
+Where it meets the open part a mask gives it the outline of the edge bar (the last bar of an upper stack, the first of a lower one), rounded corners and all, with no blur beside that bar; the `Underlay` hook writes the bar's height and radius on the stack as `<property>-edge` and `<property>-radius`, and until it has the sheet is a plain rectangle.
+
+### What a change of size may cost
+
+A long conversation has some twenty thousand elements, and three things made the browser work out the style of all of them again for one small change; each cost Chromium 100 to 160 ms and WebKit 250 to 420 ms with 900 messages.
+Keep them out of the dashboard:
+
+- A custom property written on `<html>`, or on any ancestor of `#messages`. A custom property is inherited, so every element below takes the change. Write it on the element that uses it, have LiveView leave that element's `style` alone (`this.js().ignoreAttributes(el, ["style"])` in a hook, `liveSocket.js()` elsewhere), and register it in `app.css` with `@property` and `inherits: false` when the element has the messages inside it. `syntax: "*"` with no initial value keeps `var()`'s fallback working. `Underlay`, `GlassRefract`, `watchViewport`, `TopicPicker` and `UsagePanel` all write this way. A pseudo-element does not see a property that is not inherited, and WebKit does not follow a change through `inherit`, so hand such a value on in a second, plain property (`--_offset` on `.under-top`).
+- A property of the list's own that holds a sum of those (`--_x: calc(var(--under-top) + …)` on `.under-scroll`): it is inherited too.
+- A `:has()` on an ancestor of `#messages` or `#tasks-scroll`. Put the state on the element the rule styles, as an attribute (`data-float-shown` on the list).
+- A rule that names every descendant of an element by an attribute, as daisyUI's button did (`[class~="not-prose"] *`): Chromium then works out everything inside an element again whenever that attribute changes on it, and for `class` that is every class LiveView or a hook toggles. `app.css` leaves daisyUI's `button` out for this, and `CoreComponents.button/1` draws a `glass-btn`. Check a new daisyUI release for the same before taking it.
+
+The `ScrollBottom` hook's `show()` writes the jump button only when what it shows has changed, since it runs for every scroll event.
+`assets/test/busy_line_dom.test.mjs` checks where the sizes are written and that an unchanged size writes nothing.
+
+The pages' socket is compressed (`compress: true` on `/live` in `JosephWeb.Endpoint`, checked over a real socket in `test/joseph_web/live_socket_compression_test.exs`): the reply to a page's join is all of its HTML again, 1.5 MB for 900 messages and 190 KB on the wire.
 
 ### The Working line
 
 The "Working" line (`#coordinator-busy`, `data-underlay-float`, `.under-float`) floats just above the lower stack on its own small blur, out of the sheet; the list is padded for it.
 It is drawn whenever Joseph runs, with `data-shown` saying whether it shows, and fades in and out in CSS; the hook writes its room apart as `<property>-float` (none while `data-shown="false"`), and the list's padding slides to it through the registered property `--under-float-room`, with the messages' timings (`--motion-*` in `app.css`, the same as `ENTER_MS`, `LEAVE_MS` and their easings in `list_motion.js`; `assets/test/motion_tokens.test.mjs` checks they agree).
 `ScrollBottom` follows the list's own running transitions as well as its items', so a list at its end stays there while the room slides.
-Nothing slides for two frames after a stack is first measured (`underlay-settling` on `<html>`) or with reduced motion.
+The slide out has its own timing, which `app.css` picks by the list's `data-float-shown`; the server gives the list that beside the line's `data-shown` (`busy_shown/1` in `dashboard_live.ex`).
+Nothing slides for two frames after a stack is first measured (`data-underlay-settling` on the lists and their lower stacks) or with reduced motion.
 `assets/test/busy_line_dom.test.mjs` checks it in Chromium with the real `app.css`.
 
 ### Scrims, the task sheet and safe areas
@@ -124,7 +142,7 @@ The page runs under an iPhone's status bar (`viewport-fit=cover`, `black-translu
 ## The on-screen keyboard
 
 The on-screen keyboard: an iPhone draws it over the page and neither `dvh` nor the viewport meta tag follows it, so `assets/js/viewport.js` (`watchViewport`) measures what is left.
-While a keyboard is open it puts the class `keyboard-open` on `<html>` with `--viewport-height`, `--keyboard-inset` and `--viewport-offset-top`, and `assets/css/app.css` uses them: a page that fills the screen (`.app-fill`, the dashboard) takes that height and is scrolled back to the top, and any other page keeps scrolling, with its header on the visible part and the field in focus brought above the keyboard.
+While a keyboard is open it puts the class `keyboard-open` on `<html>`, and `--viewport-height`, `--keyboard-inset` and `--viewport-offset-top` on the page (`#app`) and its header, and `assets/css/app.css` uses them: a page that fills the screen (`.app-fill`, the dashboard) takes that height and is scrolled back to the top, and any other page keeps scrolling, with its header on the visible part and the field in focus brought above the keyboard.
 The keyboard is open when a field that takes typing has the focus and the visual viewport is more than 120px shorter than the full height, which is the largest of `window.innerHeight`, the root's `clientHeight` and, on a touch screen, the tallest visual viewport seen at that width.
 Events arrive late or not at all on an iPhone, so the script looks again for a second or so after each change of focus.
 The decision is the pure function `step/2`, tested in `assets/test/viewport.test.mjs` with the numbers each browser gives; `mix test` runs those through `test/joseph_web/assets_test.exs` when node is installed.

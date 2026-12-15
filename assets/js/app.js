@@ -116,7 +116,7 @@ window.addEventListener("phx:tasks:acted", ({detail}) => {
 })
 
 // Keep every page above the on-screen keyboard.
-watchViewport()
+watchViewport(window, {keep: element => liveSocket.js().ignoreAttributes(element, ["style"])})
 watchAndroid()
 // Say so when the server will refuse this page's sockets.
 checkOrigin({app: inApp()})
