@@ -170,6 +170,7 @@ defmodule JosephWeb.WorkspacesPanelTest do
     assert found?(view, ~s(#workspace-ws-#{worktree.id}-code[title="Open in VS Code"] .sr-only))
     assert found?(view, ~s(a#workspace-repo-app-code[href="/code/repo/app"]))
     assert text(view, "#workspace-repo-app-code") == "Open app in VS Code"
+    assert found?(view, "#workspace-repo-app-code .hero-pencil-square-mini")
 
     # The button is on the right, so it comes last in the focus order,
     # after the disclosure button and the task.

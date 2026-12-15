@@ -408,9 +408,8 @@ defmodule JosephWeb.JosephComponents do
   tab. `href` is a link from `Joseph.Editor.link/1` or `link_for/1`, and
   nothing is drawn without one, as when the server has no editor.
 
-  With `icon_only`, the link is a small round button with a pencil alone,
-  for a list of many, where a workspace's own icon may be the code
-  brackets: its words go to screen readers, with `name` in them when one
+  Both forms use the same pencil icon. With `icon_only`, the link is a
+  small round button with the pencil alone, for a list of many: its words go to screen readers, with `name` in them when one
   is given ("Open pricing-page in VS Code"), and to the tooltip.
   """
   attr :href, :string, default: nil
@@ -430,7 +429,7 @@ defmodule JosephWeb.JosephComponents do
       title="Open in VS Code"
       class={["glass-btn glass-btn-quiet glass-btn-icon code-link-icon", @class]}
     >
-      <.icon name="hero-pencil-square-mini" class="size-4" />
+      <.icon name={code_icon()} class="size-4" />
       <span class="sr-only">{if(@name, do: "Open #{@name} in VS Code", else: "Open in VS Code")}</span>
     </a>
     """
@@ -453,11 +452,15 @@ defmodule JosephWeb.JosephComponents do
         ]
       }
     >
-      <.icon name="hero-code-bracket-mini" class="size-3.5 shrink-0" />
+      <.icon name={code_icon()} class="size-3.5 shrink-0" />
       <span>Open in VS Code</span>
     </a>
     """
   end
+
+  # The one icon for "Open in VS Code", in both forms of the link. It is
+  # written out in full so that Tailwind finds it.
+  defp code_icon, do: "hero-pencil-square-mini"
 
   @doc """
   A link to a task's pull request, which opens in a new tab. Only an
