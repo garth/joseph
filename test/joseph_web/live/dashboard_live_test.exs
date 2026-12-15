@@ -385,8 +385,8 @@ defmodule JosephWeb.DashboardLiveTest do
     assert has_element?(view, "#app.app-fill #conversation #messages.overflow-y-auto")
     assert has_element?(view, "#app.app-fill #conversation #message-form")
 
-    {:ok, memory, _html} = live(conn, ~p"/memory")
-    refute has_element?(memory, "#app.app-fill")
+    {:ok, other, _html} = live(conn, other_page())
+    refute has_element?(other, "#app.app-fill")
   end
 
   test "with no messages the message box is still at the bottom of the screen", %{conn: conn} do

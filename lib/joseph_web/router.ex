@@ -75,6 +75,7 @@ defmodule JosephWeb.Router do
     get "/history", RetiredPageController, :history
     get "/settings", RetiredPageController, :settings
     get "/schedules", RetiredPageController, :schedules
+    get "/memory", RetiredPageController, :memory
     # Links that open a workspace in the editor (Joseph.Editor). The
     # editor itself is under /vscode, served by JosephWeb.EditorProxy in
     # the endpoint.
@@ -97,7 +98,6 @@ defmodule JosephWeb.Router do
       ] do
       live "/", DashboardLive
       live "/sessions/:id", SessionLive
-      live "/memory", MemoryLive
       live "/history/:number", HistoryLive
     end
   end

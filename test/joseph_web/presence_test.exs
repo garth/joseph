@@ -61,7 +61,7 @@ defmodule JosephWeb.PresenceTest do
     assert Push.notify(message, seen_in: ["dashboard"]) == 1
 
     shown(view)
-    {:ok, _memory, _html} = live(conn, ~p"/memory")
+    {:ok, _memory, _html} = live(conn, other_page())
     assert Push.notify(message, seen_in: ["dashboard"]) == 0
     assert Push.notify(message, seen_in: ["session:x"]) == 1
     assert Push.notify(message) == 1

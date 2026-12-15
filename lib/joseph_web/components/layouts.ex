@@ -37,7 +37,7 @@ defmodule JosephWeb.Layouts do
 
   attr :page, :atom,
     default: nil,
-    values: [nil, :home, :history, :memory],
+    values: [nil, :home, :history],
     doc: "which page of the menu this is, marked as the current one there"
 
   slot :actions, doc: "a page's own buttons, shown in the header after the settings button"

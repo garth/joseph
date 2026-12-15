@@ -52,7 +52,7 @@ defmodule JosephWeb.SchedulesPanelTest do
   test "the next-schedule button opens and closes it on every page", %{conn: conn} do
     write("nightly", "every: 6h")
 
-    for path <- [~p"/", ~p"/memory"] do
+    for path <- [~p"/"] do
       {:ok, view, _html} = live(conn, path)
 
       assert has_element?(
@@ -451,7 +451,7 @@ defmodule JosephWeb.SchedulesPanelTest do
     end
 
     test "is taken on every page, not only this one", %{conn: conn, device: device} do
-      {:ok, _view, _html} = conn |> from("Europe/Paris") |> live(~p"/memory")
+      {:ok, _view, _html} = conn |> from("Europe/Paris") |> live(~p"/")
       assert Auth.time_zone(device.id) == "Europe/Paris"
     end
 

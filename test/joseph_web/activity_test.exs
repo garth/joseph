@@ -68,7 +68,7 @@ defmodule JosephWeb.ActivityTest do
     end
 
     test "a page untouched for longer than the idle window does not count", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/memory")
+      {:ok, view, _html} = live(conn, other_page())
       used(view, :timer.minutes(3))
       refute Presence.active?()
 
@@ -93,7 +93,7 @@ defmodule JosephWeb.ActivityTest do
 
     test "one page in use among several is enough", %{conn: conn} do
       {:ok, dashboard, _html} = live(conn, ~p"/")
-      {:ok, memory, _html} = live(conn, ~p"/memory")
+      {:ok, memory, _html} = live(conn, other_page())
       hidden(dashboard)
       used(memory)
 
@@ -153,7 +153,7 @@ defmodule JosephWeb.ActivityTest do
     } do
       # Nothing remembers across a restart, so the first look clears
       # whatever an earlier run of the server left showing.
-      {:ok, settings, _html} = live(conn, ~p"/memory")
+      {:ok, settings, _html} = live(conn, other_page())
       used(settings)
       refute_receive {:withdrawn, _}, 100
 
@@ -231,7 +231,7 @@ defmodule JosephWeb.ActivityTest do
     end
 
     test "when the last page in use goes, sends what was not seen", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/memory")
+      {:ok, view, _html} = live(conn, other_page())
       used(view)
 
       event(message("While you were on memory."))
@@ -243,7 +243,7 @@ defmodule JosephWeb.ActivityTest do
 
     test "sums up several held items in one catch-up", %{conn: conn} do
       session = create_session()
-      {:ok, view, _html} = live(conn, ~p"/memory")
+      {:ok, view, _html} = live(conn, other_page())
       used(view)
 
       event(message("One."))
@@ -269,7 +269,7 @@ defmodule JosephWeb.ActivityTest do
 
     test "a message counts as seen once a page in use shows the conversation",
          %{conn: conn} do
-      {:ok, memory, _html} = live(conn, ~p"/memory")
+      {:ok, memory, _html} = live(conn, other_page())
       used(memory)
       event(message("Arrived on memory."))
 
@@ -306,7 +306,7 @@ defmodule JosephWeb.ActivityTest do
 
     test "a page that runs out of its idle window sends the catch-up", %{conn: conn} do
       Application.put_env(:joseph, :idle_window, 300)
-      {:ok, view, _html} = live(conn, ~p"/memory")
+      {:ok, view, _html} = live(conn, other_page())
       used(view)
 
       event(message("Nobody touched it."))

@@ -71,7 +71,7 @@ defmodule JosephWeb.WorkspacesPanelTest do
     do: view |> panel() |> LazyHTML.query(selector) |> Enum.map(&LazyHTML.attribute(&1, "id"))
 
   test "the header's button opens and closes the overlay on every page", %{conn: conn} do
-    for path <- [~p"/", ~p"/memory"] do
+    for path <- [~p"/"] do
       {:ok, view, _html} = live(conn, path)
 
       assert has_element?(

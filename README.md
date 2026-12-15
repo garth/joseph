@@ -30,9 +30,9 @@ The screenshots below come from a development server filled with made-up demo da
 
 *Schedules. Joseph makes them from what you say, and changes them when you ask. The clock in the header lists them with each one's timing in words ("Every weekday at 07:30") and when it fires next, and a schedule opens to show the repository it works in, how its task runs and the whole brief it starts with.*
 
-![The memory page listing what Joseph has learnt, grouped by type](docs/screenshots/memory.webp)
+![The memory overlay showing one thing Joseph has learnt](docs/screenshots/memory.webp)
 
-*Memory. What Joseph has learnt about you and your repositories is kept in the vault as one Markdown file per fact, and this page lists, edits and deletes them.*
+*Memory. What Joseph has learnt about you and your repositories is kept in the vault as one Markdown file per fact. The light bulb in the header opens them over any page, to read, edit or delete.*
 
 ![The widgets overlay over the dashboard: a fitness tracker with today's calories, weight against a dashed target trend and a status, two weeks of calories as bars, the website's CI and a countdown to a holiday](docs/screenshots/widgets.webp)
 

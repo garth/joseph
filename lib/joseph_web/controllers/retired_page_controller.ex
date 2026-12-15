@@ -15,6 +15,8 @@ defmodule JosephWeb.RetiredPageController do
     one schedule were `/schedules#schedule-<id>`: the fragment survives
     the redirect, and `assets/js/schedule_link.js` turns it into
     `schedule=<id>`.
+  - `/memory?scope=&file=` opens the memory overlay on that scope and
+    file (`?memory=1&memory_scope=&memory_file=`).
 
   A page retired later gets an action here and a route to it, and
   `overlay_path/3` builds its address. Its overlay's `on_mount/4` reads
@@ -31,6 +33,11 @@ defmodule JosephWeb.RetiredPageController do
 
   def schedules(conn, params),
     do: redirect(conn, to: overlay_path("schedules", params, %{"schedule" => "schedule"}))
+
+  def memory(conn, params) do
+    renames = %{"scope" => "memory_scope", "file" => "memory_file"}
+    redirect(conn, to: overlay_path("memory", params, renames))
+  end
 
   @doc """
   The dashboard's address with the overlay `name` open (`?<name>=1`),

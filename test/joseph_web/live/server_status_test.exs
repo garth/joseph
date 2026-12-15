@@ -32,7 +32,7 @@ defmodule JosephWeb.ServerStatusTest do
   end
 
   test "the header follows each sample, on every page", %{conn: conn} do
-    {:ok, view, _html} = live(conn, ~p"/memory")
+    {:ok, view, _html} = live(conn, ~p"/")
 
     ServerStatus.broadcast(sample(23.4, 61.2))
 
