@@ -110,10 +110,7 @@ defmodule JosephWeb.EditorProxy do
   @coi ["", "1", "2", "3"]
 
   @impl true
-  def init(opts) do
-    session = Keyword.fetch!(opts, :session)
-    %{session: Plug.Session.init(session), cookie: Keyword.fetch!(session, :key)}
-  end
+  def init(opts), do: %{cookie: Keyword.fetch!(opts, :cookie)}
 
   @impl true
   def call(%Plug.Conn{path_info: [@mount | rest]} = conn, opts) do
@@ -168,10 +165,10 @@ defmodule JosephWeb.EditorProxy do
       else: {:refuse, refuse(conn, 400, "That is not an address of the editor.")}
   end
 
-  defp authenticate(conn, opts) do
+  defp authenticate(conn, _opts) do
     conn =
       conn
-      |> Plug.Session.call(opts.session)
+      |> JosephWeb.Endpoint.session([])
       |> fetch_session()
       |> JosephWeb.Auth.fetch_device([])
 

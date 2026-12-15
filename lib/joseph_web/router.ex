@@ -1,7 +1,9 @@
 defmodule JosephWeb.Router do
   use JosephWeb, :router
 
-  import JosephWeb.Auth, only: [fetch_device: 2, require_device: 2, redirect_if_logged_in: 2]
+  import JosephWeb.Auth,
+    only: [fetch_device: 2, require_device: 2, redirect_if_logged_in: 2, secure_cookie: 2]
+
   import Phoenix.LiveDashboard.Router
 
   pipeline :browser do
@@ -12,6 +14,7 @@ defmodule JosephWeb.Router do
     plug :protect_from_forgery
     plug :put_secure_browser_headers
     plug :fetch_device
+    plug :secure_cookie
   end
 
   # The document viewer fetches JSON from the app's own pages. It has what
