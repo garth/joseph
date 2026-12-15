@@ -30,7 +30,18 @@ Once logged in, open **Settings** (the cog in the header, or Settings in the men
 
 ### Logging out
 
-**Settings** (the cog in the page header, or Settings in the menu on a phone) lists every logged-in browser and can log any of them out, the one you are using included.
+**Settings** (the cog in the page header, or Settings in the menu on a phone) lists every logged-in browser, with how each logged in (a login link, a login code or the password), and can log any of them out, the one you are using included.
+
+### When a new device logs in
+
+Each time a browser or the app logs in, by a link, a code or the password, your other devices are told:
+
+- Every device with notifications turned on gets "New device logged in" straight away, even while you are using Joseph, since the login may not be yours. It says what logged in, how and when, for example "Chrome on Linux logged in with the password at 14:32 CET on 15 December", and pressing it opens **Settings**.
+- Every page that is open shows the same as a notice at the top. That is how the Android app, which takes no notifications, is told.
+
+The device that logged in is not told. If the login was not yours, log that device out under **Logged-in browsers** in **Settings**, and change the password if it was used. The notice holds the browser's name and the way it logged in, and nothing of the link, the code or the password. A first login on a new server tells nobody, because there is no other device.
+
+It tells you of a login and cannot stop one. What it does not cover is in [What a task can reach](setup.md#what-a-task-can-reach).
 
 ## Notifications and installing the app
 

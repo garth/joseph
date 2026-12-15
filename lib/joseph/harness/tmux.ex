@@ -48,7 +48,10 @@ defmodule Joseph.Harness.Tmux do
 
   The command goes in a file because tmux refuses one longer than about
   16 kB ("command too long"), and the environment goes there so that the
-  session's token is on no command line. The file can be read by its
+  session's token is on no command line. Before the exports the script
+  removes every variable of the server's own from the environment tmux
+  gave it (`Joseph.ServerEnv`), so the agent has the server's secrets
+  and settings only where `env` names one. The file can be read by its
   owner alone from the moment it is made, in a folder only the owner may
   enter, and is written beside itself and renamed into place, so a link
   left at its name is replaced, not written through
@@ -68,6 +71,7 @@ defmodule Joseph.Harness.Tmux do
 
     Joseph.PrivateFile.write!(path, [
       ~s(rm -f -- "$0"\n),
+      Joseph.ServerEnv.strip_script(),
       exports,
       "exec ",
       Enum.map_join(argv, " ", &shell_quote/1),
@@ -84,6 +88,46 @@ defmodule Joseph.Harness.Tmux do
   end
 
   defp shell_quote(text), do: "'" <> String.replace(text, "'", "'\\''") <> "'"
+
+  @doc """
+  Takes every variable of the server's own (`Joseph.ServerEnv`) out of
+  the environment the running tmux server keeps for the sessions it
+  starts. A tmux server keeps the environment of whoever started it and
+  outlives the Joseph server, so one started by an earlier release, or
+  before the server's variables were kept from it, still holds them.
+  The launcher removes them from each agent anyway; this is so that the
+  tmux server does not go on offering them. It starts no tmux server,
+  and one that is not running has nothing to scrub.
+
+  Returns the names it asked tmux to remove.
+  """
+  def scrub do
+    with {:ok, output} <- tmux(["show-environment", "-g"]),
+         [_ | _] = names <- own_names(output),
+         {:ok, _} <-
+           names
+           |> Enum.map(&["set-environment", "-g", "-u", &1])
+           |> Enum.intersperse([";"])
+           |> List.flatten()
+           |> tmux() do
+      names
+    else
+      _ -> []
+    end
+  end
+
+  # `show-environment` prints `NAME=value`, and `-NAME` for a variable
+  # marked as removed. A line of a value that looks like one names a
+  # variable tmux does not have, and unsetting that does nothing.
+  defp own_names(output) do
+    for line <- String.split(output, "\n", trim: true),
+        not String.starts_with?(line, "-"),
+        [name, _value] <- [String.split(line, "=", parts: 2)],
+        name =~ ~r/\A[A-Za-z_][A-Za-z0-9_]*\z/,
+        Joseph.ServerEnv.own?(name),
+        uniq: true,
+        do: name
+  end
 
   @doc "Whether the session's tmux session is there for certain (see `presence/1`)."
   def alive?(%Session{} = session), do: presence(session) == :alive
@@ -312,7 +356,13 @@ defmodule Joseph.Harness.Tmux do
     command = Keyword.get(config(), :command, "tmux")
     socket = Keyword.get(config(), :socket, "joseph")
 
-    case System.cmd(command, ["-L", socket | args], stderr_to_stdout: true) do
+    # Without the server's own variables: a tmux client that finds no
+    # server starts one, which keeps the client's environment for every
+    # session after.
+    case System.cmd(command, ["-L", socket | args],
+           stderr_to_stdout: true,
+           env: Joseph.ServerEnv.child()
+         ) do
       {output, 0} -> {:ok, output}
       {output, _status} -> {:error, {:tmux, String.trim(output)}}
     end

@@ -19,6 +19,13 @@ defmodule Joseph.Push.Notifier do
   page in use shows the conversation. What is held back lives in this
   process, so a restart of the server forgets it.
 
+  A third thing is never held back: a new device has logged in
+  (`Joseph.Auth.subscribe/0`). Every other subscribed device is told at
+  once, whether or not a page is in use, because the person at a page is
+  the one who needs to know when the login was not theirs. It says what
+  logged in, how and when, and opens the settings, where the device can
+  be logged out. The new device itself is not told.
+
   A notification passes through the push service of the user's browser
   and shows on a locked screen, so its text is masked as an agent's copy
   of the history is (`Joseph.Secrets`): a message is masked whole and
@@ -32,7 +39,10 @@ defmodule Joseph.Push.Notifier do
 
   require Logger
 
+  alias Joseph.Auth
+  alias Joseph.Auth.Device
   alias Joseph.Push
+  alias Joseph.Schedules.Zone
   alias Joseph.Secrets
   alias Joseph.Sessions
   alias JosephWeb.Presence
@@ -47,8 +57,11 @@ defmodule Joseph.Push.Notifier do
   @doc """
   Starts the notifier. `opts[:deliver]` is the function that sends a
   notification, given the notification and the views it can be seen in;
-  by default it calls `Joseph.Push.notify/2` in a task. `opts[:name]`
-  names the process.
+  by default it calls `Joseph.Push.notify/2` in a task. `opts[:alert]`
+  is the function that tells the other devices of a new one, given the
+  notification and the new device; by default it calls
+  `Joseph.Push.notify/2` in a task for every device but that one.
+  `opts[:name]` names the process.
   """
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -58,7 +71,15 @@ defmodule Joseph.Push.Notifier do
   def init(opts) do
     Sessions.subscribe_all()
     Phoenix.PubSub.subscribe(Joseph.PubSub, Presence.topic())
-    {:ok, %{deliver: Keyword.get(opts, :deliver, &send_later/2), held: [], timer: nil}}
+    Auth.subscribe()
+
+    {:ok,
+     %{
+       deliver: Keyword.get(opts, :deliver, &send_later/2),
+       alert: Keyword.get(opts, :alert, &alert_later/2),
+       held: [],
+       timer: nil
+     }}
   end
 
   @impl true
@@ -67,6 +88,12 @@ defmodule Joseph.Push.Notifier do
       nil -> {:noreply, state}
       notification -> {:noreply, decide(%{event: event, notification: notification}, state)}
     end
+  end
+
+  # Sent at once, whoever is present: see the moduledoc.
+  def handle_info({:device_logged_in, %Device{} = device}, state) do
+    state.alert.(notification(device), device)
+    {:noreply, state}
   end
 
   # A page came, went or reported on itself.
@@ -192,7 +219,45 @@ defmodule Joseph.Push.Notifier do
     }
   end
 
+  # A new device. The words are the device's name, which comes from a
+  # fixed list of browsers and systems and is masked all the same, how
+  # it logged in and when: nothing of the link, code or password.
+  def notification(%Device{} = device) do
+    %{
+      title: "New device logged in",
+      body:
+        String.slice(
+          "#{Auth.login_words(device)} at #{logged_in_at(device)}. " <>
+            "If this was not you, log it out in Settings.",
+          0,
+          @body_chars
+        ),
+      url: "/?settings=1",
+      tag: "device-#{device.id}"
+    }
+  end
+
   def notification(_event), do: nil
+
+  # The time on the user's clock, as far as the server knows their zone
+  # (`Joseph.Schedules.Zone.of_user/1`), and in UTC when it does not:
+  # `14:32 CET on 15 December`.
+  defp logged_in_at(%Device{} = device) do
+    at = device.inserted_at || DateTime.utc_now()
+
+    local =
+      try do
+        {zone, _source} = Zone.of_user()
+        Zone.local(at, zone)
+      rescue
+        _ -> at
+      catch
+        # A database that does not answer must not cost the notification.
+        :exit, _ -> at
+      end
+
+    Calendar.strftime(local, "%H:%M %Z on %-d %B")
+  end
 
   # What the tool is asked to do, in a line: the command, file or address.
   # Masked and cut like a message, and the plain words when that fails.
@@ -230,6 +295,12 @@ defmodule Joseph.Push.Notifier do
   defp send_later(notification, seen_in) do
     Task.Supervisor.start_child(Joseph.Push.TaskSupervisor, fn ->
       Push.notify(notification, seen_in: seen_in)
+    end)
+  end
+
+  defp alert_later(notification, %Device{} = device) do
+    Task.Supervisor.start_child(Joseph.Push.TaskSupervisor, fn ->
+      Push.notify(notification, except: device)
     end)
   end
 

@@ -4,6 +4,13 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History** page and the **Settings** page are overlays now, opened from the header.
 
+## 15 December 2026: agents lose the server's environment, and new logins are announced
+
+- An agent no longer gets the server's own environment variables: every `JOSEPH_*`, `PHX_*` and `RELEASE_*` variable, `SECRET_KEY_BASE`, `DATABASE_PATH`, `PORT` and the others listed in [What agents get of the environment](configuration.md#what-agents-get-of-the-environment). It still gets `JOSEPH_MCP_SOCKET`, `JOSEPH_MCP_TOKEN`, `JOSEPH_FILES_DIR` and `JOSEPH_FILES_URL`, and everything of yours, such as `DOCKER_HOST` and the toolchain variables. If a script of yours read one of the server's variables inside a task (`JOSEPH_URL`, `JOSEPH_REPOS`, `PORT`), it now finds it unset. A variable you set for tasks must not have a name that begins `JOSEPH_`, `PHX_` or `RELEASE_`.
+- Nothing needs doing at the update. Agents started from then on are clean, including those started by a tmux server from before it, which still holds the old environment: the server takes its own variables out of what that tmux server hands on when it starts, and each agent's launcher removes them again. Agents that were already running keep the environment they were started with until they end. The old tmux server's own process holds the variables until it exits, which it does at a reboot or once no agent is left in it.
+- If your host copies `services.joseph.environment` into the running tmux server when the service starts, as a way to give new variables to tasks without a reboot, that still works and needs no change.
+- Each new login is announced to the devices already logged in, by notification and on open pages: see [When a new device logs in](using.md#when-a-new-device-logs-in). **Settings** now says "with a login code" for a device that logged in with the short code; devices from before the update say "with a login link" for both.
+
 ## 14 December 2026: the worktrees folder and the direct lane in the listed checkout
 
 PR #179.

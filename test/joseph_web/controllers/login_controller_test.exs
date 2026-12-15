@@ -65,7 +65,7 @@ defmodule JosephWeb.LoginControllerTest do
 
     right = post(conn, ~p"/login/code", login: %{code: String.downcase(link.code)})
     assert redirected_to(right) == "/"
-    assert [%{method: "link"}] = Auth.list_devices()
+    assert [%{method: "code"}] = Auth.list_devices()
     assert right |> get(~p"/") |> html_response(200) =~ ~s(id="conversation")
   end
 

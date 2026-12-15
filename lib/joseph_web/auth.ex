@@ -102,8 +102,40 @@ defmodule JosephWeb.Auth do
 
       device ->
         device = time_zone(device, socket)
-        {:cont, socket |> Phoenix.Component.assign(:current_device, device) |> track(params)}
+
+        {:cont,
+         socket
+         |> Phoenix.Component.assign(:current_device, device)
+         |> track(params)
+         |> watch_logins()}
     end
+  end
+
+  # A page that is open says so when another device logs in, since its
+  # user may not be the one who did (`Joseph.Auth.subscribe/0`). The
+  # notification the other devices get is `Joseph.Push.Notifier`'s; this
+  # reaches a page that is in use, and the app, which takes no
+  # notifications.
+  defp watch_logins(socket) do
+    if Phoenix.LiveView.connected?(socket), do: Auth.subscribe()
+    own = socket.assigns.current_device.id
+
+    Phoenix.LiveView.attach_hook(socket, :new_device, :handle_info, fn
+      {:device_logged_in, %Auth.Device{id: ^own}}, socket ->
+        {:halt, socket}
+
+      {:device_logged_in, %Auth.Device{} = device}, socket ->
+        {:halt, Phoenix.LiveView.put_flash(socket, :info, new_device_notice(device))}
+
+      _message, socket ->
+        {:cont, socket}
+    end)
+  end
+
+  @doc "What a page says when another device has logged in."
+  def new_device_notice(%Auth.Device{} = device) do
+    "#{Auth.login_words(device)} just now. If this was not you, open Settings " <>
+      "and log it out under Logged-in browsers."
   end
 
   # The browser sends its time zone when a page connects (`time_zone` in

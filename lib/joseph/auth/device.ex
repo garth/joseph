@@ -8,6 +8,7 @@ defmodule Joseph.Auth.Device do
   schema "devices" do
     field :name, :string
     field :token_hash, :string
+    # How it logged in: `link`, `code` or `password`.
     field :method, :string
     field :last_seen_at, :utc_datetime_usec
     field :revoked_at, :utc_datetime_usec

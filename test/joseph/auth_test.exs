@@ -80,7 +80,7 @@ defmodule Joseph.AuthTest do
       link = Auth.create_login_link()
       assert link.code =~ ~r/\A[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}\z/
 
-      assert {:ok, %Device{method: "link"}, device_token} =
+      assert {:ok, %Device{method: "code"}, device_token} =
                Auth.log_in_with_code(link.code, "App")
 
       assert Auth.get_device_by_token(device_token)
@@ -327,6 +327,80 @@ defmodule Joseph.AuthTest do
       assert Auth.get_device_by_token(device_token) == nil
       assert Auth.list_devices() == []
       assert_receive %Phoenix.Socket.Broadcast{event: "disconnect"}
+    end
+  end
+
+  describe "a new device" do
+    setup do
+      Auth.subscribe()
+      :ok
+    end
+
+    test "is announced when it logs in with a link" do
+      {:ok, %Device{id: id}, _} =
+        Auth.create_login_link() |> token() |> Auth.redeem_login_link("Chrome on Linux")
+
+      assert_receive {:device_logged_in, %Device{id: ^id, method: "link"} = device}
+      assert Auth.how(device) == "with a login link"
+      assert Auth.login_words(device) == "Chrome on Linux logged in with a login link"
+    end
+
+    test "is announced when it logs in with the code, as the app does" do
+      {:ok, %Device{id: id}, _} =
+        Auth.log_in_with_code(Auth.create_login_link().code, "Joseph app on Android")
+
+      assert_receive {:device_logged_in, %Device{id: ^id, method: "code"} = device}
+      assert Auth.login_words(device) == "Joseph app on Android logged in with a login code"
+    end
+
+    test "is announced when a link is pasted where the code goes" do
+      {:ok, %Device{id: id}, _} =
+        Auth.log_in_with_code(Auth.create_login_link().url, "Firefox on macOS")
+
+      assert_receive {:device_logged_in, %Device{id: ^id, method: "link"}}
+    end
+
+    test "is announced when it logs in with the password" do
+      :ok = Auth.set_password("correct horse battery")
+      {:ok, %Device{id: id}, _} = Auth.log_in_with_password("correct horse battery", "Safari")
+
+      assert_receive {:device_logged_in, %Device{id: ^id, method: "password"} = device}
+      assert Auth.login_words(device) == "Safari logged in with the password"
+    end
+
+    test "nothing is announced for a login that fails" do
+      :ok = Auth.set_password("correct horse battery")
+
+      assert {:error, :invalid} = Auth.log_in_with_password("wrong horse battery", "Safari")
+      assert {:error, :invalid} = Auth.log_in_with_code("AAAA-AAAA", "App")
+      assert {:error, :invalid} = Auth.redeem_login_link("made-up", "Phone")
+
+      refute_receive {:device_logged_in, _}, 50
+    end
+
+    test "the words hold the name and the way in, and nothing of the login itself" do
+      link = Auth.create_login_link()
+      {:ok, device, device_token} = Auth.log_in_with_code(link.code, "Chrome on Linux")
+
+      words = Auth.login_words(device)
+      refute words =~ device_token
+      refute words =~ link.code
+      refute words =~ token(link)
+      refute words =~ device.token_hash
+    end
+
+    test "a name that looks like a secret is masked, and one with no name still reads" do
+      masked =
+        Auth.login_words(%Device{
+          name: "token: ghp_R7xK2mQ9vL4pZ8wN3jH6tY1cF5bD0sA2gE7u",
+          method: "link"
+        })
+
+      refute masked =~ "ghp_"
+      assert masked =~ "logged in with a login link"
+
+      assert Auth.login_words(%Device{name: "", method: "password"}) ==
+               "A browser logged in with the password"
     end
   end
 

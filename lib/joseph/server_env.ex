@@ -1,0 +1,176 @@
+defmodule Joseph.ServerEnv do
+  @moduledoc """
+  The environment variables that are the server's own, and keeping them
+  out of what the server starts.
+
+  The server is given secrets and settings in its environment: the key
+  that signs session cookies and agents' tokens (`SECRET_KEY_BASE`), the
+  release's cookie (`RELEASE_COOKIE`), where the database is, which port
+  to listen on. A program the server starts inherits all of it unless
+  something takes it out, and an agent's shell is such a program. An
+  agent has no use for any of it, and a variable it does not have cannot
+  end up in a log, a bug report or a tool's telemetry, or steer a
+  project's own `mix phx.server` at the live database and port.
+
+  ## What is taken out
+
+  The rule is a deny-list of whole namespaces with an allow-list inside
+  them. A variable is the server's own (`own?/1`) when its name begins
+  `JOSEPH_`, `PHX_` or `RELEASE_`, or is one of a fixed list: the
+  secrets, the settings with plain names (`DATABASE_PATH`, `PORT` and so
+  on), what the release's start script exports for the Erlang runtime,
+  and what systemd gives the unit. Every one of those is removed, and an
+  agent gets back only the few its launcher exports by name
+  (`Joseph.Harness.context/2`: `JOSEPH_MCP_SOCKET`, `JOSEPH_MCP_TOKEN`
+  and, for a worker, `JOSEPH_FILES_DIR` and `JOSEPH_FILES_URL`). So a
+  setting added to the server later is kept from agents without anyone
+  remembering to list it, as long as it follows the naming every setting
+  has so far, which `test/joseph/server_env_test.exs` checks against
+  the code.
+
+  Everything else passes: `PATH`, `HOME`, the locale, and whatever the
+  operator put in the service's environment for tasks (`DOCKER_HOST`, a
+  toolchain's variables, a harness's own such as `CODEX_HOME` or an API
+  key). A plain allow-list of everything was the other choice and was
+  not taken: workers are meant to run with their user's tools and
+  logins, the server cannot know the names those need on a given
+  machine, and a variable missing from such a list breaks a task in a
+  way that is hard to trace. The names here are the ones the server
+  knows, because it reads them.
+
+  ## Where
+
+    * `forget_secrets/0`, at boot, deletes the secrets from the server's
+      own process environment once the configuration has read them, so
+      nothing the server starts from then on inherits them.
+    * `Joseph.Harness.Tmux.launcher/3` removes every variable of the
+      server's own in the agent's shell before it exports the agent's.
+      This is the one that counts for an agent: its environment comes
+      from tmux's server, which keeps the environment it was started
+      with and outlives the Joseph server, so a tmux started by an older
+      release still holds the lot.
+    * `Joseph.Harness.Tmux` runs tmux itself without them (`child/1`),
+      so a tmux server started from now on never holds them, and
+      `Joseph.Harness.Tmux.scrub/0`, at boot, takes them out of the
+      environment a running one keeps.
+    * `Joseph.Command.run/3` runs git, gh and the rest without them, so
+      a repository's git hooks do not get them either, and so are the
+      harnesses' own servers that the server asks for models and plan
+      usage (`Joseph.Usage.Codex.AppServer`,
+      `Joseph.Harness.Copilot.Headless`).
+
+  ## What this is not
+
+  A boundary. Agents run as the server's user: they can read the
+  server's environment under `/proc`, the database file and the state
+  folder where the module keeps the key. This removes the accidental
+  exposure and nothing else; running tasks as another user is what would
+  separate them (issue #198).
+  """
+
+  # Held nowhere but the server: with either, a process can pass for the
+  # server (sign a session cookie or an agent's token, or join the node).
+  @secrets ~w(SECRET_KEY_BASE RELEASE_COOKIE)
+
+  # Every setting the server reads begins with one of these, and so does
+  # everything the release's start script exports about the release.
+  @prefixes ~w(JOSEPH_ PHX_ RELEASE_)
+
+  # The server's settings with plain names (`config/runtime.exs`).
+  @settings ~w(DATABASE_PATH PORT POOL_SIZE DNS_CLUSTER_QUERY)
+
+  # What the release's start script exports for the Erlang runtime. Any
+  # other Erlang sets its own.
+  @runtime ~w(BINDIR ROOTDIR EMU PROGNAME)
+
+  # What systemd gives the service's unit: they name the server's run,
+  # its sockets, its credentials and its folders, not the agent's.
+  @unit ~w(
+    INVOCATION_ID JOURNAL_STREAM SYSTEMD_EXEC_PID NOTIFY_SOCKET
+    LISTEN_PID LISTEN_FDS LISTEN_FDNAMES WATCHDOG_PID WATCHDOG_USEC
+    CREDENTIALS_DIRECTORY RUNTIME_DIRECTORY STATE_DIRECTORY
+    CACHE_DIRECTORY LOGS_DIRECTORY CONFIGURATION_DIRECTORY
+  )
+
+  @names @secrets ++ @settings ++ @runtime ++ @unit
+
+  @doc "The variables that hold a secret of the server's."
+  def secrets, do: @secrets
+
+  @doc "The beginnings of the names that are the server's own."
+  def prefixes, do: @prefixes
+
+  @doc "The names that are the server's own whatever they begin with, the secrets included."
+  def names, do: @names
+
+  @doc "Whether the variable `name` is the server's own, and so kept from what it starts."
+  def own?(name) when is_binary(name) do
+    name in @names or String.starts_with?(name, @prefixes)
+  end
+
+  @doc """
+  Deletes the secrets from the server's process environment. The
+  configuration has read them by the time the application starts, and
+  nothing reads them again.
+  """
+  def forget_secrets do
+    Enum.each(@secrets, &System.delete_env/1)
+  end
+
+  @doc """
+  The `:env` option for a program the server starts: every variable of
+  the server's own that is set now, removed, and then `env`, which the
+  caller wants set. A name in `env` is the caller's to decide, so it is
+  left as given.
+  """
+  def child(env \\ []) do
+    given = MapSet.new(env, fn {name, _value} -> to_string(name) end)
+
+    removed =
+      for {name, _value} <- System.get_env(), own?(name), name not in given, do: {name, nil}
+
+    removed ++ Enum.to_list(env)
+  end
+
+  @doc "`child/1` in the form `Port.open/2` takes: charlists, with `false` for a variable removed."
+  def port(env \\ []) do
+    for {name, value} <- child(env) do
+      {to_charlist(name), if(value == nil, do: false, else: to_charlist(value))}
+    end
+  end
+
+  @doc """
+  Shell that removes every variable of the server's own from the
+  environment of the shell that runs it, for the top of an agent's
+  launcher. It uses the shell's builtins alone, so it needs nothing on
+  the `PATH`.
+
+  The fixed names are unset outright. Those known by their beginning
+  have to be found, from `export -p`, which prints one variable to a
+  line as `export NAME='value'` (`declare -x NAME="value"` in a bash
+  that is not in POSIX mode). A line of a value that happens to look
+  like that names a variable that is not set, and unsetting it does
+  nothing. The patterns of the `case` have their opening bracket, since
+  some shells miscount a lone closing one inside `$(...)`.
+  """
+  def strip_script do
+    patterns = Enum.map_join(@prefixes, "|", &(&1 <> "*"))
+
+    [
+      "joseph_own=$(export -p | while IFS= read -r joseph_line; do\n",
+      "  joseph_line=${joseph_line#export }\n",
+      "  joseph_line=${joseph_line#declare -x }\n",
+      "  joseph_line=${joseph_line%%=*}\n",
+      "  case $joseph_line in\n",
+      "    (*[!A-Za-z0-9_]*) ;;\n",
+      "    (#{patterns}) printf '%s\\n' \"$joseph_line\" ;;\n",
+      "  esac\n",
+      "done)\n",
+      "for joseph_line in $joseph_own; do unset \"$joseph_line\"; done\n",
+      "unset joseph_own joseph_line\n",
+      "unset ",
+      Enum.join(@names, " "),
+      "\n"
+    ]
+  end
+end

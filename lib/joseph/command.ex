@@ -54,11 +54,17 @@ defmodule Joseph.Command do
   `timeout` and takes the fallback, which the tests of that path use) and
   any option `System.cmd/3` takes, such as `:cd`, `:env` and
   `:stderr_to_stdout`.
+
+  The program runs without the server's own environment variables
+  (`Joseph.ServerEnv`), except any that `:env` names.
   """
   @spec run(String.t(), [String.t()], keyword()) :: result()
   def run(program, args, opts) when is_binary(program) and is_list(args) do
     {timeout, opts} = Keyword.pop!(opts, :timeout)
     {guard?, opts} = Keyword.pop(opts, :guard, true)
+    # Not the server's secrets or settings: a repository's git hooks run
+    # under these commands.
+    opts = Keyword.update(opts, :env, Joseph.ServerEnv.child(), &Joseph.ServerEnv.child/1)
 
     case if(guard?, do: timeout_program()) do
       nil -> run_unguarded(program, args, timeout, opts)

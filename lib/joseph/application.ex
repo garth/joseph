@@ -5,8 +5,17 @@ defmodule Joseph.Application do
 
   use Application
 
+  require Logger
+
   @impl true
   def start(_type, _args) do
+    # The configuration has read the server's secrets by now. Nothing the
+    # server starts from here on is to inherit them, and a tmux server
+    # left by an earlier run is not to go on keeping them for the agents
+    # it starts (`Joseph.ServerEnv`).
+    Joseph.ServerEnv.forget_secrets()
+    scrub_tmux()
+
     children = [
       JosephWeb.Telemetry,
       Joseph.Repo,
@@ -75,6 +84,16 @@ defmodule Joseph.Application do
   def config_change(changed, _new, removed) do
     JosephWeb.Endpoint.config_change(changed, removed)
     :ok
+  end
+
+  # tmux may be missing or not answering; neither should stop the boot.
+  defp scrub_tmux do
+    case Joseph.Harness.Tmux.scrub() do
+      [] -> :ok
+      names -> Logger.info("Removed #{length(names)} of the server's variables from tmux")
+    end
+  rescue
+    error -> Logger.warning("Could not clean tmux's environment: #{Exception.message(error)}")
   end
 
   # Tests call the notifier's functions themselves.

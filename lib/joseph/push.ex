@@ -65,7 +65,8 @@ defmodule Joseph.Push do
 
   @doc """
   Sends a notification to every subscribed device that is still logged
-  in, or only to `opts[:device]`. `notification` has a `:title`, and
+  in, or only to `opts[:device]`, or to every one but `opts[:except]`.
+  `notification` has a `:title`, and
   optionally a `:body`, the `:url` to open when it is pressed, and a
   `:tag` (a later notification with the same tag replaces the earlier
   one).
@@ -88,6 +89,12 @@ defmodule Joseph.Push do
     query =
       case opts[:device] do
         %Device{id: id} -> where(query, [s], s.device_id == ^id)
+        nil -> query
+      end
+
+    query =
+      case opts[:except] do
+        %Device{id: id} -> where(query, [s], s.device_id != ^id)
         nil -> query
       end
 

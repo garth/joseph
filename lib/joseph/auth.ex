@@ -15,9 +15,19 @@ defmodule Joseph.Auth do
   session cookie; the server keeps the token's hash, so a device can be
   revoked and a copy of the database does not let anyone in. The device's
   ID is what events record as the `device` behind an action.
+
+  Every new device is announced, whichever way it logged in: a line in
+  the server's log, and `{:device_logged_in, device}` to whoever called
+  `subscribe/0`. `Joseph.Push.Notifier` turns that into a notification
+  for the other devices and `JosephWeb.Auth` into a notice on the pages
+  they have open, so a login the user did not make is seen. It detects
+  and does not prevent: what stops a login is the link, the code or the
+  password.
   """
 
   import Ecto.Query
+
+  require Logger
 
   alias Joseph.Auth.{Credential, Device, LoginLink, Throttle}
   alias Joseph.Repo
@@ -30,6 +40,7 @@ defmodule Joseph.Auth do
   # the path, with nothing after the token but white space.
   @pasted_link ~r"\A\s*(?:https?://[^/\s?#]+)?/login/link/([A-Za-z0-9_-]{#{@token_length}})\s*\z"
   @min_password 10
+  @topic "auth:devices"
   @default_iterations 600_000
 
   ## Login links
@@ -129,8 +140,11 @@ defmodule Joseph.Auth do
         set: [used_at: now]
       )
 
-    if used == 1, do: create_device(device_name, "link"), else: {:error, :invalid}
+    if used == 1, do: create_device(device_name, method(field)), else: {:error, :invalid}
   end
+
+  defp method(:token_hash), do: "link"
+  defp method(:code_hash), do: "code"
 
   ## Password
 
@@ -357,6 +371,40 @@ defmodule Joseph.Auth do
   @doc "The ID that names every live page of a device, for disconnecting them."
   def live_socket_id(device_id), do: "devices:" <> device_id
 
+  @doc """
+  Subscribes the caller to new devices: it gets `{:device_logged_in,
+  device}` each time a browser or the app logs in, by any route.
+  """
+  def subscribe, do: Phoenix.PubSub.subscribe(Joseph.PubSub, @topic)
+
+  @doc """
+  How a device logged in, in words that follow "logged in": `with the
+  password`, `with a login code` (the short code `joseph login` shows,
+  typed on the login page, which is how the installed app logs in) or
+  `with a login link`.
+  """
+  def how(%Device{method: "password"}), do: "with the password"
+  def how(%Device{method: "code"}), do: "with a login code"
+  def how(%Device{}), do: "with a login link"
+
+  @doc """
+  What logged in and how, for a notice to the user: `Chrome on Linux
+  logged in with the password`. The name is the one made from the
+  browser's User-Agent (`JosephWeb.Auth.device_name/1`), masked like any
+  text that goes into a notification, and nothing else about the login
+  is in it: no token, code or address.
+  """
+  def login_words(%Device{} = device) do
+    name =
+      case Joseph.Secrets.masked(device.name || "", timeout: 2_000) do
+        "" -> "A browser"
+        name -> name
+      end
+
+    "#{name} logged in #{how(device)}"
+  end
+
+  # Every way in ends here, so every new device is announced.
   defp create_device(name, method) do
     token = random_token()
 
@@ -368,7 +416,17 @@ defmodule Joseph.Auth do
         last_seen_at: DateTime.utc_now()
       })
 
+    announce(device)
     {:ok, device, token}
+  end
+
+  # Telling the others must never be what stops a login.
+  defp announce(%Device{} = device) do
+    Logger.info("New device #{device.id} logged in #{how(device)}: #{inspect(device.name)}")
+    Phoenix.PubSub.broadcast(Joseph.PubSub, @topic, {:device_logged_in, device})
+    :ok
+  rescue
+    error -> Logger.warning("New device not announced: #{Exception.message(error)}")
   end
 
   defp random_token,

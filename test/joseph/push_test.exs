@@ -179,6 +179,23 @@ defmodule Joseph.PushTest do
       refute_received {:pushed, "/first"}
     end
 
+    test "can go to every device but one" do
+      first = device("First")
+      second = device("Second")
+      :ok = Push.subscribe(first, subscription(browser(), "https://push.example/first"))
+      :ok = Push.subscribe(second, subscription(browser(), "https://push.example/second"))
+      test = self()
+
+      Req.Test.stub(Push, fn conn ->
+        send(test, {:pushed, conn.request_path})
+        Plug.Conn.send_resp(conn, 201, "")
+      end)
+
+      assert Push.notify(%{title: "x"}, except: second) == 1
+      assert_received {:pushed, "/first"}
+      refute_received {:pushed, "/second"}
+    end
+
     test "forgets a subscription the browser has dropped" do
       :ok = Push.subscribe(device(), subscription(browser()))
       Req.Test.stub(Push, &Plug.Conn.send_resp(&1, 410, "gone"))
@@ -251,6 +268,119 @@ defmodule Joseph.PushTest do
       assert body =~ "Done. The new password: [redacted]"
       refute body =~ "hunter2"
       refute body =~ "ghp_"
+    end
+
+    test "a new device is a notification for the others, saying what logged in, how and when" do
+      test = self()
+
+      start_supervised!(
+        {Notifier,
+         name: :new_device_notifier,
+         deliver: fn notification, _seen_in -> send(test, {:delivered, notification}) end,
+         alert: fn notification, device -> send(test, {:alerted, notification, device}) end}
+      )
+
+      link = Auth.create_login_link()
+      {:ok, new, device_token} = Auth.log_in_with_code(link.code, "Chrome on Linux")
+
+      assert_receive {:alerted, notification, %Auth.Device{id: id}}
+      assert id == new.id
+
+      assert notification.title == "New device logged in"
+      assert notification.url == "/?settings=1"
+      assert notification.tag == "device-#{new.id}"
+
+      at = Calendar.strftime(new.inserted_at, "%H:%M UTC on %-d %B")
+
+      assert notification.body ==
+               "Chrome on Linux logged in with a login code at #{at}. " <>
+                 "If this was not you, log it out in Settings."
+
+      # Nothing that would let whoever reads the notification log in.
+      text = inspect(notification)
+      refute text =~ device_token
+      refute text =~ link.code
+      refute text =~ link.url |> String.split("/") |> List.last()
+      refute text =~ new.token_hash
+
+      refute_receive {:delivered, _}, 50
+    end
+
+    test "the time of a new device's login is on the user's clock when a browser has said where" do
+      {:ok, _} = Auth.report_time_zone(device("Laptop"), "Europe/Vienna")
+
+      new = %{device("Phone") | inserted_at: ~U[2026-12-15 13:32:10.000000Z], method: "password"}
+
+      assert %{body: body} = Notifier.notification(new)
+      assert body =~ "Phone logged in with the password at 14:32 CET on 15 December."
+    end
+
+    test "a new device is told to the others at once, even while a page is in use" do
+      test = self()
+      laptop = device("Laptop")
+
+      # A page of the laptop's, on screen and just used.
+      {:ok, _} = JosephWeb.Presence.track_page(laptop.id, "dashboard")
+      JosephWeb.Presence.report_activity(laptop.id, true, 0)
+      assert {:active, ["dashboard"], _until} = JosephWeb.Presence.activity()
+
+      start_supervised!(
+        {Notifier,
+         name: :present_notifier,
+         deliver: fn notification, _seen_in -> send(test, {:delivered, notification}) end,
+         alert: fn notification, device -> send(test, {:alerted, notification, device}) end}
+      )
+
+      phone = device("Phone")
+
+      assert_receive {:alerted, %{title: "New device logged in"}, %Auth.Device{id: id}}
+      assert id == phone.id
+    end
+
+    test "the others get it by Web Push, and the new device does not" do
+      laptop = device("Laptop")
+      browser = browser()
+      :ok = Push.subscribe(laptop, subscription(browser, "https://push.example/laptop"))
+      test = self()
+
+      Req.Test.set_req_test_to_shared()
+
+      Req.Test.stub(Push, fn conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        send(test, {:pushed, conn.request_path, body})
+        Plug.Conn.send_resp(conn, 201, "")
+      end)
+
+      start_supervised!({Task.Supervisor, name: Joseph.Push.TaskSupervisor})
+      start_supervised!({Notifier, name: :pushing_notifier})
+
+      # The new device subscribes the moment it is in, as a browser that
+      # was logged out and still has its subscription would.
+      Auth.subscribe()
+      link = Auth.create_login_link()
+
+      spawn_link(fn ->
+        Auth.subscribe()
+        send(test, :watching)
+
+        receive do
+          {:device_logged_in, new} ->
+            :ok = Push.subscribe(new, subscription(browser(), "https://push.example/new"))
+        end
+      end)
+
+      assert_receive :watching
+      {:ok, _new, _} = Auth.log_in_with_code(link.code, "Joseph app on Android")
+
+      assert_receive {:pushed, "/laptop", body}, 5_000
+
+      assert %{
+               "title" => "New device logged in",
+               "body" => "Joseph app on Android logged in with a login code at " <> _,
+               "url" => "/?settings=1"
+             } = body |> decrypt(browser) |> Jason.decode!()
+
+      refute_receive {:pushed, "/new", _}, 200
     end
 
     test "a permission request is a notification that opens the session" do

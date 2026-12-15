@@ -20,6 +20,21 @@ An adapter's `status/1` is `:unknown` when the check itself failed (`Tmux.presen
 Tests use `Joseph.Harness.Fake` (`Fake.exited(:unknown)` for a failed check); tests tagged `:tmux` need tmux installed.
 Each run of the tests has a temporary folder and a tmux server of its own, named `joseph-test-<pid>` after the operating system's process (`config/test.exs`), so two runs at once on one machine share no files, and both are removed when the run ends.
 
+## The server's own environment: `Joseph.ServerEnv`
+
+`Joseph.ServerEnv` names the environment variables that are the server's own and keeps them from what the server starts, so that an agent's shell holds none of the server's secrets or settings.
+The rule is a deny-list of whole namespaces with an allow-list inside them: `own?/1` is true for a name that begins `JOSEPH_`, `PHX_` or `RELEASE_` and for a fixed list (the secrets `SECRET_KEY_BASE` and `RELEASE_COOKIE`; `DATABASE_PATH`, `PORT`, `POOL_SIZE` and `DNS_CLUSTER_QUERY`; what the release's start script exports for the Erlang runtime, `BINDIR`, `ROOTDIR`, `EMU` and `PROGNAME`; and what systemd gives the unit, such as `INVOCATION_ID`, `JOURNAL_STREAM`, `NOTIFY_SOCKET`, `CREDENTIALS_DIRECTORY`, `STATE_DIRECTORY` and `RUNTIME_DIRECTORY`), and an agent gets back only what its launcher exports by name (`Joseph.Harness.context/2`: `JOSEPH_MCP_SOCKET`, `JOSEPH_MCP_TOKEN` and, for a worker, `JOSEPH_FILES_DIR` and `JOSEPH_FILES_URL`).
+Everything else passes: `PATH`, `HOME`, the locale, `DOCKER_HOST` and the toolchain variables an operator puts in `services.joseph.environment`, and what a harness or `gh` logs in with (`CODEX_HOME`, `COPILOT_HOME`, `CLAUDE_CONFIG_DIR`, `GH_TOKEN`, an API key).
+A plain allow-list of everything was not taken, because workers are meant to run with their user's tools and logins and the server cannot know the names those need on a given machine; the names it does know are its own, because it reads them, so a setting added later is kept from agents as long as it is named like the others.
+`test/joseph/server_env_test.exs` reads `lib/`, `config/` and `nix/module.nix` for every variable named there and fails on one that is neither the server's own nor in its short list of names shared on purpose.
+An agent's environment comes from tmux's server, which keeps the environment of whoever started it and outlives the Joseph server, so it is the launcher that counts: `Tmux.launcher/3` begins with `Joseph.ServerEnv.strip_script/0`, shell that unsets the fixed names outright and finds the others in `export -p`, with the shell's builtins alone, before the exports.
+It was run by hand on 2026-12-15 under dash 0.5.13, busybox ash 1.37 and bash (as `sh`, in POSIX mode and not), and the tests run it under each of `sh`, `dash` and `bash` that is installed.
+`Joseph.ServerEnv.forget_secrets/0`, called first in the application's start, deletes the two secrets from the server's own process environment once the configuration has read them, so nothing the server starts inherits them.
+`Tmux.scrub/0`, called next, takes the server's variables out of the environment a running tmux server keeps (`set-environment -g -u`), and every tmux command runs with `Joseph.ServerEnv.child/1` as its environment, so a tmux server started from now on never holds them.
+`Joseph.Command.run/3` runs git, `gh` and the rest the same way, since a repository's git hooks run under them, and `Joseph.Usage.Codex.AppServer` and `Joseph.Harness.Copilot.Headless` start their servers with `Joseph.ServerEnv.port/1`.
+tmux copies `SSH_AUTH_SOCK` and the other names in its `update-environment` option from the client at each new session, so an agent has the server's current value of those, not the one tmux started with.
+None of this is a boundary: an agent runs as the server's user and can read the server's environment under `/proc`, the database and the key's file, so this removes the accidental exposure (an environment printed into a log, a project's own server started against the live database and port) and nothing more; issue #198 is the proposal to run tasks as another user.
+
 ## Codex: `Joseph.Harness.Codex`
 
 ### Launch, sandbox and the thread ID

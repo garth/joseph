@@ -27,6 +27,12 @@ A throttle that does not answer in time refuses the try unchecked (`{:error, :un
 A pasted link skips the throttle only when the whole input is one link with a 43-character token, and the settings overlay's check of the current password goes through it (`Joseph.Auth.check_password/1`).
 A device that logged in by link may change the password freely; one that logged in by password must give it again.
 Events record the device's ID as `device`.
+A device's `method` is how it logged in: `link`, `code` (the short code typed on the login page, which is how the app logs in) or `password`; a pasted link is `link`, and rows from before `code` was recorded say `link` for both.
+Every way in ends in `create_device/2`, which announces the device: a line in the server's log and `{:device_logged_in, device}` to whoever called `Joseph.Auth.subscribe/0`.
+`JosephWeb.Auth`'s `on_mount` subscribes each page and shows `new_device_notice/1` as a flash (`#flash-info`) on every page but the new device's own, which is how a page in use and the Android app, which takes no notifications, are told.
+`Joseph.Auth.login_words/1` is what logged in and how ("Chrome on Linux logged in with the password"): the name comes from `JosephWeb.Auth.device_name/1`'s fixed list of browsers and systems and is masked all the same, and nothing of the link, code, password or address is in it.
+It detects and does not prevent: a session cookie forged for a device that already exists announces nothing.
+`test/joseph/auth_test.exs`, `test/joseph/push_test.exs` and `test/joseph_web/live/new_device_notice_test.exs` cover each route, the notification and the page.
 The session cookie's options are worked out when the server runs (`JosephWeb.Endpoint.session_options/0`, used by the endpoint's `session/2` plug, which `JosephWeb.EditorProxy` calls too): `secure` when the endpoint's URL is HTTPS (`secure_cookie?/0`).
 A session's cookie is only sent again when the session changes, so `JosephWeb.Auth.secure_cookie/2`, in the `:browser` pipeline alone, marks the session of a logged-in browser once (`"secure"`) to have it sent again.
 The name stays `_joseph_key`; a `__Host-` name would log every device out.
@@ -40,6 +46,8 @@ A message's body is masked with `Joseph.Secrets` and then cut to 300 characters,
 `JosephWeb.Presence` tracks each open page by device, view, whether it is on screen (the `Visibility` hook) and when it was last touched (the `Activity` hook, `assets/js/activity.js`, which reports at most every 25 seconds while the page is used).
 While any page is in use (on screen and touched within `config :joseph, :idle_window`, two minutes, `JOSEPH_IDLE_WINDOW`) the notifier sends nothing and holds the notification; when the last page in use stops counting it sends one catch-up for the messages no page in use showed and the permission requests still open.
 When the user is away, a device that already has the news on screen is skipped.
+A new device (`Joseph.Auth.subscribe/0`) is the exception: the notifier sends "New device logged in" at once to every subscribed device but the new one (`Joseph.Push.notify/2` with `except:`), whether or not a page is in use, with what logged in, how, the time on the user's clock (`Joseph.Schedules.Zone.of_user/1`, UTC when no zone is known) and `/?settings=1` to open.
+Tests give the notifier `alert:`, as they give it `deliver:`.
 `priv/static/sw.js` and `manifest.webmanifest` make the app installable.
 The manifest is linked by its plain address, because a fingerprinted one is not served.
 The icon is a coat of many colours, drawn in `priv/static/icons/icon.svg` (with `icon-maskable.svg` and `badge.svg`); the PNG files beside them are renderings of those, so redraw them when an SVG changes.
