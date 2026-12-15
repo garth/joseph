@@ -21,6 +21,40 @@ let
     types
     ;
 
+  # The editor's Unix socket: in a runtime folder of joseph-editor.service
+  # that only the server's user can enter.
+  editorSocket = "/run/joseph-editor/editor.sock";
+
+  # The file the server writes to have the editor restarted
+  # (Joseph.Editor.Guard), in the server's own runtime folder, and the
+  # file it keeps there while the editor is shut, so that a restart of
+  # the server does not open it.
+  editorRestartFile = "/run/joseph/editor-restart";
+  editorHoldFile = "/run/joseph/editor-hold";
+
+  # What tells one run of the editor from the next: the unit's invocation
+  # ID, which systemd makes afresh for every start. It is written by root
+  # into a folder of root's, so the server's user cannot forge the run
+  # file itself. That user still owns the hold file and can restart the
+  # server, so this does not stop someone with a shell as that user, a
+  # terminal of the editor included, from opening the editor again: the
+  # login is the boundary (see Joseph.Editor.Guard).
+  #
+  # The script runs as root with an empty environment (env -i), so
+  # nothing in services.joseph.environment, such as BASH_ENV or
+  # LD_PRELOAD, reaches it; the ID comes as its one argument, and a
+  # missing or empty one fails the start.
+  editorRunDir = "/run/joseph-editor-run";
+  editorRunFile = "${editorRunDir}/id";
+  editorRunScript = pkgs.writeShellScript "joseph-editor-run" ''
+    set -eu
+    umask 022
+    id="''${1:?no invocation ID}"
+    ${pkgs.coreutils}/bin/install -d -m 0755 -o root -g root ${editorRunDir}
+    printf '%s\n' "$id" > ${editorRunDir}/.id.new
+    ${pkgs.coreutils}/bin/mv -f ${editorRunDir}/.id.new ${editorRunFile}
+  '';
+
   # A repository is given as a path, or as a set with a path and a mode.
   repoPath = repo: if builtins.isAttrs repo then repo.path else repo;
   repoMode = repo: if builtins.isAttrs repo then repo.mode else null;
@@ -282,9 +316,16 @@ in
       default = [ ];
       example = [
         "https://joseph.example"
+        "http://localhost:4000"
         "//10.0.0.5"
       ];
-      description = "Further origins that may open the web app's sockets.";
+      description = ''
+        Further origins that may open the web app's sockets, for when it
+        is reached at more than one address. An origin is matched
+        exactly, scheme, host and port; one written without a scheme or
+        a port takes those of `url`. A page opened at an address that is
+        neither `url` nor listed here loads and then cannot connect.
+      '';
     };
 
     paths = {
@@ -787,6 +828,64 @@ in
       };
     };
 
+    editor = {
+      enable = mkEnableOption ''
+        VS Code in the browser for Joseph's workspaces (docs/setup.md,
+        "The editor"). It runs openvscode-server as
+        `joseph-editor.service`, as the server's user, on a Unix socket
+        that only that user can open, and the web app serves it under
+        `/vscode` to logged-in devices. The editor has a terminal, so a
+        logged-in device gets a shell as that user, as it already has in
+        a task's terminal. Logging a device out restarts the editor, which
+        ends every terminal open in it. That ends what a terminal started
+        in the ordinary way; it does not contain a process that left the
+        unit's control group before the restart'';
+
+      package = mkOption {
+        type = types.package;
+        default = pkgs.openvscode-server;
+        defaultText = lib.literalExpression "pkgs.openvscode-server";
+        description = ''
+          The openvscode-server package. The version is whatever the
+          host's nixpkgs has, so it changes only when that does.
+          Extensions come from Open VSX, the package's own setting.
+        '';
+      };
+
+      dataDir = mkOption {
+        type = types.str;
+        default = "/var/lib/joseph/editor";
+        description = ''
+          Where the editor keeps its settings and the extensions the user
+          installs. Under the default, systemd makes it.
+        '';
+      };
+
+      reconnectionGraceTime = mkOption {
+        type = types.ints.positive;
+        default = 900;
+        description = ''
+          How long, in seconds, the editor keeps a window's extension host
+          for a browser that has gone away without closing it, in case it
+          comes back (openvscode-server's `--reconnection-grace-time`,
+          three hours when not set). A laptop that sleeps for longer has
+          to reload the page. This does not end a terminal: one whose
+          browser has gone runs until the editor restarts, which logging a
+          device out makes it do.
+        '';
+      };
+
+      extraArgs = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        example = [
+          "--log"
+          "debug"
+        ];
+        description = "Further arguments for openvscode-server.";
+      };
+    };
+
     environment = mkOption {
       type = types.attrsOf types.str;
       default = { };
@@ -934,6 +1033,113 @@ in
           };
         };
       }
+
+      (mkIf cfg.editor.enable {
+        systemd.services.joseph.environment = {
+          JOSEPH_EDITOR_SOCKET = editorSocket;
+          JOSEPH_EDITOR_RESTART_FILE = editorRestartFile;
+          JOSEPH_EDITOR_RUN_FILE = editorRunFile;
+          JOSEPH_EDITOR_HOLD_FILE = editorHoldFile;
+        };
+
+        # openvscode-server for the web app to serve under /vscode
+        # (Joseph.Editor). It has no login of its own, hence
+        # --without-connection-token: the socket is in a folder only the
+        # server's user can enter, and the web app passes on only what a
+        # logged-in device asks for. There is no TCP port.
+        systemd.services.joseph-editor = {
+          description = "Joseph: the editor (openvscode-server)";
+          wantedBy = [ "multi-user.target" ];
+          after = [ "network.target" ];
+
+          path = [
+            pkgs.git
+            pkgs.coreutils
+            pkgs.bashInteractive
+          ]
+          ++ cfg.extraPackages;
+
+          # The editor's terminal gets what a task's shell gets.
+          environment = cfg.environment;
+
+          script = ''
+            export PATH="$PATH:$HOME/.nix-profile/bin:/etc/profiles/per-user/$USER/bin:/run/wrappers/bin:/run/current-system/sw/bin"
+            # The editor does not start over a socket a killed one left behind.
+            rm -f ${lib.escapeShellArg editorSocket}
+            exec ${cfg.editor.package}/bin/openvscode-server ${
+              lib.escapeShellArgs (
+                [
+                  "--socket-path"
+                  editorSocket
+                  # The path the web app serves it under (Joseph.Editor.base_path/0).
+                  "--server-base-path"
+                  "/vscode"
+                  "--without-connection-token"
+                  "--telemetry-level"
+                  "off"
+                  "--accept-server-license-terms"
+                  "--server-data-dir"
+                  cfg.editor.dataDir
+                  "--reconnection-grace-time"
+                  (toString cfg.editor.reconnectionGraceTime)
+                ]
+                ++ cfg.editor.extraArgs
+              )
+            }
+          '';
+
+          serviceConfig = {
+            User = cfg.user;
+            Group = cfg.group;
+            # As root ("+") and with an empty environment, before each
+            # start: this run's ID, where the server reads it and its user
+            # cannot write it.
+            ExecStartPre = [ "+${pkgs.coreutils}/bin/env -i ${editorRunScript} \${INVOCATION_ID}" ];
+            # The socket's folder, for the server's user alone. It goes
+            # when the service stops, and the socket with it.
+            RuntimeDirectory = "joseph-editor";
+            RuntimeDirectoryMode = "0700";
+            # The socket itself, and what the editor writes, likewise.
+            UMask = "0077";
+            Restart = "always";
+            RestartSec = 1;
+            # A restart ends everything the editor started, its terminals
+            # and whatever runs in them: systemd stops the whole control
+            # group. A shell ignores the first signal, so it is also hung
+            # up on, and what is left after five seconds is killed. The
+            # web app keeps the editor shut until this is done.
+            KillMode = "control-group";
+            SendSIGHUP = true;
+            TimeoutStopSec = 5;
+          }
+          // lib.optionalAttrs (cfg.editor.dataDir == "/var/lib/joseph/editor") {
+            StateDirectory = "joseph/editor";
+            StateDirectoryMode = "0700";
+            WorkingDirectory = "%S/joseph/editor";
+          };
+        };
+
+        # The editor keeps a terminal running after the browser that
+        # opened it has gone, and cannot say which browser opened which.
+        # So when a device is logged out the server writes this file, and
+        # systemd restarts the editor (Joseph.Editor.Guard). The server
+        # lets nobody into the editor from the logout until it sees
+        # another run of the unit in the run file, and asks again every
+        # ten seconds while it does not.
+        systemd.paths.joseph-editor-restart = {
+          description = "Joseph: restart the editor when a device is logged out";
+          wantedBy = [ "multi-user.target" ];
+          pathConfig.PathModified = editorRestartFile;
+        };
+
+        systemd.services.joseph-editor-restart = {
+          description = "Joseph: restart the editor";
+          serviceConfig = {
+            Type = "oneshot";
+            ExecStart = "${pkgs.systemd}/bin/systemctl try-restart joseph-editor.service";
+          };
+        };
+      })
 
       (mkIf dictation.enable {
         warnings = lib.optional (dictation.correction.local.rocm && !dictation.gpu) ''

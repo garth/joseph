@@ -13,6 +13,8 @@ defmodule JosephWeb.Endpoint do
     max_age: 60 * 24 * 60 * 60
   ]
 
+  # A socket only reads the cookie, so what `session_options/0` adds to
+  # the way it is set makes no difference here.
   socket "/live", Phoenix.LiveView.Socket,
     websocket: [connect_info: [session: @session_options]],
     longpoll: [connect_info: [session: @session_options]]
@@ -33,6 +35,12 @@ defmodule JosephWeb.Endpoint do
   # Answers `GET /health` here, ahead of the request log and the session.
   plug JosephWeb.Health
 
+  # The editor (Joseph.Editor), for logged-in devices, under /vscode. It
+  # is here, ahead of the parsers, because a request's body goes to the
+  # editor as it came, and ahead of the request log, because a page of
+  # the editor asks for hundreds of files.
+  plug JosephWeb.EditorProxy, cookie: @session_options[:key]
+
   # Code reloading can be explicitly enabled under the
   # :code_reloader configuration of your endpoint.
   if code_reloading? do
@@ -52,6 +60,48 @@ defmodule JosephWeb.Endpoint do
 
   plug Plug.MethodOverride
   plug Plug.Head
-  plug Plug.Session, @session_options
+  plug :session
   plug JosephWeb.Router
+
+  @doc """
+  The session cookie's options. When the address browsers use for the app
+  is HTTPS (`JOSEPH_URL`), the cookie is `secure`: a browser then sends it
+  over HTTPS alone, and never in the clear to whatever answers plain HTTP
+  at the same host name, on any port. The address is only known once the
+  server runs, so these are worked out then and not when it is compiled.
+
+  The cookie keeps its name. A `__Host-` name would also stop another
+  host of the same domain, or plain HTTP, from setting a cookie over it,
+  and is an option for later: renaming it logs every device out.
+  """
+  def session_options do
+    if secure_cookie?(),
+      do: Keyword.put(@session_options, :secure, true),
+      else: @session_options
+  end
+
+  @doc "Whether the session cookie is set for HTTPS alone."
+  def secure_cookie?, do: config(:url)[:scheme] == "https"
+
+  @doc """
+  Plug: the session, with `session_options/0`. `JosephWeb.EditorProxy`
+  calls it too, ahead of the router.
+  """
+  def session(conn, _opts) do
+    secure? = secure_cookie?()
+    key = {__MODULE__, :session, secure?}
+
+    opts =
+      case :persistent_term.get(key, nil) do
+        nil ->
+          opts = Plug.Session.init(session_options())
+          :persistent_term.put(key, opts)
+          opts
+
+        opts ->
+          opts
+      end
+
+    Plug.Session.call(conn, opts)
+  end
 end

@@ -32,6 +32,40 @@ if config_env() != :test do
       System.get_env("JOSEPH_MCP_SOCKET") || Path.join([runtime_dir, socket_dir, "mcp.sock"])
 end
 
+# The editor (Joseph.Editor): JOSEPH_EDITOR_SOCKET is the Unix socket an
+# openvscode-server listens on, which the web app then serves to logged-in
+# devices under /vscode. Without it there is no editor. The NixOS module's
+# services.joseph.editor runs the server and sets this.
+#
+# JOSEPH_EDITOR_RESTART_FILE is a file the server writes when a device is
+# logged out, to have the editor restarted (Joseph.Editor.Guard): whatever
+# runs the editor watches it. The editor stays shut from the logout until
+# the server sees another run of it, so without this file it stays shut
+# until someone restarts it.
+#
+# JOSEPH_EDITOR_RUN_FILE is a file whose contents differ for each run of
+# the editor, written by whatever starts it, best of all somewhere the
+# server's user cannot write (the NixOS module has systemd write the
+# unit's invocation ID as root). Without it the server tells one run from
+# the next by the socket file, which a process of that user can change.
+#
+# JOSEPH_EDITOR_HOLD_FILE is where the server keeps the fact that the
+# editor is shut, so that it is still shut after the server restarts:
+# editor-hold in the runtime location unless set.
+if config_env() != :test do
+  case System.get_env("JOSEPH_EDITOR_SOCKET") do
+    socket when socket in [nil, ""] ->
+      :ok
+
+    socket ->
+      config :joseph, :editor,
+        socket: socket,
+        restart_file: System.get_env("JOSEPH_EDITOR_RESTART_FILE"),
+        run_file: System.get_env("JOSEPH_EDITOR_RUN_FILE"),
+        hold_file: System.get_env("JOSEPH_EDITOR_HOLD_FILE")
+  end
+end
+
 # OpenAI's Codex CLI and GitHub Copilot CLI as harnesses beside Claude Code,
 # `codex` and `copilot`. Each is offered when its command is named
 # (JOSEPH_CODEX_COMMAND, JOSEPH_COPILOT_COMMAND) or is on the PATH (`codex`,
@@ -361,7 +395,12 @@ if config_env() == :prod and System.get_env("JOSEPH_CLI_COMMAND") == nil do
 
   # PHX_HOST is the name browsers use for the app. JOSEPH_ORIGINS lists
   # further origins that may open its sockets, separated by commas, for
-  # when it is reached by more than one name: https://joseph.example,//10.0.0.5
+  # when it is reached by more than one address:
+  # https://joseph.example,http://localhost:4000,//10.0.0.5
+  #
+  # An origin is matched exactly, scheme, host and port
+  # (JosephWeb.Origins). One written without a scheme or a port, as
+  # PHX_HOST is, takes those of the address browsers use (JOSEPH_URL).
   host = System.get_env("PHX_HOST") || "localhost"
 
   # JOSEPH_URL is the address browsers use when that differs from the
@@ -382,10 +421,14 @@ if config_env() == :prod and System.get_env("JOSEPH_CLI_COMMAND") == nil do
 
   config :joseph, :dns_cluster_query, System.get_env("DNS_CLUSTER_QUERY")
 
+  config :joseph, :origins, Enum.uniq(["//" <> host | origins])
+
   config :joseph, JosephWeb.Endpoint,
     url: public,
     http: [ip: ip, port: port],
-    check_origin: Enum.uniq(["//" <> host, "//" <> public[:host] | origins]),
+    # The sockets are held to the rule the editor is: an origin of the
+    # app's own exactly, never a host name on any port.
+    check_origin: {JosephWeb.Origins, :allowed?, []},
     secret_key_base: secret_key_base
 
   # ## SSL Support

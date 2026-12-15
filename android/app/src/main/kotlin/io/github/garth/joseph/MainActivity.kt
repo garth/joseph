@@ -354,8 +354,12 @@ class MainActivity : ComponentActivity() {
         }
 
         // The proxy in front of the server answers for it when it is down.
+        // The server gives these itself for the editor, with a page that
+        // says the editor is restarting or not answering, and that page
+        // is shown.
         override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
-            if (request.isForMainFrame && response.statusCode >= 502 && response.statusCode <= 504) fail()
+            val down = response.statusCode >= 502 && response.statusCode <= 504
+            if (request.isForMainFrame && down && !server.editorAnswer(response.responseHeaders)) fail()
         }
 
         override fun onPageFinished(view: WebView, url: String?) {
