@@ -117,6 +117,7 @@ defmodule JosephWeb.OverlayComponents do
           data-title={"#{@name}-title"}
           data-anchor={@anchor}
           data-fallback="nav-menu"
+          data-close-button={"#{@name}-close"}
           phx-click-away={JS.push("close", target: @target)}
           class={["widgets-panel overlay-panel glass glass-sheet", @panel_class]}
         >
