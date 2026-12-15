@@ -203,6 +203,56 @@ test("the conversation's motion in a browser", {skip}, async t => {
     assert.equal(tops.at(-1), before + 14 + 200)
   })
 
+  await t.test("a patch that changes nothing while a message grows in does not stop the list following it", async () => {
+    await fresh(conversation)
+    const before = await page.evaluate(() => document.getElementById("messages").scrollTop)
+    // LiveView often patches again straight after a message comes (the
+    // composer cleared, the status changed), which calls `updated` with
+    // nothing new to animate.
+    await page.evaluate(async conversation => {
+      window.patch([...conversation, "f:tall"])
+      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+      window.patch([...conversation, "f:tall"])
+    }, conversation)
+    await settle()
+    assert.equal(await gap(), 0)
+    assert.equal(await page.evaluate(() => document.getElementById("messages").scrollTop), before + 14 + 200)
+  })
+
+  await t.test("two messages arriving one after the other both end at the end", async () => {
+    await fresh(conversation)
+    await page.evaluate(async conversation => {
+      window.patch([...conversation, "f:tall"])
+      await new Promise(r => setTimeout(r, 60))
+      window.patch([...conversation, "f:tall", "g:tall"])
+    }, conversation)
+    await settle()
+    assert.equal(await gap(), 0)
+  })
+
+  await t.test("a message that grows after it came in (a picture loading) keeps the list at its end", async () => {
+    await fresh(conversation)
+    await patch([...conversation, "f"])
+    await settle()
+    assert.equal(await gap(), 0)
+    await page.evaluate(() => (document.getElementById("f").style.height = "260px"))
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))
+    assert.equal(await gap(), 0)
+    // An earlier message growing moves the end too.
+    await page.evaluate(() => (document.getElementById("c").style.height = "180px"))
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))
+    assert.equal(await gap(), 0)
+  })
+
+  await t.test("a message that grows while the reader is scrolled back leaves them where they are", async () => {
+    await fresh(conversation)
+    await page.evaluate(() => (document.getElementById("messages").scrollTop = 0))
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))
+    await page.evaluate(() => (document.getElementById("e").style.height = "260px"))
+    await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))
+    assert.equal(await page.evaluate(() => document.getElementById("messages").scrollTop), 0)
+  })
+
   await t.test("a reader who scrolls back while a message grows in is left there", async () => {
     await fresh(conversation)
     await patch([...conversation, "f:tall"])

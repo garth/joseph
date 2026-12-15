@@ -91,7 +91,7 @@ mix run "$HERE/seed.exs" >"$SCREENSHOTS_RUN_DIR/seed.log" 2>&1 || {
 tmux -L joseph-dev new-session -d -s "joseph-$PRICING_ID" -x 140 -y 40 "$HERE/mock-agent.sh"
 # run.sh topics sends a message to Joseph, whose session fails when its
 # agent is not there, so Joseph gets a mock terminal too.
-if [ "${1:-}" = topics ] || [ "${1:-}" = motion ]; then
+if [ "${1:-}" = topics ] || [ "${1:-}" = motion ] || [ "${1:-}" = scroll-end ]; then
   tmux -L joseph-dev new-session -d -s "joseph-$COORDINATOR_ID" -x 140 -y 40 "$HERE/mock-agent.sh"
 fi
 
@@ -103,7 +103,7 @@ if [ -f "$SCREENSHOTS_RUN_DIR/running.txt" ]; then
 fi
 
 echo "Starting the server on port $PORT"
-if [ "${1:-}" = motion ] || [ "${1:-}" = tabs ]; then
+if [ "${1:-}" = motion ] || [ "${1:-}" = tabs ] || [ "${1:-}" = scroll-end ]; then
   # run.sh motion changes tasks while it records, and run.sh tabs changes a
   # widget's data while a tab is chosen, so the server is a named node that
   # only this machine can reach, with a cookie made for the run.
@@ -139,6 +139,17 @@ if [ "${1:-}" = motion ]; then
   BASE_URL="http://localhost:$PORT" LOGIN_URL="$LOGIN_URL" MOTION_OUT="$MOTION_OUT" \
     node "$HERE/motion.mjs"
   exit 0
+fi
+
+# run.sh scroll-end sends messages of several kinds and checks that the
+# conversation ends at its very end after each, recording videos into
+# MOTION_OUT as run.sh motion does.
+if [ "${1:-}" = scroll-end ]; then
+  MOTION_OUT=${MOTION_OUT:-$SCREENSHOTS_RUN_DIR/motion}
+  BASE_URL="http://localhost:$PORT" LOGIN_URL="$LOGIN_URL" MOTION_OUT="$MOTION_OUT" \
+    COORDINATOR_ID="$COORDINATOR_ID" FILES_DIR="$JOSEPH_FILES_DIR" \
+    node "$HERE/scroll_end.mjs"
+  exit $?
 fi
 
 mkdir -p "$SCREENSHOTS_RUN_DIR/raw" "$OUT"

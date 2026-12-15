@@ -18,6 +18,10 @@ import {ListMotion} from "./list_motion.js"
 // change adds or takes away, as the task list does (`ListMotion`, in
 // list_motion.js), and while it is at its end it follows an item that
 // grows in, so the item stays in sight as it opens.
+//
+// An item can also change size after it has come in: a picture loads, or
+// a reaction is added. While the list is at its end it watches every item
+// and keeps to the end as one grows.
 export const ScrollBottom = {
   mounted() {
     if ("motion" in this.el.dataset) this.motion = new ListMotion(this.el, {name: "message"})
@@ -50,6 +54,11 @@ export const ScrollBottom = {
       else this.scrolled()
     })
     this.resized.observe(this.el)
+    this.items = new Set()
+    this.itemResized = new ResizeObserver(() => {
+      if (this.atEnd && !this.jumping) this.toEnd()
+    })
+    this.watchItems()
     // What floats over the list's ends grew or shrank (underlay.js), and
     // the list's padding with it.
     this.underlay = () => {
@@ -60,6 +69,7 @@ export const ScrollBottom = {
   },
   updated() {
     const moving = this.motion ? this.motion.update() : []
+    this.watchItems()
     // A new filter, or none, is a list read afresh: it starts at its end,
     // and nothing in it counts as new.
     if (this.el.dataset.filter !== this.filter) {
@@ -83,10 +93,26 @@ export const ScrollBottom = {
   },
   destroyed() {
     this.resized.disconnect()
+    this.itemResized.disconnect()
     window.removeEventListener("joseph:underlay", this.underlay)
     clearTimeout(this.timer)
     cancelAnimationFrame(this.following)
     if (this.motion) this.motion.destroy()
+  },
+  // Watches the items in the list for a change of size, and lets go of
+  // the ones that have left. Ghosts keep their size as they shrink away.
+  watchItems() {
+    for (const item of this.items) {
+      if (item.parentNode !== this.el) {
+        this.itemResized.unobserve(item)
+        this.items.delete(item)
+      }
+    }
+    for (const item of this.el.children) {
+      if (this.items.has(item) || "ghost" in item.dataset) continue
+      this.items.add(item)
+      this.itemResized.observe(item)
+    }
   },
   // Counts the items that were not here before. It goes by id, so an item
   // that is patched, or sent again after a reconnect, is not counted twice.
@@ -166,10 +192,23 @@ export const ScrollBottom = {
   // Goes to the end, and stays there frame by frame while the animations
   // run, since an item growing in moves the end with it. It stops when the
   // reader scrolls back or a jump begins.
+  //
+  // It follows every animation of the list's items that is still running,
+  // not only those this patch started: LiveView often patches again while
+  // an item grows in, and a patch with nothing new to animate must not end
+  // the follow early. Once nothing moves, the last step goes to the end
+  // itself, which is where the last item's whole box ends.
   follow(animations) {
     cancelAnimationFrame(this.following)
     this.following = null
-    const running = () => animations.some((run) => run.playState === "running" || run.pending)
+    const prefix = this.motion ? `${this.motion.name}-` : null
+    const moving = (run) => run.playState === "running" || run.pending
+    const running = () =>
+      animations.some(moving) ||
+      (prefix !== null &&
+        Array.from(this.el.children).some((item) =>
+          item.getAnimations().some((run) => run.id.startsWith(prefix) && moving(run)),
+        ))
     const step = () => {
       this.following = null
       if (!this.atEnd || this.jumping) return
