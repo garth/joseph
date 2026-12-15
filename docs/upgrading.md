@@ -4,6 +4,10 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History** page and the **Settings** page are overlays now, opened from the header.
 
+## 15 December 2026: Joseph spares the plans' allowances
+
+Joseph's built-in instructions now carry rules that keep a plan from running out: continue a session only for a direct follow-up, keep messages short, check `get_usage` before heavy work and step down one level when a weekly window is ahead of an even pace, keep a retry's model and effort, and review in at most two rounds. They apply to every install and need no step. Rules in your `AGENTS.md` come after them and win where they differ. The starter template no longer says to prefer continuing a session, but an `AGENTS.md` you already have is not touched.
+
 ## 15 December 2026: the conversation is drawn a hundred messages at a time
 
 PR #204.
