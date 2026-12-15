@@ -217,7 +217,7 @@ class MainActivity : ComponentActivity() {
         // The connection runs whether or not the app is open. Opening the
         // app starts it again if something stopped it.
         identity = Identity(this)
-        where = Where(this)
+        where = Where(this, Notices(this).apply { prepare() })
         Connection.listen(connectionChanged)
         ConnectionService.start(this)
 
@@ -498,10 +498,16 @@ class MainActivity : ComponentActivity() {
     }
 
     // Android has said what it allows. The page and the server are told
-    // how it stands now.
+    // how it stands now. The phone gives its location only when it can
+    // show that it was read, so Android is asked for notifications too if
+    // it does not allow them yet.
     private fun locationAnswered() {
         ConnectionService.tellState(this)
-        tellConnection()
+        if (where.allowed && !notificationsAllowed()) {
+            askingToNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            tellConnection()
+        }
     }
 
     // A question of the app's own, which no page can answer for the user.

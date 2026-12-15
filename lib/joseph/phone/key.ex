@@ -19,6 +19,9 @@ defmodule Joseph.Phone.Key do
     # Whether the user has let Joseph ask where the phone is, as the app
     # last said (`Joseph.Phone.Location`).
     field :location, :boolean, default: false
+    # When the phone was asked where it is in the last hour, in
+    # milliseconds, and never where it was.
+    field :location_asked, {:array, :integer}, default: []
     # Where the phone last said adb is reached on it (`Joseph.Phone.Adb`).
     field :adb_address, :string
     field :adb_port, :integer

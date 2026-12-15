@@ -241,9 +241,13 @@ Joseph can ask the phone where it is, when you ask it for something that needs t
 1. In the app's settings, under **This phone**, press **Let Joseph ask**. The app asks you itself whether Joseph may.
 2. Android then asks for the location, and after that sends you to its own settings to choose **Allow all the time**. The connection answers while the app is closed, and Android only lets it read the location then with that choice.
 
-After that the section says "On". If it says Android does not allow it, or only while the app is open, change that on the app's page in the phone's settings.
+After that the section says "On". If it says Android does not allow it, or only while the app is open, change that on the app's page in the phone's settings. The phone also has to be allowed to show notifications, the "Phone access" kind among them: it gives its location only when it can show you that it was read, and the section says so when it cannot.
 
-Each time Joseph reads the location, the phone shows a notification, "Joseph read this phone's location". It is one fix on request. Nothing is tracked, and the server keeps no location: Joseph's log records that it asked and how accurate the answer was, never the place. The place itself is in what Joseph reads, so it goes to the model Joseph runs on, like the rest of what it reads. **Stop letting Joseph ask** turns it off again, and so does disconnecting the phone.
+Joseph asks one phone only: the one whose app was connected first. If you have connected the app on more than one device, the others say which one that is. To move it, disconnect the first in its app.
+
+Each time Joseph reads the location, the phone shows a notification, "Joseph read this phone's location", one for each read, and from the second in an hour it says how many there were. It is one fix on request. The server asks the phone at most once a minute and six times an hour, and the phone itself gives its location at most every half minute and twelve times an hour, so asking cannot be turned into a track. **Stop letting Joseph ask** turns it off again, at once even for a request that is waiting, and so does disconnecting the phone.
+
+What is kept: the server keeps no record of where the phone was. Joseph's log records that it asked and how accurate the answer was, never the place, and the times of the last hour's requests are kept to hold the limits. The place itself is in what Joseph has read, though. It goes to the model Joseph runs on, it stays in Joseph's transcript on the server like the rest of that conversation, and what Joseph then says about it stays in the conversation's history like any other message. Joseph is told to say where you are in words and not to repeat the coordinates unless you ask for them.
 
 ### adb to the phone
 

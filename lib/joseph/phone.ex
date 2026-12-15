@@ -87,7 +87,8 @@ defmodule Joseph.Phone do
           # stays as it was.
           # Nor does the server go on believing that a new key's holder
           # lets Joseph ask where the phone is: the app says so itself
-          # when it connects.
+          # when it connects. When the phone was asked stays, so that a new
+          # key is held to the same limits.
           on_conflict:
             {:replace,
              [:public_key, :app_version, :location, :connected_at, :disconnected_at, :updated_at]},

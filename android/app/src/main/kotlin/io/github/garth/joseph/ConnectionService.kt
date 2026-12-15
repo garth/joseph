@@ -48,7 +48,7 @@ import java.util.concurrent.TimeUnit
  * tells the server where adb is reached on the phone ([AdbFinder]): when
  * it connects, when the network changes, when the phone is unlocked, and
  * when the server asks. And when the user has let it, it answers the
- * server's request for where the phone is ([Where]).
+ * server's request for where the phone is ([Locator], [Where]).
  *
  * Staying connected costs the phone no timer of its own. The server
  * sends the keep-alive pings, and an arriving packet wakes a sleeping
@@ -67,9 +67,7 @@ class ConnectionService : Service() {
     private lateinit var notices: Notices
     private lateinit var adb: AdbFinder
     private lateinit var where: Where
-
-    /** The numbers of the server's requests for where the phone is that wait for the fix being found. */
-    private val locating = mutableListOf<String>()
+    private lateinit var locator: Locator
 
     /** Looking for adb takes seconds, so it has a thread of its own, one look at a time. */
     private val looking = Executors.newSingleThreadExecutor()
@@ -139,7 +137,8 @@ class ConnectionService : Service() {
         identity = Identity(this)
         notices = Notices(this).apply { prepare() }
         adb = AdbFinder(this)
-        where = Where(this)
+        where = Where(this, notices)
+        locator = Locator(where, where, System::currentTimeMillis)
         registerReceiver(unlocked, IntentFilter(Intent.ACTION_USER_PRESENT), Context.RECEIVER_NOT_EXPORTED)
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, getString(R.string.connection_channel), NotificationManager.IMPORTANCE_LOW).apply {
@@ -183,6 +182,8 @@ class ConnectionService : Service() {
         getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networks)
         unregisterReceiver(unlocked)
         looking.shutdownNow()
+        // Android stops looking for where the phone is, and nobody is answered.
+        locator.stop()
         main.removeCallbacks(retry)
         generation++
         socket?.close(1000, null)
@@ -244,7 +245,7 @@ class ConnectionService : Service() {
                     if (number == generation) {
                         when (message.what) {
                             "adb" -> tellAdb(always = true)
-                            "location" -> message.id?.let { locate(it) }
+                            "location" -> message.id?.let { locator.ask(it, Asker(number)) }
                         }
                     }
                 }
@@ -289,45 +290,21 @@ class ConnectionService : Service() {
     }
 
     // Tells the server whether the user has let Joseph ask where the phone
-    // is, so that it need not ask a phone that would answer "off".
+    // is, so that it need not ask a phone that would answer "off". Turned
+    // off, a fix that is being found is given up first.
     private fun tellWhere() {
+        if (!where.allowed) locator.off()
         if (Connection.state == Connection.State.CONNECTED) socket?.send(Protocol.state(where.allowed))
     }
 
-    // The server asks where the phone is, for Joseph. The switch that
-    // counts is the phone's own: off, or with Android's permission
-    // missing, the answer says so and gives no place. A fix that is given
-    // is shown to the user as read, before it is sent.
-    //
-    // Android is asked for one fix at a time. A request that comes while
-    // one is being found is answered by it, so however often the server
-    // asks, the phone looks once at a time.
-    private fun locate(id: String) {
-        val problem = where.problem()
-        if (problem != null) {
-            socket?.send(Protocol.noLocation(id, problem.word))
-            return
-        }
-        locating += id
-        if (locating.size > 1) return
-        val asked = generation
-        where.fix(mainExecutor) { fix ->
-            val ids = locating.toList()
-            locating.clear()
-            // Only the websocket that asked is answered.
-            if (asked == generation && Connection.state == Connection.State.CONNECTED) {
-                if (fix != null) notices.read()
-                for (request in ids) {
-                    if (fix == null) {
-                        socket?.send(Protocol.noLocation(request, Where.Problem.TIMEOUT.word))
-                    } else {
-                        val accuracy = if (fix.hasAccuracy()) fix.accuracy else null
-                        socket?.send(
-                            Protocol.location(request, fix.latitude, fix.longitude, accuracy, fix.time, fix.provider)
-                        )
-                    }
-                }
-            }
+    // The websocket a request for where the phone is came on, which is
+    // the one its answer goes to: an answer for a websocket that has been
+    // given up is dropped.
+    private inner class Asker(private val number: Int) : Locator.Asker {
+        override fun live(): Boolean = number == generation && Connection.state == Connection.State.CONNECTED
+
+        override fun send(text: String) {
+            if (live()) socket?.send(text)
         }
     }
 

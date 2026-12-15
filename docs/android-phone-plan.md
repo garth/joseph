@@ -35,7 +35,7 @@ A key shows that the same holder is back, not that the holder is the phone: any 
 So everything that arrives over the connection is treated as the word of a logged-in session and checked:
 
 - An adb address (#55) is taken only when the server itself knows it as the phone's: a node of the tailnet whose system is Android, by `tailscale status --json`, or an address the configuration names. The range alone is not enough, since the server's own address and every other node's are in it, and something there could pose as the phone's adb. The first app to report a phone's address keeps it, so a later enrolment cannot take it over. This was tightened after the review of the third pull request.
-- A location (#53) is passed on as what the phone said, with nothing done on the strength of it.
+- A location (#53) is passed on as what the phone said, with nothing done on the strength of it. Which phone is asked is the app enrolled first, never one chosen by what an app says, and the phone is asked only so often.
 - Sizes and rates are limited on the server whatever the app sends.
 
 If the server ever has more than one user, or sessions that cannot start tasks, attestation is worth taking up again.
@@ -92,7 +92,7 @@ GPSLogger can record to GPX files on the phone from today, so that outings in th
 
 ### "Where am I now" for Joseph
 
-Kept as its own switch, off by default, and apart from the track: `get_phone_location`, for `:coordinator` alone, one fix on request with a quiet notification on the phone each time. The coordinates are in the tool's answer, so they reach the model's provider. It can be dropped without affecting the rest.
+Kept as its own switch, off by default, and apart from the track: `get_phone_location`, for `:coordinator` alone, one fix on request with a notification on the phone each time, and no fix when the phone cannot show one. The coordinates are in the tool's answer, so they reach the model's provider and stay in Joseph's transcript, and Joseph is told not to repeat them in what it writes. The phone is asked at most once a minute and six times an hour. It can be dropped without affecting the rest.
 
 ## 5. The adb address (#55), revised on 15 December 2026
 
@@ -135,7 +135,7 @@ The app could switch Wireless debugging back on after a reboot with `WRITE_SECUR
 1. The key, the socket and the service: enrol, connect, reconnect, revoke, and the "This phone" section. Built: `Joseph.Phone`, `JosephWeb.AppSocket`, and `Identity`, `ConnectionService` and `Protocol` in `android/`.
 2. Notifications (#51): delivery, the outbox, clearing, the channels and the press. Built: `Joseph.Phone.Outbox`, `Joseph.Push.withdraw/1`, `Notices` in `android/`, and `clearShown` for browsers. Still to check on the Pixel: the phone locked, and timing in Doze.
 3. The adb address (#55): the discovery and report in the app, the stored address, and the two `joseph phone` commands. Built: `Joseph.Phone.Adb`, and `AdbFinder`, `AdbProbe` and `Tailnet` in `android/`. Both checks of section 5 passed on the Pixel. Still to check there: a connect after Wireless debugging is switched off and on.
-4. "Where am I now" (#53). Built: `Joseph.Phone.Location`, Joseph's `get_phone_location`, and `Where` in `android/`. Not checked on the Pixel at all yet: the walk through the permissions, and a fix with the app closed and in Doze.
+4. "Where am I now" (#53). Built: `Joseph.Phone.Location`, Joseph's `get_phone_location`, and `Where` and `Locator` in `android/`. After its review: limits on how often the phone is asked on both sides, no fix without a notification, a notification for each read, a switch-off that stops a request in flight, and one pinned phone. Not checked on the Pixel at all yet: the walk through the permissions, and a fix with the app closed and in Doze.
 
 The location track is deferred and has no pull request in this work. When it is taken up it is two more: capture, the buffer, the encrypted upload and removal on the server's answer; then the key's set-up, the export page and delete by date range.
 

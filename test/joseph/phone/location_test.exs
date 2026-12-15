@@ -18,6 +18,28 @@ defmodule Joseph.Phone.LocationTest do
     {device, key}
   end
 
+  # The limits on how often the phone is asked are out of the way, except
+  # where a test sets its own.
+  setup do
+    limits(location_every: 0, location_hourly: 1000)
+  end
+
+  defp limits(limits) do
+    before = Application.get_env(:joseph, :phone)
+    Application.put_env(:joseph, :phone, Keyword.merge(before || [], limits))
+
+    on_exit(fn ->
+      if before,
+        do: Application.put_env(:joseph, :phone, before),
+        else: Application.delete_env(:joseph, :phone)
+    end)
+
+    :ok
+  end
+
+  defp asked(device),
+    do: Repo.one(from k in Phone.Key, where: k.device_id == ^device.id).location_asked
+
   @fix %{
     "latitude" => 51.5074,
     "longitude" => -0.1278,
@@ -117,7 +139,8 @@ defmodule Joseph.Phone.LocationTest do
     test "the phone's reasons for having no fix are passed on" do
       {_device, key} = phone()
 
-      for reason <- ~w(off permission background disabled timeout unavailable) do
+      for reason <-
+            ~w(off permission background notifications too_often disabled timeout unavailable) do
         pid = connection(key, %{"error" => reason})
         assert Location.fix() == {:error, {:phone, reason}}
         Process.exit(pid, :kill)
@@ -162,37 +185,118 @@ defmodule Joseph.Phone.LocationTest do
       assert String.length(provider) == 20
     end
 
-    test "of several phones, the one enrolled first that lets Joseph ask is the one asked" do
-      {_zeroth, _} = phone("Does not let Joseph ask", false)
-      {first, first_key} = phone("First")
-      {_second, second_key} = phone("Second")
+    test "the phone is the app enrolled first, whatever a later one says" do
+      {first, first_key} = phone("First", false)
+      {second, second_key} = phone("Second")
+      assert {%{device_id: id}, %{name: "First"}} = Location.phone()
+      assert id == first.id
 
-      # A later enrolment that is connected does not answer in its place.
+      # A later enrolment that says its switch is on, and is connected,
+      # does not become the phone: the phone's own switch is off.
       connection(second_key, Map.put(@fix, "latitude", 48.0))
-      assert {:error, {:not_connected, _}} = Location.fix()
+      assert Location.fix() == {:error, :off}
       refute_received {:asked, _id}
 
+      # Nor does it by saying so again, or by answering unasked.
+      Location.set(second.id, true)
+      Location.answered(second.id, Map.merge(@fix, %{"id" => "made-up", "latitude" => 48.0}))
+      assert Location.fix() == {:error, :off}
+
+      # With the phone's switch on, the phone is asked, and only it.
+      Location.set(first.id, true)
+      assert {:error, {:not_connected, _}} = Location.fix()
       connection(first_key, @fix)
       assert {:ok, %{latitude: 51.5074, device: "First"}} = Location.fix()
 
-      # Logged out, the first is no longer the phone, and the next is.
+      # Only the user changes which it is: logged out, the first is no
+      # longer the phone, and the next one enrolled is.
       Auth.revoke_device(first.id)
       assert {:ok, %{latitude: 48.0, device: "Second"}} = Location.fix()
     end
 
-    test "callers ask one at a time, and a switch that says the same again tells nobody" do
-      {device, key} = phone()
-      connection(key, @fix)
-
-      callers = for _ <- 1..3, do: Task.async(fn -> Location.fix() end)
-      assert Enum.all?(Task.await_many(callers), &match?({:ok, %{latitude: 51.5074}}, &1))
-
+    test "a switch that says the same again tells nobody" do
+      {device, _key} = phone()
       Phone.subscribe()
       Location.set(device.id, true)
       refute_receive {:phone_changed, _}, 20
       Location.set(device.id, false)
       device_id = device.id
       assert_receive {:phone_changed, ^device_id}
+    end
+
+    test "turned off while a request waits, the request ends as off and a late fix is dropped" do
+      {device, key} = phone()
+      connection(key, :silent)
+
+      asking = Task.async(fn -> {Location.fix(), Process.info(self(), :messages)} end)
+      assert_receive {:asked, id}
+      Location.set(device.id, false)
+      assert {{:error, {:phone, "off"}}, {:messages, []}} = Task.await(asking)
+
+      # The app's fix comes all the same. Nobody is given it, and a caller
+      # that asked for it by number is told off.
+      Phoenix.PubSub.subscribe(Joseph.PubSub, Location.topic(device.id))
+      Location.answered(device.id, Map.put(@fix, "id", id))
+      assert_receive {:phone_location, ^id, {:error, "off"}}
+      refute inspect(Repo.all(Phone.Key)) =~ "51.5"
+
+      # A request that ended so was no read, and is not counted.
+      assert asked(device) == []
+    end
+
+    test "an answer that comes after the caller gave up is left nowhere" do
+      {device, key} = phone()
+      connection(key, :silent)
+
+      caller =
+        Task.async(fn ->
+          answer = Location.fix(timeout: 30)
+          receive do: (:look -> {answer, Process.info(self(), :messages)})
+        end)
+
+      assert_receive {:asked, id}
+      Process.sleep(60)
+      Location.answered(device.id, Map.put(@fix, "id", id))
+      send(caller.pid, :look)
+      # Not in the caller's mailbox, and in no table.
+      assert {{:error, :no_answer}, {:messages, []}} = Task.await(caller)
+
+      kept = inspect(Repo.all(Phone.Key)) <> inspect(Repo.all(Sessions.Event))
+      refute kept =~ "51.5"
+      refute kept =~ "0.1278"
+    end
+
+    test "an answer that comes while the caller stops waiting is not left in its mailbox" do
+      {device, key} = phone()
+      test = self()
+
+      # The app answers twice: the caller takes the first and has stopped
+      # listening by the second, which it must not keep.
+      connection(key, fn id ->
+        Phoenix.PubSub.broadcast(
+          Joseph.PubSub,
+          Location.topic(device.id),
+          {:phone_location, "another-request", {:ok, %{latitude: 1.0, longitude: 2.0}}}
+        )
+
+        send(test, :answered)
+        Map.put(@fix, "id", id)
+      end)
+
+      caller = Task.async(fn -> {Location.fix(), Process.info(self(), :messages)} end)
+      assert {{:ok, %{latitude: 51.5074}}, {:messages, []}} = Task.await(caller)
+      assert_received :answered
+    end
+
+    test "a new key for the device is held to the times the phone was asked before" do
+      {device, key} = phone()
+      connection(key, @fix)
+      {:ok, _fix} = Location.fix()
+      assert [_at] = asked(device)
+
+      {public, _private} = key_pair()
+      {:ok, _key} = Phone.enrol(device, public)
+      assert [_at] = asked(device)
     end
 
     test "a new key for the device is not taken to have the switch on" do
@@ -203,6 +307,117 @@ defmodule Joseph.Phone.LocationTest do
       {:ok, _key} = Phone.enrol(device, public)
       assert Phone.status(device.id).location == false
       assert Location.fix() == {:error, :off}
+    end
+  end
+
+  describe "how often the phone is asked" do
+    test "not again within the least time between two, and the refusal says how long" do
+      limits(location_every: 60_000, location_hourly: 6)
+      {device, key} = phone()
+      connection(key, @fix)
+
+      assert {:ok, _fix} = Location.fix()
+      assert_received {:asked, _id}
+      assert {:error, {:too_soon, seconds}} = Location.fix()
+      assert seconds in 59..60
+      # The phone was not asked again, and nothing more is counted.
+      refute_received {:asked, _id}
+      assert [_at] = asked(device)
+
+      assert Location.explain({:too_soon, seconds}) =~ "ask again in #{seconds} seconds"
+      assert Location.outcome({:error, {:too_soon, seconds}}) == "too_soon"
+    end
+
+    test "callers at the same moment get one fix between them" do
+      limits(location_every: 60_000, location_hourly: 6)
+      {_device, key} = phone()
+      connection(key, @fix)
+
+      answers =
+        1..5 |> Enum.map(fn _ -> Task.async(fn -> Location.fix() end) end) |> Task.await_many()
+
+      assert Enum.count(answers, &match?({:ok, _}, &1)) == 1
+      assert Enum.count(answers, &match?({:error, {:too_soon, _}}, &1)) == 4
+      assert_received {:asked, _id}
+      refute_received {:asked, _id}
+    end
+
+    test "only so many times in an hour, however they are spaced" do
+      limits(location_every: 0, location_hourly: 3)
+      {device, key} = phone()
+      connection(key, @fix)
+
+      for _ <- 1..3, do: assert({:ok, _fix} = Location.fix())
+      assert {:error, {:too_many, seconds}} = Location.fix()
+      assert seconds in 3_590..3_600
+      assert Location.explain({:too_many, seconds}) =~ "ask again in about 60 minutes"
+      assert Location.outcome({:error, {:too_many, seconds}}) == "too_many"
+
+      # What was asked more than an hour ago no longer counts.
+      now = System.system_time(:millisecond)
+      old = [now - 3_700_000, now - 3_650_000, now - 1_000]
+
+      Repo.update_all(from(k in Phone.Key, where: k.device_id == ^device.id),
+        set: [location_asked: old]
+      )
+
+      assert {:ok, _fix} = Location.fix()
+      assert [_recent, _now] = asked(device)
+    end
+
+    test "a request the phone answered with no place, or was never sent, is not counted" do
+      limits(location_every: 60_000, location_hourly: 6)
+      {device, key} = phone()
+
+      # Not connected: nothing was asked.
+      assert {:error, {:not_connected, _}} = Location.fix()
+      assert asked(device) == []
+
+      pid = connection(key, %{"error" => "permission"})
+      assert Location.fix() == {:error, {:phone, "permission"}}
+      assert asked(device) == []
+      Process.exit(pid, :kill)
+      Process.sleep(10)
+
+      # One that got no answer may have been read on the phone, and counts.
+      pid = connection(key, :silent)
+      assert Location.fix(timeout: 30) == {:error, :no_answer}
+      assert [_at] = asked(device)
+      Process.exit(pid, :kill)
+      Process.sleep(10)
+
+      connection(key, @fix)
+      assert {:error, {:too_soon, _}} = Location.fix()
+    end
+
+    test "the limits are a minute and six an hour unless the configuration says otherwise" do
+      before = Application.get_env(:joseph, :phone)
+
+      Application.put_env(
+        :joseph,
+        :phone,
+        Keyword.drop(before, [:location_every, :location_hourly])
+      )
+
+      {device, key} = phone()
+      connection(key, @fix)
+
+      now = System.system_time(:millisecond)
+
+      Repo.update_all(from(k in Phone.Key, where: k.device_id == ^device.id),
+        set: [location_asked: [now - 61_000]]
+      )
+
+      assert {:ok, _fix} = Location.fix()
+      assert {:error, {:too_soon, _}} = Location.fix()
+
+      spaced = for n <- 6..1//-1, do: now - n * 400_000
+
+      Repo.update_all(from(k in Phone.Key, where: k.device_id == ^device.id),
+        set: [location_asked: spaced]
+      )
+
+      assert {:error, {:too_many, _}} = Location.fix()
     end
   end
 
@@ -261,9 +476,42 @@ defmodule Joseph.Phone.LocationTest do
                Enum.map(read_events(joseph), & &1.payload["outcome"])
     end
 
-    test "is Joseph's alone: a task has no such tool", %{joseph: _joseph} do
+    test "is Joseph's alone: a task and a long-running session have no such tool", %{
+      joseph: _joseph
+    } do
       {:ok, worker} = Sessions.create_session(%{kind: "worker"})
       assert Tools.call(worker, "get_phone_location", %{}) == :unknown_tool
+      refute "get_phone_location" in Enum.map(Tools.list(worker), & &1.name)
+
+      {:ok, ops} = Sessions.create_session(%{kind: "long-running", name: "ops"})
+      assert Joseph.MCP.role(ops) == :ops
+      assert Tools.call(ops, "get_phone_location", %{}) == :unknown_tool
+      refute "get_phone_location" in Enum.map(Tools.list(ops), & &1.name)
+    end
+
+    test "tells Joseph not to repeat the coordinates, in its description and with each fix", %{
+      joseph: joseph
+    } do
+      tool = Enum.find(Tools.list(joseph), &(&1.name == "get_phone_location"))
+      assert tool.description =~ "do not repeat the coordinates"
+      assert tool.description =~ "at most once a minute"
+      refute tool.description =~ "no history is kept"
+
+      {_device, key} = phone()
+      connection(key, @fix)
+      assert {:ok, result} = Tools.call(joseph, "get_phone_location", %{})
+      assert result.note =~ "do not repeat the coordinates"
+    end
+
+    test "a call too soon after another is refused in words, and recorded", %{joseph: joseph} do
+      limits(location_every: 60_000, location_hourly: 6)
+      {_device, key} = phone()
+      connection(key, @fix)
+
+      assert {:ok, _result} = Tools.call(joseph, "get_phone_location", %{})
+      assert {:error, text} = Tools.call(joseph, "get_phone_location", %{})
+      assert text =~ "asked where it is a moment ago"
+      assert ["ok", "too_soon"] == Enum.map(read_events(joseph), & &1.payload["outcome"])
     end
   end
 end

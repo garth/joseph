@@ -85,6 +85,31 @@ defmodule Joseph.MCPTest do
                   widget_schema get_widget request_widget_change)
     end
 
+    test "the phone's location is asked for by Joseph's session and nobody else", %{
+      coordinator: coordinator,
+      worker: worker
+    } do
+      # No token, or an empty one, is no session at all.
+      assert {:error, :unauthorised} = MCP.authenticate("")
+      assert {:error, :unauthorised} = MCP.authenticate(nil)
+
+      assert %{"error" => %{"code" => -32_001}} =
+               rpc(nil, "tools/call", %{name: "get_phone_location", arguments: %{}})
+
+      # A task's session and a long-running one have no such tool.
+      ops = running_session(%{kind: "long-running", name: "ops", parent_id: coordinator.id})
+      assert MCP.role(ops) == :ops
+
+      for caller <- [worker, ops] do
+        refute "get_phone_location" in tool_names(caller)
+        assert %{"error" => %{"code" => -32_602}} = call_tool(caller, "get_phone_location", %{})
+      end
+
+      # Joseph's is let through to the answer, which is that there is no phone.
+      assert %{"result" => %{"isError" => true}} =
+               call_tool(coordinator, "get_phone_location", %{})
+    end
+
     test "a tool outside the caller's role cannot be called", %{worker: worker} do
       assert %{"error" => %{"code" => -32_602}} = call_tool(worker, "start_task", %{brief: "x"})
       assert length(Sessions.list_sessions()) == 2

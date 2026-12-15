@@ -41,7 +41,7 @@ defmodule JosephWeb.SettingsComponent do
   @id "settings-menu"
 
   # How the app says letting Joseph ask where the phone is stands.
-  @location_states ["on", "off", "permission", "background"]
+  @location_states ["on", "off", "permission", "background", "notifications"]
 
   @doc "The component's id, for `send_update/2`."
   def id, do: @id
@@ -91,6 +91,7 @@ defmodule JosephWeb.SettingsComponent do
        phone_device: nil,
        phone_allowed: nil,
        phone_location: nil,
+       phone_location_other: nil,
        phone_view: nil,
        app_push: nil,
        phone: nil,
@@ -141,6 +142,7 @@ defmodule JosephWeb.SettingsComponent do
       phone_device: nil,
       phone_allowed: nil,
       phone_location: nil,
+      phone_location_other: nil,
       phone_view: nil,
       app_push: nil
     )
@@ -474,12 +476,23 @@ defmodule JosephWeb.SettingsComponent do
             class="mt-4 border-t border-rim pt-3"
           >
             <h3 class="text-sm font-medium">Where this phone is</h3>
-            <p id="phone-location-state" class="mt-1 text-sm text-ink-muted">
+            <p
+              :if={@phone_location_other}
+              id="phone-location-other"
+              class="mt-1 text-sm text-ink-muted"
+            >
+              Joseph asks one phone only, the one that was connected first, and that is {@phone_location_other}. To have it ask this one, disconnect that one first.
+            </p>
+            <p
+              :if={!@phone_location_other || @phone_location != "off"}
+              id="phone-location-state"
+              class="mt-1 text-sm text-ink-muted"
+            >
               {location_text(@phone_location)}
             </p>
             <div class="mt-3 flex gap-2">
               <.action
-                :if={@phone_location == "off"}
+                :if={@phone_location == "off" && !@phone_location_other}
                 id="phone-location-on"
                 phx-click="phone_location_on"
                 phx-target={@myself}
@@ -1055,6 +1068,7 @@ defmodule JosephWeb.SettingsComponent do
 
     socket
     |> assign(:phone_view, view)
+    |> assign(:phone_location_other, location_other(view, assigns.current_device))
     |> assign(:app_push, app_push(assigns.push_state, view, assigns.phone, assigns.phone_allowed))
   end
 
@@ -1307,6 +1321,18 @@ defmodule JosephWeb.SettingsComponent do
   defp phone_text(:failed, _status), do: "The phone could not set the connection up. Try again."
   defp phone_text(nil, _status), do: ""
 
+  # The name of the phone Joseph asks where it is, when that is another
+  # device's app and not this one's (`Joseph.Phone.Location.phone/0`).
+  defp location_other(view, %{id: id}) when view in [:connected, :waiting] do
+    case Joseph.Phone.Location.phone() do
+      {%{device_id: ^id}, _device} -> nil
+      {_key, device} -> device.name
+      nil -> nil
+    end
+  end
+
+  defp location_other(_view, _device), do: nil
+
   # Whether Joseph may ask where the phone is (`Joseph.Phone.Location`),
   # as the app says: the switch is on the phone.
   defp location_text("on"),
@@ -1324,12 +1350,21 @@ defmodule JosephWeb.SettingsComponent do
       "On, but Android lets the app read the location only while it is open. Set it to " <>
         "\"Allow all the time\" in the phone's settings for Joseph."
 
+  defp location_text("notifications"),
+    do:
+      "On, but Android does not let the app show notifications, or the \"Phone access\" " <>
+        "kind is blocked. The phone gives its location only when it can show you that it " <>
+        "was read, so allow them for Joseph in the phone's settings."
+
   defp location_text(_off),
     do:
       "Off. Turned on, Joseph asks where this phone is only when you ask for something " <>
-        "that needs it, and the phone shows a notification each time. Nothing is tracked " <>
-        "or kept. A place Joseph is given goes to the model it runs on, like the rest of " <>
-        "what it reads."
+        "that needs it, at most once a minute and a few times an hour, and the phone shows " <>
+        "a notification each time. Nothing is tracked, and the server keeps no record of " <>
+        "where the phone was. A place Joseph is given is in what Joseph has read, though: " <>
+        "it goes to the model Joseph runs on and stays in Joseph's transcript on the " <>
+        "server, and what Joseph then says about it stays in the conversation like any " <>
+        "other message."
 
   # Where the phone last said adb is reached on it (`Joseph.Phone.Adb`).
   defp adb_text(%{port: nil}), do: "The phone found no adb listening, as it said at"
