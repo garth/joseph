@@ -34,16 +34,24 @@ let
 
   # What tells one run of the editor from the next: the unit's invocation
   # ID, which systemd makes afresh for every start. It is written by root
-  # into a folder of root's, so nothing the server's user runs, a
-  # terminal of the editor included, can make an old run look like a new
-  # one and have the server open the editor again.
+  # into a folder of root's, so the server's user cannot forge the run
+  # file itself. That user still owns the hold file and can restart the
+  # server, so this does not stop someone with a shell as that user, a
+  # terminal of the editor included, from opening the editor again: the
+  # login is the boundary (see Joseph.Editor.Guard).
+  #
+  # The script runs as root with an empty environment (env -i), so
+  # nothing in services.joseph.environment, such as BASH_ENV or
+  # LD_PRELOAD, reaches it; the ID comes as its one argument, and a
+  # missing or empty one fails the start.
   editorRunDir = "/run/joseph-editor-run";
   editorRunFile = "${editorRunDir}/id";
   editorRunScript = pkgs.writeShellScript "joseph-editor-run" ''
     set -eu
     umask 022
+    id="''${1:?no invocation ID}"
     ${pkgs.coreutils}/bin/install -d -m 0755 -o root -g root ${editorRunDir}
-    printf '%s\n' "$INVOCATION_ID" > ${editorRunDir}/.id.new
+    printf '%s\n' "$id" > ${editorRunDir}/.id.new
     ${pkgs.coreutils}/bin/mv -f ${editorRunDir}/.id.new ${editorRunFile}
   '';
 
@@ -1083,9 +1091,10 @@ in
           serviceConfig = {
             User = cfg.user;
             Group = cfg.group;
-            # As root ("+"), before each start: this run's ID, where the
-            # server reads it and its user cannot write it.
-            ExecStartPre = [ "+${editorRunScript}" ];
+            # As root ("+") and with an empty environment, before each
+            # start: this run's ID, where the server reads it and its user
+            # cannot write it.
+            ExecStartPre = [ "+${pkgs.coreutils}/bin/env -i ${editorRunScript} \${INVOCATION_ID}" ];
             # The socket's folder, for the server's user alone. It goes
             # when the service stops, and the socket with it.
             RuntimeDirectory = "joseph-editor";
