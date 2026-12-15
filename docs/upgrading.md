@@ -1,0 +1,133 @@
+# Upgrading
+
+What each update changed and what it needs from you, newest first. Each note is headed with the date its pull requests were merged. The server runs its own database migrations when it starts, so no update needs a step for those. [Restarting and updating the service](setup.md#restarting-and-updating-the-service) says what a restart does to running agents.
+
+The notes are kept as they were written, so an older one can name a page that has since changed: the **History** page and the **Settings** page are overlays now, opened from the header.
+
+## 14 December 2026: the worktrees folder and the direct lane in the listed checkout
+
+PR #179.
+
+This version makes each new task worktree at `<paths.workspaces>/<repo>/worktrees/<branch>-<id>` in place of `<paths.workspaces>/<repo>/<branch>-<id>`, and runs the direct lane in the listed checkout itself instead of a clone at `<paths.workspaces>/<repo>/direct`.
+
+- Nothing moves when the server starts, and no database migration is needed. Worktrees made before keep working where they are, from the path the server stored for each.
+- To move them, stop the service and run `Joseph.Workspaces.Layout.relocate/0` in a copy of the release that has the service's environment. It cannot be sent to the running server: the installed service is not a node (`RELEASE_DISTRIBUTION=none`), so `joseph rpc` has nothing to reach. Nor may it run in a second copy of the release while the server is up, because the lock on each workspace is held inside the server and a second copy would not see it.
+
+  By hand, as the user the service runs as:
+
+  1. Look first, which changes nothing and may run while the server is up. `pending/0` needs the database alone:
+
+     ```sh
+     joseph-release eval '{:ok, _} = Application.ensure_all_started(:ecto_sqlite3); {:ok, _} = Joseph.Repo.start_link(); IO.inspect(Joseph.Workspaces.Layout.pending(), limit: :infinity)'
+     ```
+
+     `joseph-release` is beside the `joseph` command in the package (`$(dirname "$JOSEPH_CLI")/joseph-release` in the unit's environment). Give it the unit's `Environment=` settings (`systemctl show joseph -p Environment`) and `SECRET_KEY_BASE` and `RELEASE_COOKIE` from the files of those names in the state directory, leave `PHX_SERVER` out, and set `JOSEPH_COORDINATOR=0` and a `RELEASE_TMP` of its own.
+  2. Stop the service (`sudo systemctl stop joseph`). The agents keep running in tmux, and a worktree with a task that is not finished is skipped.
+  3. Copy the database.
+  4. Run `relocate/0` the same way. It notes each move in the logs of the sessions that used the worktree, so the expression has to start what a session's log is written through as well as the database: `Joseph.Repo`, `Joseph.PubSub`, `Joseph.Sessions.Registry`, `Joseph.Sessions.TaskSupervisor`, `Joseph.Sessions.CrashBudget` (after `Joseph.Sessions.CrashBudget.create_table/0`) and `Joseph.Sessions.Supervisor`. Start nothing else of the application, and never `Joseph.Sessions.Resumer`, which would start the processes of the tasks that are running. The moduledoc of `Joseph.Workspaces.Layout` lists the same.
+  5. Rename anything kept by the old paths, such as Claude Code's folder for each working directory under `~/.claude/projects/`, from the `from` and `to` of each move in the answer.
+  6. Start the service and check `/health`.
+
+  A host can wrap these steps in a script. The one for the host this was written on is described in that host's own README, not here.
+
+  `relocate` runs `git worktree move` for each worktree in the old place and records the new path. It skips, and says why, a worktree a task is still working in (run it again later), one whose directory has gone, one git refuses to move (a locked worktree, or one with submodules) and one whose new place is taken. It also points each repository's direct lane at the listed checkout, unless its old clone holds work that exists nowhere else or a task is working there. Running it again does no harm. Its answer lists each move `from` and `to`, which you need to rename anything kept by the old path, such as Claude Code's own folders for each working directory under `~/.claude/projects/`. `pending/0` gives the same answer with nothing changed.
+- The old `direct` clone is never deleted by the server. Once `relocate` (or the next task on the direct lane) has pointed the lane at the listed checkout, delete the folder yourself. If it holds work, the next task on the direct lane fails and says so, as for any checkout that is not as a finished task leaves it.
+- Under `direct` and `mixed`, keep the listed checkout on its default branch and clean, since tasks on the direct lane now work there (see [The direct lane](configuration.md#the-direct-lane)).
+- Press **Reset conversation** once the server is back, so that Joseph's instructions describe the direct lane as it is now.
+
+## 13 December 2026: a task's events and notifications are masked
+
+PR #172.
+
+This version fixes what a security review of the masking found. Nothing to configure.
+
+- Joseph's `get_task` now masks a task's events as it reads them, gives 100 at most, and masks a task's name and an artefact's summary wherever its tools show them. A task is still given its brief as Joseph wrote it.
+- More secrets are found: a token before a full stop, a comma, a bracket, Markdown (underscores too) or the rest of an address; Claude Code's OAuth tokens and Tailscale keys; `**Password**:` and other Markdown round a name, and a `### Password` heading with the value under it; no-break spaces and full-width colons; `pw`, `pwd`, `PASS` and `DB_PASS`; cookies; a token as the user of an address; `?sig=`, `?code=`, `;jsessionid=` and other secrets in an address's query; the passwords given to `mysql`, `sshpass`, `docker login`, `redis-cli`, `mongosh`, `7z`, `zip`, `ldapsearch`, `openssl`, `smbclient` and `curl -b`; and a password in a Markdown table.
+- Fewer ordinary texts are masked: test results and folders (`PASS: test/x_test.exs`, `Pass: 2314`, `PWD=/home/...`), an address's ordinary query (`?key=value`), a type in a table (`VARCHAR(255)`), `Set-Cookie: SameSite=Lax`, a session's ID, and a task named "Fix the token: refresh on expiry".
+- What a task wrote when it stopped without a report, and the error of a turn that failed, are masked before Joseph sees them, and so is a schedule's prompt in Joseph's schedule tools.
+- The rules and the code that applies them changed, so the server masks the history again in the background when it starts, newest conversation first. On a database of a few thousand messages that takes a few seconds; until a message has its new copy, Joseph's tools show `[not yet checked for secrets]` in its place. From now on any change to that code masks the history again by itself.
+- A notification's text is masked before it is sent, and a message that cannot be checked in time arrives as "New message from Joseph". The end of a task's screen in a report of a prompt it waits at, or of a quiet turn, is masked before Joseph sees it, and so are the recent messages the dictation checker's model is given.
+
+## 12 December 2026: the history is masked when it is written
+
+PRs #137 and #142.
+
+This version masks each message of Joseph's conversations once, as it is written, and Joseph's history tools read only those masked copies. The rules are the gitleaks set and a few of the server's own (see [What a task did](using.md#what-a-task-did) for what counts as a secret).
+
+- A database migration runs by itself when the server starts. It adds the table `event_masks`, empty. The server then masks the conversations already kept, in the background, newest first, which takes a few seconds for a database of tens of megabytes. Until a message has its masked copy, Joseph's tools show `[not yet checked for secrets]` in its place and searches leave it out.
+- The **History** page shows every message as it was written, as before, but its search now matches the masked text, as Joseph's does, so a word that is only inside a secret is not found there either.
+- Nothing to configure. A later update that changes the rules masks the history again the same way.
+
+## 12 December 2026: widgets and the grouped task list
+
+PRs #116 and #117 for widgets, with the phases that followed them.
+
+This version adds widgets (see [Widgets](using.md#widgets)), grouping of the task list by status, and the notice of waiting tasks on other pages.
+
+- Nothing to migrate in the database. The widgets are files in a new folder of the vault, `widgets/`, which the server makes when Joseph first writes one, and they are backed up with the rest of the vault. Their limits can be changed through `environment` (see [Widgets](using.md#widgets)).
+- Press **Reset conversation** once the server is back, so that Joseph's instructions say how to build and look after widgets. Its new tools appear when its bridge reconnects, but without those instructions.
+- The task list no longer lifts tasks that wait for you from other pages above the page you are reading. It keeps its order, and a notice says where they are (see [Tell Joseph what to do](using.md#tell-joseph-what-to-do)).
+
+## 12 December 2026: archive clean-ups finish, and conversations are numbered
+
+PRs #111 and #112.
+
+This version fixes the clean-up of archived tasks that came with the history of conversations, and numbers the conversations.
+
+- Three database migrations run by themselves when the server starts. The first adds `files_removed_at` to sessions, and sets it for archived tasks whose scratch area or worktree is gone, or whose workspace is never removed. The first sweep, within the hour, retries every other task marked as cleaned up: it removes what nothing else uses and has no uncommitted work, and leaves the rest. Among those are worktrees the version before the grace period kept, which the update to the history version marked as cleaned up, and the directories that tasks with no workspace started in, which the old clean-up could leave behind. The second adds `branch` to sessions, the task branch each task asked for, and fills it in from its worktree. The third numbers Joseph's conversations in the order they began; from then on each new one gets the next number when it is made, which the **History** page and Joseph's tools go by.
+- If an older version left two of Joseph's conversations open, the server ends all but the newest, the one in use, when it starts.
+- A completed, failed, cancelled or archived task can no longer use its tools, apart from repeating the call that finished it. Nothing to do.
+
+## 11 December 2026: GitHub Copilot
+
+PR #109.
+
+This version adds GitHub Copilot CLI as a third harness, `copilot`.
+
+- Nothing to migrate. Copilot is offered when the server finds `copilot` on its `PATH` as it starts, which on NixOS includes the system profile (`environment.systemPackages = [ pkgs.github-copilot-cli ];`), or set `services.joseph.copilot.package`. It must be signed in as the user the server runs as, by `copilot login` or a `gh` sign-in. Set `services.joseph.copilot.enable = false;` to leave it out. See [GitHub Copilot](harnesses.md#github-copilot).
+- Press **Reset conversation** once the server is back, so that Joseph's instructions list the new harness and its models.
+
+## 11 December 2026: the history of conversations and the archive grace period
+
+PRs #106 and #107.
+
+This version adds the **History** page and Joseph's tools for reading earlier conversations, and keeps an archived task's files for a while (see [Archived tasks](using.md#archived-tasks)).
+
+- A database migration runs by itself when the server starts. It adds `cleaned_up_at` to sessions and marks every task archived before the update as cleaned up, since their files were removed when they were archived.
+- From now on an archived task's scratch area or worktree is kept for 7 days, so the workspaces take more room than before. Set **Archived tasks** under **Settings** to 0 to have them removed at archive, as before.
+- Conversations from before the update are on the **History** page too, since the server never deleted them.
+- Press **Reset conversation** once the server is back, so that Joseph's instructions say how to read earlier conversations. Its new tools appear when its bridge reconnects, but without those instructions.
+
+## 11 December 2026: memory
+
+PR #86.
+
+This version gives Joseph a memory (see [Memory](using.md#memory)).
+
+- Nothing to migrate in the database. The memory is files in the vault, in two new folders, `coordinator/` and `repos/`, which the server makes as it first writes them. They are backed up with the rest of the vault.
+- Memory is on from the start. To import what Claude Code already knows, open **Memory**, choose a folder under **Import from Claude Code** (the one named after your home directory holds what Claude Code learnt in sessions started there) and press **Import**. Then delete anything Joseph does not need. `~/.claude/CLAUDE.md` is guidance for coding sessions, not memory, and stays where it is.
+- Press **Reset conversation** once the server is back, so that Joseph's agent is started with the memory rules and the index, and with Claude Code's own auto memory off.
+- Workers started before the update have no memory tool and no repository memory until they finish.
+
+## 11 December 2026: Codex
+
+PR #82.
+
+This version adds OpenAI's Codex CLI as a second harness, and a choice of harness under **Settings**.
+
+- A database migration runs by itself when the server starts. It moves the model and effort saved under **Settings** to Claude Code's own keys, since each harness now keeps its own.
+- Codex is offered when the server finds `codex` on its `PATH` as it starts, which on NixOS includes the system profile. Log it in once as the user the server runs as with `codex login`, or set `services.joseph.codex.enable = false;` to leave it out. See [Codex](harnesses.md#codex).
+- Press **Reset conversation** once the server is back, so that Joseph's instructions list the new harness and its models.
+
+## 9 December 2026: progress notes, reactions, the task filter, search and attachments
+
+PRs #34, #36, #39, #40, #41 and #44, with the bridge that reconnects from PR #10.
+
+This version adds progress notes, emoji reactions, filtering the conversation by task, task search, attachments and the elapsed time of tasks. Before and after the update:
+
+- Three database migrations run by themselves when the server starts: `started_at` and `ended_at` on sessions (filled in for older sessions from their logs), `progress` on sessions, and the `attachments` table. Back up the database first if you want a way back.
+- Attachments are kept in a new directory, `paths.uploads` (`/var/lib/joseph/uploads` by default, `JOSEPH_UPLOADS_DIR` without NixOS). The service makes it at start. It is not in the vault, so add it to your backups if you want attachments kept, and keep it outside `paths.workspaces`, `paths.scratch` and every repository. Its limits are set through `environment` (see [Attaching files](using.md#attaching-files)).
+- `JOSEPH_IDLE_WINDOW` is new and optional: notifications are now held while you use the app on any device.
+- Press **Reset conversation** once the server is back. Joseph's agent keeps the instructions it was started with, so only a new conversation learns about reactions, attachments, progress reports and the filter by task. Its tool list is read again when its bridge reconnects, so the new tools appear before that, without the instructions that say how to use them.
+- Workers already running keep their old instructions as well, so until they finish nothing tells them when to mark a note as important.
+- Agents started before the update keep Claude Code's faster wheel scrolling in the terminal until they are started again (see [The terminal](using.md#the-terminal)).
