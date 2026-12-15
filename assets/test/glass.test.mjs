@@ -4,7 +4,7 @@
 import assert from "node:assert/strict"
 import {test} from "node:test"
 import {displacement, isChromium} from "../js/glass.js"
-import {edgeIndex, measured, room} from "../js/underlay.js"
+import {edgeIndex, floatRoom, measured} from "../js/underlay.js"
 
 const nav = (userAgent, brands) => ({userAgent, userAgentData: brands && {brands}})
 
@@ -72,8 +72,9 @@ test("the frost's edge bar is the one nearest the open part of the list", () => 
 })
 
 test("the list keeps room for what floats beside a stack", () => {
-  assert.equal(room(100, [], 8), 100)
-  assert.equal(room(100, [26], 8), 134)
+  assert.equal(floatRoom([], 8), 0)
+  assert.equal(floatRoom([26], 8), 34)
+  assert.equal(floatRoom([26, 10], 8), 52)
   // Something floating that is not shown takes no room.
-  assert.equal(room(100, [0], 8), 100)
+  assert.equal(floatRoom([0], 8), 0)
 })
