@@ -19,7 +19,7 @@ test("a session's page clears that session's requests and nothing else", () => {
 })
 
 test("other pages clear nothing", () => {
-  for (const path of ["/settings", "/schedules", "/history/3", "/memory", "/sessions"]) {
+  for (const path of ["/settings", "/history/3", "/memory", "/sessions"]) {
     assert.equal(clears(`message-${session}-12`, path), false)
     assert.equal(clears(`permission-${session}-7`, path), false)
     assert.equal(clears("catch-up", path), false)

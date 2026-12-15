@@ -142,7 +142,7 @@ defmodule Joseph.Push.NotifierAppsTest do
     phone: phone
   } do
     session = session()
-    {:ok, view, _html} = live(conn, ~p"/schedules")
+    {:ok, view, _html} = live(conn, ~p"/memory")
     used(view)
 
     first = ask(session)
@@ -180,7 +180,7 @@ defmodule Joseph.Push.NotifierAppsTest do
     phone: phone
   } do
     session = session()
-    {:ok, view, _html} = live(conn, ~p"/schedules")
+    {:ok, view, _html} = live(conn, ~p"/memory")
     used(view)
 
     say(session, "One thing.")

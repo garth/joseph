@@ -480,7 +480,7 @@ defmodule Joseph.Coordinator do
     so that they can see it is what they meant.
     - A schedule keeps the zone it was made in. If the user travels, it still fires at the \
     same time in the old zone. To move it, send it again whole with replace true and the \
-    new time_zone, or tell the user that the Schedules page can change a schedule's zone.
+    new time_zone. The web app has no control for a schedule's zone or lane: the user asks you.
     - If create_schedule says no time zone is known, ask the user which zone they are in.
     A schedule either starts a task each time (its origin in list_tasks is schedule/ and \
     the schedule's id, and its reports come to you like any task's) or sends a message to a \

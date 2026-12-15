@@ -65,11 +65,11 @@ defmodule JosephWeb.SecureCookieTest do
     # The login holds. The first page puts its forgery token in the
     # session, as it always did, and after that the cookie is not sent
     # again with every page.
-    page = conn |> recycle() |> get(~p"/schedules")
+    page = conn |> recycle() |> get(~p"/memory")
     assert html_response(page, 200)
     assert page |> set_cookie() |> secure?()
 
-    again = page |> recycle() |> get(~p"/schedules")
+    again = page |> recycle() |> get(~p"/memory")
     assert html_response(again, 200)
     assert set_cookie(again) == nil
   end
@@ -80,19 +80,19 @@ defmodule JosephWeb.SecureCookieTest do
     refute earlier |> set_cookie() |> secure?()
 
     # Its session is settled: a page sets no cookie any more.
-    earlier = earlier |> recycle() |> get(~p"/schedules")
+    earlier = earlier |> recycle() |> get(~p"/memory")
     refute earlier |> set_cookie() |> secure?()
-    earlier = earlier |> recycle() |> get(~p"/schedules")
+    earlier = earlier |> recycle() |> get(~p"/memory")
     assert set_cookie(earlier) == nil
 
     behind_https()
 
     # A page gives it the cookie again, with the login it had.
-    page = earlier |> recycle() |> get(~p"/schedules")
+    page = earlier |> recycle() |> get(~p"/memory")
     assert html_response(page, 200)
     assert page |> set_cookie() |> secure?()
 
-    again = page |> recycle() |> get(~p"/schedules")
+    again = page |> recycle() |> get(~p"/memory")
     assert html_response(again, 200)
     assert set_cookie(again) == nil
 

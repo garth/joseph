@@ -10,6 +10,11 @@ defmodule JosephWeb.RetiredPageController do
   - `/history?q=&in=&page=` opens the list of conversations with that
     search and page (`JosephWeb.HistoryComponent.path/1`). A conversation
     is still read at `/history/<number>` (`JosephWeb.HistoryLive`).
+  - `/schedules` opens the schedules overlay (`?schedules=1`), and
+    `?schedule=<id>` opens that schedule in it. The old page's links to
+    one schedule were `/schedules#schedule-<id>`: the fragment survives
+    the redirect, and `assets/js/schedule_link.js` turns it into
+    `schedule=<id>`.
 
   A page retired later gets an action here and a route to it, and
   `overlay_path/3` builds its address. Its overlay's `on_mount/4` reads
@@ -23,6 +28,9 @@ defmodule JosephWeb.RetiredPageController do
   def usage(conn, _params), do: redirect(conn, to: overlay_path("usage", %{}, %{}))
   def settings(conn, params), do: redirect(conn, to: overlay_path("settings", params, :all))
   def history(conn, params), do: redirect(conn, to: JosephWeb.HistoryComponent.path(params))
+
+  def schedules(conn, params),
+    do: redirect(conn, to: overlay_path("schedules", params, %{"schedule" => "schedule"}))
 
   @doc """
   The dashboard's address with the overlay `name` open (`?<name>=1`),

@@ -91,7 +91,7 @@ async function shot(name, path, opts = {}, act) {
 
 await shot('dashboard', '/');
 await shot('session', `/sessions/${PRICING_ID}`, {}, page => page.waitForTimeout(2000));
-await shot('schedules', '/schedules');
+await shot('schedules', '/?schedules=1&schedule=weekly-deps');
 await shot('memory', '/memory');
 // The grouped task list: the default view, a group closed and Archived
 // opened, on a wide screen and a phone. Taken only when asked for
@@ -988,7 +988,7 @@ if (only === 'headers') {
         isMobile: true,
         hasTouch: true,
       });
-      for (const [page_name, path] of [['dashboard', '/'], ['schedules', '/schedules']]) {
+      for (const [page_name, path] of [['dashboard', '/'], ['memory', '/memory']]) {
         const page = await context.newPage();
         await page.goto(BASE_URL + path);
         if (text !== 1) await page.addStyleTag({ content: `html { font-size: ${text * 100}% }` });

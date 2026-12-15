@@ -57,7 +57,7 @@ defmodule JosephWeb.UsagePanelTest do
   end
 
   test "the header's button toggles the panel on every page", %{conn: conn} do
-    for path <- [~p"/", ~p"/memory", ~p"/schedules"] do
+    for path <- [~p"/", ~p"/memory"] do
       {:ok, view, _html} = live(conn, path)
 
       assert has_element?(view, ~s(#nav-usage[aria-expanded="false"][aria-haspopup="dialog"]))

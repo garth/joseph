@@ -296,7 +296,7 @@ Agents open pull requests with `gh`, so it has to be installed and logged in (`g
 | `/` | The dashboard: the conversation with Joseph, requests for your decision and the task list. |
 | `/sessions/<id>` | One session's page: its terminal, log and files. Joseph's own session has one too. |
 | `/?history=1` | Opens the history overlay, every conversation with Joseph with a search, over the dashboard; `/history` leads there too, and `/history/<number>` shows one conversation. |
-| `/schedules` | The schedules, each with its time zone and lane to change. The clock in the header (Schedules in the menu on a phone, or `/?schedules=1`) opens an overlay that lists them and pauses or resumes each. |
+| `/?schedules=1` | Opens the schedules overlay: every schedule, each opening to show all its settings and its whole prompt, with pause, resume and delete. The clock in the header opens it, or Schedules in the menu on a phone. `/schedules` leads here too, and `?schedule=<id>` opens one schedule. |
 | `/usage` | Opens the usage panel over the dashboard (see [Plan usage](using.md#plan-usage)). |
 | `/memory` | What Joseph remembers, for itself and for each repository, to read, edit, delete or import. The light bulb in the header (`/?memory=1`) opens the list as an overlay. |
 | `/?workspaces=1` | Opens the workspaces overlay, the list of every workspace with its size, over the dashboard. Its header button is beside the widgets button. |

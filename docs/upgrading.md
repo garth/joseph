@@ -2,7 +2,14 @@
 
 What each update changed and what it needs from you, newest first. Each note is headed with the date its pull requests were merged. The server runs its own database migrations when it starts, so no update needs a step for those. [Restarting and updating the service](setup.md#restarting-and-updating-the-service) says what a restart does to running agents.
 
-The notes are kept as they were written, so an older one can name a page that has since changed: the **History** page and the **Settings** page are overlays now, opened from the header.
+The notes are kept as they were written, so an older one can name a page that has since changed: the **History** page, the **Settings** page and the **Schedules** page are overlays now, opened from the header.
+
+## 15 December 2026: the Schedules page is now the schedules overlay
+
+- The Schedules page is gone. The clock in the header (Schedules in the menu on a phone) opens the schedules overlay as before, and a schedule in it now opens to show everything in its file, the whole brief included, with buttons to pause, resume and delete it. Delete asks first.
+- `/schedules` leads to the overlay, and an old link to one schedule (`/schedules#schedule-<id>`) opens that schedule.
+- The time zone picker and the Lane box are gone. To move a schedule to another zone or lane, ask Joseph, or edit the file. A schedule's zone is shown only when it is not your browser's.
+- Nothing needs doing.
 
 ## 15 December 2026: overlays keep above the keyboard
 

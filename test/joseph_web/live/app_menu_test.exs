@@ -133,7 +133,7 @@ defmodule JosephWeb.AppMenuTest do
 
   describe "the Joseph icon in the header" do
     test "links home from every page and marks the conversation", %{conn: conn} do
-      for path <- [~p"/", ~p"/schedules", ~p"/memory"] do
+      for path <- [~p"/", ~p"/memory"] do
         {:ok, view, _html} = live(conn, path)
         assert has_element?(view, "#nav-home[href='/']")
         assert has_element?(view, "#nav-home[aria-current='page']") == (path == ~p"/")
@@ -143,7 +143,7 @@ defmodule JosephWeb.AppMenuTest do
 
   describe "the menu" do
     test "is a modal dialog, closed at first, with a close button", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/schedules")
+      {:ok, view, _html} = live(conn, ~p"/memory")
 
       assert has_element?(
                view,
@@ -196,7 +196,7 @@ defmodule JosephWeb.AppMenuTest do
       assert "/" in pages
 
       # A page whose menu item opens an overlay is linked from the overlay.
-      through_overlay = %{"/schedules" => "schedules", "/memory" => "memories"}
+      through_overlay = %{"/memory" => "memories"}
 
       for path <- pages do
         case through_overlay[path] do

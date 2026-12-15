@@ -477,8 +477,8 @@ defmodule JosephWeb.SettingsPanelTest do
     end
 
     test "opens over other pages too", %{conn: conn} do
-      view = open_settings(conn, ~p"/schedules?settings=1")
-      assert has_element?(view, "ul#schedules")
+      view = open_settings(conn, ~p"/memory?settings=1")
+      assert has_element?(view, "#memory-scopes")
       assert has?(view, "#password-form")
     end
 

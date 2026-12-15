@@ -102,7 +102,7 @@ defmodule JosephWeb.WidgetsPanelTest do
   end
 
   test "the header's button opens and closes the overlay on every page", %{conn: conn} do
-    for path <- [~p"/", ~p"/memory", ~p"/schedules"] do
+    for path <- [~p"/", ~p"/memory"] do
       {:ok, view, _html} = live(conn, path)
 
       assert has_element?(
@@ -338,7 +338,7 @@ defmodule JosephWeb.WidgetsPanelTest do
 
     test "a change puts a dot on the button, and opening clears it on every page", %{conn: conn} do
       {:ok, phone, _html} = live(conn, ~p"/")
-      {:ok, desktop, _html} = live(conn, ~p"/schedules")
+      {:ok, desktop, _html} = live(conn, ~p"/memory")
       refute has_element?(phone, "#widgets-dot")
       assert has_element?(phone, ~s(#widgets-toggle[aria-label="Widgets"]))
 
