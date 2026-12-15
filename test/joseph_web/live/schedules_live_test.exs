@@ -45,7 +45,7 @@ defmodule JosephWeb.SchedulesLiveTest do
     end
 
     test "is taken on every page, not only this one", %{conn: conn, device: device} do
-      {:ok, _view, _html} = conn |> from("Europe/Paris") |> live(~p"/memory")
+      {:ok, _view, _html} = conn |> from("Europe/Paris") |> live(~p"/")
       assert Auth.time_zone(device.id) == "Europe/Paris"
     end
 

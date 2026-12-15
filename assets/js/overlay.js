@@ -55,13 +55,20 @@ function shown(element) {
 // The focus goes to the overlay's title when the detail view opens, since
 // the row that was chosen has gone, and back to that row (data-return)
 // when it closes, unless the user has put it somewhere else meanwhile.
+//
+// A detail view can have a step of its own: while a memory is edited,
+// Back leaves the edit and stays on the memory. The server then changes
+// the button's label, and updated() puts the layer back that the Back
+// used up.
 export const OverlayBack = {
   mounted() {
     let cancelled = false
     this.cancel = () => (cancelled = true)
+    this.waiting = true
     queueMicrotask(() => {
+      this.waiting = false
       if (cancelled) return
-      this.release = layer(() => this.el.click())
+      this.push()
     })
     const panel = document.getElementById(this.el.dataset.panel)
     const title = panel && document.getElementById(panel.dataset.title)
@@ -69,6 +76,17 @@ export const OverlayBack = {
     if (!active || active === document.body || !active.isConnected || !panel?.contains(active)) {
       title?.focus({preventScroll: true})
     }
+  },
+
+  push() {
+    this.release = layer(() => {
+      this.release = null
+      this.el.click()
+    })
+  },
+
+  updated() {
+    if (!this.release && !this.waiting && this.el.isConnected) this.push()
   },
 
   destroyed() {

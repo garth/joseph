@@ -94,7 +94,7 @@ defmodule JosephWeb.AppMenuTest do
 
   describe "opening and closing" do
     test "the menu button sets data-open and aria-expanded, and takes the focus in", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/memory")
+      {:ok, view, _html} = live(conn, ~p"/schedules")
       commands = commands(view, "#nav-menu")
 
       assert Enum.any?(
@@ -116,7 +116,7 @@ defmodule JosephWeb.AppMenuTest do
 
     test "the scrim, the close button and every link close it and flip aria-expanded back",
          %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/memory")
+      {:ok, view, _html} = live(conn, ~p"/schedules")
 
       for selector <-
             ["#app-menu-backdrop", "#app-menu-close"] ++
@@ -133,7 +133,7 @@ defmodule JosephWeb.AppMenuTest do
 
   describe "the Joseph icon in the header" do
     test "links home from every page and marks the conversation", %{conn: conn} do
-      for path <- [~p"/", ~p"/schedules", ~p"/memory"] do
+      for path <- [~p"/", ~p"/schedules"] do
         {:ok, view, _html} = live(conn, path)
         assert has_element?(view, "#nav-home[href='/']")
         assert has_element?(view, "#nav-home[aria-current='page']") == (path == ~p"/")
@@ -196,7 +196,7 @@ defmodule JosephWeb.AppMenuTest do
       assert "/" in pages
 
       # A page whose menu item opens an overlay is linked from the overlay.
-      through_overlay = %{"/schedules" => "schedules", "/memory" => "memories"}
+      through_overlay = %{"/schedules" => "schedules"}
 
       for path <- pages do
         case through_overlay[path] do
@@ -289,14 +289,14 @@ defmodule JosephWeb.AppMenuTest do
     test "is the name alone when nothing is to come", %{conn: conn} do
       write("paused", "every: 35m\npaused: true")
 
-      {:ok, view, _html} = live(conn, ~p"/memory")
+      {:ok, view, _html} = live(conn, ~p"/schedules")
 
       assert has_element?(view, "button#menu-schedules", "Schedules")
       refute has_element?(view, "#menu-schedules-next")
     end
 
     test "follows a change to the schedules without a reload", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/memory")
+      {:ok, view, _html} = live(conn, ~p"/schedules")
       refute has_element?(view, "#menu-schedules-next")
 
       write("resume-pr91-review", "every: 2h")

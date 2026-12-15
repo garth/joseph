@@ -80,6 +80,33 @@ test("Back closes the detail view first, then the overlay", async () => {
   assert.equal(viewers.anyOpen(), false)
 })
 
+test("a step inside the detail view puts the layer back for the next Back", async () => {
+  const {element} = page()
+  const close = element("z-close")
+  const panel = element("z-panel", {dataset: {title: "z-title", closeButton: "z-close"}, contains: () => false})
+  const back = element("z-back", {dataset: {panel: "z-panel"}})
+  const panelHook = hook(OverlayPanel, panel)
+  panelHook.mounted()
+  const backHook = hook(OverlayBack, back)
+  backHook.mounted()
+  // An update before the layer is up adds no second one.
+  backHook.updated()
+  await Promise.resolve()
+
+  // Back leaves the edit; the server relabels the button, still there.
+  assert.equal(viewers.closeTop(), true)
+  assert.equal(back.clicks, 1)
+  backHook.updated()
+
+  // So the next Back is the detail view's again, not the overlay's.
+  assert.equal(viewers.closeTop(), true)
+  assert.equal(back.clicks, 2)
+  assert.equal(close.clicks, 0)
+  backHook.destroyed()
+  panelHook.destroyed()
+  assert.equal(viewers.anyOpen(), false)
+})
+
 test("a detail view that goes before its layer was put up leaves nothing behind", async () => {
   const {element} = page()
   element("x-panel", {dataset: {title: "x-title"}, contains: () => false})

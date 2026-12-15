@@ -102,7 +102,7 @@ defmodule JosephWeb.WidgetsPanelTest do
   end
 
   test "the header's button opens and closes the overlay on every page", %{conn: conn} do
-    for path <- [~p"/", ~p"/memory", ~p"/schedules"] do
+    for path <- [~p"/", ~p"/schedules"] do
       {:ok, view, _html} = live(conn, path)
 
       assert has_element?(

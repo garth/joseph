@@ -198,7 +198,7 @@ with the user's bubbles before and after the change to the accent gradient
 | `dashboard` | `/` | 1440 × 1000, light |
 | `session` | the running pricing-page task | 1440 × 1000, light |
 | `schedules` | `/schedules` | 1440 × 1000, light |
-| `memory` | `/memory` | 1440 × 1000, light |
+| `memory` | `/?memory=1` with a memory open | 1440 × 1000, light |
 | `phone` | `/` | 390 × 844 at 2x, dark, touch, saved 585 wide |
 | `phone-tasks` | `/` with the tasks sheet open | as `phone` |
 | `phone-menu` | `/` with the menu open | as `phone` |
