@@ -31,12 +31,19 @@ defmodule JosephWeb.DashboardLiveTest do
 
     assert %{status: "idle"} = Sessions.get_session(session.id)
     refute has_element?(view, "#conversation-top .glass-chip")
+    # The "Working" line is drawn but hidden, so that it can fade in.
+    assert has_element?(view, ~s(#coordinator-busy[data-shown="false"]))
 
     :ok = Sessions.signal(session.id, "turn_started")
     assert %{status: "running"} = Sessions.get_session(session.id)
     render(view)
     refute has_element?(view, "#conversation-top .glass-chip")
-    assert has_element?(view, "#coordinator-busy")
+    assert has_element?(view, ~s(#coordinator-busy[data-shown="true"]), "Working")
+
+    :ok = Sessions.signal(session.id, "turn_ended")
+    assert %{status: "idle"} = Sessions.get_session(session.id)
+    render(view)
+    assert has_element?(view, ~s(#coordinator-busy[data-shown="false"]))
   end
 
   test "a message goes to Joseph and its reply appears", %{conn: conn} do
