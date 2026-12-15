@@ -521,7 +521,24 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
    the list is padded by as much, so its first and last items can be
    scrolled clear of the glass and its end lands above the lower stack.
    --under-offset is how far down the upper stack starts. Until the hook
-   has measured, the heights are guesses on the generous side. */
+   has measured, the heights are guesses on the generous side.
+
+   What floats beside the lower stack (.under-float, the "Working" line)
+   has its room apart, --under-bottom-float, and the list's padding
+   slides to it (--under-float-room) as the float fades in or out, so the
+   messages slide up to make room and back down after it. ScrollBottom
+   keeps a list that was at its end there frame by frame while it slides.
+   The timings are the messages' own (--motion-*, which are ENTER_MS,
+   LEAVE_MS and their easings in assets/js/list_motion.js; a test there
+   checks they agree). The stack's own height does not slide: the list
+   keeps pace with the message box as lines are typed. */
+:root {
+  --motion-enter: 240ms;
+  --motion-enter-ease: cubic-bezier(0.2, 0, 0, 1);
+  --motion-leave: 220ms;
+  --motion-leave-ease: cubic-bezier(0.4, 0, 0.2, 1);
+}
+@property --under-float-room { syntax: "<length>"; inherits: false; initial-value: 0px; }
 @layer components {
   .under { position: relative; height: 100%; min-height: 0; min-width: 0; }
   .under-top, .under-bottom {
@@ -545,9 +562,15 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
     overflow-y: auto;
     overscroll-behavior: contain;
     padding-top: calc(var(--under-offset, 0px) + var(--under-top, 4.25rem));
-    padding-bottom: var(--under-bottom, 5.5rem);
+    --under-float-room: var(--under-bottom-float, 0px);
+    padding-bottom: calc(var(--under-bottom, 5.5rem) + var(--under-float-room));
     scroll-padding-top: calc(var(--under-offset, 0px) + var(--under-top, 4.25rem));
-    scroll-padding-bottom: var(--under-bottom, 5.5rem);
+    scroll-padding-bottom: calc(var(--under-bottom, 5.5rem) + var(--under-float-room));
+    transition: --under-float-room var(--motion-enter) var(--motion-enter-ease);
+  }
+  .under:has(> .under-bottom > .under-float[data-shown="false"]) > .under-scroll {
+    transition-duration: var(--motion-leave);
+    transition-timing-function: var(--motion-leave-ease);
   }
 
   /* The frost. Each stack has one sheet of blur behind it, from its edge
@@ -678,11 +701,45 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
      line that says Joseph is at work. It sits just above the stack, out of
      its flow, so the stack's frost ends at the message box whether it shows
      or not. It has its own small blur, behind its own rounded shape, and
-     the bars' clearer tint. The Underlay hook pads the list for it. */
+     the bars' clearer tint. The Underlay hook pads the list for it.
+     While it is hidden (data-shown="false") it is still there, faded and
+     dropped a little, so it can rise in and sink away with the list; it
+     becomes visible at once on the way in and hidden only at the end of
+     the way out, so a quick hide and show turns back where it is. */
   .under-bottom > .under-float {
     position: absolute;
     left: 0.25rem;
     bottom: 100%;
+    transform-origin: left bottom;
+    transition:
+      opacity var(--motion-enter) var(--motion-enter-ease),
+      translate var(--motion-enter) var(--motion-enter-ease),
+      scale var(--motion-enter) var(--motion-enter-ease);
+  }
+  .under-bottom > .under-float[data-shown="false"] {
+    opacity: 0;
+    translate: 0 0.5rem;
+    scale: 0.94;
+    visibility: hidden;
+    transition:
+      opacity var(--motion-leave) var(--motion-leave-ease),
+      translate var(--motion-leave) var(--motion-leave-ease),
+      scale var(--motion-leave) var(--motion-leave-ease),
+      visibility 0s linear var(--motion-leave);
+  }
+  /* Nothing slides while a page's stacks are first measured (underlay.js),
+     nor for a reader who asks for less motion. */
+  html.underlay-settling :is(.under-scroll, .under-bottom > .under-float),
+  html.underlay-settling .under-bottom > .under-float[data-shown="false"] {
+    transition: none;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .under-scroll,
+    .under:has(> .under-bottom > .under-float[data-shown="false"]) > .under-scroll,
+    .under-bottom > .under-float,
+    .under-bottom > .under-float[data-shown="false"] {
+      transition: none;
+    }
   }
   .under-bottom > .glass.under-float {
     --_tint: var(--glass-tint-bar);
@@ -715,6 +772,7 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
   --under-offset: calc(var(--app-bar-space) + var(--permissions-space, 0px));
   --under-top: var(--conversation-top, 4.25rem);
   --under-bottom: var(--conversation-bottom, 5.5rem);
+  --under-bottom-float: var(--conversation-bottom-float, 0px);
 }
 #tasks-panel {
   --under-top-edge: var(--tasks-top-edge, 0px);
@@ -726,6 +784,7 @@ html:has(.app-fill) { overflow: hidden; overscroll-behavior: none; }
   --under-inset-right: calc(0.5rem + env(safe-area-inset-right, 0px));
   --under-top: var(--tasks-top, 4rem);
   --under-bottom: var(--tasks-bottom, 4.5rem);
+  --under-bottom-float: var(--tasks-bottom-float, 0px);
   /* The sheet has no panel of its own, so its frost runs on to the left
      edge of the screen: stopping at the sheet's edge would leave a hard
      seam in the blur above the header and below the pager. 22rem and 88vw

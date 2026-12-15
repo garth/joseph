@@ -60,9 +60,10 @@ export const ScrollBottom = {
     })
     this.watchItems()
     // What floats over the list's ends grew or shrank (underlay.js), and
-    // the list's padding with it.
+    // the list's padding with it. The room for the "Working" line slides
+    // in and out (app.css), so the list follows its end while it does.
     this.underlay = () => {
-      if (this.atEnd) this.toEnd()
+      if (this.atEnd) this.follow([])
     }
     window.addEventListener("joseph:underlay", this.underlay)
     this.toEnd()
@@ -197,7 +198,8 @@ export const ScrollBottom = {
   // not only those this patch started: LiveView often patches again while
   // an item grows in, and a patch with nothing new to animate must not end
   // the follow early. Once nothing moves, the last step goes to the end
-  // itself, which is where the last item's whole box ends.
+  // itself, which is where the last item's whole box ends. The list's own
+  // padding sliding (the room for the "Working" line) moves the end too.
   follow(animations) {
     cancelAnimationFrame(this.following)
     this.following = null
@@ -205,6 +207,7 @@ export const ScrollBottom = {
     const moving = (run) => run.playState === "running" || run.pending
     const running = () =>
       animations.some(moving) ||
+      this.el.getAnimations().some(moving) ||
       (prefix !== null &&
         Array.from(this.el.children).some((item) =>
           item.getAnimations().some((run) => run.id.startsWith(prefix) && moving(run)),
