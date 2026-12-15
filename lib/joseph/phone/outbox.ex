@@ -59,12 +59,13 @@ defmodule Joseph.Phone.Outbox do
 
   @doc """
   Queues `notification` for every app that is sent notifications and is
-  still logged in, or only for `opts[:device]`'s, and offers it to their
-  connections. It has a `:title`, a `:tag`, and optionally a `:body`, the
-  `:url` to open when it is pressed and a `:category` (`"message"`,
-  `"permission"` or `"test"`), which says what a withdrawal of a category
-  takes back. An earlier one with the same tag that has not left yet is
-  replaced.
+  still logged in, or only for `opts[:device]`'s, or for every one but
+  those of `opts[:except]` (a device or a list of them), and offers it
+  to their connections. It has a `:title`, a `:tag`, and optionally a
+  `:body`, the `:url` to open when it is pressed and a `:category`
+  (`"message"`, `"permission"`, `"login"` or `"test"`), which says what
+  a withdrawal of a category takes back. An earlier one with the same
+  tag that has not left yet is replaced.
 
   `opts[:seen_in]` lists the views that already show what it is about: a
   device with one of them on screen is passed over, as for Web Push.
@@ -78,9 +79,12 @@ defmodule Joseph.Phone.Outbox do
     now = DateTime.utc_now()
     prune(now)
 
+    except = opts[:except] |> List.wrap() |> Enum.map(& &1.id)
+
     devices =
       opts[:device]
       |> notified()
+      |> Enum.reject(&(&1 in except))
       |> Enum.reject(&JosephWeb.Presence.looking_at?(&1, seen_in))
 
     for device_id <- devices do

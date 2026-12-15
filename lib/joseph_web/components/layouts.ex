@@ -53,6 +53,9 @@ defmodule JosephWeb.Layouts do
     >
       <%!-- Tells the server whether the user is using this page (assets/js/activity.js). --%>
       <div id="activity" phx-hook="Activity" hidden></div>
+      <%!-- Ties this browser's push subscription to the device it is
+      logged in as now (assets/js/notifications.js). --%>
+      <div id="push-claim" phx-hook="PushClaim" hidden></div>
       <%!-- The header is a bar of glass that floats clear of the page's
       edges, and the page scrolls under it. In Chromium its rim bends what
       is behind it (the GlassRefract hook, assets/js/glass.js). --%>

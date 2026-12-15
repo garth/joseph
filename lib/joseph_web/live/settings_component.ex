@@ -564,7 +564,7 @@ defmodule JosephWeb.SettingsComponent do
                   </span>
                 </p>
                 <p class="text-xs text-ink-muted">
-                  Logged in with {if device.method == "link", do: "a link", else: "the password"} ·
+                  Logged in {Auth.how(device)} ·
                   last used
                   <.clock
                     id={"device-#{device.id}-seen"}

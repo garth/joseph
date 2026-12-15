@@ -92,6 +92,16 @@ defmodule Joseph.CLIPhoneTest do
     assert {1, _out, ""} = run("adb-connect")
   end
 
+  test "adb-connect runs the adb the server names when none is named here", %{dir: dir} do
+    path = adb(dir, ~s(echo "connected to $2"))
+    System.delete_env("JOSEPH_ADB")
+
+    assert {0, "connected to #{@target}\n", ""} =
+             run("adb-connect", Map.put(@fresh, "adb", path))
+
+    assert File.read!(Path.join(dir, "args")) == "connect #{@target}\n"
+  end
+
   test "adb-connect says so when there is no adb to run" do
     System.put_env("JOSEPH_ADB", "/nonexistent/adb")
     assert {1, "", err} = run("adb-connect")

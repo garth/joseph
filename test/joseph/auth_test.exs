@@ -80,7 +80,7 @@ defmodule Joseph.AuthTest do
       link = Auth.create_login_link()
       assert link.code =~ ~r/\A[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}\z/
 
-      assert {:ok, %Device{method: "link"}, device_token} =
+      assert {:ok, %Device{method: "code"}, device_token} =
                Auth.log_in_with_code(link.code, "App")
 
       assert Auth.get_device_by_token(device_token)
@@ -327,6 +327,127 @@ defmodule Joseph.AuthTest do
       assert Auth.get_device_by_token(device_token) == nil
       assert Auth.list_devices() == []
       assert_receive %Phoenix.Socket.Broadcast{event: "disconnect"}
+    end
+  end
+
+  describe "a new device" do
+    setup do
+      Auth.subscribe()
+      :ok
+    end
+
+    test "is announced when it logs in with a link" do
+      {:ok, %Device{id: id}, _} =
+        Auth.create_login_link() |> token() |> Auth.redeem_login_link("Chrome on Linux")
+
+      assert_receive {:device_logged_in, %Device{id: ^id, method: "link"} = device}
+      assert Auth.how(device) == "with a login link"
+      at = Calendar.strftime(device.inserted_at, "%H:%M UTC on %-d %B")
+
+      assert Auth.login_line(device) ==
+               "with a login link at #{at}, from a browser reported as Chrome on Linux"
+    end
+
+    test "is announced when it logs in with the code, as the app does" do
+      {:ok, %Device{id: id}, _} =
+        Auth.log_in_with_code(Auth.create_login_link().code, "Joseph app on Android")
+
+      assert_receive {:device_logged_in, %Device{id: ^id, method: "code"} = device}
+      assert Auth.login_line(device) =~ ~r/\Awith a login code at .*Joseph app on Android\z/
+    end
+
+    test "is announced when a link is pasted where the code goes" do
+      {:ok, %Device{id: id}, _} =
+        Auth.log_in_with_code(Auth.create_login_link().url, "Firefox on macOS")
+
+      assert_receive {:device_logged_in, %Device{id: ^id, method: "link"}}
+    end
+
+    test "is announced when it logs in with the password" do
+      :ok = Auth.set_password("correct horse battery")
+      {:ok, %Device{id: id}, _} = Auth.log_in_with_password("correct horse battery", "Safari")
+
+      assert_receive {:device_logged_in, %Device{id: ^id, method: "password"} = device}
+      assert Auth.login_line(device) =~ ~r/\Awith the password at .*reported as Safari\z/
+    end
+
+    test "nothing is announced for a login that fails" do
+      :ok = Auth.set_password("correct horse battery")
+
+      assert {:error, :invalid} = Auth.log_in_with_password("wrong horse battery", "Safari")
+      assert {:error, :invalid} = Auth.log_in_with_code("AAAA-AAAA", "App")
+      assert {:error, :invalid} = Auth.redeem_login_link("made-up", "Phone")
+
+      refute_receive {:device_logged_in, _}, 50
+    end
+
+    test "the words hold the name and the way in, and nothing of the login itself" do
+      link = Auth.create_login_link()
+      {:ok, device, device_token} = Auth.log_in_with_code(link.code, "Chrome on Linux")
+
+      words = Auth.login_line(device)
+      refute words =~ device_token
+      refute words =~ link.code
+      refute words =~ token(link)
+      refute words =~ device.token_hash
+    end
+
+    test "a name that looks like a secret is masked, and one with no name still reads" do
+      masked =
+        Auth.login_line(%Device{
+          name: "token: ghp_R7xK2mQ9vL4pZ8wN3jH6tY1cF5bD0sA2gE7u",
+          method: "link"
+        })
+
+      refute masked =~ "ghp_"
+      assert masked =~ "with a login link at "
+
+      assert Auth.reported_as(%Device{name: "", method: "password"}) ==
+               "from a browser that gave no name"
+    end
+
+    # Recorded as `link` before codes were told apart, and nothing says
+    # which it was.
+    test "a device from before the link and the code were told apart says either" do
+      assert Auth.how(%Device{method: "link_or_code"}) == "with a login link or code"
+    end
+  end
+
+  describe "unseen_logins/1" do
+    test "gives the other devices' logins of the last day once, oldest first" do
+      {:ok, mine, _} = Auth.log_in_with_code(Auth.create_login_link().code, "Mine")
+      assert Auth.unseen_logins(mine) == []
+
+      {:ok, first, _} = Auth.log_in_with_code(Auth.create_login_link().code, "First")
+      {:ok, second, _} = Auth.log_in_with_code(Auth.create_login_link().code, "Second")
+      :ok = Auth.revoke_device(second.id)
+
+      mine = Repo.get!(Device, mine.id)
+      assert Enum.map(Auth.unseen_logins(mine), & &1.id) == [first.id, second.id]
+
+      mine = Repo.get!(Device, mine.id)
+      assert Auth.unseen_logins(mine) == []
+    end
+
+    test "leaves out what came before the device and what is more than a day old" do
+      ago = fn hours -> DateTime.add(DateTime.utc_now(), -hours, :hour) end
+
+      at = fn name, hours ->
+        {:ok, device, _} = Auth.log_in_with_code(Auth.create_login_link().code, name)
+
+        Repo.update_all(from(d in Device, where: d.id == ^device.id),
+          set: [inserted_at: ago.(hours)]
+        )
+
+        Repo.get!(Device, device.id)
+      end
+
+      _before_mine = at.("Before mine", 31)
+      mine = at.("Mine", 30)
+      _too_old = at.("Too old", 25)
+      recent = at.("Recent", 1)
+
+      assert Enum.map(Auth.unseen_logins(mine), & &1.id) == [recent.id]
     end
   end
 

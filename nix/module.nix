@@ -4,6 +4,10 @@
 #
 # Workers run on the host as `services.joseph.user`, with that user's
 # tools and logins. To give them yours, set `user` to your own account.
+# They get the unit's environment without the server's own variables
+# (the secrets the start script exports and every setting below;
+# `Joseph.ServerEnv`), which is not a boundary: they share the server's
+# user.
 {
   config,
   lib,
@@ -892,6 +896,11 @@ in
       example = lib.literalExpression ''{ JOSEPH_DEFAULT_TIME_ZONE = "America/Toronto"; }'';
       description = ''
         Further environment variables for the server and its agents.
+        Agents get them all except those whose names are the server's
+        own, which begin `JOSEPH_`, `PHX_` or `RELEASE_` (the settings
+        below among them), so give a variable meant for tasks, such as
+        `DOCKER_HOST` or a toolchain's, another name
+        (`Joseph.ServerEnv`; docs/configuration.md).
         These have no option of their own: `JOSEPH_DEFAULT_TIME_ZONE`,
         the IANA zone a schedule is made in when no browser has reported
         one; `JOSEPH_IDLE_WINDOW`, the seconds a page of the app counts as
