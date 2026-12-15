@@ -5,8 +5,8 @@ package io.github.garth.joseph
  * WebView that tells the page where the bars are, as
  * env(safe-area-inset-*), so that the page keeps its header and message
  * box clear of them. Android System WebView does so from version 136 for a
- * WebView that fills the screen (android_webview/docs/insets.md in
- * Chromium). With an older one, or one whose version cannot be read, the
+ * WebView that fills the screen (see the "Insets" notes in
+ * Chromium's android_webview/docs). With an older one, or one whose version cannot be read, the
  * app keeps the page clear of the bars itself.
  *
  * Nothing here needs Android, so it is tested on its own.
