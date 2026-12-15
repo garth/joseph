@@ -98,8 +98,8 @@ defmodule JosephWeb.DashboardLive do
     {:ok, socket}
   end
 
-  # The page of tasks, whether archived ones are shown, the search and the
-  # task the conversation is filtered by come from the address. A search in
+  # The page of tasks, the groups that are closed or opened, the search and
+  # the task or topic the conversation is filtered by come from the address. A search in
   # the address opens the search box; one taken out of it, by the back
   # button, leaves the box as it is. A change of filter alone leaves the
   # list as it is, apart from the two cards it concerns.

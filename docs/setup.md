@@ -97,11 +97,70 @@ The service's `PATH` also takes in the user's own profile, so agents find what t
 
 Some settings have no option of their own: `JOSEPH_DEFAULT_TIME_ZONE` (see [Time zones](#time-zones)), `JOSEPH_IDLE_WINDOW` (see [Notifications and installing the app](#notifications-and-installing-the-app)), the limits on attachments (see [Attaching files](#attaching-files)), the limits on widgets (see [Widgets](#widgets)) and the plan usage settings (see [Plan usage](#plan-usage)). Set them through `environment`, for example `environment.JOSEPH_UPLOAD_MAX_MB = "50";`.
 
-The server runs its own database migrations when it starts, so an update needs no step of its own for them. The service makes the directories in `paths.*` when it starts, if they are missing. The exception is `paths.config`, which you provide.
+The server runs its own database migrations when it starts, so an update needs no step of its own for them. The service makes the directories in `paths.*` when it starts, if they are missing. The exception is `paths.config`, which it never makes. That folder is optional: until you put an `AGENTS.md` there, the starter policy applies (see [Delegation policy: AGENTS.md](#delegation-policy-agentsmd)).
 
 The module puts a `joseph` command on the system `PATH` for `joseph login`.
 
 The licence is not a free one. The flake allows its own package; if you build it through the overlay instead, allow it yourself with `nixpkgs.config.allowUnfreePredicate`.
+
+### Behind a reverse proxy
+
+The server speaks plain HTTP on `listenAddress` and `port`. To reach it over HTTPS, put a proxy in front and tell the server the address browsers use:
+
+```nix
+{
+  services.joseph = {
+    listenAddress = "127.0.0.1";
+    port = 4000;
+    host = "joseph.example";
+    url = "https://joseph.example";
+  };
+
+  services.nginx = {
+    enable = true;
+    recommendedProxySettings = true;
+    recommendedTlsSettings = true;
+
+    virtualHosts."joseph.example" = {
+      onlySSL = true;
+      sslCertificate = "/path/to/joseph.crt";
+      sslCertificateKey = "/path/to/joseph.key";
+
+      locations."/" = {
+        proxyPass = "http://127.0.0.1:4000";
+        proxyWebsockets = true;
+        # A terminal can sit quiet for a long time.
+        extraConfig = ''
+          proxy_read_timeout 1h;
+          proxy_send_timeout 1h;
+        '';
+      };
+    };
+  };
+}
+```
+
+- `proxyWebsockets` matters: the pages, the terminal, dictation and the editor all use WebSockets, and without it the app falls back to long polling and the terminal and the editor do not work.
+- The one location covers everything, `/vscode` included. The editor needs no location of its own, since its pages and its websocket come through the app (see [The editor](#the-editor)).
+- `url` must be the address in the browser's address bar, scheme and all. Login links and the addresses of tasks' files are made from it, the session cookie is `Secure` when it is `https`, and the app's sockets refuse any other origin. If you also reach the app by another address, such as an IP address on a private network, list it in `origins`.
+- Attaching files needs no larger `client_max_body_size` (see [Attaching files](#attaching-files)).
+- With a certificate from a private CA, each device has to trust that CA, and the Android app is built with it (see [Building it](#building-it)).
+
+### First run
+
+After the first `nixos-rebuild switch`, as the user the service runs as:
+
+1. Sign in to Claude Code: run `claude` once and follow its login. Joseph and its tasks use that login.
+2. Sign in to GitHub: `gh auth login`. Tasks open pull requests with `gh` and push with that user's credentials, so check that the user can push to each listed repository (see [How a task in a repository ends](#how-a-task-in-a-repository-ends)).
+3. If you want the `codex` harness: `codex login` (see [Codex](#codex)).
+4. If you want the `copilot` harness: nothing more when `gh auth status` shows you signed in, otherwise `copilot login` (see [GitHub Copilot](#github-copilot)).
+5. Restart the service if you installed or signed in to a harness after it started (`sudo systemctl restart joseph`), since it looks for `codex` and `copilot` when it starts.
+6. Check that it is up: `curl -fsS http://127.0.0.1:4000/health` (see [Health check](#health-check)).
+7. Optionally, put an `AGENTS.md` in `paths.config`. Without one the starter policy applies (see [Delegation policy: AGENTS.md](#delegation-policy-agentsmd)).
+8. Log in from a browser: `joseph login` prints a link, a QR code and a short code (see [Log in](#log-in)).
+9. In **Settings**, set a password, so that you can log in later without the terminal, and choose the harness, model and effort for Joseph and for tasks.
+10. On each device, turn on notifications in **Settings** and install the app (see [Notifications and installing the app](#notifications-and-installing-the-app)).
+11. Say something to Joseph. If it does not answer, open **Terminal and log** above the conversation and look at its terminal, which shows any sign-in or trust question the agent is waiting at.
 
 ## Run from a checkout
 
@@ -110,7 +169,7 @@ mix setup
 mix phx.server
 ```
 
-The app is at <http://localhost:4000>. Joseph's agent starts with the server. In development the `joseph` command is `bin/joseph`, so `bin/joseph login` prints the login link. The database is `joseph_dev.db` in the checkout, or the file `JOSEPH_DEV_DATABASE` names; it does not read `DATABASE_PATH`. It does read `PORT`, the locations, `JOSEPH_MCP_SOCKET` and the other `JOSEPH_*` settings under [Environment variables](#environment-variables), so on a machine with an installed service, point those somewhere of the checkout's own before you start it, and set `JOSEPH_COORDINATOR=0` unless you want a second Joseph.
+The app is at <http://localhost:4000>. Joseph's agent starts with the server. In development the `joseph` command is `bin/joseph`, so `bin/joseph login` prints the login link. The database is `joseph_dev.db` in the checkout, or the file `JOSEPH_DEV_DATABASE` names; it does not read `DATABASE_PATH`. It does read `PORT`, the locations, `JOSEPH_MCP_SOCKET` and the other `JOSEPH_*` settings under [Environment variables](#environment-variables), so on a machine with an installed service, and above all in a shell a task of that service started, which inherits every one of the service's settings, drop them all before you start it: `. dev/isolated-env.sh` unsets every `JOSEPH_*`, `PHX_*` and `RELEASE_*` variable, `PORT`, `DATABASE_PATH` and `SECRET_KEY_BASE`, and sets a database, folders, a socket and a tmux server of the checkout's own in a temporary folder, with `JOSEPH_COORDINATOR=0` so that no second Joseph starts.
 
 ## Log in
 
@@ -136,7 +195,7 @@ Use the short code for the installed app. A phone keeps an installed app's login
 
 ### A password
 
-Once logged in, open **Settings** (the cog in the header, or Settings in the menu on a phone) and set a password of at least 10 characters. After that the login page also takes the password, so you can log in when you cannot reach the terminal. There is no password until you set one, and you can remove it again. Five wrong passwords in a row start a wait of 30 seconds that doubles with each further one, up to an hour. Wrong login codes count with them, and so does a wrong current password on the Settings page. While a wait runs, a fresh link from `joseph login` still logs you in, whether you open it or paste it into the code box. A pasted link must be the whole link and nothing else; anything more is taken as a code.
+Once logged in, open **Settings** (the cog in the header, or Settings in the menu on a phone) and set a password of at least 10 characters. After that the login page also takes the password, so you can log in when you cannot reach the terminal. There is no password until you set one, and you can remove it again. Five wrong passwords in a row start a wait of 30 seconds that doubles with each further one, up to an hour. Wrong login codes count with them, and so does a wrong current password in the settings. While a wait runs, a fresh link from `joseph login` still logs you in, whether you open it or paste it into the code box. A pasted link must be the whole link and nothing else; anything more is taken as a code.
 
 ### Logging out
 
@@ -162,7 +221,7 @@ Any browser that supports it offers to install Joseph as an app.
 
 On a phone Joseph uses the whole screen: the conversation and the task list scroll right up under the status bar and down to the bottom edge, under the glass of the header and the message box. On an iPhone this needs the app to be added to the Home Screen after the change that brought it (December 2026). iOS reads how the app treats the status bar only when it is added, so an app added before then has to be removed from the Home Screen and added again. In the light theme the status bar's white text sits on a dark strip. The Android app (below) does the same under clear status and navigation bars, whose icons turn dark in the light theme. In the web app installed from Chrome on Android the page stops below the status bar, which is painted the page's own lavender or dark purple to look like the iPhone's; it takes the colour from the page each time it loads.
 
-On a phone the header holds only the menu button and the Joseph icon on the left (the icon goes to the conversation from every page), the server's CPU and memory, the widgets and usage buttons and, on the main page, the tasks button. The menu button opens a menu that slides in from the left with a link to every page: Home, Server status, Schedules (with the schedule that runs next), Workspaces, Memory, History and Settings; Schedules, Workspaces, Memory and History open their overlays. A tap outside it, Esc, its close button or a link closes it.
+On a phone the header holds only the menu button and the Joseph icon on the left (the icon goes to the conversation from every page), the server's CPU and memory, the widgets and usage buttons and, on the main page, the tasks button. The menu button opens a menu that slides in from the left with a link to every page: Home, Server status, Schedules (with the schedule that runs next), Workspaces, Memory, History and Settings; Schedules, Workspaces, Memory, History and Settings open their overlays. A tap outside it, Esc, its close button or a link closes it.
 
 ## The Android app
 
@@ -174,7 +233,7 @@ On a phone the header holds only the menu button and the Joseph icon on the left
 - Other apps can share files and text to Joseph. They land in the message box of the conversation, or of the session page if that is the page showing, and are sent when you send the message.
 - A file the server offers as a download is saved to the phone's Downloads.
 - When the server cannot be reached, the app says so and offers to try again.
-- Back closes whatever is open over the page before it goes back a page: a picture or document on show, an overlay from the header (workspaces, history, memory, schedules, widgets, plan usage), the menu or the list of topics, the one opened last first.
+- Back closes whatever is open over the page before it goes back a page: a picture or document on show, an overlay from the header (workspaces, history, memory, schedules, settings, widgets, plan usage), the menu or the list of topics, the one opened last first.
 - The microphone button in the message box works, once the server has [dictation](dictation.md) turned on. Android asks the first time whether Joseph may record audio, and the app lets only the server's own pages use the microphone.
 - The page fills the whole screen. The conversation and the task list scroll under the clear status bar and navigation bar, and the header and the message box stay clear of them. This needs Android System WebView 136 or later, which an up-to-date phone has; with an older one the app keeps the page below the status bar and above the navigation bar. An app built before 11 December 2026 keeps the page clear of the bars, so build and install it again to get this.
 
@@ -240,7 +299,7 @@ The list is grouped by status, each group newest first: **Queued** (waiting for 
 
 Joseph can answer with an emoji in place of a message. When you ask for something simple and it has nothing to report, or you thank it, it may put a thumbs up or another emoji on your message, and that is its whole answer. When Joseph asks a question with a few fixed answers, such as yes or no, it can offer them as emoji buttons under its message. Press one and Joseph gets your answer and acts on it. You can choose once for each message: your choice is marked, the others are greyed, and it cannot be changed, so answer in words if you want to say something else. You can also ignore the buttons and type. Joseph may give each emoji a few words of its own, which are shown on the button beside it, so you can read them on a phone too; the buttons wrap onto more lines when there is not room for them on one.
 
-**Previous** and **Next** under the list turn the page, and between them the list says which tasks it shows, such as `21 to 40 of 57`. The page is in the address (`/?page=2`), so a reload or the back button returns to it. The list keeps its order whatever is waiting. Instead, **Previous** and **Next** show what lies on the pages that way: a button turns yellow when a task on any page in its direction waits for you, and blue when none waits but one is running there. Yellow wins over blue, and queued tasks colour neither. The button also has a dot, which pulses for running tasks, and its label and tooltip say what is there, such as "Next page, older tasks, tasks waiting for you". A new task joins the first page at once; on a later page the list stays as you have it, and a line above it offers the new tasks.
+**Previous** and **Next** under the list turn the page, and between them the list says which tasks it shows, such as `21 to 40 of 57`. The page is in the address (`/?page=2`), so a reload or the back button returns to it. The list keeps its order whatever is waiting. Instead, **Previous** and **Next** show what lies on the pages that way: a button turns yellow when a task on any page in its direction waits for you (it waits for an answer, is labelled for your attention, or is queued or starting), and blue when none does but one is running there. Yellow wins over blue, and an idle task with nothing outstanding and a finished one colour neither. The button also has a dot, which pulses for running tasks, and its label and tooltip say what is there, such as "Next page, older tasks, tasks waiting for you". A new task joins the first page at once; on a later page the list stays as you have it, and a line above it offers the new tasks.
 
 The magnifying glass at the top of the list searches the tasks. Type part of a task's name, its repository, its branch or the name of its named workspace; each word you type has to be found in one of them, and case does not matter. The search covers every task, not only the page on show, and the colours of **Previous** and **Next** count only the tasks the search finds. Archived tasks are found too, in the Archived group, which stays closed until you open it. Status is not searched. The search is in the address (`/?search=report`), so a reload keeps it. The cross or Escape closes it and brings back the whole list.
 
@@ -364,7 +423,7 @@ The waits are set in the server's configuration, in milliseconds or `nil` to tur
 
 ### Archived tasks
 
-Archiving a task stops its agent and removes the agent's own runtime files at once, but keeps the task's scratch area or worktree, or the empty directory a task with no workspace started in, for 7 days. Unarchive it within that time and everything is back as it was. After it, a sweep that runs every hour removes them. **Settings** has an **Archived tasks** section where you set the number of days, a whole number from 0 to 365; 0 removes the files when the task is archived, as before. A change applies from the next sweep, to tasks archived earlier too. With **Show archived** on, an archived task's card says until when its files are kept (adding "unless disk space runs low" while the early removal below is on), or that they have been removed. A workspace that another task still uses is kept until that task has gone the same way, and the card says so. So is a worktree with work that is not committed, which the card shows as not removed yet; each sweep tries again until the files are gone. A named workspace, a repository's own checkout (where the direct lane works) and the files a task put out for you are never removed by this.
+Archiving a task stops its agent and removes the agent's own runtime files at once, but keeps the task's scratch area or worktree, or the empty directory a task with no workspace started in, for 7 days. Unarchive it within that time and everything is back as it was. After it, a sweep that runs every hour removes them. **Settings** has an **Archived tasks** section where you set the number of days, a whole number from 0 to 365; 0 removes the files when the task is archived, as before. A change applies from the next sweep, to tasks archived earlier too. In the **Archived** group, an archived task's card says until when its files are kept (adding "unless disk space runs low" while the early removal below is on), or that they have been removed. A workspace that another task still uses is kept until that task has gone the same way, and the card says so. So is a worktree with work that is not committed, which the card shows as not removed yet; each sweep tries again until the files are gone. A named workspace, a repository's own checkout (where the direct lane works) and the files a task put out for you are never removed by this.
 
 When the disk that holds the workspaces, or the one that holds the scratch areas, has less than 10% free, the sweep removes before their time the files of archived tasks that are on that disk, oldest archive first, until it has 10% free again. So the days set in **Settings** are the most a task's files are kept, not a promise. The disk is measured again just before anything goes, and a task whose files could not all go early (a worktree with work that is not committed, say) keeps them until its own time unless the disk is short of space again then. When the clean-up cannot be sure that it may delete, because another archive, unarchive or removal is busy with the task or `df` does not answer, it keeps the files and tries again at the next sweep. Archiving or unarchiving a task while its files are being removed waits for the removal to finish. `config :joseph, :archive, low_disk_percent:` changes the figure, and `nil` turns this off. `config :joseph, :archive, keep_days:` sets the days used when none have been chosen in **Settings**.
 
@@ -699,7 +758,7 @@ Add, edit or delete a file at any time. The server reads the folder again every 
 
 A file that cannot be read as a schedule is left out, and the server's log says why, with every problem found in the file (`journalctl -u joseph` on NixOS). The Schedules page lists such files too. The other schedules are not affected, and the file is taken up again once it is mended. Any other key in the front matter counts as a problem, so a misspelt one is caught. Every `.md` file in the folder is taken for a schedule; files of other kinds, and names that begin with a dot, are ignored.
 
-You do not have to write the files yourself. Ask Joseph: "run the dependency check every weekday at 07:30", "remind me at nine tonight to call the vet", "in two hours, look at the build again". Joseph makes the schedule with its `create_schedule` tool and tells you when it will next run. It can also list, pause, resume and delete schedules. The Schedules page (the clock in the header, or Schedules in the menu on a phone) shows them all, with a button to pause each. It says when each one runs in words, such as "Every Monday at 07:30" or "Every 6 hours", with the expression from the file in small type below; one it cannot put in words is shown as the expression.
+You do not have to write the files yourself. Ask Joseph: "run the dependency check every weekday at 07:30", "remind me at nine tonight to call the vet", "in two hours, look at the build again". Joseph makes the schedule with its `create_schedule` tool and tells you when it will next run. It can also list, pause, resume and delete schedules. The clock in the header (Schedules in the menu on a phone) opens the schedules overlay, which lists them all, with a button to pause or resume each and a link to each one's entry on the Schedules page (`/schedules`), where its time zone and lane are changed. Both say when each one runs in words, such as "Every Monday at 07:30" or "Every 6 hours", with the expression from the file in small type below; one it cannot put in words is shown as the expression.
 
 ### Time zones
 
@@ -731,7 +790,7 @@ The zone rules come from the IANA time zone database, built into the server thro
 
 The scheduler looks once a second for schedules that are due. A schedule that is new, or whose file has changed, counts from the moment the server reads it, so a paused schedule that is resumed does not make up for what it missed.
 
-From the `sm` width up, the clock in the header of every page links to the Schedules page. The link also shows the schedule that runs next: its name, and below it how long until it runs ("in 35 min", "in 2 h 10 min", "in 3 days", "now"). Paused schedules are left out. When nothing is due to run, the link is the clock alone. A screen reader hears the next run, and the tooltip gives its full name and its time in your zone. On a phone the clock is not in the header: Schedules in the menu shows the same schedule and countdown under its name.
+From the `sm` width up, the clock in the header of every page opens the schedules overlay. The button also shows the schedule that runs next: its name, and below it how long until it runs ("in 35 min", "in 2 h 10 min", "in 3 days", "now"). Paused schedules are left out. When nothing is due to run, the button is the clock alone. A screen reader hears the next run, and the tooltip gives its full name and its time in your zone. On a phone the clock is not in the header: Schedules in the menu shows the same schedule and countdown under its name.
 
 - `action: new-session` starts a task through the delegation policy, as if Joseph had started it. The task's origin is `schedule/<id>`, and its report goes to Joseph.
 - `action: send-to-session` sends the text to the session named by `session`, by name or ID. `session: coordinator` sends it to Joseph as a report, which is how a reminder reaches you.
@@ -835,7 +894,7 @@ In development the editor works only at the address the server is configured wit
 
 ## Health check
 
-`GET /health` answers `200` with `{"status":"ok"}` when the app is up and its database answers a query, and `503` with `{"status":"unavailable"}` when the database does not. It needs no login and says nothing about you, your sessions or the configuration, so a monitor or a script run after a deploy can call it:
+`GET /health` (or `HEAD`) answers `200` with `{"status":"ok"}` when the app is up and its database answers a query, and `503` with `{"status":"unavailable"}` when the database does not. It needs no login and says nothing about you, your sessions or the configuration, so a monitor or a script run after a deploy can call it:
 
 ```sh
 curl -fsS http://127.0.0.1:4000/health
@@ -880,6 +939,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_EDITOR_RUN_FILE` | A file whose contents differ for each run of the editor, written by whatever starts it, by which the server knows the editor has restarted. Unset, it goes by the socket file, which proves less. |
 | `JOSEPH_EDITOR_HOLD_FILE` | Where the server keeps the fact that the editor is shut, so that a restart of the server does not open it. Unset, `editor-hold` in the runtime location. |
 | `JOSEPH_FILES_DIR` | Where each task's files area is made. Agents see their own folder under the same name. |
+| `JOSEPH_FILES_URL` | Not one you set: the server gives each agent the address of its own files area under this name, made from `JOSEPH_URL` (or `PHX_HOST` and `PORT`). Behind a proxy, a wrong `JOSEPH_URL` gives agents addresses that browsers cannot open. |
 | `JOSEPH_UPLOADS_DIR` | Where the files attached to messages are kept. It must be outside the workspaces, the scratch areas and every repository, or the server refuses to store an attachment. |
 | `JOSEPH_UPLOAD_MAX_MB`, `JOSEPH_UPLOAD_MAX_FILES`, `JOSEPH_UPLOAD_TYPES` | The limits on attachments: megabytes in a file (25), files in a message (10) and the extensions taken (any). See [Attaching files](#attaching-files). |
 | `JOSEPH_WIDGETS_MAX_COUNT`, `JOSEPH_WIDGETS_MAX_SERIES_MB`, `JOSEPH_WIDGETS_MAX_WIDGET_MB`, `JOSEPH_WIDGETS_MAX_TOTAL_MB` | The limits on widgets: how many (100), megabytes in a series (1), in a widget (8) and in them all (200). A whole number above 0; anything else stops the server at boot with an error that names the variable. See [Widgets](#widgets). |
@@ -930,7 +990,7 @@ Without the module, a location left unset is in a folder named `joseph` (`joseph
 
 ## Where things are kept
 
-- The database holds sessions, their logs, devices and push subscriptions, stashed drafts, a record of each attached file (the file itself is in the uploads location), what you chose under **Settings** (the harness, model, effort and progress level, how many days archived tasks' files are kept and the memory switch), the order of the task list, when the widgets last changed and when you last looked at them, and each schedule's last and next run. Back it up with whatever you use.
+- The database holds sessions, their logs, devices and push subscriptions, stashed drafts, a record of each attached file (the file itself is in the uploads location), what you chose under **Settings** (the harness, model, effort and progress level, how many days archived tasks' files are kept and the memory switch), when the widgets last changed and when you last looked at them, and each schedule's last and next run. Back it up with whatever you use.
 - Agents run in a tmux server kept for them. `tmux -L joseph attach` shows them from a terminal (`tmux -L joseph-dev attach` for a server started from a checkout).
 - The vault (`paths.vault`) holds what is worth keeping, each kind in a folder of its own. So far that is `workspaces/`, the named workspaces, `artefacts/`, what tasks handed over when they completed, `schedules/`, the schedule files, `coordinator/` and `repos/`, Joseph's memory (see [Memory](#memory)), `widgets/`, the widgets and their arrangement (see [Widgets](#widgets)), and `dictation/`, the dictation glossary and what dictation has learned. Sync it or back it up with whatever you use; see [Restoring a server](#restoring-a-server).
 - The uploads location (`paths.uploads`) holds the files you attached to messages, one folder for each. Nothing removes them; see [Attaching files](#attaching-files) for how to clear them. It is outside the vault, so back it up separately if you want the attachments kept.
@@ -956,14 +1016,22 @@ This version makes each new task worktree at `<paths.workspaces>/<repo>/worktree
 - Nothing moves when the server starts, and no database migration is needed. Worktrees made before keep working where they are, from the path the server stored for each.
 - To move them, stop the service and run `Joseph.Workspaces.Layout.relocate/0` in a copy of the release that has the service's environment. It cannot be sent to the running server: the installed service is not a node (`RELEASE_DISTRIBUTION=none`), so `joseph rpc` has nothing to reach. Nor may it run in a second copy of the release while the server is up, because the lock on each workspace is held inside the server and a second copy would not see it.
 
-  On the NixOS host this was written for, `scripts/relocate-workspaces.sh` in the host's configuration repository (`/etc/nixos`, github.com/garth/joseph-nixos) does all of it. Run it first to see what it would do, which leaves the server up, and then to do it:
+  By hand, as the user the service runs as:
 
-  ```sh
-  sudo /etc/nixos/scripts/relocate-workspaces.sh --dry-run
-  sudo /etc/nixos/scripts/relocate-workspaces.sh
-  ```
+  1. Look first, which changes nothing and may run while the server is up. `pending/0` needs the database alone:
 
-  The script stops `joseph.service`, copies the database, and runs `joseph-release eval` as the service's user with the unit's `Environment=` settings and the two secrets from the state directory, without `PHX_SERVER`, with `JOSEPH_COORDINATOR=0` and with a `RELEASE_TMP` of its own. The expression starts the database and, because `relocate/0` notes each move in the logs of the sessions that used the worktree, what a session's log is written through: `Joseph.PubSub`, `Joseph.Sessions.Registry`, `Joseph.Sessions.TaskSupervisor`, `Joseph.Sessions.CrashBudget` and `Joseph.Sessions.Supervisor`. It does not start the rest of the application, and never `Joseph.Sessions.Resumer`, which would start the processes of the tasks that are running. Then it renames Claude Code's folders for the moved worktrees and starts the service again. To do the same by hand elsewhere, follow the script.
+     ```sh
+     joseph-release eval '{:ok, _} = Application.ensure_all_started(:ecto_sqlite3); {:ok, _} = Joseph.Repo.start_link(); IO.inspect(Joseph.Workspaces.Layout.pending(), limit: :infinity)'
+     ```
+
+     `joseph-release` is beside the `joseph` command in the package (`$(dirname "$JOSEPH_CLI")/joseph-release` in the unit's environment). Give it the unit's `Environment=` settings (`systemctl show joseph -p Environment`) and `SECRET_KEY_BASE` and `RELEASE_COOKIE` from the files of those names in the state directory, leave `PHX_SERVER` out, and set `JOSEPH_COORDINATOR=0` and a `RELEASE_TMP` of its own.
+  2. Stop the service (`sudo systemctl stop joseph`). The agents keep running in tmux, and a worktree with a task that is not finished is skipped.
+  3. Copy the database.
+  4. Run `relocate/0` the same way. It notes each move in the logs of the sessions that used the worktree, so the expression has to start what a session's log is written through as well as the database: `Joseph.Repo`, `Joseph.PubSub`, `Joseph.Sessions.Registry`, `Joseph.Sessions.TaskSupervisor`, `Joseph.Sessions.CrashBudget` (after `Joseph.Sessions.CrashBudget.create_table/0`) and `Joseph.Sessions.Supervisor`. Start nothing else of the application, and never `Joseph.Sessions.Resumer`, which would start the processes of the tasks that are running. The moduledoc of `Joseph.Workspaces.Layout` lists the same.
+  5. Rename anything kept by the old paths, such as Claude Code's folder for each working directory under `~/.claude/projects/`, from the `from` and `to` of each move in the answer.
+  6. Start the service and check `/health`.
+
+  A host can wrap these steps in a script. The one for the host this was written on is described in that host's own README, not here.
 
   `relocate` runs `git worktree move` for each worktree in the old place and records the new path. It skips, and says why, a worktree a task is still working in (run it again later), one whose directory has gone, one git refuses to move (a locked worktree, or one with submodules) and one whose new place is taken. It also points each repository's direct lane at the listed checkout, unless its old clone holds work that exists nowhere else or a task is working there. Running it again does no harm. Its answer lists each move `from` and `to`, which you need to rename anything kept by the old path, such as Claude Code's own folders for each working directory under `~/.claude/projects/`. `pending/0` gives the same answer with nothing changed.
 - The old `direct` clone is never deleted by the server. Once `relocate` (or the next task on the direct lane) has pointed the lane at the listed checkout, delete the folder yourself. If it holds work, the next task on the direct lane fails and says so, as for any checkout that is not as a finished task leaves it.
@@ -1002,7 +1070,7 @@ This version adds widgets (see [Widgets](#widgets)), grouping of the task list b
 This version fixes the clean-up of archived tasks that came with the history of conversations, and numbers the conversations.
 
 - Three database migrations run by themselves when the server starts. The first adds `files_removed_at` to sessions, and sets it for archived tasks whose scratch area or worktree is gone, or whose workspace is never removed. The first sweep, within the hour, retries every other task marked as cleaned up: it removes what nothing else uses and has no uncommitted work, and leaves the rest. Among those are worktrees the version before the grace period kept, which the update to the history version marked as cleaned up, and the directories that tasks with no workspace started in, which the old clean-up could leave behind. The second adds `branch` to sessions, the task branch each task asked for, and fills it in from its worktree. The third numbers Joseph's conversations in the order they began; from then on each new one gets the next number when it is made, which the **History** page and Joseph's tools go by.
-- If an older version left two of Joseph's conversations open, the server ends all but the oldest, the one in use, when it starts.
+- If an older version left two of Joseph's conversations open, the server ends all but the newest, the one in use, when it starts.
 - A completed, failed, cancelled or archived task can no longer use its tools, apart from repeating the call that finished it. Nothing to do.
 
 ### Updating to the version with GitHub Copilot
