@@ -19,6 +19,28 @@ defmodule Joseph.Push.Notifier do
   page in use shows the conversation. What is held back lives in this
   process, so a restart of the server forgets it.
 
+  A third thing is never held back for a page in use: a new device has
+  logged in (`Joseph.Auth.subscribe/0`), because the person at a page is
+  the one who needs to know when the login was not theirs. It says how
+  the device logged in and when, then the name its browser reported
+  (`Joseph.Auth.login_line/1`), and opens the settings, where the device
+  can be logged out.
+
+  It is not sent the instant the login happens. Logins are gathered for
+  `:grace` milliseconds (10 seconds), and for at least `:interval` (a
+  minute) after the last such notification, and go out as one
+  notification that names each of them. The
+  wait also lets a browser that has just logged in again claim the push
+  subscription its old device record held (`JosephWeb.Auth`), so that it
+  is not told of its own login. The new devices are not told. Every
+  device that was logged in when the first of them logged in is, even
+  one logged out since (`Joseph.Push.notify/2`'s `:logged_in_at`), and
+  a push service that does not answer is tried again for a few minutes.
+  Both settings are under `config :joseph, :login_alert`. What is
+  gathered lives in this process, so a restart in those seconds loses
+  the notification; the pages still show the login when they connect
+  (`Joseph.Auth.unseen_logins/1`).
+
   A notification passes through the push service of the user's browser
   and shows on a locked screen, so its text is masked as an agent's copy
   of the history is (`Joseph.Secrets`): a message is masked whole and
@@ -32,6 +54,8 @@ defmodule Joseph.Push.Notifier do
 
   require Logger
 
+  alias Joseph.Auth
+  alias Joseph.Auth.Device
   alias Joseph.Push
   alias Joseph.Secrets
   alias Joseph.Sessions
@@ -47,8 +71,13 @@ defmodule Joseph.Push.Notifier do
   @doc """
   Starts the notifier. `opts[:deliver]` is the function that sends a
   notification, given the notification and the views it can be seen in;
-  by default it calls `Joseph.Push.notify/2` in a task. `opts[:name]`
-  names the process.
+  by default it calls `Joseph.Push.notify/2` in a task. `opts[:alert]`
+  is the function that tells the other devices of new ones, given the
+  notification and the new devices, oldest first; by default it calls
+  `Joseph.Push.notify/2` in a task for the devices logged in before
+  them. `opts[:alert_grace]` and `opts[:alert_interval]` override the
+  `:grace` and `:interval` of `config :joseph, :login_alert`.
+  `opts[:name]` names the process.
   """
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -58,7 +87,24 @@ defmodule Joseph.Push.Notifier do
   def init(opts) do
     Sessions.subscribe_all()
     Phoenix.PubSub.subscribe(Joseph.PubSub, Presence.topic())
-    {:ok, %{deliver: Keyword.get(opts, :deliver, &send_later/2), held: [], timer: nil}}
+    Auth.subscribe()
+
+    config = Application.get_env(:joseph, :login_alert, [])
+
+    {:ok,
+     %{
+       deliver: Keyword.get(opts, :deliver, &send_later/2),
+       alert: Keyword.get(opts, :alert, &alert_later/2),
+       alert_grace: Keyword.get(opts, :alert_grace, Keyword.get(config, :grace, 10_000)),
+       alert_interval: Keyword.get(opts, :alert_interval, Keyword.get(config, :interval, 60_000)),
+       held: [],
+       timer: nil,
+       # New devices not told of yet, newest first; the timer that sends
+       # them; when the last notice of a login went.
+       logins: [],
+       alert_timer: nil,
+       alerted_at: nil
+     }}
   end
 
   @impl true
@@ -67,6 +113,20 @@ defmodule Joseph.Push.Notifier do
       nil -> {:noreply, state}
       notification -> {:noreply, decide(%{event: event, notification: notification}, state)}
     end
+  end
+
+  # Gathered for a moment and sent, whoever is present: see the
+  # moduledoc.
+  def handle_info({:device_logged_in, %Device{} = device}, state) do
+    {:noreply, schedule_alert(%{state | logins: [device | state.logins]})}
+  end
+
+  def handle_info(:alert, state) do
+    devices = Enum.reverse(state.logins)
+    if devices != [], do: state.alert.(notification(devices), devices)
+
+    {:noreply,
+     %{state | logins: [], alert_timer: nil, alerted_at: System.monotonic_time(:millisecond)}}
   end
 
   # A page came, went or reported on itself.
@@ -80,6 +140,18 @@ defmodule Joseph.Push.Notifier do
   def handle_info(:review, state), do: {:noreply, review(%{state | timer: nil})}
 
   def handle_info(_message, state), do: {:noreply, state}
+
+  defp schedule_alert(%{alert_timer: nil} = state) do
+    next =
+      case state.alerted_at do
+        nil -> 0
+        at -> at + state.alert_interval - System.monotonic_time(:millisecond)
+      end
+
+    %{state | alert_timer: Process.send_after(self(), :alert, max(state.alert_grace, next))}
+  end
+
+  defp schedule_alert(state), do: state
 
   defp decide(item, state) do
     case Presence.activity() do
@@ -192,7 +264,42 @@ defmodule Joseph.Push.Notifier do
     }
   end
 
+  # New devices, in the order they logged in. How and when come first,
+  # since the server knows them; the name is what the browser reported,
+  # masked all the same. Nothing of the link, code or password. The
+  # advice comes before a list of several, so that the cut to
+  # `@body_chars` takes the end of the list and not the advice.
+  def notification(%Device{} = device), do: notification([device])
+
+  def notification([%Device{} = device]) do
+    %{
+      title: "New login #{Auth.how(device)}",
+      body:
+        String.slice(
+          "At #{Auth.login_time(device)}, #{Auth.reported_as(device)}. " <>
+            "If this was not you, log it out in Settings.",
+          0,
+          @body_chars
+        ),
+      url: "/?settings=1",
+      tag: "login-#{device.id}"
+    }
+  end
+
+  def notification([%Device{} = first | _] = devices) do
+    lines = Enum.map_join(devices, " ", &(capitalise(Auth.login_line(&1)) <> "."))
+
+    %{
+      title: "#{length(devices)} new logins",
+      body: String.slice("If one was not you, log it out in Settings. " <> lines, 0, @body_chars),
+      url: "/?settings=1",
+      tag: "login-#{first.id}"
+    }
+  end
+
   def notification(_event), do: nil
+
+  defp capitalise(<<first::utf8, rest::binary>>), do: String.upcase(<<first::utf8>>) <> rest
 
   # What the tool is asked to do, in a line: the command, file or address.
   # Masked and cut like a message, and the plain words when that fails.
@@ -230,6 +337,19 @@ defmodule Joseph.Push.Notifier do
   defp send_later(notification, seen_in) do
     Task.Supervisor.start_child(Joseph.Push.TaskSupervisor, fn ->
       Push.notify(notification, seen_in: seen_in)
+    end)
+  end
+
+  # A notice of a login is worth trying again for a few minutes.
+  @alert_retries [2_000, 10_000, 30_000, 120_000]
+
+  defp alert_later(notification, [%Device{} = first | _] = devices) do
+    Task.Supervisor.start_child(Joseph.Push.TaskSupervisor, fn ->
+      Push.notify(notification,
+        except: devices,
+        logged_in_at: first.inserted_at,
+        retries: @alert_retries
+      )
     end)
   end
 

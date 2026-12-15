@@ -5,9 +5,19 @@ defmodule Joseph.Application do
 
   use Application
 
+  require Logger
+
   @impl true
   def start(_type, _args) do
+    # The configuration has read the server's secrets by now. Nothing the
+    # server starts from here on is to inherit them (`Joseph.ServerEnv`).
+    Joseph.ServerEnv.forget_secrets()
+
     children = [
+      # A tmux server left by an earlier run is not to go on keeping the
+      # server's variables for the agents it starts. In a task of its
+      # own, so that a tmux that does not answer cannot hold up the boot.
+      {Task, &scrub_tmux/0},
       JosephWeb.Telemetry,
       Joseph.Repo,
       {Ecto.Migrator,
@@ -75,6 +85,40 @@ defmodule Joseph.Application do
   def config_change(changed, _new, removed) do
     JosephWeb.Endpoint.config_change(changed, removed)
     :ok
+  end
+
+  # tmux may be missing, or running and not answering. A failure is
+  # tried again a few times, later each time, and then left: each agent's
+  # launcher removes the variables whatever tmux holds.
+  @scrub_retries [:timer.seconds(30), :timer.minutes(2), :timer.minutes(10), :timer.hours(1)]
+
+  defp scrub_tmux(retries \\ @scrub_retries) do
+    result =
+      try do
+        Joseph.Harness.Tmux.scrub()
+      rescue
+        error -> {:error, Exception.message(error)}
+      end
+
+    case {result, retries} do
+      {{:ok, []}, _} ->
+        :ok
+
+      {{:ok, names}, _} ->
+        Logger.info("Removed #{length(names)} of the server's variables from tmux")
+
+      {{:error, reason}, [wait | later]} ->
+        Logger.warning(
+          "Could not clean tmux's environment (#{inspect(reason)}); " <>
+            "trying again in #{div(wait, 1000)} s"
+        )
+
+        Process.sleep(wait)
+        scrub_tmux(later)
+
+      {{:error, reason}, []} ->
+        Logger.warning("Could not clean tmux's environment (#{inspect(reason)}); giving up")
+    end
   end
 
   # Tests call the notifier's functions themselves.

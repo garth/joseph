@@ -170,7 +170,10 @@ defmodule Joseph.Terminal do
           :binary,
           :exit_status,
           :stderr_to_stdout,
-          args: Tmux.control_args(session)
+          args: Tmux.control_args(session),
+          # A client that finds no server starts one, which would keep
+          # the server's variables for every session after.
+          env: Joseph.ServerEnv.port()
         ])
 
       state = %{
