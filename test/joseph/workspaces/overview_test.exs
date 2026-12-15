@@ -31,6 +31,9 @@ defmodule Joseph.Workspaces.OverviewTest do
 
   defp by_id(entries), do: Map.new(entries, &{&1.id, &1})
 
+  # Every entry, the children of each included.
+  defp flat(entries), do: Enum.flat_map(entries, &[&1 | &1.children])
+
   test "lists the configured repositories with their git mode and default lane" do
     entries = by_id(Overview.list())
 
@@ -78,7 +81,7 @@ defmodule Joseph.Workspaces.OverviewTest do
     later = create_session(%{name: "Second", workspace_id: clone.id})
     create_session(%{name: "Scratch work", workspace_id: scratch.id})
 
-    entries = by_id(Overview.list())
+    entries = by_id(flat(Overview.list()))
     refute Map.has_key?(entries, "ws-" <> removed.id)
 
     assert %{
@@ -139,7 +142,7 @@ defmodule Joseph.Workspaces.OverviewTest do
     File.mkdir_p!(dir)
     on_exit(fn -> File.rm_rf!(dir) end)
 
-    entries = by_id(Overview.list())
+    entries = by_id(flat(Overview.list()))
     assert %{kind: :none, name: "Tools only", path: ^dir} = entries["ws-" <> shown.id]
     refute Map.has_key?(entries, "ws-" <> hidden.id)
     assert Path.dirname(dir) == Paths.get(:scratch)
@@ -151,14 +154,118 @@ defmodule Joseph.Workspaces.OverviewTest do
     c = insert!(type: "named", vault_path: "workspaces/apple", path: Path.join(root, "c"))
 
     kinds = Overview.list() |> Enum.map(& &1.kind) |> Enum.dedup()
-    assert kinds == [:repo, :named, :scratch]
+    assert kinds == [:repo, :named, :scratch_areas]
 
     names = Overview.list() |> Enum.filter(&(&1.kind == :named)) |> Enum.map(& &1.name)
     assert names == ["apple", "zebra"]
 
     sizes = %{a.path => %{bytes: 10}, b.path => %{bytes: 5_000}, c.path => %{bytes: nil}}
-    sorted = Overview.sort(Overview.list(), :size, sizes) |> Enum.map(& &1.path)
-    assert Enum.take(sorted, 2) == [b.path, a.path]
-    assert c.path in Enum.drop(sorted, 2)
+    sorted = Overview.sort(Overview.list(), :size, sizes) |> Enum.map(& &1.id)
+    # The scratch group's size is that of its folders.
+    assert Enum.take(sorted, 2) == ["ws-" <> b.id, "scratch-areas"]
+    assert ("ws-" <> c.id) in Enum.drop(sorted, 2)
+  end
+
+  test "a listed repository holds its worktrees, newest activity first", %{root: root} do
+    old =
+      insert!(
+        type: "repo",
+        repo: "app",
+        branch: "old",
+        path: Path.join(root, "old"),
+        inserted_at: ~U[2026-12-01 10:00:00.000000Z]
+      )
+
+    busy =
+      insert!(
+        type: "repo",
+        repo: "app",
+        branch: "busy",
+        path: Path.join(root, "busy"),
+        inserted_at: ~U[2026-11-01 10:00:00.000000Z]
+      )
+
+    quiet =
+      insert!(
+        type: "repo",
+        repo: "app",
+        branch: "quiet",
+        path: Path.join(root, "quiet"),
+        inserted_at: ~U[2026-12-05 10:00:00.000000Z]
+      )
+
+    # A worktree is dated by its task's latest change, or else by when it
+    # was made: the task here changed lately, so its worktree is the newest.
+    task = create_session(%{name: "Busy", workspace_id: busy.id})
+
+    Repo.update_all(from(s in Joseph.Sessions.Session, where: s.id == ^task.id),
+      set: [updated_at: ~U[2026-12-10 10:00:00.000000Z]]
+    )
+
+    # A repository that is no longer listed has nothing to go under.
+    stray = insert!(type: "repo", repo: "gone", branch: "x", path: Path.join(root, "stray"))
+
+    entries = Overview.list()
+    top = Enum.map(entries, & &1.id)
+
+    for row <- [old, busy, quiet], do: refute(("ws-" <> row.id) in top)
+    assert ("ws-" <> stray.id) in top
+
+    app = by_id(entries)["repo-app"]
+    assert Enum.map(app.children, & &1.id) == Enum.map([busy, quiet, old], &("ws-" <> &1.id))
+    assert Enum.all?(app.children, &(&1.kind == :worktree))
+    assert app.active_at == ~U[2026-12-10 10:00:00.000000Z]
+    assert by_id(entries)["repo-site"].children == []
+  end
+
+  test "scratch areas and none folders share one group", %{root: root} do
+    a = insert!(type: "scratch", path: Path.join(root, "a"))
+    b = insert!(type: "scratch", path: Path.join(root, "b"))
+    none = insert!(type: "none")
+    task = create_session(%{name: "Tools only", workspace_id: none.id})
+    dir = Workspaces.private_dir(task.id)
+    File.mkdir_p!(dir)
+    on_exit(fn -> File.rm_rf!(dir) end)
+
+    entries = Overview.list()
+    assert [group] = Enum.filter(entries, &(&1.kind == :scratch_areas))
+    assert %{id: "scratch-areas", name: "Scratch areas", path: nil} = group
+    assert group.root == Paths.get(:scratch)
+
+    assert group.children |> Enum.map(& &1.id) |> Enum.sort() ==
+             Enum.sort(Enum.map([a, b, none], &("ws-" <> &1.id)))
+
+    refute Enum.any?(entries, &(&1.kind in [:scratch, :none]))
+
+    # With none, there is no group.
+    Repo.delete_all(Workspace)
+    refute Enum.any?(Overview.list(), &(&1.kind == :scratch_areas))
+  end
+
+  test "total/2 adds up the folder and its children as far as they are measured",
+       %{root: root} do
+    w1 = insert!(type: "repo", repo: "app", branch: "one", path: Path.join(root, "w1"))
+    w2 = insert!(type: "repo", repo: "app", branch: "two", path: Path.join(root, "w2"))
+    app = by_id(Overview.list())["repo-app"]
+
+    assert Overview.paths(app) |> Enum.sort() ==
+             Enum.sort([app.path, w1.path, w2.path])
+
+    assert %{bytes: nil, measured: 0, of: 3, own: nil, children: nil} =
+             Overview.total(app, %{})
+
+    checkout = %{app.path => %{bytes: 100, partial: false}}
+
+    assert %{bytes: 100, measured: 1, of: 3, own: 100, children: nil, partial: false} =
+             Overview.total(app, checkout)
+
+    sizes = Map.put(checkout, w1.path, %{bytes: 50, partial: true})
+
+    assert %{bytes: 150, measured: 2, own: 100, children: 50, children_measured: 1, partial: true} =
+             Overview.total(app, sizes)
+
+    # A failed measurement counts as no figure.
+    sizes = Map.put(sizes, w2.path, %{bytes: nil, error: :missing})
+    assert %{bytes: 150, measured: 2} = Overview.total(app, sizes)
   end
 end
