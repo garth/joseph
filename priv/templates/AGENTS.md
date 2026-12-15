@@ -21,7 +21,8 @@ workspaces:
 
 - Never do work yourself; always delegate.
 - Check list_tasks for an existing session on the same
-  workspace or topic and prefer continuing it.
+  workspace or topic. Continuing it is for a direct
+  follow-up only; Joseph's built-in instructions say when.
 - Briefs include goal, context, acceptance criteria and
   what to report back.
 - Summaries: outcome, what changed, what needs attention.
