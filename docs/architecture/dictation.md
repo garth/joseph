@@ -20,7 +20,13 @@ Tests stub the engines with `Req.Test` (`Joseph.Dictation.Engines`, `Joseph.Dict
 ### Correction (phase B)
 
 Phase B is the correction pass (`Joseph.Dictation.Correction`): misheard forms from the glossary and `Joseph.Dictation.Learned` (`learned.md`, `rejected.md` in the vault's `dictation` folder), then `Joseph.Dictation.Matcher` (a port of the benchmark's matcher, with `Joseph.Dictation.Phonetic` following Python jellyfish's Rust build and the SCOWL list in `priv/dictation/common_words.txt`), then `Joseph.Dictation.Checker`, the yes or no of `llama-server` on the doubtful matches through the GPU queue.
-The few recent messages its prompt holds come from the masked copies of Joseph's conversation (`Joseph.History.Masks.swap/1`), cut after masking, and a message with no current copy is left out.
+The few recent messages its prompt holds come from the session the user dictates into (`context[:session_id]`), or Joseph's conversation when there is none.
+Joseph's events are read from their masked copies (`Joseph.History.Masks.swap/1`), cut after masking, and a message with no current copy is left out.
+A task's events have no copies, so its user inputs and progress notes are masked on the spot with `Joseph.Secrets.masked/1`.
+`Joseph.Sessions.recent_events_of/3` filters the event types in the query, so other events cannot crowd the messages out.
+The checker puts the transcript, candidates, glossary and messages in escaped double quotes.
+`Correction.correct/2` returns `fallback` (`nil`, `"queue"`, `"model"` or `"dropped"`), which the channel sends in `corrections` and `hint/1` in `assets/js/dictation.js` shows for four seconds in the message box unless an error is showing; `report/3` sends the `[:joseph, :dictation, :correction]` telemetry event and a debug line, counts only.
+`Vocabulary.workspace_glossary/1` reads `dictation/workspaces/<name>.md` and `Vocabulary.harvest/1` takes terms from the workspace's README, CLAUDE and AGENTS files (cached in `:persistent_term` by file and mtime); `terms/1`, `match_terms/1` and `aliases/1` take the context.
 `Joseph.Dictation.correction/0` is the backend in effect.
 The channel pushes `final` with `correcting`, releases the device's registry entry, then pushes `corrections` (`at` in UTF-16 units).
 

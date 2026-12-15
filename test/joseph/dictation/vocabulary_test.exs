@@ -77,4 +77,92 @@ defmodule Joseph.Dictation.VocabularyTest do
     assert prompt =~ "term number 1,"
     assert String.ends_with?(prompt, ".")
   end
+
+  describe "a session's workspace" do
+    setup do
+      root = Path.join(System.tmp_dir!(), "vocab-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(root)
+      on_exit(fn -> File.rm_rf!(root) end)
+      dir = Vault.dir(:dictation)
+      File.mkdir_p!(Path.join(dir, "workspaces"))
+      glossary = Path.join([dir, "workspaces", "acme.md"])
+      on_exit(fn -> File.rm(glossary) end)
+
+      workspace =
+        Joseph.Repo.insert!(%Joseph.Workspaces.Workspace{
+          type: "repo",
+          repo: "acme",
+          branch: "b",
+          path: root
+        })
+
+      session = running_session(%{name: "Fix the thing", workspace_id: workspace.id})
+      %{root: root, glossary: glossary, session: session}
+    end
+
+    test "its glossary comes first, then harvested terms, then the global glossary", %{
+      path: path,
+      root: root,
+      glossary: glossary,
+      session: session
+    } do
+      File.write!(path, "- Glühwein\n")
+      File.write!(glossary, "- Zorblax: sore black\n")
+
+      File.write!(
+        root <> "/README.md",
+        "# Acme\n\nThe QXZ engine and the QXZ queue use FooBarBaz.\n\n## Frobnicator\n"
+      )
+
+      context = %{session_id: session.id}
+      terms = Vocabulary.terms(context)
+      assert Enum.take(terms, 2) == ["Fix the thing", "Zorblax"]
+      assert Enum.find_index(terms, &(&1 == "QXZ")) < Enum.find_index(terms, &(&1 == "Glühwein"))
+      assert "FooBarBaz" in terms and "Frobnicator" in terms
+
+      assert Vocabulary.prompt(context) =~ ~r/Zorblax, .*QXZ.*Glühwein/
+      assert "Zorblax" in Vocabulary.match_terms(context)
+      assert {"sore black", "Zorblax"} in Vocabulary.aliases(context)
+
+      # Joseph's own conversation, with no workspace, is as before.
+      refute "Zorblax" in Vocabulary.match_terms()
+      refute {"sore black", "Zorblax"} in Vocabulary.aliases()
+      refute "Zorblax" in Vocabulary.terms(%{})
+    end
+
+    test "harvesting is bounded, keeps real terms and skips common words", %{
+      root: root,
+      session: session
+    } do
+      shouting = Enum.map_join(1..40, " ", &"WORD#{&1}X")
+
+      File.write!(
+        root <> "/CLAUDE.md",
+        "# Notes\n\nREADME TODO NOTE once ONCE. #{shouting}\n\n## Overview\n"
+      )
+
+      File.write!(root <> "/AGENTS.md", "ABC ABC ABC\n")
+      terms = Vocabulary.harvest(%{session_id: session.id})
+      assert length(terms) <= 12
+      assert "ABC" in terms
+      refute "README" in terms
+      refute "ONCE" in terms
+      refute "Overview" in terms
+    end
+
+    test "a changed file is harvested again", %{root: root, session: session} do
+      File.write!(root <> "/README.md", "QQQ QQQ\n")
+      assert Vocabulary.harvest(%{session_id: session.id}) == ["QQQ"]
+      File.write!(root <> "/README.md", "ZZZ ZZZ and more\n")
+      assert Vocabulary.harvest(%{session_id: session.id}) == ["ZZZ"]
+    end
+  end
+
+  test "open task names are match terms, without the identifier-like ones" do
+    running_session(%{name: "Android push-to-talk"})
+    running_session(%{name: "fix_login_flow"})
+    terms = Vocabulary.match_terms()
+    assert "Android push-to-talk" in terms
+    refute "fix_login_flow" in terms
+  end
 end

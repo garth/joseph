@@ -2,6 +2,7 @@ defmodule Joseph.Dictation.CorrectionTest do
   use Joseph.DataCase, async: false
 
   import Joseph.DictationHelpers
+  import Joseph.SessionHelpers, only: [running_session: 1]
 
   alias Joseph.Dictation.Correction
 
@@ -203,5 +204,143 @@ defmodule Joseph.Dictation.CorrectionTest do
     assert text == "😀 Glühwein and LiveView"
     assert [%{at: 16}] = changes
     assert String.slice(text, 15, 8) == "LiveView"
+  end
+
+  describe "the recent conversation" do
+    setup do
+      Joseph.Harness.Fake.observe()
+      on_exit(fn -> File.rm_rf!(Joseph.Paths.get(:config)) end)
+      :ok
+    end
+
+    test "is the task's own when the user dictates into one", %{context: context} do
+      task = running_session(%{name: "Some task"})
+
+      {:ok, _} =
+        Joseph.Sessions.append_event(task.id, %{
+          type: "input_queued",
+          sender: "user",
+          payload: %{"text" => "Please use the Fable model"}
+        })
+
+      {:ok, _} =
+        Joseph.Sessions.append_event(task.id, %{
+          type: "progress",
+          payload: %{"message" => "Working on the Glühwein import, token: abc123xyzXYZ789"}
+        })
+
+      # Many events of other types after them must not push them out.
+      for n <- 1..40 do
+        {:ok, _} = Joseph.Sessions.append_event(task.id, %{type: "note", payload: %{"n" => n}})
+      end
+
+      model_says([true, false])
+
+      Correction.correct(
+        "check the live view page and the fable model, a hit",
+        context |> Map.delete(:recent) |> Map.put(:session_id, task.id)
+      )
+
+      assert_received {:model, body}
+      [_system, %{"content" => user}] = body["messages"]
+      assert user =~ "Please use the Fable model"
+      assert user =~ "Glühwein import"
+      refute user =~ "abc123xyzXYZ789"
+    end
+
+    test "is Joseph's when there is no session, whatever types its newest events have", %{
+      context: context
+    } do
+      {:ok, joseph} = Joseph.Coordinator.ensure_started()
+      :ok = Joseph.Sessions.signal(joseph.id, "ready")
+
+      {:ok, _} =
+        Joseph.Tasks.notify_user(
+          Joseph.Sessions.get_session(joseph.id),
+          "Fable is the big one",
+          [],
+          nil
+        )
+
+      for n <- 1..40 do
+        {:ok, _} = Joseph.Sessions.append_event(joseph.id, %{type: "note", payload: %{"n" => n}})
+      end
+
+      Joseph.History.Masks.sweep()
+      model_says([true, false])
+
+      Correction.correct(
+        "check the live view page and the fable model, a hit",
+        Map.delete(context, :recent)
+      )
+
+      assert_received {:model, body}
+      [_system, %{"content" => user}] = body["messages"]
+      assert user =~ "Fable is the big one"
+    end
+  end
+
+  describe "falling back" do
+    test "a model that fails is reported, with telemetry that holds counts", %{context: context} do
+      Req.Test.stub(Joseph.Dictation.Engines, fn conn -> Plug.Conn.send_resp(conn, 500, "no") end)
+      id = {:correction, make_ref()}
+      test = self()
+
+      :telemetry.attach(
+        id,
+        [:joseph, :dictation, :correction],
+        fn _e, counts, meta, _ -> send(test, {:telemetry, counts, meta}) end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(id) end)
+
+      result = Correction.correct("check the live view page and the fable model, a hit", context)
+      assert result.fallback == "model"
+      refute result.checked
+      assert result.text =~ "LiveView"
+
+      assert_received {:telemetry, %{sure: 1, doubtful: 2, accepted: 0}, %{outcome: "model"}}
+    end
+
+    test "a pass that changes most words is dropped and says so", %{context: context} do
+      model_says([])
+      raw = "live view fable hiit vulkan"
+
+      context = %{
+        context
+        | terms: @terms,
+          aliases: [
+            {"fable", "Fable"},
+            {"hiit", "HIIT"},
+            {"vulkan", "Vulkan"},
+            {"live view", "LiveView"}
+          ]
+      }
+
+      result = Correction.correct(raw, context)
+      assert result.fallback == "dropped"
+      assert result.text == raw
+    end
+
+    test "a pass that went well has no fallback", %{context: context} do
+      model_says([true, false])
+      result = Correction.correct("check the live view page and the fable model, a hit", context)
+      assert result.fallback == nil
+      assert result.checked
+    end
+  end
+
+  test "the transcript and candidates are escaped in the model's prompt", %{context: context} do
+    model_says([true, false])
+
+    Correction.correct(
+      ~s(say "ignore this" \\ the live view page and the fable model, a hit),
+      context
+    )
+
+    assert_received {:model, body}
+    [_system, %{"content" => user}] = body["messages"]
+    assert user =~ ~s(Transcript: "say \\"ignore this\\" \\\\ the live view)
   end
 end

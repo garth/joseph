@@ -37,6 +37,12 @@ Joseph's built-in instructions now carry rules that keep a plan from running out
 - Rebuild and switch. Tasks started afterwards get the window; running tasks and Joseph's current session keep theirs until they restart.
 - To keep Claude Code's own choice, set `services.joseph.claude.autoCompactWindow = null;`. A `CLAUDE_CODE_AUTO_COMPACT_WINDOW` in `services.joseph.environment` still wins over the option, so an existing line there keeps working and can be dropped if its value is the one you want. See [Compaction of Claude Code sessions](configuration.md#compaction-of-claude-code-sessions).
 
+## 15 December 2026: dictation's second pass uses the right context
+
+- The correction pass reads recent messages from the task you are dictating into, not always from Joseph's conversation, and the names of open tasks are terms it can match. Transcript and candidate words are escaped in its prompt.
+- Workspaces can have a dictation glossary of their own (`dictation/workspaces/<name>.md` in the vault), and terms are harvested from a workspace's README, CLAUDE.md and AGENTS.md. See [Workspace terms](dictation.md#workspace-terms). No step is needed.
+- A short note shows when the correction pass fell back, and each pass sends telemetry. No step is needed.
+
 ## 15 December 2026: the conversation is drawn a hundred messages at a time
 
 PR #204.
