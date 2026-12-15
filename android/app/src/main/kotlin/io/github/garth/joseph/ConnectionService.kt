@@ -47,7 +47,8 @@ import java.util.concurrent.TimeUnit
  * clear ([Notices]), and the service acknowledges each. The service
  * tells the server where adb is reached on the phone ([AdbFinder]): when
  * it connects, when the network changes, when the phone is unlocked, and
- * when the server asks.
+ * when the server asks. And when the user has let it, it answers the
+ * server's request for where the phone is ([Locator], [Where]).
  *
  * Staying connected costs the phone no timer of its own. The server
  * sends the keep-alive pings, and an arriving packet wakes a sleeping
@@ -65,6 +66,8 @@ class ConnectionService : Service() {
     private lateinit var identity: Identity
     private lateinit var notices: Notices
     private lateinit var adb: AdbFinder
+    private lateinit var where: Where
+    private lateinit var locator: Locator
 
     /** Looking for adb takes seconds, so it has a thread of its own, one look at a time. */
     private val looking = Executors.newSingleThreadExecutor()
@@ -134,6 +137,8 @@ class ConnectionService : Service() {
         identity = Identity(this)
         notices = Notices(this).apply { prepare() }
         adb = AdbFinder(this)
+        where = Where(this, notices)
+        locator = Locator(where, where, System::currentTimeMillis)
         registerReceiver(unlocked, IntentFilter(Intent.ACTION_USER_PRESENT), Context.RECEIVER_NOT_EXPORTED)
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, getString(R.string.connection_channel), NotificationManager.IMPORTANCE_LOW).apply {
@@ -160,6 +165,10 @@ class ConnectionService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // The activity starts the service again when a switch of the
+        // phone's has changed, so that the server hears of it.
+        if (intent?.action == ACTION_STATE) tellWhere()
+
         if (!foreground || !identity.enrolled) {
             stopSelf()
             return START_NOT_STICKY
@@ -173,6 +182,8 @@ class ConnectionService : Service() {
         getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networks)
         unregisterReceiver(unlocked)
         looking.shutdownNow()
+        // Android stops looking for where the phone is, and nobody is answered.
+        locator.stop()
         main.removeCallbacks(retry)
         generation++
         socket?.close(1000, null)
@@ -227,10 +238,16 @@ class ConnectionService : Service() {
                         // A new connection knows nothing of what the last was told.
                         told = null
                         tellAdb(always = true)
+                        tellWhere()
                     }
                 }
                 is Protocol.Message.Ask -> main.post {
-                    if (number == generation && message.what == "adb") tellAdb(always = true)
+                    if (number == generation) {
+                        when (message.what) {
+                            "adb" -> tellAdb(always = true)
+                            "location" -> message.id?.let { locator.ask(it, Asker(number)) }
+                        }
+                    }
                 }
                 // Only the websocket in use is listened to: one that has
                 // been given up may still be handed a message, and what it
@@ -269,6 +286,25 @@ class ConnectionService : Service() {
             // The reason names no secret: there is none on this connection.
             Log.i(TAG, "The connection to the server failed: ${t.javaClass.simpleName}")
             main.post { ended(number, null) }
+        }
+    }
+
+    // Tells the server whether the user has let Joseph ask where the phone
+    // is, so that it need not ask a phone that would answer "off". Turned
+    // off, a fix that is being found is given up first.
+    private fun tellWhere() {
+        if (!where.allowed) locator.off()
+        if (Connection.state == Connection.State.CONNECTED) socket?.send(Protocol.state(where.allowed))
+    }
+
+    // The websocket a request for where the phone is came on, which is
+    // the one its answer goes to: an answer for a websocket that has been
+    // given up is dropped.
+    private inner class Asker(private val number: Int) : Locator.Asker {
+        override fun live(): Boolean = number == generation && Connection.state == Connection.State.CONNECTED
+
+        override fun send(text: String) {
+            if (live()) socket?.send(text)
         }
     }
 
@@ -391,6 +427,18 @@ class ConnectionService : Service() {
                 false
             }
         }
+
+        /** Has the running service tell the server how the phone's switches stand now. */
+        fun tellState(context: Context) {
+            if (!Identity(context).enrolled || Connection.state == Connection.State.OFF) return
+            try {
+                context.startService(Intent(context, ConnectionService::class.java).setAction(ACTION_STATE))
+            } catch (_: IllegalStateException) {
+                // The app is in the background. The server hears on the next connection.
+            }
+        }
+
+        private const val ACTION_STATE = "io.github.garth.joseph.STATE"
 
         fun stop(context: Context) {
             context.stopService(Intent(context, ConnectionService::class.java))

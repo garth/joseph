@@ -50,6 +50,18 @@ defmodule JosephWeb.AppSocket do
                        "kind": "tls" | "tcp"}
                       or {"type": "adb", "port": null} when it finds none
 
+  The app says whether the user has let Joseph ask where the phone is,
+  when it connects and when that changes, and answers when it is asked
+  (`Joseph.Phone.Location`). The answer is passed to whoever asked and is
+  not kept:
+
+      app -> server   {"type": "state", "location": true}
+      server -> app   {"type": "ask", "what": "location", "id": "..."}
+      app -> server   {"type": "location", "id": "...", "latitude": 51.5,
+                       "longitude": -0.1, "accuracy": 12.0,
+                       "time": <milliseconds>, "provider": "fused"}
+                      or {"type": "location", "id": "...", "error": "off"}
+
   After `ready` the server sends a websocket ping every `ping` seconds.
   The phone's processor sleeps between them and an arriving packet wakes
   it, so the keep-alive is the server's, and the app runs no timer to stay
@@ -170,6 +182,17 @@ defmodule JosephWeb.AppSocket do
 
         {:ok, %{state | sent: MapSet.delete(state.sent, id)}}
 
+      # Whether the user has let Joseph ask where the phone is.
+      {:ok, %{"type" => "state", "location" => on?}} when is_boolean(on?) ->
+        Joseph.Phone.Location.set(state.key.device_id, on?)
+        {:ok, state}
+
+      # The phone's answer to being asked where it is, which goes to
+      # whoever asked and is kept nowhere.
+      {:ok, %{"type" => "location"} = answer} ->
+        Joseph.Phone.Location.answered(state.key.device_id, answer)
+        {:ok, state}
+
       # Where adb is reached on the phone. A report that is not taken is
       # dropped without a word to the app, which can do nothing about it,
       # and with one in the log, since it may be an attempt to point adb
@@ -260,6 +283,10 @@ defmodule JosephWeb.AppSocket do
   # The server wants something of the app now, such as where adb is.
   def handle_info({:phone, :ask, what}, %{phase: :ready} = state) when is_binary(what),
     do: {:push, text(%{type: "ask", what: what}), state}
+
+  # The same, with a number of its own that the answer repeats.
+  def handle_info({:phone, :ask, what, id}, %{phase: :ready} = state) when is_binary(what),
+    do: {:push, text(%{type: "ask", what: what, id: id}), state}
 
   # The device's key was replaced or removed. A connection made with the
   # key that is there now stays. When the key cannot be read, the

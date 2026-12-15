@@ -9,7 +9,7 @@
 // the public half to the server:
 //
 //   page -> app   {type: "connection-state"}   asked when the section is drawn
-//   app -> page   {type: "connection", enrolled, device, state, notifications}
+//   app -> page   {type: "connection", enrolled, device, state, notifications, location}
 //                                               whether the app holds a key, the
 //                                               device the server says the key
 //                                               is for (null until the app has
@@ -33,6 +33,12 @@
 //                                               then stops and forgets its key
 //   app -> page   {type: "disconnected"}        it has, and the server can
 //                                               forget the key too
+//   page -> app   {type: "location-on"}         the user wants Joseph to be able
+//                                               to ask where the phone is: the
+//                                               app asks them itself, then
+//                                               Android, and answers with a
+//                                               "connection" message
+//   page -> app   {type: "location-off"}        and no longer
 //   page -> app   {type: "notifications-ask"}   the user turned notifications
 //                                               on: the app asks Android to let
 //                                               it show them, if it does not
@@ -55,6 +61,9 @@ export const appState = message => {
     device: enrolled && typeof message.device === "string" ? message.device : null,
     // Whether Android lets the app show notifications, when the app says.
     notifications: typeof message.notifications === "boolean" ? message.notifications : null,
+    // Whether the user has let Joseph ask where the phone is: "on", "off",
+    // or what Android puts in the way ("permission", "background").
+    location: typeof message.location === "string" ? message.location : null,
   }
 }
 
@@ -86,6 +95,7 @@ export const Phone = {
     this.handleEvent("phone:enrolled", ({public_key}) => tellApp({type: "enrolled", public_key}))
     this.handleEvent("phone:disconnect", () => tellApp({type: "disconnect"}))
     this.handleEvent("phone:ask-notifications", () => tellApp({type: "notifications-ask"}))
+    this.handleEvent("phone:location", ({on}) => tellApp({type: on ? "location-on" : "location-off"}))
 
     tellApp({type: "connection-state"})
   },

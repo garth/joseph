@@ -20,6 +20,14 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
+    <!-- Where the phone is, for Joseph when it asks and the user has let
+         it (Where). One fix on request: nothing is tracked. The connection
+         answers while the app is closed, so Android has to allow it all
+         the time, which the user sets in the phone's settings. -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+
     <!-- The camera is asked for a photo through its own app, which needs no
          permission here. This lets the app see that there is one. -->
     <queries>

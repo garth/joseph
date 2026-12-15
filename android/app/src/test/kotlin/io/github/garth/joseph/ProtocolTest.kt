@@ -102,6 +102,10 @@ class ProtocolTest {
     @Test
     fun theServerAsksWhereAdbIs() {
         assertEquals(Protocol.Message.Ask("adb"), Protocol.read("""{"type":"ask","what":"adb"}"""))
+        assertEquals(
+            Protocol.Message.Ask("location", "r-1"),
+            Protocol.read("""{"type":"ask","what":"location","id":"r-1"}"""),
+        )
         assertEquals(Protocol.Message.Other, Protocol.read("""{"type":"ask"}"""))
     }
 
@@ -119,6 +123,39 @@ class ProtocolTest {
             assertTrue(message.isNull("port"))
             assertTrue(!message.has("address"))
         }
+    }
+
+    @Test
+    fun theAppSaysWhetherJosephMayAskWhereThePhoneIs() {
+        val on = JSONObject(Protocol.state(location = true))
+        assertEquals("state", on.getString("type"))
+        assertTrue(on.getBoolean("location"))
+        assertTrue(!JSONObject(Protocol.state(location = false)).getBoolean("location"))
+    }
+
+    @Test
+    fun aFixAnswersTheRequestByItsNumber() {
+        val fix = JSONObject(Protocol.location("r-1", 51.5074, -0.1278, 12.5f, 1_797_300_000_000, "fused"))
+        assertEquals("location", fix.getString("type"))
+        assertEquals("r-1", fix.getString("id"))
+        assertEquals(51.5074, fix.getDouble("latitude"), 0.0)
+        assertEquals(-0.1278, fix.getDouble("longitude"), 0.0)
+        assertEquals(12.5, fix.getDouble("accuracy"), 0.0)
+        assertEquals(1_797_300_000_000, fix.getLong("time"))
+        assertEquals("fused", fix.getString("provider"))
+
+        val bare = JSONObject(Protocol.location("r-2", 0.0, 0.0, null, 5, null))
+        assertTrue(bare.isNull("accuracy"))
+        assertTrue(bare.isNull("provider"))
+    }
+
+    @Test
+    fun aPhoneWithNoFixSaysWhyAndGivesNoPlace() {
+        val none = JSONObject(Protocol.noLocation("r-1", "off"))
+        assertEquals("location", none.getString("type"))
+        assertEquals("r-1", none.getString("id"))
+        assertEquals("off", none.getString("error"))
+        assertTrue(!none.has("latitude"))
     }
 
     @Test

@@ -136,6 +136,25 @@ class MainActivity : ComponentActivity() {
         tellConnection()
     }
 
+    /** Whether the user has let Joseph ask where the phone is, and what Android allows. */
+    private lateinit var where: Where
+
+    // Android has answered about the location while the app is open. If
+    // it allowed it, Android is asked next to allow it all the time, since
+    // the connection answers while the app is closed. Android puts that
+    // question on a page of its own settings.
+    private val askingForLocation = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+        if (granted.values.any { it }) {
+            askingForLocationAlways.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
+        } else {
+            locationAnswered()
+        }
+    }
+
+    private val askingForLocationAlways = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        locationAnswered()
+    }
+
     /** Set from a request to connect until its key has been made, so that a second request waits. */
     private var connecting = false
 
@@ -204,6 +223,7 @@ class MainActivity : ComponentActivity() {
         // The connection runs whether or not the app is open. Opening the
         // app starts it again if something stopped it.
         identity = Identity(this)
+        where = Where(this, Notices(this).apply { prepare() })
         Connection.listen(connectionChanged)
         ConnectionService.start(this)
 
@@ -298,8 +318,9 @@ class MainActivity : ComponentActivity() {
     // when something Back closes (a viewer, an overlay, the menu) opens
     // over it or the last one closes, "back-unhandled" when it was asked
     // to close one and none was open by then, and for the app's own
-    // connection "connection-state", "connect", "enrolled", "disconnect"
-    // and "notifications-ask" (assets/js/phone.js has what each means).
+    // connection "connection-state", "connect", "enrolled", "disconnect",
+    // "notifications-ask", "location-on" and "location-off"
+    // (assets/js/phone.js has what each means).
     // They are meant to come from the settings, but any page of the server's
     // origin can send them, the editor's among them, so none of them is
     // acted on alone where it would cost the user their connection.
@@ -338,6 +359,16 @@ class MainActivity : ComponentActivity() {
             }
             "enrolled" -> enrolled(message.optString("public_key"))
             "disconnect" -> disconnect()
+            "location-on" -> {
+                page = reply
+                allowLocation()
+            }
+            "location-off" -> {
+                page = reply
+                where.allowed = false
+                ConnectionService.tellState(this)
+                tellConnection()
+            }
             "notifications-ask" -> {
                 page = reply
                 if (notificationsAllowed()) tellConnection() else askingToNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -357,6 +388,7 @@ class MainActivity : ComponentActivity() {
             .put("device", (if (enrolled) identity.device else null) ?: JSONObject.NULL)
             .put("state", Connection.state.word)
             .put("notifications", notificationsAllowed())
+            .put("location", where.state())
         page?.postMessage(message.toString())
     }
 
@@ -456,6 +488,31 @@ class MainActivity : ComponentActivity() {
             Notices(this).clear()
             tellConnection()
             page?.postMessage(JSONObject().put("type", "disconnected").toString())
+        }
+    }
+
+    // A page asked that Joseph may ask where this phone is. Any page of the
+    // server can send this, so the app asks the user itself, and only a
+    // yes there turns the switch on. Android's own questions follow.
+    private fun allowLocation() {
+        ask(R.string.location_allow, R.string.location_allow_yes) {
+            where.allowed = true
+            askingForLocation.launch(
+                arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+            )
+        }
+    }
+
+    // Android has said what it allows. The page and the server are told
+    // how it stands now. The phone gives its location only when it can
+    // show that it was read, so Android is asked for notifications too if
+    // it does not allow them yet.
+    private fun locationAnswered() {
+        ConnectionService.tellState(this)
+        if (where.allowed && !notificationsAllowed()) {
+            askingToNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            tellConnection()
         }
     }
 

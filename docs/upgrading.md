@@ -4,6 +4,13 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History** page and the **Settings** page are overlays now, opened from the header.
 
+## 15 December 2026: Joseph can ask the phone where it is
+
+PR #196.
+
+- It is off until you turn it on. Build and install the app again, then in the app open **Settings**, **This phone**, **Let Joseph ask**, answer the app's question and Android's, and choose **Allow all the time** on the page Android opens (see [Where the phone is](android.md#where-the-phone-is)).
+- The phone shows a notification each time its location is read, and gives no location when it cannot show one. The same section says how often it can be asked and where copies of an answer end up.
+
 ## 15 December 2026: the phone tells the server where adb is
 
 PR #194.

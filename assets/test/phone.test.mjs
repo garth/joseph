@@ -7,7 +7,14 @@ test("an app that holds a key is on, with the device the key is for", () => {
     state: "on",
     device: "abc",
     notifications: null,
+    location: null,
   })
+})
+
+test("how letting Joseph ask where the phone is stands is passed on", () => {
+  assert.equal(appState({enrolled: true, device: "abc", location: "on"}).location, "on")
+  assert.equal(appState({enrolled: true, device: "abc", location: "background"}).location, "background")
+  assert.equal(appState({enrolled: true, device: "abc", location: true}).location, null)
 })
 
 test("what Android says about notifications is passed on when the app says it", () => {
@@ -17,14 +24,19 @@ test("what Android says about notifications is passed on when the app says it", 
 })
 
 test("an app with no key is off, whatever else it says", () => {
-  const off = {state: "off", device: null, notifications: null}
+  const off = {state: "off", device: null, notifications: null, location: null}
   assert.deepEqual(appState({type: "connection", enrolled: false, device: "abc"}), off)
   assert.deepEqual(appState({type: "connection"}), off)
   assert.deepEqual(appState({type: "connection", enrolled: "yes"}), off)
 })
 
 test("a device that is not text is left out", () => {
-  assert.deepEqual(appState({enrolled: true, device: 7}), {state: "on", device: null, notifications: null})
+  assert.deepEqual(appState({enrolled: true, device: 7}), {
+    state: "on",
+    device: null,
+    notifications: null,
+    location: null,
+  })
 })
 
 test("a key is passed on with the app's version", () => {

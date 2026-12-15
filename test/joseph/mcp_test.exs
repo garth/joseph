@@ -64,13 +64,14 @@ defmodule Joseph.MCPTest do
   end
 
   describe "tools by role" do
-    test "Joseph gets task, schedule, history, memory and widget tools only", %{
-      coordinator: coordinator
-    } do
+    test "Joseph gets task, schedule, history, memory and widget tools and the phone's location only",
+         %{
+           coordinator: coordinator
+         } do
       assert tool_names(coordinator) ==
                ~w(start_task list_tasks get_task read_task_log send_to_task cancel_task archive_task
                   notify_user react_to_user list_topics rename_topic move_messages tag_messages
-                  promote_workspace list_repos get_usage list_artefacts
+                  promote_workspace list_repos get_phone_location get_usage list_artefacts
                   create_schedule list_schedules pause_schedule delete_schedule
                   list_conversations read_conversation search_conversations memory
                   widget_schema create_widget update_widget delete_widget restore_widget
@@ -82,6 +83,31 @@ defmodule Joseph.MCPTest do
       assert tool_names(worker) ==
                ~w(report_progress request_input complete_task fail_task
                   widget_schema get_widget request_widget_change)
+    end
+
+    test "the phone's location is asked for by Joseph's session and nobody else", %{
+      coordinator: coordinator,
+      worker: worker
+    } do
+      # No token, or an empty one, is no session at all.
+      assert {:error, :unauthorised} = MCP.authenticate("")
+      assert {:error, :unauthorised} = MCP.authenticate(nil)
+
+      assert %{"error" => %{"code" => -32_001}} =
+               rpc(nil, "tools/call", %{name: "get_phone_location", arguments: %{}})
+
+      # A task's session and a long-running one have no such tool.
+      ops = running_session(%{kind: "long-running", name: "ops", parent_id: coordinator.id})
+      assert MCP.role(ops) == :ops
+
+      for caller <- [worker, ops] do
+        refute "get_phone_location" in tool_names(caller)
+        assert %{"error" => %{"code" => -32_602}} = call_tool(caller, "get_phone_location", %{})
+      end
+
+      # Joseph's is let through to the answer, which is that there is no phone.
+      assert %{"result" => %{"isError" => true}} =
+               call_tool(coordinator, "get_phone_location", %{})
     end
 
     test "a tool outside the caller's role cannot be called", %{worker: worker} do

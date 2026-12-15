@@ -33,6 +33,12 @@ class Notices(private val context: Context) {
             NotificationChannel(DECISIONS, context.getString(R.string.notices_decisions), NotificationManager.IMPORTANCE_HIGH)
                 .apply { description = context.getString(R.string.notices_decisions_about) }
         )
+        manager.createNotificationChannel(
+            // It sounds like any other notification, since it says that
+            // something was read from the phone.
+            NotificationChannel(ACCESS, context.getString(R.string.notices_access), NotificationManager.IMPORTANCE_DEFAULT)
+                .apply { description = context.getString(R.string.notices_access_about) }
+        )
     }
 
     /** Whether Android lets the app show notifications at all. */
@@ -100,6 +106,45 @@ class Notices(private val context: Context) {
         manager.notify(notice.tag, ID, notification)
     }
 
+    /**
+     * Whether the app can show the user that Joseph read where the phone
+     * is: Android lets it show notifications, and the user has not
+     * blocked the kind that says so. While it cannot, the phone gives no
+     * location ([Locator]).
+     */
+    fun canSayRead(): Boolean {
+        if (!allowed()) return false
+        val channel = manager.getNotificationChannel(ACCESS) ?: return false
+        return channel.importance != NotificationManager.IMPORTANCE_NONE
+    }
+
+    /**
+     * Tells the user that Joseph has just read where the phone is, for
+     * the [count]th time in an hour, and answers whether it could. It is
+     * the app's own word and not the server's, so nothing the server
+     * sends clears it or keeps it from showing. Each read has a
+     * notification of its own, with its time, so that several are seen
+     * as several, and from the second on it says how many there were.
+     */
+    fun read(count: Int): Boolean {
+        if (!canSayRead()) return false
+        val time = System.currentTimeMillis()
+        val notification = Notification.Builder(context, ACCESS)
+            .setSmallIcon(R.drawable.ic_stat_joseph)
+            .setContentTitle(context.getString(R.string.notices_location_read))
+            .apply {
+                if (count > 1) setContentText(context.getString(R.string.notices_location_read_count, count))
+            }
+            .setWhen(time)
+            .setShowWhen(true)
+            .setAutoCancel(true)
+            .setCategory(Notification.CATEGORY_STATUS)
+            .build()
+        // The tag keeps one from taking another's place.
+        manager.notify("read-$time", READ, notification)
+        return true
+    }
+
     /** Clears the notification with the tag, every one of the category, or all of them. */
     fun dismiss(dismissal: Protocol.Message.Dismiss) {
         if (dismissal.all) clear()
@@ -125,10 +170,14 @@ class Notices(private val context: Context) {
         private const val RECENT = "recent"
         private const val MESSAGES = "messages"
         private const val DECISIONS = "decisions"
+        private const val ACCESS = "access"
         private const val CATEGORY_PERMISSION = "permission"
         private const val EXTRA_CATEGORY = "joseph.category"
 
         /** Every notification from the server has this number and a tag of its own. The connection's own is 1. */
         private const val ID = 2
+
+        /** The app's own word that the phone's location was read, each with a tag of its own. */
+        private const val READ = 3
     }
 }

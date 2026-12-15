@@ -282,6 +282,7 @@ defmodule Joseph.MCP.NoRawTextTest do
       "promote_workspace" => %{"task_id" => missing, "name" => "notes"},
       "list_repos" => %{},
       "get_usage" => %{},
+      "get_phone_location" => %{},
       "list_artefacts" => %{},
       "create_schedule" => %{"id" => "nothing"},
       "list_schedules" => %{},

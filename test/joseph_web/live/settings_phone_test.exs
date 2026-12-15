@@ -7,6 +7,7 @@ defmodule JosephWeb.SettingsPhoneTest do
 
   use JosephWeb.ConnCase
 
+  import Ecto.Query, only: [from: 2]
   import Joseph.PhoneHelpers
   import JosephWeb.OverlayHelpers, only: [found?: 3, text: 3, push_to: 4]
   import Phoenix.LiveViewTest
@@ -313,6 +314,103 @@ defmodule JosephWeb.SettingsPhoneTest do
     render(view)
     assert has?(view, "#phone-adb", "found no adb listening")
     refute has?(view, "#device-#{device.id}-adb")
+  end
+
+  describe "letting Joseph ask where the phone is" do
+    setup %{device: device} do
+      {public, _private} = key_pair()
+      {:ok, _key} = Phone.enrol(device, public)
+      :ok
+    end
+
+    defp app_says(view, device, location) do
+      says(view, "phone_state", %{"state" => "on", "device" => device.id, "location" => location})
+    end
+
+    test "is off until the user turns it on, on the phone", %{conn: conn, device: device} do
+      view = open_settings(conn)
+      app_says(view, device, "off")
+
+      assert has?(view, "#phone-location-state", "Off.")
+      # It says where a place Joseph is given ends up, and how often.
+      assert has?(
+               view,
+               "#phone-location-state",
+               "the server keeps no record of where the phone was"
+             )
+
+      assert has?(view, "#phone-location-state", "stays in Joseph's transcript")
+      assert has?(view, "#phone-location-state", "at most once a minute")
+      refute has?(view, "#phone-location-other")
+      refute has?(view, "#phone-location-off")
+
+      # The button asks the app, which asks the user itself. Nothing is
+      # turned on here.
+      says(view, "phone_location_on")
+      assert_push_event(view, "phone:location", %{on: true})
+      assert has?(view, "#phone-location-state", "Off.")
+      assert Phone.status(device.id).location == false
+    end
+
+    test "shows what the app says, and offers to stop", %{conn: conn, device: device} do
+      view = open_settings(conn)
+
+      app_says(view, device, "on")
+      assert has?(view, "#phone-location-state", "On. Joseph may ask")
+      refute has?(view, "#phone-location-on")
+
+      app_says(view, device, "background")
+      assert has?(view, "#phone-location-state", "Allow all the time")
+
+      app_says(view, device, "permission")
+      assert has?(view, "#phone-location-state", "does not let the app read the location")
+
+      # A phone that cannot show that it was read gives no location.
+      app_says(view, device, "notifications")
+      assert has?(view, "#phone-location-state", "only when it can show you that it")
+      assert has?(view, "#phone-location-off")
+
+      says(view, "phone_location_off")
+      assert_push_event(view, "phone:location", %{on: false})
+    end
+
+    test "a phone that is not the one Joseph asks says which is, and offers no switch", %{
+      conn: conn,
+      device: device
+    } do
+      # Another device's app was connected first, so it is the phone.
+      first = device("Tablet in the hall")
+      {public, _private} = key_pair()
+      {:ok, _key} = Phone.enrol(first, public)
+
+      Joseph.Repo.update_all(
+        from(k in Phone.Key, where: k.device_id == ^first.id),
+        set: [inserted_at: ~U[2026-01-01 00:00:00.000000Z]]
+      )
+
+      view = open_settings(conn)
+      app_says(view, device, "off")
+      assert has?(view, "#phone-location-other", "Tablet in the hall")
+      refute has?(view, "#phone-location-on")
+      refute has?(view, "#phone-location-state")
+
+      # Its own switch can still be turned off.
+      app_says(view, device, "on")
+      assert has?(view, "#phone-location-other", "Tablet in the hall")
+      assert has?(view, "#phone-location-off")
+    end
+
+    test "an app that says nothing of it, or something unknown, is shown nothing", %{
+      conn: conn,
+      device: device
+    } do
+      view = open_settings(conn)
+      says(view, "phone_state", %{"state" => "on", "device" => device.id})
+      refute has?(view, "#phone-location")
+
+      app_says(view, device, "always, trust me")
+      refute has?(view, "#phone-location")
+    end
   end
 
   test "a closed overlay takes none of it", %{conn: conn, device: device} do

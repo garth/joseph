@@ -666,7 +666,6 @@ defmodule JosephWeb.AppSocketTest do
 
     test "one the app says it could not show leaves nothing to take back", %{
       port: port,
-      phone: device,
       pair: pair
     } do
       client = join(port, pair)
@@ -796,6 +795,81 @@ defmodule JosephWeb.AppSocketTest do
       tell(client, %{type: "adb", address: "100.64.0.5", port: 41_233, kind: "tls"})
 
       assert {:ok, %{port: 41_233, fresh: true, connected: true}} = Task.await(asking)
+    end
+  end
+
+  describe "where the phone is" do
+    alias Joseph.Phone.Location
+
+    test "the app says whether Joseph may ask, and answers when it is asked", %{
+      port: port,
+      phone: device,
+      pair: pair
+    } do
+      client = join(port, pair)
+      {%{"type" => "ready"}, client} = message(client)
+      assert Phone.status(device.id).location == false
+      assert Location.fix() == {:error, :off}
+
+      client = tell(client, %{type: "state", location: true})
+      wait_until(fn -> Phone.status(device.id).location end)
+
+      asking = Task.async(fn -> Location.fix() end)
+      assert {%{"type" => "ask", "what" => "location", "id" => id}, client} = message(client)
+
+      client =
+        tell(client, %{
+          type: "location",
+          id: id,
+          latitude: 51.5074,
+          longitude: -0.1278,
+          accuracy: 12.5,
+          time: 1_797_300_000_000,
+          provider: "fused"
+        })
+
+      assert {:ok, %{latitude: 51.5074, longitude: -0.1278, accuracy: 12.5}} = Task.await(asking)
+
+      # Turned off on the phone, the server is told and asks no more.
+      tell(client, %{type: "state", location: false})
+      wait_until(fn -> not Phone.status(device.id).location end)
+      assert Location.fix() == {:error, :off}
+    end
+
+    test "turned off on the phone while a request waits, the request ends and a fix is not passed on",
+         %{port: port, phone: device, pair: pair} do
+      configure(location_every: 0)
+      client = join(port, pair)
+      {%{"type" => "ready"}, client} = message(client)
+      client = tell(client, %{type: "state", location: true})
+      wait_until(fn -> Phone.status(device.id).location end)
+
+      asking = Task.async(fn -> Location.fix() end)
+      assert {%{"type" => "ask", "what" => "location", "id" => id}, client} = message(client)
+
+      # The switch goes off, and the fix that was being found comes after.
+      client = tell(client, %{type: "state", location: false})
+      assert Task.await(asking) == {:error, {:phone, "off"}}
+
+      Phoenix.PubSub.subscribe(Joseph.PubSub, Location.topic(device.id))
+      client = tell(client, %{type: "location", id: id, latitude: 51.5074, longitude: -0.1278})
+      assert_receive {:phone_location, ^id, {:error, "off"}}
+      client = say(client, {:ping, "x"})
+      assert {{:pong, "x"}, _client} = frame(client)
+    end
+
+    test "a phone that answers it has no fix says why", %{port: port, pair: pair} do
+      client = join(port, pair)
+      {%{"type" => "ready"}, client} = message(client)
+      client = tell(client, %{type: "state", location: true})
+      client = say(client, {:ping, "x"})
+      {{:pong, "x"}, client} = frame(client)
+
+      asking = Task.async(fn -> Location.fix() end)
+      {%{"type" => "ask", "id" => id}, client} = message(client)
+      tell(client, %{type: "location", id: id, error: "disabled"})
+
+      assert Task.await(asking) == {:error, {:phone, "disabled"}}
     end
   end
 
