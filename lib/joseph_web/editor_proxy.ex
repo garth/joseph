@@ -34,8 +34,8 @@ defmodule JosephWeb.EditorProxy do
        did would make the requests itself.
     4. The origin, for a websocket and for any method that is not a read.
        The `Origin` header must be there and must be one of `origins/0`
-       exactly, scheme, host and port. This does not depend on the
-       endpoint's `check_origin`, which is off in development.
+       exactly, scheme, host and port (`JosephWeb.Origins`). This holds
+       in development too, where the endpoint's `check_origin` is off.
     5. The document rule. A request the browser makes for a page or a
        frame (`Sec-Fetch-Dest`, `Sec-Fetch-Mode: navigate`) is passed for
        two addresses only. The editor's page opens at the top level and
@@ -311,65 +311,15 @@ defmodule JosephWeb.EditorProxy do
 
   @doc """
   Whether `origin`, an `Origin` header, is one of `origins/0`: the same
-  scheme, host and port, with nothing after them.
+  scheme, host and port, with nothing after them. The rule is
+  `JosephWeb.Origins`', which the endpoint's own sockets are held to as
+  well.
   """
-  def origin?(origin) when is_binary(origin) do
-    case URI.new(origin) do
-      {:ok,
-       %URI{scheme: scheme, host: host, port: port, userinfo: nil, query: nil, fragment: nil} =
-           uri}
-      when scheme in ["http", "https"] and is_binary(host) and host != "" ->
-        uri.path in [nil, ""] and {scheme, String.downcase(host), port} in origins()
+  defdelegate origin?(origin), to: JosephWeb.Origins, as: :allowed?
 
-      _ ->
-        false
-    end
-  end
-
-  def origin?(_origin), do: false
-
-  @doc """
-  The origins the editor may be used from, each as `{scheme, host, port}`:
-  the address browsers use for the app (`JOSEPH_URL`, or the host and port
-  the endpoint is configured with), and each further origin the endpoint
-  lists for its sockets (`PHX_HOST`, `JOSEPH_ORIGINS`). One listed without
-  a scheme, such as `//10.0.0.5`, takes the scheme of the app's address,
-  and without a port, its port. A pattern (`//*.example.com`) names no one
-  origin and is left out. The endpoint's `check_origin: false` adds
-  nothing: the editor is never open to every origin. `listed` is the
-  endpoint's `check_origin` unless given.
-  """
-  def origins(listed \\ JosephWeb.Endpoint.config(:check_origin)) do
-    public = JosephWeb.Endpoint.struct_url()
-
-    listed =
-      if is_list(listed), do: Enum.flat_map(listed, &listed_origin(&1, public)), else: []
-
-    Enum.uniq([{public.scheme, String.downcase(public.host), public.port} | listed])
-  end
-
-  defp listed_origin(entry, public) when is_binary(entry) do
-    case URI.new(entry) do
-      {:ok, %URI{host: host} = uri} when is_binary(host) and host != "" ->
-        scheme = uri.scheme || public.scheme
-
-        port =
-          cond do
-            uri.port -> uri.port
-            uri.scheme -> URI.default_port(uri.scheme)
-            true -> public.port
-          end
-
-        if scheme in ["http", "https"] and is_integer(port) and not String.contains?(host, "*"),
-          do: [{scheme, String.downcase(host), port}],
-          else: []
-
-      _ ->
-        []
-    end
-  end
-
-  defp listed_origin(_entry, _public), do: []
+  @doc "The origins the editor may be used from: `JosephWeb.Origins.list/1`."
+  def origins, do: JosephWeb.Origins.list()
+  def origins(listed), do: JosephWeb.Origins.list(listed)
 
   @doc """
   Whether a path below the editor's is a file of its package, which it

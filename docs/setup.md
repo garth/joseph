@@ -62,7 +62,7 @@ Add the flake as an input of your host's flake and import the module:
 | `port` | `4000` | The port the web app listens on. |
 | `host` | `localhost` | The host name browsers use. It goes into login links. |
 | `url` | `null` | The address browsers use, when it is not `http://<host>:<port>`, for example `https://joseph.example` behind a reverse proxy that handles HTTPS. Login links and the addresses of tasks' files are made from it. |
-| `origins` | `[ ]` | Further origins that may open the app's sockets, for when it is reached by more than one name, for example behind a reverse proxy. |
+| `origins` | `[ ]` | Further origins that may open the app's sockets, for when it is reached by more than one address, for example behind a reverse proxy and at `http://localhost:4000` on the machine itself. An origin is matched exactly, scheme, host and port: one written without a scheme or a port (`//10.0.0.5`) takes those of `url`. |
 | `paths.database` | `/var/lib/joseph/joseph.db` | The SQLite database. |
 | `paths.scratch` | `/var/lib/joseph/scratch` | Where scratch areas are made. |
 | `paths.workspaces` | `/var/lib/joseph/workspaces` | Where task worktrees are made, each at `<paths.workspaces>/<repo>/worktrees/<branch>-<id>`. A good place for each listed checkout too, at `<paths.workspaces>/<repo>/repo`, so that one folder holds a repository and its worktrees; the server does not require it. |
@@ -862,7 +862,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `PHX_HOST`, `PORT` | The host name browsers use, and the port. `localhost` and `4000` by default. |
 | `JOSEPH_URL` | The address browsers use, when a proxy in front of the web app handles HTTPS. Login links and the addresses of tasks' files are made from it. |
 | `JOSEPH_LISTEN_ADDRESS` | The address to listen on. `127.0.0.1` by default. |
-| `JOSEPH_ORIGINS` | Further origins allowed to open the app's sockets, separated by commas. |
+| `JOSEPH_ORIGINS` | Further origins allowed to open the app's sockets, separated by commas: `https://joseph.example,http://localhost:4000`. Each is matched exactly, scheme, host and port, and so is the app's own address (`JOSEPH_URL`, or `PHX_HOST` and `PORT`). One written without a scheme or a port takes those of the app's address. A page opened at any other address loads and then cannot connect. |
 | `SECRET_KEY_BASE` | The key that signs browser sessions and agents' tokens. Required in a release. |
 | `DATABASE_PATH` | The SQLite database file. Required in a release. |
 | `JOSEPH_DEV_DATABASE` | The database of a development server run from a checkout, which reads no `DATABASE_PATH`. `joseph_dev.db` in the checkout by default. |

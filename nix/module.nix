@@ -308,9 +308,16 @@ in
       default = [ ];
       example = [
         "https://joseph.example"
+        "http://localhost:4000"
         "//10.0.0.5"
       ];
-      description = "Further origins that may open the web app's sockets.";
+      description = ''
+        Further origins that may open the web app's sockets, for when it
+        is reached at more than one address. An origin is matched
+        exactly, scheme, host and port; one written without a scheme or
+        a port takes those of `url`. A page opened at an address that is
+        neither `url` nor listed here loads and then cannot connect.
+      '';
     };
 
     paths = {
