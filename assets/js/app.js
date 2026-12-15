@@ -40,11 +40,12 @@ import {TopicPicker} from "./topic_picker"
 import {WidgetsArrange, WidgetsPanel, WidgetTime} from "./widgets"
 import {OverlayPanel} from "./overlay"
 import {WidgetTabs} from "./widget_tabs"
-import {watchAndroid} from "./android"
+import {inApp, watchAndroid} from "./android"
 import {keepAwake} from "./wake_lock"
 import {cardFocusTarget} from "./card_focus"
 import {TaskMotion} from "./task_motion"
 import {ReplyLine, followReply} from "./reply"
+import {checkOrigin} from "./origin_check"
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 const liveSocket = new LiveSocket("/live", Socket, {
@@ -115,6 +116,8 @@ window.addEventListener("phx:tasks:acted", ({detail}) => {
 // Keep every page above the on-screen keyboard.
 watchViewport()
 watchAndroid()
+// Say so when the server will refuse this page's sockets.
+checkOrigin({app: inApp()})
 keepAwake()
 
 // The service worker shows notifications and makes Joseph installable.
