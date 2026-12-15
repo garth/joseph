@@ -38,7 +38,7 @@ defmodule JosephWeb.SchedulesPanelTest do
   test "the next-schedule button opens and closes it on every page", %{conn: conn} do
     write("nightly", "every: 6h")
 
-    for path <- [~p"/", ~p"/settings", ~p"/schedules"] do
+    for path <- [~p"/", ~p"/memory", ~p"/schedules"] do
       {:ok, view, _html} = live(conn, path)
 
       assert has_element?(

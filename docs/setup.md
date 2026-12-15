@@ -6,7 +6,7 @@ The words this guide uses:
 
 - Joseph is the agent you talk to. It does no work itself: it hands each piece of work to a task and reports back.
 - The server is the program that runs Joseph and everything else, and the web app is what it shows in your browser. The product as a whole is called Joseph too, as in "install Joseph".
-- A task is one piece of work that Joseph has handed out. A worker is the agent that does a task. The settings page calls workers **Session agents**.
+- A task is one piece of work that Joseph has handed out. A worker is the agent that does a task. The settings call workers **Session agents**.
 - A session is one agent's conversation, with its log and its terminal. Each task is a session, and so is Joseph's own conversation with you.
 
 ## What it needs
@@ -136,7 +136,7 @@ Use the short code for the installed app. A phone keeps an installed app's login
 
 ### A password
 
-Once logged in, open **Settings** and set a password of at least 10 characters. After that the login page also takes the password, so you can log in when you cannot reach the terminal. There is no password until you set one, and you can remove it again. Five wrong passwords in a row start a wait of 30 seconds that doubles with each further one, up to an hour. Wrong login codes count with them, and so does a wrong current password on the Settings page. While a wait runs, a fresh link from `joseph login` still logs you in, whether you open it or paste it into the code box. A pasted link must be the whole link and nothing else; anything more is taken as a code.
+Once logged in, open **Settings** (the cog in the header, or Settings in the menu on a phone) and set a password of at least 10 characters. After that the login page also takes the password, so you can log in when you cannot reach the terminal. There is no password until you set one, and you can remove it again. Five wrong passwords in a row start a wait of 30 seconds that doubles with each further one, up to an hour. Wrong login codes count with them, and so does a wrong current password on the Settings page. While a wait runs, a fresh link from `joseph login` still logs you in, whether you open it or paste it into the code box. A pasted link must be the whole link and nothing else; anything more is taken as a code.
 
 ### Logging out
 
@@ -776,7 +776,7 @@ How it is kept private:
 - The editor's address takes `folder` and nothing else. VS Code would also read a `payload` there, which can name an extension to load and run, so an address with one is refused.
 - A file from a workspace never opens as a page of the app, where a script in it could act as you. The editor's previews run in a separate origin (`vscode-cdn.net`, Microsoft's host for them), so the browser needs the internet for a Markdown preview or an extension's page.
 - Your session cookie is not passed to the editor, nor is an `Authorization` header, the address of the page you came from, or what a proxy in front of the server said of the request (`Forwarded`, `X-Forwarded-*`). The server logs which folder a browser opened and why a request was refused, never a query string or a header.
-- Logging a device out, from its own menu or on the settings page, restarts the editor. Its connections are closed at once, and so is every other browser's, and nobody is let back in until the editor has restarted, which takes a second or two; a browser that opens the editor meanwhile gets a page that says so and tries again by itself. The restart ends every terminal open in the editor and whatever runs in it, on every device, so save your files before you log a device out. This is deliberate: the editor keeps a terminal running after its browser has gone, a closed connection does not end it, and the editor cannot say which browser opened which.
+- Logging a device out, from its own menu or in the settings, restarts the editor. Its connections are closed at once, and so is every other browser's, and nobody is let back in until the editor has restarted, which takes a second or two; a browser that opens the editor meanwhile gets a page that says so and tries again by itself. The restart ends every terminal open in the editor and whatever runs in it, on every device, so save your files before you log a device out. This is deliberate: the editor keeps a terminal running after its browser has gone, a closed connection does not end it, and the editor cannot say which browser opened which.
 - The editor is shut before the device is logged out, and the server keeps that in a file (`/run/joseph/editor-hold`), so restarting the server does not open the editor again. It opens only when the server sees another run of `joseph-editor.service`: systemd writes the unit's invocation ID to `/run/joseph-editor-run/id` as root before each start, where the server's account can read it and cannot change it. That account still owns the hold file and can restart the server, so this does not stop someone with a shell as that account from opening the editor again (see below). If the restart never happens (the path unit is stopped, say), `/vscode` answers 503 until you restart the editor yourself: `systemctl restart joseph-editor`.
 
 What it does not do: the restart at a logout ends what a terminal started in the ordinary way, which is everything in the editor's control group. It does not contain someone who had a shell there. A process can leave that group before the restart (`systemd-run --user`, a tmux server of the same account, cron), and one running as the server's account can delete the server's own files. As with a task's terminal, the login is the boundary: log a device out because you no longer use it, and do not count on that to undo what was done from it.
@@ -822,7 +822,7 @@ In development the editor works only at the address the server is configured wit
 | `/usage` | Opens the usage panel over the dashboard (see [Plan usage](#plan-usage)). |
 | `/memory` | What Joseph remembers, for itself and for each repository, to read, edit, delete or import. The light bulb in the header (`/?memory=1`) opens the list as an overlay. |
 | `/?workspaces=1` | Opens the workspaces overlay, the list of every workspace with its size, over the dashboard. Its header button is beside the widgets button. |
-| `/settings` | Notifications, the password, harness, model and effort, how much you hear of tasks' progress, how long archived tasks' files are kept, the memory switch, logged-in browsers, and a link to the server status page. |
+| `/?settings=1` | Opens the settings over the dashboard: notifications, the password, harness, model and effort, how much you hear of tasks' progress, how long archived tasks' files are kept, the memory switch, logged-in browsers, and a link to the server status page. The cog in the header opens them over any page, and `/settings` leads here. |
 | `/login` | The login page. |
 | `/files/<session id>/<file>` | A file a task put out. |
 | `/documents/<session id>/<file>` | A Markdown file a task put out, rendered for the document viewer. |
@@ -851,7 +851,7 @@ OS Data shows the host's CPU load and use, its memory and its disks, which Erlan
 
 Ecto Stats shows Joseph's SQLite database through `ecto_sqlite3_extras`: the total size, the size of each table and index, the autoincrement counters, the PRAGMA values, SQLite's compile options and an integrity check. Each of these is a fixed `SELECT`, and nothing typed on the page goes into the SQL: its search box and sorting work on the rows after they come back.
 
-The settings page ends with a link to `/dashboard/live`, and the header shows the host's CPU and memory as two small meters, labelled CPU and Mem, at every width (on the narrowest phones the labels are left out and the meters are shorter). They are sampled once every five seconds for the whole server, however many pages are open, and clicking them opens the OS Data page. Each shows a dash when `os_mon` gives no figure.
+The settings end with a link to `/dashboard/live`, and the header shows the host's CPU and memory as two small meters, labelled CPU and Mem, at every width (on the narrowest phones the labels are left out and the meters are shorter). They are sampled once every five seconds for the whole server, however many pages are open, and clicking them opens the OS Data page. Each shows a dash when `os_mon` gives no figure.
 
 It can look but not act: the button that kills a process is turned off, the request logger page is left out, and no environment variables are shown. Anyone with a logged-in device can open it, so treat a device login as giving that much as well.
 
