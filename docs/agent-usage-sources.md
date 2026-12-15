@@ -1,5 +1,7 @@
 # How Omarchy gets usage and limits for each agent
 
+*Status, 14 December 2026: research of 11 December 2026, kept as written. Phase 1 of plan usage is built on it (`Joseph.Usage`); [Where the usage figures come from](harnesses.md#where-the-usage-figures-come-from) says what Joseph reads today.*
+
 A reference for GitHub issue #58. Joseph tracks usage for Claude Code, Codex and GitHub Copilot. Omarchy 4.5 tracks 23 agents and providers, and this note records how each one gets its figures, so that we can copy a method when we add an agent.
 
 Source: [basecamp/omarchy at v4.5.0](https://github.com/basecamp/omarchy/tree/v4.5.0), commit `ac2690cd7be4f47e4a255f5e2e78d904d436b068`. Everything below comes from that code and its docs, plus vendor documentation. Where a statement is my own reading rather than something a source says, it is marked *(inference)*. Line numbers refer to that tag. I did not run any Omarchy script and read no credentials while writing this.

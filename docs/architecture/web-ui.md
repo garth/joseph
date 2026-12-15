@@ -1,0 +1,137 @@
+# The web UI
+
+The pages, the dashboard and its task list, motion, the phone layout, the liquid glass look, the on-screen keyboard and the wake lock.
+
+These are build notes for people and agents changing the code: what each part does, why it is the way it is, and what to check when it changes. Each sentence is on a line of its own, so that a change shows as one line in a diff. The moduledocs are the first reference for a single module, and the [design spec](../design-spec.md) says what the design is and why.
+
+## Pages, the dashboard and the task list
+
+### Pages and the settings overlay
+
+Web UI: `JosephWeb.DashboardLive` (the conversation with Joseph, permission requests, tasks; what Joseph says is rendered as Markdown by `JosephWeb.Markdown`, which lets through a fixed set of elements and only `http`, `https` and `mailto` links) and `JosephWeb.SessionLive` (terminal, log, send, cancel, archive).
+`JosephWeb.SchedulesLive` is the schedules page and `JosephWeb.HistoryLive` an earlier conversation.
+The settings are an overlay over every page, `JosephWeb.SettingsComponent` (the header's `#settings-toggle` from the `sm` width up and the phone menu's `#menu-settings`, which push `open` to `#settings-menu`; `?settings=1` opens it, which is where `/settings` leads through `JosephWeb.SettingsController`, keeping the other parameters).
+It is the shared overlay shell, reads everything afresh each time it opens, and gets the page's device from its `on_mount`.
+Its sections are `glass-solid` cards (`.settings-card`) in the overlay's inner block, with every event sent to the component (`phx-target={@myself}`), so a new section goes there and needs nothing from the overlay.
+A component's flash never reaches the page, so what an action did is said in `#settings-status` in the fixed header (`say/3`).
+The ids of the agent groups begin `settings-` (`#settings-coordinator-form`, `#settings-tasks-model`), because the dashboard under it has `#coordinator-effort` and `#tasks-state`.
+The `Notifications` hook sends its events with `pushEventTo(this.el, ...)`, so they reach the component its `phx-target` names.
+LiveViewTest cannot reach its forms in the portal, so `test/joseph_web/live/settings_panel_test.exs` sends each form's event with `JosephWeb.OverlayHelpers.push_to/4`.
+
+### Staying at the end, and message motion
+
+The conversation and the log stay at their end as items arrive (the `ScrollBottom` hook).
+While the reader is scrolled back they stay put, and a button (`jump_to_end/1`) goes back to the end and counts what has arrived since, leaving out the reader's own messages and the ghosts of items leaving.
+The conversation's messages grow in and shrink away as the task list's do: `#messages` has `data-motion`, so `ScrollBottom` runs the same `ListMotion` (animations `message-enter` and `message-leave`), `on` for a live message or one refiled in or out of the view (`add_message/2`, `redraw/2`) and `off` whenever `load_coordinator/2` reads the conversation afresh (first load, a change of filter, a reset).
+An item growing in keeps its whole box, which counts towards `scrollHeight`, so while the last item moves `endTop/0` takes the end from where the flow ends, and `follow/1` keeps the list there frame by frame until every running animation of the list's items ends (not only the ones that patch started, since LiveView often patches again while a message grows in) or the reader scrolls back.
+While at its end the list also watches each item with a `ResizeObserver` (`watchItems/0`), so a picture that loads late or a reaction added keeps it at the end (`assets/test/message_motion_dom.test.mjs`; `MOTION_ONLY=messages run.sh motion` records it, and `run.sh scroll-end` measures the gap after each kind of message).
+`ListMotion` gives the item at the end the `space-y` gap above it too (`frames/3`'s `gap`), so nothing jumps when the last item comes or goes.
+
+### The task list: groups, pages and the pager
+
+Every page needs a logged-in device.
+The dashboard lists tasks in groups, twenty to a page, with the page in the address (`?page=2`, `collapsed=` and `expanded=`, below); the page is cut out in the query (`Joseph.Sessions.list_sessions/1` with `order: :grouped`, `:groups`, `:limit` and `:offset`, and `count_sessions/1`).
+The list keeps its order whatever waits, and the pager says where the waiting tasks are instead of a notice: the Previous and Next buttons (`page_link/1`, `data-tone`) take the colour of the tasks on any page that way, on every page.
+`pager_tones/1` finds the tasks not yet finished (`unfinished: true`) that are not on this page and counts the tasks listed before each (`newer_than:`, in the order in use) to see which side of the page it falls on; yellow (`--glass-warning`, `data-tone="paused"`: a task waiting for input, with an `attention`, queued or starting) beats blue (`--glass-info`, `running`: a task in a turn), the same rule as the dot on the phone's tasks button (`Joseph.Tasks.summary/0`; `tone_of/1`), so idle with nothing outstanding and finished tasks are neither.
+Previous has its dot after the label, Next before it (`page_link/1`'s `dot`).
+Colour is not the only cue: the button has a dot (`.pager-dot`, pulsing for blue) and an `aria-label` and `title` that say "tasks waiting for you" or "tasks running".
+The list is always grouped, with no toggle and nothing saved: `Joseph.Sessions.group/1`, whose SQL twin is `group_rank_sql/0`, kept in step (`group_rank/2` reads the same in Elixir), gives Queued, Active (starting or running), Paused (waiting for input, idle or with an `attention`), Finished (completed, failed or cancelled) and Archived, each newest first, cut into pages across the whole list in SQL.
+Every group is open but Archived.
+A group's header (`h3#tasks-group-<group>` with the button `#tasks-group-<group>-toggle`, `aria-expanded`, `aria-controls="tasks"` and the count `#tasks-group-<group>-count`) is a stream item, and the whole of it is the button (`toggle_group`, which patches).
+The state is the `collapsed` assign, a set of groups, and lives in the address alone: `collapsed=paused+finished` names groups closed that are open by default and `expanded=archived` names Archived opened, so the default address is clean (`collapsed_groups/1`, `group_query/2`; a name that is no group is ignored).
+A closed group's tasks are not read (`list_filter/1` passes `groups:` of the open ones), and its header, with the count from `Sessions.group_counts/1`, is placed by `with_headings/2` on the page the tasks before it end on (`closed_page/3`).
+`pager_tones/1` and the pages count only the open groups' tasks.
+A `status_changed` event reads the page again, since the task may have moved.
+
+### Task motion
+
+What a live change adds to the list grows in and what it takes out shrinks away (the `TaskMotion` hook, `assets/js/task_motion.js`, a thin hook over `ListMotion` in `assets/js/list_motion.js`, tested in Chromium by `assets/test/task_motion_dom.test.mjs`; `run.sh motion` in `dev/screenshots` records it): the hook compares the list with the one it saw last, animates new items with the Web Animations API, and puts a copy of each item that left back where it was (`data-ghost`, inert and `aria-hidden`, its ids removed) to shrink and be removed, so LiveView's own removal is never held back; a card whose `data-group` changed does both.
+The server sets `data-motion="on"` on `#tasks` for a live change and for a group opened or closed, and `off` for the first load, another page or a search (`load_tasks/2`); reduced motion moves nothing.
+LiveView takes a stream's items out and puts them back on every reset, which drops the focus, so the hook gives it back to the element that had it.
+A group opened or closed no longer scrolls the list to its top (`tasks:page`); a new page or a search still does.
+A new task reloads the first page and leaves any other as it is, with a line that offers the new ones.
+
+### The task filter and the cards' buttons
+
+A click on a task card filters the conversation to Joseph's messages whose `tasks` holds it (`?task=<id>` in the address, patch navigation; an unknown or archived ID is dropped).
+The user's own messages are hidden while filtered, and so are Joseph's reactions on them; new messages about other things are counted on the clear control (`#conversation-filter-clear`), and sending leaves the filter on.
+The card's own link to the session page is `#<card id>-session`.
+Below it, a finished task's card has `#<card id>-archive` and an archived one's `#<card id>-unarchive` (`Joseph.Sessions.unarchive/2`, back to the status the last archive left; within the grace period nothing but runtime files is gone, after it what the clean-up removed stays removed; `Joseph.Tasks.unarchive_task/3` wraps it, but no MCP tool calls it yet), and an archived card's `#<card id>-files` says until when its files are kept.
+The handler puts the card right itself, pushes `tasks:acted` for the focus (`assets/js/app.js`, with the neighbours noted by `joseph:card-action` at the click), says what it did in `#tasks-action-status`, ignores the opposite button on the same card for `:card_action_bounce_ms` (a second; 0 in tests) and words refusals with `archive_failure/2`.
+`Joseph.Sessions`' call sends a message again when the process stopped `:normal` without answering it, as an archived session's does with a call queued behind the archive.
+
+### The phone's header, menu and tasks button
+
+Below the `sm` width the header (`Layouts.app/1`) holds only the menu button (`#nav-menu`), the Joseph icon (`#nav-home`, icon only, `aria-label` "Joseph, back to conversation", `aria-current` on the main page; the menu keeps its Home link too, for completeness and the current-page mark), the server's meters (labels dropped and bars shrunk below 21rem), the widgets button (`#widgets-toggle`, which shows at every width and has no item in the menu), the usage button and the page's own `actions` (the dashboard's tasks button), and the rest is in the menu: `app_menu/1`, a `focus_wrap` drawer (`#app-menu`, a modal dialog) that slides in from the left over a scrim, outside the header's glass.
+It links to every page that needs nothing in its address (Home and LiveDashboard as Server status, with items that open the Schedules, Workspaces, Memory, History and Settings overlays; `test/joseph_web/live/app_menu_test.exs` checks this against the router), marks the page passed as `page` to `Layouts.app/1` with `aria-current`, and opens and closes in the browser with `JS` commands (the `AppMenu` hook in `assets/js/app_menu.js` closes it when the window grows to `sm`; the scrims take no touch gestures and `html:has(...[data-open])` stops the page scrolling behind them): the focus goes to its close button and back to the menu button, and Esc runs its `data-close` only while it has `data-open`.
+On a phone the button that opens the tasks panel has a dot (`#tasks-state`, `.tasks-dot` in `app.css`) for `Joseph.Tasks.summary/0`: pending (a task needs the user, or is queued or starting), running (pulsing) or done, in the colours of the status chips; the count of tasks that need the user takes its place while there is one, and the button's `aria-label` gives the counts in words.
+`ScrollBottom` starts afresh at the end when the list's `data-filter` changes, and on a phone the `joseph:task-filtered` event closes the tasks panel and moves the focus to the conversation.
+
+### Search and the address
+
+The magnifying glass in the list's header searches the tasks (`search=` in the address; the `:search` option of `list_sessions/1`, with `:id` to ask whether one task is in a filtered list): the name, the repository, the branch and a named workspace's name, every word somewhere, in the database, with the waiting tasks filtered too.
+The `TaskSearch` hook opens and closes the box in the browser, so it takes the focus inside the tap, and tells the server.
+The page, the groups, `search` and `task` are in the address together: `tasks_path/4` makes every link that changes one of them and keeps the others, which `test/joseph_web/live/dashboard_together_test.exs` checks.
+
+## Permission requests on screen
+
+Permission requests on screen: `JosephWeb.PermissionView` (pure) turns a request's `tool_name` and `tool_input` into rows (`:code`, `:patch`, `:diff`, `:text`, `:path`, `:link`, `:list`, `:meta`), and `JosephWeb.PermissionComponents.input/1` draws them, folding text over 360 characters or 8 lines in a `<details>`.
+The dialog (`permission/1`), the session log's `event_detail` and the push notification's body (`Notifier.permission_body/2`, masked) all use it.
+Known layouts: Bash and Codex's shell names (a command that is an argument list is joined; Claude's `timeout` is milliseconds), `apply_patch`, Edit (a line diff by `List.myers_difference/2`, long unchanged runs folded), MultiEdit, TodoWrite, and MCP names `mcp__<server>__<tool>`.
+Anything else goes through the generic layout: keys ordered by `@first`, values by shape, a string holding JSON (even encoded twice) read first, nested maps flattened as `A › b`, and only what lies deeper than three levels printed as JSON.
+Copilot's `tool_input` is `message`, optional `target` and optional `command`; its `tool_name` is a sentence (`title?`).
+The real requests on the live server were all Bash, so other tools' shapes are Claude Code's documented inputs.
+`test/joseph_web/permission_view_test.exs` holds the shapes.
+Before and after pictures are not part of the repository.
+
+## Themes and liquid glass
+
+### Colours, surfaces and the accent
+
+The app follows the device's light or dark setting, with no switch of its own.
+The colours are Catppuccin Latte and Mocha, set as the two daisyUI themes in `assets/css/app.css`; the terminal is Mocha in both.
+The look is liquid glass: `assets/css/glass.css` (imported after Tailwind, in Tailwind's layers) holds the tokens and the surfaces (`glass`, `glass-bar`, `glass-card`, `glass-solid`, `glass-btn`, `glass-field`, `glass-input`, `glass-strip`, `glass-chip`, `glass-sheet`, `glass-menu`, `glass-smoked`, `glass-warm`), and `@theme inline` in `app.css` makes utilities from the tokens (`text-ink`, `text-ink-muted`, `text-ink-faint`, `bg-well`, `bg-fill`, `bg-solid`, `border-rim`). daisyUI's own `glass` class is excluded.
+The accent is lavender: `--glass-accent` is the flat colour (focus rings, links, daisyUI's `primary`), and `glass-accent-fill` (also on `glass-btn-primary` and a chosen reaction) is lit glass in a diagonal gradient from `--glass-accent-from` to `--glass-accent-to`, which less transparency and more contrast make a solid fill (`--glass-accent-image: none`).
+The page-load bar in `assets/js/app.js`, the image viewer's focus outlines and the terminal's copy-ready dot on the session page repeat the accent by hand.
+Text on glass uses the inks, never `text-base-content/NN`, which falls below 4.5 to 1 on the picture.
+The picture is `priv/static/images/backdrop.svg`.
+The page header (`Layouts.app`) floats as a rounded bar; in Chromium its rim refracts through an SVG filter that the `GlassRefract` hook (`assets/js/glass.js`) draws and names in `--app-bar-lens` on `<html>`.
+
+### Lists under floating bars: the underlay and the frost
+
+On the dashboard the conversation and the tasks scroll the whole height of the page under what floats over them (`.under`, `.under-top`, `.under-scroll`, `.under-bottom` in `app.css`): the `Underlay` hook (`assets/js/underlay.js`) writes each floating stack's height to a custom property on `<html>` and sends `joseph:underlay`, which `ScrollBottom` takes to stay at the end.
+Each blurred surface costs the browser a pass over what is behind it, so messages and the cards in the phone's task sheet are `glass-solid`, with no blur.
+Behind each floating stack is one sheet of frost (`.under-top::before`, `.under-bottom::before`) that runs from the edge of the screen to the far edge of the last bar, with no fade, so the gaps between the bars are blurred too and the open part of the list between the stacks never is.
+Where it meets the open part a mask gives it the outline of the edge bar (the last bar of an upper stack, the first of a lower one), rounded corners and all, with no blur beside that bar; the `Underlay` hook writes the bar's height and radius as `<property>-edge` and `<property>-edge-radius`, and until it has the sheet is a plain rectangle.
+
+### The Working line
+
+The "Working" line (`#coordinator-busy`, `data-underlay-float`, `.under-float`) floats just above the lower stack on its own small blur, out of the sheet; the list is padded for it.
+It is drawn whenever Joseph runs, with `data-shown` saying whether it shows, and fades in and out in CSS; the hook writes its room apart as `<property>-float` (none while `data-shown="false"`), and the list's padding slides to it through the registered property `--under-float-room`, with the messages' timings (`--motion-*` in `app.css`, the same as `ENTER_MS`, `LEAVE_MS` and their easings in `list_motion.js`; `assets/test/motion_tokens.test.mjs` checks they agree).
+`ScrollBottom` follows the list's own running transitions as well as its items', so a list at its end stays there while the room slides.
+Nothing slides for two frames after a stack is first measured (`underlay-settling` on `<html>`) or with reduced motion.
+`assets/test/busy_line_dom.test.mjs` checks it in Chromium with the real `app.css`.
+
+### Scrims, the task sheet and safe areas
+
+The scrim behind the phone's task sheet (`.glass-scrim`) blurs and does not darken; a modal `dialog.glass-sheet` keeps a light dimming, and with less transparency or more contrast, where nothing blurs, both dim.
+The phone's task sheet has no panel of its own: its glass is taken off at every width (`#tasks-panel.glass` in `app.css`), so the cards lie on the scrim's blur, and only with less transparency, more contrast or no `backdrop-filter`, where the scrim does not blur, does it keep a solid fill.
+The sheet only blurs, with no tint or saturation, so it leaves an empty backdrop as it was; the bars in a stack carry the tint and do not blur again.
+The bars and the frost blur lightly (`--glass-blur-bar`) and the bars have a clearer tint (`--glass-tint-bar`), so text that scrolls under shows as soft lines.
+That tint was checked at 4.5 to 1 for ink and muted ink against a user's message in the accent, and a bar draws faint ink as muted.
+The page runs under an iPhone's status bar (`viewport-fit=cover`, `black-translucent`) and under the Android app's bars, and keeps clear of them with `env(safe-area-inset-*)`.
+
+## The on-screen keyboard
+
+The on-screen keyboard: an iPhone draws it over the page and neither `dvh` nor the viewport meta tag follows it, so `assets/js/viewport.js` (`watchViewport`) measures what is left.
+While a keyboard is open it puts the class `keyboard-open` on `<html>` with `--viewport-height`, `--keyboard-inset` and `--viewport-offset-top`, and `assets/css/app.css` uses them: a page that fills the screen (`.app-fill`, the dashboard) takes that height and is scrolled back to the top, and any other page keeps scrolling, with its header on the visible part and the field in focus brought above the keyboard.
+The keyboard is open when a field that takes typing has the focus and the visual viewport is more than 120px shorter than the full height, which is the largest of `window.innerHeight`, the root's `clientHeight` and, on a touch screen, the tallest visual viewport seen at that width.
+Events arrive late or not at all on an iPhone, so the script looks again for a second or so after each change of focus.
+The decision is the pure function `step/2`, tested in `assets/test/viewport.test.mjs` with the numbers each browser gives; `mix test` runs those through `test/joseph_web/assets_test.exs` when node is installed.
+None of it has a test on a real iPhone, so check there after changing it.
+
+## The screen wake lock
+
+The screen wake lock: `assets/js/wake_lock.js` (`keepAwake`, called once from `app.js`, so on every page) asks the browser to keep the screen awake while Joseph is open, with the Screen Wake Lock API, and asks again each time the page is shown, since the browser drops the lock when the page is hidden.
+Everything fails quietly.
+`assets/test/wake_lock.test.mjs` tests it.

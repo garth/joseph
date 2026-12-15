@@ -1,0 +1,57 @@
+# Login, notifications, health and builds
+
+Login and devices, Web Push and presence, the health check and metrics, the README screenshots and Nix.
+
+These are build notes for people and agents changing the code: what each part does, why it is the way it is, and what to check when it changes. Each sentence is on a line of its own, so that a change shows as one line in a diff. The moduledocs are the first reference for a single module, and the [design spec](../design-spec.md) says what the design is and why.
+
+## Health, LiveDashboard and metrics: `JosephWeb.Health`
+
+`JosephWeb.Health`: a plug in the endpoint, ahead of the request log, the session and the router.
+`GET /health` answers 200 when the database answers `SELECT 1` and 503 when it does not, with no login and no log line.
+LiveDashboard is at `/dashboard/live` in every environment, in the `:require_device` pipeline with `on_mount` `{JosephWeb.Auth, :device_only}` (which checks the device and tracks no presence, so it holds no notifications back), with `allow_destructive_actions` and the request logger off.
+Its OS Data page needs `:os_mon`, which is in `extra_applications` and configured in `config/config.exs` (`memsup_system_only`), and its Ecto Stats page runs the fixed queries of `ecto_sqlite3_extras` on `Joseph.Repo` (`ecto_repos:` in the router).
+`Joseph.ServerStatus` samples the host's CPU (`:cpu_sup.util/0`, which measures from the same process's previous call, so the first reading is thrown away) and memory every five seconds (`config :joseph, :server_status, interval:`, `nil` in tests), keeps the sample in ETS for `current/0` and broadcasts it; a reading that fails is `nil`, shown as a dash.
+`JosephWeb.ServerStatusComponent` shows it in the header at every width, fed like `JosephWeb.NextScheduleComponent` by an `on_mount` in the `:device` live_session, and links to the OS Data page; the settings overlay ends with a link to `/dashboard/live`.
+`Joseph.Metrics.measure/0`, run by the poller in `JosephWeb.Telemetry`, emits session counts by status, queued inputs and process mailbox lengths, and skips the database part on a passing database error, since the poller drops a measurement that raises.
+The session and terminal processes set `Logger.metadata(session_id: ...)` in `init/1`, and the formatter prints it.
+`priv/static/favicon.ico` holds 16, 32 and 48 pixel renderings of `icons/icon.svg`, so redraw it too when that changes.
+
+## Login and devices: `Joseph.Auth`
+
+`Joseph.Auth`: one user, logged-in browsers as devices.
+`joseph login` (a request on the Unix socket with no session token) makes a one-time, five-minute login and shows it as a QR code, an address and a short code.
+The code is typed into the login page, which is how an installed app logs in, since a phone keeps its cookies apart from the browser's.
+The optional password is set in the settings overlay (`JosephWeb.SettingsComponent`), stored as a PBKDF2 hash, and guesses are slowed by `Joseph.Auth.Throttle`, a GenServer that hands out a ticket before each password or code is checked and counts it as wrong until the check succeeds, so guesses sent in parallel cannot get past the limit.
+Waits are timed on the monotonic clock inside the throttle, and the count and the tickets in flight are copied to `:persistent_term`, so a crash of the throttle keeps both; a ticket it does not hold changes nothing.
+A throttle that does not answer in time refuses the try unchecked (`{:error, :unavailable}`, "Try again shortly" from `JosephWeb.Auth.held_off_message/2`), and the caller gives back the ticket it chose.
+A pasted link skips the throttle only when the whole input is one link with a 43-character token, and the settings overlay's check of the current password goes through it (`Joseph.Auth.check_password/1`).
+A device that logged in by link may change the password freely; one that logged in by password must give it again.
+Events record the device's ID as `device`.
+The session cookie's options are worked out when the server runs (`JosephWeb.Endpoint.session_options/0`, used by the endpoint's `session/2` plug, which `JosephWeb.EditorProxy` calls too): `secure` when the endpoint's URL is HTTPS (`secure_cookie?/0`).
+A session's cookie is only sent again when the session changes, so `JosephWeb.Auth.secure_cookie/2`, in the `:browser` pipeline alone, marks the session of a logged-in browser once (`"secure"`) to have it sent again.
+The name stays `_joseph_key`; a `__Host-` name would log every device out.
+`test/joseph_web/secure_cookie_test.exs` changes the endpoint's URL with `config_change/2`.
+
+## Notifications and presence: `Joseph.Push`
+
+`Joseph.Push`: Web Push written by hand on `:crypto` and Req (`Joseph.Push.Message`), with the VAPID key pair kept in the database.
+`Joseph.Push.Notifier` sends a notification when Joseph says something to the user and when a permission request opens.
+A message's body is masked with `Joseph.Secrets` and then cut to 300 characters, and one that cannot be checked within two seconds goes out as "New message from Joseph"; a permission request's task name and tool name are masked too.
+`JosephWeb.Presence` tracks each open page by device, view, whether it is on screen (the `Visibility` hook) and when it was last touched (the `Activity` hook, `assets/js/activity.js`, which reports at most every 25 seconds while the page is used).
+While any page is in use (on screen and touched within `config :joseph, :idle_window`, two minutes, `JOSEPH_IDLE_WINDOW`) the notifier sends nothing and holds the notification; when the last page in use stops counting it sends one catch-up for the messages no page in use showed and the permission requests still open.
+When the user is away, a device that already has the news on screen is skipped.
+`priv/static/sw.js` and `manifest.webmanifest` make the app installable.
+The manifest is linked by its plain address, because a fingerprinted one is not served.
+The icon is a coat of many colours, drawn in `priv/static/icons/icon.svg` (with `icon-maskable.svg` and `badge.svg`); the PNG files beside them are renderings of those, so redraw them when an SVG changes.
+Browsers only allow push over HTTPS or on localhost.
+
+## The README's screenshots
+
+The README's screenshots: `dev/screenshots/run.sh` retakes them from an isolated development server filled with made-up data, and `dev/screenshots/README.md` says how.
+Retake them after a change to the pages they show.
+
+## Nix
+
+Nix: `flake.nix`, `nix/package.nix` (the release) and `nix/module.nix` (`services.joseph`).
+After changing dependencies, update the `hash` in `nix/package.nix`.
+The flake only sees files git knows about.
