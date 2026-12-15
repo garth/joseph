@@ -147,6 +147,14 @@ Everything goes to `MOTION_OUT` (by default `motion/` in the run's
 temporary folder, so set `SCREENSHOTS_KEEP=1` or a `MOTION_OUT` of your own)
 and nothing to `docs/screenshots/`.
 
+`run.sh scroll-end` checks that the conversation ends at its very end after
+new messages, on a desktop and a phone: a short and a tall message from
+Joseph, Markdown with a code block, a picture that loads 700 ms late, two
+messages sent together and one the user sends. After each it prints how far
+the list is from its end, which must be 0, and it fails when any is not.
+It records `scroll-end-desktop.webm` and `scroll-end-phone.webm` into
+`MOTION_OUT`, as `run.sh motion` does (`scroll_end.mjs`).
+
 Two more names take pictures for a check by eye after a change, and neither
 set is in the README: `run.sh headers` photographs the phone header alone at
 280, 320, 360 and 430 pixels wide, and at 320 with the text one and a half
