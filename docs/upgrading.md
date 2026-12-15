@@ -4,6 +4,12 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History** page and the **Settings** page are overlays now, opened from the header.
 
+## 15 December 2026: Claude Code sessions compact at about 200k tokens
+
+- The NixOS module has a new option, `services.joseph.claude.autoCompactWindow`, `233000` by default. It sets `CLAUDE_CODE_AUTO_COMPACT_WINDOW` for the service and for its tmux server, so Claude Code sessions compact at about 200000 tokens. Claude Code 2.1.331 had them running to 967000 on Opus 5.5 and Haiku 5.5.
+- Rebuild and switch. Tasks started afterwards get the window; running tasks and Joseph's current session keep theirs until they restart.
+- To keep Claude Code's own choice, set `services.joseph.claude.autoCompactWindow = null;`. A `CLAUDE_CODE_AUTO_COMPACT_WINDOW` in `services.joseph.environment` still wins over the option, so an existing line there keeps working and can be dropped if its value is the one you want. See [Compaction of Claude Code sessions](configuration.md#compaction-of-claude-code-sessions).
+
 ## 15 December 2026: the conversation is drawn a hundred messages at a time
 
 PR #204.

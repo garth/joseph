@@ -27,6 +27,7 @@ The options of `services.joseph`. [Install on NixOS](setup.md#install-on-nixos) 
 | `secretKeyBaseFile` | `null` | A file with the key that signs browser sessions and agents' tokens. When unset, a key is made on first start and kept in `/var/lib/joseph`. |
 | `pushContact` | `null` | A `mailto:` or `https:` address sent with notifications, so a push service can reach whoever runs the server. Some services refuse a made-up one. |
 | `extraPackages` | `[ ]` | Packages added to the `PATH` of the server and its agents. |
+| `claude.autoCompactWindow` | `233000` | The auto-compact window in tokens for Claude Code sessions, passed as `CLAUDE_CODE_AUTO_COMPACT_WINDOW`. Claude Code compacts 33000 tokens below the window (20000 kept for the reply, a 13000 margin), so 233000 compacts at about 200000. Claude Code 2.1.331 sends no window for Opus 5.5 and Haiku 5.5, so without this they use the whole 1M window and compact at 967000. The least Claude Code accepts is 100000. The variable overrides `autoCompactWindow` in any settings file, `/autocompact` and `--autocompact`. `null` sets nothing. See [Compaction of Claude Code sessions](#compaction-of-claude-code-sessions). |
 | `codex.enable` | `true` | Offer OpenAI's Codex CLI as the harness `codex` when it is found. `false` never offers it. See [Codex](harnesses.md#codex). |
 | `codex.package` | `null` | The Codex package, added to the `PATH` and run as the harness's command. Unset, `codex` is looked for on the `PATH`. |
 | `codex.models`, `codex.efforts` | `[ ]` | The models and effort levels a Codex session may ask for. Empty, they come from Codex's own catalogue for the account it is logged in with. |
@@ -113,6 +114,22 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_COPILOT_BLOCK_FORCE_PUSH` | `0` or `false` lets Copilot workers force push. Refused by default. |
 
 Without the module, a location left unset is in a folder named `joseph` (`joseph-dev` when the server runs from a checkout). The scratch areas, worktrees, files, uploads and vault are `scratch`, `workspaces`, `files`, `uploads` and `vault` in that folder under `$XDG_DATA_HOME` (`~/.local/share` when unset). The config folder is that folder under `$XDG_CONFIG_HOME` (`~/.config`). The runtime files (`sessions`) and the socket (`mcp.sock`) are in that folder under `$XDG_RUNTIME_DIR`, or under the system's temporary directory when that is unset.
+
+### Compaction of Claude Code sessions
+
+The module sets `CLAUDE_CODE_AUTO_COMPACT_WINDOW` in the service's environment, and the server's tmux server is given the same value each time the service starts (an `ExecStartPost` runs `tmux set-environment -g`), because agents take their environment from tmux, which outlives the service. Joseph's own session and every task started after the switch get it. Sessions already running keep the window they started with.
+
+A `CLAUDE_CODE_AUTO_COMPACT_WINDOW` in `services.joseph.environment` wins over the option. With `claude.autoCompactWindow = null` and no such entry the module sets nothing and removes the variable from the tmux server at the next start, so Claude Code decides.
+
+Outside the module (a release or checkout you run yourself) the server does not set the variable. Export it before starting the server, or the tmux server, if you want it.
+
+To check the threshold in force, run a short session with a debug log and look for `effectiveWindow`, which is the window less 20000 (213000 with the default):
+
+```sh
+cd "$(mktemp -d)"
+claude -p --model haiku --debug-file debug.log "Reply with just: ok"
+grep effectiveWindow debug.log
+```
 
 ### What agents get of the environment
 
