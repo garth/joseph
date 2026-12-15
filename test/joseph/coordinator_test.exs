@@ -586,8 +586,10 @@ defmodule Joseph.CoordinatorTest do
   test "only Joseph can notify the user, and has no worker tools" do
     {:ok, coordinator} = Coordinator.ensure_started()
 
-    assert {:ok, %{event: %{type: "user_notified", payload: %{"message" => "Done."}}}} =
-             Tools.call(coordinator, "notify_user", %{"message" => "Done."})
+    assert {:ok, %{seq: seq}} = Tools.call(coordinator, "notify_user", %{"message" => "Done."})
+
+    assert %{type: "user_notified", payload: %{"message" => "Done."}} =
+             Enum.find(Sessions.list_events(coordinator.id), &(&1.seq == seq))
 
     names = coordinator |> Tools.list() |> Enum.map(& &1.name)
     assert "notify_user" in names

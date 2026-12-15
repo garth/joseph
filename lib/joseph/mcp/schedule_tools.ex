@@ -1,7 +1,7 @@
 defmodule Joseph.MCP.ScheduleTools do
   @moduledoc """
   Joseph's tools for schedules: `create_schedule`,
-  `list_schedules`, `pause_schedule` and `delete_schedule`.
+  `list_schedules`, `get_schedule`, `pause_schedule` and `delete_schedule`.
   `Joseph.MCP.Tools` lists them with the others and passes their calls
   here.
 
@@ -214,14 +214,26 @@ defmodule Joseph.MCP.ScheduleTools do
           "date and time where the user is, as their browser's time zone has it: use " <>
           "it whenever you need today's date or the time, since you have no clock. " <>
           "A schedule's workspace gives its lane when it names one. model and effort " <>
-          "are what its tasks are started with, and null means the configured " <>
-          "default. A schedule whose problem is not null cannot start its tasks as " <>
+          "are what its tasks are started with, and null or left out means the " <>
+          "configured default. A schedule with a problem cannot start its tasks as " <>
           "things stand, because the git mode of its repository does not allow its " <>
           "lane or its harness is not configured or does not take its model or effort: " <>
           "each firing fails " <>
           "until the schedule, the mode or the harness is changed. " <>
-          "problems lists schedule files that are not in use and why.",
+          "problems lists schedule files that are not in use and why. " <>
+          "Each schedule gives only the start of its prompt, as prompt_preview, with " <>
+          "prompt_chars its full length, and leaves out the fields that are null; " <>
+          "get_schedule gives one schedule with its whole prompt and every field.",
       inputSchema: %{type: "object", properties: %{}}
+    },
+    %{
+      name: "get_schedule",
+      roles: [:coordinator],
+      description:
+        "Get one schedule in full, with its whole prompt and everything list_schedules " <>
+          "gives for it. Read it before you send a schedule again with replace true, " <>
+          "so that you can keep what should stay.",
+      inputSchema: %{type: "object", properties: %{id: @string}, required: ["id"]}
     },
     %{
       name: "pause_schedule",
@@ -270,7 +282,7 @@ defmodule Joseph.MCP.ScheduleTools do
 
       {:ok,
        %{
-         schedule: describe(entry(schedule, now), zone),
+         schedule: describe(entry(schedule, now), zone, :preview),
          time_zone_source: source(source),
          now: Zone.describe(now, zone)
        }}
@@ -286,7 +298,7 @@ defmodule Joseph.MCP.ScheduleTools do
        now: Zone.describe(now, zone),
        user_time_zone: zone,
        user_time_zone_source: source(source),
-       schedules: Enum.map(Schedules.overview(now), &describe(&1, zone)),
+       schedules: Enum.map(Schedules.overview(now), &describe(&1, zone, :listed)),
        problems: Secrets.masked_strings(Schedules.problems())
      }}
   end
@@ -299,10 +311,20 @@ defmodule Joseph.MCP.ScheduleTools do
         now = DateTime.utc_now()
         Scheduler.plan(now)
         {zone, _source} = Zone.of_user(caller)
-        {:ok, %{schedule: describe(entry(schedule, now), zone)}}
+        {:ok, %{schedule: describe(entry(schedule, now), zone, :preview)}}
 
       error ->
         refuse(error, args["id"])
+    end
+  end
+
+  def run(%Session{} = caller, "get_schedule", args) do
+    now = DateTime.utc_now()
+    {zone, _source} = Zone.of_user(caller)
+
+    case Enum.find(Schedules.overview(now), &(&1.schedule.id == args["id"])) do
+      nil -> {:error, "no schedule is called #{args["id"]}"}
+      entry -> {:ok, %{now: Zone.describe(now, zone), schedule: describe(entry, zone, :full)}}
     end
   end
 
@@ -490,8 +512,10 @@ defmodule Joseph.MCP.ScheduleTools do
   # A schedule that names times on the clock is described in its own
   # zone. One that does not has no zone, and its instants are said in the
   # user's. Its prompt is masked: an earlier conversation may have written
-  # it, and nothing refuses a secret in a schedule's file.
-  defp describe(%{schedule: %Schedule{} = schedule} = entry, user_zone) do
+  # it, and nothing refuses a secret in a schedule's file. Only
+  # get_schedule gives the whole prompt; the other tools give its start,
+  # since a list of every prompt in full fills Joseph's context.
+  defp describe(%{schedule: %Schedule{} = schedule} = entry, user_zone, prompt) do
     {trigger, zone} = trigger_and_zone(schedule)
     said_in = zone || user_zone
 
@@ -508,14 +532,39 @@ defmodule Joseph.MCP.ScheduleTools do
       missed: schedule.missed,
       report: schedule.report,
       paused: schedule.paused,
-      prompt: Secrets.masked_strings(schedule.prompt),
       next_run: entry.next_run_at && Zone.describe(entry.next_run_at, said_in),
       last_run: entry.last_run_at && Zone.describe(entry.last_run_at, said_in),
       last_outcome: entry.last_outcome,
       problem: entry[:problem]
     }
     |> Map.merge(trigger)
+    |> Map.merge(prompt(Secrets.masked_strings(schedule.prompt), prompt))
+    |> without_nulls(prompt)
   end
+
+  # list_schedules leaves out the fields that are null, which say nothing
+  # in a list of many schedules. One schedule is given whole.
+  defp without_nulls(described, :listed),
+    do: Map.reject(described, fn {_key, value} -> is_nil(value) end)
+
+  defp without_nulls(described, _mode), do: described
+
+  @preview 120
+
+  defp prompt(text, :full), do: %{prompt: text}
+
+  defp prompt(text, mode) when mode in [:preview, :listed] and is_binary(text) do
+    flat = text |> String.split() |> Enum.join(" ")
+
+    preview =
+      if String.length(flat) > @preview,
+        do: String.slice(flat, 0, @preview) <> "…",
+        else: flat
+
+    %{prompt_preview: preview, prompt_chars: String.length(text)}
+  end
+
+  defp prompt(_text, _mode), do: %{prompt_preview: nil, prompt_chars: 0}
 
   defp trigger_and_zone(%Schedule{trigger: {:cron, cron}, tz: zone}), do: {%{when: cron}, zone}
 

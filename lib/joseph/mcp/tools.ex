@@ -62,6 +62,8 @@ defmodule Joseph.MCP.Tools do
           "already working in that workspace, and the result's input.state says how far " <>
           "it has got, as for send_to_task) or ask (nothing was done; ask the user what " <>
           "they want). " <>
+          "The result's task is a short summary (id, name, status, and the workspace " <>
+          "and pull request where there are any); get_task gives the whole record. " <>
           "For work on a repository, the workspace's lane says whether the task works " <>
           "on a branch of its own or directly on the default branch; the repository's " <>
           "git mode decides what is allowed. " <>
@@ -169,8 +171,11 @@ defmodule Joseph.MCP.Tools do
       name: "list_tasks",
       roles: [:coordinator, :ops],
       description:
-        "List tasks, oldest first. Archived tasks are left out unless asked for. Each " <>
-          "task gives its harness, and the model and effort it was launched with, where " <>
+        "List tasks, oldest first. Archived tasks are left out unless asked for. By " <>
+          "default each task gives only its id, name, status, attention, pr_url and " <>
+          "last_activity_at; with full true it gives the whole record that get_task " <>
+          "gives, described here. Ask for full only when you need more than that. Each " <>
+          "full record gives its harness, and the model and effort it was launched with, where " <>
           "default means the harness chose. model_in_use and effort_in_use are what the " <>
           "harness last reported, and are null until it has. pr_url is the task's pull " <>
           "request, or null when it has none. last_activity_at is when the task last " <>
@@ -195,7 +200,12 @@ defmodule Joseph.MCP.Tools do
         type: "object",
         properties: %{
           status: %{type: "string", enum: Session.statuses()},
-          include_archived: %{type: "boolean"}
+          include_archived: %{type: "boolean"},
+          full: %{
+            type: "boolean",
+            description:
+              "Give each task's whole record in place of the short summary. Defaults to false."
+          }
         }
       }
     },
@@ -303,7 +313,8 @@ defmodule Joseph.MCP.Tools do
           "message is kept: a task cannot complete without being shown it, and if the " <>
           "task fails or is cancelled first you get an input_undelivered report that " <>
           "names it. A call with the same idempotency_key sends nothing more and " <>
-          "returns the message's present state. To send files the user attached, give " <>
+          "returns the message's present state. The result does not repeat the body. " <>
+          "To send files the user attached, give " <>
           "their ids in attachments and say in the body what each file is for.",
       inputSchema: %{
         type: "object",
@@ -319,7 +330,9 @@ defmodule Joseph.MCP.Tools do
     %{
       name: "cancel_task",
       roles: [:coordinator, :ops],
-      description: "Cancel a task and any messages it has not taken yet.",
+      description:
+        "Cancel a task and any messages it has not taken yet. The result is a short " <>
+          "summary of the task; get_task gives the rest.",
       inputSchema: %{
         type: "object",
         properties: %{task_id: @string, reason: @string, idempotency_key: @key},
@@ -333,7 +346,7 @@ defmodule Joseph.MCP.Tools do
         "Archive a completed, failed or cancelled task. Its agent stops at once. Its " <>
           "scratch area or worktree is kept for some days (the user sets how many) and " <>
           "then removed, or sooner if the disk runs low. A named workspace and the " <>
-          "task's files area are kept.",
+          "task's files area are kept. The result is a short summary of the task.",
       inputSchema: %{
         type: "object",
         properties: %{task_id: @string, idempotency_key: @key},
@@ -346,9 +359,10 @@ defmodule Joseph.MCP.Tools do
       description:
         "Say something to the user. This is the only way they read what you write: " <>
           "answers, questions and summaries all go through it. For a simple closed " <>
-          "question, give reactions and the user can answer with one tap. The result's " <>
-          "event.seq is the message's number, which a reaction from the user names " <>
-          "as message_id.",
+          "question, give reactions and the user can answer with one tap. The result " <>
+          "is short: seq is the message's number, which a reaction or a reply from the " <>
+          "user names as message_id, and topics are the topics it was filed under, as " <>
+          "they are stored.",
       inputSchema: %{
         type: "object",
         properties: %{
@@ -870,11 +884,13 @@ defmodule Joseph.MCP.Tools do
   end
 
   defp run(_caller, "list_tasks", args) do
-    {:ok,
-     Tasks.list_tasks(
-       status: args["status"],
-       include_archived: args["include_archived"] == true
-     )}
+    tasks =
+      Tasks.list_tasks(
+        status: args["status"],
+        include_archived: args["include_archived"] == true
+      )
+
+    {:ok, {:tasks, tasks, args["full"] == true}}
   end
 
   # Like a task's log, a task is read by Joseph's session in use and by
@@ -1111,10 +1127,17 @@ defmodule Joseph.MCP.Tools do
      }}
   end
 
-  defp result({:ok, %Session{} = task}), do: {:ok, %{task: task(task)}}
+  defp result({:ok, %Session{} = task}), do: {:ok, %{task: summary(task)}}
 
+  # A task that is busy and turned the work back (ask) says what it runs
+  # with, which Joseph has to tell the user.
   defp result({:ok, %{task: %Session{} = task, decision: decision, rule: rule} = delegated}) do
-    result = %{task: task(task), decision: decision, rule: rule}
+    summary =
+      if decision == "ask",
+        do: Map.merge(summary(task), launched_with(task)),
+        else: summary(task)
+
+    result = %{task: summary, decision: decision, rule: rule}
 
     case delegated do
       %{input: %Input{} = input} -> {:ok, Map.put(result, :input, echoed(input))}
@@ -1130,6 +1153,12 @@ defmodule Joseph.MCP.Tools do
   # the agent was given), so it is masked like the rest of the history.
   defp result({:ok, %Event{type: "reacted_to_user"} = event}),
     do: {:ok, %{event: %{event(event) | payload: Secrets.masked_strings(event.payload)}}}
+
+  # Joseph wrote the message a moment ago, so it is not given back: only
+  # its number, which a reaction or a reply names, and the topics it was
+  # filed under, as they are stored.
+  defp result({:ok, %Event{type: "user_notified"} = event}),
+    do: {:ok, %{seq: event.seq, topics: event.payload["topics"] || []}}
 
   defp result({:ok, %Event{} = event}), do: {:ok, %{event: event(event)}}
 
@@ -1193,12 +1222,52 @@ defmodule Joseph.MCP.Tools do
     {:ok, Map.merge(result, extra)}
   end
 
-  defp result({:ok, tasks}) when is_list(tasks), do: {:ok, %{tasks: Enum.map(tasks, &task/1)}}
+  defp result({:ok, {:tasks, tasks, true}}), do: {:ok, %{tasks: Enum.map(tasks, &task/1)}}
+
+  defp result({:ok, {:tasks, tasks, false}}),
+    do: {:ok, %{tasks: Enum.map(tasks, &listed/1)}}
+
   defp result({:error, reason}), do: {:error, message(reason)}
 
   # A task as the tools give it, every string masked: its name is
   # Joseph's own words, and its branch and path are made from them.
   defp task(%Session{} = s), do: s |> task_fields() |> Secrets.masked_strings()
+
+  # A task as list_tasks gives it by default: enough to see what is going
+  # on, with get_task (or list_tasks with full) for the rest.
+  defp listed(%Session{} = s) do
+    s
+    |> Map.take([:id, :name, :status, :attention, :pr_url])
+    |> Map.put(:last_activity_at, Tasks.last_activity_at(s))
+    |> Secrets.masked_strings()
+  end
+
+  # A task as start_task, cancel_task, archive_task and complete_task give
+  # it back: who it is and where it works, and no more. A field with
+  # nothing in it is left out.
+  defp summary(%Session{} = s) do
+    %{
+      id: s.id,
+      name: s.name,
+      status: s.status,
+      pr_url: s.pr_url,
+      workspace: s.workspace_id |> Workspaces.get() |> short_workspace()
+    }
+    |> Map.reject(fn {_key, value} -> is_nil(value) end)
+    |> Secrets.masked_strings()
+  end
+
+  defp launched_with(%Session{} = s),
+    do: %{harness: s.harness, model: s.model || "default", effort: s.effort || "default"}
+
+  defp short_workspace(nil), do: nil
+
+  defp short_workspace(%Workspace{} = w) do
+    w
+    |> Map.take([:type, :repo, :branch, :vault_path])
+    |> Map.merge(if w.type == "repo", do: %{lane: w.lane || "branch"}, else: %{})
+    |> Map.reject(fn {_key, value} -> is_nil(value) end)
+  end
 
   defp task_fields(%Session{} = s) do
     s
@@ -1317,14 +1386,13 @@ defmodule Joseph.MCP.Tools do
 
   defp input(%Input{} = i), do: Map.take(i, [:seq, :state, :sender, :body, :idempotency_key])
 
-  # An input as start_task and send_to_task give it back, its body masked:
-  # a call with the idempotency key of an earlier input (which get_task
-  # lists) is given that input, which may have been sent in a conversation
-  # before this one. The body of a new input is what Joseph just wrote.
-  defp echoed(%Input{} = i), do: i |> input() |> Map.update!(:body, &masked_body/1)
-
-  defp masked_body(body) when is_binary(body), do: Secrets.masked(body)
-  defp masked_body(body), do: body
+  # An input as start_task and send_to_task give it back, without its
+  # body, which the caller has just written: its number and state. A call
+  # with the idempotency key of an earlier input is given that input,
+  # which may have been sent in a conversation before this one, so what
+  # is left is masked all the same.
+  defp echoed(%Input{} = i),
+    do: i |> input() |> Map.delete(:body) |> Secrets.masked_strings()
 
   defp message(:not_found), do: "no such task"
 

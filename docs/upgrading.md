@@ -43,6 +43,13 @@ Joseph's built-in instructions now carry rules that keep a plan from running out
 - Workspaces can have a dictation glossary of their own (`dictation/workspaces/<name>.md` in the vault), and terms are harvested from a workspace's README, CLAUDE.md and AGENTS.md. See [Workspace terms](dictation.md#workspace-terms). No step is needed.
 - A short note shows when the correction pass fell back, and each pass sends telemetry. No step is needed.
 
+## 15 December 2026: Joseph's tools give shorter answers
+
+- Joseph's most used tools give back less, so its context fills more slowly and each of its turns uses less of the plan: `notify_user` gives the message's number and topics only, `start_task`, `cancel_task` and `archive_task` a short summary of the task, and `list_tasks` a short line for each task unless Joseph asks for `full`. `list_schedules` gives the start of each prompt, and the new `get_schedule` gives one schedule whole (see [Short results](design-spec.md#mcp-interface)).
+- Reports from tasks reach Joseph as JSON on one line, without the fields that are empty.
+- Nothing to do. A conversation that was open before the update has the old instructions until it is reset, and it copes, since every answer still names what it gives; reset it to give Joseph the new instructions.
+- The web app and the Android app read none of this and are unchanged.
+
 ## 15 December 2026: the conversation is drawn a hundred messages at a time
 
 PR #204.

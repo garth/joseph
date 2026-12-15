@@ -618,7 +618,9 @@ defmodule Joseph.GitModesTest do
                })
 
       assert "entry.txt" in remote_files(context)
-      assert [%{"pr_url" => nil} = payload] = reports(coordinator, "task_completed")
+      # A report leaves out a field with nothing in it.
+      assert [payload] = reports(coordinator, "task_completed")
+      refute Map.has_key?(payload, "pr_url")
       refute Map.has_key?(payload, "work_at_risk")
       assert events(task, "completion_refused") == []
     end

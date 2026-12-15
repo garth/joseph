@@ -299,8 +299,11 @@ defmodule Joseph.WorkspacesTest do
                  "workspace" => %{"type" => "repo", "repo" => "app", "branch" => "two"}
                })
 
-      assert %{type: "repo", repo: "app", branch: "two", path: path, removed_at: nil} =
-               task.workspace
+      assert %{type: "repo", repo: "app", branch: "two", lane: "branch"} = task.workspace
+      refute Map.has_key?(task.workspace, :path)
+
+      assert {:ok, %{task: %{workspace: %{path: path, removed_at: nil}}}} =
+               Tools.call(coordinator, "get_task", %{"task_id" => task.id})
 
       assert File.dir?(path)
 
