@@ -36,12 +36,12 @@ defmodule Joseph.Dictation.Checker do
     lines =
       candidates
       |> Enum.with_index(1)
-      |> Enum.map_join("\n", fn {c, i} -> ~s(#{i}. "#{c.from}" -> "#{c.to}") end)
+      |> Enum.map_join("\n", fn {c, i} -> ~s(#{i}. #{quoted(c.from)} -> #{quoted(c.to)}) end)
 
     user =
-      "Glossary: #{Enum.join(glossary, ", ")}\n" <>
-        "Recent conversation: #{Enum.map_join(recent, " / ", &~s("#{&1}"))}\n" <>
-        "Transcript: #{transcript}\nCandidates:\n#{lines}"
+      "Glossary: #{Enum.map_join(glossary, ", ", &quoted/1)}\n" <>
+        "Recent conversation: #{Enum.map_join(recent, " / ", &quoted/1)}\n" <>
+        "Transcript: #{quoted(transcript)}\nCandidates:\n#{lines}"
 
     count = length(candidates)
 
@@ -70,6 +70,20 @@ defmodule Joseph.Dictation.Checker do
       {:error, reason} when is_atom(reason) -> {:error, reason}
       _ -> {:error, :bad_answer}
     end
+  end
+
+  # `text` in double quotes, with the quotes and backslashes inside it
+  # escaped and line breaks made spaces, so that a word cannot end the
+  # quotation and pass for an instruction.
+  defp quoted(text) do
+    escaped =
+      text
+      |> to_string()
+      |> String.replace("\\", "\\\\")
+      |> String.replace("\"", "\\\"")
+      |> String.replace(~r/\R/u, " ")
+
+    ~s("#{escaped}")
   end
 
   defp complete_or_retry(body) do

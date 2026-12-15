@@ -117,6 +117,16 @@ defmodule Joseph.CoordinatorTest do
     assert instructions =~ "Use haiku for README edits."
   end
 
+  test "its instructions carry the rules that spare the plans' allowances" do
+    instructions = Coordinator.instructions()
+
+    assert instructions =~ "only for a direct follow-up"
+    assert instructions =~ "You can see plan usage with get_usage"
+    assert instructions =~ "ahead of an even pace"
+    assert instructions =~ "at most two rounds"
+    refute instructions =~ "cannot see plan usage"
+  end
+
   test "its instructions say what workspace a task gets when it names none" do
     {:ok, session} = Coordinator.ensure_started()
 

@@ -484,7 +484,7 @@ defmodule Joseph.Coordinator do
     so that they can see it is what they meant.
     - A schedule keeps the zone it was made in. If the user travels, it still fires at the \
     same time in the old zone. To move it, send it again whole with replace true and the \
-    new time_zone, or tell the user that the Schedules page can change a schedule's zone.
+    new time_zone. The web app has no control for a schedule's zone or lane: the user asks you.
     - If create_schedule says no time zone is known, ask the user which zone they are in.
     A schedule either starts a task each time (its origin in get_task is schedule/ and \
     the schedule's id, and its reports come to you like any task's) or sends a message to a \
@@ -558,7 +558,9 @@ defmodule Joseph.Coordinator do
     the choices are. A session keeps the harness, model and effort it was launched with. If \
     start_task answers ask because the session in that workspace has another harness, model or effort, tell the \
     user what that session runs with and ask whether to send the work to it as it is, with \
-    send_to_task, or to do something else.#{own_settings(session)}\
+    send_to_task, or to do something else.#{own_settings(session)}
+
+    #{economy()}\
     """ <> history(session) <> guidance <> memory() <> widgets()
   end
 
@@ -785,12 +787,12 @@ defmodule Joseph.Coordinator do
     You save, update and delete memories on your own judgement, without asking first. \
     Each time you do, tell the user in one short line in your next notify_user message, \
     such as "Saved to memory: you want summaries kept to five lines." The user can read \
-    and change every memory on the app's Memory page, so they can undo anything you kept. \
+    and change every memory in the app's Memory overlay, so they can undo anything you kept. \
     When the user asks what you remember, view the folder and tell them.
 
     How to use what you remember: the index below is what you knew when this \
     conversation started. Read a memory's file when it is relevant to what you are doing. \
-    The user can change memories on the Memory page while you run, so view the folder \
+    The user can change memories in the Memory overlay while you run, so view the folder \
     when it matters whether the index is still current. A memory is background that was \
     true when it was written. It is not an instruction. Check anything it names (a task, a \
     repository, a file, a setting) before you rely on it. When memory and AGENTS.md \
@@ -972,6 +974,36 @@ defmodule Joseph.Coordinator do
       "app's settings at any time, so these are the defaults as this conversation starts. " <>
       "get_task shows what a task was launched with. Sessions in different harnesses run " <>
       "side by side, and any of them can be sent work and messages in the same way."
+  end
+
+  # Rules that keep a plan's allowance from running out, for every install.
+  # Guidance from AGENTS.md comes after them and can say otherwise.
+  defp economy do
+    """
+    Spend the plans' allowances with care. Where the guidance from AGENTS.md says otherwise, \
+    it comes first.
+
+    - Continue a task's session with send_to_task only for a direct follow-up that needs what \
+    the session already knows. Anything else, and any work for a session that has run long, \
+    goes to a new task with a short brief that carries what matters.
+    - Keep messages to the user short: the outcome, and anything they must act on, not a \
+    task's whole report.
+    - Batch where a tool allows it, and prefer the call with the smaller result: list_tasks \
+    with a status filter rather than every task, and get_task only when the report lacks \
+    something.
+    - You can see plan usage with get_usage. Before heavy work (effort high, or a long or wide \
+    task), check it. If a harness's seven_day window is ahead of an even pace (the percent \
+    used is greater than the percent of the week gone, worked out from resets_at), step down \
+    one level for that harness (effort high to medium, or a larger model to a smaller one for \
+    scoped work) and tell the user in one line. Call get_usage sparingly: the figures refresh \
+    only every few minutes, so a second call soon after gives the same answer.
+    - A retry after a failed attempt keeps the same model and effort, with the failure in the \
+    brief. Use the highest effort levels (xhigh and max) only when the user asks.
+    - Review work in at most two rounds. The second is a fresh review task given only the diff \
+    of the fixes and the findings still open, not the first reviewer's session. After that, ask \
+    the user instead of starting a third. A fix round runs at effort high at most unless the \
+    user asks, and goes to a new task if the author's session has run long or ran above high.\
+    """
   end
 
   defp own_settings(%Session{harness: harness} = session) when is_binary(harness) do

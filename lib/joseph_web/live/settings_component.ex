@@ -23,13 +23,13 @@ defmodule JosephWeb.SettingsComponent do
   `on_mount/4`, in the `:device` live_session, hands it the device the
   page belongs to and opens it when the address has `settings=1`, which
   is where the old page's address, `/settings`, leads
-  (`JosephWeb.SettingsController`). The sections are `content/1`; a new
+  (`JosephWeb.RetiredPageController`). The sections are `content/1`; a new
   one goes there.
   """
 
   use JosephWeb, :live_component
 
-  import JosephWeb.OverlayComponents, only: [overlay: 1, root_attrs: 2]
+  import JosephWeb.OverlayComponents, only: [overlay: 1, root_attrs: 2, say: 3]
 
   alias Joseph.Auth
   alias Joseph.Harness
@@ -37,6 +37,7 @@ defmodule JosephWeb.SettingsComponent do
   alias Joseph.Preferences
   alias Joseph.Push
   alias Joseph.Sessions
+  alias JosephWeb.OverlayFeed
 
   @id "settings-menu"
 
@@ -54,22 +55,21 @@ defmodule JosephWeb.SettingsComponent do
         current_device: socket.assigns[:current_device],
         open: params["settings"] in ["1", "open", "true"]
       )
-
-      # A component hears no broadcast itself, so the page passes on what
-      # the Android apps' connections say (`Joseph.Phone`).
-      Phone.subscribe()
-      {:cont, attach_hook(socket, :settings_phone, :handle_info, &phone_changed/2)}
-    else
-      {:cont, socket}
     end
-  end
 
-  defp phone_changed({:phone_changed, _device_id}, socket) do
-    send_update(__MODULE__, id: @id, phone_changed: true)
-    {:halt, socket}
+    # A component hears no broadcast itself, so the page passes on what
+    # the Android apps' connections say (`Joseph.Phone`).
+    {:cont,
+     OverlayFeed.attach(socket, :settings_phone,
+       topic: Phone.topic(),
+       component: __MODULE__,
+       id: @id,
+       match: fn
+         {:phone_changed, _device_id} -> {:ok, :phone}
+         _other -> :skip
+       end
+     )}
   end
-
-  defp phone_changed(_message, socket), do: {:cont, socket}
 
   @doc """
   The address that opens the overlay over the dashboard, keeping the
@@ -102,7 +102,7 @@ defmodule JosephWeb.SettingsComponent do
 
   @impl true
   def update(assigns, socket) do
-    socket = assign(socket, Map.drop(assigns, [:open, :phone_changed]))
+    socket = assign(socket, Map.drop(assigns, [:open, :changed]))
 
     socket =
       if assigns[:open] == true and not socket.assigns.open,
@@ -112,7 +112,7 @@ defmodule JosephWeb.SettingsComponent do
     # An app connected or disconnected, or was enrolled or forgotten
     # (`on_mount/4` passes the broadcast on).
     socket =
-      if assigns[:phone_changed] && socket.assigns.open,
+      if :phone in (assigns[:changed] || []) and socket.assigns.open,
         do: load_phones(socket),
         else: socket
 
@@ -155,9 +155,6 @@ defmodule JosephWeb.SettingsComponent do
 
   defp close(socket), do: assign(socket, open: false, status: nil)
 
-  # What an action did, shown in the overlay's header.
-  defp say(socket, kind, text), do: assign(socket, :status, {kind, text})
-
   @impl true
   def render(assigns) do
     ~H"""
@@ -170,21 +167,9 @@ defmodule JosephWeb.SettingsComponent do
         icon="hero-cog-6-tooth"
         close_label="Close settings"
         panel_class="settings-panel"
+        status={@status}
       >
         <:summary>Agents, tasks, memory, the password and this device</:summary>
-        <:head>
-          <p
-            id="settings-status"
-            role="status"
-            data-tone={match?({:error, _}, @status) && "error"}
-            class={[
-              "mt-2 text-xs empty:hidden",
-              if(match?({:error, _}, @status), do: "text-error", else: "text-ink-muted")
-            ]}
-          >
-            {@status && elem(@status, 1)}
-          </p>
-        </:head>
         <%!-- The sections, one after another (.settings-panel in app.css
         spaces them). Their events go to this component (phx-target). --%>
         <section id="agents" class="glass-solid settings-card p-5">
@@ -280,9 +265,17 @@ defmodule JosephWeb.SettingsComponent do
           <p class="mt-1 text-sm text-ink-muted">
             Joseph keeps what it learns about you and your repositories as files in the vault,
             and tasks on a repository see what it knows about that repository.
-            <.link navigate={~p"/memory"} id="memory-page" class="text-primary underline">
-              The Memory page
-            </.link>
+            <button
+              type="button"
+              id="memory-page"
+              phx-click={
+                JS.push("close", target: @myself)
+                |> JS.push("open", target: "#" <> JosephWeb.MemoryComponent.id())
+              }
+              class="text-primary underline"
+            >
+              The Memory overlay
+            </button>
             shows what it has kept. Turning memory off hides it from Joseph and from tasks and
             keeps the files. It applies to tasks at once, and to Joseph from its next start.
           </p>

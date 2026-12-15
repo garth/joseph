@@ -23,10 +23,28 @@ defmodule JosephWeb.OverlayComponents do
   closes, or, on a phone, where that button is hidden and the menu opened
   the overlay, to the menu button.
 
+  An overlay with a detail view (one memory out of the list, say) gives
+  `back` while it shows one. The header then has a back button
+  (`<name>-back`) before the title, which sends `back` to the component,
+  and Esc sends `back` too (`root_attrs/3`). The `OverlayBack` hook on
+  that button (`assets/js/overlay.js`) puts the detail view on the stack
+  of what is open (`assets/js/viewers.js`) above the overlay, so the
+  Android app's Back and a phone browser's back gesture go from the
+  detail view to the list, and only then close the overlay. Going back
+  puts the focus on the row the detail view was opened from
+  (`back_focus`). The overlays do not write their state to the address,
+  so the browser's own Back button on a desktop leaves the page as
+  before.
+
+  What an action did is said in a status line in the fixed header
+  (`<name>-status`), since a component's flash never reaches the page.
+  The component keeps it in a `:status` assign, set with `say/3`, and
+  passes it to `overlay/1` as `status`.
+
   Every id is the overlay's `name` and a suffix: `<name>-toggle`,
   `<name>-portal`, `<name>-layer`, `<name>-scrim`, `<name>-panel`,
-  `<name>-head`, `<name>-title`, `<name>-summary`, `<name>-close` and
-  `<name>-body`.
+  `<name>-head`, `<name>-back`, `<name>-title`, `<name>-summary`,
+  `<name>-status`, `<name>-close` and `<name>-body`.
   """
 
   use Phoenix.Component
@@ -37,14 +55,30 @@ defmodule JosephWeb.OverlayComponents do
 
   @doc """
   The attributes of the component's root: Esc sends `close` to `target`
-  while the overlay is open, and nothing listens while it is closed.
+  while the overlay is open, or `back` while it shows a detail view, and
+  nothing listens while it is closed.
+
+  `back` is the back button's label, as given to `overlay/1`, or nil
+  while no detail view is shown. Both Esc and the button send it as
+  `from`, so that the component can ignore a second `back` sent from the
+  same step: on a touch screen with a keyboard, Esc also reaches the
+  button through the browser's CloseWatcher (`viewers.js`).
   """
-  def root_attrs(open, target) do
-    %{
-      "phx-window-keydown" => open && JS.push("close", target: target),
-      "phx-key" => open && "Escape"
-    }
+  def root_attrs(open, target, back \\ nil) do
+    push =
+      if back,
+        do: JS.push("back", value: %{from: back}, target: target),
+        else: JS.push("close", target: target)
+
+    %{"phx-window-keydown" => open && push, "phx-key" => open && "Escape"}
   end
+
+  @doc """
+  Puts what an action did in the component's `:status`, for the status
+  line `overlay/1` draws: `kind` is `:info` or `:error`.
+  """
+  def say(socket, kind, text) when kind in [:info, :error],
+    do: Phoenix.Component.assign(socket, :status, {kind, text})
 
   @doc """
   The attributes of a header button drawn outside `overlay/1`: it says
@@ -77,6 +111,22 @@ defmodule JosephWeb.OverlayComponents do
   attr :anchor, :string,
     default: nil,
     doc: "the id of the header's button the focus goes back to, `<name>-toggle` by default"
+
+  attr :back, :string,
+    default: nil,
+    doc:
+      "while a detail view is shown, the back button's label (\"Back to the list\"); " <>
+        "nil shows no back button"
+
+  attr :back_focus, :string,
+    default: nil,
+    doc: "the id of what gets the focus after going back, such as the row that was opened"
+
+  attr :status, :any,
+    default: :none,
+    doc:
+      "what an action did, `{:info | :error, text}` or nil, set with say/3; " <>
+        "leave it out for an overlay with no status line"
 
   slot :summary, required: true, doc: "the line under the title, which describes the dialog"
   slot :tools, doc: "the overlay's own buttons, before the close button"
@@ -124,7 +174,24 @@ defmodule JosephWeb.OverlayComponents do
           <header id={"#{@name}-head"} class="widgets-head">
             <div class="widgets-grip" aria-hidden="true"></div>
             <div class="flex items-center gap-3">
-              <span class="grid size-10 shrink-0 place-items-center rounded-xl bg-fill">
+              <button
+                :if={@back}
+                type="button"
+                id={"#{@name}-back"}
+                aria-label={@back}
+                title={@back}
+                phx-hook="OverlayBack"
+                data-panel={"#{@name}-panel"}
+                data-return={@back_focus}
+                phx-click={JS.push("back", value: %{from: @back}, target: @target)}
+                class="glass-btn glass-btn-quiet glass-btn-icon -ml-1 shrink-0"
+              >
+                <.icon name="hero-arrow-left" class="size-5" />
+              </button>
+              <span
+                :if={!@back}
+                class="grid size-10 shrink-0 place-items-center rounded-xl bg-fill"
+              >
                 <.icon name={@icon} class="size-5" />
               </span>
               <div class="min-w-0 flex-1">
@@ -151,6 +218,23 @@ defmodule JosephWeb.OverlayComponents do
                 <.icon name="hero-x-mark" class="size-5" />
               </button>
             </div>
+            <p
+              :if={@status != :none}
+              id={"#{@name}-status"}
+              role="status"
+              data-tone={match?({:error, _}, @status) && "error"}
+              class={
+                [
+                  # Whitespace is left in an empty line, so :empty would not
+                  # match; the margin comes only with something to say.
+                  "text-xs",
+                  @status && "mt-2",
+                  if(match?({:error, _}, @status), do: "text-error", else: "text-ink-muted")
+                ]
+              }
+            >
+              {status_text(@status)}
+            </p>
             {render_slot(@head)}
           </header>
 
@@ -162,4 +246,7 @@ defmodule JosephWeb.OverlayComponents do
     </.portal>
     """
   end
+
+  defp status_text({_kind, text}), do: text
+  defp status_text(_none), do: nil
 end

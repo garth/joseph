@@ -609,6 +609,21 @@ defmodule Joseph.Sessions do
   end
 
   @doc """
+  The newest `count` events of `session_id` whose type is one of `types`,
+  oldest first. The type is filtered in the query, so that other events do
+  not take the room of the ones wanted.
+  """
+  def recent_events_of(session_id, types, count) when is_list(types) do
+    Repo.all(
+      from e in Event,
+        where: e.session_id == ^session_id and e.type in ^types,
+        order_by: [desc: e.seq],
+        limit: ^count
+    )
+    |> Enum.reverse()
+  end
+
+  @doc """
   The latest `progress` event of each of the sessions `session_ids` that
   has one, as a map from session ID to event, read in one query.
   """

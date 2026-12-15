@@ -62,4 +62,15 @@ defmodule JosephWeb.ConnCase do
 
     {conn, device}
   end
+
+  @doc """
+  The address of a page that is not the dashboard and needs nothing set
+  up beyond Joseph's conversation: that conversation's page in History.
+  For a test that needs some page other than `/`, now that Memory and
+  Schedules are overlays. It starts Joseph's session if it is not running.
+  """
+  def other_page do
+    {:ok, session} = Joseph.Coordinator.ensure_started()
+    "/history/#{Joseph.Sessions.get_session(session.id).conversation}"
+  end
 end
