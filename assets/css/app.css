@@ -2067,3 +2067,9 @@ a.overlay-row:focus-visible { outline: 2px solid var(--glass-accent); outline-of
 }
 /* It takes the focus too, which the mark shows already. */
 #messages > [tabindex="-1"]:focus, #history-messages > [tabindex="-1"]:focus { outline: none; }
+
+/* The warning origin_check.js shows when the server refuses the page's
+   origin: at the top, clear of a phone's status bar. */
+.origin-warning {
+  top: calc(env(safe-area-inset-top) + 0.75rem);
+}

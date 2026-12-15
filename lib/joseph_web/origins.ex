@@ -47,6 +47,28 @@ defmodule JosephWeb.Origins do
   def allowed?(_origin), do: false
 
   @doc """
+  The origins as a browser writes `location.origin`, separated by spaces,
+  for the page to compare with its own (`assets/js/origin_check.js`): a
+  page opened at any other address loads and then cannot connect, and it
+  says so. `nil` when the endpoint's sockets are not held to `allowed?/1`
+  (`check_origin` is not this module's), as in development, where they
+  take any origin.
+  """
+  def for_page(check_origin \\ JosephWeb.Endpoint.config(:check_origin)) do
+    if check_origin == {__MODULE__, :allowed?, []} do
+      list() |> Enum.map(&written/1) |> Enum.join(" ")
+    end
+  end
+
+  defp written({scheme, host, port}) do
+    host = if String.contains?(host, ":"), do: "[#{host}]", else: host
+
+    if port == URI.default_port(scheme),
+      do: "#{scheme}://#{host}",
+      else: "#{scheme}://#{host}:#{port}"
+  end
+
+  @doc """
   The origins, each as `{scheme, host, port}`. `listed` is what is
   configured unless given: `config :joseph, :origins`, or failing that the
   endpoint's own `check_origin` when it is a list. An endpoint with

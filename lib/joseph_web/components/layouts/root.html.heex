@@ -8,6 +8,13 @@
     them with env(safe-area-inset-*) (app.css). --%>
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="csrf-token" content={get_csrf_token()} />
+    <%!-- The origins the sockets take. A page opened at another address
+    cannot connect, and origin_check.js then says so. --%>
+    <meta
+      :if={origins = JosephWeb.Origins.for_page()}
+      name="joseph-origins"
+      content={origins}
+    />
     <.live_title default="Joseph" suffix=" · Joseph">
       {assigns[:page_title]}
     </.live_title>
