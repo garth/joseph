@@ -174,6 +174,7 @@ On a phone the header holds only the menu button and the Joseph icon on the left
 - Other apps can share files and text to Joseph. They land in the message box of the conversation, or of the session page if that is the page showing, and are sent when you send the message.
 - A file the server offers as a download is saved to the phone's Downloads.
 - When the server cannot be reached, the app says so and offers to try again.
+- Back closes whatever is open over the page before it goes back a page: a picture or document on show, an overlay from the header (workspaces, history, memory, schedules, widgets, plan usage), the menu or the list of topics, the one opened last first.
 - The microphone button in the message box works, once the server has [dictation](dictation.md) turned on. Android asks the first time whether Joseph may record audio, and the app lets only the server's own pages use the microphone.
 - The page fills the whole screen. The conversation and the task list scroll under the clear status bar and navigation bar, and the header and the message box stay clear of them. This needs Android System WebView 136 or later, which an up-to-date phone has; with an older one the app keeps the page below the status bar and above the navigation bar. An app built before 11 December 2026 keeps the page clear of the bars, so build and install it again to get this.
 
@@ -195,7 +196,7 @@ The app is built for one server. The settings below are given with `-P` on the c
 
 | Setting | What it is |
 | --- | --- |
-| `joseph.url` | The address the phone reaches the server at, for example `https://joseph.example`. Required. |
+| `joseph.url` | The address the phone reaches the server at, for example `https://joseph.example`. Required. It must be one of the origins the server accepts (see [When the page cannot connect](#when-the-page-cannot-connect)). |
 | `joseph.ca` | The certificate of a private CA, as a PEM file, when the server's certificate comes from one. Leave it out for a certificate from a public CA. Give the certificate only, never the CA's key. |
 | `joseph.keystore` | A keystore to sign a release build with. |
 | `joseph.keystore.password`, `joseph.key.alias`, `joseph.key.password` | The keystore's password, and the key's name and password. |
@@ -215,6 +216,12 @@ adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 Open the app. It shows the login page. Run `joseph login` on the server and type the short code into the page, as for an installed web app: the app keeps its own cookies, so a link opened in the phone's browser does not log it in. The password works too, if one is set.
 
 The app is then listed under **Settings** as "Joseph app on Android", and logging it out there logs the app out.
+
+### When the page cannot connect
+
+The server's sockets accept only its own address (`url`, or `http://<host>:<port>`) and those listed in `origins`, each matched exactly: scheme, host and port. A page opened at any other address loads but never connects, so nothing on it works. The server lists the addresses it accepts in every page, and a page opened at another one says so in a box at the top, naming both addresses. In a browser, open the page at the address it names, or add the address you used to `services.joseph.origins` (`JOSEPH_ORIGINS`). In the Android app, the box names the address the app was built for: build it again with `-Pjoseph.url=` set to the address the server names, or add the app's address to `services.joseph.origins`.
+
+A server run from a checkout in development accepts every origin, so it never shows the box.
 
 ### Trying it against a development server
 
@@ -862,7 +869,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `PHX_HOST`, `PORT` | The host name browsers use, and the port. `localhost` and `4000` by default. |
 | `JOSEPH_URL` | The address browsers use, when a proxy in front of the web app handles HTTPS. Login links and the addresses of tasks' files are made from it. When it is an `https` address, the session cookie is set for HTTPS alone (`Secure`), so a browser logs in only over HTTPS, or at `localhost`, which browsers treat as secure. A browser that was logged in before gets its cookie again that way on its next page. |
 | `JOSEPH_LISTEN_ADDRESS` | The address to listen on. `127.0.0.1` by default. |
-| `JOSEPH_ORIGINS` | Further origins allowed to open the app's sockets, separated by commas: `https://joseph.example,http://localhost:4000`. Each is matched exactly, scheme, host and port, and so is the app's own address (`JOSEPH_URL`, or `PHX_HOST` and `PORT`). One written without a scheme or a port takes those of the app's address. A page opened at any other address loads and then cannot connect. |
+| `JOSEPH_ORIGINS` | Further origins allowed to open the app's sockets, separated by commas: `https://joseph.example,http://localhost:4000`. Each is matched exactly, scheme, host and port, and so is the app's own address (`JOSEPH_URL`, or `PHX_HOST` and `PORT`). One written without a scheme or a port takes those of the app's address. A page opened at any other address loads, cannot connect and says so (see [When the page cannot connect](#when-the-page-cannot-connect)). |
 | `SECRET_KEY_BASE` | The key that signs browser sessions and agents' tokens. Required in a release. |
 | `DATABASE_PATH` | The SQLite database file. Required in a release. |
 | `JOSEPH_DEV_DATABASE` | The database of a development server run from a checkout, which reads no `DATABASE_PATH`. `joseph_dev.db` in the checkout by default. |

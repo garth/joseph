@@ -8,14 +8,21 @@
 // page that opened it, say); else to the header's button (data-anchor);
 // else, on a phone, where that button is hidden and the overlay opens
 // from the menu, to the menu button (data-fallback).
+//
+// While it is open, Back in the Android app and the back gesture of a
+// phone's browser close it, through its close button (viewers.js).
+import {layer} from "./viewers.js"
+
 export const OverlayPanel = {
   mounted() {
+    this.release = layer(() => document.getElementById(this.el.dataset.closeButton)?.click())
     const active = document.activeElement
     this.opener = active && active !== document.body && !this.el.contains(active) ? active : null
     document.getElementById(this.el.dataset.title)?.focus({preventScroll: true})
   },
 
   destroyed() {
+    this.release?.()
     const active = document.activeElement
     const lost = !active || active === document.body || !active.isConnected
     if (!lost) return
