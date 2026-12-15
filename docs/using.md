@@ -381,7 +381,7 @@ In each case the run is in the log and on the Schedules page, and the next run c
 
 ## The editor
 
-With `services.joseph.editor.enable = true`, a workspace opens in VS Code in the browser. The workspaces overlay has **Open in VS Code** on each row and a task's page has it beside its workspace, for the task's own folder (worktree, scratch area, named workspace or direct-lane checkout). It is left out for a task with no folder, and once the folder is removed or gone. The link opens a new tab with that folder: the file tree, search, the git view, extensions and a terminal.
+With `services.joseph.editor.enable = true`, a workspace opens in VS Code in the browser. The workspaces overlay has a pencil button on each row, **Open in VS Code**, and a task's page has the link beside its workspace, for the task's own folder (worktree, scratch area, named workspace or direct-lane checkout). It is left out for a task with no folder, and once the folder is removed or gone. The link opens a new tab with that folder: the file tree, search, the git view, extensions and a terminal.
 
 Known limits:
 

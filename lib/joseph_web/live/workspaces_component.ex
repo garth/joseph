@@ -16,6 +16,9 @@ defmodule JosephWeb.WorkspacesComponent do
   a time, with Previous and Next (`#workspace-<id>-pager`) and the range
   on show; the page of each group is kept in `pages`.
 
+  Each row is two lines in a grid (`row/1`), with the VS Code button an
+  icon on the right; `docs/architecture/workspaces.md` describes it.
+
   The button and the overlay are `JosephWeb.OverlayComponents.overlay/1`,
   shared with the history overlay, and open and close as the widgets
   overlay does (`JosephWeb.WidgetsComponent`): a non-modal dialog in a
@@ -456,7 +459,7 @@ defmodule JosephWeb.WorkspacesComponent do
           somewhere to work.
         </p>
 
-        <ul :if={@entries != []} id="workspaces-list" class="space-y-2">
+        <ul :if={@entries != []} id="workspaces-list" class="workspaces-list">
           <.row
             :for={entry <- @sorted}
             entry={entry}
@@ -485,12 +488,17 @@ defmodule JosephWeb.WorkspacesComponent do
   attr :page, :integer, default: 0, doc: "for a group, the page of children on show (from 0)"
   attr :nested, :boolean, default: false, doc: "a child, under its repository or group"
 
-  # One workspace: a row of facts with its size on the right, and for a
-  # repository or the scratch group a disclosure button that shows its
-  # children in a list of their own under it.
+  # One workspace, in a grid of two lines: its name, its kind and its git
+  # facts with its size and the VS Code button on the right, and under
+  # them the disclosure button of a repository or the scratch group, a
+  # repository's sizes in parts, the task that used it and its path, which
+  # wrap onto more lines only when the row is too narrow. A child's kind
+  # and lane, when they are what its group holds anyway, go to screen
+  # readers only. A group's children are in a list of their own under it.
   defp row(assigns) do
     entry = assigns.entry
     group? = entry.children != []
+    git = if entry.mode || entry.branch, do: git_words(entry, assigns.nested), else: ""
 
     assigns =
       assign(assigns,
@@ -499,91 +507,53 @@ defmodule JosephWeb.WorkspacesComponent do
         total: group? && Overview.total(entry, assigns.sizes),
         size: assigns.sizes[entry.path],
         own_measuring: is_binary(entry.path) and MapSet.member?(assigns.measuring, entry.path),
-        archived: match?(%{status: "archived"}, entry.task)
+        archived: match?(%{status: "archived"}, entry.task),
+        git: git,
+        path: entry.path || entry[:root],
+        usual: assigns.nested and entry.kind in [:worktree, :scratch]
       )
 
     ~H"""
     <li id={"workspace-#{@entry.id}"} data-kind={@entry.kind} class="workspaces-item">
       <div
-        class={["workspaces-row", if(@archived, do: "workspaces-row-archived", else: "glass-solid")]}
+        class={[
+          "workspaces-row",
+          @code && "workspaces-row-code",
+          if(@archived, do: "workspaces-row-archived", else: "glass-solid")
+        ]}
         data-archived={@archived}
       >
-        <span class="workspaces-icon" aria-hidden="true">
-          <.icon name={kind_icon(@entry.kind)} class="size-4.5" />
+        <span class="workspaces-icon" aria-hidden="true" title={kind_title(@entry.kind)}>
+          <.icon name={kind_icon(@entry.kind)} class="size-4" />
         </span>
-        <div class="min-w-0 flex-1">
-          <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-            <span
-              id={"workspace-#{@entry.id}-name"}
-              class={[
-                "min-w-0 font-semibold [overflow-wrap:anywhere]",
-                @archived && "text-ink-muted"
-              ]}
-              title={@entry.path}
-            >
-              {@entry.name}
-            </span>
-            <span
-              id={"workspace-#{@entry.id}-type"}
-              class="glass-chip shrink-0"
-              data-tone={kind_tone(@entry.kind)}
-              title={kind_title(@entry.kind)}
-            >
-              {kind_label(@entry.kind)}
-            </span>
-          </div>
-          <p
-            :if={@entry.mode || @entry.branch}
-            id={"workspace-#{@entry.id}-git"}
-            class="mt-0.5 text-xs text-ink-muted"
+        <div class="workspaces-head">
+          <span
+            id={"workspace-#{@entry.id}-name"}
+            class={["workspaces-name", @archived && "text-ink-muted"]}
+            title={@path}
           >
-            {if(@nested, do: nested_git_line(@entry), else: git_line(@entry))}
-          </p>
-          <p
-            :if={@entry.path || @entry[:root]}
-            class="mt-0.5 truncate font-mono text-[0.6875rem] text-ink-faint"
+            {@entry.name}
+          </span>
+          <span
+            :if={@usual}
+            id={"workspace-#{@entry.id}-type"}
+            class="sr-only"
           >
-            {@entry.path || @entry[:root]}
-          </p>
-          <p
-            :if={@group? and @entry.kind == :repo}
-            id={"workspace-#{@entry.id}-sizes"}
-            class="mt-0.5 text-xs text-ink-muted"
+            {kind_label(@entry.kind)}
+          </span>
+          <span
+            :if={!@usual}
+            id={"workspace-#{@entry.id}-type"}
+            class="glass-chip workspaces-chip"
+            data-tone={kind_tone(@entry.kind)}
+            title={kind_title(@entry.kind)}
           >
-            {parts_line(@entry, @total)}
-          </p>
-          <p
-            :if={@entry.task}
-            id={"workspace-#{@entry.id}-task"}
-            class="workspaces-task mt-1.5 text-xs"
-          >
-            <span class="text-ink-muted">{task_word(@entry)}</span>
-            <.link
-              navigate={~p"/sessions/#{@entry.task.id}"}
-              id={"workspace-#{@entry.id}-task-link"}
-              class="font-medium text-primary underline-offset-2 [overflow-wrap:anywhere] hover:underline"
-            >{@entry.task.name || "Untitled task"}</.link>
-            <.status status={@entry.task.status} />
-            <span :if={@entry.tasks > 1} class="text-ink-muted">
-              and {@entry.tasks - 1} earlier
-            </span>
-          </p>
-          <div :if={@code || @group?} class="mt-1.5 flex flex-wrap items-center gap-2">
-            <button
-              :if={@group?}
-              type="button"
-              id={"workspace-#{@entry.id}-toggle"}
-              aria-expanded={to_string(@expanded)}
-              aria-controls={@expanded && "workspace-#{@entry.id}-children"}
-              phx-click={JS.push("expand", value: %{id: @entry.id}, target: @target)}
-              class="glass-btn glass-btn-quiet workspaces-disclosure"
-            >
-              <.icon name="hero-chevron-right" class="workspaces-chevron size-4" />
-              <span>{children_label(@entry)}</span>
-            </button>
-            <.code_link :if={@code} id={"workspace-#{@entry.id}-code"} href={@code} />
-          </div>
+            {kind_label(@entry.kind)}
+          </span>
         </div>
+        <span :if={@git != ""} id={"workspace-#{@entry.id}-git"} class="workspaces-git">
+          {@git}
+        </span>
         <div id={"workspace-#{@entry.id}-size"} class="workspaces-size" aria-live="off">
           <.size_cell :if={!@group?} size={@size} measuring={@own_measuring} />
           <.total_cell
@@ -591,6 +561,46 @@ defmodule JosephWeb.WorkspacesComponent do
             total={@total}
             measuring={Enum.any?(Overview.paths(@entry), &MapSet.member?(@measuring, &1))}
           />
+        </div>
+        <div class="workspaces-meta">
+          <button
+            :if={@group?}
+            type="button"
+            id={"workspace-#{@entry.id}-toggle"}
+            aria-expanded={to_string(@expanded)}
+            aria-controls={@expanded && "workspace-#{@entry.id}-children"}
+            phx-click={JS.push("expand", value: %{id: @entry.id}, target: @target)}
+            class="glass-btn glass-btn-quiet workspaces-disclosure"
+          >
+            <.icon name="hero-chevron-right" class="workspaces-chevron size-3.5" />
+            <span>{children_label(@entry)}</span>
+          </button>
+          <span
+            :if={@group? and @entry.kind == :repo}
+            id={"workspace-#{@entry.id}-sizes"}
+            class="text-ink-muted"
+          >
+            {parts_line(@entry, @total)}
+          </span>
+          <span :if={@entry.task} id={"workspace-#{@entry.id}-task"} class="workspaces-task">
+            <span class={["workspaces-task-word", @nested && "sr-only"]}>{task_word(@entry)}</span>
+            <.link
+              navigate={~p"/sessions/#{@entry.task.id}"}
+              id={"workspace-#{@entry.id}-task-link"}
+              title={@entry.task.name || "Untitled task"}
+              class="workspaces-task-link"
+            >{@entry.task.name || "Untitled task"}</.link>
+            <.status status={@entry.task.status} />
+            <span :if={@entry.tasks > 1} class="shrink-0 text-ink-muted">
+              and {@entry.tasks - 1} earlier
+            </span>
+          </span>
+          <span :if={@path} id={"workspace-#{@entry.id}-path"} class="workspaces-path" title={@path}>
+            <span dir="ltr">{@path}</span>
+          </span>
+        </div>
+        <div :if={@code} class="workspaces-code">
+          <.code_link id={"workspace-#{@entry.id}-code"} href={@code} name={@entry.name} icon_only />
         </div>
       </div>
       <ul
@@ -720,8 +730,9 @@ defmodule JosephWeb.WorkspacesComponent do
     do: "Size on disk of the #{measured} of #{of} folders measured so far"
 
   @doc false
-  # A repository's size in its parts: "checkout 120 MB · worktrees 2.3 GB
-  # (40 of 190 measured)".
+  # A repository's size in its parts: "Checkout 120 MB · worktrees 2.3 GB
+  # (40 of 190 measured)". How many worktrees there are is on the
+  # disclosure button just before it.
   def parts_line(entry, total) do
     count = length(entry.children)
 
@@ -733,18 +744,21 @@ defmodule JosephWeb.WorkspacesComponent do
     worktrees =
       cond do
         total.children == nil ->
-          "#{worktree_count(count)} not measured yet"
+          "#{worktrees_word(count)} not measured yet"
 
         total.children_measured < count ->
-          "#{worktree_count(count)} #{size_label(total.children)} " <>
+          "#{worktrees_word(count)} #{size_label(total.children)} " <>
             "(#{total.children_measured} of #{count} measured)"
 
         true ->
-          "#{worktree_count(count)} #{size_label(total.children)}"
+          "#{worktrees_word(count)} #{size_label(total.children)}"
       end
 
     checkout <> " · " <> worktrees
   end
+
+  defp worktrees_word(1), do: "worktree"
+  defp worktrees_word(_n), do: "worktrees"
 
   defp worktree_count(1), do: "1 worktree"
   defp worktree_count(n), do: "#{n} worktrees"
@@ -872,12 +886,17 @@ defmodule JosephWeb.WorkspacesComponent do
     |> Enum.join(" · ")
   end
 
+  defp git_words(entry, true), do: nested_git_line(entry)
+  defp git_words(entry, false), do: git_line(entry)
+
   @doc false
   # Under its repository, a worktree's line leaves out the repository and
-  # its git mode, which the parent row gives.
+  # its git mode, which the parent row gives, and the branch lane, which
+  # every worktree is on: an old clone's direct lane is still said.
   def nested_git_line(entry) do
     [
-      entry.lane && "#{entry.lane} lane",
+      entry.lane && not (entry.kind == :worktree and entry.lane == "branch") &&
+        "#{entry.lane} lane",
       entry.branch && entry.branch != entry.name && "on #{entry.branch}"
     ]
     |> Enum.filter(& &1)

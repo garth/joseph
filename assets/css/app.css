@@ -1345,40 +1345,140 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
 
 /* The workspaces overlay (JosephWeb.WorkspacesComponent) takes the widgets
    overlay's panel, header, body, scrim and grip, narrower on a wide
-   screen. Each workspace is a row of glass-solid with its icon, its facts
-   and its size on the right. */
+   screen. Each workspace is a row of glass-solid in a grid of two lines:
+   the icon on the left, the name, kind and git facts with the size and
+   the VS Code button on the right, and under them the disclosure button,
+   the sizes in parts, the task and the path, which wrap on a narrow
+   screen. The VS Code button spans both lines, so a finger's 44 pixels
+   fit in a row of two lines without making it taller. */
 @media (width >= 40rem) {
   .widgets-panel.workspaces-panel { width: min(44rem, calc(100vw - var(--app-gutter-left) - var(--app-gutter-right))); }
 }
+.workspaces-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.375rem; }
+/* The git facts follow the name on a wide screen and take a line of their
+   own, as wide as the row, on a phone. */
 .workspaces-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.75rem;
-  padding: 0.75rem 0.875rem;
-  border: 1px solid var(--glass-line);
-  border-radius: var(--glass-radius-m);
-}
-/* The task's name runs on in the line and wraps; the chip stays whole. */
-.workspaces-task > * + * { margin-left: 0.375rem; }
-.workspaces-task .glass-chip { vertical-align: middle; white-space: nowrap; }
-.workspaces-icon {
   display: grid;
-  flex: none;
+  grid-template-columns: auto auto minmax(0, 1fr) auto auto;
+  grid-template-areas: "icon head head size code" "icon git git git code" "icon meta meta meta code";
+  align-items: center;
+  column-gap: 0.625rem;
+  padding: 0.4375rem 0.625rem;
+  border: 1px solid var(--glass-line);
+  border-radius: var(--glass-radius-s);
+}
+@media (width >= 40rem) {
+  .workspaces-row { grid-template-areas: "icon head git size code" "icon meta meta meta code"; }
+}
+/* Without the VS Code button the code column is empty, and its gap
+   stands in for the padding on the right. */
+.workspaces-row:not(.workspaces-row-code) { padding-right: 0; }
+.workspaces-row-code { padding-right: 0.375rem; }
+.workspaces-icon {
+  grid-area: icon;
+  align-self: start;
+  display: grid;
   place-items: center;
-  width: 2rem;
-  height: 2rem;
-  border-radius: 0.625rem;
+  width: 1.75rem;
+  height: 1.75rem;
+  border-radius: 0.5rem;
   background-color: var(--glass-fill);
   color: var(--glass-ink-muted);
 }
-.workspaces-size {
-  flex: none;
-  min-width: 4.5rem;
-  padding-top: 0.125rem;
-  text-align: right;
-  font-size: 0.875rem;
+.workspaces-head {
+  grid-area: head;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 0.5rem;
+  min-width: 0;
+}
+.workspaces-name {
+  min-width: 0;
+  font-size: 0.9375rem;
   font-weight: 600;
+  line-height: 1.375rem;
+  overflow-wrap: anywhere;
+}
+.workspaces-git {
+  grid-area: git;
+  min-width: 0;
+  font-size: 0.75rem;
+  line-height: 1.125rem;
+  color: var(--glass-ink-muted);
+}
+@media (width >= 40rem) { .workspaces-git { align-self: baseline; } }
+/* The chips of a row are a size smaller than elsewhere. */
+.workspaces-row .glass-chip {
+  gap: 0.3rem;
+  padding: 0 0.45rem;
+  font-size: 0.6875rem;
+  line-height: 1.125rem;
+}
+.workspaces-chip { flex: none; align-self: center; }
+.workspaces-size {
+  grid-area: size;
+  align-self: start;
+  min-width: 4rem;
+  text-align: right;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.375rem;
   white-space: nowrap;
+}
+.workspaces-code { grid-area: code; display: flex; }
+.glass-btn.code-link-icon { width: 2rem; min-height: 2rem; color: var(--color-primary); }
+@media (pointer: coarse) { .glass-btn.code-link-icon { width: 2.75rem; min-height: 2.75rem; } }
+.workspaces-meta {
+  grid-area: meta;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 0.75rem;
+  row-gap: 0.125rem;
+  min-width: 0;
+  font-size: 0.75rem;
+  line-height: 1.125rem;
+}
+/* The task's name gives way first, cut short with its whole name in the
+   tooltip; the chip and the "and N earlier" stay whole. */
+.workspaces-task {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-width: 0;
+  max-width: 100%;
+}
+.workspaces-task-link {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--color-primary);
+  text-underline-offset: 2px;
+}
+.workspaces-task-link:hover { text-decoration: underline; }
+@media (pointer: coarse) { .workspaces-task-link { padding-block: 0.1875rem; } }
+.workspaces-task .glass-chip, .workspaces-task-word { flex: none; white-space: nowrap; }
+.workspaces-task-word { color: var(--glass-ink-muted); }
+/* The path takes what is left of the line, and a line of its own when
+   less than 10rem is left. It is cut short at the start, so that the
+   folder's own name stays in view, with the whole path in the tooltip:
+   the box runs right to left and the path inside it left to right. */
+.workspaces-path {
+  flex: 1 1 10rem;
+  direction: rtl;
+  text-align: left;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 0.6875rem;
+  /* Muted: faint mono text this small fell under 4.5 to 1 on the
+     glass. */
+  color: var(--glass-ink-muted);
 }
 /* A repository's worktrees and the scratch group's folders, shown by the
    disclosure button, hang under their parent's row behind a rule. The rows
@@ -1388,34 +1488,35 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
   display: grid;
   /* minmax keeps a long path from widening the column past the panel. */
   grid-template-columns: minmax(0, 1fr);
-  gap: 0.5rem;
-  margin: 0.5rem 0 0 0.75rem;
-  padding-left: 0.625rem;
+  gap: 0.25rem;
+  margin: 0.25rem 0 0 0.5rem;
+  padding-left: 0.5rem;
   border-left: 2px solid var(--glass-line);
 }
-@media (width >= 40rem) { .workspaces-children { margin-left: 1.25rem; padding-left: 0.875rem; } }
+@media (width >= 40rem) { .workspaces-children { margin-left: 0.875rem; padding-left: 0.625rem; } }
 .workspaces-row-archived { border-style: dashed; background: transparent; }
 .glass-btn.workspaces-disclosure {
-  gap: 0.25rem;
-  min-height: 1.75rem;
-  padding: 0.125rem 0.625rem 0.125rem 0.375rem;
+  gap: 0.2rem;
+  min-height: 1.5rem;
+  margin-left: -0.375rem;
+  padding: 0 0.5rem 0 0.25rem;
   font-size: 0.75rem;
 }
 .workspaces-chevron { transition: transform 150ms var(--glass-ease); }
 .workspaces-disclosure[aria-expanded="true"] .workspaces-chevron { transform: rotate(90deg); }
 @media (prefers-reduced-motion: reduce) { .workspaces-chevron { transition: none; } }
-@media (pointer: coarse) { .glass-btn.workspaces-disclosure { min-height: 2.25rem; } }
+@media (pointer: coarse) { .glass-btn.workspaces-disclosure { min-height: 2.75rem; } }
 /* Previous, the range and Next under a group of more than ten. */
 .workspaces-pager {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
-  margin: 0.5rem 0 0 0.75rem;
+  margin: 0.25rem 0 0 0.5rem;
   font-size: 0.75rem;
   color: var(--glass-ink-muted);
 }
-@media (width >= 40rem) { .workspaces-pager { margin-left: 1.25rem; } }
+@media (width >= 40rem) { .workspaces-pager { margin-left: 0.875rem; } }
 .glass-btn.workspaces-page { gap: 0.25rem; min-height: 1.75rem; padding: 0.125rem 0.625rem; font-size: 0.75rem; }
 .glass-btn.workspaces-page[aria-disabled="true"] { opacity: 0.45; cursor: default; }
 @media (pointer: coarse) { .glass-btn.workspaces-page { min-height: 2.75rem; } }
