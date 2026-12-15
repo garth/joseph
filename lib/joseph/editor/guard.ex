@@ -46,8 +46,9 @@ defmodule Joseph.Editor.Guard do
   `config :joseph, :editor, run_file:` (`JOSEPH_EDITOR_RUN_FILE`) names a
   file whose contents differ for each run of the editor. The NixOS module
   has systemd write the unit's invocation ID there as root before each
-  start, in a folder the server's user cannot write to, so nothing that
-  user runs can make an old run look like a new one. Without a run file
+  start, in a folder the server's user cannot write to, so that user
+  cannot forge the run file. It can still delete the hold file and
+  restart the server (see below). Without a run file
   the identity is the socket's device, inode and change time, which a
   process of that user can change (`touch`, or a socket of its own in its
   place), so it then proves less.
