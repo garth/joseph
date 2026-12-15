@@ -6,6 +6,8 @@ The notes are kept as they were written, so an older one can name a page that ha
 
 ## 15 December 2026: the conversation is drawn a hundred messages at a time
 
+PR #204.
+
 - The dashboard draws the latest hundred messages of the conversation, and of a topic or a task when one is in view, and loads the hundred before them as you scroll up or press **Earlier messages** (see [Tell Joseph what to do](using.md#tell-joseph-what-to-do)). A long conversation now opens as fast as a short one.
 - Your browser's find-in-page no longer reaches the whole conversation, only the messages that are loaded. The search in the **History** overlay covers all of it.
 - The scroll bar shows your place in what is loaded, not in the whole conversation.
