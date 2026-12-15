@@ -44,7 +44,7 @@ The options of `services.joseph`. [Install on NixOS](setup.md#install-on-nixos) 
 | `editor.dataDir` | `/var/lib/joseph/editor` | Where the editor keeps its settings and the extensions you install. |
 | `editor.reconnectionGraceTime` | `900` | Seconds the editor keeps a window's extension processes for a browser that went away without closing it. It does not end a terminal. |
 | `editor.extraArgs` | `[ ]` | Further arguments for openvscode-server. |
-| `environment` | `{ }` | Further environment variables. |
+| `environment` | `{ }` | Further environment variables, for the server and for agents. One whose name is the server's own does not reach agents: see [What agents get of the environment](#what-agents-get-of-the-environment). |
 
 The service's `PATH` also takes in the user's own profile, so agents find what the user has installed. Stopping the service leaves agents running in tmux, and the server finds them again when it starts; see [Restarting and updating the service](setup.md#restarting-and-updating-the-service).
 
@@ -109,6 +109,23 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_COPILOT_BLOCK_FORCE_PUSH` | `0` or `false` lets Copilot workers force push. Refused by default. |
 
 Without the module, a location left unset is in a folder named `joseph` (`joseph-dev` when the server runs from a checkout). The scratch areas, worktrees, files, uploads and vault are `scratch`, `workspaces`, `files`, `uploads` and `vault` in that folder under `$XDG_DATA_HOME` (`~/.local/share` when unset). The config folder is that folder under `$XDG_CONFIG_HOME` (`~/.config`). The runtime files (`sessions`) and the socket (`mcp.sock`) are in that folder under `$XDG_RUNTIME_DIR`, or under the system's temporary directory when that is unset.
+
+### What agents get of the environment
+
+An agent's shell does not get the server's own variables. The server takes them out when it starts an agent, and out of the environment of git, `gh` and the other programs it runs.
+
+Taken out:
+
+- every variable whose name begins `JOSEPH_`, `PHX_` or `RELEASE_`, which covers every setting in the table above with such a name and everything the release's start script exports about the release, `RELEASE_COOKIE` included;
+- `SECRET_KEY_BASE`, `DATABASE_PATH`, `PORT`, `POOL_SIZE` and `DNS_CLUSTER_QUERY`;
+- `BINDIR`, `ROOTDIR`, `EMU` and `PROGNAME`, which the release's start script exports for its Erlang runtime;
+- what systemd gives the unit: `INVOCATION_ID`, `JOURNAL_STREAM`, `SYSTEMD_EXEC_PID`, `NOTIFY_SOCKET`, `LISTEN_PID`, `LISTEN_FDS`, `LISTEN_FDNAMES`, `WATCHDOG_PID`, `WATCHDOG_USEC`, `CREDENTIALS_DIRECTORY`, `RUNTIME_DIRECTORY`, `STATE_DIRECTORY`, `CACHE_DIRECTORY`, `LOGS_DIRECTORY`, `CONFIGURATION_DIRECTORY`, `MEMORY_PRESSURE_WATCH`, `MEMORY_PRESSURE_WRITE`, `IO_PRESSURE_WATCH`, `IO_PRESSURE_WRITE`, `FDSTORE`, `PIDFILE`, `MAINPID`, `MANAGERPID`, `SERVICE_RESULT`, `EXIT_CODE`, `EXIT_STATUS`, the `MONITOR_*` five (`MONITOR_SERVICE_RESULT`, `MONITOR_EXIT_CODE`, `MONITOR_EXIT_STATUS`, `MONITOR_INVOCATION_ID`, `MONITOR_UNIT`) and the `TRIGGER_*` four (`TRIGGER_UNIT`, `TRIGGER_PATH`, `TRIGGER_TIMER_REALTIME_USEC`, `TRIGGER_TIMER_MONOTONIC_USEC`).
+
+Given back to each agent by name, with its own values: `JOSEPH_MCP_SOCKET`, `JOSEPH_MCP_TOKEN` and, for a task, `JOSEPH_FILES_DIR` and `JOSEPH_FILES_URL`.
+
+Everything else reaches agents as before: `PATH`, `HOME`, the locale, and whatever you set for tasks, such as `DOCKER_HOST`, a toolchain's variables, `CODEX_HOME`, `COPILOT_HOME`, `CLAUDE_CONFIG_DIR`, `GH_TOKEN` or an API key. So a variable meant for tasks must not have a name that begins `JOSEPH_`, `PHX_` or `RELEASE_`.
+
+This keeps the server's key and settings out of logs and out of a project's own `mix phx.server`, which would otherwise find the live database and port. It is not a wall between tasks and the server: see [What a task can reach](setup.md#what-a-task-can-reach).
 
 ## Delegation policy: AGENTS.md
 

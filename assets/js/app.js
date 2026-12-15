@@ -30,7 +30,7 @@ import {ScrollBottom, ScrollTarget, Composer, ImageViewer, LocalTime, Elapsed, N
 import {TerminalHook} from "./terminal"
 import {Activity} from "./activity"
 import {Attach} from "./attachments"
-import {Notifications, registerServiceWorker} from "./notifications"
+import {Notifications, PushClaim, registerServiceWorker} from "./notifications"
 import {Phone} from "./phone"
 import {watchViewport} from "./viewport"
 import {GlassRefract} from "./glass"
@@ -53,7 +53,7 @@ const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   // A function, so that the time zone is read again at each connection.
   params: () => ({_csrf_token: csrfToken, time_zone: timeZone()}),
-  hooks: {...colocatedHooks, AppMenu, ScrollBottom, ScrollTarget, Composer, ImageViewer, MarkdownViewer, LocalTime, Elapsed, NoteAge, Visibility, Notifications, Phone, ZonePicker, Activity, TaskSearch, Attach, GlassRefract, Underlay, Dictation, UsagePanel, TopicPicker, WidgetsArrange, WidgetsPanel, OverlayPanel, WidgetTabs, WidgetTime, TaskMotion, ReplyLine, Terminal: TerminalHook},
+  hooks: {...colocatedHooks, AppMenu, ScrollBottom, ScrollTarget, Composer, ImageViewer, MarkdownViewer, LocalTime, Elapsed, NoteAge, Visibility, Notifications, PushClaim, Phone, ZonePicker, Activity, TaskSearch, Attach, GlassRefract, Underlay, Dictation, UsagePanel, TopicPicker, WidgetsArrange, WidgetsPanel, OverlayPanel, WidgetTabs, WidgetTime, TaskMotion, ReplyLine, Terminal: TerminalHook},
 })
 
 // Show progress bar on live navigation and form submits
