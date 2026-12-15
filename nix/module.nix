@@ -831,7 +831,7 @@ in
     editor = {
       enable = mkEnableOption ''
         VS Code in the browser for Joseph's workspaces (docs/setup.md,
-        "The editor"). It runs openvscode-server as
+        "Running the editor"). It runs openvscode-server as
         `joseph-editor.service`, as the server's user, on a Unix socket
         that only that user can open, and the web app serves it under
         `/vscode` to logged-in devices. The editor has a terminal, so a
@@ -903,7 +903,8 @@ in
         `JOSEPH_WIDGETS_MAX_SERIES_MB` (1), `JOSEPH_WIDGETS_MAX_WIDGET_MB`
         (8) and `JOSEPH_WIDGETS_MAX_TOTAL_MB` (200), the limits on
         widgets; and `JOSEPH_USAGE` (`0` turns plan usage off) and the
-        `JOSEPH_USAGE_*` timings in minutes. docs/setup.md lists them all.
+        `JOSEPH_USAGE_*` timings in minutes. docs/configuration.md and
+        docs/harnesses.md list them all.
       '';
     };
   };

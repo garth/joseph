@@ -19,7 +19,7 @@ defmodule Joseph.Workspaces.Layout do
   its table) and `Joseph.Sessions.Supervisor`, and nothing else of the
   application: never `Joseph.Sessions.Resumer`. `pending/0` needs the
   repo alone and changes nothing, so it may run beside the server. See
-  "Updating to the version with the worktrees folder" in `docs/setup.md`,
+  the note of 14 December 2026 in `docs/upgrading.md`,
   and `scripts/relocate-workspaces.sh` in the host's configuration
   repository, which does all of this.
 

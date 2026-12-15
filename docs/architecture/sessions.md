@@ -1,0 +1,65 @@
+# Sessions and tasks
+
+Sessions, the event log, the input queue, the crash budget, the reports a session sends upstream, and the task operations workers report through.
+
+These are build notes for people and agents changing the code: what each part does, why it is the way it is, and what to check when it changes. Each sentence is on a line of its own, so that a change shows as one line in a diff. The moduledocs are the first reference for a single module, and the [design spec](../design-spec.md) says what the design is and why.
+
+## Sessions: `Joseph.Sessions`
+
+### The supervision tree and the crash budget
+
+`Joseph.Sessions`: sessions, the event log and the input queue, with one `Joseph.Sessions.Server` per session.
+The session processes live in `Joseph.Sessions.Tree`, a `rest_for_one` supervisor of the registry, `Joseph.Sessions.TaskSupervisor`, `Joseph.Sessions.CrashBudget`, the `DynamicSupervisor` `Joseph.Sessions.Supervisor` and `Joseph.Sessions.Resumer`, so the open sessions are started again whenever that supervisor restarts.
+Every session process is started through the crash budget (`CrashBudget.session_spec/1`) as a `:temporary` child, and when one crashes the budget starts it again itself, after a pause of 1 second and then 5 (`config :joseph, Joseph.Sessions.CrashBudget, backoff:`; a few milliseconds in tests).
+A session whose process crashes 3 times in 60 seconds is not restarted: a task of the budget's marks it `failed` with a `crash_loop` event and reports it upstream as `task_failed`, and every start of the session is refused (`{:error, :crash_loop}`) while that task runs.
+A closed session is never restarted or counted.
+The counts and the mark of the task are in an ETS table that `Joseph.Sessions.Tree` owns, so they outlive a crash of the budget.
+Its moduledoc and the tree's give the restart intensities.
+A test that kills a session process should first wait for it to finish recovering (`:sys.get_state/1`): a process killed while it reads the database takes the test's sandbox connection with it.
+`Joseph.Sessions.Boot` only starts Joseph and backfills the models in use.
+
+### Input, questions and completion
+
+A session whose agent has gone in the middle of a turn fails and tells its parent.
+Input for an agent in the middle of a turn goes in at once where the harness can take it (`interject/2`, state `sent`) and otherwise waits for the end of the turn.
+A task that asked a question (`request_input`) stays `waiting_input` through a restart and through a permission request that closes beside it.
+A session cannot complete with input its agent may not have read: `complete_task` is refused and the refusal hands the input over.
+One that fails or is cancelled with such input sends an `input_undelivered` report upstream.
+
+### Stops without a report, stalls and blocked agents
+
+A worker whose turn ends without `request_input`, `complete_task` or `fail_task` is sent a reminder by the server once, and if it stops again the session upstream gets a `stopped_without_report` report with the worker's last message (`Joseph.Harness.last_message/2`; Claude Code's `Stop` hook gives it).
+Each message from someone other than the server allows one reminder and one report, and each stop is a `stopped_without_report` event with the `action` taken.
+A session in a turn whose log and terminal (`last_output/1`, tmux's `window_activity`) have been quiet for `config :joseph, :stall_after` gets a `task_stalled` report once in a turn.
+A turn the harness says failed (Claude Code's `StopFailure` hook, the `turn_failed` signal) leaves the session idle and sends a `turn_failed` report upstream at once with the error, with no reminder and the same limit of one report for each message from someone else.
+A notification that says the agent waits at a prompt in its terminal (`Joseph.Harness.waiting_at/2`), or a prompt its screen shows on two checks in a row (`Joseph.Harness.screen_waiting/1`, for a harness or a prompt with no such notification), with no permission request open, sends a `task_blocked` report with the end of the screen (`screen_tail/1`), once in a turn for each kind.
+All of these set the session's `attention`, which any change of status clears, and which `list_tasks`, `get_task` (with `last_activity_at`) and the web UI show.
+Tests turn both off in `config/test.exs` (`:unreported_stop_grace` and `:stall_after`) and switch them on where they test them.
+
+### Closed sessions, cancels and stops
+
+A session that has closed takes from its harness's signals only the end of a turn, which stops its agent and, for a task that completed, failed or was cancelled in the middle of a turn (not one archived, and never Joseph's), records the model and effort it ran with from the first such signal only (`final_turn` in the server's state, set when it closes from `starting`, `running` or `waiting_input`), since a task done in one turn completes inside it; the transcript is the one the harness finds by the session's own ID, never a path a hook names.
+It takes no native ID, which picks the transcript `read_task_log` shows, no notification and no status, since anyone holding its token can still send them (`closed_signal/3` in the session server).
+Closing a session settles its progress reminders: one typed in counts as delivered, one still queued is cancelled.
+A cancel expires the session's permission requests and stops its agent before it closes the session, and is refused (`{:error, {:harness_not_stopped, reason}}`, with a `harness_stop_failed` event) when the harness cannot say the agent has gone; any other stop that fails is logged, and recorded with that event except in a conversation of Joseph's that has ended.
+Neither the model and effort check nor `Joseph.Sessions.backfill_in_use/0` writes to such a conversation.
+
+## Tasks and progress notes: `Joseph.Tasks`
+
+`Joseph.Tasks`: the task and worker-reporting operations.
+`delegate/2` (the `start_task` tool) goes through the policy.
+`report_progress/4` writes a `progress` event, and the web app shows the latest note of an open task on its card and at the top of its page (`Joseph.Sessions.latest_progress/1`, the `progress_note` component).
+At the default level a routine note goes no further, and one marked `important: true` also goes upstream at once as a `task_progress` report.
+How much goes upstream follows the progress level, `off`, `important` (default) or `all`: the session's own `progress` from `start_task`, else the user's setting (`Joseph.Preferences.progress/0`).
+Under `all` the session server sends routine notes as `task_progress_batch`, at most once in `:progress_batch_every`.
+A worker `running` with no `attention` and no note for `:progress_reminder_after` gets one reminder typed in during the turn (`progress_reminded`; never counted as unread input, and cancelled if still queued at the end of the turn), and a spell that began with a reminder and lasts `:no_progress_report_after` is reported as `task_no_progress` (`no_progress`), at most once in `:no_progress_report_every`.
+Neither runs for a session that has shown no sign of life within `stall_after`, which is the stall check's.
+The card and the page show "No progress note for N min" (`no_note_line`, the `NoteAge` hook).
+Tests turn the reminder off in `config/test.exs`.
+
+## A task's start and elapsed time
+
+A task's start and elapsed time: a session row holds `started_at` (when it left `queued` for `starting`) and `ended_at` (when it became `completed`, `failed` or `cancelled`), written once by `change_status!` in `Joseph.Sessions.Server` with the event; the migration filled them for older sessions from their `status_changed` events.
+`Joseph.Sessions.Session.duration/2` is time on the clock from the start to the end, with waiting and idle time counted, and `nil` for a session that never started.
+The `elapsed` component renders the instants in `data-from` and `data-to` and the `Elapsed` hook counts on in the browser with nothing sent by the server; `duration_label/1` and `duration` in `assets/js/hooks.js` write the same words, so change them together.
+The task card shows the elapsed time and the start, the session page (`#session-times`) writes out the start, the end, the total and a wait in the queue of more than five seconds, and `list_tasks` and `get_task` give `started_at`, `ended_at` and `duration_seconds`.
