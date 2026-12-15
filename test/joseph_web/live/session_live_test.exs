@@ -223,6 +223,9 @@ defmodule JosephWeb.SessionLiveTest do
              "Open in VS Code"
            )
 
+    assert has_element?(view, "a#workspace-code .hero-pencil-square-mini")
+    refute has_element?(view, "a#workspace-code .hero-code-bracket-mini")
+
     view |> element("#cancel-session") |> render_click()
     view |> element("#archive-session") |> render_click()
     assert has_element?(view, "#workspace", "removed")
