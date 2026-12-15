@@ -20,6 +20,18 @@
 // follows the visual viewport, and the field with the focus is brought
 // above the keyboard.
 //
+// An overlay's sheet (.widgets-panel, JosephWeb.OverlayComponents) is
+// fixed at the end of <body>, outside the page, so it gets the three as
+// well, and a fourth:
+//
+//   --keyboard-bottom      how far above the bottom of the layout
+//                          viewport (what a fixed element is placed in)
+//                          the visible part ends
+//
+// which is where its bottom edge goes on a phone, so that it sits on the
+// keyboard rather than under it. A field in a sheet is brought into view
+// by scrolling the sheet's body, not the page behind it.
+//
 // The three are on the two elements that use them and not on <html>: a
 // custom property is inherited, so one written there made the browser
 // work out the style of everything on the page again, every message of a
@@ -111,11 +123,23 @@ export function initialState() {
 // be above the keyboard. `bottom` is the element's, from
 // getBoundingClientRect. Never negative: an element already in view is
 // left where the browser or the reader put it.
+// How far above the bottom of the layout viewport the visible part ends,
+// for a fixed sheet's bottom edge. In Safari the layout viewport keeps its
+// height and the keyboard covers its lower part; in an app on the Home
+// Screen it can shrink with the keyboard, and then this is about 0.
+export function sheetBottom(layoutHeight, offsetTop, height) {
+  return Math.max(0, Math.round(layoutHeight - offsetTop - height))
+}
+
 export function revealBy(bottom, keyboard, margin = 8) {
   return Math.max(0, Math.round(bottom + margin - (keyboard.offsetTop + keyboard.height)))
 }
 
 const PROPERTIES = ["--viewport-height", "--keyboard-inset", "--viewport-offset-top"]
+const SHEET_PROPERTIES = [...PROPERTIES, "--keyboard-bottom"]
+
+// What an overlay's sheet is drawn with (JosephWeb.OverlayComponents).
+const SHEET = ".widgets-panel"
 
 // `keep` is told of each element the script writes on, once, so that
 // LiveView can be made to leave its style alone.
@@ -139,20 +163,27 @@ export function watchViewport(win = window, {keep = () => {}} = {}) {
     return app ? [app, ...app.querySelectorAll(":scope > header")] : []
   }
 
+  // The overlay sheets that are open.
+  const sheets = () => (doc.querySelectorAll ? [...doc.querySelectorAll(SHEET)] : [])
+
+  const writeOn = (element, values) => {
+    if (!kept.has(element)) {
+      kept.add(element)
+      keep(element)
+    }
+    for (const [name, value] of values) {
+      if (element.style.getPropertyValue(name) !== value) element.style.setProperty(name, value)
+    }
+  }
+
   // Writes the measurements where they are not there already, so a look
   // that finds nothing changed writes nothing.
-  const write = values => {
-    const now = new Set(targets())
-    for (const element of now) {
-      if (!kept.has(element)) {
-        kept.add(element)
-        keep(element)
-      }
-      for (const [name, value] of values) {
-        if (element.style.getPropertyValue(name) !== value) element.style.setProperty(name, value)
-      }
-    }
-    written = now
+  const write = (values, sheetValues) => {
+    const page = targets()
+    const open = sheets()
+    for (const element of page) writeOn(element, values)
+    for (const element of open) writeOn(element, sheetValues)
+    written = new Set([...page, ...open])
   }
   // What was last brought above the keyboard, and at which height.
   let revealed = null
@@ -169,8 +200,8 @@ export function watchViewport(win = window, {keep = () => {}} = {}) {
 
   const close = () => {
     root.classList.remove("keyboard-open")
-    for (const element of new Set([...written, ...targets()])) {
-      for (const name of PROPERTIES) element.style.removeProperty(name)
+    for (const element of new Set([...written, ...targets(), ...sheets()])) {
+      for (const name of SHEET_PROPERTIES) element.style.removeProperty(name)
     }
     written = new Set()
   }
@@ -188,6 +219,18 @@ export function watchViewport(win = window, {keep = () => {}} = {}) {
     const target = (active.closest && active.closest("[data-terminal-screen]")) || active
     const by = revealBy(target.getBoundingClientRect().bottom, keyboard)
     if (by > 0) win.scrollBy(0, by)
+  }
+
+  // A field in an overlay's sheet: the sheet is fixed, so scrolling the
+  // page would not move it. Once the sheet has its new height, its body
+  // scrolls as far as it needs to for the field to show. Done once for
+  // each field, as for a page.
+  const revealInSheet = (active, keyboard) => {
+    if (revealed && revealed.element === active && revealed.height <= keyboard.height) return
+    revealed = {element: active, height: keyboard.height}
+    const show = () => active.isConnected !== false && active.scrollIntoView?.({block: "nearest"})
+    if (win.requestAnimationFrame) win.requestAnimationFrame(show)
+    else show()
   }
 
   const update = () => {
@@ -216,13 +259,16 @@ export function watchViewport(win = window, {keep = () => {}} = {}) {
     }
 
     if (!root.classList.contains("keyboard-open")) root.classList.add("keyboard-open")
-    write([
+    const values = [
       ["--viewport-height", `${keyboard.height}px`],
       ["--keyboard-inset", `${keyboard.inset}px`],
       ["--viewport-offset-top", `${offsetTop}px`],
-    ])
+    ]
+    write(values, [...values, ["--keyboard-bottom", `${sheetBottom(look().layoutHeight, offsetTop, keyboard.height)}px`]])
 
-    if (!fills) reveal({...keyboard, offsetTop})
+    const sheet = doc.activeElement?.closest?.(SHEET)
+    if (sheet) revealInSheet(doc.activeElement, keyboard)
+    else if (!fills) reveal({...keyboard, offsetTop})
   }
 
   let timers = []

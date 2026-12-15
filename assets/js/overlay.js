@@ -39,3 +39,49 @@ function shown(element) {
   if (!element?.isConnected || element.getClientRects().length === 0) return false
   return element.checkVisibility?.({visibilityProperty: true}) ?? true
 }
+
+// The back button of an overlay's detail view (one memory out of the
+// list, say), which the server draws only while the detail view is shown.
+// While it is on the page, the detail view is a layer of its own on the
+// stack, above the overlay's: the Android app's Back and a phone browser's
+// back gesture press this button, which goes back to the list, and only
+// the next Back closes the overlay. Esc does the same through the
+// component's root (root_attrs/3).
+//
+// The layer goes on the stack after the hooks of the same update have
+// run, so that it is above the overlay's own even when both are drawn at
+// once (an address that opens the overlay on a detail view).
+//
+// The focus goes to the overlay's title when the detail view opens, since
+// the row that was chosen has gone, and back to that row (data-return)
+// when it closes, unless the user has put it somewhere else meanwhile.
+export const OverlayBack = {
+  mounted() {
+    let cancelled = false
+    this.cancel = () => (cancelled = true)
+    queueMicrotask(() => {
+      if (cancelled) return
+      this.release = layer(() => this.el.click())
+    })
+    const panel = document.getElementById(this.el.dataset.panel)
+    const title = panel && document.getElementById(panel.dataset.title)
+    const active = document.activeElement
+    if (!active || active === document.body || !active.isConnected || !panel?.contains(active)) {
+      title?.focus({preventScroll: true})
+    }
+  },
+
+  destroyed() {
+    this.cancel?.()
+    this.release?.()
+    const back = this.el.dataset.return
+    if (!back) return
+    // The list is drawn in the same update; give it a frame.
+    requestAnimationFrame(() => {
+      const active = document.activeElement
+      const panel = document.getElementById(this.el.dataset.panel)
+      const lost = !active || active === document.body || !active.isConnected || active === panel?.querySelector("h2")
+      if (lost) document.getElementById(back)?.focus({preventScroll: false})
+    })
+  },
+}

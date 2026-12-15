@@ -1381,6 +1381,29 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
   .widgets-panel { border: 1px solid CanvasText; }
 }
 
+/* An overlay's sheet over the on-screen keyboard. The sheet is fixed at
+   the end of <body>, which an iPhone does not shrink for the keyboard, so
+   viewport.js writes the measurements on the sheet itself while one is
+   open (see the keyboard's rules above). On a phone the sheet's bottom
+   edge goes where the visible part ends (--keyboard-bottom) and it is no
+   taller than that part; the home indicator is under the keyboard, so the
+   body needs no room for it. On a wide screen (an iPad) the panel follows
+   the visible part down and keeps above the keyboard. */
+@property --keyboard-bottom { syntax: "*"; inherits: false; }
+@media (width < 40rem) {
+  html.keyboard-open .widgets-panel {
+    bottom: var(--keyboard-bottom, 0px);
+    max-height: calc(var(--viewport-height, 100dvh) - 0.5rem);
+  }
+  html.keyboard-open .widgets-panel > .widgets-body { padding-bottom: 1rem; }
+}
+@media (width >= 40rem) {
+  html.keyboard-open .widgets-panel {
+    top: calc(var(--app-bar-space) + var(--viewport-offset-top, 0px));
+    max-height: calc(var(--viewport-height, 100dvh) - var(--app-bar-space) - 1rem);
+  }
+}
+
 /* The workspaces overlay (JosephWeb.WorkspacesComponent) takes the widgets
    overlay's panel, header, body, scrim and grip, narrower on a wide
    screen. Each workspace is a row of glass-solid in a grid of two lines:

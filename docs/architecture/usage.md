@@ -27,7 +27,7 @@ A source's error is kept by source on the harness row, and its windows then show
 
 ### The panel
 
-`JosephWeb.UsageComponent` is the usage button and panel in the header, a LiveComponent that `Layouts.app/1` renders, with its panel in a `<.portal>` to `body` and an `on_mount/4` in the `:device` live_session that subscribes to `:usage_changed` and opens it for `?usage=1` (where `JosephWeb.UsageController` sends `/usage`); it reads the figures only while open, and the `UsagePanel` hook (`assets/js/usage_panel.js`) places it and moves the focus.
+`JosephWeb.UsageComponent` is the usage button and panel in the header, a LiveComponent that `Layouts.app/1` renders, with its panel in a `<.portal>` to `body` and an `on_mount/4` in the `:device` live_session that subscribes to `:usage_changed` and opens it for `?usage=1` (where `JosephWeb.RetiredPageController` sends `/usage`); it reads the figures only while open, and the `UsagePanel` hook (`assets/js/usage_panel.js`) places it and moves the focus.
 LiveViewTest cannot query inside a portal, so `test/joseph_web/live/usage_panel_test.exs` renders `#usage-portal` and unwraps its `<template>`.
 `get_usage` gives Joseph the same rows.
 `JOSEPH_USAGE=0` turns it all off, and tests set `interval: nil` and call the collector's functions.
