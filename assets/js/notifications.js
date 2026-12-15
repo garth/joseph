@@ -1,6 +1,7 @@
 // Notifications on this device. The service worker is registered on every
 // page, which is also what lets a browser offer to install Joseph as an
-// app. The hook is the switch on the settings page.
+// app. The hook is the switch in the settings overlay, and its events go
+// to the component it is drawn in (its phx-target), through push/2.
 
 import {inApp} from "./android"
 
@@ -37,20 +38,26 @@ export const Notifications = {
     this.report()
   },
 
+  // pushEventTo with the hook's own element goes to the LiveComponent its
+  // phx-target names, or to the LiveView when it names none.
+  push(event, payload) {
+    return this.pushEventTo(this.el, event, payload)
+  },
+
   // Tells the page what this browser can do and whether it is subscribed.
   async report() {
     const problem = obstacle()
-    if (problem) return this.pushEvent("push_state", {state: problem})
+    if (problem) return this.push("push_state", {state: problem})
 
     const registration = await registerServiceWorker()
     const subscription = registration && (await registration.pushManager.getSubscription())
-    this.pushEvent("push_state", {state: subscription ? "on" : "off"})
+    this.push("push_state", {state: subscription ? "on" : "off"})
   },
 
   async enable(key) {
     try {
       const permission = await Notification.requestPermission()
-      if (permission !== "granted") return this.pushEvent("push_state", {state: permission === "denied" ? "denied" : "off"})
+      if (permission !== "granted") return this.push("push_state", {state: permission === "denied" ? "denied" : "off"})
 
       const registration = await registerServiceWorker()
       await navigator.serviceWorker.ready
@@ -58,9 +65,9 @@ export const Notifications = {
         userVisibleOnly: true,
         applicationServerKey: keyBytes(key),
       })
-      this.pushEvent("push_subscribed", subscription.toJSON())
+      this.push("push_subscribed", subscription.toJSON())
     } catch (error) {
-      this.pushEvent("push_state", {state: "failed", reason: String(error)})
+      this.push("push_state", {state: "failed", reason: String(error)})
     }
   },
 
@@ -68,6 +75,6 @@ export const Notifications = {
     const registration = await registerServiceWorker()
     const subscription = registration && (await registration.pushManager.getSubscription())
     if (subscription) await subscription.unsubscribe()
-    this.pushEvent("push_unsubscribed", {})
+    this.push("push_unsubscribed", {})
   },
 }

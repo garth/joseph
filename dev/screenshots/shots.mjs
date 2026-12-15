@@ -61,7 +61,12 @@ const phone = {
 };
 
 async function shot(name, path, opts = {}, act) {
-  if (only && only !== name && !(['paging', 'topics', 'pager', 'groups'].includes(only) && name.startsWith(`${only}-`))) return;
+  // A family's name takes all its pictures: run.sh settings takes
+  // phone-settings too.
+  const family =
+    (['paging', 'topics', 'pager', 'groups'].includes(only) && name.startsWith(`${only}-`)) ||
+    (only === 'settings' && /(^|-)settings(-|$)/.test(name));
+  if (only && only !== name && !family) return;
   const context = await browser.newContext({
     storageState,
     timezoneId: 'Europe/London',
@@ -880,6 +885,18 @@ await shot('phone-history-light', '/?history=1', { ...phone, scheme: 'light' });
 await shot('phone-history-conversation', '/history/1', phone);
 await shot('phone-history-conversation-light', '/history/1', { ...phone, scheme: 'light' });
 
+// The settings overlay, in both themes on a desktop and a phone, and on a
+// phone scrolled to its end, where the logged-in browsers are.
+const scrollSettings = async page => {
+  await page.locator('#settings-body').evaluate(body => body.scrollTo(0, body.scrollHeight));
+  await page.waitForTimeout(400);
+};
+await shot('settings', '/?settings=1');
+await shot('settings-dark', '/?settings=1', { scheme: 'dark' });
+await shot('phone-settings', '/?settings=1', phone);
+await shot('phone-settings-light', '/?settings=1', { ...phone, scheme: 'light' });
+await shot('phone-settings-end', '/?settings=1', phone, scrollSettings);
+
 // `run.sh topic-colours` photographs the conversation and the task list
 // coloured by topic, light and dark, on a desktop and a phone (with the
 // task sheet open as well), as `topic-colours-*`. Not part of the README.
@@ -955,7 +972,7 @@ if (only === 'headers') {
         isMobile: true,
         hasTouch: true,
       });
-      for (const [page_name, path] of [['dashboard', '/'], ['settings', '/settings']]) {
+      for (const [page_name, path] of [['dashboard', '/'], ['schedules', '/schedules']]) {
         const page = await context.newPage();
         await page.goto(BASE_URL + path);
         if (text !== 1) await page.addStyleTag({ content: `html { font-size: ${text * 100}% }` });
