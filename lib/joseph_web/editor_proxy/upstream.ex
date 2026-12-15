@@ -17,8 +17,11 @@ defmodule JosephWeb.EditorProxy.Upstream do
   @framing ~w(content-length)
   # What the editor has no use for and is not shown: a credential the
   # browser holds for this origin, and the address of the page of the app
-  # the browser came from.
-  @withheld ~w(authorization referer)
+  # the browser came from. Nor is it told what a proxy in front of this
+  # server said of the request (`Forwarded` and every `X-Forwarded-*`,
+  # dropped by `withheld?/1`): the editor builds the addresses in its page
+  # from `X-Forwarded-Prefix`, and it is served under one fixed path here.
+  @withheld ~w(authorization referer forwarded)
   # The types of a file of the editor's package that a browser never shows
   # as a page with scripts of its own. Anything else it serves is
   # sandboxed, whatever the request said it was for.
@@ -35,9 +38,19 @@ defmodule JosephWeb.EditorProxy.Upstream do
   # More than the editor ever posts; its file transfers use the websocket.
   @max_body 100_000_000
 
-  @doc "Passes the request to the editor and its answer back."
+  @doc """
+  Passes the request to the editor and its answer back.
+
+  The editor may be shut while this runs (`Joseph.Editor.Guard`), for a
+  device logged out after the proxy's own checks. The hold is looked at
+  again before the request is sent, with each piece of its body and with
+  each piece of the answer, and from then on nothing more is passed
+  either way: the request is answered 503 if nothing has been sent back
+  yet, and the connection is dropped if something has.
+  """
   def forward(conn, socket, cookie) do
     with {:ok, mint} <- connect(socket),
+         {:ok, mint} <- still_open(mint),
          {:ok, mint, ref, conn} <- request(mint, conn, cookie) do
       respond(conn, mint, ref, cookie)
     else
@@ -47,6 +60,12 @@ defmodule JosephWeb.EditorProxy.Upstream do
           413,
           "That is more than the editor takes in one request."
         )
+
+      {:error, :held, conn} ->
+        held(conn)
+
+      {:error, :held} ->
+        held(conn)
 
       {:error, reason, conn} ->
         unavailable(conn, reason)
@@ -72,18 +91,38 @@ defmodule JosephWeb.EditorProxy.Upstream do
 
   @doc """
   The request headers to pass on: everything but the headers of the
-  connection itself, `Authorization`, `Referer` and the session cookie
-  named `cookie`, which the editor has no use for and must not see.
+  connection itself, `Authorization`, `Referer`, `Forwarded`, every
+  `X-Forwarded-*` header and the session cookie named `cookie`, which the
+  editor has no use for and must not see.
   """
   def request_headers(conn, cookie) do
     named = connection_named(conn.req_headers)
 
     for {name, value} <- conn.req_headers,
-        name not in @hop and name not in @framing and name not in @withheld and
+        name not in @hop and name not in @framing and not withheld?(name) and
           name not in named,
         value = if(name == "cookie", do: without_cookie(value, cookie), else: value),
         value != "",
         do: {name, value}
+  end
+
+  defp withheld?(name), do: name in @withheld or String.starts_with?(name, "x-forwarded-")
+
+  # The editor was shut after the proxy let this request through.
+  defp still_open(mint) do
+    if Joseph.Editor.Guard.held?() do
+      Mint.HTTP.close(mint)
+      {:error, :held}
+    else
+      {:ok, mint}
+    end
+  end
+
+  defp held(conn) do
+    conn
+    |> put_resp_header("retry-after", "2")
+    |> put_resp_header(JosephWeb.EditorProxy.editor_header(), "restarting")
+    |> JosephWeb.EditorProxy.refuse(503, JosephWeb.EditorProxy.restarting())
   end
 
   defp connection_named(headers) do
@@ -136,16 +175,21 @@ defmodule JosephWeb.EditorProxy.Upstream do
   defp send_body(mint, ref, conn, sent) do
     case read_body(conn, length: @chunk, read_length: @chunk) do
       {:ok, data, conn} ->
-        with {:ok, mint} <- Mint.HTTP.stream_request_body(mint, ref, data),
+        with {:ok, mint} <- still_open(mint),
+             {:ok, mint} <- Mint.HTTP.stream_request_body(mint, ref, data),
              {:ok, mint} <- Mint.HTTP.stream_request_body(mint, ref, :eof) do
           {:ok, mint, ref, conn}
         else
+          {:error, :held} -> {:error, :held, conn}
           {:error, mint, reason} -> closed(mint, reason, conn)
         end
 
       {:more, data, conn} ->
-        case Mint.HTTP.stream_request_body(mint, ref, data) do
-          {:ok, mint} -> send_body(mint, ref, conn, sent + byte_size(data))
+        with {:ok, mint} <- still_open(mint),
+             {:ok, mint} <- Mint.HTTP.stream_request_body(mint, ref, data) do
+          send_body(mint, ref, conn, sent + byte_size(data))
+        else
+          {:error, :held} -> {:error, :held, conn}
           {:error, mint, reason} -> closed(mint, reason, conn)
         end
 
@@ -168,7 +212,7 @@ defmodule JosephWeb.EditorProxy.Upstream do
   # `{status, headers}` until the response has begun, then `:streaming`
   # or `:sent`.
   defp respond(conn, mint, ref, cookie, state \\ {nil, nil}) do
-    case Mint.HTTP.recv(mint, 0, @receive_timeout) do
+    case recv(mint) do
       {:ok, mint, responses} ->
         case Enum.reduce_while(responses, {conn, state}, &step(&1, &2, ref, cookie)) do
           {:done, conn} ->
@@ -186,6 +230,16 @@ defmodule JosephWeb.EditorProxy.Upstream do
       {:error, mint, reason, _responses} ->
         Mint.HTTP.close(mint)
         cut_off(conn, state, reason)
+    end
+  end
+
+  # What the editor sent is passed on only while the editor is open: what
+  # arrives once it is shut is dropped with the connection.
+  defp recv(mint) do
+    with {:ok, mint, responses} <- Mint.HTTP.recv(mint, 0, @receive_timeout) do
+      if Joseph.Editor.Guard.held?(),
+        do: {:error, mint, :held, []},
+        else: {:ok, mint, responses}
     end
   end
 
@@ -225,6 +279,7 @@ defmodule JosephWeb.EditorProxy.Upstream do
   # Before the response began, the browser can be told. After that the
   # connection is dropped, so that a file cut short is not taken, and
   # cached, as a whole one.
+  defp cut_off(conn, {_status, _headers}, :held), do: held(conn)
   defp cut_off(conn, {_status, _headers}, reason), do: unavailable(conn, reason)
 
   defp cut_off(_conn, _state, reason) do
@@ -233,7 +288,13 @@ defmodule JosephWeb.EditorProxy.Upstream do
 
   defp unavailable(conn, reason) do
     Logger.warning("Editor: no answer from the editor (#{inspect(reason)})")
-    JosephWeb.EditorProxy.refuse(conn, 502, "The editor is not answering. Try again shortly.")
+    conn = put_resp_header(conn, JosephWeb.EditorProxy.editor_header(), "not-answering")
+
+    # A browser opening the editor's page is told so on a page.
+    if conn.private[:editor_document] == :page,
+      do: JosephWeb.EditorHTML.refused(conn, 502, :not_answering),
+      else:
+        JosephWeb.EditorProxy.refuse(conn, 502, "The editor is not answering. Try again shortly.")
   end
 
   @doc """

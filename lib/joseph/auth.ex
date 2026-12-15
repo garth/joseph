@@ -325,18 +325,30 @@ defmodule Joseph.Auth do
   Logs a device out for good and closes any page it has open. The editor
   is restarted (`Joseph.Editor.Guard`), since a terminal the device opened
   there would otherwise go on running.
+
+  The editor is shut and its restart asked for before the device is
+  revoked, and the guard keeps that in a file. So a server that stops
+  between the two starts with the editor still shut and the restart still
+  owed, where the other order would leave a revoked device's terminals
+  running with nothing left to say so.
   """
   def revoke_device(id) do
-    {count, _} =
-      Repo.update_all(
-        from(d in Device, where: d.id == ^id and is_nil(d.revoked_at)),
-        set: [revoked_at: DateTime.utc_now()]
-      )
-
-    if count == 1 do
-      JosephWeb.Endpoint.broadcast(live_socket_id(id), "disconnect", %{})
-      # What the device left running in the editor ends with its login.
+    if active_device?(id) do
       Joseph.Editor.Guard.restart()
+
+      {count, _} =
+        Repo.update_all(
+          from(d in Device, where: d.id == ^id and is_nil(d.revoked_at)),
+          set: [revoked_at: DateTime.utc_now()]
+        )
+
+      if count == 1 do
+        JosephWeb.Endpoint.broadcast(live_socket_id(id), "disconnect", %{})
+        # The editor that is running now is the one to end. That is the
+        # one already held, unless it restarted while the revoke waited
+        # for the database, and the device was let into the new one.
+        Joseph.Editor.Guard.restart()
+      end
     end
 
     :ok

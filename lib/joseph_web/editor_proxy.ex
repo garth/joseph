@@ -19,9 +19,7 @@ defmodule JosephWeb.EditorProxy do
        (`JosephWeb.Auth.fetch_device/2`). Without a device, a page
        request goes to `/login` and anything else, a websocket included,
        is answered 401 before any byte reaches the editor.
-    3. The editor being open. While it restarts after a logout
-       (`Joseph.Editor.Guard`), every request is answered 503.
-    4. Where the request comes from. A browser says so itself in
+    3. Where the request comes from. A browser says so itself in
        `Sec-Fetch-Site`, which a page cannot set or change, and a request
        without the header is refused. Everything must be `same-origin`:
        started by a page of this app or of the editor. The one exception
@@ -30,14 +28,15 @@ defmodule JosephWeb.EditorProxy do
        program. Nothing another site starts is passed, whether it is a
        link, a pop-up, a frame, a form or a script. A websocket handshake
        need not carry the header, since Chromium sends none there, and is
-       held to the origin rule instead. The rule relies on the app's
+       held to the origin rule instead; one that carries it twice is
+       refused like any other request that does. The rule relies on the app's
        service worker (`priv/static/sw.js`) handling no fetches: one that
        did would make the requests itself.
-    5. The origin, for a websocket and for any method that is not a read.
+    4. The origin, for a websocket and for any method that is not a read.
        The `Origin` header must be there and must be one of `origins/0`
        exactly, scheme, host and port. This does not depend on the
        endpoint's `check_origin`, which is off in development.
-    6. The document rule. A request the browser makes for a page or a
+    5. The document rule. A request the browser makes for a page or a
        frame (`Sec-Fetch-Dest`, `Sec-Fetch-Mode: navigate`) is passed for
        two addresses only. The editor's page opens at the top level and
        nowhere else. The page that hosts the editor's extension worker
@@ -47,6 +46,15 @@ defmodule JosephWeb.EditorProxy do
        parent names. Every other file, the rest of the editor's package
        and its sign-in `callback` included, is refused as a page. A file
        from a workspace never loads as a page of this origin either.
+    6. The editor being open. While it restarts after a logout
+       (`Joseph.Editor.Guard`), every request that got this far is
+       answered 503, and a request that was being passed on is cut
+       (`JosephWeb.EditorProxy.Upstream`). The editor is shut before the
+       device is revoked, so this covers a request that passed the login
+       just before its device was logged out. A browser opening the page
+       is told so by a page that asks again by itself, which is why this
+       comes after the rules above: a request from another site is never
+       answered with a page of this origin that then asks for the editor.
     7. The folder rule, for the editor's page: the address must name
        exactly one `folder`, a plain path that `Joseph.Editor.check_folder/1`
        allows, and beside it nothing but `vscode-coi`. VS Code reads the
@@ -55,8 +63,10 @@ defmodule JosephWeb.EditorProxy do
        every other parameter: it can name an extension to load and run
        from any folder.
 
-  What goes to the editor has the session cookie, `Authorization` and
-  `Referer` taken out of it, and what comes back cannot set that cookie.
+  What goes to the editor has the session cookie, `Authorization`,
+  `Referer`, `Forwarded` and every `X-Forwarded-*` header taken out of it
+  (the editor builds its page's addresses from `X-Forwarded-Prefix`), and
+  what comes back cannot set that cookie.
   Every response says `nosniff`, `X-Frame-Options: SAMEORIGIN`,
   `Cross-Origin-Resource-Policy: same-origin` and `Referrer-Policy:
   no-referrer` (the address holds a path), and is `private` to the
@@ -116,8 +126,8 @@ defmodule JosephWeb.EditorProxy do
     with {:ok, socket} <- enabled(conn),
          :ok <- plain_path(conn),
          {:ok, conn, device} <- authenticate(conn, opts),
-         :ok <- open(conn),
          {:ok, conn} <- allowed(conn, rest),
+         :ok <- open(conn),
          :ok <- page(conn, rest, device) do
       if upgrade?(conn),
         do: Socket.upgrade(conn, socket, opts.cookie, device),
@@ -184,20 +194,43 @@ defmodule JosephWeb.EditorProxy do
   end
 
   defp open(conn) do
-    if Editor.Guard.held?() do
-      {:refuse,
-       conn
-       |> put_resp_header("retry-after", "2")
-       |> refuse(
-         503,
-         "The editor is restarting after a device was logged out. Try again shortly."
-       )}
-    else
-      :ok
+    cond do
+      not Editor.Guard.held?() ->
+        :ok
+
+      # A browser opening the page gets one that says so and asks again
+      # by itself.
+      conn.private[:editor_document] == :page ->
+        {:refuse,
+         conn
+         |> put_resp_header("retry-after", "2")
+         |> put_resp_header(editor_header(), "restarting")
+         |> put_resp_header("refresh", "3")
+         |> put_resp_header("cache-control", "private, no-store")
+         |> JosephWeb.EditorHTML.refused(503, :restarting)}
+
+      true ->
+        {:refuse,
+         conn
+         |> put_resp_header("retry-after", "2")
+         |> put_resp_header(editor_header(), "restarting")
+         |> refuse(503, restarting())}
     end
   end
 
-  # Where the request comes from and what it is for: steps 4 to 6 of the
+  @doc false
+  def restarting,
+    do: "The editor is restarting after a device was logged out. Try again shortly."
+
+  @doc """
+  The header on this server's own 502 and 503 for the editor (`restarting`
+  or `not-answering`). The Android app tells them by it from a proxy's
+  502 for a server that is down, and shows the page instead of its own
+  "cannot be reached".
+  """
+  def editor_header, do: "x-joseph-editor"
+
+  # Where the request comes from and what it is for: steps 3 to 5 of the
   # moduledoc.
   defp allowed(conn, rest) do
     cond do
@@ -253,12 +286,15 @@ defmodule JosephWeb.EditorProxy do
     refuse(conn, 403, "That request did not come from this app.")
   end
 
-  # What the browser says of where the request was started, when it says
-  # so once.
+  # What the browser says of where the request was started: `nil` when it
+  # does not say, and `:several` when the header is there more than once
+  # or names more than one, which no browser sends and nothing is passed
+  # for, a websocket included.
   defp site(conn) do
     case get_req_header(conn, "sec-fetch-site") do
-      [site] -> site
-      _ -> nil
+      [] -> nil
+      [site] -> if String.contains?(site, ","), do: :several, else: site
+      _several -> :several
     end
   end
 
@@ -338,11 +374,17 @@ defmodule JosephWeb.EditorProxy do
   @doc """
   Whether a path below the editor's is a file of its package, which it
   serves under `static` or `<quality>-<commit>/static`, and so holds
-  nothing from a workspace.
+  nothing from a workspace. The editor answers 404 under any other first
+  part, and such a path is not taken for the package's here either.
   """
   def static?(["static" | _]), do: true
-  def static?([_version, "static" | _]), do: true
+  def static?([version, "static" | _]), do: version?(version)
   def static?(_rest), do: false
+
+  # The part of a path the editor puts before `static`: its quality
+  # (`stable`, `insider`, or `oss` for a build with none) and its commit
+  # (`dev` for a build with none), as `getServerProductRootPath` writes them.
+  defp version?(part), do: part =~ ~r/\A[a-z]{1,20}-(?:[0-9a-f]{40}|dev)\z/
 
   @doc """
   Whether a path below the editor's is the page of its package that hosts
@@ -350,7 +392,7 @@ defmodule JosephWeb.EditorProxy do
   page that opens as a document, and then only as a frame of this origin.
   """
   def worker_host?(["static" | @worker_host]), do: true
-  def worker_host?([_version, "static" | @worker_host]), do: true
+  def worker_host?([version, "static" | @worker_host]), do: version?(version)
   def worker_host?(_rest), do: false
 
   # The worker's page takes its parent's origin from `parentOrigin` when

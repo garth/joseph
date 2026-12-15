@@ -120,8 +120,29 @@ defmodule JosephWeb.EditorProxyTest do
       assert account["body"] == "raw=body&as=sent"
       # Sent on in chunks, with no length taken from the browser's header.
       refute Map.has_key?(account["headers"], "content-length")
-      assert account["headers"]["x-forwarded-host"] == "joseph.example"
+      assert account["headers"]["x-other"] == nil
       assert get_resp_header(conn, "x-from-editor") == ["yes"]
+    end
+
+    # openvscode-server writes the addresses in its page from
+    # `X-Forwarded-Prefix`, so it is told nothing a proxy in front of this
+    # server says of the request.
+    test "what a proxy in front said of the request does not reach the editor", %{conn: conn} do
+      conn =
+        conn
+        |> put_req_header("x-forwarded-prefix", "//evil.example")
+        |> put_req_header("x-forwarded-host", "joseph.example")
+        |> put_req_header("x-forwarded-for", "10.0.0.9")
+        |> put_req_header("x-forwarded-proto", "https")
+        |> put_req_header("forwarded", "for=10.0.0.9;host=evil.example")
+        |> put_req_header("x-requested-with", "XMLHttpRequest")
+        |> get("/vscode/static/x.js")
+
+      headers = account(conn)["headers"]
+
+      refute Enum.any?(Map.keys(headers), &String.starts_with?(&1, "x-forwarded-"))
+      refute Map.has_key?(headers, "forwarded")
+      assert headers["x-requested-with"] == "XMLHttpRequest"
     end
 
     test "the session cookie stays here and other cookies go through", %{conn: conn} do
@@ -240,6 +261,48 @@ defmodule JosephWeb.EditorProxyTest do
       end
     end
 
+    # The editor serves its package under `static` and under its own
+    # `<quality>-<commit>/static`, and answers 404 under any other first
+    # part. Such a path was once taken for the package's all the same.
+    test "only the editor's own version prefix names its package", %{conn: conn} do
+      commit = String.duplicate("0123456789abcdef", 3) |> binary_part(0, 40)
+
+      for version <- ["oss-dev", "stable-" <> commit, "insider-" <> commit] do
+        assert EditorProxy.static?([version, "static", "out", "main.js"]), version
+      end
+
+      assert EditorProxy.static?(["static", "out", "main.js"])
+
+      for version <- [
+            "x",
+            "oss-dev2",
+            "stable-abc",
+            "Stable-" <> commit,
+            "stable-" <> commit <> "0",
+            "-dev",
+            "oss-",
+            "a-b-dev",
+            "vscode-remote-resource"
+          ] do
+        refute EditorProxy.static?([version, "static", "out", "main.js"]), version
+
+        refute EditorProxy.worker_host?(
+                 [version, "static"] ++
+                   ~w(out vs workbench services extensions worker webWorkerExtensionHostIframe.html)
+               ),
+               version
+      end
+
+      answer = get(conn, "/vscode/anything/static/out/main.js")
+      assert response(answer, 200)
+      assert get_resp_header(answer, "cache-control") == ["private, no-store"]
+      assert get_resp_header(answer, "content-security-policy") == ["sandbox"]
+
+      own = get(conn, "/vscode/oss-dev/static/out/main.js")
+      assert get_resp_header(own, "cache-control") == ["private, max-age=3600"]
+      assert get_resp_header(own, "content-security-policy") == []
+    end
+
     test "the editor's page is not kept at all", %{conn: conn, folder: folder} do
       conn = conn |> as_document() |> get("/vscode/?folder=" <> folder)
       assert response(conn, 200)
@@ -256,12 +319,19 @@ defmodule JosephWeb.EditorProxyTest do
       refute_received {:editor_request, _}
     end
 
-    test "with nothing on the socket, the answer is a 502", %{conn: conn} do
+    test "with nothing on the socket, the answer is a 502", %{conn: conn, folder: folder} do
       EditorUpstream.configure(Path.join(System.tmp_dir!(), "ed-nobody.sock"))
 
       log =
         capture_log(fn ->
           assert conn |> get("/vscode/static/x.js") |> response(502) =~ "not answering"
+
+          # A browser opening the editor is told so on a page, which the
+          # Android app shows in place of its own "cannot be reached".
+          page = conn |> as_document() |> get("/vscode/?folder=" <> folder)
+          assert html_response(page, 502) =~ "The editor is not answering"
+          assert get_resp_header(page, "refresh") == []
+          assert get_resp_header(page, "x-joseph-editor") == ["not-answering"]
         end)
 
       assert log =~ "no answer from the editor"
@@ -290,7 +360,32 @@ defmodule JosephWeb.EditorProxyTest do
       refused = get(conn, "/vscode/static/x.js")
       assert response(refused, 503) =~ "restarting"
       assert get_resp_header(refused, "retry-after") == ["2"]
-      assert conn |> as_document() |> get("/vscode/?folder=" <> folder) |> response(503)
+      assert get_resp_header(refused, "refresh") == []
+
+      # A browser opening the editor gets a page that says so and asks
+      # again by itself.
+      page = conn |> as_document() |> get("/vscode/?folder=" <> folder)
+      assert html_response(page, 503) =~ "The editor is restarting"
+      assert get_resp_header(page, "refresh") == ["3"]
+      assert get_resp_header(page, "retry-after") == ["2"]
+      # By which the Android app knows the server itself answered.
+      assert get_resp_header(page, "x-joseph-editor") == ["restarting"]
+      assert get_resp_header(page, "cache-control") == ["private, no-store"]
+
+      # That page is for a request that would have been passed. One from
+      # another site is refused as it always is, so that it is never
+      # answered with a page of this origin that then asks for the editor
+      # itself.
+      capture_log(fn ->
+        elsewhere = conn |> as_document("cross-site") |> get("/vscode/?folder=" <> folder)
+        assert html_response(elsewhere, 403) =~ "not from a link on another site"
+        assert get_resp_header(elsewhere, "refresh") == []
+
+        assert conn
+               |> put_req_header("sec-fetch-site", "cross-site")
+               |> get("/vscode/static/x.js")
+               |> response(403)
+      end)
 
       upgrade =
         conn
@@ -318,6 +413,52 @@ defmodule JosephWeb.EditorProxyTest do
       check.() -> :ok
       tries == 0 -> flunk("the condition never held")
       true -> Process.sleep(10) && wait_until(check, tries - 1)
+    end
+  end
+
+  # A request that passed the login and the hold just before a device was
+  # logged out went on being passed, both ways, for as long as it took.
+  describe "a logout while a request is being passed on" do
+    test "before any of the answer: nothing of it is passed back", %{conn: conn} do
+      capture_log(fn ->
+        refused = get(conn, "/vscode/held-first")
+        assert response(refused, 503) =~ "restarting"
+        assert get_resp_header(refused, "retry-after") == ["2"]
+        refute refused.resp_body =~ "asked for"
+      end)
+
+      assert Joseph.Editor.Guard.held?()
+    end
+
+    test "part way through the answer: the rest is dropped with the connection", %{conn: conn} do
+      capture_log(fn ->
+        error =
+          assert_raise JosephWeb.EditorProxy.Error, fn -> get(conn, "/vscode/held-midway") end
+
+        assert error.message =~ ":held"
+      end)
+
+      assert Joseph.Editor.Guard.held?()
+    end
+
+    test "before the request is sent: it never reaches the editor", %{conn: conn, socket: socket} do
+      capture_log(fn -> assert Joseph.Editor.Guard.restart() == :asked end)
+
+      # As for a request the proxy's own checks let through a moment ago.
+      for method <- ["GET", "POST"] do
+        conn =
+          %{
+            conn
+            | method: method,
+              request_path: "/vscode/static/x.js",
+              path_info: ~w(vscode static x.js)
+          }
+          |> JosephWeb.EditorProxy.Upstream.forward(socket, "_joseph_key")
+
+        assert response(conn, 503) =~ "restarting"
+      end
+
+      refute_received {:editor_request, _}
     end
   end
 
@@ -361,6 +502,30 @@ defmodule JosephWeb.EditorProxyTest do
                |> delete_req_header("sec-fetch-site")
                |> get("/vscode/static/x.js")
                |> response(403)
+
+        # Nor one that says it twice, whatever it says.
+        for said <- [
+              ["same-origin", "same-origin"],
+              ["same-origin", "cross-site"],
+              ["same-origin, same-origin"]
+            ] do
+          twice = %{
+            conn
+            | req_headers:
+                Enum.reject(conn.req_headers, &(elem(&1, 0) == "sec-fetch-site")) ++
+                  Enum.map(said, &{"sec-fetch-site", &1})
+          }
+
+          assert twice |> get("/vscode/static/x.js") |> response(403), inspect(said)
+
+          upgrade =
+            twice
+            |> put_req_header("upgrade", "websocket")
+            |> put_req_header("origin", origin())
+            |> get("/vscode/oss-dev")
+
+          assert response(upgrade, 403), inspect(said)
+        end
 
         assert conn
                |> put_req_header("sec-fetch-site", "cross-site")

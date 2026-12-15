@@ -40,8 +40,18 @@ end
 # JOSEPH_EDITOR_RESTART_FILE is a file the server writes when a device is
 # logged out, to have the editor restarted (Joseph.Editor.Guard): whatever
 # runs the editor watches it. The editor stays shut from the logout until
-# it has restarted, so without this file it stays shut until someone
-# restarts it.
+# the server sees another run of it, so without this file it stays shut
+# until someone restarts it.
+#
+# JOSEPH_EDITOR_RUN_FILE is a file whose contents differ for each run of
+# the editor, written by whatever starts it, best of all somewhere the
+# server's user cannot write (the NixOS module has systemd write the
+# unit's invocation ID as root). Without it the server tells one run from
+# the next by the socket file, which a process of that user can change.
+#
+# JOSEPH_EDITOR_HOLD_FILE is where the server keeps the fact that the
+# editor is shut, so that it is still shut after the server restarts:
+# editor-hold in the runtime location unless set.
 if config_env() != :test do
   case System.get_env("JOSEPH_EDITOR_SOCKET") do
     socket when socket in [nil, ""] ->
@@ -50,7 +60,9 @@ if config_env() != :test do
     socket ->
       config :joseph, :editor,
         socket: socket,
-        restart_file: System.get_env("JOSEPH_EDITOR_RESTART_FILE")
+        restart_file: System.get_env("JOSEPH_EDITOR_RESTART_FILE"),
+        run_file: System.get_env("JOSEPH_EDITOR_RUN_FILE"),
+        hold_file: System.get_env("JOSEPH_EDITOR_HOLD_FILE")
   end
 end
 

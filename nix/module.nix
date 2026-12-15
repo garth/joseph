@@ -26,8 +26,26 @@ let
   editorSocket = "/run/joseph-editor/editor.sock";
 
   # The file the server writes to have the editor restarted
-  # (Joseph.Editor.Guard), in the server's own runtime folder.
+  # (Joseph.Editor.Guard), in the server's own runtime folder, and the
+  # file it keeps there while the editor is shut, so that a restart of
+  # the server does not open it.
   editorRestartFile = "/run/joseph/editor-restart";
+  editorHoldFile = "/run/joseph/editor-hold";
+
+  # What tells one run of the editor from the next: the unit's invocation
+  # ID, which systemd makes afresh for every start. It is written by root
+  # into a folder of root's, so nothing the server's user runs, a
+  # terminal of the editor included, can make an old run look like a new
+  # one and have the server open the editor again.
+  editorRunDir = "/run/joseph-editor-run";
+  editorRunFile = "${editorRunDir}/id";
+  editorRunScript = pkgs.writeShellScript "joseph-editor-run" ''
+    set -eu
+    umask 022
+    ${pkgs.coreutils}/bin/install -d -m 0755 -o root -g root ${editorRunDir}
+    printf '%s\n' "$INVOCATION_ID" > ${editorRunDir}/.id.new
+    ${pkgs.coreutils}/bin/mv -f ${editorRunDir}/.id.new ${editorRunFile}
+  '';
 
   # A repository is given as a path, or as a set with a path and a mode.
   repoPath = repo: if builtins.isAttrs repo then repo.path else repo;
@@ -804,7 +822,9 @@ in
         `/vscode` to logged-in devices. The editor has a terminal, so a
         logged-in device gets a shell as that user, as it already has in
         a task's terminal. Logging a device out restarts the editor, which
-        ends every terminal open in it'';
+        ends every terminal open in it. That ends what a terminal started
+        in the ordinary way; it does not contain a process that left the
+        unit's control group before the restart'';
 
       package = mkOption {
         type = types.package;
@@ -1003,6 +1023,8 @@ in
         systemd.services.joseph.environment = {
           JOSEPH_EDITOR_SOCKET = editorSocket;
           JOSEPH_EDITOR_RESTART_FILE = editorRestartFile;
+          JOSEPH_EDITOR_RUN_FILE = editorRunFile;
+          JOSEPH_EDITOR_HOLD_FILE = editorHoldFile;
         };
 
         # openvscode-server for the web app to serve under /vscode
@@ -1054,6 +1076,9 @@ in
           serviceConfig = {
             User = cfg.user;
             Group = cfg.group;
+            # As root ("+"), before each start: this run's ID, where the
+            # server reads it and its user cannot write it.
+            ExecStartPre = [ "+${editorRunScript}" ];
             # The socket's folder, for the server's user alone. It goes
             # when the service stops, and the socket with it.
             RuntimeDirectory = "joseph-editor";
@@ -1082,9 +1107,9 @@ in
         # opened it has gone, and cannot say which browser opened which.
         # So when a device is logged out the server writes this file, and
         # systemd restarts the editor (Joseph.Editor.Guard). The server
-        # lets nobody into the editor from the logout until it sees the
-        # editor's socket replaced, and asks again every ten seconds while
-        # it is not.
+        # lets nobody into the editor from the logout until it sees
+        # another run of the unit in the run file, and asks again every
+        # ten seconds while it does not.
         systemd.paths.joseph-editor-restart = {
           description = "Joseph: restart the editor when a device is logged out";
           wantedBy = [ "multi-user.target" ];
