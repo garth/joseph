@@ -4,6 +4,7 @@ import {searchKey, matchZones} from "./zone_search"
 import {withAsk} from "./widget_arrange"
 import {viewers} from "./viewers"
 import {ListMotion} from "./list_motion.js"
+import {reveal} from "./reply.js"
 
 // Keeps a scrolling list at its end as items arrive, unless the reader
 // has scrolled back to look at something. It also stays at its end when
@@ -22,6 +23,30 @@ import {ListMotion} from "./list_motion.js"
 // An item can also change size after it has come in: a picture loads, or
 // a reaction is added. While the list is at its end it watches every item
 // and keeps to the end as one grows.
+//
+// A list drawn a page at a time (the conversation, `data-earlier`) has a
+// line at its head that loads the items before the first (`[id$=earlier]
+// button`). The hook presses it as the reader comes near it, so they
+// seldom reach it. Items that arrive above the ones already there are not
+// new, and the reader is kept where they are as they come in: the first
+// item that was there stays where it stood on the screen. The hook notes
+// where that item stands after everything that can move it (a scroll, a
+// change of size, a patch), since a patch has already taken items away by
+// the time the hook is told of it.
+//
+// A reply's quote that leads to an item the page has not loaded asks for
+// it (`joseph:show-message` from reply.js), the server loads back to it
+// and answers with `messages:show`, and the list goes to the item, or
+// follows the quote's link when the server says it has none to show.
+
+// Whether a child of the list is one of its items: not a copy of one that
+// is leaving, and not the empty line or the line that loads earlier ones.
+const isItem = (el) => !!el.id && !("ghost" in el.dataset) && !el.hasAttribute("data-motion-skip")
+
+// How near the head of the list, in heights of the list, the reader comes
+// before the items before it are asked for.
+const EARLIER_WITHIN = 1.5
+
 export const ScrollBottom = {
   mounted() {
     if ("motion" in this.el.dataset) this.motion = new ListMotion(this.el, {name: "message"})
@@ -43,20 +68,40 @@ export const ScrollBottom = {
       // the reader scrolling back, so it is left to the observer below.
       if (this.el.clientHeight !== this.height) return
       this.scrolled()
+      this.mark()
+      this.earlier()
     })
+    // Whether the focus is on the line that loads earlier items. Each
+    // page that comes takes the line away and puts a new one first, and
+    // the focus must not be lost with the old one.
+    this.onLine = false
+    this.el.addEventListener("focusin", (event) => {
+      this.onLine = event.target instanceof Element && !!event.target.closest('[id$="earlier"]')
+    })
+    this.el.addEventListener("focusout", (event) => {
+      if (event.relatedTarget) this.onLine = false
+    })
+    // A reply's quote asks for an item that is not on the page.
+    this.wanted = new Map()
+    this.el.addEventListener("joseph:show-message", (event) => this.ask(event))
+    if (typeof this.handleEvent === "function") {
+      this.handleEvent("messages:show", (answer) => this.answered(answer))
+    }
     // A jump in progress ends when it arrives or the reader takes over.
     for (const name of ["scrollend", "wheel", "touchmove"]) {
-      this.el.addEventListener(name, () => this.landed(), {passive: true})
+      this.el.addEventListener(name, (event) => this.landed(event), {passive: true})
     }
     this.resized = new ResizeObserver(() => {
       this.height = this.el.clientHeight
       if (this.atEnd) this.toEnd()
       else this.scrolled()
+      this.mark()
     })
     this.resized.observe(this.el)
     this.items = new Set()
     this.itemResized = new ResizeObserver(() => {
       if (this.atEnd && !this.jumping) this.toEnd()
+      this.mark()
     })
     this.watchItems()
     // What floats over the list's ends grew or shrank (underlay.js), and
@@ -64,9 +109,11 @@ export const ScrollBottom = {
     // in and out (app.css), so the list follows its end while it does.
     this.underlay = () => {
       if (this.atEnd) this.follow([])
+      this.mark()
     }
     window.addEventListener("joseph:underlay", this.underlay)
     this.toEnd()
+    this.mark()
   },
   updated() {
     const moving = this.motion ? this.motion.update() : []
@@ -84,19 +131,38 @@ export const ScrollBottom = {
       this.toEnd()
       return
     }
-    const fresh = this.fresh()
+    const {fresh, above} = this.fresh()
     if (this.atEnd) {
       this.follow(moving)
-    } else if (fresh > 0) {
-      this.unseen += fresh
-      this.show()
+    } else {
+      if (above > 0) this.keepPlace()
+      if (fresh > 0) {
+        this.unseen += fresh
+        this.show()
+      }
     }
+    if (above > 0) this.keepFocus()
+    this.mark()
+    // The earlier items came, or there are no more. Still near the head,
+    // as after a short page, the next ones are asked for without waiting
+    // for another scroll.
+    if (above > 0 || this.el.dataset.earlier !== "true") {
+      this.asking = false
+      this.earlier()
+    }
+  },
+  // The socket came back, so a press that went unanswered may be made
+  // again.
+  reconnected() {
+    this.asking = false
   },
   destroyed() {
     this.resized.disconnect()
     this.itemResized.disconnect()
     window.removeEventListener("joseph:underlay", this.underlay)
     clearTimeout(this.timer)
+    clearTimeout(this.askTimer)
+    clearTimeout(this.goTimer)
     cancelAnimationFrame(this.following)
     if (this.motion) this.motion.destroy()
   },
@@ -117,20 +183,99 @@ export const ScrollBottom = {
   },
   // Counts the items that were not here before. It goes by id, so an item
   // that is patched, or sent again after a reconnect, is not counted twice.
-  // A copy of an item that is leaving (`data-ghost`) is not an item.
+  // A copy of an item that is leaving (`data-ghost`) is not an item. Items
+  // that stand above the first one that was here are earlier ones the list
+  // has loaded (`above`), and are not new.
   fresh() {
+    const items = Array.from(this.el.children).filter(isItem)
+    const first = items.findIndex((item) => this.seen.has(item.id))
     let fresh = 0
-    for (const item of this.el.children) {
-      if (!item.id || "ghost" in item.dataset || this.seen.has(item.id)) continue
+    let above = 0
+    items.forEach((item, index) => {
+      if (this.seen.has(item.id)) return
       this.seen.add(item.id)
-      if (!("own" in item.dataset)) fresh += 1
+      if (index < first) above += 1
+      else if (!("own" in item.dataset)) fresh += 1
+    })
+    return {fresh, above}
+  },
+  // Notes where the first item stands on the screen.
+  mark() {
+    let first = this.el.firstElementChild
+    while (first && !isItem(first)) first = first.nextElementSibling
+    this.place = first ? {el: first, top: first.getBoundingClientRect().top} : null
+  },
+  // After items were added above: the item that was first is put back
+  // where it stood on the screen. Chromium and Firefox keep a scrolled
+  // list in place themselves and the item has then not moved; WebKit does
+  // not, and nor does any browser for a list scrolled to its very top.
+  keepPlace() {
+    const place = this.place
+    if (!place || !place.el.isConnected) return
+    const moved = place.el.getBoundingClientRect().top - place.top
+    if (Math.abs(moved) >= 1) this.el.scrollTop += moved
+  },
+  // The reader pressed the line with the keyboard and it was replaced:
+  // the focus goes to the new line, or to the list when the last page has
+  // come and there is no line, without scrolling to either.
+  keepFocus() {
+    const active = document.activeElement
+    if (!this.onLine || (active && active !== document.body)) return
+    const line = this.el.querySelector(':scope > [id$="earlier"] button')
+    ;(line || this.el).focus({preventScroll: true})
+  },
+  // Presses the line that loads earlier items when the reader is near the
+  // head of the list. The line is pressed and not the list: LiveView holds
+  // back patches to the element an event came from until it is answered,
+  // which for the list would mean a copy of every item.
+  earlier() {
+    if (this.el.dataset.earlier !== "true" || this.asking) return
+    if (this.el.scrollTop > this.el.clientHeight * EARLIER_WITHIN) return
+    const line = this.el.querySelector(':scope > [id$="earlier"] button')
+    if (!line || typeof this.js !== "function") return
+    this.asking = true
+    // A press that is never answered does not hold the next one back.
+    clearTimeout(this.askTimer)
+    this.askTimer = setTimeout(() => (this.asking = false), 5000)
+    this.js().push(line, "earlier", {value: {by: "scroll"}})
+  },
+  // A reply's quote wants an item that is not on the page. A list that
+  // has earlier items to load takes the request (the event is cancelled,
+  // and reply.js then does not follow the link) and asks the server.
+  ask(event) {
+    if (this.el.dataset.earlier !== "true" || typeof this.js !== "function") return
+    const {id, seq, href} = event.detail
+    event.preventDefault()
+    this.wanted.set(seq, {id, href})
+    this.js().push(event.target, "show_message", {value: {seq}})
+  },
+  // The server's answer, which comes after its patch: the item is on the
+  // page now, or the filter does not show it and the link leads to it.
+  answered({seq, shown}) {
+    const wanted = this.wanted.get(seq)
+    if (!wanted) return
+    this.wanted.delete(seq)
+    const target = shown && document.getElementById(wanted.id)
+    if (target) {
+      // The list leaves its end for the item. For the first moments of the
+      // way there it is still near the end, and must not be taken for a
+      // list that is at it, or the next change of size would pull it back.
+      this.atEnd = false
+      this.going = true
+      this.goFrom = this.el.scrollTop
+      clearTimeout(this.goTimer)
+      this.goTimer = setTimeout(() => this.landed(), 1500)
+      this.show()
+      reveal(target)
+    } else {
+      window.location.assign(wanted.href)
     }
-    return fresh
   },
   scrolled() {
     // While the list follows an item that grows in, the end moves on
     // between a scroll and its event: only a scroll back from where the
     // list was put leaves the end.
+    if (this.going) return
     const following = this.following != null && this.el.scrollTop >= this.placed - 1
     const atEnd = following || this.endTop() - this.el.scrollTop < 40
     // On the way down the list is not at its end yet, but it is meant to be.
@@ -151,9 +296,16 @@ export const ScrollBottom = {
     clearTimeout(this.timer)
     this.timer = setTimeout(() => this.landed(), 1500)
   },
-  landed() {
-    if (!this.jumping) return
+  // The end of a scroll the hook began: a jump to the end, or the way to
+  // an item a reply's quote leads to.
+  landed(event) {
+    if (!this.jumping && !this.going) return
+    // A scroll that ended where the way to an item began was an earlier
+    // one, such as the list keeping to its end as the items came in.
+    const stale = event && event.type === "scrollend" && Math.abs(this.el.scrollTop - this.goFrom) < 2
+    if (this.going && stale) return
     this.jumping = false
+    this.going = false
     this.scrolled()
   },
   // The button as it should now be. It is written only when that differs

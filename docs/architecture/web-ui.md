@@ -27,6 +27,22 @@ An item growing in keeps its whole box, which counts towards `scrollHeight`, so 
 While at its end the list also watches each item with a `ResizeObserver` (`watchItems/0`), so a picture that loads late or a reaction added keeps it at the end (`assets/test/message_motion_dom.test.mjs`; `MOTION_ONLY=messages run.sh motion` records it, and `run.sh scroll-end` measures the gap after each kind of message).
 `ListMotion` gives the item at the end the `space-y` gap above it too (`frames/3`'s `gap`), so nothing jumps when the last item comes or goes.
 
+### The conversation a page at a time
+
+`#messages` holds the latest `@page_size` (100) messages of what the filter shows, and `load_earlier/2` adds a page above them.
+`load_coordinator/2` still reads Joseph's whole log and works out every message the filter shows, as it did, but draws only the page: `shown_ids` holds the number of every shown message, `loaded_from` the number of the first one on the page, and every shown message from there on is on the page (`on_page?/2`).
+`:latest` draws the latest page (first load, a change of filter, a reset), `:same` every message from `loaded_from` on (a topic renamed, a message refiled into the middle of the page), so a reader who went back is not thrown forward, and `:keep` leaves the messages alone.
+The line that loads earlier messages (`#messages-earlier`, `@earlier`) is an item of the stream, since anything else in a stream's container is never taken away; `head_line/2` puts it first again after a page went in above it (`stream/4` with `at: 0`, newest first) by deleting it and inserting it afresh, because a stream leaves an item that is already on the page where it is, and deletes it for good with the last page; `ScrollBottom`'s `keepFocus()` gives a reader who pressed it with the keyboard the focus on the new one.
+A change to a message before the page (`redraw/2`: a reaction, a refiling) changes only the counts: a `stream_insert` of something that is not on the page would put it at the end.
+`Joseph.Sessions.events_at/2` reads a page's events by number.
+
+In the browser `ScrollBottom` does the rest (`assets/test/message_paging_dom.test.mjs`, which passes in WebKit too with `DOM_TEST_BROWSER=webkit`).
+It presses the line when the reader is within a list and a half of the head (`earlier/0`); the press goes from the line's button and not from `#messages`, because LiveView holds back patches to the element an event came from, as a copy of all its children, until the event is answered.
+Items that come in above the first one that was there are not counted as new (`fresh/0`'s `above`), and `keepPlace/0` puts that first item back where it stood: Chromium and Firefox anchor a scrolled list themselves, WebKit does not, and no browser does at a scroll position of 0.
+`mark/0` notes where the first item stands after everything that can move it, because a patch has taken its deleted items away before `beforeUpdate` runs.
+A reply's quote whose message is not on the page (`followReply` in `assets/js/reply.js`) sends `joseph:show-message`; the list takes it when it has earlier messages, pushes `show_message`, and the server loads back to the message with `@lead_in` before it and answers `messages:show`, on which the list goes to the message, or follows the link to the History page when the filter does not show it.
+What this costs the reader is in [using.md](../using.md#tell-joseph-what-to-do): the browser's find-in-page and the scroll bar cover only what is loaded.
+
 ### The task list: groups, pages and the pager
 
 Every page needs a logged-in device.

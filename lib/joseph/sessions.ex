@@ -574,6 +574,24 @@ defmodule Joseph.Sessions do
     Repo.all(query)
   end
 
+  @doc """
+  The events numbered `seqs` of a session, newest first: a page of a
+  conversation, read without the rest of its log.
+  """
+  def events_at(session_id, seqs) when is_list(seqs) do
+    seqs
+    |> Enum.sort(:desc)
+    # Within SQLite's limit on the values one query may be given.
+    |> Enum.chunk_every(500)
+    |> Enum.flat_map(fn chunk ->
+      Repo.all(
+        from e in Event,
+          where: e.session_id == ^session_id and e.seq in ^chunk,
+          order_by: [desc: e.seq]
+      )
+    end)
+  end
+
   @doc "Event number `seq` of a session, or `nil`."
   def get_event(session_id, seq) when is_integer(seq) do
     Repo.get_by(Event, session_id: session_id, seq: seq)
