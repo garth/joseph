@@ -9,7 +9,7 @@ These are build notes for people and agents changing the code: what each part do
 ### Pages and the settings overlay
 
 Web UI: `JosephWeb.DashboardLive` (the conversation with Joseph, permission requests, tasks; what Joseph says is rendered as Markdown by `JosephWeb.Markdown`, which lets through a fixed set of elements and only `http`, `https` and `mailto` links) and `JosephWeb.SessionLive` (terminal, log, send, cancel, archive).
-`JosephWeb.SchedulesLive` is the schedules page and `JosephWeb.HistoryLive` an earlier conversation.
+`JosephWeb.HistoryLive` is an earlier conversation; the schedules have no page of their own, only an overlay ([schedules.md](schedules.md)).
 The settings are an overlay over every page, `JosephWeb.SettingsComponent` (the header's `#settings-toggle` from the `sm` width up and the phone menu's `#menu-settings`, which push `open` to `#settings-menu`; `?settings=1` opens it, which is where `/settings` leads through `JosephWeb.RetiredPageController`, keeping the other parameters).
 It is the shared overlay shell, reads everything afresh each time it opens, and gets the page's device from its `on_mount`.
 Its sections are `glass-solid` cards (`.settings-card`) in the overlay's inner block, with every event sent to the component (`phx-target={@myself}`), so a new section goes there and needs nothing from the overlay.

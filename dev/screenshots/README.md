@@ -186,7 +186,7 @@ WebKit, the engine of every browser on an iPhone.
 Two more names take pictures for a check by eye after a change, and neither
 set is in the README: `run.sh headers` photographs the phone header alone at
 280, 320, 360 and 430 pixels wide, and at 320 with the text one and a half
-times larger, on the dashboard and the Schedules page, and prints how far the
+times larger, on the dashboard and the Memory page, and prints how far the
 header overflows (`header-*`); `run.sh bubbles` photographs the conversation
 with the user's bubbles before and after the change to the accent gradient
 (`bubbles-*`).
@@ -197,7 +197,7 @@ with the user's bubbles before and after the change to the accent gradient
 | --- | --- | --- |
 | `dashboard` | `/` | 1440 × 1000, light |
 | `session` | the running pricing-page task | 1440 × 1000, light |
-| `schedules` | `/schedules` | 1440 × 1000, light |
+| `schedules` | `/` with the schedules overlay open on `weekly-deps` | 1440 × 1000, light |
 | `memory` | `/?memory=1` with a memory open | 1440 × 1000, light |
 | `phone` | `/` | 390 × 844 at 2x, dark, touch, saved 585 wide |
 | `phone-tasks` | `/` with the tasks sheet open | as `phone` |

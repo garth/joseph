@@ -26,9 +26,9 @@ The screenshots below come from a development server filled with made-up demo da
 
 *On a phone, as an installed web app or in the Android app. The app follows the device's light or dark setting. The task list opens as a sheet over the conversation, and the menu button in the header opens the menu: Home, Server status, and the Schedules, Workspaces, Memory, History and Settings overlays.*
 
-![The schedules page with a weekday and a weekly schedule](docs/screenshots/schedules.webp)
+![The schedules overlay open on the weekly dependency check, with its timing, repository, settings and brief](docs/screenshots/schedules.webp)
 
-*Schedules. Joseph makes them from what you say. The page gives each one's timing in words ("Every weekday at 07:30") and its time zone, when it fires next, the repository it works in and the brief its task starts with.*
+*Schedules. Joseph makes them from what you say, and changes them when you ask. The clock in the header lists them with each one's timing in words ("Every weekday at 07:30") and when it fires next, and a schedule opens to show the repository it works in, how its task runs and the whole brief it starts with.*
 
 ![The memory overlay showing one thing Joseph has learnt](docs/screenshots/memory.webp)
 

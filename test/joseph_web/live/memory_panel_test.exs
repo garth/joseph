@@ -51,7 +51,7 @@ defmodule JosephWeb.MemoryPanelTest do
   end
 
   test "the header's button opens and closes it on every page", %{conn: conn} do
-    for path <- [~p"/", ~p"/schedules"] do
+    for path <- [~p"/"] do
       {:ok, view, _html} = live(conn, path)
 
       assert has_element?(

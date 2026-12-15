@@ -39,7 +39,7 @@ test("the conversation and the login page wait for a message box", () => {
 
 test("any other page without a message box goes to the conversation", () => {
   assert.equal(shareStep({forms: 0, path: "/settings"}), "home")
-  assert.equal(shareStep({forms: 0, path: "/schedules"}), "home")
+  assert.equal(shareStep({forms: 0, path: "/memory"}), "home")
   assert.equal(shareStep({forms: 0, path: "/loginish"}), "home")
 })
 
