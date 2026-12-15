@@ -4,6 +4,12 @@
 // normal way: that clears data-open and aria-expanded and gives the focus
 // back. Otherwise the menu would be open again, and the focus stack one
 // entry longer, when the window shrinks.
+//
+// While it is open, Back in the Android app and a phone browser's back
+// gesture close it (viewers.js).
+
+import {followOpen} from "./viewers.js"
+
 export const AppMenu = {
   mounted() {
     this.query = window.matchMedia("(min-width: 40rem)")
@@ -16,9 +22,15 @@ export const AppMenu = {
       }
     }
     this.query.addEventListener("change", this.changed)
+    this.unfollow = followOpen(this.el, "data-open", () => this.el.hasAttribute("data-open"), () => {
+      const menu = document.getElementById("app-menu")
+      const close = menu?.getAttribute("data-close")
+      if (close) window.liveSocket.execJS(menu, close)
+    })
   },
 
   destroyed() {
+    this.unfollow?.()
     this.query.removeEventListener("change", this.changed)
   }
 }

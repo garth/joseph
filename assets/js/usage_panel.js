@@ -9,6 +9,11 @@
 // The place is written to <html> as --usage-top and --usage-right, not
 // to the panel, because LiveView takes away a style it did not render
 // when it next draws the panel.
+//
+// Back in the Android app and a phone browser's back gesture close it
+// (viewers.js).
+
+import {layer} from "./viewers.js"
 
 // Where the panel goes: `gap` pixels under the header bar, with its right
 // edge at the button's and never closer than `gutter` to the window's.
@@ -27,6 +32,7 @@ const gutterOf = root => {
 
 export const UsagePanel = {
   mounted() {
+    this.release = layer(() => document.getElementById("usage-close")?.click())
     this.button = document.getElementById(this.el.dataset.anchor)
     this.place = () => {
       if (!this.button) return
@@ -46,6 +52,7 @@ export const UsagePanel = {
   },
 
   destroyed() {
+    this.release?.()
     window.removeEventListener("resize", this.place)
     const active = document.activeElement
     const lost = !active || active === document.body || !active.isConnected
