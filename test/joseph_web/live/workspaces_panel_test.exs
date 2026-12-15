@@ -165,8 +165,16 @@ defmodule JosephWeb.WorkspacesPanelTest do
              ~s(a#workspace-ws-#{worktree.id}-code[href="/code/#{worktree.id}"][target="_blank"][rel="noopener"])
            )
 
-    assert text(view, "#workspace-ws-#{worktree.id}-code") == "Open in VS Code"
+    # An icon alone, whose words say which workspace it opens.
+    assert text(view, "#workspace-ws-#{worktree.id}-code") == "Open fix in VS Code"
+    assert found?(view, ~s(#workspace-ws-#{worktree.id}-code[title="Open in VS Code"] .sr-only))
     assert found?(view, ~s(a#workspace-repo-app-code[href="/code/repo/app"]))
+    assert text(view, "#workspace-repo-app-code") == "Open app in VS Code"
+
+    # The button is on the right, so it comes last in the focus order,
+    # after the disclosure button and the task.
+    assert ids(view, "#workspace-repo-app > .workspaces-row a, #workspace-repo-app > .workspaces-row button") ==
+             [["workspace-repo-app-toggle"], ["workspace-repo-app-code"]]
   end
 
   test "each row shows the name, type, git facts, task and size", %{conn: conn, root: root} do
@@ -212,10 +220,14 @@ defmodule JosephWeb.WorkspacesPanelTest do
 
     expand(view, "repo-app")
     assert text(view, "#{row}-name") == "fix-login"
+    # Under its repository every row is a worktree on the branch lane, so
+    # the kind is said to screen readers only and the lane not at all; the
+    # repository and its mode are on the parent's row.
     assert text(view, "#{row}-type") == "worktree"
-
-    # The repository and its mode are on the parent's row.
-    assert text(view, "#{row}-git") == "branch lane"
+    assert found?(view, "#{row}-type.sr-only")
+    refute found?(view, "#{row}-git")
+    assert text(view, "#{row}-path") == path
+    assert found?(view, ~s(#{row}-name[title="#{path}"]))
 
     assert text(view, "#workspace-repo-app-type") == "repo"
     assert text(view, "#workspace-repo-app-git") == "git mode mixed (default lane branch)"
@@ -238,7 +250,7 @@ defmodule JosephWeb.WorkspacesPanelTest do
            ]
 
     refute text(view, "#workspace-repo-app-size") =~ "at least"
-    assert text(view, "#workspace-repo-app-sizes") =~ ~r/^Checkout .+ · 1 worktree \d+ KB$/
+    assert text(view, "#workspace-repo-app-sizes") =~ ~r/^Checkout .+ · worktree \d+ KB$/
   end
 
   test "the direct lane shows on the repository's row, not as a row of its own",
@@ -423,7 +435,7 @@ defmodule JosephWeb.WorkspacesPanelTest do
     eventually(fn -> text(view, "#workspace-repo-app-size") == "at least 1.0 MB" end)
 
     assert text(view, "#workspace-repo-app-sizes") ==
-             "Checkout 1.0 MB · 3 worktrees not measured yet"
+             "Checkout 1.0 MB · worktrees not measured yet"
 
     assert text(view, "#workspaces-total") == ", at least 1.0 MB in all"
 
@@ -432,7 +444,7 @@ defmodule JosephWeb.WorkspacesPanelTest do
 
     # The total is the sum, whole once every figure is in.
     eventually(fn -> text(view, "#workspace-repo-app-size") == "4.0 MB" end)
-    assert text(view, "#workspace-repo-app-sizes") == "Checkout 1.0 MB · 3 worktrees 3.0 MB"
+    assert text(view, "#workspace-repo-app-sizes") == "Checkout 1.0 MB · worktrees 3.0 MB"
     assert text(view, "#workspaces-total") == ", 4.0 MB in all"
 
     # Shown again, the fresh figures are not measured again.
@@ -558,13 +570,24 @@ defmodule JosephWeb.WorkspacesPanelTest do
     entry = %{children: [%{}, %{}, %{}]}
 
     assert WorkspacesComponent.parts_line(entry, %{own: nil, children: nil, children_measured: 0}) ==
-             "Checkout not measured yet · 3 worktrees not measured yet"
+             "Checkout not measured yet · worktrees not measured yet"
 
     assert WorkspacesComponent.parts_line(entry, %{
              own: 2048,
              children: 1024,
              children_measured: 1
-           }) == "Checkout 2.0 KB · 3 worktrees 1.0 KB (1 of 3 measured)"
+           }) == "Checkout 2.0 KB · worktrees 1.0 KB (1 of 3 measured)"
+  end
+
+  test "a child's git facts leave out what its repository's row says" do
+    worktree = %{kind: :worktree, name: "fix", lane: "branch", branch: "fix"}
+    assert WorkspacesComponent.nested_git_line(worktree) == ""
+
+    assert WorkspacesComponent.nested_git_line(%{worktree | branch: "task/fix"}) ==
+             "on task/fix"
+
+    clone = %{kind: :clone, name: "app", lane: "direct", branch: "main"}
+    assert WorkspacesComponent.nested_git_line(clone) == "direct lane · on main"
   end
 
   test "range_label/3 gives the range of a page" do

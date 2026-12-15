@@ -407,10 +407,34 @@ defmodule JosephWeb.JosephComponents do
   A link that opens a workspace in the editor (`Joseph.Editor`), in a new
   tab. `href` is a link from `Joseph.Editor.link/1` or `link_for/1`, and
   nothing is drawn without one, as when the server has no editor.
+
+  With `icon_only`, the link is a small round button with a pencil alone,
+  for a list of many, where a workspace's own icon may be the code
+  brackets: its words go to screen readers, with `name` in them when one
+  is given ("Open pricing-page in VS Code"), and to the tooltip.
   """
   attr :href, :string, default: nil
   attr :id, :string, required: true
   attr :class, :any, default: nil
+  attr :icon_only, :boolean, default: false
+  attr :name, :string, default: nil, doc: "with icon_only, what the link opens"
+
+  def code_link(%{icon_only: true} = assigns) do
+    ~H"""
+    <a
+      :if={@href}
+      id={@id}
+      href={@href}
+      target="_blank"
+      rel="noopener"
+      title="Open in VS Code"
+      class={["glass-btn glass-btn-quiet glass-btn-icon code-link-icon", @class]}
+    >
+      <.icon name="hero-pencil-square-mini" class="size-4" />
+      <span class="sr-only">{if(@name, do: "Open #{@name} in VS Code", else: "Open in VS Code")}</span>
+    </a>
+    """
+  end
 
   def code_link(assigns) do
     ~H"""
