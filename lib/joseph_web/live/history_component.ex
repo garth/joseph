@@ -342,14 +342,14 @@ defmodule JosephWeb.HistoryComponent do
       <p
         :if={@too_many_words?}
         id="history-too-many-words"
-        class="history-note glass-solid text-sm text-ink-muted"
+        class="overlay-row glass-solid text-sm text-ink-muted"
       >
         A search takes at most {History.limits().max_words} words. Leave out the less telling ones.
       </p>
       <p
         :if={@hits == [] and not @too_many_words?}
         id="history-no-hits"
-        class="history-note glass-solid text-sm text-ink-muted"
+        class="overlay-row glass-solid text-sm text-ink-muted"
       >
         <%= if @complete? do %>
           No message holds every word of “{@query}”.
@@ -361,7 +361,7 @@ defmodule JosephWeb.HistoryComponent do
         <li :for={hit <- @hits} id={"hit-#{hit.conversation}-#{hit.seq}"}>
           <.link
             navigate={~p"/history/#{hit.conversation}?at=#{hit.seq}"}
-            class="history-row glass-solid"
+            class="overlay-row glass-solid"
           >
             <p class="flex flex-wrap items-center gap-x-2 text-xs text-ink-muted">
               <span class="font-semibold text-ink">Conversation {hit.conversation}</span>
@@ -422,7 +422,7 @@ defmodule JosephWeb.HistoryComponent do
         Resetting the conversation starts a new one and keeps the old one here. Joseph can read
         them too.
       </p>
-      <p :if={@total == 0} id="history-empty" class="history-note glass-solid text-sm text-ink-muted">
+      <p :if={@total == 0} id="history-empty" class="overlay-row glass-solid text-sm text-ink-muted">
         There are no conversations yet.
       </p>
       <ul :if={@conversations != []} id="conversations" class="space-y-2">
@@ -430,7 +430,7 @@ defmodule JosephWeb.HistoryComponent do
           <.link
             navigate={~p"/history/#{c.number}"}
             id={"conversation-#{c.number}-link"}
-            class="history-row glass-solid group flex items-start gap-3"
+            class="overlay-row glass-solid group flex items-start gap-3"
           >
             <span class="mt-0.5 shrink-0 font-mono text-xs font-semibold text-ink-muted tabular-nums">
               #{c.number}
