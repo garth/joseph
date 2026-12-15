@@ -10,7 +10,7 @@ These are build notes for people and agents changing the code: what each part do
 
 Web UI: `JosephWeb.DashboardLive` (the conversation with Joseph, permission requests, tasks; what Joseph says is rendered as Markdown by `JosephWeb.Markdown`, which lets through a fixed set of elements and only `http`, `https` and `mailto` links) and `JosephWeb.SessionLive` (terminal, log, send, cancel, archive).
 `JosephWeb.SchedulesLive` is the schedules page and `JosephWeb.HistoryLive` an earlier conversation.
-The settings are an overlay over every page, `JosephWeb.SettingsComponent` (the header's `#settings-toggle` from the `sm` width up and the phone menu's `#menu-settings`, which push `open` to `#settings-menu`; `?settings=1` opens it, which is where `/settings` leads through `JosephWeb.SettingsController`, keeping the other parameters).
+The settings are an overlay over every page, `JosephWeb.SettingsComponent` (the header's `#settings-toggle` from the `sm` width up and the phone menu's `#menu-settings`, which push `open` to `#settings-menu`; `?settings=1` opens it, which is where `/settings` leads through `JosephWeb.RetiredPageController`, keeping the other parameters).
 It is the shared overlay shell, reads everything afresh each time it opens, and gets the page's device from its `on_mount`.
 Its sections are `glass-solid` cards (`.settings-card`) in the overlay's inner block, with every event sent to the component (`phx-target={@myself}`), so a new section goes there and needs nothing from the overlay.
 A component's flash never reaches the page, so what an action did is said in `#settings-status` in the fixed header (`say/3`).
@@ -162,6 +162,7 @@ While a keyboard is open it puts the class `keyboard-open` on `<html>`, and `--v
 The keyboard is open when a field that takes typing has the focus and the visual viewport is more than 120px shorter than the full height, which is the largest of `window.innerHeight`, the root's `clientHeight` and, on a touch screen, the tallest visual viewport seen at that width.
 Events arrive late or not at all on an iPhone, so the script looks again for a second or so after each change of focus.
 The decision is the pure function `step/2`, tested in `assets/test/viewport.test.mjs` with the numbers each browser gives; `mix test` runs those through `test/joseph_web/assets_test.exs` when node is installed.
+An overlay's sheet (`.widgets-panel`) is fixed at the end of `<body>`, outside `#app`, so while one is open the script writes the three on it too, with a fourth, `--keyboard-bottom` (`sheetBottom/3`: how far above the bottom of the layout viewport the visible part ends). On a phone the sheet's bottom edge goes there and it is no taller than the visible part; on a wide screen it follows the visible part down. A field in a sheet is brought into view by scrolling the sheet's body (`scrollIntoView` with `block: "nearest"`), never the page behind it.
 None of it has a test on a real iPhone, so check there after changing it.
 
 ## The screen wake lock

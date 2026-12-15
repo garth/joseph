@@ -4,6 +4,12 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History** page and the **Settings** page are overlays now, opened from the header.
 
+## 15 December 2026: overlays keep above the keyboard
+
+PR #211.
+
+- On a phone, an overlay with a field in it (Settings now, more later) moves up to sit on the on-screen keyboard while you type, and the field stays in view. Nothing needs doing.
+
 ## 15 December 2026: the conversation is drawn a hundred messages at a time
 
 PR #204.

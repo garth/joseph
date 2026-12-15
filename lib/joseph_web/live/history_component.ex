@@ -21,7 +21,7 @@ defmodule JosephWeb.HistoryComponent do
   `on_mount/4`, in the `:device` live_session, opens it when the address
   has `history=1`, with `history_q`, `history_in` and `history_page` for
   a search and a page, which is where the old list's address, `/history`,
-  leads (`JosephWeb.HistoryController`).
+  leads (`JosephWeb.RetiredPageController`).
   """
 
   use JosephWeb, :live_component

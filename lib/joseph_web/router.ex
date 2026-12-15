@@ -69,14 +69,11 @@ defmodule JosephWeb.Router do
     delete "/logout", LoginController, :delete
     get "/files/:session_id/*path", FilesController, :show
     get "/uploads/:id/:name", UploadsController, :show
-    # Usage is a panel over every page now; the old page's address opens
-    # it over the dashboard.
-    get "/usage", UsageController, :show
-    # So is the list of conversations; a conversation is still read at
-    # /history/<number>.
-    get "/history", HistoryController, :index
-    # And so are the settings.
-    get "/settings", SettingsController, :index
+    # Pages that became overlays: each old address opens its overlay over
+    # the dashboard. A conversation is still read at /history/<number>.
+    get "/usage", RetiredPageController, :usage
+    get "/history", RetiredPageController, :history
+    get "/settings", RetiredPageController, :settings
     # Links that open a workspace in the editor (Joseph.Editor). The
     # editor itself is under /vscode, served by JosephWeb.EditorProxy in
     # the endpoint.

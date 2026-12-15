@@ -6,7 +6,7 @@
 // (test/joseph_web/assets_test.exs).
 import {test} from "node:test"
 import assert from "node:assert/strict"
-import {KEYBOARD_MIN, RECHECK, editable, initialState, revealBy, step, watchViewport} from "../js/viewport.js"
+import {KEYBOARD_MIN, RECHECK, editable, initialState, revealBy, sheetBottom, step, watchViewport} from "../js/viewport.js"
 
 // An iPhone 14 in Safari: 664 with the bars showing, 745 with them away.
 const PHONE = {width: 390, height: 664, offsetTop: 0, scale: 1, layoutHeight: 664, editing: false, touch: true}
@@ -198,7 +198,11 @@ function browser({fills = true, touch = true, height = 664} = {}) {
     },
     getElementById: id => (id === "app" ? win.app : null),
     querySelector: selector => (selector === ".app-fill" && win.fills ? {} : null),
+    // The overlay sheets that are open (win.sheets).
+    querySelectorAll: selector => (selector === ".widgets-panel" ? win.sheets : []),
   }
+  win.sheets = []
+  win.element = element
   // Runs every timer that is waiting, as the passing of time would.
   win.wait = () => {
     const waiting = [...timers.entries()]
@@ -469,4 +473,61 @@ test("desktop and a browser that resizes the page itself see no change", () => {
   assert.equal(win.style.size, 0)
   assert.equal(win.classes.size, 0)
   assert.deepEqual(win.scrolls, [])
+})
+
+test("sheetBottom: where a fixed sheet's bottom edge goes", () => {
+  // Safari: the layout viewport keeps its height and the keyboard covers
+  // its lower part.
+  assert.equal(sheetBottom(664, 0, 328), 336)
+  // ...and the browser has moved the visible part down by 100.
+  assert.equal(sheetBottom(664, 100, 328), 236)
+  // A Home Screen app whose layout viewport shrank with the keyboard.
+  assert.equal(sheetBottom(328, 0, 328), 0)
+  assert.equal(sheetBottom(300, 0, 328), 0)
+})
+
+test("an open overlay sheet takes the measurements and sits on the keyboard", () => {
+  const win = browser()
+  const kept = []
+  watchViewport(win, {keep: element => kept.push(element)})
+  const sheet = win.element()
+  win.sheets = [sheet]
+  const shown = []
+  const input = {...field(700), closest: selector => (selector === ".widgets-panel" ? sheet : null), scrollIntoView: options => shown.push(options)}
+  win.focus(input)
+  win.visualViewport.height = 328
+  win.visualViewport.fire("resize")
+
+  assert.equal(sheet.values.get("--viewport-height"), "328px")
+  assert.equal(sheet.values.get("--keyboard-bottom"), "336px")
+  // The page's own elements do not get the sheet's fourth.
+  assert.equal(win.app.values.has("--keyboard-bottom"), false)
+  assert.ok(kept.includes(sheet))
+  // The field is shown by scrolling the sheet's body, not the page, and
+  // only once.
+  assert.deepEqual(win.scrolls, [])
+  assert.deepEqual(shown, [{block: "nearest"}])
+  win.wait()
+  assert.equal(shown.length, 1)
+
+  win.blur()
+  win.visualViewport.height = 664
+  win.wait()
+  assert.equal(sheet.values.size, 0)
+  assert.equal(win.classes.size, 0)
+})
+
+test("a sheet on a page that scrolls as a document leaves the page where it is", () => {
+  const win = browser({fills: false})
+  watchViewport(win)
+  win.scrollY = 300
+  const sheet = win.element()
+  win.sheets = [sheet]
+  const input = {...field(700), closest: selector => (selector === ".widgets-panel" ? sheet : null), scrollIntoView: () => {}}
+  win.focus(input)
+  win.visualViewport.height = 328
+  win.visualViewport.offsetTop = 40
+  win.visualViewport.fire("resize")
+  assert.deepEqual(win.scrolls, [])
+  assert.equal(sheet.values.get("--keyboard-bottom"), "296px")
 })
