@@ -173,7 +173,10 @@ defmodule JosephWeb.WorkspacesPanelTest do
 
     # The button is on the right, so it comes last in the focus order,
     # after the disclosure button and the task.
-    assert ids(view, "#workspace-repo-app > .workspaces-row a, #workspace-repo-app > .workspaces-row button") ==
+    assert ids(
+             view,
+             "#workspace-repo-app > .workspaces-row a, #workspace-repo-app > .workspaces-row button"
+           ) ==
              [["workspace-repo-app-toggle"], ["workspace-repo-app-code"]]
   end
 
