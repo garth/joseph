@@ -1,6 +1,8 @@
 # Masking secrets in Joseph's history: plan
 
-Garth approved this plan on 13 December 2026 with every recommendation below. It is built in two pull requests: #137 (the scanner, branch `history-masking-redesign`) and the one stacked on it (the masked copies, branch `history-masking-redesign-2`). Notes marked "As built" say where the build differs from the proposal. A security review of master at `95bfcb2`, on 13 December 2026, found nine defects; section 11 says how each was settled, and notes marked "After the review" say what changed in each section.
+*Status, 14 December 2026: built and merged (PRs #137, #142 and #172). This is the record of the plan and of the review that followed, kept as it was written. Since then the list of conversations has become the history overlay (PR #182): where this note says "the History page" or `/history`, read the overlay for the list and the search, and the reader at `/history/<number>` for one conversation. `Joseph.Secrets` and `Joseph.History.Masks` hold what the code does now.*
+
+Garth approved this plan on 13 December 2026 with every recommendation below. It is built in two pull requests: #137 (the scanner, branch `history-masking-redesign`) and #142, stacked on it (the masked copies, branch `history-masking-redesign-2`). Notes marked "As built" say where the build differs from the proposal. A security review of master at `95bfcb2`, on 13 December 2026, found nine defects; section 11 says how each was settled, and notes marked "After the review" say what changed in each section.
 
 ## Where we are
 
@@ -115,7 +117,7 @@ After the review, these were added:
 - `Cookie:` and `Set-Cookie:` headers: everything from the first `name=value`, and `--cookie` as an option.
 - A token as the user of an address with no password (`https://<token>@github.com/...`): sixteen characters or more with a letter and a digit, so `git@` and a name stay.
 - Query parameters that carry a secret: `sig`, `signature`, the `X-Amz-` and `X-Goog-` signatures and credentials, `token`, `access_token`, `key`, `api_key`, `secret`, `client_secret`, `password`, `pwd` and the like.
-- `mysql -pX` (and its kin and MariaDB's), where the password follows `-p` with no space, and `sshpass -p X`, within sixteen arguments of the command so that each start costs a bounded amount of work.
+- `mysql -pX` (and its kin and MariaDB's), where the password follows `-p` with no space, and `sshpass -p X`, within sixteen arguments of the command so that each start costs a bounded amount of work. As built since, the same rule covers eleven commands: `mysql -pX`, `sshpass -p X`, `docker login -p X`, `redis-cli -a X`, `mongosh -p X`, `7z -pX`, `zip -P X`, `ldapsearch -w X`, `openssl -pass pass:X`, `smbclient -U user%X` and `curl -b name=value`.
 - A Markdown table row that begins its line, whose first cell names a secret and whose second holds one word with a digit, a symbol or a capital after its first character, or a code span, so that a description or a type (`string`) stays.
 
 ### JSON
@@ -305,4 +307,4 @@ Copilot (Terra and Gemini):
 - Low to medium. `get_task` crashed on an event JSON cannot encode, through `Jason.encode!` in the placeholder. Confirmed and fixed: the event is withheld.
 - Low. `mysql -p\"x\"` and `sshpass -p \"x\"` with escaped quotes in a line that is not JSON leaked. Confirmed and fixed: a command's quoted value may have backslashes before its quotes.
 
-An Astra review is still due before merging.
+An Astra review was due before merging. PR #172, which holds these fixes, was merged on 14 December 2026 with no such review recorded on it.

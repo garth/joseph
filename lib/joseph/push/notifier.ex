@@ -310,11 +310,11 @@ defmodule Joseph.Push.Notifier do
   def notification(%{type: "permission_requested"} = event) do
     session = Sessions.get_session(event.session_id)
     name = (session && session.name) || "A task"
-    tool = get(event, "tool_name") || "a tool"
+    {tool, _via} = JosephWeb.PermissionView.names(get(event, "tool_name"))
 
     %{
       title: "#{masked(name)} needs your decision",
-      body: "It wants to use #{masked(tool)}.",
+      body: permission_body(event, tool),
       url: "/sessions/#{event.session_id}",
       tag: permission_tag(event.session_id, event.seq),
       category: "permission"
@@ -326,6 +326,23 @@ defmodule Joseph.Push.Notifier do
   # A request's notification is known by the number of the event that
   # asked, which the event that decides it names.
   defp permission_tag(session_id, seq), do: "permission-#{session_id}-#{seq}"
+
+  # What the tool is asked to do, in a line: the command, file or address.
+  # Masked and cut like a message, and the plain words when that fails.
+  defp permission_body(event, tool) do
+    name = get(event, "tool_name")
+    summary = JosephWeb.PermissionView.summary(name, get(event, "tool_input"))
+    lead = if JosephWeb.PermissionView.build(name, nil).title?, do: "", else: "It wants to use "
+
+    stop = if summary == elem(JosephWeb.PermissionView.names(name), 0), do: ".", else: ""
+
+    case Secrets.mask(lead <> summary <> stop, timeout: @mask_timeout) do
+      {:ok, masked} -> String.slice(masked, 0, @body_chars)
+      {:error, _reason} -> "It wants to use #{masked(tool)}."
+    end
+  rescue
+    _ -> "It wants to use #{masked(tool)}."
+  end
 
   # A message, masked and then cut, or the generic words when it cannot
   # be checked in time or is not text.

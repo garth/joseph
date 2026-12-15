@@ -270,6 +270,32 @@ defmodule Joseph.PushTest do
       assert notification.url == "/sessions/#{session.id}"
     end
 
+    test "a permission request says what the tool is asked to do, masked" do
+      {:ok, session} = Joseph.Sessions.create_session(%{kind: "worker", name: "builder"})
+
+      event = %Joseph.Sessions.Event{
+        session_id: session.id,
+        seq: 8,
+        type: "permission_requested",
+        payload: %{
+          tool_name: "Bash",
+          tool_input: %{command: "git push", description: "Push", timeout: 5000}
+        }
+      }
+
+      assert %{body: "It wants to use Bash: git push"} = Notifier.notification(event)
+
+      mcp = %{event | payload: %{tool_name: "mcp__alba__get_ticket", tool_input: %{key: "A-1"}}}
+      assert %{body: "It wants to use get_ticket: A-1"} = Notifier.notification(mcp)
+
+      secret = %{
+        event
+        | payload: %{tool_name: "Bash", tool_input: %{command: "echo password=hunter2hunter2"}}
+      }
+
+      refute Notifier.notification(secret).body =~ "hunter2"
+    end
+
     test "other events are not" do
       for type <- ~w(status_changed progress task_completed input_queued) do
         assert Notifier.notification(%Joseph.Sessions.Event{type: type, payload: %{}}) == nil
