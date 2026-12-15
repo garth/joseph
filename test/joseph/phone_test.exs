@@ -366,6 +366,8 @@ defmodule Joseph.PhoneTest do
           end)
         end
 
+      on_exit(fn -> Enum.each(waiters, &Process.exit(&1, :kill)) end)
+
       for _ <- waiters, do: assert_receive({:waiting, :ok})
       assert Phone.waiting(3) == {:error, :busy}
 

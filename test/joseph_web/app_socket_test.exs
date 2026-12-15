@@ -25,6 +25,10 @@ defmodule JosephWeb.AppSocketTest do
 
     {:ok, {_address, port}} = ThousandIsland.listener_info(server)
 
+    # The test before this one may have left connections that had not
+    # said who they were. They end with its process, a moment after it.
+    wait_until(fn -> Registry.count_match(Joseph.Phone.Registry, :challenge, :_) == 0 end)
+
     device = device()
     {public, private} = key_pair()
     {:ok, _key} = Phone.enrol(device, public)
