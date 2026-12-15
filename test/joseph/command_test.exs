@@ -72,6 +72,21 @@ defmodule Joseph.CommandTest do
     assert gone?(grandchild)
   end
 
+  # A process that left the group keeps the output's pipe open after the
+  # program has gone, as a stopped tmux server does with a client's.
+  test "stops waiting when something outside the group holds the output", %{tmp_dir: dir} do
+    pid_file = Path.join(dir, "daemon")
+    script = ~s(setsid sh -c 'echo $$ > #{pid_file}; exec sleep 60' & echo started)
+
+    on_exit(fn ->
+      with {:ok, text} <- File.read(pid_file), do: System.cmd("kill", [String.trim(text)])
+    end)
+
+    started = System.monotonic_time(:millisecond)
+    assert :timeout = Command.run("sh", ["-c", script], timeout: 200)
+    assert System.monotonic_time(:millisecond) - started < 15_000
+  end
+
   test "leaves no file behind", %{tmp_dir: dir} do
     before =
       File.ls!(System.tmp_dir!()) |> Enum.filter(&String.starts_with?(&1, "joseph-command-"))

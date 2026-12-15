@@ -144,7 +144,8 @@ defmodule Joseph.Harness.Copilot.Headless do
       :use_stdio,
       :hide,
       cd: dir,
-      env: Enum.map(env, fn {key, value} -> {to_charlist(key), to_charlist(value)} end),
+      # Without the server's own variables, as an agent is started.
+      env: Joseph.ServerEnv.port(env),
       args: ["-c" | shell(dd, args)]
     ])
   end

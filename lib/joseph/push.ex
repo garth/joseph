@@ -65,7 +65,8 @@ defmodule Joseph.Push do
 
   @doc """
   Sends a notification to every subscribed device that is still logged
-  in, or only to `opts[:device]`. `notification` has a `:title`, and
+  in, or only to `opts[:device]`, or to every one but `opts[:except]` (a
+  device or a list of them). `notification` has a `:title`, and
   optionally a `:body`, the `:url` to open when it is pressed, and a
   `:tag` (a later notification with the same tag replaces the earlier
   one).
@@ -81,6 +82,18 @@ defmodule Joseph.Push do
   The apps come first and the two do not depend on each other: a push
   service that is slow or refuses, or a browser's subscription that
   cannot be read, costs the apps nothing, and the other way round.
+
+  `opts[:logged_in_at]` sends to the browsers of the devices that were
+  logged in at that time in place of those logged in now, so that a
+  device logged out since is still told. It is for the notice of a new
+  login, which a login made by someone else must not be able to keep
+  from the user's devices by logging them out first. The apps do not
+  take it: an app is reached only while its device is logged in.
+
+  `opts[:retries]` is a list of waits in milliseconds: a push service
+  that could not be reached, or answered 429 or 5xx, is tried again
+  after each in turn. Without it each is sent once. The apps need none,
+  since their outbox keeps a notification until the app has it.
 
   Returns how many were accepted, by a push service or for an app.
   """
@@ -139,8 +152,20 @@ defmodule Joseph.Push do
     query =
       from s in Subscription,
         join: d in Device,
-        on: d.id == s.device_id,
-        where: is_nil(d.revoked_at)
+        on: d.id == s.device_id
+
+    query =
+      case opts[:logged_in_at] do
+        %DateTime{} = at ->
+          where(
+            query,
+            [_s, d],
+            d.inserted_at <= ^at and (is_nil(d.revoked_at) or d.revoked_at > ^at)
+          )
+
+        nil ->
+          where(query, [_s, d], is_nil(d.revoked_at))
+      end
 
     query =
       case opts[:device] do
@@ -148,13 +173,51 @@ defmodule Joseph.Push do
         nil -> query
       end
 
+    query =
+      case opts[:except] |> List.wrap() |> Enum.map(& &1.id) do
+        [] -> query
+        ids -> where(query, [s], s.device_id not in ^ids)
+      end
+
     seen_in = opts[:seen_in] || []
 
     query
     |> Repo.all()
     |> Enum.reject(&JosephWeb.Presence.looking_at?(&1.device_id, seen_in))
-    |> Enum.count(&(deliver(&1, payload) == :ok))
+    |> deliver_all(payload, opts[:retries] || [], 0)
   end
+
+  # Sends to each, and again to those whose push service may answer
+  # later, for as long as there are waits left.
+  defp deliver_all(subscriptions, payload, retries, sent) do
+    {sent_now, again} =
+      Enum.reduce(subscriptions, {0, []}, fn subscription, {count, again} ->
+        case deliver(subscription, payload) do
+          :ok ->
+            {count + 1, again}
+
+          {:error, reason} ->
+            if transient?(reason), do: {count, [subscription | again]}, else: {count, again}
+        end
+      end)
+
+    case {Enum.reverse(again), retries} do
+      {[], _} ->
+        sent + sent_now
+
+      {again, [wait | later]} ->
+        Process.sleep(wait)
+        deliver_all(again, payload, later, sent + sent_now)
+
+      {again, []} ->
+        Logger.warning("Push not sent to #{length(again)} device(s) after retrying")
+        sent + sent_now
+    end
+  end
+
+  defp transient?(:gone), do: false
+  defp transient?(status) when is_integer(status), do: status == 429 or status >= 500
+  defp transient?(_transport_error), do: true
 
   defp deliver(subscription, payload) do
     key = key()
