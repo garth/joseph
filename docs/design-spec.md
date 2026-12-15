@@ -151,6 +151,7 @@ Every page needs a logged-in device, except the login page.
 | `/settings` | Opens the settings overlay over the dashboard (`/?settings=1`), keeping any other parameters. The overlay, on every page, holds notifications for the device, the password, the harness, model and effort for Joseph and for tasks, how much Joseph hears of tasks' progress, how many days an archived task's files are kept, the memory switch, and the logged-in devices |
 | `/login` | Login by link, code or password |
 | `/logout` | Logs the device out (a `DELETE`, from the settings overlay) |
+| `/app/socket` | Not a page: the Android app's own websocket, which takes no cookie and refuses a browser (see [Android app](#android-app)) |
 | `/files/<session id>/<path>` | A file from a task's files area |
 | `/documents/<session id>/<path>` | A Markdown file from a task's files area, rendered for the document viewer, as JSON |
 | `/uploads/<attachment id>/<name>` | A file the user attached to a message |
@@ -186,7 +187,7 @@ Below the `sm` width the header keeps only a menu button, the Joseph icon (a lin
 
 ## Android app
 
-*Phase 1 of the app is built: the wrapper. The rest is planned, and each part has an issue, listed below.* The app and its features were asked for in [#46](https://github.com/garth/joseph/issues/46).
+*Phase 1 of the app is built: the wrapper. So is the app's own connection to the server, which the next parts use. The rest is planned, and each part has an issue, listed below.* The app and its features were asked for in [#46](https://github.com/garth/joseph/issues/46).
 
 The app wraps the web app and gives Joseph what a web page on a phone cannot reach. The web app stays the client everywhere else, on an iPhone included.
 
@@ -197,8 +198,9 @@ The app wraps the web app and gives Joseph what a web page on a phone cannot rea
 - An app is built for one server. The server's address and the certificate of its private CA are build settings and are not in the repository. For the server's host the app trusts that CA and no other, through Android's network security configuration, which the WebView follows (checked on a Pixel 8 Pro with LineageOS 24.0). Other hosts are never shown in the app: a link to one opens in the phone's browser.
 - The app logs in as a device like any browser, with the short code from `joseph login` or the password, and keeps the token in the WebView's cookie. It adds `JosephAndroid/<version>` to the WebView's User-Agent, and the server names the device "Joseph app on Android" from that. Nothing of the app is backed up or copied to another phone.
 - The minimum is Android 14, the first version with Health Connect built in.
-- Notifications in the app are to be Android's own. A WebView is believed to offer no Web Push, which was not checked on the phone. They are not built ([#51](https://github.com/garth/joseph/issues/51)), and the settings overlay says so inside the app.
-- For adb, the app's part is to report the phone's adb connection status and to show it. It does not relay or tunnel adb and does not keep adb reachable itself. The route to adb is set up on the phone outside the app ([#55](https://github.com/garth/joseph/issues/55)).
+- Notifications in the app are to be Android's own. A WebView is believed to offer no Web Push, which was not checked on the phone. They are not built ([#51](https://github.com/garth/joseph/issues/51)), and the settings overlay says so inside the app. They are to arrive over the app's own connection (below), with no push service: Firebase Cloud Messaging was left out, and UnifiedPush would only move the same background service into a second app.
+- For adb, the app's part is to tell the server the address and port adb is reached at, so that the server can connect without anyone looking them up. It does not relay or tunnel adb, does not switch debugging on and does not keep adb reachable itself ([#55](https://github.com/garth/joseph/issues/55)).
+- The decisions of 15 December 2026 on the connection, notifications, the adb address and location, with what was weighed, are in [android-phone-plan.md](android-phone-plan.md). A continuous location track was designed there and deferred.
 
 **What the wrapper does.**
 
@@ -212,6 +214,19 @@ The app wraps the web app and gives Joseph what a web page on a phone cannot rea
 - It holds back a loss of window focus while a finger is down (`TouchFocus.kt`), because Chromium cancels the touches of a window that loses focus, and an accessibility service that reads the clipboard takes the focus for a moment: without this a held dictation button never saw the finger lift. After a cancelled touch the app also tells the page when the finger lifts.
 - When the editor is restarting or does not answer, it shows the server's own page for that (a 502 or 503 marked `x-joseph-editor`) in place of its "cannot be reached" screen (`Server.editorAnswer`).
 
+**The app's own connection.** The pages the app shows log in with a cookie, like a browser's. What the app does while no page is open cannot use that, so the app has a connection and an identity of its own (`Joseph.Phone`, `JosephWeb.AppSocket`; `Identity`, `ConnectionService` and `Protocol` in `android/`).
+
+- The app holds a P-256 key pair made in the Android Keystore, in the phone's secure chip (StrongBox) where there is one. The private key cannot be read out of it, by the app or anything else, and is not tied to the screen lock, since the connection runs while the phone is locked.
+- The public key is enrolled from the settings inside the app ("This phone", "Connect this phone"). The settings ask the app for the key over `window.JosephAndroid` and hand it to the server as the logged-in device, so the key becomes that device's (`app_keys`, one for each device at most, and a key is one device's). No second login exists, and the server stores nothing that lets anyone connect.
+- The connection is a websocket at `/app/socket`, outside the `:browser` pipeline: no cookie is read and no forgery token checked. A request that names an `Origin`, as every browser's does, is refused, so no web page can open one. The server sends a random challenge. The app answers with its public key, the address it reaches the server at, and an ECDSA signature with SHA-256 over `joseph-app-auth-v1`, that address and the challenge. The server finds the device from the key, checks the signature, and tells the app which device it is. The app never names a device, so nothing a page tells it can make it answer as another, and an answer given to one server is no answer at another.
+- Before the signature has passed, the server takes one message, within ten seconds. A message is 64 KB at most, whether in one frame or in pieces, the connection's memory is capped, and no more than 32 connections may be waiting at once.
+- Logging the device out ends the connection at once, through the same broadcast that closes the device's pages, and the key goes with the device's row. The connection also looks its device and key up again every 30 seconds. When the key cannot be read, the connection does not stay open on trust: it closes with a code that says to come back, at once after a change of key and after three such looks in a row otherwise. A close with code 4001 tells the app its key was refused, and the app then forgets the key and stops. Any other end is a network that went or a server that restarted, and the app tries again: at once when Android reports a network, and otherwise after waits that grow from a second to five minutes. When Android moves the phone to another network, the app opens a new connection.
+- The messages that set the connection up come over `window.JosephAndroid`, which every page of the server's origin has, the editor's among them. So the app does not act on one alone where it would cost the user their connection: it asks the user itself before it disconnects or replaces a key, it starts with a key only when the server has taken the key it offered last, and it deals with one request to connect at a time.
+- The key shows that the same holder is back. It does not show that the holder is the phone: any logged-in page can enrol a key, whether the app made it or a script did. Checking Android's key attestation at enrolment was weighed and left out. It would prove that a key lives in the secure hardware of a phone running this app, at the cost of parsing attestation certificates, Google's roots and their revocation list, and of pinning the app's signing certificate, which for a debug build is whatever machine built it. And it would stop only someone who already has a logged-in session, who can already start tasks that run commands on the server. So the rule is the other one: what arrives over the connection is the word of a logged-in session and is checked as such. The server will take an adb address only inside the tailnet's range, and a location is shown as what the phone said.
+- On the phone a foreground service holds the websocket, with a permanent, silent notification that says whether it is connected. It starts again after the phone restarts (once it has been unlocked) and after the app is updated. Where Android refuses a start from the background, the connection waits for the app to be opened. The first time it is connected, the app asks to be left out of battery optimisation. The server sends a websocket ping every 45 seconds: an arriving packet wakes a sleeping phone, so the phone runs no timer of its own to stay connected, and the interval stays under the 60 seconds a proxy such as nginx allows an idle connection by default.
+- The websocket client is OkHttp, the app's one library outside AndroidX. It follows the app's network security configuration, so the server's CA applies to it as it does to the pages.
+- Messages are JSON objects with a `type`, and a type one side does not know is passed over, so the parts below can add theirs. So far the connection carries nothing but the handshake.
+
 **Planned**, in the order suggested in #46:
 
 | Part | Issue |
@@ -223,7 +238,7 @@ The app wraps the web app and gives Joseph what a web page on a phone cannot rea
 | The phone's adb connection status | [#55](https://github.com/garth/joseph/issues/55) |
 | Signed release builds, updates and what else phase 1 left out | [#56](https://github.com/garth/joseph/issues/56) |
 
-Each of these still has decisions open, which its issue lists: how a request from Joseph reaches a phone whose app is closed, the tools Joseph gets and who may call them, and what is kept of location and health data and for how long.
+A request from Joseph reaches a phone whose app is closed over the app's own connection. For notifications, the adb address and location, the tools Joseph gets and what is kept are decided in [android-phone-plan.md](android-phone-plan.md). The other parts still have decisions open, which their issues list.
 
 ## Workspaces and the vault
 
@@ -776,7 +791,7 @@ The server is Elixir/OTP with Phoenix, because supervised processes, PubSub and 
 | Notifications | Web Push to the browser or the installed PWA; the encryption and signing are written on Erlang's `:crypto`, sent with Req |
 | Login | One-time links from `joseph login` (QR code by `eqrcode`) and an optional password hashed with PBKDF2 from `:crypto` |
 | Policy file | YAML front matter read with `yaml_elixir` |
-| Android app | Kotlin and a WebView, built with Gradle in `android/`; AndroidX `activity`, `core` and `webkit` are its only libraries |
+| Android app | Kotlin and a WebView, built with Gradle in `android/`; its libraries are AndroidX `activity`, `core` and `webkit`, and OkHttp for the websocket of its own connection |
 | Packaging | A Mix release built by the flake (`nix build .#joseph`), whose `joseph` command also serves agents and `joseph login` |
 
 **Mobile.** The LiveView app is installed on the phone as a PWA and receives Web Push notifications. LiveView needs a live connection and reconnects cleanly. On Android there is also an app that wraps the web app in a WebView (see [Android app](#android-app)), for what a web page cannot reach on a phone.
@@ -802,7 +817,7 @@ Supporting tables: `event_masks` (session\_id, seq, version, kind, payload, send
 
 Choices made in the web app: `preferences` (key, value), which holds the harness chosen for Joseph and for tasks, the model and effort chosen for each in each harness (keys such as `delegation.default_model:codex`), the progress level (`progress`), the memory switch (`memory`, `off` when memory is off), how many days an archived task's files are kept (`archive.keep_days`). The server also keeps there when a widget last changed and when the user last looked (`widgets.changed_at`, `widgets.seen_at`) and each stale episode of a widget (`widgets.stale:<id>`).
 
-Login and notifications: `devices` (id, name, token\_hash, method (link / password), last\_seen\_at, revoked\_at, time\_zone, time\_zone\_at; the last two are the zone the browser last reported and when), `login_links` (token\_hash, code\_hash, expires\_at, used\_at), `credentials` (the password's hash, salt and iteration count; one row at most), `push_subscriptions` (id, device\_id, endpoint, p256dh, auth) and `push_keys` (the server's push key pair; one row at most). These are not rebuilt from the event log.
+Login and notifications: `devices` (id, name, token\_hash, method (link / password), last\_seen\_at, revoked\_at, time\_zone, time\_zone\_at; the last two are the zone the browser last reported and when), `login_links` (token\_hash, code\_hash, expires\_at, used\_at), `credentials` (the password's hash, salt and iteration count; one row at most), `push_subscriptions` (id, device\_id, endpoint, p256dh, auth), `push_keys` (the server's push key pair; one row at most) and `app_keys` (id, device\_id, public\_key, app\_version, connected\_at, disconnected\_at: the public key of the Android app on a device, one for each device at most, and when the app last connected). These are not rebuilt from the event log.
 
 Plan usage: `usage_harnesses` (harness, account, plan, changed\_at, allowed, errors, generation, not\_before, polled\_at) holds each harness's account and the last error of each source; `usage_windows` (harness, window, label, model, minutes, percent, resets\_at, observed\_at, source) the current figure of each window, which is what the page shows; and `usage_samples` (harness, window, model, percent, resets\_at, observed\_at, source, account, generation) every reading, kept for 30 days for the burn rate of later phases. A change of account or plan clears the harness's windows.
 
@@ -848,7 +863,7 @@ The MVP proves one loop end to end: "Fix AlbaTicket ticket X and run the e2e tes
    - Second harness (Codex or Gemini CLI) to prove agent-agnosticism; another harness for Joseph itself
    - Email, calendar and AlbaTicket event sources; voice (push-to-talk) and presence signals
    - Server-side libghostty-vt snapshots; a native mobile app
-   - *Status:* the second harness is built: OpenAI's Codex CLI (`codex`) was added on 2026-12-11, for workers and for Joseph itself, and GitHub Copilot CLI (`copilot`) on the same day as a third (see [Harness adapters](#harness-adapters)). The Android app was started ahead of the rest on 2026-12-09 (see [Android app](#android-app)): its wrapper is built, and notifications, voice with push-to-talk, location, Health Connect and the adb status are planned in issues #51 to #56. Dictation in the message box was started ahead of the rest on 2026-12-10 ([#70](https://github.com/garth/joseph/issues/70), [dictation.md](dictation.md)): speech to text on the server, with a correction pass and live text, which push-to-talk in #52 is to share. Nothing else here is started.
+   - *Status:* the second harness is built: OpenAI's Codex CLI (`codex`) was added on 2026-12-11, for workers and for Joseph itself, and GitHub Copilot CLI (`copilot`) on the same day as a third (see [Harness adapters](#harness-adapters)). The Android app was started ahead of the rest on 2026-12-09 (see [Android app](#android-app)): its wrapper and its own connection to the server are built, and notifications, voice with push-to-talk, location, Health Connect and the adb status are planned in issues #51 to #56. Dictation in the message box was started ahead of the rest on 2026-12-10 ([#70](https://github.com/garth/joseph/issues/70), [dictation.md](dictation.md)): speech to text on the server, with a correction pass and live text, which push-to-talk in #52 is to share. Nothing else here is started.
 
 ### Built so far
 

@@ -28,6 +28,7 @@ defmodule Joseph.DocsTest do
     Joseph.Sessions.CleanupSupervisor
     Joseph.Dictation.Registry
     Joseph.Dictation.Engines
+    Joseph.Phone.Registry
     Joseph.PubSub
   )
 

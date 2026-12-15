@@ -4,6 +4,17 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History** page and the **Settings** page are overlays now, opened from the header.
 
+## 15 December 2026: the Android app keeps a connection of its own
+
+PR #189.
+
+The Android app can keep a connection to the server open while it is closed. Nothing uses the connection yet: notifications, and the address adb is reached at, are to travel over it. A server nobody uses the Android app with needs nothing.
+
+- Build and install the app again. The connection is in the app's own code, which an older build does not have, and an older build shows no **This phone** section.
+- In the app, open **Settings**, find **This phone** and press **Connect this phone** (see [Connecting the phone](android.md#connecting-the-phone)).
+- The app has to be built with an address the server knows as its own (`url`, or one listed in `origins`), because it signs that address when it connects.
+- A proxy in front of the server has to pass the websocket at `/app/socket`. One that already passes websockets on every path needs no change.
+
 ## 15 December 2026: agents lose the server's environment, and new logins are announced
 
 - An agent no longer gets the server's own environment variables: every `JOSEPH_*`, `PHX_*` and `RELEASE_*` variable, `SECRET_KEY_BASE`, `DATABASE_PATH`, `PORT` and the others listed in [What agents get of the environment](configuration.md#what-agents-get-of-the-environment). It still gets `JOSEPH_MCP_SOCKET`, `JOSEPH_MCP_TOKEN`, `JOSEPH_FILES_DIR` and `JOSEPH_FILES_URL`, and everything of yours, such as `DOCKER_HOST` and the toolchain variables. If a script of yours read one of the server's variables inside a task (`JOSEPH_URL`, `JOSEPH_REPOS`, `PORT`), it now finds it unset. A variable you set for tasks must not have a name that begins `JOSEPH_`, `PHX_` or `RELEASE_`.

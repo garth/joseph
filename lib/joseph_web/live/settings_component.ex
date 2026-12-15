@@ -33,6 +33,7 @@ defmodule JosephWeb.SettingsComponent do
 
   alias Joseph.Auth
   alias Joseph.Harness
+  alias Joseph.Phone
   alias Joseph.Preferences
   alias Joseph.Push
   alias Joseph.Sessions
@@ -50,10 +51,22 @@ defmodule JosephWeb.SettingsComponent do
         current_device: socket.assigns[:current_device],
         open: params["settings"] in ["1", "open", "true"]
       )
-    end
 
-    {:cont, socket}
+      # A component hears no broadcast itself, so the page passes on what
+      # the Android apps' connections say (`Joseph.Phone`).
+      Phone.subscribe()
+      {:cont, attach_hook(socket, :settings_phone, :handle_info, &phone_changed/2)}
+    else
+      {:cont, socket}
+    end
   end
+
+  defp phone_changed({:phone_changed, _device_id}, socket) do
+    send_update(__MODULE__, id: @id, phone_changed: true)
+    {:halt, socket}
+  end
+
+  defp phone_changed(_message, socket), do: {:cont, socket}
 
   @doc """
   The address that opens the overlay over the dashboard, keeping the
@@ -71,17 +84,29 @@ defmodule JosephWeb.SettingsComponent do
        current_device: nil,
        status: nil,
        push_state: nil,
+       phone_app: nil,
+       phone_device: nil,
+       phone_view: nil,
+       phone: nil,
+       phones: %{},
        form: password_form()
      )}
   end
 
   @impl true
   def update(assigns, socket) do
-    socket = assign(socket, Map.drop(assigns, [:open]))
+    socket = assign(socket, Map.drop(assigns, [:open, :phone_changed]))
 
     socket =
       if assigns[:open] == true and not socket.assigns.open,
         do: open(socket),
+        else: socket
+
+    # An app connected or disconnected, or was enrolled or forgotten
+    # (`on_mount/4` passes the broadcast on).
+    socket =
+      if assigns[:phone_changed] && socket.assigns.open,
+        do: load_phones(socket),
         else: socket
 
     {:ok, socket}
@@ -105,6 +130,7 @@ defmodule JosephWeb.SettingsComponent do
   defp open(socket) do
     socket
     |> assign(open: true, status: nil, push_state: nil, form: password_form())
+    |> assign(phone_app: nil, phone_device: nil)
     |> load()
     |> load_agents()
     |> assign_progress()
@@ -374,6 +400,57 @@ defmodule JosephWeb.SettingsComponent do
           </div>
         </section>
 
+        <%!-- Drawn in the Android app alone: the Phone hook says what the
+             app answered, and a browser, or an app from before it had a
+             connection of its own, says nothing. --%>
+        <section
+          id="phone"
+          phx-hook="Phone"
+          phx-target={@myself}
+          class={["glass-solid settings-card p-5", is_nil(@phone_app) && "hidden"]}
+        >
+          <h2 class="text-sm font-bold">This phone</h2>
+          <p id="phone-state" class="mt-1 text-sm text-ink-muted">
+            {phone_text(@phone_view, @phone)}
+            <.clock
+              :if={phone_time(@phone_view, @phone)}
+              id="phone-time"
+              at={phone_time(@phone_view, @phone)}
+            />
+          </p>
+          <div class="mt-3 flex gap-2">
+            <.action
+              :if={
+                @phone_view in [
+                  :off,
+                  :stale,
+                  :failed
+                ]
+              }
+              id="phone-connect"
+              variant="primary"
+              phx-click="phone_connect"
+              phx-target={@myself}
+            >
+              <.icon name="hero-link" class="size-4" /> Connect this phone
+            </.action>
+            <.action
+              :if={
+                @phone_view in [
+                  :connected,
+                  :waiting
+                ]
+              }
+              id="phone-disconnect"
+              variant="danger"
+              phx-click="phone_disconnect"
+              phx-target={@myself}
+            >
+              Disconnect
+            </.action>
+          </div>
+        </section>
+
         <section id="devices" class="glass-solid settings-card p-5">
           <h2 class="text-sm font-bold">Logged-in browsers</h2>
           <ul class="mt-3 divide-y divide-rim">
@@ -401,6 +478,11 @@ defmodule JosephWeb.SettingsComponent do
                     id={"device-#{device.id}-seen"}
                     at={device.last_seen_at || device.inserted_at}
                   />
+                  <span :if={@phones[device.id]} id={"device-#{device.id}-app"}>
+                    · {if @phones[device.id].connected,
+                      do: "app connected",
+                      else: "app not connected"}
+                  </span>
                 </p>
               </div>
               <.action
@@ -753,6 +835,65 @@ defmodule JosephWeb.SettingsComponent do
     {:noreply, socket}
   end
 
+  # What the Android app says of its own connection (the Phone hook):
+  # whether it holds a key, and the device it enrolled the key for.
+  defp settings_event("phone_state", %{"state" => state} = params, socket)
+       when state in ["on", "off", "failed"] do
+    device = if is_binary(params["device"]), do: params["device"]
+
+    {:noreply,
+     socket |> assign(:phone_app, state) |> assign(:phone_device, device) |> view_phone()}
+  end
+
+  defp settings_event("phone_state", _params, socket), do: {:noreply, socket}
+
+  defp settings_event("phone_connect", _params, socket) do
+    {:noreply, push_event(socket, "phone:connect", %{})}
+  end
+
+  # The app has made a key pair and hands over the public half. This page
+  # is logged in as the device, so the key becomes that device's.
+  defp settings_event("phone_enrol", %{"public_key" => public_key} = params, socket) do
+    device = socket.assigns.current_device
+
+    case Phone.enrol(device, public_key, params["app"]) do
+      {:ok, key} ->
+        # The app is told which key was taken, so that it starts with
+        # that key and no other it may have made since. The device it is
+        # for, the app learns from the server when it connects.
+        {:noreply,
+         socket
+         |> assign(:phone_app, "on")
+         |> assign(:phone_device, nil)
+         |> load()
+         |> view_phone()
+         |> push_event("phone:enrolled", %{public_key: key.public_key})}
+
+      {:error, _reason} ->
+        {:noreply, socket |> assign(:phone_app, "failed") |> view_phone()}
+    end
+  end
+
+  defp settings_event("phone_enrol", _params, socket),
+    do: {:noreply, socket |> assign(:phone_app, "failed") |> view_phone()}
+
+  # The app asks the user itself before it disconnects, and says when it
+  # has (`phone_forget`): nothing is forgotten here on the button alone.
+  defp settings_event("phone_disconnect", _params, socket) do
+    {:noreply, push_event(socket, "phone:disconnect", %{})}
+  end
+
+  defp settings_event("phone_forget", _params, socket) do
+    Phone.forget(socket.assigns.current_device)
+
+    {:noreply,
+     socket
+     |> assign(:phone_app, "off")
+     |> assign(:phone_device, nil)
+     |> load()
+     |> view_phone()}
+  end
+
   defp settings_event("revoke", %{"id" => id}, socket) do
     if id != socket.assigns.current_device.id, do: Auth.revoke_device(id)
     {:noreply, load(socket)}
@@ -766,6 +907,28 @@ defmodule JosephWeb.SettingsComponent do
     |> assign(:password_error, nil)
     |> assign(:needs_current?, password? and socket.assigns.current_device.method == "password")
     |> assign(:devices, Auth.list_devices())
+    |> load_phones()
+  end
+
+  defp load_phones(socket) do
+    phones = Phone.statuses()
+
+    socket
+    |> assign(:phones, phones)
+    |> assign(:phone, phones[socket.assigns.current_device.id])
+    |> view_phone()
+  end
+
+  # What the "This phone" section shows, worked out again whenever
+  # something it depends on has changed.
+  defp view_phone(socket) do
+    assigns = socket.assigns
+
+    assign(
+      socket,
+      :phone_view,
+      phone_view(assigns.phone_app, assigns.phone_device, assigns.current_device, assigns.phone)
+    )
   end
 
   # The value of the entry in the list of models that stands for a name
@@ -982,6 +1145,44 @@ defmodule JosephWeb.SettingsComponent do
   defp saved_text(:tasks), do: "Saved. It applies from the next task."
 
   defp capitalise(<<first::utf8, rest::binary>>), do: String.upcase(<<first::utf8>>) <> rest
+
+  # What the page says of the app's connection, from what the app says
+  # (`app`, and the device the server told it its key is for) and what the server
+  # holds for this device (`status`). The two can differ: after a new
+  # login the app still has the key of the device it was before.
+  defp phone_view("failed", _app_device, _device, _status), do: :failed
+  defp phone_view("off", _app_device, _device, _status), do: :off
+  defp phone_view("on", _app_device, _device, nil), do: :stale
+  # Until the app has connected once, it does not know its device.
+  defp phone_view("on", nil, _device, %{connected: true}), do: :connected
+  defp phone_view("on", nil, _device, _status), do: :waiting
+  defp phone_view("on", id, %{id: id}, %{connected: true}), do: :connected
+  defp phone_view("on", id, %{id: id}, _status), do: :waiting
+  defp phone_view("on", _app_device, _device, _status), do: :stale
+  defp phone_view(_app, _app_device, _device, _status), do: nil
+
+  defp phone_text(:off, _status),
+    do:
+      "The app can keep a connection to Joseph open while it is closed, for what it does " <>
+        "in the background. Android shows a permanent notification while it is on."
+
+  defp phone_text(:connected, _status), do: "Connected since"
+
+  defp phone_text(:waiting, %{connected_at: nil}),
+    do: "Waiting for the app to connect."
+
+  defp phone_text(:waiting, _status),
+    do: "Not connected at the moment. The app keeps trying. It last connected"
+
+  defp phone_text(:stale, _status),
+    do: "The app's connection belongs to an earlier login on this phone. Connect it again."
+
+  defp phone_text(:failed, _status), do: "The phone could not set the connection up. Try again."
+  defp phone_text(nil, _status), do: ""
+
+  defp phone_time(:connected, %{connected_at: at}), do: at
+  defp phone_time(:waiting, %{connected_at: at}), do: at
+  defp phone_time(_view, _status), do: nil
 
   defp push_text(nil), do: "Checking what this browser can do."
 

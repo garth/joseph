@@ -1,0 +1,555 @@
+defmodule JosephWeb.AppSocketTest do
+  @moduledoc """
+  The Android app's websocket over real sockets: the endpoint is served
+  on a port of this test's own and a websocket client plays the app.
+  """
+
+  use JosephWeb.ConnCase
+
+  import ExUnit.CaptureLog
+  import Joseph.PhoneHelpers
+
+  alias Joseph.Auth
+  alias Joseph.Phone
+
+  @path "/app/socket"
+
+  setup do
+    server =
+      start_supervised!(
+        Supervisor.child_spec(
+          {Bandit, plug: JosephWeb.Endpoint, ip: {127, 0, 0, 1}, port: 0, startup_log: false},
+          id: :app_socket_endpoint
+        )
+      )
+
+    {:ok, {_address, port}} = ThousandIsland.listener_info(server)
+
+    # The test before this one may have left connections that had not
+    # said who they were. They end with its process, a moment after it.
+    wait_until(fn -> Registry.count_match(Joseph.Phone.Registry, :challenge, :_) == 0 end)
+
+    device = device()
+    {public, private} = key_pair()
+    {:ok, _key} = Phone.enrol(device, public)
+
+    %{port: port, phone: device, pair: {public, private}}
+  end
+
+  defp configure(settings) do
+    before = Application.get_env(:joseph, :phone)
+    Application.put_env(:joseph, :phone, settings)
+
+    on_exit(fn ->
+      if before,
+        do: Application.put_env(:joseph, :phone, before),
+        else: Application.delete_env(:joseph, :phone)
+    end)
+  end
+
+  # Opens a websocket as the app does: `{:ok, client}` or
+  # `{:refused, status}`. The server speaks first, so its first frame can
+  # arrive with its answer to the upgrade, and is kept.
+  defp open(port, headers \\ []) do
+    {:ok, conn} = Mint.HTTP.connect(:http, "127.0.0.1", port, mode: :passive, protocols: [:http1])
+    {:ok, conn, ref} = Mint.WebSocket.upgrade(:ws, conn, @path, headers)
+    {conn, status, resp_headers, early} = answer(conn, ref, {nil, nil, ""})
+
+    case Mint.WebSocket.new(conn, ref, status, resp_headers) do
+      {:ok, conn, websocket} ->
+        {:ok, websocket, frames} = Mint.WebSocket.decode(websocket, early)
+        {:ok, %{conn: conn, ref: ref, websocket: websocket, buffer: frames}}
+
+      {:error, _conn, _reason} ->
+        {:refused, status}
+    end
+  end
+
+  defp answer(conn, _ref, {status, headers, early}) when status != nil and headers != nil,
+    do: {conn, status, headers, early}
+
+  defp answer(conn, ref, acc) do
+    {:ok, conn, responses} = Mint.WebSocket.recv(conn, 0, 5_000)
+
+    acc =
+      Enum.reduce(responses, acc, fn
+        {:status, ^ref, status}, {_, headers, early} -> {status, headers, early}
+        {:headers, ^ref, headers}, {status, _, early} -> {status, headers, early}
+        {:data, ^ref, data}, {status, headers, early} -> {status, headers, early <> data}
+        _other, acc -> acc
+      end)
+
+    answer(conn, ref, acc)
+  end
+
+  defp say(client, frame) do
+    {:ok, websocket, data} = Mint.WebSocket.encode(client.websocket, frame)
+    {:ok, conn} = Mint.WebSocket.stream_request_body(client.conn, client.ref, data)
+    %{client | conn: conn, websocket: websocket}
+  end
+
+  defp tell(client, message), do: say(client, {:text, Jason.encode!(message)})
+
+  # The next frame from the server, and the client to go on with.
+  defp frame(%{buffer: [frame | rest]} = client), do: {frame, %{client | buffer: rest}}
+
+  defp frame(client) do
+    {:ok, conn, responses} = Mint.WebSocket.recv(client.conn, 0, 5_000)
+    data = for {:data, _ref, data} <- responses, into: "", do: data
+    {:ok, websocket, frames} = Mint.WebSocket.decode(client.websocket, data)
+    frame(%{client | conn: conn, websocket: websocket, buffer: frames})
+  end
+
+  defp message(client) do
+    {{:text, text}, client} = frame(client)
+    {Jason.decode!(text), client}
+  end
+
+  # Opens a websocket and answers the challenge as the app that holds
+  # the key pair `{public, private}`.
+  defp join(port, {public, private}, extra \\ %{}) do
+    {:ok, client} = open(port)
+    {%{"type" => "challenge", "nonce" => nonce, "v" => 1}, client} = message(client)
+
+    auth =
+      Map.merge(
+        %{type: "auth", key: public, origin: origin(), signature: sign(private, nonce)},
+        extra
+      )
+
+    tell(client, auth)
+  end
+
+  # One frame as a client sends it, masked, with the bits that say whether
+  # the message goes on: what a websocket library does not let a caller
+  # write.
+  defp raw_frame(opcode, payload, final?) do
+    mask = :crypto.strong_rand_bytes(4)
+    first = if(final?, do: 0x80, else: 0) + opcode
+
+    length =
+      case byte_size(payload) do
+        size when size < 126 -> <<1::1, size::7>>
+        size when size < 65_536 -> <<1::1, 126::7, size::16>>
+        size -> <<1::1, 127::7, size::64>>
+      end
+
+    masked =
+      payload
+      |> :binary.bin_to_list()
+      |> Enum.with_index()
+      |> Enum.map(fn {byte, index} -> Bitwise.bxor(byte, :binary.at(mask, rem(index, 4))) end)
+      |> :binary.list_to_bin()
+
+    <<first>> <> length <> mask <> masked
+  end
+
+  defp write(client, bytes) do
+    {:ok, conn} = Mint.WebSocket.stream_request_body(client.conn, client.ref, bytes)
+    %{client | conn: conn}
+  end
+
+  # The connection of a device's app, and its number.
+  defp connection(device) do
+    [{pid, number}] = Registry.lookup(Joseph.Phone.Registry, device.id)
+    {pid, number}
+  end
+
+  defp wait_until(check, tries \\ 100) do
+    cond do
+      check.() -> :ok
+      tries == 0 -> flunk("the condition never held")
+      true -> Process.sleep(10) && wait_until(check, tries - 1)
+    end
+  end
+
+  test "the app answers the challenge with its key and is connected as the key's device", %{
+    port: port,
+    phone: device,
+    pair: pair
+  } do
+    Phone.subscribe()
+    client = join(port, pair, %{app: "0.2.0"})
+
+    # The app names no device. The server says which one the key is for.
+    device_id = device.id
+    assert {%{"type" => "ready", "ping" => 45, "device" => ^device_id}, client} = message(client)
+    assert Phone.connected?(device.id)
+    assert %{connected: true, app_version: "0.2.0"} = Phone.status(device.id)
+    assert_receive {:phone_changed, ^device_id}
+
+    # A message of a kind this version does not know is passed over.
+    client = tell(client, %{type: "something-newer", data: [1, 2, 3]})
+    client = say(client, {:ping, "still there"})
+    assert {{:pong, "still there"}, client} = frame(client)
+
+    # The app closing its side is noted.
+    say(client, {:close, 1000, ""})
+    wait_until(fn -> not Phone.connected?(device.id) end)
+    assert %{connected: false, disconnected_at: %DateTime{}} = Phone.status(device.id)
+  end
+
+  test "a request that names an origin, as every browser's does, is refused", %{port: port} do
+    assert {:refused, 403} = open(port, [{"origin", JosephWeb.Endpoint.url()}])
+    assert {:refused, 403} = open(port, [{"origin", "https://elsewhere.example"}])
+    assert {:refused, 403} = open(port, [{"origin", "null"}])
+  end
+
+  test "a request that is not a websocket's is refused, and reads no session", %{conn: conn} do
+    conn = get(conn, @path)
+    assert response(conn, 400) =~ "not a websocket"
+  end
+
+  test "a wrong signature is refused with 4001, and nothing is said of why", %{
+    port: port,
+    phone: device,
+    pair: {public, _private}
+  } do
+    {_public, other} = key_pair()
+
+    log =
+      capture_log(fn ->
+        client = join(port, {public, other})
+        assert {{:close, 4001, "refused"}, _client} = frame(client)
+      end)
+
+    refute Phone.connected?(device.id)
+    refute log =~ device.id
+    refute log =~ public
+  end
+
+  test "a key that is not enrolled is refused the same way", %{port: port} do
+    client = join(port, key_pair())
+    assert {{:close, 4001, "refused"}, _client} = frame(client)
+
+    {:ok, client} = open(port)
+    {%{"nonce" => _nonce}, client} = message(client)
+
+    client =
+      tell(client, %{type: "auth", key: "../../etc/passwd", origin: origin(), signature: "AA"})
+
+    assert {{:close, 4001, "refused"}, _client} = frame(client)
+  end
+
+  test "an answer signed for another server is refused", %{port: port, pair: {public, private}} do
+    {:ok, client} = open(port)
+    {%{"nonce" => nonce}, client} = message(client)
+    elsewhere = "https://elsewhere.example"
+
+    client =
+      tell(client, %{
+        type: "auth",
+        key: public,
+        origin: elsewhere,
+        signature: sign(private, nonce, elsewhere)
+      })
+
+    assert {{:close, 4001, "refused"}, _client} = frame(client)
+
+    # Signed for there and offered as for here.
+    {:ok, client} = open(port)
+    {%{"nonce" => nonce}, client} = message(client)
+
+    client =
+      tell(client, %{
+        type: "auth",
+        key: public,
+        origin: origin(),
+        signature: sign(private, nonce, elsewhere)
+      })
+
+    assert {{:close, 4001, "refused"}, _client} = frame(client)
+  end
+
+  test "a signature from an earlier connection's challenge is no use on a new one", %{
+    port: port,
+    pair: {public, private}
+  } do
+    {:ok, first} = open(port)
+    {%{"nonce" => nonce}, _first} = message(first)
+    signature = sign(private, nonce)
+
+    {:ok, second} = open(port)
+    {%{"nonce" => other}, second} = message(second)
+    assert other != nonce
+
+    second = tell(second, %{type: "auth", key: public, origin: origin(), signature: signature})
+    assert {{:close, 4001, "refused"}, _second} = frame(second)
+  end
+
+  test "anything but an answer to the challenge closes the connection", %{port: port} do
+    for first <- [
+          {:text, Jason.encode!(%{type: "hello"})},
+          {:text, "not json"},
+          {:text, Jason.encode!(%{type: "auth", key: 7, origin: "x", signature: "AAAA"})},
+          {:text, Jason.encode!(%{type: "auth", key: "AAAA", signature: "AAAA"})},
+          {:text, Jason.encode!(%{type: "auth", device: Ecto.UUID.generate(), signature: "AA"})},
+          {:binary, <<1, 2, 3>>}
+        ] do
+      {:ok, client} = open(port)
+      {%{"type" => "challenge"}, client} = message(client)
+      client = say(client, first)
+      assert {{:close, 1008, _reason}, _client} = frame(client)
+    end
+  end
+
+  test "an app that does not answer in time is dropped", %{port: port} do
+    configure(auth_timeout: 50)
+    {:ok, client} = open(port)
+    {%{"type" => "challenge"}, client} = message(client)
+    assert {{:close, 1008, "no answer to the challenge"}, _client} = frame(client)
+  end
+
+  test "a message is 64 KB at most, whether in one frame or in pieces", %{port: port} do
+    piece = String.duplicate("a", 30_000)
+
+    # Bandit logs each as an error of the connection's.
+    capture_log(fn ->
+      # One frame over the limit.
+      {:ok, client} = open(port)
+      {%{"type" => "challenge"}, client} = message(client)
+      client = write(client, raw_frame(1, String.duplicate("a", 70_000), true))
+      assert {{:close, 1009, _reason}, _client} = frame(client)
+
+      # Pieces that are each under it and over it together. The server
+      # stops at the piece that passes the limit and does not wait for
+      # the rest.
+      {:ok, client} = open(port)
+      {%{"type" => "challenge"}, client} = message(client)
+      client = write(client, raw_frame(1, piece, false))
+      client = write(client, raw_frame(0, piece, false))
+      client = write(client, raw_frame(0, piece, false))
+      assert {{:close, 1009, _reason}, _client} = frame(client)
+      # The line is written as the connection ends, a moment after its
+      # close frame.
+      Process.sleep(50)
+    end)
+
+    # Pieces under it together are one message, and it is not an answer.
+    {:ok, client} = open(port)
+    {%{"type" => "challenge"}, client} = message(client)
+    client = write(client, raw_frame(1, piece, false))
+    client = write(client, raw_frame(0, piece, true))
+    assert {{:close, 1008, "auth expected"}, _client} = frame(client)
+  end
+
+  test "only so many connections may wait to say who they are", %{port: port, pair: pair} do
+    configure(max_waiting: 2)
+
+    {:ok, first} = open(port)
+    {%{"type" => "challenge"}, _first} = message(first)
+    {:ok, second} = open(port)
+    {%{"type" => "challenge", "nonce" => nonce}, second} = message(second)
+
+    # A third is turned away with a code that says to come back.
+    {:ok, third} = open(port)
+    assert {{:close, 1013, "try again later"}, _third} = frame(third)
+
+    # One that has answered makes room, and is not turned out for it.
+    {public, private} = pair
+
+    second =
+      tell(second, %{type: "auth", key: public, origin: origin(), signature: sign(private, nonce)})
+
+    {%{"type" => "ready"}, second} = message(second)
+
+    {:ok, fourth} = open(port)
+    assert {%{"type" => "challenge"}, _fourth} = message(fourth)
+    second = say(second, {:ping, "x"})
+    assert {{:pong, "x"}, _second} = frame(second)
+  end
+
+  test "the server pings a connected app", %{port: port, pair: pair} do
+    configure(ping: 30)
+    client = join(port, pair)
+    {%{"type" => "ready"}, client} = message(client)
+    assert {{:ping, ""}, client} = frame(client)
+    assert {{:ping, ""}, _client} = frame(client)
+  end
+
+  test "logging the device out closes its app's connection with 4001", %{
+    port: port,
+    phone: device,
+    pair: pair
+  } do
+    client = join(port, pair)
+    {%{"type" => "ready"}, client} = message(client)
+
+    Auth.revoke_device(device.id)
+
+    assert {{:close, 4001, "logged out"}, _client} = frame(client)
+    wait_until(fn -> not Phone.connected?(device.id) end)
+
+    # And the key is no use for a new connection.
+    client = join(port, pair)
+    assert {{:close, 4001, "refused"}, _client} = frame(client)
+  end
+
+  test "a revoke whose broadcast never arrived is caught by the next check", %{
+    port: port,
+    phone: device,
+    pair: pair
+  } do
+    configure(recheck: 30)
+    client = join(port, pair)
+    {%{"type" => "ready"}, client} = message(client)
+
+    # Revoked in the database alone, with no broadcast.
+    import Ecto.Query
+
+    Joseph.Repo.update_all(from(d in Auth.Device, where: d.id == ^device.id),
+      set: [revoked_at: DateTime.utc_now()]
+    )
+
+    assert {{:close, 4001, "logged out"}, _client} = frame(client)
+  end
+
+  # A stand-in for `Phone.current?/1` that reads the key as usual until
+  # the test says the database has gone, and tells the test each time it
+  # is asked.
+  defp unreadable_on_demand do
+    test = self()
+    {:ok, gone} = Agent.start_link(fn -> false end)
+
+    read = fn key ->
+      send(test, :asked)
+      if Agent.get(gone, & &1), do: :unknown, else: Phone.current?(key)
+    end
+
+    {read, fn -> Agent.update(gone, fn _ -> true end) end}
+  end
+
+  test "a key that cannot be read does not keep a connection open on trust", %{
+    port: port,
+    phone: device,
+    pair: pair
+  } do
+    {read, go} = unreadable_on_demand()
+    configure(recheck: 30, unknown_limit: 3, current: read)
+
+    client = join(port, pair)
+    {%{"type" => "ready"}, client} = message(client)
+
+    # Rechecks that read the key leave it open.
+    assert_receive :asked
+    assert_receive :asked
+    assert_receive :asked
+    client = say(client, {:ping, "x"})
+    assert {{:pong, "x"}, client} = frame(client)
+
+    # Three in a row that cannot, and it closes with a code that says to
+    # come back, never with the one that makes the app forget its key.
+    go.()
+    assert {{:close, 1013, "try again later"}, _client} = frame(client)
+    wait_until(fn -> not Phone.connected?(device.id) end)
+  end
+
+  test "a change of key while the key cannot be read closes the connection at once", %{
+    port: port,
+    phone: device,
+    pair: pair
+  } do
+    {read, go} = unreadable_on_demand()
+    configure(current: read)
+
+    client = join(port, pair)
+    {%{"type" => "ready"}, client} = message(client)
+    {pid, _number} = connection(device)
+
+    # The key was replaced, the broadcast arrived, and the database did
+    # not answer: the old connection must not stay.
+    go.()
+    send(pid, {:phone, :key_changed})
+    assert {{:close, 1013, "try again later"}, _client} = frame(client)
+  end
+
+  test "a key that cannot be read lets nobody in", %{port: port, pair: pair} do
+    configure(current: fn _key -> :unknown end)
+    client = join(port, pair)
+    assert {{:close, 1013, "try again later"}, _client} = frame(client)
+  end
+
+  test "forgetting the key closes the connection, and a new key keeps a new one", %{
+    port: port,
+    phone: device,
+    pair: pair
+  } do
+    client = join(port, pair)
+    {%{"type" => "ready"}, client} = message(client)
+
+    # A new key for the same device: the connection made with the old
+    # one goes.
+    {public, newer} = key_pair()
+    {:ok, _key} = Phone.enrol(device, public)
+    assert {{:close, 4001, "logged out"}, _client} = frame(client)
+
+    client = join(port, {public, newer})
+    {%{"type" => "ready"}, client} = message(client)
+
+    Phone.forget(device)
+    assert {{:close, 4001, "logged out"}, _client} = frame(client)
+  end
+
+  test "a newer connection of the same app replaces the earlier one", %{
+    port: port,
+    phone: device,
+    pair: pair
+  } do
+    first = join(port, pair)
+    {%{"type" => "ready"}, first} = message(first)
+
+    second = join(port, pair)
+    {%{"type" => "ready"}, second} = message(second)
+
+    assert {{:close, 4002, "replaced"}, _first} = frame(first)
+
+    # The newer one is still counted, and still answers.
+    wait_until(fn -> length(Registry.lookup(Joseph.Phone.Registry, device.id)) == 1 end)
+    assert Phone.connected?(device.id)
+    second = say(second, {:ping, "x"})
+    assert {{:pong, "x"}, _second} = frame(second)
+  end
+
+  test "of two connections that open at once, the one with the higher number stays", %{
+    port: port,
+    phone: device,
+    pair: pair
+  } do
+    client = join(port, pair)
+    {%{"type" => "ready"}, client} = message(client)
+    {pid, number} = connection(device)
+
+    # What the other of a pair that opened together would say: it has the
+    # lower number, so this one stays. Without the numbers each would
+    # close the other.
+    send(pid, {:phone, :replaced, number - 1})
+    client = say(client, {:ping, "x"})
+    assert {{:pong, "x"}, client} = frame(client)
+
+    send(pid, {:phone, :replaced, number + 1})
+    assert {{:close, 4002, "replaced"}, _client} = frame(client)
+  end
+
+  test "another device's app is left alone by all of this", %{
+    port: port,
+    phone: device,
+    pair: pair
+  } do
+    other = device("Another phone")
+    {public, other_private} = key_pair()
+    {:ok, _} = Phone.enrol(other, public)
+
+    client = join(port, {public, other_private})
+    other_id = other.id
+    {%{"type" => "ready", "device" => ^other_id}, client} = message(client)
+
+    mine = join(port, pair)
+    {%{"type" => "ready"}, _mine} = message(mine)
+    Auth.revoke_device(device.id)
+    Phone.forget(device)
+
+    client = say(client, {:ping, "x"})
+    assert {{:pong, "x"}, _client} = frame(client)
+    assert Phone.connected?(other.id)
+  end
+end

@@ -43,6 +43,14 @@ defmodule JosephWeb.Router do
     plug :accepts, ["json"]
   end
 
+  # The Android app's own websocket (JosephWeb.AppSocket). It goes through
+  # no pipeline: a browser is refused, and the app proves who it is with
+  # its key once the websocket is open, so there is no session to fetch
+  # and no forgery token to check.
+  scope "/app", JosephWeb do
+    get "/socket", AppSocketController, :connect
+  end
+
   # Logging in.
   scope "/", JosephWeb do
     pipe_through [:browser, :redirect_if_logged_in]

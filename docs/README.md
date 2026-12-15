@@ -12,7 +12,7 @@ Kept up to date with the code. A change to how Joseph is installed, configured o
 | [using.md](using.md) | The user | Logging in, notifications, the dashboard and its task list, harness and model, files, attachments, memory, widgets, plan usage, the terminal, schedules, the editor |
 | [configuration.md](configuration.md) | Whoever configures it | The NixOS options, the environment variables, the delegation policy in `AGENTS.md`, git modes and lanes, the addresses of the pages |
 | [harnesses.md](harnesses.md) | Whoever runs tasks in Codex or Copilot | How each differs from Claude Code, Copilot's permissions and force-push guard, where the usage figures come from |
-| [android.md](android.md) | Whoever builds the Android app | What the app adds, building it, installing it |
+| [android.md](android.md) | Whoever builds the Android app | What the app adds, building it, installing it, connecting the phone |
 | [dictation.md](dictation.md) | Whoever turns dictation on | How it works, the options, the hardware it needs and what was measured |
 | [upgrading.md](upgrading.md) | Whoever updates a server | A dated note for each update that changed behaviour or needs a step, newest first |
 
@@ -45,7 +45,7 @@ Build notes for people and agents changing the code, one file for each area in [
 | [schedules.md](architecture/schedules.md) | Schedules and time zones |
 | [editor.md](architecture/editor.md) | The editor's proxy and guard |
 | [dictation.md](architecture/dictation.md) | Dictation |
-| [android.md](architecture/android.md) | The Android app |
+| [android.md](architecture/android.md) | The Android app and the connection it keeps to the server |
 | [usage.md](architecture/usage.md) | Plan usage |
 
 ## Plans and research
@@ -57,6 +57,7 @@ Records of how a feature was planned, kept as they were written. Each begins wit
 | [widgets-plan.md](widgets-plan.md) | Phases 1 to 4 built, with pictures, bars and tabs; phases 5 to 7 (hand edits and input) not built |
 | [topic-filter-plan.md](topic-filter-plan.md) | Phases 1, 2 and 4 built; phase 3 built and then removed on 13 December 2026 |
 | [history-masking-plan.md](history-masking-plan.md) | Built and merged, with the security review that followed |
+| [android-phone-plan.md](android-phone-plan.md) | The connection is built; notifications, the adb address and "where am I now" are not; the location track is deferred |
 | [agent-usage-sources.md](agent-usage-sources.md) | Research of 11 December 2026 into where each harness's usage figures can be read; phase 1 of plan usage is built on it |
 
 ## Elsewhere in the repository
