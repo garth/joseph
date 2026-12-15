@@ -131,9 +131,9 @@ defmodule JosephWeb.HistoryPanelTest do
       end
     end
 
-    test "sits where the History link was, after the memory link", %{conn: conn} do
+    test "sits where the History link was, after the memory button", %{conn: conn} do
       {:ok, view, _html} = live(conn, ~p"/")
-      assert has_element?(view, "#nav-memory + #history-menu #history-toggle")
+      assert has_element?(view, "#memories-menu + #history-menu #history-toggle")
       refute has_element?(view, "#nav-history")
       assert "hidden" in classes(view, "#history-toggle")
       assert "sm:inline-flex" in classes(view, "#history-toggle")

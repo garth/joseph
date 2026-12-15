@@ -51,7 +51,7 @@ defmodule JosephWeb.AppMenuTest do
       {:ok, view, _html} = live(conn, ~p"/")
 
       # Moved to the menu: shown from the sm width up only.
-      for id <- ~w(nav-schedules nav-memory nav-settings) do
+      for id <- ~w(nav-schedules memories-toggle history-toggle workspaces-toggle nav-settings) do
         classes = classes(view, "##{id}")
         assert "hidden" in classes, "##{id} should be hidden on a phone"
         assert Enum.any?(classes, &String.starts_with?(&1, "sm:")), "##{id} should show from sm"
@@ -164,9 +164,19 @@ defmodule JosephWeb.AppMenuTest do
       {:ok, view, _html} = live(conn, ~p"/")
 
       assert has_element?(view, "#app-menu a#menu-home[href='/']", "Home")
-      assert has_element?(view, "#app-menu a#menu-schedules[href='/schedules']", "Schedules")
-      assert has_element?(view, "#app-menu a#menu-memory[href='/memory']", "Memory")
       assert has_element?(view, "#app-menu a#menu-settings[href='/settings']", "Settings")
+
+      # Schedules, Memory, Workspaces and History open their overlays.
+      for {item, overlay} <- [
+            {"menu-schedules", "schedules-menu"},
+            {"menu-memory", "memories-menu"},
+            {"menu-workspaces", "workspaces-menu"},
+            {"menu-history", "history-menu"}
+          ] do
+        html = view |> element("#app-menu button##{item}[aria-haspopup='dialog']") |> render()
+        assert html =~ "&quot;event&quot;:&quot;open&quot;", "##{item} does not open an overlay"
+        assert html =~ "##{overlay}"
+      end
 
       assert has_element?(
                view,
@@ -184,17 +194,34 @@ defmodule JosephWeb.AppMenuTest do
 
       assert "/" in pages
 
+      # A page whose menu item opens an overlay is linked from the overlay.
+      through_overlay = %{"/schedules" => "schedules", "/memory" => "memories"}
+
       for path <- pages do
-        assert has_element?(view, "#app-menu a[href='#{path}']"),
-               "the menu has no link to #{path}"
+        case through_overlay[path] do
+          nil ->
+            assert has_element?(view, "#app-menu a[href='#{path}']"),
+                   "the menu has no link to #{path}"
+
+          name ->
+            view |> with_target("##{name}-menu") |> render_click("open", %{})
+
+            overlay =
+              view
+              |> element("##{name}-portal")
+              |> render()
+              |> String.replace(~r{</?template[^>]*>}, "")
+              |> LazyHTML.from_fragment()
+
+            assert overlay |> LazyHTML.query("a[href='#{path}']") |> Enum.any?(),
+                   "the #{name} overlay has no link to #{path}"
+        end
       end
     end
 
     test "marks the page it is on", %{conn: conn} do
       for {path, id} <- [
             {~p"/", "menu-home"},
-            {~p"/schedules", "menu-schedules"},
-            {~p"/memory", "menu-memory"},
             {~p"/settings", "menu-settings"}
           ] do
         {:ok, view, _html} = live(conn, path)
@@ -266,7 +293,7 @@ defmodule JosephWeb.AppMenuTest do
 
       {:ok, view, _html} = live(conn, ~p"/memory")
 
-      assert has_element?(view, "#menu-schedules[href='/schedules']", "Schedules")
+      assert has_element?(view, "button#menu-schedules", "Schedules")
       refute has_element?(view, "#menu-schedules-next")
     end
 

@@ -162,7 +162,7 @@ Any browser that supports it offers to install Joseph as an app.
 
 On a phone Joseph uses the whole screen: the conversation and the task list scroll right up under the status bar and down to the bottom edge, under the glass of the header and the message box. On an iPhone this needs the app to be added to the Home Screen after the change that brought it (December 2026). iOS reads how the app treats the status bar only when it is added, so an app added before then has to be removed from the Home Screen and added again. In the light theme the status bar's white text sits on a dark strip. The Android app (below) does the same under clear status and navigation bars, whose icons turn dark in the light theme. In the web app installed from Chrome on Android the page stops below the status bar, which is painted the page's own lavender or dark purple to look like the iPhone's; it takes the colour from the page each time it loads.
 
-On a phone the header holds only the menu button and the Joseph icon on the left (the icon goes to the conversation from every page), the server's CPU and memory, the widgets and usage buttons and, on the main page, the tasks button. The menu button opens a menu that slides in from the left with a link to every page: Home, Server status, Schedules (with the schedule that runs next), Workspaces, Memory, History and Settings; Workspaces and History open their overlays. A tap outside it, Esc, its close button or a link closes it.
+On a phone the header holds only the menu button and the Joseph icon on the left (the icon goes to the conversation from every page), the server's CPU and memory, the widgets and usage buttons and, on the main page, the tasks button. The menu button opens a menu that slides in from the left with a link to every page: Home, Server status, Schedules (with the schedule that runs next), Workspaces, Memory, History and Settings; Schedules, Workspaces, Memory and History open their overlays. A tap outside it, Esc, its close button or a link closes it.
 
 ## The Android app
 
@@ -417,7 +417,7 @@ Joseph remembers things across conversations: your preferences and corrections, 
 
 Each memory is a Markdown file in the vault: Joseph's own in `coordinator/`, and what it has learnt about a repository in `repos/<name>/`. Each folder has an index, `MEMORY.md`, which goes into the instructions at launch. A repository's memory is given to every task on that repository, whatever its harness, and tasks can read it but not change it. A task can suggest something for it when it finishes, and Joseph decides whether to keep it. Passwords, tokens and keys are refused.
 
-The **Memory** page (`/memory`, the light bulb in the header, or Memory in the menu on a phone) lists what Joseph has kept, by type, for itself and for each repository. From there you can open a memory, edit it, delete it, or import a folder of Claude Code's own memories (from `~/.claude/projects/*/memory`). You can also edit the files in the vault directly. Joseph reads them as they are whenever it looks, and the index in its instructions is read again the next time it starts. **Settings** has a switch that turns memory off: Joseph and tasks then neither see nor change it, and the files stay where they are.
+The light bulb in the header (Memory in the menu on a phone, or `/?memory=1`) opens an overlay that lists what Joseph has kept, by type, for itself or for one repository. Choose a memory to open it on the **Memory** page (`/memory`), where you can read it, edit it, delete it, or import a folder of Claude Code's own memories (from `~/.claude/projects/*/memory`). You can also edit the files in the vault directly. Joseph reads them as they are whenever it looks, and the index in its instructions is read again the next time it starts. **Settings** has a switch that turns memory off: Joseph and tasks then neither see nor change it, and the files stay where they are.
 
 Claude Code has an auto memory of its own. While Joseph's memory is on, Joseph's own agent is started with it turned off, so that Joseph has one memory and it is the server's. Workers keep Claude Code's memory as usual, beside the repository's memory from Joseph. Codex's memory feature is off for Joseph's agent. Copilot's memory cannot be turned off for one session; Joseph on Copilot has no tool to write to it, but Copilot may still add what it recalls to Joseph's messages.
 
@@ -811,9 +811,9 @@ In development the editor works only at the address the server is configured wit
 | `/` | The dashboard: the conversation with Joseph, requests for your decision and the task list. |
 | `/sessions/<id>` | One session's page: its terminal, log and files. Joseph's own session has one too. |
 | `/?history=1` | Opens the history overlay, every conversation with Joseph with a search, over the dashboard; `/history` leads there too, and `/history/<number>` shows one conversation. |
-| `/schedules` | The schedules. |
+| `/schedules` | The schedules, each with its time zone and lane to change. The clock in the header (Schedules in the menu on a phone, or `/?schedules=1`) opens an overlay that lists them and pauses or resumes each. |
 | `/usage` | Opens the usage panel over the dashboard (see [Plan usage](#plan-usage)). |
-| `/memory` | What Joseph remembers, for itself and for each repository. |
+| `/memory` | What Joseph remembers, for itself and for each repository, to read, edit, delete or import. The light bulb in the header (`/?memory=1`) opens the list as an overlay. |
 | `/?workspaces=1` | Opens the workspaces overlay, the list of every workspace with its size, over the dashboard. Its header button is beside the widgets button. |
 | `/settings` | Notifications, the password, harness, model and effort, how much you hear of tasks' progress, how long archived tasks' files are kept, the memory switch, logged-in browsers, and a link to the server status page. |
 | `/login` | The login page. |
