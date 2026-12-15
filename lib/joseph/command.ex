@@ -21,6 +21,14 @@ defmodule Joseph.Command do
   process that has left the group (by calling `setsid`, as a daemon does)
   is out of reach and is not stopped.
 
+  The wait for the output is bounded too, at the limit plus the time
+  `--kill-after` allows and a second more. Ending the program is not
+  always enough to end the output: something else can hold the write
+  end of its pipe. A daemon it started may keep it, and a tmux client
+  hands its own to the tmux server, which keeps it unread when the
+  server is stopped. Past that bound the wait is given up, the group is
+  killed and `run/3` gives `:timeout`.
+
   `timeout` keeps counting if the server stops while the program runs, so
   the `TERM` and its `--kill-after` `KILL` of the program still come. That
   matters with the service's `KillMode = "process"`, which leaves the
@@ -36,6 +44,7 @@ defmodule Joseph.Command do
   require Logger
 
   @kill_after_seconds 5
+  @output_grace_ms 1_000
 
   @typedoc "What `run/3` gives back."
   @type result :: {Collectable.t(), non_neg_integer()} | :timeout
@@ -96,7 +105,7 @@ defmodule Joseph.Command do
     started = System.monotonic_time(:millisecond)
 
     try do
-      case System.cmd("sh", limit, opts) do
+      case cmd_within("sh", limit, opts, timeout + @kill_after_seconds * 1000 + @output_grace_ms) do
         # `timeout` exits with 124 when it stopped the program with TERM,
         # and the program's own 128 + 9 when KILL was needed. A program can
         # exit with either code by itself, so the clock decides.
@@ -108,11 +117,37 @@ defmodule Joseph.Command do
             {output, status}
           end
 
+        :timeout ->
+          kill_group(pid_file)
+          :timeout
+
         result ->
           result
       end
     after
       File.rm(pid_file)
+    end
+  end
+
+  # `System.cmd/3` in a task, given up after `wait` milliseconds. Killing
+  # the task closes the port, so nothing is left reading. An error in
+  # starting the program is raised in the caller, not in the task that
+  # is linked to it.
+  defp cmd_within(program, args, opts, wait) do
+    task =
+      Task.async(fn ->
+        try do
+          {:done, System.cmd(program, args, opts)}
+        rescue
+          error in ErlangError -> {:raised, error}
+        end
+      end)
+
+    case Task.yield(task, wait) || Task.shutdown(task, :brutal_kill) do
+      {:ok, {:done, result}} -> result
+      {:ok, {:raised, error}} -> raise error
+      {:exit, reason} -> exit(reason)
+      nil -> :timeout
     end
   end
 
@@ -134,23 +169,8 @@ defmodule Joseph.Command do
   # No `timeout`: the wait ends at the limit, the program may not. The
   # program is started inside the task, so a missing one is raised where
   # the caller can rescue it, not in the task that is linked to the caller.
-  defp run_unguarded(program, args, timeout, opts) do
-    task =
-      Task.async(fn ->
-        try do
-          {:done, System.cmd(program, args, opts)}
-        rescue
-          error in ErlangError -> {:raised, error}
-        end
-      end)
-
-    case Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill) do
-      {:ok, {:done, result}} -> result
-      {:ok, {:raised, error}} -> raise error
-      {:exit, reason} -> exit(reason)
-      nil -> :timeout
-    end
-  end
+  defp run_unguarded(program, args, timeout, opts),
+    do: cmd_within(program, args, opts, timeout)
 
   # Seconds, as `timeout` reads them: it takes fractions.
   defp seconds(ms) when is_integer(ms) and ms > 0,

@@ -50,9 +50,10 @@ defmodule Joseph.ServerEnv do
       with and outlives the Joseph server, so a tmux started by an older
       release still holds the lot.
     * `Joseph.Harness.Tmux` runs tmux itself without them (`child/1`),
-      so a tmux server started from now on never holds them, and
-      `Joseph.Harness.Tmux.scrub/0`, at boot, takes them out of the
-      environment a running one keeps.
+      and so does the terminal's control-mode client (`port/1`), so a
+      tmux server started from now on never holds them, and
+      `Joseph.Harness.Tmux.scrub/0`, in a task at boot, takes them out of
+      the environment a running one keeps.
     * `Joseph.Command.run/3` runs git, gh and the rest without them, so
       a repository's git hooks do not get them either, and so are the
       harnesses' own servers that the server asks for models and plan
@@ -83,13 +84,24 @@ defmodule Joseph.ServerEnv do
   # other Erlang sets its own.
   @runtime ~w(BINDIR ROOTDIR EMU PROGNAME)
 
-  # What systemd gives the service's unit: they name the server's run,
-  # its sockets, its credentials and its folders, not the agent's.
+  # What systemd gives the service's unit (systemd.exec(5), "Environment
+  # Variables in Spawned Processes"): they name the server's run, its
+  # sockets, its credentials, its folders and the files it is to report
+  # pressure to, not the agent's. The MONITOR_ and TRIGGER_ ones are
+  # given only to a unit started by another's OnSuccess=, OnFailure= or
+  # trigger, and the exit ones only to ExecStop= and ExecStopPost=, but
+  # a later module may start the server so.
   @unit ~w(
     INVOCATION_ID JOURNAL_STREAM SYSTEMD_EXEC_PID NOTIFY_SOCKET
     LISTEN_PID LISTEN_FDS LISTEN_FDNAMES WATCHDOG_PID WATCHDOG_USEC
     CREDENTIALS_DIRECTORY RUNTIME_DIRECTORY STATE_DIRECTORY
     CACHE_DIRECTORY LOGS_DIRECTORY CONFIGURATION_DIRECTORY
+    MEMORY_PRESSURE_WATCH MEMORY_PRESSURE_WRITE IO_PRESSURE_WATCH IO_PRESSURE_WRITE
+    FDSTORE PIDFILE MAINPID MANAGERPID
+    SERVICE_RESULT EXIT_CODE EXIT_STATUS
+    MONITOR_SERVICE_RESULT MONITOR_EXIT_CODE MONITOR_EXIT_STATUS
+    MONITOR_INVOCATION_ID MONITOR_UNIT
+    TRIGGER_UNIT TRIGGER_PATH TRIGGER_TIMER_REALTIME_USEC TRIGGER_TIMER_MONOTONIC_USEC
   )
 
   @names @secrets ++ @settings ++ @runtime ++ @unit
@@ -152,6 +164,16 @@ defmodule Joseph.ServerEnv do
   like that names a variable that is not set, and unsetting it does
   nothing. The patterns of the `case` have their opening bracket, since
   some shells miscount a lone closing one inside `$(...)`.
+
+  A name that is not a shell identifier, such as `JOSEPH_A-B`, is out of
+  its reach: bash, dash and busybox ash pass such a variable on to what
+  they run, but `export -p` does not list it, and `unset` refuses it
+  (dash, ash) or leaves it in place (bash). The server sets no such name.
+  If its unit were given one, the server would still keep it from tmux
+  and every other program it starts (`child/1`), and
+  `Joseph.Harness.Tmux.scrub/0` takes it out of a tmux server that
+  already holds it. For those names this script is one of three layers,
+  and the other two do the work.
   """
   def strip_script do
     patterns = Enum.map_join(@prefixes, "|", &(&1 <> "*"))

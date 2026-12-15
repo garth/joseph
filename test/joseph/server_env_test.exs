@@ -40,7 +40,11 @@ defmodule Joseph.ServerEnvTest do
     "NOTIFY_SOCKET" => "/run/systemd/notify",
     "CREDENTIALS_DIRECTORY" => "/run/credentials/joseph.service",
     "STATE_DIRECTORY" => "/var/lib/joseph",
-    "RUNTIME_DIRECTORY" => "/run/joseph"
+    "RUNTIME_DIRECTORY" => "/run/joseph",
+    "MEMORY_PRESSURE_WATCH" => "/sys/fs/cgroup/system.slice/joseph.service/memory.pressure",
+    "MEMORY_PRESSURE_WRITE" => "c29tZSBtYWRlLXVwIHRocmVzaG9sZA==",
+    "IO_PRESSURE_WATCH" => "/sys/fs/cgroup/system.slice/joseph.service/io.pressure",
+    "IO_PRESSURE_WRITE" => "c29tZSBvdGhlciB0aHJlc2hvbGQ="
   }
 
   # What a task needs: the tools, the toolchains the operator set for
@@ -164,6 +168,16 @@ defmodule Joseph.ServerEnvTest do
       assert {"OTHER", "1"} in env
     end
 
+    test "removes a name of the server's that is not a shell identifier" do
+      put_env(%{"JOSEPH_A-B" => "made-up", "RELEASE_X.Y" => "made-up"})
+
+      {output, 0} = System.cmd("env", ["-0"], env: ServerEnv.child())
+      env = parse(output)
+
+      refute Map.has_key?(env, "JOSEPH_A-B")
+      refute Map.has_key?(env, "RELEASE_X.Y")
+    end
+
     test "port/1 is the same for a port" do
       put_env(%{"SECRET_KEY_BASE" => "made-up"})
 
@@ -175,24 +189,37 @@ defmodule Joseph.ServerEnvTest do
   end
 
   describe "the launcher" do
-    # The launcher is run as an agent's is, under each shell there is,
-    # with exactly the environment given: `env -i` first, so nothing of
-    # this process's reaches it.
-    for shell <- ["sh", "dash", "bash"] do
-      @tag shell: shell
-      test "under #{shell} it removes the server's variables and keeps the task's",
-           %{dir: dir, shell: shell} do
-        if program = System.find_executable(shell) do
-          [_sh, path] = Tmux.launcher(dir, ["env", "-0"], @agent)
+    # The launcher is run as an agent's is, under each shell it may
+    # meet, with exactly the environment given: `env -i` first, so
+    # nothing of this process's reaches it. A shell that is not on the
+    # path is skipped, saying so; `nix shell nixpkgs#dash
+    # nixpkgs#busybox` gives the two that NixOS lacks.
+    for {name, argv} <- [
+          {"sh", ["sh"]},
+          {"dash", ["dash"]},
+          {"busybox ash", ["busybox", "sh"]},
+          {"bash", ["bash"]}
+        ] do
+      @argv argv
+      program = System.find_executable(hd(argv))
+      if !program, do: @tag(skip: "#{hd(argv)} is not on the PATH")
 
-          given =
-            for {name, value} <-
-                  @server |> Map.merge(@task) |> Map.put("PATH", System.get_env("PATH")),
-                do: "#{name}=#{value}"
+      test "under #{name} it removes the server's variables and keeps the task's", %{dir: dir} do
+        [shell | args] = @argv
+        [_sh, path] = Tmux.launcher(dir, ["env", "-0"], @agent)
 
-          assert {output, 0} = System.cmd("env", ["-i"] ++ given ++ [program, path])
-          assert_agent_env(parse(output))
-        end
+        given =
+          for {name, value} <-
+                @server |> Map.merge(@task) |> Map.put("PATH", System.get_env("PATH")),
+              do: "#{name}=#{value}"
+
+        assert {output, 0} =
+                 System.cmd(
+                   "env",
+                   ["-i"] ++ given ++ [System.find_executable(shell)] ++ args ++ [path]
+                 )
+
+        assert_agent_env(parse(output))
       end
     end
 
@@ -207,6 +234,25 @@ defmodule Joseph.ServerEnvTest do
       {exports, _} = :binary.match(script, "export JOSEPH_MCP_TOKEN=")
       {strip, _} = :binary.match(script, "unset ")
       assert strip < exports
+    end
+
+    # So that the `rm` the launcher runs, a program of its own, does not
+    # get the server's variables either.
+    test "it removes itself only once the server's variables are gone", %{dir: dir} do
+      [_sh, path] = Tmux.launcher(dir, ["true"], @agent)
+      script = File.read!(path)
+
+      {strip, _} = :binary.match(script, "joseph_own=")
+      {rm, _} = :binary.match(script, "rm -f")
+      {last_unset, _} = script |> :binary.matches("unset ") |> List.last()
+      assert strip < rm and last_unset < rm
+    end
+
+    test "it removes itself when it runs", %{dir: dir} do
+      [sh, path] = Tmux.launcher(dir, ["true"], @agent)
+
+      assert {_, 0} = System.cmd("env", ["-i", "PATH=#{System.get_env("PATH")}", sh, path])
+      refute File.exists?(path)
     end
   end
 
@@ -369,7 +415,7 @@ defmodule Joseph.ServerEnvTest do
     test "scrub/0 takes them out of what a running tmux server keeps", %{socket: socket} do
       tmux_holding(socket, Map.merge(@server, @task))
 
-      removed = Tmux.scrub()
+      assert {:ok, removed} = Tmux.scrub()
 
       # A line of NOTES looks like a variable of the server's. tmux has
       # none of that name, so asking it to remove one changes nothing.
@@ -379,13 +425,42 @@ defmodule Joseph.ServerEnvTest do
       for {name, _} <- @server, do: refute(name in names, name)
       for {name, _} <- @task, do: assert(name in names, name)
 
-      assert Tmux.scrub() == decoy
+      assert Tmux.scrub() == {:ok, decoy}
+    end
+
+    # A shell cannot unset these, so this is what takes them away.
+    test "scrub/0 takes out a name of the server's that is not a shell identifier",
+         %{socket: socket} do
+      tmux_holding(socket, %{"JOSEPH_A-B" => "made-up", "RELEASE_X.Y" => "made-up"})
+
+      assert {:ok, removed} = Tmux.scrub()
+      assert Enum.sort(removed) == ["JOSEPH_A-B", "RELEASE_X.Y"]
+      refute "JOSEPH_A-B" in global_names(socket)
+      refute "RELEASE_X.Y" in global_names(socket)
     end
 
     test "scrub/0 starts no tmux server", %{socket: socket} do
-      assert Tmux.scrub() == []
+      assert Tmux.scrub() == {:ok, []}
       assert {_, status} = tmux(socket, ["has-session"])
       assert status != 0
+    end
+
+    # A tmux server that is stopped accepts the connection and never
+    # answers. The boot runs the scrub in a task of its own as well.
+    test "scrub/1 gives up on a tmux server that does not answer", %{socket: socket} do
+      tmux_holding(socket, %{"JOSEPH_SOME_SETTING" => "made-up"})
+      {pid, 0} = tmux(socket, ["display-message", "-p", "\#{pid}"])
+      pid = String.trim(pid)
+
+      {_, 0} = System.cmd("kill", ["-STOP", pid])
+      on_exit(fn -> System.cmd("kill", ["-CONT", pid]) end)
+
+      started = System.monotonic_time(:millisecond)
+      assert Tmux.scrub(500) == {:error, :timeout}
+      assert System.monotonic_time(:millisecond) - started < 15_000
+
+      {_, 0} = System.cmd("kill", ["-CONT", pid])
+      assert Tmux.scrub() == {:ok, ["JOSEPH_SOME_SETTING"]}
     end
   end
 
@@ -442,6 +517,31 @@ defmodule Joseph.ServerEnvTest do
       # What the start script exports besides: the two secrets, and the
       # path, which agents are meant to share.
       assert module =~ "export SECRET_KEY_BASE RELEASE_COOKIE"
+      assert [] == Enum.reject(exported(module) -- ["PATH"], &ServerEnv.own?/1)
     end
+
+    test "every variable the release's scripts export is the server's own" do
+      # The `joseph` wrapper in nix/package.nix. The two MIX_ paths are
+      # exported for the build, not for the release.
+      package = "nix/package.nix" |> File.read!() |> exported()
+      assert "JOSEPH_CLI_COMMAND" in package
+      assert [] == Enum.reject(package, &(ServerEnv.own?(&1) or &1 in @shared))
+
+      # The start script `mix release` writes, from Elixir's own
+      # template, so a new Elixir that exports another name fails here.
+      release = exported(Mix.Tasks.Release.Init.cli_text())
+      assert "RELEASE_COOKIE" in release
+      assert [] == Enum.reject(release, &ServerEnv.own?/1)
+    end
+  end
+
+  # What a shell script exports: `export A=1 B`, one name or several.
+  # What it reads without exporting does not reach a child.
+  defp exported(script) do
+    for [_, list] <- Regex.scan(~r/^\s*export\s+([^\n;|&]+)/m, script),
+        word <- String.split(list),
+        [_, name | _] <- [Regex.run(~r/\A([A-Za-z_][A-Za-z0-9_]*)(=|\z)/, word)],
+        uniq: true,
+        do: name
   end
 end
