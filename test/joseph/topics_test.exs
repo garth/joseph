@@ -511,7 +511,7 @@ defmodule Joseph.TopicsTest do
     test "notify_user takes topics, and one name alone" do
       joseph = joseph()
 
-      assert {:ok, %{event: %{payload: %{"topics" => ["Topic filter"]}}}} =
+      assert {:ok, %{topics: ["Topic filter"]}} =
                Tools.call(joseph, "notify_user", %{"message" => "Hi.", "topics" => "Topic filter"})
 
       schema = Enum.find(Tools.list(joseph), &(&1.name == "notify_user")).inputSchema

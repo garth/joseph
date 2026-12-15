@@ -341,18 +341,23 @@ defmodule Joseph.NamedWorkspacesTest do
                  "workspace" => %{"type" => "named", "name" => "research/espresso"}
                })
 
-      assert %{type: "named", vault_path: "workspaces/research/espresso", path: path} =
-               task.workspace
+      assert task.workspace == %{type: "named", vault_path: "workspaces/research/espresso"}
+
+      assert {:ok, %{task: %{workspace: %{path: path}}}} =
+               Tools.call(coordinator, "get_task", %{"task_id" => task.id})
 
       assert File.dir?(path)
     end
 
     test "start_task takes a workspace of type none", %{coordinator: coordinator} do
-      assert {:ok, %{task: %{workspace: %{type: "none", path: nil}}}} =
+      assert {:ok, %{task: %{id: id, workspace: %{type: "none"}}}} =
                Tools.call(coordinator, "start_task", %{
                  "brief" => "a",
                  "workspace" => %{"type" => "none"}
                })
+
+      assert {:ok, %{task: %{workspace: %{type: "none", path: nil}}}} =
+               Tools.call(coordinator, "get_task", %{"task_id" => id})
     end
 
     test "errors are said in words", %{coordinator: coordinator} do

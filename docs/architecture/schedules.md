@@ -17,7 +17,7 @@ A `repo` workspace may name a `lane`; `write/2` and `set/3` refuse one the repos
 A `new-session` schedule may name `model` and `effort`, which each firing passes to `Joseph.Tasks.delegate/2` as `start_task` does; `problem/1` checks them with `Joseph.Harness.check/3` against the schedule's harness or the policy's default one, so `write/2` refuses a value the harness does not take and a file that has one fails each firing.
 On a `create_schedule` replace, a `model` or `effort` left out keeps the schedule's value and JSON `null` clears it (every other key left out goes back to its default); a replace to `send-to-session` drops them, and a kept value the new harness does not take is refused, naming it.
 A firing that starts nothing under `when_busy: ask` sends Joseph a `schedule_skipped` report.
-Joseph's tools are `create_schedule`, `list_schedules`, `pause_schedule` and `delete_schedule`, in `Joseph.MCP.ScheduleTools`, and `JosephWeb.SchedulesLive` is the page at `/schedules`.
+Joseph's tools are `create_schedule`, `list_schedules`, `get_schedule`, `pause_schedule` and `delete_schedule`, in `Joseph.MCP.ScheduleTools`, and `JosephWeb.SchedulesLive` is the page at `/schedules`.
 
 ### The overlay, the page and the header button
 

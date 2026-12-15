@@ -196,7 +196,10 @@ defmodule Joseph.MCP.NoRawTextTest do
     # The schedule, the widget and the memory were read, not refused.
     assert {:ok, %{schedules: [schedule]}} = Tools.call(second, "list_schedules", %{})
     assert schedule.id == "deploy"
-    assert schedule.prompt =~ "[redacted]"
+    assert schedule.prompt_preview =~ "[redacted]"
+
+    assert {:ok, %{schedule: whole}} = Tools.call(second, "get_schedule", %{"id" => "deploy"})
+    assert whole.prompt =~ "[redacted]"
 
     assert {:ok, %{id: "deploys", values: %{"state" => "passing"}}} =
              Tools.call(second, "get_widget", %{"id" => "deploys"})
@@ -215,7 +218,9 @@ defmodule Joseph.MCP.NoRawTextTest do
                "idempotency_key" => "deploy-secret"
              })
 
-    assert input.body =~ "[redacted]"
+    # The body is not given back at all, and what is given is masked.
+    refute Map.has_key?(input, :body)
+    assert input.state == "delivered"
   end
 
   test "react_to_user gives back the quote of the user's message masked", %{session: session} do
@@ -263,7 +268,7 @@ defmodule Joseph.MCP.NoRawTextTest do
 
     %{
       "start_task" => %{"brief" => "Check the weather", "name" => "weather"},
-      "list_tasks" => %{"include_archived" => true},
+      "list_tasks" => %{"include_archived" => true, "full" => true},
       "get_task" => %{"task_id" => task_id, "events" => 100},
       "read_task_log" => %{"task_id" => task_id},
       "send_to_task" => %{
@@ -286,6 +291,7 @@ defmodule Joseph.MCP.NoRawTextTest do
       "list_artefacts" => %{},
       "create_schedule" => %{"id" => "nothing"},
       "list_schedules" => %{},
+      "get_schedule" => %{"id" => "deploy"},
       "pause_schedule" => %{"id" => "deploy", "paused" => true},
       "delete_schedule" => %{"id" => "nothing"},
       "list_conversations" => %{},
