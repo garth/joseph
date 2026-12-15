@@ -1,9 +1,12 @@
 defmodule JosephWeb.SchedulesLive do
   @moduledoc """
-  The schedules: when each fires, in words (`JosephWeb.ScheduleWords`)
-  with the expression from its file below them, when it fires next and
-  fired last, the time zone it keeps, and buttons to pause it or move it
-  to another zone.
+  The Schedules page, with each schedule whole: when it fires, in words
+  (`JosephWeb.ScheduleWords`) with the expression from its file below
+  them, when it fires next and fired last, the time zone it keeps, its
+  prompt, and buttons to pause it or move it to another zone or lane. The
+  header's schedules button opens the schedules overlay
+  (`JosephWeb.SchedulesComponent`), which lists them, pauses and resumes
+  them, and links here.
 
   Times are instants in UTC on the server, and the browser shows them in
   its own zone (the `LocalTime` hook). A schedule that names times on the
@@ -419,10 +422,7 @@ defmodule JosephWeb.SchedulesLive do
   defp lane(%{mode: nil}), do: "a repository that is not listed"
   defp lane(%{mode: _branch_or_mixed}), do: "branch lane, as the repository's mode has it"
 
-  # An instant as the clock shows it in the schedule's own zone.
-  defp there(at, zone) do
-    Calendar.strftime(Zone.local(at, zone), "%a %-d %b %H:%M %Z") <> " there"
-  end
+  defp there(at, zone), do: JosephWeb.SchedulesComponent.there(at, zone)
 
   defp refusal(:not_found), do: "That schedule is no longer there."
 

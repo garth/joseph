@@ -81,6 +81,8 @@ defmodule JosephWeb.Router do
         JosephWeb.WidgetsComponent,
         JosephWeb.WorkspacesComponent,
         JosephWeb.HistoryComponent,
+        JosephWeb.MemoryComponent,
+        JosephWeb.SchedulesComponent,
         JosephWeb.NextScheduleComponent,
         JosephWeb.ServerStatusComponent
       ] do

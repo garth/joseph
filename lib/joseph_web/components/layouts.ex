@@ -107,17 +107,14 @@ defmodule JosephWeb.Layouts do
           <%!-- The workspaces button, which opens the list of workspaces
           over the page. Below the sm width the menu opens it instead. --%>
           <.live_component module={JosephWeb.WorkspacesComponent} id="workspaces-menu" />
-          <%!-- The schedules link, with the next firing beside the clock. --%>
+          <%!-- The schedules button, with the next firing beside the clock,
+          which opens the schedules overlay; the overlay is drawn by the
+          component after it, which has no button of its own. --%>
           <.live_component module={JosephWeb.NextScheduleComponent} id="next-schedule" />
-          <.link
-            navigate={~p"/memory"}
-            id="nav-memory"
-            title="Memory"
-            class="glass-btn glass-btn-quiet glass-btn-icon hidden sm:inline-flex"
-          >
-            <.icon name="hero-light-bulb" class="size-5" />
-            <span class="sr-only">Memory</span>
-          </.link>
+          <.live_component module={JosephWeb.SchedulesComponent} id="schedules-menu" />
+          <%!-- The memory button, which opens what Joseph remembers over the
+          page. Below the sm width the menu opens it instead. --%>
+          <.live_component module={JosephWeb.MemoryComponent} id="memories-menu" />
           <%!-- The history button, which opens the list of conversations
           over the page. Below the sm width the menu opens it instead. --%>
           <.live_component module={JosephWeb.HistoryComponent} id="history-menu" />
@@ -219,13 +216,13 @@ defmodule JosephWeb.Layouts do
             </.menu_link>
           </li>
           <li>
-            <%!-- The same live schedule as the header's link (on_mount in
-            JosephWeb.NextScheduleComponent feeds both). --%>
+            <%!-- The same live schedule as the header's button (on_mount in
+            JosephWeb.NextScheduleComponent feeds both), which opens the
+            schedules overlay. --%>
             <.live_component
               module={JosephWeb.NextScheduleComponent}
               id="menu-next-schedule"
               variant={:menu}
-              current={@page == :schedules}
               on_choose={close_menu()}
             />
           </li>
@@ -244,14 +241,16 @@ defmodule JosephWeb.Layouts do
             </button>
           </li>
           <li>
-            <.menu_link
+            <button
+              type="button"
               id="menu-memory"
-              navigate={~p"/memory"}
-              icon="hero-light-bulb"
-              current={@page == :memory}
+              aria-haspopup="dialog"
+              phx-click={close_menu() |> JS.push("open", target: "#memories-menu")}
+              class="app-menu-link w-full text-left"
             >
-              Memory
-            </.menu_link>
+              <.icon name="hero-light-bulb" class="size-5 shrink-0" />
+              <span>Memory</span>
+            </button>
           </li>
           <li>
             <%!-- Opens the history overlay, as the workspaces item opens

@@ -46,6 +46,20 @@ defmodule JosephWeb.OverlayComponents do
     }
   end
 
+  @doc """
+  The attributes of a header button drawn outside `overlay/1`: it says
+  whether the overlay `name` is open, and sends `open` or `close` to the
+  component with the DOM id `target` for the state it was drawn in.
+  """
+  def toggle_attrs(name, open, target) do
+    %{
+      "aria-haspopup" => "dialog",
+      "aria-expanded" => to_string(open),
+      "aria-controls" => open && "#{name}-panel",
+      "phx-click" => JS.push(if(open, do: "close", else: "open"), target: target)
+    }
+  end
+
   attr :name, :string, required: true, doc: "the start of every DOM id, such as workspaces"
   attr :open, :boolean, required: true
   attr :target, :any, required: true, doc: "the LiveComponent (@myself) that takes the events"
@@ -54,14 +68,27 @@ defmodule JosephWeb.OverlayComponents do
   attr :close_label, :string, required: true
   attr :panel_class, :string, default: nil, doc: "a class of the overlay's own on the panel"
 
+  attr :toggle, :boolean,
+    default: true,
+    doc:
+      "false when the header's button is drawn elsewhere (the schedules overlay's is the " <>
+        "next-schedule button, with its countdown); see toggle_attrs/3"
+
+  attr :anchor, :string,
+    default: nil,
+    doc: "the id of the header's button the focus goes back to, `<name>-toggle` by default"
+
   slot :summary, required: true, doc: "the line under the title, which describes the dialog"
   slot :tools, doc: "the overlay's own buttons, before the close button"
   slot :head, doc: "what stays in the fixed header under the title, such as a search field"
   slot :inner_block, required: true, doc: "the body, which scrolls"
 
   def overlay(assigns) do
+    assigns = assign(assigns, :anchor, assigns.anchor || "#{assigns.name}-toggle")
+
     ~H"""
     <button
+      :if={@toggle}
       type="button"
       id={"#{@name}-toggle"}
       title={@title}
@@ -88,7 +115,7 @@ defmodule JosephWeb.OverlayComponents do
           aria-describedby={"#{@name}-summary"}
           phx-hook="OverlayPanel"
           data-title={"#{@name}-title"}
-          data-anchor={"#{@name}-toggle"}
+          data-anchor={@anchor}
           data-fallback="nav-menu"
           phx-click-away={JS.push("close", target: @target)}
           class={["widgets-panel overlay-panel glass glass-sheet", @panel_class]}
