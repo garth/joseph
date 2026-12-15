@@ -2,15 +2,15 @@
 
 Joseph is a self-hosted system with one agent you talk to, which is called Joseph too. Joseph delegates all real work to separate worker sessions, tracks them, and reports back with summaries. The design is agent-agnostic: any MCP-capable agent can be Joseph, and any supported harness can run a worker. Three harnesses are built: Claude Code, OpenAI's Codex CLI and GitHub Copilot CLI.
 
-The full design is in [docs/design-spec.md](docs/design-spec.md). Installing, logging in and configuring are covered in [docs/setup.md](docs/setup.md).
+[docs/setup.md](docs/setup.md) covers installing and running it, [docs/using.md](docs/using.md) what you do in the web app, and [docs/configuration.md](docs/configuration.md) its settings. The full design is in [docs/design-spec.md](docs/design-spec.md), and [docs/README.md](docs/README.md) lists every document.
 
 ## What it looks like
 
-The screenshots below come from a development server filled with made-up demo data.
+The screenshots below come from a development server filled with made-up demo data. [dev/screenshots/README.md](dev/screenshots/README.md) says how to retake them.
 
 ![The dashboard: the conversation with Joseph on the left and the task list on the right](docs/screenshots/dashboard.webp)
 
-*The dashboard. On the left is the conversation with Joseph: a picture a task put in its files area shows in place, a question comes with buttons to answer it in one tap, and Joseph's thumbs-up says it has taken a request on. Each message has the colour of its topic. On the right are the tasks, newest first or grouped by status, each with its status, repository and branch, harness and model, how long it ran, its latest progress note and a link to its pull request. A finished task has a button to archive it, and an archived one a button to bring it back.*
+*The dashboard. On the left is the conversation with Joseph: a picture a task put in its files area shows in place, a question comes with buttons to answer it in one tap, and Joseph's thumbs-up says it has taken a request on. Each message has the colour of its topic. On the right are the tasks, grouped by status and newest first in each group, each with its status, repository and branch, harness and model, how long it ran, its latest progress note and a link to its pull request. A finished task has a button to archive it, and an archived one a button to bring it back.*
 
 ![A running task's page with its live terminal, files and event log](docs/screenshots/session.webp)
 
@@ -20,11 +20,11 @@ The screenshots below come from a development server filled with made-up demo da
   <tr>
     <td width="33%"><img src="docs/screenshots/phone.webp" alt="The conversation with Joseph on a phone, in the dark theme, with answer buttons under a question"></td>
     <td width="33%"><img src="docs/screenshots/phone-tasks.webp" alt="The task list on a phone, opened as a sheet over the conversation"></td>
-    <td width="33%"><img src="docs/screenshots/phone-menu.webp" alt="The menu on a phone, slid in from the left, with links to Home, History, Schedules with the next schedule, Memory, Settings and Server status"></td>
+    <td width="33%"><img src="docs/screenshots/phone-menu.webp" alt="The menu on a phone, slid in from the left, with Home, Server status, Schedules with the schedule that runs next, Workspaces, Memory, History and Settings"></td>
   </tr>
 </table>
 
-*On a phone, as an installed web app or in the Android app. The app follows the device's light or dark setting. The task list opens as a sheet over the conversation, and the menu button in the header opens the links to the other pages.*
+*On a phone, as an installed web app or in the Android app. The app follows the device's light or dark setting. The task list opens as a sheet over the conversation, and the menu button in the header opens the menu: Home, Server status, and the Schedules, Workspaces, Memory, History and Settings overlays.*
 
 ![The schedules page with a weekday and a weekly schedule](docs/screenshots/schedules.webp)
 
@@ -40,56 +40,35 @@ The screenshots below come from a development server filled with made-up demo da
 
 <table>
   <tr>
-    <td width="70%"><img src="docs/screenshots/history-conversation.webp" alt="An earlier conversation on the History page, read-only, with Joseph's question and the answer the user chose"></td>
-    <td width="30%"><img src="docs/screenshots/phone-history.webp" alt="The History page on a phone, in the dark theme, listing three conversations with how each ended"></td>
+    <td width="70%"><img src="docs/screenshots/history-conversation.webp" alt="An earlier conversation in the history reader, read-only, with Joseph's question and the answer the user chose"></td>
+    <td width="30%"><img src="docs/screenshots/phone-history.webp" alt="The History overlay on a phone, in the dark theme, as a sheet over the conversation: a search box and three conversations with how each ended"></td>
   </tr>
 </table>
 
 *History. Resetting the conversation starts a new one and keeps the old one. The History overlay lists them all and searches their messages, the reader shows each one as it was, and Joseph can read them with its own tools after a reset.*
 
+## What it does
+
+- You talk to Joseph, and Joseph starts a task for each piece of work, follows it and reports back. It can answer with an emoji, offer answers to tap, and take a reply to one particular message. Messages and tasks are filed and coloured by topic, and the conversation can be filtered by topic or by task ([using.md](docs/using.md#tell-joseph-what-to-do)).
+- The task list is grouped by status and can be searched. Each task has a page with its live terminal, shared by every browser that has it open, its log and its files, and its card carries progress notes, the time it has run and a link to its pull request. Archived tasks keep their files for a number of days you choose.
+- Claude Code, OpenAI's Codex CLI and GitHub Copilot CLI run tasks, and any of them can be Joseph. You choose the harness, model and effort for one task in conversation, as defaults in the settings, or as rules in `AGENTS.md`. A panel in the header shows how much of each plan's allowance is used ([harnesses.md](docs/harnesses.md)).
+- `AGENTS.md` says how work is delegated: the server enforces its front matter in code, and its text guides Joseph ([configuration.md](docs/configuration.md#delegation-policy-agentsmd)).
+- In a repository, a task works in a git worktree on a branch of its own and ends with a pull request. In a repository you set to `direct` it works on the default branch in the listed checkout itself, which the server checks and fast-forwards first. The server does not complete a task whose work is not committed and pushed ([configuration.md](docs/configuration.md#work-on-a-repository)).
+- You attach files to a message, and a task puts out what you should open: pictures show in the conversation, and a Markdown document opens in a reader. What a task hands in is kept in an artefact store.
+- Joseph makes schedules from what you say ("every weekday at 07:30"), in your time zone, as files in the vault ([using.md](docs/using.md#schedules)).
+- What Joseph learns about you and about each repository is kept as one Markdown file per fact, which you can read, edit and delete.
+- A reset keeps the old conversation. You can list, search and read them all, and so can Joseph, through copies with secrets masked.
+- Widgets are cards that Joseph builds from a fixed set of parts and that tasks and schedules keep up to date.
+- The workspaces overlay lists every repository, worktree, named workspace and scratch area with its size. With the editor turned on, any of them opens in VS Code in the browser, behind the app's login ([using.md](docs/using.md#the-editor)).
+- With dictation turned on, the message box has a microphone and speech is turned into text on the server ([dictation.md](docs/dictation.md)).
+- On a phone it is an installable web app with Web Push notifications, which are held back while you are using the app on any device, or an Android app that wraps the web app ([android.md](docs/android.md)).
+- It is installed with a NixOS module (`services.joseph`). You log in with a link from the terminal or a password, `/health` answers a monitor, and LiveDashboard is behind the login. A restart of the service leaves the agents running ([setup.md](docs/setup.md)).
+
 ## Status
 
-Pre-MVP, and in daily use on its own development: Joseph is now developed in Joseph. Work on this repository is done by tasks that Joseph starts from a brief and reports on, each on a task branch with a pull request that is then merged, as pull requests #8 to #17 were on 2026-12-09.
+Pre-MVP, and in daily use on its own development: work on this repository is done by tasks that Joseph starts from a brief and reports on, each on a task branch with a pull request.
 
-Phase 1 (the core loop) is built:
-
-- Session processes with an append-only event log and input queue in SQLite
-- MCP server over stdio (task and worker-reporting tools)
-- Claude Code adapter running workers in tmux on the host, in `scratch` areas or git worktrees, with permission prompts passed to the web app to allow or deny
-- A second adapter for OpenAI's Codex CLI and a third for GitHub Copilot CLI, so that tasks, and Joseph itself, can run in any of the three harnesses. With more than one harness, the settings have a harness for Joseph and one for tasks, and each harness keeps its own model and effort
-- Joseph's own session, with the AGENTS.md delegation policy enforced by the server
-- LiveView dashboard and session page. The dashboard has the conversation with Joseph, shown as Markdown, and a paged task list that can be searched and shown newest first or grouped by status; tasks and messages are coloured by topic, a click on a task shows only Joseph's messages about it, and a message you are half way through can be stashed as a draft. The app follows the device's light or dark setting
-- Files attached to a message, by a button, a drop or a paste, which Joseph passes on to the task that does the work
-- Emoji reactions both ways: Joseph can answer with an emoji, and offer a few for you to answer a question with one tap
-- Progress notes from tasks on their cards, with the important ones passed on by Joseph, and how long each task has run
-- Archiving and unarchiving from a task's card. An archived task's agent stops at once, and its scratch area or worktree is kept for a number of days you set in the settings (7 unless you change it), so that unarchiving within that time brings the task back as it was. An hourly sweep removes them after that, or sooner when the disk runs low
-- How much of each plan's allowance is used (the Claude subscription, the ChatGPT plan behind Codex and Copilot's monthly credits), in a panel in the header and for Joseph through `get_usage`. The figures are read only while a harness is in use or has been in the last 45 minutes
-- A terminal for each session, shared by every browser that has it open, with copy and paste through the browser's clipboard
-- The harness, model and effort of every session, shown in the app and in the task tools as launched and as the harness reports them. You can choose them for one task in conversation, set defaults in the app's settings or in the policy, and write standing rules for Joseph in AGENTS.md
-- A standing rule for tasks in a repository: commit on the task's branch, push it, open a pull request and leave the merging to you. The server does not complete a task whose work is not committed and pushed, and each task's pull request is a link in the app. `workspaces.repo_finish` in AGENTS.md changes the rule
-- A git mode for each repository. In `branch`, every task works on a branch of its own and ends with a pull request. In `direct`, every task works on the default branch, one task at a time, in a clone that Joseph keeps and brings up to date before each task, and ends with a push. In `mixed`, the default, Joseph chooses for each task and a task gets a branch unless Joseph says otherwise
-- A files area for each task, where a worker puts what you should open (a screenshot, a report, a page), served to logged-in browsers and shown in the conversation. Pictures open full screen, and a Markdown document opens in a reader in the app
-- Login by a link from the terminal (a QR code, an address, or a short code to type, which an installed app needs) or an optional password
-- Web Push notifications, held back while you are using the app on any device and from a device that already has the news on screen, and an installable web app
-- An Android app (`android/`) that wraps the web app: it trusts the server's private CA, offers the camera when attaching, lets the server's pages use the microphone for dictation, takes files and text shared from other apps and saves downloads. It has no notifications yet, and the rest of what is planned for it is in issue #46
-- NixOS module `services.joseph`, with a `url` option for running behind a proxy that handles HTTPS. A restart of the service leaves the agents running, and they reconnect to the server when it is back
-- `GET /health`, a health check that needs no login, and LiveDashboard at `/dashboard/live` behind the login, with session and queue metrics, the host's CPU, memory and disks, and database stats
-
-It runs in development and as an installed NixOS service. The Phase 1 exit test (the loop works, survives a server restart and resumes in the right harness) passed once by hand in development on 2026-12-08, and has not been recorded as run on an installed service.
-
-The first part of Phase 2 (everyday use) is built too:
-
-- The vault, a directory for everything worth keeping, with atomic writes and one writer per folder
-- `named` workspaces, which live in the vault so that a later task finds the files an earlier one left, and `none` workspaces for tasks that keep no files. `promote_workspace` turns a finished task's scratch area into a named workspace
-- An artefact store in the vault: what a task names as artefacts when it completes is copied there, and `list_artefacts` shows it
-- Schedules: files in the vault that the server reads, checks and fires. Joseph makes them from what you say ("every weekday at 07:30"), in the time zone your browser reports, and a schedule keeps its zone through daylight-saving changes. A page in the app lists them
-- Memory: what Joseph learns about you and about each repository, one Markdown file per fact in the vault, given to Joseph at the start of each conversation and, for a repository, to the tasks that work on it. Workers can suggest entries when they finish. The Memory page lists, edits and deletes them, and imports a Claude Code memory folder
-- A history of every conversation with Joseph. A reset ends the conversation in use and keeps it; the History overlay lists and searches them, a reader shows each one, and Joseph is told which conversation came before its own and can read and search them all with its tools
-- Widgets (phases 1 to 4 of [#104](https://github.com/garth/joseph/issues/104)): cards that Joseph builds from a fixed set of parts, with figures, bars, dials, statuses, times, Markdown, sparklines, charts and pictures. They are files in the vault, shown in an overlay that a header button opens, with a dot on the button while a change has not been seen. Tasks ask Joseph for changes, and a widget can name the schedule that feeds it, whose tasks then update its figures without asking. Joseph hears when a widget's figures go stale. You arrange, hide and delete them in the overlay, or ask Joseph to. Input from a widget comes in later phases ([widgets-plan.md](docs/widgets-plan.md))
-
-Dictation is built too, and is off unless the host turns it on: a microphone in the message box, speech to text on the server with Whisper, best on a GPU, live text while you speak, and a pass that puts misheard names right. [docs/dictation.md](docs/dictation.md) has how it works and the hardware it needs.
-
-The rest of Phase 2 is not built: the `ops` session, messaging between sessions, inbox events, digests, the approvals UI and `ask_user`. The next section describes the design as a whole, including those parts. See [MVP scope and roadmap](docs/design-spec.md#mvp-scope-and-roadmap) for the later phases.
+Phase 1 (the core loop) is built, and so is part of Phase 2 (everyday use): the vault, schedules, memory, history and widgets. Not built yet: the `ops` session, messaging between sessions, inbox events, digests, the approvals UI and `ask_user`. [MVP scope and roadmap](docs/design-spec.md#mvp-scope-and-roadmap) in the design spec is kept up to date with what is built, and [docs/upgrading.md](docs/upgrading.md) says what each update changed. The next section describes the design as a whole, including the parts that are not built.
 
 ## How it fits together
 

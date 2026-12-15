@@ -98,8 +98,8 @@ defmodule JosephWeb.DashboardLive do
     {:ok, socket}
   end
 
-  # The page of tasks, whether archived ones are shown, the search and the
-  # task the conversation is filtered by come from the address. A search in
+  # The page of tasks, the groups that are closed or opened, the search and
+  # the task or topic the conversation is filtered by come from the address. A search in
   # the address opens the search box; one taken out of it, by the back
   # button, leaves the box as it is. A change of filter alone leaves the
   # list as it is, apart from the two cards it concerns.
@@ -521,7 +521,9 @@ defmodule JosephWeb.DashboardLive do
           the latest message, the line that says Joseph is at work, and the
           message box. The line floats above the stack on its own glass
           (`data-underlay-float`), so the frost behind the message box does
-          not grow when it shows. --%>
+          not grow when it shows. The line is always drawn while Joseph
+          runs, and `data-shown` says whether it shows, so that app.css can
+          fade it in and out while the list's end slides to make room. --%>
           <div
             id="conversation-bottom"
             phx-hook="Underlay"
@@ -531,9 +533,10 @@ defmodule JosephWeb.DashboardLive do
             <.jump_to_end id="messages-jump" label="Go to the latest message" />
 
             <div
-              :if={@coordinator && @coordinator.status in ~w(starting running)}
+              :if={@coordinator}
               id="coordinator-busy"
               data-underlay-float
+              data-shown={to_string(@coordinator.status in ~w(starting running))}
               class="under-float glass flex items-center gap-2 rounded-full px-3 py-1 text-xs text-ink-muted"
             >
               <span class="size-1.5 rounded-full bg-info motion-safe:animate-pulse" />
