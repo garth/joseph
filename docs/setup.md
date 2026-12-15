@@ -821,7 +821,7 @@ In each case the run is in the log and on the Schedules page, and the next run c
 
 ### The editor
 
-With `services.joseph.editor.enable = true`, a workspace opens in VS Code in the browser. The workspaces overlay has **Open in VS Code** on each row and a task's page has it beside its workspace. The link opens a new tab with that folder: the file tree, search, the git view, extensions and a terminal.
+With `services.joseph.editor.enable = true`, a workspace opens in VS Code in the browser. The workspaces overlay has **Open in VS Code** on each row and a task's page has it beside its workspace, for the task's own folder (worktree, scratch area, named workspace or direct-lane checkout). It is left out for a task with no folder, and once the folder is removed or gone. The link opens a new tab with that folder: the file tree, search, the git view, extensions and a terminal.
 
 The editor is [openvscode-server](https://github.com/gitpod-io/openvscode-server), run as `joseph-editor.service` by the account the server runs as. Its version is the one in the host's nixpkgs, so it changes only when you update that. Telemetry is off. Extensions come from [Open VSX](https://open-vsx.org), not Microsoft's marketplace, which only Microsoft's own builds may use; the ones you install are kept in `editor.dataDir` and run as that account.
 
