@@ -158,7 +158,7 @@ It records `scroll-end-desktop.webm` and `scroll-end-phone.webm` into
 Two more names take pictures for a check by eye after a change, and neither
 set is in the README: `run.sh headers` photographs the phone header alone at
 280, 320, 360 and 430 pixels wide, and at 320 with the text one and a half
-times larger, on the dashboard and the settings page, and prints how far the
+times larger, on the dashboard and the Schedules page, and prints how far the
 header overflows (`header-*`); `run.sh bubbles` photographs the conversation
 with the user's bubbles before and after the change to the accent gradient
 (`bubbles-*`).
@@ -191,12 +191,19 @@ with the user's bubbles before and after the change to the accent gradient
 | `phone-history-light` | `/?history=1`, the overlay | as `phone`, light |
 | `phone-history-conversation` | `/history/1` | as `phone` |
 | `phone-history-conversation-light` | `/history/1` | as `phone`, light |
+| `settings` | `/?settings=1`, the overlay | 1440 × 1000, light |
+| `settings-dark` | `/?settings=1`, the overlay | 1440 × 1000, dark |
+| `phone-settings` | `/?settings=1`, the overlay | as `phone` |
+| `phone-settings-light` | `/?settings=1`, the overlay | as `phone`, light |
+| `phone-settings-end` | `/?settings=1`, scrolled to the logged-in browsers | as `phone` |
 
 The README shows `history-conversation` and `phone-history`; the other
 history pictures are there to check both themes at both sizes. The same goes
 for `widgets`, which the README shows, and the other widgets pictures. The
 seed marks the widgets as seen, so the widgets button has no dot in any
-picture; `WIDGETS_UNSEEN=1 dev/screenshots/run.sh` leaves them unseen.
+picture; `WIDGETS_UNSEEN=1 dev/screenshots/run.sh` leaves them unseen. The
+README shows none of the settings pictures, which are there to check the
+overlay; `run.sh settings` takes all five.
 
 Desktop pictures are saved at quality 88 and phone pictures at 85.
 

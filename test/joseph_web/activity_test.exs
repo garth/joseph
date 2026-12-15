@@ -68,7 +68,7 @@ defmodule JosephWeb.ActivityTest do
     end
 
     test "a page untouched for longer than the idle window does not count", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/settings")
+      {:ok, view, _html} = live(conn, ~p"/schedules")
       used(view, :timer.minutes(3))
       refute Presence.active?()
 
@@ -93,13 +93,13 @@ defmodule JosephWeb.ActivityTest do
 
     test "one page in use among several is enough", %{conn: conn} do
       {:ok, dashboard, _html} = live(conn, ~p"/")
-      {:ok, settings, _html} = live(conn, ~p"/settings")
+      {:ok, schedules, _html} = live(conn, ~p"/schedules")
       hidden(dashboard)
-      used(settings)
+      used(schedules)
 
       assert {:active, ["other"], _} = Presence.activity()
 
-      hidden(settings)
+      hidden(schedules)
       assert Presence.activity() == :away
     end
 
@@ -164,19 +164,19 @@ defmodule JosephWeb.ActivityTest do
     end
 
     test "when the last page in use goes, sends what was not seen", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/settings")
+      {:ok, view, _html} = live(conn, ~p"/schedules")
       used(view)
 
-      event(message("While you were on settings."))
+      event(message("While you were on schedules."))
       refute_receive {:pushed, _, _}, 100
 
       hidden(view)
-      assert_receive {:pushed, %{body: "While you were on settings."}, ["dashboard"]}
+      assert_receive {:pushed, %{body: "While you were on schedules."}, ["dashboard"]}
     end
 
     test "sums up several held items in one catch-up", %{conn: conn} do
       session = create_session()
-      {:ok, view, _html} = live(conn, ~p"/settings")
+      {:ok, view, _html} = live(conn, ~p"/schedules")
       used(view)
 
       event(message("One."))
@@ -202,13 +202,13 @@ defmodule JosephWeb.ActivityTest do
 
     test "a message counts as seen once a page in use shows the conversation",
          %{conn: conn} do
-      {:ok, settings, _html} = live(conn, ~p"/settings")
-      used(settings)
-      event(message("Arrived on settings."))
+      {:ok, schedules, _html} = live(conn, ~p"/schedules")
+      used(schedules)
+      event(message("Arrived on schedules."))
 
       {:ok, dashboard, _html} = live(conn, ~p"/")
       used(dashboard)
-      hidden(settings)
+      hidden(schedules)
       hidden(dashboard)
 
       refute_receive {:pushed, _, _}, 200
@@ -239,7 +239,7 @@ defmodule JosephWeb.ActivityTest do
 
     test "a page that runs out of its idle window sends the catch-up", %{conn: conn} do
       Application.put_env(:joseph, :idle_window, 300)
-      {:ok, view, _html} = live(conn, ~p"/settings")
+      {:ok, view, _html} = live(conn, ~p"/schedules")
       used(view)
 
       event(message("Nobody touched it."))

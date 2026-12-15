@@ -342,9 +342,9 @@ defmodule JosephWeb.DashboardLiveTest do
                "[aria-expanded='false'][title='Tasks']"
            )
 
-    # It comes after the settings link and is the last thing in the header,
-    # so it is at the right-hand edge, where the panel slides in.
-    assert has_element?(view, "header a#nav-settings + button#tasks-open:last-child")
+    # It comes after the settings button and is the last thing in the
+    # header, so it is at the right-hand edge, where the panel slides in.
+    assert has_element?(view, "header #settings-menu + button#tasks-open:last-child")
 
     # The list is inside the panel, which starts closed.
     assert has_element?(view, "section#tasks-panel[aria-label='Tasks'] #tasks")
@@ -374,8 +374,8 @@ defmodule JosephWeb.DashboardLiveTest do
     assert has_element?(view, "#app.app-fill #conversation #messages.overflow-y-auto")
     assert has_element?(view, "#app.app-fill #conversation #message-form")
 
-    {:ok, settings, _html} = live(conn, ~p"/settings")
-    refute has_element?(settings, "#app.app-fill")
+    {:ok, schedules, _html} = live(conn, ~p"/schedules")
+    refute has_element?(schedules, "#app.app-fill")
   end
 
   test "with no messages the message box is still at the bottom of the screen", %{conn: conn} do
