@@ -341,7 +341,8 @@ vault/
   repos/         what Joseph has learnt about each repository, one folder each
   inbox/         dropped files become events (planned)
   digests/       daily summaries as markdown (planned)
-  dictation/     the dictation glossary (glossary.md), learned.md, rejected.md
+  dictation/     the dictation glossary (glossary.md), learned.md, rejected.md,
+                 workspaces/<name>.md (a glossary for one workspace)
   widgets/       the widgets Joseph builds (see Widgets)
 ```
 

@@ -59,6 +59,14 @@ const TAIL_MS = 250
 const FLUSH_MS = 500
 // How long the audio may take to start before the page says so.
 const AUDIO_START_MS = 1500
+// What the page says when the correction pass fell back.
+export const fallbackHint = fallback =>
+  ({
+    queue: "Corrections skipped: the GPU was busy",
+    model: "Corrections limited: the local model gave no answer",
+    dropped: "Corrections skipped: too many words would change",
+  })[fallback] || null
+
 // How long the raw text waits for its corrections.
 const CORRECTIONS_MS = 20000
 // How many of the latest events a stop reports.
@@ -382,6 +390,18 @@ export const Dictation = {
     window.setTimeout(() => (this.status.textContent = text), 50)
   },
 
+  // A short note in the message box that goes by itself: the correction
+  // pass did less than it should, which is no error.
+  hint(text) {
+    if (!this.message || !text || !this.message.hidden) return
+    this.message.textContent = text
+    this.message.hidden = false
+    window.clearTimeout(this.hintTimer)
+    this.hintTimer = window.setTimeout(() => {
+      if (this.message.textContent === text) this.message.hidden = true
+    }, 4000)
+  },
+
   // The error stays until the microphone is pressed again, so there is
   // time to follow the instructions in it.
   showError(reason) {
@@ -695,11 +715,12 @@ export const Dictation = {
     this.setState("idle")
   },
 
-  corrected(dictation, {text, changes}) {
+  corrected(dictation, {text, changes, fallback}) {
     if (this.correcting !== dictation) return
     this.correcting = null
     window.clearTimeout(this.correctionsTimer)
     dictation.channel.leave()
+    if (fallback) this.hint(fallbackHint(fallback))
     const box = this.box()
     const tracked = this.tracked
     if (!box || !text || !changes || changes.length === 0) return

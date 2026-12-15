@@ -4,6 +4,12 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History** page and the **Settings** page are overlays now, opened from the header.
 
+## 15 December 2026: dictation's second pass uses the right context
+
+- The correction pass reads recent messages from the task you are dictating into, not always from Joseph's conversation, and the names of open tasks are terms it can match. Transcript and candidate words are escaped in its prompt.
+- Workspaces can have a dictation glossary of their own (`dictation/workspaces/<name>.md` in the vault), and terms are harvested from a workspace's README, CLAUDE.md and AGENTS.md. See [Workspace terms](dictation.md#workspace-terms). No step is needed.
+- A short note shows when the correction pass fell back, and each pass sends telemetry. No step is needed.
+
 ## 15 December 2026: the conversation is drawn a hundred messages at a time
 
 PR #204.

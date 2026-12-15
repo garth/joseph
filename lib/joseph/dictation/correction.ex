@@ -48,19 +48,21 @@ defmodule Joseph.Dictation.Correction do
   def correct(raw, context \\ %{}) do
     case Dictation.correction() do
       backend when backend in ["matcher", "local"] -> run(raw, backend, context)
-      _off -> %{text: raw, changes: [], checked: false}
+      _off -> %{text: raw, changes: [], checked: false, fallback: nil}
     end
   end
 
   defp run(raw, backend, context) do
-    terms = context[:terms] || Vocabulary.match_terms()
+    terms = context[:terms] || Vocabulary.match_terms(context)
     rejected = context[:rejected] || Learned.rejected()
 
     keep = fn change ->
       not MapSet.member?(rejected, {String.downcase(change.from), change.to})
     end
 
-    aliased = raw |> aliases(context[:aliases] || Vocabulary.aliases()) |> Enum.filter(keep)
+    aliased =
+      raw |> aliases(context[:aliases] || Vocabulary.aliases(context)) |> Enum.filter(keep)
+
     {sure, doubtful} = Matcher.candidates(raw, terms)
     free? = fn change -> not Enum.any?(aliased, &overlap?(&1.from, change.from)) end
 
@@ -69,16 +71,43 @@ defmodule Joseph.Dictation.Correction do
 
     doubtful = Enum.filter(doubtful, &(free?.(&1) and keep.(&1)))
 
-    {accepted, checked} =
+    {accepted, checked, fallback} =
       if backend == "local" and doubtful != [] and enabled?(:local),
         do: check(raw, doubtful, terms, context),
-        else: {[], false}
+        else: {[], false, nil}
 
     {text, changes} = apply_changes(raw, aliased ++ sure ++ accepted)
 
-    if too_many?(raw, changes),
-      do: %{text: raw, changes: [], checked: checked},
-      else: %{text: text, changes: changes, checked: checked}
+    result =
+      if too_many?(raw, changes),
+        do: %{text: raw, changes: [], checked: checked, fallback: "dropped"},
+        else: %{text: text, changes: changes, checked: checked, fallback: fallback}
+
+    report(result, backend, %{
+      aliased: length(aliased),
+      sure: length(sure),
+      doubtful: length(doubtful),
+      accepted: length(accepted),
+      changes: length(changes)
+    })
+
+    result
+  end
+
+  # Counts only, never the words: to telemetry and to the debug log.
+  defp report(result, backend, counts) do
+    outcome = result.fallback || if(result.checked, do: "checked", else: "matched")
+
+    :telemetry.execute([:joseph, :dictation, :correction], counts, %{
+      backend: backend,
+      outcome: outcome,
+      fallback: result.fallback
+    })
+
+    Logger.debug(fn ->
+      "Dictation correction (#{backend}): #{outcome}, " <>
+        Enum.map_join(counts, ", ", fn {key, n} -> "#{key} #{n}" end)
+    end)
   end
 
   defp check(raw, doubtful, terms, context) do
@@ -94,12 +123,12 @@ defmodule Joseph.Dictation.Correction do
           |> Enum.filter(fn {_change, yes} -> yes end)
           |> Enum.map(fn {change, _yes} -> Map.put(change, :by, "model") end)
 
-        {accepted, true}
+        {accepted, true, nil}
 
       {:error, reason} ->
         # The reason only: never the words.
         Logger.warning("Dictation: the local model gave no answer (#{inspect(reason)})")
-        {[], false}
+        {[], false, if(reason in [:timeout, :busy], do: "queue", else: "model")}
     end
   end
 
@@ -174,28 +203,55 @@ defmodule Joseph.Dictation.Correction do
     length(changes) > 3 and changed * 2 > words
   end
 
-  # A few recent messages of the conversation with Joseph, which help the
-  # model judge whether "the fable model" means Fable. They go to a model,
-  # so each is read from its masked copy (`Joseph.History.Masks`), as
-  # Joseph's own history is, and only then cut; a message with no copy of
-  # the current rules yet is left out. Messages a caller gives are masked
-  # here too.
+  # A few recent messages of the conversation the user is dictating into,
+  # which help the model judge whether "the fable model" means Fable: the
+  # session in `context[:session_id]`, or Joseph's own conversation when
+  # there is none (or it is gone). They go to a model, so each is masked.
+  # Joseph's own events are read from their masked copies
+  # (`Joseph.History.Masks`) and only then cut; a message with no copy of
+  # the current rules yet is left out. A task's events have no copies, so
+  # its messages are masked here, as `Joseph.Secrets.masked/1` does for
+  # the messages a caller gives.
   defp recent(context) do
     case context[:recent] do
       recent when is_list(recent) ->
         recent |> Enum.filter(&is_binary/1) |> Enum.map(&Secrets.masked/1) |> cut()
 
       _none ->
-        case Sessions.coordinator() do
-          nil -> []
-          session -> session.id |> Sessions.recent_events(30) |> masked_messages() |> cut()
+        case context[:session_id] && Sessions.get_session(context[:session_id]) do
+          %{kind: "coordinator"} = session -> coordinator_messages(session)
+          %{} = session -> task_messages(session)
+          _none -> coordinator_messages(Sessions.coordinator())
         end
     end
   end
 
+  defp coordinator_messages(nil), do: []
+
+  defp coordinator_messages(session) do
+    session.id
+    |> Sessions.recent_events_of(["input_queued", "user_notified"], 12)
+    |> masked_messages()
+    |> cut()
+  end
+
+  # What the user typed to the task and what the task said about its work.
+  defp task_messages(session) do
+    session.id
+    |> Sessions.recent_events_of(["input_queued", "progress"], 12)
+    |> Enum.flat_map(fn
+      %{type: "input_queued", sender: "user", payload: payload} -> List.wrap(payload["text"])
+      %{type: "progress", payload: payload} -> List.wrap(payload["message"])
+      _event -> []
+    end)
+    |> Enum.filter(&is_binary/1)
+    |> Enum.map(&(&1 |> String.slice(0, 2_000) |> Secrets.masked()))
+    |> Enum.reject(&Secrets.withheld?/1)
+    |> cut()
+  end
+
   defp masked_messages(events) do
     events
-    |> Enum.filter(&(&1.type in ["input_queued", "user_notified"]))
     |> Masks.swap()
     |> Enum.flat_map(fn
       %{type: "input_queued", sender: "user", payload: payload} -> List.wrap(payload["text"])
