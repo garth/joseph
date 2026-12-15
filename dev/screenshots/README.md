@@ -9,7 +9,7 @@ them again.
 From the repository root:
 
 ```sh
-dev/screenshots/run.sh              # all twenty-seven, and two checks
+dev/screenshots/run.sh              # all thirty-two, and two checks
 dev/screenshots/run.sh session      # one, by name
 ```
 
@@ -86,7 +86,12 @@ Those pictures are not in the README.
 `run.sh topics` photographs the topic picker open, the conversation
 filtered by a topic and the dot on the topic button (a message sent from
 another page in All topics, which has no topic yet), light and dark, on a
-desktop, a phone and a 320-pixel phone, as `topics-*`. It gives Joseph's
+desktop, a phone and a 320-pixel phone, as `topics-*`. It also takes the
+open list on a phone on its side (`topics-open-landscape-*`), where the
+options scroll inside the list, and after the conversation has been
+scrolled back (`topics-open-scrolled-*`), and the toolbar at 320 pixels with
+all topics and with one in view (`topics-all-320-*`,
+`topics-filtered-320-*`). It gives Joseph's
 session a mock terminal, since sending a message fails a session with no
 agent. It fails if the open list does not put the focus on
 the chosen topic, Escape does not give it back to the button, an option is
@@ -105,7 +110,9 @@ full-width widget alone in the overlay and fails if its footer is covered or
 the body scrolls with everything fitting. `LAYOUT_ENGINES=webkit,firefox`
 adds those browsers when Playwright has them. Its pictures,
 `widgets-single-*`, go to the output folder with the rest, and the raw PNGs
-stay in the temporary folder with `SCREENSHOTS_KEEP=1`.
+stay in the temporary folder with `SCREENSHOTS_KEEP=1`. `SINGLE_SUFFIX` goes
+after `widgets-single` in those names, so that a run before a change and a
+run after it can share one output folder (`SINGLE_SUFFIX=-before`).
 `run.sh arrange` photographs the widgets' Arrange mode in both themes on a
 desktop and a phone (`widgets-arrange-*`, with a delete being confirmed and
 with the Hidden and Deleted lists open), and fails if the focus order from the
@@ -120,10 +127,28 @@ page (`paging-*`): on a desktop and a phone in both themes, the list alone
 (`paging-list-desktop-light`), the list grouped by status
 (`paging-grouped-*`), and the list's header at 320 pixels
 (`paging-header-320-*`), where it fails if a button is under 44 pixels
-square or the page is wider than the screen. To photograph the pager's
-colours by hand, seed with `SEED_PAGER=1`: 45 tasks over three pages, with
-tasks that wait and tasks that run on both sides of the middle page
-(`SEED_PAGER=blue` leaves no task waiting for the user, for the blue buttons).
+square or the page is wider than the screen.
+
+`run.sh pager` photographs the pager's colours on the middle of three
+pages, on a desktop and a phone in both themes (`pager-*`), with close-ups
+of the pager (`pager-close-*`) and of the phone's tasks button
+(`pager-toggle-*`) among the raw PNGs. It seeds 45 tasks, with tasks that
+run on both sides of the middle page and none that waits for the user, so
+both buttons are blue (`SEED_PAGER=blue`, the default for this name). Run
+it with `SEED_PAGER=1` for tasks that wait on both sides too, which turns
+the buttons yellow.
+
+`run.sh groups` photographs the grouped task list on a wide screen and a
+phone (`groups-*`): the default view, the Finished group closed
+(`/?collapsed=finished`) and the Archived group opened
+(`/?expanded=archived`), in the light theme, and the last of those on a
+desktop in the dark theme. Those pictures are not in the README.
+
+`run.sh workspaces` photographs the workspaces overlay with the first
+repository's worktrees opened, light and dark, on a desktop and a phone
+(`workspaces`, `workspaces-dark`, `phone-workspaces`,
+`phone-workspaces-light`). The demo repositories are empty folders, so the
+sizes read 0 B, and those pictures are not in the README.
 
 `run.sh motion` records the task list's motion (the `TaskMotion` hook in
 `assets/js/task_motion.js`): a task added, the same task moving from Active

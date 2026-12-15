@@ -65,7 +65,7 @@ async function shot(name, path, opts = {}, act) {
   // phone-settings too.
   const family =
     (['paging', 'topics', 'pager', 'groups'].includes(only) && name.startsWith(`${only}-`)) ||
-    (only === 'settings' && /(^|-)settings(-|$)/.test(name));
+    (['settings', 'workspaces'].includes(only) && new RegExp(`(^|-)${only}(-|$)`).test(name));
   if (only && only !== name && !family) return;
   const context = await browser.newContext({
     storageState,
@@ -896,6 +896,22 @@ await shot('settings-dark', '/?settings=1', { scheme: 'dark' });
 await shot('phone-settings', '/?settings=1', phone);
 await shot('phone-settings-light', '/?settings=1', { ...phone, scheme: 'light' });
 await shot('phone-settings-end', '/?settings=1', phone, scrollSettings);
+
+// The workspaces overlay, with the first repository's worktrees opened.
+// Taken only when asked for (run.sh workspaces): the demo data has empty
+// folders, so the sizes say little.
+if (only === 'workspaces') {
+  const openWorkspace = async page => {
+    await page.waitForTimeout(1500);
+    const toggle = page.locator('#workspaces-panel [id^="workspace-"][id$="-toggle"]').first();
+    if (await toggle.count()) await toggle.click();
+    await page.waitForTimeout(1500);
+  };
+  await shot('workspaces', '/?workspaces=1', {}, openWorkspace);
+  await shot('workspaces-dark', '/?workspaces=1', { scheme: 'dark' }, openWorkspace);
+  await shot('phone-workspaces', '/?workspaces=1', phone, openWorkspace);
+  await shot('phone-workspaces-light', '/?workspaces=1', { ...phone, scheme: 'light' }, openWorkspace);
+}
 
 // `run.sh topic-colours` photographs the conversation and the task list
 // coloured by topic, light and dark, on a desktop and a phone (with the

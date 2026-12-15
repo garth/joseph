@@ -1,5 +1,7 @@
 # Android app: the phone's own connection, notifications, the adb address and location
 
+*Status, 15 December 2026: the connection is built; notifications, the adb address and "where am I now" are not; the location track is deferred. The build order near the end says what each part became.*
+
 The plan for issues [#51](https://github.com/garth/joseph/issues/51) (native notifications), [#55](https://github.com/garth/joseph/issues/55) (the adb address) and [#53](https://github.com/garth/joseph/issues/53) (location), which all need a way for the Android app and the server to reach each other while the app is closed. It was written on 14 and 15 December 2026 and Garth accepted its recommendations on 15 December 2026. Section 7 lists what he decided. Section 6 says what is built.
 
 ## 1. Transport

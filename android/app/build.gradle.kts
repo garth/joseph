@@ -122,7 +122,7 @@ abstract class ServerResources : DefaultTask() {
     fun generate() {
         val address = url.orNull ?: throw GradleException(
             "The app needs the server's address. Pass -Pjoseph.url=https://joseph.example " +
-                "or put joseph.url in android/local.properties. See docs/setup.md."
+                "or put joseph.url in android/local.properties. See docs/android.md."
         )
         val uri = try {
             URI(address)

@@ -93,7 +93,7 @@ repo_ws = fn repo, branch, lane ->
     repo: repo,
     branch: branch,
     lane: lane,
-    path: Path.join(["/srv/joseph/workspaces", repo, branch])
+    path: Path.join(["/var/lib/joseph/workspaces", repo, "worktrees", branch <> "-3f9a1c2e"])
   })
 end
 

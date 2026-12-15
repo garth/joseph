@@ -1,0 +1,58 @@
+# The conversation
+
+What a message in the conversation with Joseph can carry: reactions, replies, attachments and stashed drafts.
+
+These are build notes for people and agents changing the code: what each part does, why it is the way it is, and what to check when it changes. Each sentence is on a line of its own, so that a change shows as one line in a diff. The moduledocs are the first reference for a single module, and the [design spec](../design-spec.md) says what the design is and why.
+
+## Reactions: `Joseph.Reactions`
+
+`Joseph.Reactions`: emoji reactions in the conversation, both ways.
+Joseph's `react_to_user` tool writes a `reacted_to_user` event that names the latest message the user typed that its agent has been given (Joseph is shown no numbers for the user's messages, so the tool takes none), and a later reaction on the same message replaces an earlier one.
+The event's `quote` is the start of the user's own text, or the files' names for a message of attachments alone.
+The session server counts such a reaction as the turn's answer when the turn began with something from the user, and then passes on no terminal text; in a turn that began with a report it does not count.
+`notify_user` takes `reactions`, one to four options that are each one emoji with an optional label, kept in the `user_notified` event.
+When any option has a label, the buttons sit inside the message under its text, each with its label shown beside the emoji, and wrap onto as many lines as they need; options with no labels are emoji alone on the message's bottom right corner, with tooltips.
+`choose/4` takes the user's choice, only among those options and once for each message (the input's idempotency key is `reaction:<seq>`), and sends it to Joseph as an input from the user whose body is a JSON object of type `user_reaction` and whose `input_queued` event has `reaction`.
+The dashboard shows a reaction on the message it answers (`JosephWeb.ReactionComponents`, and the `emoji` class in `assets/css/app.css` for the device's emoji font) and never as a message.
+A reaction sends no push notification.
+`emoji/1` decides what one emoji is, from code point ranges, so check it when Unicode adds a block.
+`test/joseph/mcp_test.exs` sends emoji through a bridge process in a tool call and reads them back in its result.
+
+## Replies: `Joseph.Replies`
+
+`Joseph.Replies`: a message from the user that replies to one of Joseph's.
+The dashboard's Reply button (`#messages-<seq>-reply` in `JosephWeb.ConversationComponents.bubble/1` with `reply`, hidden until hover or focus on a screen with a mouse) sends `reply`, and the dashboard keeps `reply_to` and draws `#message-reply` above the box (the composer's `above` slot; the `ReplyLine` hook in `assets/js/reply.js` cancels on Escape in the form, tested in `assets/test/reply.test.mjs`).
+`Joseph.Coordinator.send_message/2` takes `reply_to` (a seq) and `resolve/2` drops one that is not a `user_notified` of the conversation in use.
+`prepare/1` runs after `Joseph.Topics.prepare/1` in `Sessions.send_input/2`: it escapes `<joseph-reply-to` in every user body and puts `<joseph-reply-to message_id="<seq>">opening</joseph-reply-to>` first for a reply; the event keeps `reply_to` (`message`, `quote`, 200 characters).
+The reply's bubble begins with `#<id>-reply-to`, a link to `/history/<n>?at=<seq>` that `followReply` turns into a scroll when the message is on the page.
+`Joseph.Topics.project/1` files a reply under the original's topics as `reply` (between `default` and `classifier` in `@sources`), and `rebuild/1` replays `input_queued` for it.
+`run.sh` has no shot of it yet.
+
+## Stashed drafts: `Joseph.Drafts`
+
+`Joseph.Drafts`: stashed drafts, the messages the user put aside in the dashboard's conversation.
+They are rows in `drafts`, one list for every device, and each change is broadcast on the `drafts` topic.
+The `Composer` hook (`assets/js/hooks.js`) sends `stash_draft` with the text of the box, because the server never sees that text otherwise, and `take_draft` with whether the box is empty, and clears or fills the box only when the server has answered.
+The user sees one stash button at most, inside the box's outline.
+The server draws two in one place (`#draft-stash`, and `#drafts-open` when there are drafts), both with the count.
+The hook keeps the class `has-text` on the box while it holds more than white space, and a rule in `assets/css/app.css` shows the one that fits: stash while there is text, restore (which opens the list) while the box is empty.
+A draft is only handed back to an empty box, so there is no swap: `take_draft` without `empty: true` is refused and the draft stays in the list.
+The same hook keeps the box's text in local storage (`data-keep`), so a reload does not lose it.
+
+## Attachments: `Joseph.Attachments`
+
+`Joseph.Attachments`: files the user attaches to a message, on the dashboard and on a session's page.
+Each is `<uploads>/<id>/<stored name>` in the uploads location (`Joseph.Paths.get(:uploads)`, `JOSEPH_UPLOADS_DIR`, `services.joseph.paths.uploads`), with a row in `attachments`.
+The id is a random UUID, the folder has mode 0700 and the file 0600, and the browser's name is only ever display text: `safe_name/1` makes the name on disk.
+`store/4` refuses a file over the limit, a type that is not taken, and a location inside the workspaces, the scratch areas or a listed repository.
+The limits are `config :joseph, :uploads` (25 MB a file, 10 files a message, any type; `JOSEPH_UPLOAD_MAX_MB`, `JOSEPH_UPLOAD_MAX_FILES`, `JOSEPH_UPLOAD_TYPES`).
+`Joseph.Sessions.send_input/2` passes every input through `prepare/1`: the body the agent gets is the text, then a `<joseph-attachments>` block with each file's id, name, type, size and absolute path, and any `<joseph-attachments` in the text itself is rewritten to begin `&lt;`, so only the server can write a block.
+The `input_queued` event keeps the user's own text as `text` and the files as `attachments`, which is what the conversation draws; a session page's log shows `body`, block and all.
+`start_task` and `send_to_task` take `attachments`, a list of ids, and `fetch_for/2` takes only ids of files sent to the calling session.
+`JosephWeb.UploadsController` serves `/uploads/<id>/<stored name>` to logged-in browsers: the type is the server's own finding (`content_type/2`, from the first bytes and the extension), PNG, JPEG, GIF, WebP and AVIF go out inline, and everything else, HTML and SVG included, is a download of type `application/octet-stream` (an SVG keeps its type so that `img` can show it).
+The LiveView side is `JosephWeb.AttachmentUploads` (`init/1` in `mount`, `deliver/4` in the `send` event; uploads are LiveView's, with `auto_upload`) and `JosephWeb.AttachmentComponents`.
+`JosephWeb.AttachmentWriter` holds a file that is uploading or waiting to be sent in `<uploads>/.staging` (0700, files 0600), because LiveView's own writer uses the system's temporary directory, which other users can read; the `Attach` hook in `assets/js/attachments.js` opens the chooser and takes pastes.
+The file input is in a form of its own, so the message box still sends nothing to the server as it is typed in.
+In tests, give each file a `file_input/4` of its own: LiveView's test client ends every upload of one input when one of them is consumed or cancelled.
+Attachments are kept until deleted by hand and are outside the vault.
+Stashing a draft leaves pending files in the box.
