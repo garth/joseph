@@ -118,6 +118,34 @@ defmodule JosephWeb.WorkspacesPanelTest do
     assert found?(view, "#workspaces-panel")
   end
 
+  test "each row has a link that opens it in the editor, when the server has one", %{
+    conn: conn,
+    root: root
+  } do
+    path = Path.join(root, "wt")
+    File.mkdir_p!(path)
+    worktree = Repo.insert!(%Workspace{type: "repo", repo: "app", branch: "fix", path: path})
+
+    {:ok, view, _html} = live(conn, ~p"/")
+    toggle(view)
+    # No editor, no links.
+    assert found?(view, "#workspace-ws-#{worktree.id}")
+    refute found?(view, "#workspace-ws-#{worktree.id}-code")
+    refute found?(view, "#workspace-repo-app-code")
+    toggle(view)
+
+    Joseph.EditorUpstream.configure("/run/joseph-editor/editor.sock")
+    toggle(view)
+
+    assert found?(
+             view,
+             ~s(a#workspace-ws-#{worktree.id}-code[href="/code/#{worktree.id}"][target="_blank"][rel="noopener"])
+           )
+
+    assert text(view, "#workspace-ws-#{worktree.id}-code") == "Open in VS Code"
+    assert found?(view, ~s(a#workspace-repo-app-code[href="/code/repo/app"]))
+  end
+
   test "each row shows the name, type, git facts, task and size", %{conn: conn, root: root} do
     path = Path.join(root, "wt")
     File.mkdir_p!(path)

@@ -208,6 +208,26 @@ defmodule JosephWeb.SessionLiveTest do
     assert has_element?(view, "#events", "Message from you")
   end
 
+  test "the workspace has a link to the editor while the server has one and the folder is there",
+       %{conn: conn, task: task} do
+    {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
+    refute has_element?(view, "#workspace-code")
+
+    Joseph.EditorUpstream.configure("/run/joseph-editor/editor.sock")
+    {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
+
+    assert has_element?(
+             view,
+             ~s(a#workspace-code[href="/code/#{task.workspace_id}"][target="_blank"]),
+             "Open in VS Code"
+           )
+
+    view |> element("#cancel-session") |> render_click()
+    view |> element("#archive-session") |> render_click()
+    assert has_element?(view, "#workspace", "removed")
+    refute has_element?(view, "#workspace-code")
+  end
+
   test "cancel, then archive", %{conn: conn, task: task} do
     {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
     refute has_element?(view, "#archive-session")

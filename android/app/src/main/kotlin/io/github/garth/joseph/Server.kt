@@ -49,6 +49,17 @@ class Server(address: String) {
         }
     }
 
+    /**
+     * Whether an answer that says something is down (502 to 504) is the
+     * server's own word about the editor, which it marks with
+     * [EDITOR_HEADER]: the editor is restarting or not answering, and the
+     * answer is a page that says so. The server itself was reached, so
+     * that page is shown. Without the mark, the answer is from a proxy in
+     * front of a server that is down.
+     */
+    fun editorAnswer(headers: Map<String, String>?): Boolean =
+        headers != null && headers.keys.any { it.equals(EDITOR_HEADER, ignoreCase = true) }
+
     /** The address the page fetches a shared file from. The app answers it itself. */
     fun shareUrl(share: String, index: Int): String = "$origin$SHARE_PATH$share/$index"
 
@@ -94,6 +105,9 @@ class Server(address: String) {
     companion object {
         /** No page of the server's begins like this. */
         const val SHARE_PATH = "/.joseph-app/share/"
+
+        /** On the server's own 502 and 503 for the editor (`JosephWeb.EditorProxy`). */
+        const val EDITOR_HEADER = "x-joseph-editor"
 
         /** `PermissionRequest.RESOURCE_AUDIO_CAPTURE`, spelled out so this file needs no Android. */
         const val AUDIO_CAPTURE = "android.webkit.resource.AUDIO_CAPTURE"

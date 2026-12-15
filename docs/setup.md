@@ -62,7 +62,7 @@ Add the flake as an input of your host's flake and import the module:
 | `port` | `4000` | The port the web app listens on. |
 | `host` | `localhost` | The host name browsers use. It goes into login links. |
 | `url` | `null` | The address browsers use, when it is not `http://<host>:<port>`, for example `https://joseph.example` behind a reverse proxy that handles HTTPS. Login links and the addresses of tasks' files are made from it. |
-| `origins` | `[ ]` | Further origins that may open the app's sockets, for when it is reached by more than one name, for example behind a reverse proxy. |
+| `origins` | `[ ]` | Further origins that may open the app's sockets, for when it is reached by more than one address, for example behind a reverse proxy and at `http://localhost:4000` on the machine itself. An origin is matched exactly, scheme, host and port: one written without a scheme or a port (`//10.0.0.5`) takes those of `url`. |
 | `paths.database` | `/var/lib/joseph/joseph.db` | The SQLite database. |
 | `paths.scratch` | `/var/lib/joseph/scratch` | Where scratch areas are made. |
 | `paths.workspaces` | `/var/lib/joseph/workspaces` | Where task worktrees are made, each at `<paths.workspaces>/<repo>/worktrees/<branch>-<id>`. A good place for each listed checkout too, at `<paths.workspaces>/<repo>/repo`, so that one folder holds a repository and its worktrees; the server does not require it. |
@@ -86,6 +86,11 @@ Add the flake as an input of your host's flake and import the module:
 | `copilot.permissions` | `allow-tools` | How Copilot workers run: `allow-tools` (every tool and address without asking, files outside the task's folders asked about), `allow-all` (nothing asked) or `ask` (Copilot's own rules, which ask before most edits and commands). |
 | `copilot.blockForcePush` | `true` | Refuse Copilot workers a force push in every mode: `git push` with `--force`, `-f`, `--force-with-lease`, `--force-if-includes`, a `+` refspec or `--no-verify`, and, through git hooks of the server's, any push that would not fast-forward a remote branch, would change a remote tag or other ref that is not a branch, or would delete one. |
 | `dictation.enable` | `false` | Speech to text in the message box. It and the other `dictation` options are in [Dictation](dictation.md#turning-it-on). |
+| `editor.enable` | `false` | VS Code in the browser for the workspaces, as `joseph-editor.service`. See [The editor](#the-editor). |
+| `editor.package` | `pkgs.openvscode-server` | The openvscode-server package, from the host's nixpkgs. |
+| `editor.dataDir` | `/var/lib/joseph/editor` | Where the editor keeps its settings and the extensions you install. |
+| `editor.reconnectionGraceTime` | `900` | Seconds the editor keeps a window's extension processes for a browser that went away without closing it. It does not end a terminal. |
+| `editor.extraArgs` | `[ ]` | Further arguments for openvscode-server. |
 | `environment` | `{ }` | Further environment variables. |
 
 The service's `PATH` also takes in the user's own profile, so agents find what the user has installed. Stopping the service leaves agents running in tmux, and the server finds them again when it starts; see [Restarting and updating the service](#restarting-and-updating-the-service).
@@ -748,6 +753,57 @@ Only one session works on a repository's direct lane at a time, so a run can fin
 
 In each case the run is in the log and on the Schedules page, and the next run comes at its usual time.
 
+### The editor
+
+With `services.joseph.editor.enable = true`, a workspace opens in VS Code in the browser. The workspaces overlay has **Open in VS Code** on each row and a task's page has it beside its workspace. The link opens a new tab with that folder: the file tree, search, the git view, extensions and a terminal.
+
+The editor is [openvscode-server](https://github.com/gitpod-io/openvscode-server), run as `joseph-editor.service` by the account the server runs as. Its version is the one in the host's nixpkgs, so it changes only when you update that. Telemetry is off. Extensions come from [Open VSX](https://open-vsx.org), not Microsoft's marketplace, which only Microsoft's own builds may use; the ones you install are kept in `editor.dataDir` and run as that account.
+
+How it is kept private:
+
+- The editor listens on a Unix socket, `/run/joseph-editor/editor.sock`, in a folder only the server's account can enter. It has no TCP port, on loopback or anywhere else, and no login of its own.
+- The web app serves it under `/vscode` and passes on only what a logged-in browser asks for. A browser that is not logged in gets the login page, and nothing it sends reaches the editor.
+- Nothing another site starts reaches the editor. The browser says where each request began (`Sec-Fetch-Site`), which a page cannot change, and the web app passes on only requests that a page of the app or of the editor started. The editor's own page may also be opened from a bookmark, an address you type, or a link in another program. A link, pop-up, frame or form on another website is refused, and so is a browser too old to send that header (before Safari 16.4, Chrome 76 or Firefox 90). The editor's websockets must also come from the app's own origin exactly, scheme, host and port: `services.joseph.url`, and each of `origins`, which takes the scheme and port of `url` when written without them (`//10.0.0.5`).
+- Two of the editor's pages open as a page at all: the editor itself, and the page that hosts its extension worker, which opens only as a frame inside the editor. Everything else the editor has, the other HTML in its package included, is sandboxed and cannot run a script as a page of the app.
+- A link names a workspace, never a path: `/code/<workspace id>` or `/code/repo/<name>`. The server looks up the folder and checks it before it sends the browser to `/vscode/?folder=<path>`, and checks the folder again when the editor's page is asked for. A folder opens only when it is a workspace the server knows, or inside one: a listed repository's checkout, a task's worktree, a scratch area, a named workspace, or the private folder of a task with no workspace. It must be in `paths.workspaces`, `paths.scratch` or the vault's `workspaces` folder (a listed checkout may be wherever `repos` puts it), written with no `..`, and with no symbolic link anywhere on the way down. **Open Folder** inside the editor is held to the same rule, and a `.code-workspace` file or an empty window is refused.
+- The editor's address takes `folder` and nothing else. VS Code would also read a `payload` there, which can name an extension to load and run, so an address with one is refused.
+- A file from a workspace never opens as a page of the app, where a script in it could act as you. The editor's previews run in a separate origin (`vscode-cdn.net`, Microsoft's host for them), so the browser needs the internet for a Markdown preview or an extension's page.
+- Your session cookie is not passed to the editor, nor is an `Authorization` header, the address of the page you came from, or what a proxy in front of the server said of the request (`Forwarded`, `X-Forwarded-*`). The server logs which folder a browser opened and why a request was refused, never a query string or a header.
+- Logging a device out, from its own menu or on the settings page, restarts the editor. Its connections are closed at once, and so is every other browser's, and nobody is let back in until the editor has restarted, which takes a second or two; a browser that opens the editor meanwhile gets a page that says so and tries again by itself. The restart ends every terminal open in the editor and whatever runs in it, on every device, so save your files before you log a device out. This is deliberate: the editor keeps a terminal running after its browser has gone, a closed connection does not end it, and the editor cannot say which browser opened which.
+- The editor is shut before the device is logged out, and the server keeps that in a file (`/run/joseph/editor-hold`), so restarting the server does not open the editor again. It opens only when the server sees another run of `joseph-editor.service`: systemd writes the unit's invocation ID to `/run/joseph-editor-run/id` as root before each start, where the server's account can read it and cannot change it. That account still owns the hold file and can restart the server, so this does not stop someone with a shell as that account from opening the editor again (see below). If the restart never happens (the path unit is stopped, say), `/vscode` answers 503 until you restart the editor yourself: `systemctl restart joseph-editor`.
+
+What it does not do: the restart at a logout ends what a terminal started in the ordinary way, which is everything in the editor's control group. It does not contain someone who had a shell there. A process can leave that group before the restart (`systemd-run --user`, a tmux server of the same account, cron), and one running as the server's account can delete the server's own files. As with a task's terminal, the login is the boundary: log a device out because you no longer use it, and do not count on that to undo what was done from it.
+
+The folder rule is likewise about what the links and the editor's page open. The editor's terminal is a shell as the server's account, and **File > Open File** reads anything that account can. A logged-in browser already has that reach through a task's terminal, so the login is what protects the machine. Do not turn the editor on where a logged-in browser should not have a shell. The same goes for what you open in it: an extension you install runs as that account, and so does whatever a repository's files make the editor run once you trust the folder.
+
+Known limits:
+
+- Signing in to GitHub or another service from inside the editor does not complete. Such a sign-in sends the browser back from the other site to the editor's `callback` page, which is a request another site starts, so it is refused. Git on the host keeps using the credentials the server's account has.
+- An action of the editor that reloads it with more than a folder in its address is refused. Starting an extension under development (F5) is one: it adds a `payload`.
+- A terminal runs until its shell exits or the editor restarts. Closing the tab does not end it, and neither does `editor.reconnectionGraceTime`, which only bounds how long the editor keeps a window's extension processes for a browser that went away (15 minutes; openvscode-server's own default is three hours). After a longer sleep the page has to be reloaded. Run long jobs in a task, not in the editor's terminal.
+
+It uses about 150 MB when idle and a few hundred with a window open. Without `editor.enable`, the links are not drawn and `/code` and `/vscode` answer 404.
+
+Running a release or a checkout another way, start openvscode-server yourself and name its socket in `JOSEPH_EDITOR_SOCKET`:
+
+```sh
+umask 077
+rm -f "$XDG_RUNTIME_DIR/joseph-editor.sock"
+openvscode-server --socket-path "$XDG_RUNTIME_DIR/joseph-editor.sock" \
+  --server-base-path /vscode --without-connection-token \
+  --telemetry-level off --accept-server-license-terms
+```
+
+The editor does not start over a socket file that a killed one left behind, hence the `rm`. `--server-base-path` must be `/vscode`. `--without-connection-token` is safe only because the socket is closed to other accounts, so keep the `umask` and never give it `--host` or `--port`.
+
+Run that way, the editor also has to be restarted when a device is logged out. Name a file in `JOSEPH_EDITOR_RESTART_FILE`: the server writes it at each logout, and whatever runs the editor should watch it and restart the editor, ending everything it started (the NixOS module uses a systemd path unit and `systemctl try-restart`). From the logout on, the server answers 503 under `/vscode` until it sees another run of the editor, and writes the file again every ten seconds while it does not. With no such file the editor stays shut after a logout until you restart it yourself.
+
+How the server tells one run from the next: name a file in `JOSEPH_EDITOR_RUN_FILE` and have whatever starts the editor write something new there before each start, a random ID for instance. It proves the most when the server's account cannot write it, as in the NixOS module. Without it the server goes by the socket file (its device, inode and change time), which any process of that account can change, so a terminal left running in the editor could make the server open it again. A logout while the server cannot tell which run is there (no socket, or no run file yet) costs a second restart: the first run it sees may be the old one.
+
+The hold is kept in `JOSEPH_EDITOR_HOLD_FILE`, or `editor-hold` in the runtime location, so it is still there after the server restarts. Delete that file only when you have restarted the editor yourself and the server cannot see that you did.
+
+In development the editor works only at the address the server is configured with, `http://localhost:<PORT>`, since its websockets must come from that origin. `http://127.0.0.1:<PORT>` is another origin and gets no terminal.
+
 ## Pages
 
 | Address | What it is |
@@ -765,6 +821,8 @@ In each case the run is in the log and on the Schedules page, and the next run c
 | `/documents/<session id>/<file>` | A Markdown file a task put out, rendered for the document viewer. |
 | `/uploads/<id>/<file>` | A file you attached to a message. |
 | `/widgets/<id>/images/<name>` | A picture on a widget. |
+| `/code/<workspace id>`, `/code/repo/<name>` | Opens a workspace, or a listed repository's checkout, in the editor (see [The editor](#the-editor)). |
+| `/vscode/` | The editor itself, passed through to logged-in browsers. |
 | `/dashboard/live` | Phoenix LiveDashboard, a look inside the running server (see [Looking inside the server](#looking-inside-the-server)). |
 | `/health` | The health check. Besides it, only the login page and the app's static files, such as its scripts and icons, need no login. |
 
@@ -802,14 +860,18 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | --- | --- |
 | `PHX_SERVER` | Set to serve the web app from a release. |
 | `PHX_HOST`, `PORT` | The host name browsers use, and the port. `localhost` and `4000` by default. |
-| `JOSEPH_URL` | The address browsers use, when a proxy in front of the web app handles HTTPS. Login links and the addresses of tasks' files are made from it. |
+| `JOSEPH_URL` | The address browsers use, when a proxy in front of the web app handles HTTPS. Login links and the addresses of tasks' files are made from it. When it is an `https` address, the session cookie is set for HTTPS alone (`Secure`), so a browser logs in only over HTTPS, or at `localhost`, which browsers treat as secure. A browser that was logged in before gets its cookie again that way on its next page. |
 | `JOSEPH_LISTEN_ADDRESS` | The address to listen on. `127.0.0.1` by default. |
-| `JOSEPH_ORIGINS` | Further origins allowed to open the app's sockets, separated by commas. |
+| `JOSEPH_ORIGINS` | Further origins allowed to open the app's sockets, separated by commas: `https://joseph.example,http://localhost:4000`. Each is matched exactly, scheme, host and port, and so is the app's own address (`JOSEPH_URL`, or `PHX_HOST` and `PORT`). One written without a scheme or a port takes those of the app's address. A page opened at any other address loads and then cannot connect. |
 | `SECRET_KEY_BASE` | The key that signs browser sessions and agents' tokens. Required in a release. |
 | `DATABASE_PATH` | The SQLite database file. Required in a release. |
 | `JOSEPH_DEV_DATABASE` | The database of a development server run from a checkout, which reads no `DATABASE_PATH`. `joseph_dev.db` in the checkout by default. |
 | `POOL_SIZE` | How many connections to the database a release keeps open. `5` by default. |
 | `JOSEPH_SCRATCH_DIR`, `JOSEPH_WORKSPACES_DIR` | Where scratch areas and worktrees are made. |
+| `JOSEPH_EDITOR_SOCKET` | The Unix socket of an openvscode-server for the web app to serve under `/vscode`. Unset, there is no editor. See [The editor](#the-editor). |
+| `JOSEPH_EDITOR_RESTART_FILE` | A file the server writes when a device is logged out, for whatever runs the editor to watch and restart it. The editor stays shut from the logout until it has restarted. |
+| `JOSEPH_EDITOR_RUN_FILE` | A file whose contents differ for each run of the editor, written by whatever starts it, by which the server knows the editor has restarted. Unset, it goes by the socket file, which proves less. |
+| `JOSEPH_EDITOR_HOLD_FILE` | Where the server keeps the fact that the editor is shut, so that a restart of the server does not open it. Unset, `editor-hold` in the runtime location. |
 | `JOSEPH_FILES_DIR` | Where each task's files area is made. Agents see their own folder under the same name. |
 | `JOSEPH_UPLOADS_DIR` | Where the files attached to messages are kept. It must be outside the workspaces, the scratch areas and every repository, or the server refuses to store an attachment. |
 | `JOSEPH_UPLOAD_MAX_MB`, `JOSEPH_UPLOAD_MAX_FILES`, `JOSEPH_UPLOAD_TYPES` | The limits on attachments: megabytes in a file (25), files in a message (10) and the extensions taken (any). See [Attaching files](#attaching-files). |

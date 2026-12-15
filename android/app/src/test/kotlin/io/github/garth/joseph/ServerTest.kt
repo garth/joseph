@@ -1,8 +1,10 @@
 package io.github.garth.joseph
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ServerTest {
@@ -79,6 +81,15 @@ class ServerTest {
         assertNull(server.shareRequest("/.joseph-app/share/abc123/-1"))
         assertNull(server.shareRequest("/.joseph-app/share//0"))
         assertNull(server.shareRequest("/.joseph-app/share/abc123/0/extra"))
+    }
+
+    @Test
+    fun `the server's own word about the editor is told from a proxy's about the server`() {
+        assertTrue(server.editorAnswer(mapOf("x-joseph-editor" to "restarting")))
+        assertTrue(server.editorAnswer(mapOf("Content-Type" to "text/html", "X-Joseph-Editor" to "not-answering")))
+        assertFalse(server.editorAnswer(mapOf("content-type" to "text/html", "server" to "nginx")))
+        assertFalse(server.editorAnswer(emptyMap()))
+        assertFalse(server.editorAnswer(null))
     }
 
     @Test

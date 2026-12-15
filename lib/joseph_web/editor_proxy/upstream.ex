@@ -1,0 +1,381 @@
+defmodule JosephWeb.EditorProxy.Upstream do
+  @moduledoc """
+  The HTTP leg of `JosephWeb.EditorProxy`: one request to the editor's
+  Unix socket over a connection of its own, with the body streamed both
+  ways, and the headers both legs of the proxy send and take.
+  """
+
+  import Plug.Conn
+
+  require Logger
+
+  # Headers that belong to one connection and are never passed on.
+  @hop ~w(connection keep-alive proxy-authenticate proxy-authorization proxy-connection
+          te trailer transfer-encoding upgrade expect)
+  # The body goes to the editor in chunks as it is read, so its length is
+  # never restated from a header the browser wrote.
+  @framing ~w(content-length)
+  # What the editor has no use for and is not shown: a credential the
+  # browser holds for this origin, and the address of the page of the app
+  # the browser came from. Nor is it told what a proxy in front of this
+  # server said of the request (`Forwarded` and every `X-Forwarded-*`,
+  # dropped by `withheld?/1`): the editor builds the addresses in its page
+  # from `X-Forwarded-Prefix`, and it is served under one fixed path here.
+  @withheld ~w(authorization referer forwarded)
+  # The types of a file of the editor's package that a browser never shows
+  # as a page with scripts of its own. Anything else it serves is
+  # sandboxed, whatever the request said it was for.
+  @inert ~w(text/javascript application/javascript text/css application/json
+            application/manifest+json application/wasm application/octet-stream text/plain
+            application/font-woff application/font-woff2 application/x-font-ttf
+            application/vnd.ms-fontobject)
+  @inert_kinds ~w(font audio video)
+  @images ~w(image/png image/jpeg image/gif image/webp image/avif image/bmp image/x-icon
+             image/vnd.microsoft.icon)
+  @connect_timeout 5_000
+  @receive_timeout 120_000
+  @chunk 1_000_000
+  # More than the editor ever posts; its file transfers use the websocket.
+  @max_body 100_000_000
+
+  @doc """
+  Passes the request to the editor and its answer back.
+
+  The editor may be shut while this runs (`Joseph.Editor.Guard`), for a
+  device logged out after the proxy's own checks. The hold is looked at
+  again before the request is sent, with each piece of its body and with
+  each piece of the answer, and from then on nothing more is passed
+  either way: the request is answered 503 if nothing has been sent back
+  yet, and the connection is dropped if something has.
+  """
+  def forward(conn, socket, cookie) do
+    with {:ok, mint} <- connect(socket),
+         {:ok, mint} <- still_open(mint),
+         {:ok, mint, ref, conn} <- request(mint, conn, cookie) do
+      respond(conn, mint, ref, cookie)
+    else
+      {:error, :too_large, conn} ->
+        JosephWeb.EditorProxy.refuse(
+          conn,
+          413,
+          "That is more than the editor takes in one request."
+        )
+
+      {:error, :held, conn} ->
+        held(conn)
+
+      {:error, :held} ->
+        held(conn)
+
+      {:error, reason, conn} ->
+        unavailable(conn, reason)
+
+      {:error, reason} ->
+        unavailable(conn, reason)
+    end
+  end
+
+  @doc "A connection to the editor's socket, in passive mode."
+  def connect(socket) do
+    Mint.HTTP.connect(:http, {:local, socket}, 0,
+      mode: :passive,
+      protocols: [:http1],
+      hostname: "localhost",
+      timeout: @connect_timeout
+    )
+  end
+
+  @doc "The path and query to ask the editor for, as the browser sent them."
+  def target(%Plug.Conn{request_path: path, query_string: ""}), do: path
+  def target(%Plug.Conn{request_path: path, query_string: query}), do: path <> "?" <> query
+
+  @doc """
+  The request headers to pass on: everything but the headers of the
+  connection itself, `Authorization`, `Referer`, `Forwarded`, every
+  `X-Forwarded-*` header and the session cookie named `cookie`, which the
+  editor has no use for and must not see.
+  """
+  def request_headers(conn, cookie) do
+    named = connection_named(conn.req_headers)
+
+    for {name, value} <- conn.req_headers,
+        name not in @hop and name not in @framing and not withheld?(name) and
+          name not in named,
+        value = if(name == "cookie", do: without_cookie(value, cookie), else: value),
+        value != "",
+        do: {name, value}
+  end
+
+  defp withheld?(name), do: name in @withheld or String.starts_with?(name, "x-forwarded-")
+
+  # The editor was shut after the proxy let this request through.
+  defp still_open(mint) do
+    if Joseph.Editor.Guard.held?() do
+      Mint.HTTP.close(mint)
+      {:error, :held}
+    else
+      {:ok, mint}
+    end
+  end
+
+  defp held(conn) do
+    conn
+    |> put_resp_header("retry-after", "2")
+    |> put_resp_header(JosephWeb.EditorProxy.editor_header(), "restarting")
+    |> JosephWeb.EditorProxy.refuse(503, JosephWeb.EditorProxy.restarting())
+  end
+
+  defp connection_named(headers) do
+    for {"connection", value} <- headers,
+        name <- Plug.Conn.Utils.list(value),
+        do: String.downcase(name)
+  end
+
+  defp without_cookie(value, cookie) do
+    value
+    |> String.split(";")
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == "" or cookie_name(&1) == cookie))
+    |> Enum.join("; ")
+  end
+
+  defp cookie_name(pair), do: pair |> String.split("=", parts: 2) |> hd() |> String.trim()
+
+  defp request(mint, conn, cookie) do
+    headers = request_headers(conn, cookie)
+
+    if body?(conn) do
+      with {:ok, mint, ref} <-
+             Mint.HTTP.request(mint, conn.method, target(conn), headers, :stream) do
+        send_body(mint, ref, conn, 0)
+      else
+        {:error, mint, reason} -> closed(mint, reason)
+      end
+    else
+      case Mint.HTTP.request(mint, conn.method, target(conn), headers, nil) do
+        {:ok, mint, ref} -> {:ok, mint, ref, conn}
+        {:error, mint, reason} -> closed(mint, reason)
+      end
+    end
+  end
+
+  # A request that can carry a body has it passed on, whether or not it
+  # says how long it is (HTTP/2 need not).
+  defp body?(conn) do
+    conn.method not in ["GET", "HEAD", "OPTIONS"] or
+      get_req_header(conn, "transfer-encoding") != [] or
+      get_req_header(conn, "content-length") not in [[], ["0"]]
+  end
+
+  defp send_body(mint, _ref, conn, sent) when sent > @max_body do
+    Mint.HTTP.close(mint)
+    {:error, :too_large, conn}
+  end
+
+  defp send_body(mint, ref, conn, sent) do
+    case read_body(conn, length: @chunk, read_length: @chunk) do
+      {:ok, data, conn} ->
+        with {:ok, mint} <- still_open(mint),
+             {:ok, mint} <- Mint.HTTP.stream_request_body(mint, ref, data),
+             {:ok, mint} <- Mint.HTTP.stream_request_body(mint, ref, :eof) do
+          {:ok, mint, ref, conn}
+        else
+          {:error, :held} -> {:error, :held, conn}
+          {:error, mint, reason} -> closed(mint, reason, conn)
+        end
+
+      {:more, data, conn} ->
+        with {:ok, mint} <- still_open(mint),
+             {:ok, mint} <- Mint.HTTP.stream_request_body(mint, ref, data) do
+          send_body(mint, ref, conn, sent + byte_size(data))
+        else
+          {:error, :held} -> {:error, :held, conn}
+          {:error, mint, reason} -> closed(mint, reason, conn)
+        end
+
+      {:error, reason} ->
+        closed(mint, reason, conn)
+    end
+  end
+
+  defp closed(mint, reason) do
+    Mint.HTTP.close(mint)
+    {:error, reason}
+  end
+
+  defp closed(mint, reason, conn) do
+    Mint.HTTP.close(mint)
+    {:error, reason, conn}
+  end
+
+  # Reads the editor's answer and sends it on as it comes. `state` is
+  # `{status, headers}` until the response has begun, then `:streaming`
+  # or `:sent`.
+  defp respond(conn, mint, ref, cookie, state \\ {nil, nil}) do
+    case recv(mint) do
+      {:ok, mint, responses} ->
+        case Enum.reduce_while(responses, {conn, state}, &step(&1, &2, ref, cookie)) do
+          {:done, conn} ->
+            Mint.HTTP.close(mint)
+            conn
+
+          {:error, conn, state, reason} ->
+            Mint.HTTP.close(mint)
+            cut_off(conn, state, reason)
+
+          {conn, state} ->
+            respond(conn, mint, ref, cookie, state)
+        end
+
+      {:error, mint, reason, _responses} ->
+        Mint.HTTP.close(mint)
+        cut_off(conn, state, reason)
+    end
+  end
+
+  # What the editor sent is passed on only while the editor is open: what
+  # arrives once it is shut is dropped with the connection.
+  defp recv(mint) do
+    with {:ok, mint, responses} <- Mint.HTTP.recv(mint, 0, @receive_timeout) do
+      if Joseph.Editor.Guard.held?(),
+        do: {:error, mint, :held, []},
+        else: {:ok, mint, responses}
+    end
+  end
+
+  defp step({:status, ref, status}, {conn, {_status, headers}}, ref, _cookie),
+    do: {:cont, {conn, {status, headers}}}
+
+  # An interim answer (100, 103) is not the response.
+  defp step({:headers, ref, _headers}, {conn, {status, _}}, ref, _cookie) when status < 200,
+    do: {:cont, {conn, {nil, nil}}}
+
+  defp step({:headers, ref, headers}, {conn, {status, _}}, ref, cookie) do
+    conn = %{conn | resp_headers: response_headers(headers, conn, cookie)}
+
+    if conn.method == "HEAD" or status in [204, 304] do
+      {:cont, {send_resp(conn, status, ""), :sent}}
+    else
+      {:cont, {send_chunked(conn, status), :streaming}}
+    end
+  end
+
+  defp step({:data, ref, data}, {conn, :streaming}, ref, _cookie) do
+    case chunk(conn, data) do
+      {:ok, conn} -> {:cont, {conn, :streaming}}
+      # The browser went away: nothing is left to tell.
+      {:error, _reason} -> {:halt, {:done, conn}}
+    end
+  end
+
+  defp step({:data, ref, _data}, acc, ref, _cookie), do: {:cont, acc}
+  defp step({:done, ref}, {conn, _state}, ref, _cookie), do: {:halt, {:done, conn}}
+
+  defp step({:error, ref, reason}, {conn, state}, ref, _cookie),
+    do: {:halt, {:error, conn, state, reason}}
+
+  defp step(_other, acc, _ref, _cookie), do: {:cont, acc}
+
+  # Before the response began, the browser can be told. After that the
+  # connection is dropped, so that a file cut short is not taken, and
+  # cached, as a whole one.
+  defp cut_off(conn, {_status, _headers}, :held), do: held(conn)
+  defp cut_off(conn, {_status, _headers}, reason), do: unavailable(conn, reason)
+
+  defp cut_off(_conn, _state, reason) do
+    raise JosephWeb.EditorProxy.Error, "the editor's answer stopped part way: #{inspect(reason)}"
+  end
+
+  defp unavailable(conn, reason) do
+    Logger.warning("Editor: no answer from the editor (#{inspect(reason)})")
+    conn = put_resp_header(conn, JosephWeb.EditorProxy.editor_header(), "not-answering")
+
+    # A browser opening the editor's page is told so on a page.
+    if conn.private[:editor_document] == :page,
+      do: JosephWeb.EditorHTML.refused(conn, 502, :not_answering),
+      else:
+        JosephWeb.EditorProxy.refuse(conn, 502, "The editor is not answering. Try again shortly.")
+  end
+
+  @doc """
+  The response headers to pass back: the editor's, without the headers of
+  its connection (those its `Connection` header names included), its
+  length (the body is sent in chunks) and any cookie that would replace
+  the session's, and with this proxy's own.
+
+  Every answer is `private` to the browser that asked. A file of the
+  editor's package keeps the editor's caching otherwise, and anything
+  else, which may hold what is in a workspace, is not stored at all.
+
+  Every answer is sandboxed (`Content-Security-Policy: sandbox`) except
+  the editor's two pages when they are opened as the document rule
+  allows (`conn.private.editor_document`), and the files of its package
+  whose type cannot be a page. So an HTML or SVG file in the package, and
+  whatever a workspace or an extension wrote, is inert if a browser ever
+  shows it as a page.
+  """
+  def response_headers(headers, conn, cookie) do
+    headers = for {name, value} <- headers, do: {String.downcase(name), value}
+    named = connection_named(headers)
+    rest = tl(conn.path_info)
+
+    passed =
+      for {name, value} <- headers,
+          name not in @hop and name != "content-length" and name not in named,
+          not (name == "set-cookie" and cookie_name(value) == cookie),
+          do: {name, value}
+
+    package? = JosephWeb.EditorProxy.static?(rest)
+    document? = conn.private[:editor_document] != nil
+
+    own = [
+      {"x-content-type-options", "nosniff"},
+      {"x-frame-options", "SAMEORIGIN"},
+      {"cross-origin-resource-policy", "same-origin"},
+      {"referrer-policy", "no-referrer"},
+      {"cache-control", cache_control(passed, package? and not document?)}
+    ]
+
+    own =
+      if document? or (package? and inert?(passed)),
+        do: own,
+        else: [{"content-security-policy", "sandbox"} | own]
+
+    # With `no-store`, an older way of saying how long to keep it has no
+    # place either.
+    names = ["expires", "pragma" | Enum.map(own, &elem(&1, 0))]
+    Enum.reject(passed, fn {name, _} -> name in names end) ++ own
+  end
+
+  # A file of the package is the same for everyone and holds no secret,
+  # so the editor's own caching stands, kept to this browser. Everything
+  # else is not kept.
+  defp cache_control(headers, true) do
+    directives =
+      for {"cache-control", value} <- headers,
+          directive <- String.split(value, ","),
+          directive = String.trim(directive),
+          directive != "" and String.downcase(directive) not in ["public", "private"],
+          do: directive
+
+    case directives do
+      [] -> "private, no-cache"
+      directives -> Enum.join(["private" | directives], ", ")
+    end
+  end
+
+  defp cache_control(_headers, false), do: "private, no-store"
+
+  defp inert?(headers) do
+    case for {"content-type", value} <- headers, do: value do
+      [value] ->
+        type = value |> String.split(";") |> hd() |> String.trim() |> String.downcase()
+
+        type in @inert or type in @images or
+          Enum.any?(@inert_kinds, &String.starts_with?(type, &1 <> "/"))
+
+      _ ->
+        false
+    end
+  end
+end
