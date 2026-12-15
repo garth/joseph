@@ -495,15 +495,16 @@ defmodule Joseph.Phone.AdbTest do
       :ok = Adb.report(device.id, wireless())
 
       assert %{
-               "result" => %{
-                 "target" => "100.64.0.5:38605",
-                 "address" => "100.64.0.5",
-                 "port" => 38_605,
-                 "kind" => "tls",
-                 "fresh" => false,
-                 "connected" => false,
-                 "at" => at
-               } = result
+               "result" =>
+                 %{
+                   "target" => "100.64.0.5:38605",
+                   "address" => "100.64.0.5",
+                   "port" => 38_605,
+                   "kind" => "tls",
+                   "fresh" => false,
+                   "connected" => false,
+                   "at" => at
+                 } = result
              } = ask()
 
       assert {:ok, _time, 0} = DateTime.from_iso8601(at)
