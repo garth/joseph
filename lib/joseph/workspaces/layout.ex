@@ -5,10 +5,23 @@ defmodule Joseph.Workspaces.Layout do
   and is now made at `<workspaces>/<repo>/worktrees/<name>`
   (`Joseph.Workspaces.worktrees_dir/1`). Rows keep working from the path
   they store, so nothing moves when the server starts: a person runs this
-  on the running server after a deploy.
+  after a deploy, with the server stopped.
 
-      joseph rpc "IO.inspect(Joseph.Workspaces.Layout.pending(), limit: :infinity)"
-      joseph rpc "IO.inspect(Joseph.Workspaces.Layout.relocate(), limit: :infinity)"
+  It cannot be sent to the installed server, which is not a node
+  (`RELEASE_DISTRIBUTION=none`), so `joseph rpc` has nothing to reach. And
+  the lock it takes on each workspace is held in the virtual machine that
+  runs it, so it must not run in a second copy of the release while the
+  server is up. `joseph-release eval` with the service's environment and
+  the service stopped is the way. The expression has to start
+  `Joseph.Repo` and, for the notes `relocate/0` writes in the sessions'
+  logs, `Joseph.PubSub`, `Joseph.Sessions.Registry`,
+  `Joseph.Sessions.TaskSupervisor`, `Joseph.Sessions.CrashBudget` (with
+  its table) and `Joseph.Sessions.Supervisor`, and nothing else of the
+  application: never `Joseph.Sessions.Resumer`. `pending/0` needs the
+  repo alone and changes nothing, so it may run beside the server. See
+  "Updating to the version with the worktrees folder" in `docs/setup.md`,
+  and `scripts/relocate-workspaces.sh` in the host's configuration
+  repository, which does all of this.
 
   `relocate/0` looks at each `repo` row on the branch lane that is not
   removed and whose path's parent is exactly `<workspaces>/<repo>`. Under
