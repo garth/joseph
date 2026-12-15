@@ -515,8 +515,8 @@ defmodule Joseph.Topics do
   Files the messages `seqs` of the conversation `session` under `names`
   (one to `max_per_message/0` topics), for Joseph's `move_messages` tool.
   Unlike `tag_messages`, this replaces the topics a message has, whoever
-  filed them, and files it as Joseph's, so the backfill, a guess and the
-  topic view cannot take it back. It is one `topics_moved` event, which
+  filed them, and files it as Joseph's, so the backfill leaves it alone
+  and no weaker filing replaces it. It is one `topics_moved` event, which
   `project/1` applies and `rebuild/1` repeats. A `seq` that is not a
   message of the conversation (a message of Joseph's or one the user
   typed), a name that is not allowed or too many seqs refuse the whole

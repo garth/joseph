@@ -60,6 +60,12 @@ import java.time.format.DateTimeFormatter
  *   * A touch is not cancelled when another window takes the focus for a
  *     moment, so a hold on the microphone lasts until the finger lifts
  *     (see [TouchFocus]).
+ *   * Back closes what is open over the page before it leaves the page
+ *     (see [Back]).
+ *   * The page runs edge to edge, under the system's bars (see [SafeArea]).
+ *   * When the server cannot be reached, the app shows a screen of its own
+ *     with a button to try again. A page of the server's that says the
+ *     editor is restarting is shown as it is (see [Server.editorAnswer]).
  *
  * Whom the app trusts is in the network security configuration, which the
  * build writes from the server's address and its CA (app/build.gradle.kts).
