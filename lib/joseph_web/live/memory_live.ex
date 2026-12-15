@@ -5,6 +5,10 @@ defmodule JosephWeb.MemoryLive do
   one, edits it as a whole file, deletes it (with its line in the index),
   and imports a Claude Code memory folder.
 
+  The header's Memory button opens the memory overlay
+  (`JosephWeb.MemoryComponent`), which lists the same memories and leads
+  here to read, edit or delete one.
+
   The scope and the file shown are in the address (`?scope=repo:joseph`,
   `&file=user-profile.md`). A scope holds a few hundred files at most, so
   the lists are plain assigns, read again whenever the memory changes.
@@ -12,7 +16,10 @@ defmodule JosephWeb.MemoryLive do
 
   use JosephWeb, :live_view
 
+  import JosephWeb.MemoryComponent, only: [memory_path: 2, dom_id: 1]
+
   alias Joseph.Memory
+  alias JosephWeb.MemoryComponent
 
   @impl true
   def mount(_params, _session, socket) do
@@ -304,19 +311,7 @@ defmodule JosephWeb.MemoryLive do
     %{scope: scope, file: file} = socket.assigns
     memories = Memory.list(scope)
 
-    groups =
-      for {type, title} <- [
-            {"user", "About you"},
-            {"feedback", "How you want things done"},
-            {"project", "Projects"},
-            {"reference", "Where things are"}
-          ],
-          entries = Enum.filter(memories, &(&1.type == type)),
-          entries != [],
-          do: {type, title, entries}
-
-    others = Enum.reject(memories, &(&1.type in Memory.types()))
-    groups = if others == [], do: groups, else: groups ++ [{"other", "Without a type", others}]
+    groups = MemoryComponent.groups(memories)
 
     content =
       case file && Memory.read(scope, file) do
@@ -332,11 +327,6 @@ defmodule JosephWeb.MemoryLive do
     |> assign(:content, content)
     |> assign(:folders, Memory.claude_code_folders())
   end
-
-  defp memory_path(scope, nil), do: ~p"/memory?#{[scope: Memory.key(scope)]}"
-  defp memory_path(scope, file), do: ~p"/memory?#{[scope: Memory.key(scope), file: file]}"
-
-  defp dom_id(file), do: String.replace(file, ~r/[^A-Za-z0-9_-]/, "-")
 
   defp index_lines(index) do
     case index |> String.trim() |> String.split("\n") |> length() do

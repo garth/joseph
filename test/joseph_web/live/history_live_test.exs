@@ -4,7 +4,6 @@ defmodule JosephWeb.HistoryLiveTest do
   import Phoenix.LiveViewTest
 
   alias Joseph.Coordinator
-  alias Joseph.History.Masks
   alias Joseph.Reactions
   alias Joseph.Sessions
   alias Joseph.Tasks
@@ -46,54 +45,6 @@ defmodule JosephWeb.HistoryLiveTest do
     |> Enum.filter(&(&1.type == type))
     |> List.last()
     |> Map.fetch!(:seq)
-  end
-
-  test "is in the menu and the header", %{conn: conn} do
-    {:ok, view, _html} = live(conn, ~p"/history")
-
-    assert has_element?(view, "#app-menu a#menu-history[href='/history'][aria-current='page']")
-    assert has_element?(view, "#nav-history[href='/history'][aria-current='page']")
-  end
-
-  test "lists the conversations newest first, with how each ended", %{
-    conn: conn,
-    session: first
-  } do
-    tell("Is the backup done?")
-    say(first, "Yes.")
-    reset()
-
-    {:ok, view, _html} = live(conn, ~p"/history")
-
-    assert has_element?(view, "#conversations > li:first-child#conversation-2")
-    assert has_element?(view, "#conversation-2-ended", "Current")
-    assert has_element?(view, "#conversation-1", "Is the backup done?")
-    assert has_element?(view, "#conversation-1-ended", "Reset")
-    assert has_element?(view, "#conversation-1-count", "2 messages")
-    assert has_element?(view, "#conversation-1-end")
-    refute has_element?(view, "#conversation-2-end")
-    refute has_element?(view, "#history-pager")
-
-    view |> element("#conversation-1 a") |> render_click()
-    assert_redirect(view, ~p"/history/1")
-  end
-
-  test "pages a long list", %{conn: conn} do
-    for _ <- 1..21, do: reset()
-
-    {:ok, view, _html} = live(conn, ~p"/history")
-    assert has_element?(view, "#conversation-22")
-    refute has_element?(view, "#conversation-2")
-    assert has_element?(view, "#history-newer[aria-disabled]")
-
-    view |> element("#history-older") |> render_click()
-    assert_patch(view, ~p"/history?page=2")
-    assert has_element?(view, "#conversation-1")
-    refute has_element?(view, "#conversation-22")
-
-    # A page past the end goes to the last.
-    {:ok, view, _html} = live(conn, ~p"/history?page=2")
-    assert has_element?(view, "#conversation-1")
   end
 
   test "shows a past conversation read-only, in the conversation's style", %{
@@ -340,138 +291,12 @@ defmodule JosephWeb.HistoryLiveTest do
 
   @tag :logged_out
   test "needs a logged-in browser", %{conn: conn} do
-    assert {:error, {:redirect, %{to: "/login"}}} = live(conn, ~p"/history")
     assert {:error, {:redirect, %{to: "/login"}}} = live(conn, ~p"/history/1")
   end
 
-  test "an unknown conversation goes back to the list", %{conn: conn} do
-    assert {:error, {:live_redirect, %{to: "/history"}}} = live(conn, ~p"/history/99")
-    assert {:error, {:live_redirect, %{to: "/history"}}} = live(conn, ~p"/history/nope")
-  end
-
-  test "searches every conversation and leads to the message", %{conn: conn, session: first} do
-    tell("Check the photo backup")
-    second = reset()
-    hit = say(second, "The photo backup ran at 04:10.")
-    # The page searches the masked copies, which the masker makes.
-    Masks.sweep()
-
-    {:ok, view, _html} = live(conn, ~p"/history")
-
-    view |> form("#history-search", search: %{q: "photo backup"}) |> render_change()
-    assert_patch(view, ~p"/history?q=photo+backup")
-
-    assert has_element?(view, "#history-hits-title", "2 messages found")
-    assert has_element?(view, "#hit-2-#{hit.seq} mark", "backup")
-    assert has_element?(view, "#hit-1-#{seq(first, "input_queued")}", "Conversation 1")
-
-    view |> element("#hit-2-#{hit.seq} a") |> render_click()
-    assert_redirect(view, ~p"/history/2?at=#{hit.seq}")
-
-    {:ok, view, _html} = live(conn, ~p"/history/2?at=#{hit.seq}")
-    assert has_element?(view, "#history-messages[data-target='messages-#{hit.seq}']")
-    assert has_element?(view, "#messages-#{hit.seq}[data-target='true']")
-
-    {:ok, view, _html} = live(conn, ~p"/history?q=zebra")
-    assert has_element?(view, "#history-no-hits")
-
-    {:ok, view, _html} = live(conn, ~p"/history?q=a+b+c+d+e+f+g+h+i")
-    assert has_element?(view, "#history-too-many-words")
-    refute has_element?(view, "#history-no-hits")
-  end
-
-  test "a search that stopped short says so and offers each conversation", %{
-    conn: conn,
-    session: first
-  } do
-    tell("The needle is here")
-    for n <- 1..10, do: say(first, "Hay #{n}")
-    second = reset()
-    for n <- 1..10, do: say(second, "Hay #{n}")
-    Masks.sweep()
-
-    Application.put_env(:joseph, :history_scan_events, 5)
-    on_exit(fn -> Application.delete_env(:joseph, :history_scan_events) end)
-
-    {:ok, view, _html} = live(conn, ~p"/history?q=needle")
-    assert has_element?(view, "#history-no-hits", "The search stopped there")
-    assert has_element?(view, "#history-search-partial")
-    assert has_element?(view, "#history-search-in-2")
-
-    view |> element("#history-search-in-1") |> render_click()
-    assert_patch(view, ~p"/history?q=needle&in=1")
-    Application.delete_env(:joseph, :history_scan_events)
-
-    {:ok, view, _html} = live(conn, ~p"/history?q=needle&in=1")
-    assert has_element?(view, "#history-scope", "conversation 1")
-    assert has_element?(view, "#history-hits-title", "1 message found")
-    refute has_element?(view, "#history-search-partial")
-
-    view |> element("#history-scope-clear") |> render_click()
-    assert_patch(view, ~p"/history?q=needle")
-
-    assert {:error, {:live_redirect, %{to: "/history?q=needle", flash: flash}}} =
-             live(conn, ~p"/history?q=needle&in=9")
-
-    assert flash["error"] == "There is no conversation 9."
-  end
-
-  test "a search that cannot place a late message says so, not that it stopped", %{
-    conn: conn,
-    session: first
-  } do
-    say(first, "needle in the first")
-    second = reset()
-    say(second, "needle in the second")
-
-    # An older release let the first conversation write after the reset.
-    Joseph.Repo.insert!(%Sessions.Event{
-      session_id: first.id,
-      seq: Joseph.History.last_seq(first.id) + 1,
-      type: "user_notified",
-      sender: "server",
-      payload: %{"message" => "needle written late"}
-    })
-
-    Masks.sweep()
-    {:ok, view, _html} = live(conn, ~p"/history?q=needle")
-    assert has_element?(view, "#history-search-misplaced", "conversation 1")
-    assert has_element?(view, "#history-search-partial", "to see its messages in order")
-    refute has_element?(view, "#history-search-partial", "The search stopped")
-    assert has_element?(view, "#history-search-in-1")
-  end
-
-  test "a search that stopped at its limit says so, even where it also met a late message", %{
-    conn: conn,
-    session: first
-  } do
-    say(first, "needle in the first")
-    second = reset()
-    say(second, "needle in the second")
-
-    # An older release let the first conversation write after the reset: a
-    # hit, then five messages that are not.
-    for text <- ["needle written late" | Enum.map(1..5, &"Hay #{&1}")] do
-      Joseph.Repo.insert!(%Sessions.Event{
-        session_id: first.id,
-        seq: Joseph.History.last_seq(first.id) + 1,
-        type: "user_notified",
-        sender: "server",
-        payload: %{"message" => text}
-      })
-    end
-
-    # Enough to read the second conversation and the first's late messages,
-    # and the event that ended it, and no further.
-    budget = Joseph.History.last_seq(second.id) + 7
-    Application.put_env(:joseph, :history_scan_events, budget)
-    on_exit(fn -> Application.delete_env(:joseph, :history_scan_events) end)
-
-    Masks.sweep()
-    {:ok, view, _html} = live(conn, ~p"/history?q=needle")
-    assert has_element?(view, "#history-search-partial", "The search stopped")
-    assert has_element?(view, "#history-search-partial", "to go further back")
-    assert has_element?(view, "#history-search-in-1")
+  test "an unknown conversation goes to the list, over the dashboard", %{conn: conn} do
+    assert {:error, {:live_redirect, %{to: "/?history=1"}}} = live(conn, ~p"/history/99")
+    assert {:error, {:live_redirect, %{to: "/?history=1"}}} = live(conn, ~p"/history/nope")
   end
 
   defp subscribers do
