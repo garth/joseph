@@ -472,8 +472,6 @@ Joseph has a memory that lasts across conversations and does not depend on the h
 
 **Claude Code's own memory.** While Joseph's memory is on, the Claude Code adapter launches Joseph's agent with `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, so that Joseph has one memory and it is the server's. Codex's own `memories` feature is off for Joseph's agent always. Workers keep their harness's memory as it is: a Claude Code worker still has the auto memory of its project in `~/.claude/projects/`, beside the repository's memory from Joseph, and each harness works its own way.
 
-**Import.** `Joseph.Memory.claude_code_folders/0` lists Claude Code's memory folders that hold memories (`projects/*/memory` under `CLAUDE_CONFIG_DIR` or `~/.claude`). Importing one into a scope copies each file, takes its type from `metadata.type`, sets `source: imported` and `imported_from`, dates it, skips a name the scope already has and a file that cannot be read as a memory or holds what looks like a secret, and adds an index line for each one (its line from the folder's own `MEMORY.md` when there is one). The folder is not changed. CLAUDE.md files are guidance, not memory, and are not imported.
-
 *Not built:* a summarising step when the conversation is reset, expiry, and suggesting that a memory that has held for a while be moved into AGENTS.md.
 
 ## Widgets
