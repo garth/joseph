@@ -21,7 +21,7 @@
 # What it leaves for you to choose: JOSEPH_REPOS and JOSEPH_REPO_MODES (no
 # repository is listed), JOSEPH_CODEX and JOSEPH_COPILOT (the harnesses
 # found on the PATH are registered), and anything else in the table of
-# environment variables in docs/setup.md.
+# environment variables in docs/configuration.md.
 #
 # It also drops JOSEPH_FILES_DIR and JOSEPH_FILES_URL, a task's own files
 # folder, so copy what the user should see there from another shell.
