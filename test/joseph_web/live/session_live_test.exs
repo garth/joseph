@@ -1,6 +1,7 @@
 defmodule JosephWeb.SessionLiveTest do
   use JosephWeb.ConnCase
 
+  import Ecto.Query
   import Phoenix.LiveViewTest
 
   alias Joseph.Coordinator
@@ -226,6 +227,110 @@ defmodule JosephWeb.SessionLiveTest do
     view |> element("#archive-session") |> render_click()
     assert has_element?(view, "#workspace", "removed")
     refute has_element?(view, "#workspace-code")
+  end
+
+  describe "the editor link for each kind of workspace" do
+    setup %{task: task} do
+      Joseph.EditorUpstream.configure("/run/joseph-editor/editor.sock")
+      on_exit(fn -> Application.delete_env(:joseph, :repos) end)
+      %{task: task}
+    end
+
+    # Points the task at a workspace row, as a task made in that kind of
+    # workspace would be.
+    defp use_workspace(task, attrs) do
+      workspace = Joseph.Repo.insert!(struct!(Joseph.Workspaces.Workspace, attrs))
+
+      Joseph.Repo.update_all(
+        from(s in Joseph.Sessions.Session, where: s.id == ^task.id),
+        set: [workspace_id: workspace.id]
+      )
+
+      workspace
+    end
+
+    defp folder(name) do
+      path =
+        Path.join(Joseph.Paths.get(:workspaces), "#{name}-#{System.unique_integer([:positive])}")
+
+      File.mkdir_p!(path)
+      on_exit(fn -> File.rm_rf!(path) end)
+      path
+    end
+
+    test "a worktree, a scratch area and a named workspace each link to their own folder",
+         %{conn: conn, task: task} do
+      for {type, attrs} <- [
+            {"repo", %{repo: "app", branch: "fix"}},
+            {"scratch", %{}},
+            {"named", %{}}
+          ] do
+        workspace = use_workspace(task, Map.merge(%{type: type, path: folder(type)}, attrs))
+        {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
+
+        assert has_element?(
+                 view,
+                 ~s(a#workspace-code[href="/code/#{workspace.id}"][target="_blank"][rel="noopener"]),
+                 "Open in VS Code"
+               )
+      end
+    end
+
+    test "a direct-lane checkout links to the listed repository's folder",
+         %{conn: conn, task: task} do
+      path = folder("checkout")
+      Application.put_env(:joseph, :repos, %{"app" => path})
+
+      workspace =
+        use_workspace(task, %{
+          type: "repo",
+          repo: "app",
+          branch: "main",
+          lane: "direct",
+          path: path
+        })
+
+      {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
+      assert has_element?(view, ~s(a#workspace-code[href="/code/#{workspace.id}"]))
+    end
+
+    test "there is no link for a task with no folder", %{conn: conn, task: task} do
+      use_workspace(task, %{type: "none"})
+      {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
+      assert has_element?(view, "#workspace")
+      refute has_element?(view, "#workspace-code")
+    end
+
+    test "there is no link once the folder is removed or gone", %{conn: conn, task: task} do
+      path = folder("wt")
+
+      workspace =
+        use_workspace(task, %{type: "repo", repo: "app", branch: "fix", path: path})
+
+      {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
+      assert has_element?(view, "#workspace-code")
+
+      File.rm_rf!(path)
+      {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
+      refute has_element?(view, "#workspace-code")
+
+      File.mkdir_p!(path)
+
+      workspace
+      |> Ecto.Changeset.change(removed_at: DateTime.utc_now())
+      |> Joseph.Repo.update!()
+
+      {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
+      assert has_element?(view, "#workspace", "removed")
+      refute has_element?(view, "#workspace-code")
+    end
+
+    test "there is no link when the server has no editor", %{conn: conn, task: task} do
+      Joseph.EditorUpstream.configure(nil)
+      use_workspace(task, %{type: "scratch", path: folder("scratch")})
+      {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
+      refute has_element?(view, "#workspace-code")
+    end
   end
 
   test "cancel, then archive", %{conn: conn, task: task} do
