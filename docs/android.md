@@ -11,9 +11,9 @@
 - Back closes whatever is open over the page before it goes back a page: a picture or document on show, an overlay from the header (workspaces, history, memory, schedules, settings, widgets, plan usage), the menu or the list of topics, the one opened last first.
 - The microphone button in the message box works, once the server has [dictation](dictation.md) turned on. Android asks the first time whether Joseph may record audio, and the app lets only the server's own pages use the microphone.
 - The page fills the whole screen. The conversation and the task list scroll under the clear status bar and navigation bar, and the header and the message box stay clear of them. This needs Android System WebView 136 or later, which an up-to-date phone has; with an older one the app keeps the page below the status bar and above the navigation bar. An app built before 11 December 2026 keeps the page clear of the bars, so build and install it again to get this.
-- It can keep a connection of its own to the server open while it is closed (see [Connecting the phone](#connecting-the-phone) below). Nothing uses the connection yet: notifications, and the address adb is reached at, are to travel over it.
+- It keeps a connection of its own to the server open while it is closed, once you have turned that on (see [Connecting the phone](#connecting-the-phone) below), and notifications arrive over it.
 
-It has no notifications yet ([#51](https://github.com/garth/joseph/issues/51)). Until it has, keep the web app installed from the browser for those. The rest of what is planned for the app is in [#46](https://github.com/garth/joseph/issues/46).
+The rest of what is planned for the app is in [#46](https://github.com/garth/joseph/issues/46).
 
 ## Building it
 
@@ -62,6 +62,10 @@ The pages the app shows are logged in, but they stop when the app is closed. For
 3. The section then says "Connected since" and a time, and the list of logged-in browsers marks the app as "app connected".
 
 While it is on, Android shows a permanent, silent notification, "Connected to Joseph", or "Not connected to Joseph since" a time while the server cannot be reached. To hide it, long-press it and turn off the "Connection to Joseph" category. The connection goes on either way. The app reconnects by itself when the network or the server comes back, and starts the connection again after the phone restarts, once the phone has been unlocked.
+
+With the phone connected, notifications are on. Joseph's messages and requests for your decision arrive as Android notifications while no page is in use on any device, as they do in a browser, and a press on one opens the conversation or the task's page in the app. A login from another device arrives too, whether or not a page is in use, and a press on it opens the settings (see [When a new device logs in](using.md#when-a-new-device-logs-in)); it stays until you dismiss it. A notification clears itself once you have read the conversation on any device, or the decision has been made. A message sent while the phone could not reach the server arrives when it can again, unless it has waited more than a day.
+
+**Notifications on this device**, in the settings inside the app, has **Send a test** and **Turn off**. If it says Android does not let Joseph show notifications, allow them for Joseph in the phone's own settings. Android lists two categories for the app, "Messages from Joseph" and "Decisions", and either can be silenced there.
 
 **Disconnect** in the same section stops it, once you have confirmed in a question the app itself puts. Logging the app out, from the app or from **Settings** on another device, stops it too, and after logging in again you press **Connect this phone** again.
 

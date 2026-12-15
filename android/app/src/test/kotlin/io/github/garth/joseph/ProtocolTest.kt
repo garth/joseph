@@ -42,6 +42,64 @@ class ProtocolTest {
     }
 
     @Test
+    fun aNotificationIsReadWithItsNumberAndPage() {
+        val text = """{"type":"notify","id":12,"tag":"permission-abc-7","category":"permission",""" +
+            """"title":"builder needs your decision","body":"It wants to use Bash.","url":"/sessions/abc"}"""
+        assertEquals(
+            Protocol.Message.Notify(12, "permission-abc-7", "permission", "builder needs your decision", "It wants to use Bash.", "/sessions/abc"),
+            Protocol.read(text),
+        )
+    }
+
+    @Test
+    fun aNotificationWithLittleInItStillShows() {
+        assertEquals(
+            Protocol.Message.Notify(3, "test", "message", "Joseph", "", "/"),
+            Protocol.read("""{"type":"notify","id":3,"tag":"test","title":"Joseph","body":null,"url":null,"category":null}"""),
+        )
+    }
+
+    @Test
+    fun aNotificationWithNoNumberTagOrTitleIsPassedOver() {
+        assertEquals(Protocol.Message.Other, Protocol.read("""{"type":"notify","tag":"a","title":"b"}"""))
+        assertEquals(Protocol.Message.Other, Protocol.read("""{"type":"notify","id":1,"title":"b"}"""))
+        assertEquals(Protocol.Message.Other, Protocol.read("""{"type":"notify","id":1,"tag":"a"}"""))
+        assertEquals(Protocol.Message.Other, Protocol.read("""{"type":"notify","id":1,"tag":7,"title":"b"}"""))
+    }
+
+    @Test
+    fun aDismissalNamesATagOrACategory() {
+        assertEquals(
+            Protocol.Message.Dismiss(13, "permission-abc-7", null),
+            Protocol.read("""{"type":"dismiss","id":13,"tag":"permission-abc-7","category":null}"""),
+        )
+        assertEquals(
+            Protocol.Message.Dismiss(14, null, "message"),
+            Protocol.read("""{"type":"dismiss","id":14,"tag":null,"category":"message"}"""),
+        )
+        assertEquals(
+            Protocol.Message.Dismiss(15, null, null, all = true),
+            Protocol.read("""{"type":"dismiss","id":15,"all":true}"""),
+        )
+        assertEquals(Protocol.Message.Other, Protocol.read("""{"type":"dismiss","id":15}"""))
+        assertEquals(Protocol.Message.Other, Protocol.read("""{"type":"dismiss","id":15,"all":"yes"}"""))
+        assertEquals(Protocol.Message.Other, Protocol.read("""{"type":"dismiss","tag":"a"}"""))
+    }
+
+    @Test
+    fun anAcknowledgementCarriesTheNumber() {
+        val ack = JSONObject(Protocol.ack(12))
+        assertEquals("ack", ack.getString("type"))
+        assertEquals(12, ack.getLong("id"))
+        assertTrue(!ack.has("shown"))
+
+        // One the app could not show says so.
+        val hidden = JSONObject(Protocol.ack(13, shown = false))
+        assertEquals(13, hidden.getLong("id"))
+        assertEquals(false, hidden.getBoolean("shown"))
+    }
+
+    @Test
     fun whatIsNotUnderstoodIsPassedOver() {
         assertEquals(Protocol.Message.Other, Protocol.read("""{"type":"something-newer"}"""))
         assertEquals(Protocol.Message.Other, Protocol.read("""{"type":"challenge"}"""))

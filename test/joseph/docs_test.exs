@@ -29,6 +29,7 @@ defmodule Joseph.DocsTest do
     Joseph.Dictation.Registry
     Joseph.Dictation.Engines
     Joseph.Phone.Registry
+    Joseph.Push.TaskSupervisor
     Joseph.PubSub
   )
 

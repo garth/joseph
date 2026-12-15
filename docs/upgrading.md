@@ -4,6 +4,15 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History** page and the **Settings** page are overlays now, opened from the header.
 
+## 15 December 2026: notifications in the Android app
+
+PR #191.
+
+- Build and install the app again, and connect the phone if it is not connected (the note below). With the phone connected, notifications are on, and **Notifications on this device** in the app's settings has **Send a test** and **Turn off**.
+- They arrive over the app's own connection, with no push service. One sent while the phone could not reach the server arrives when it can again, unless it has waited more than a day.
+- A notification on the phone clears itself once the conversation has been read on any device, or the decision has been made. A browser's notification is cleared only by a page on that same device.
+- The notice of a new login (two notes below) reaches a connected app as a notification too, and stays until it is dismissed.
+
 ## 15 December 2026: the Android app keeps a connection of its own
 
 PR #189.

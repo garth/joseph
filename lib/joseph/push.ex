@@ -75,19 +75,78 @@ defmodule Joseph.Push do
   is about. A device with one of them on screen is not notified, since
   its user is looking at it (see `JosephWeb.Presence`).
 
-  `opts[:logged_in_at]` sends to the devices that were logged in at that
-  time in place of those logged in now, so that a device logged out
-  since is still told. It is for the notice of a new login, which a
-  login made by someone else must not be able to keep from the user's
-  devices by logging them out first.
+  The Android apps are sent it too, over their own connections and not
+  through a push service (`Joseph.Phone.Outbox`), with `:category`
+  saying what kind it is.
+
+  The apps come first and the two do not depend on each other: a push
+  service that is slow or refuses, or a browser's subscription that
+  cannot be read, costs the apps nothing, and the other way round.
+
+  `opts[:logged_in_at]` sends to the browsers of the devices that were
+  logged in at that time in place of those logged in now, so that a
+  device logged out since is still told. It is for the notice of a new
+  login, which a login made by someone else must not be able to keep
+  from the user's devices by logging them out first. The apps do not
+  take it: an app is reached only while its device is logged in.
 
   `opts[:retries]` is a list of waits in milliseconds: a push service
   that could not be reached, or answered 429 or 5xx, is tried again
-  after each in turn. Without it each is sent once.
+  after each in turn. Without it each is sent once. The apps need none,
+  since their outbox keeps a notification until the app has it.
 
-  Returns how many were accepted by a push service.
+  Returns how many were accepted, by a push service or for an app.
   """
   def notify(notification, opts \\ []) do
+    apps = to_apps(notification, opts)
+    apps + to_browsers(notification, opts)
+  end
+
+  @doc """
+  The Android apps' part of `notify/2`: writes the notification to their
+  outbox, which is quick and waits on nothing outside the server.
+  Returns how many apps it was queued for, 0 when it could not be
+  written, which is logged.
+  """
+  def to_apps(notification, opts \\ []) do
+    Joseph.Phone.Outbox.notify(notification, opts)
+  rescue
+    error ->
+      Logger.warning("Notification not queued for the apps: #{Exception.message(error)}")
+      0
+  end
+
+  @doc """
+  The browsers' part of `notify/2`: sends the notification to each
+  subscription's push service, one after another, each with a time
+  limit. Returns how many were accepted, 0 when it failed before any
+  was, which is logged.
+  """
+  def to_browsers(notification, opts \\ []) do
+    web_push(notification, opts)
+  rescue
+    error ->
+      Logger.warning("Push not sent: #{Exception.message(error)}")
+      0
+  end
+
+  @doc """
+  Takes back notifications that no longer matter: the one with a tag
+  (`{:tag, tag}`) or all of a category (`{:category, category}`). Only
+  the Android apps can be reached this way. A browser's notification
+  stays until it is dismissed or a page on that device clears it
+  (`clearShown` in `assets/js/notifications.js`): Web Push has no way
+  to remove one without showing another.
+  """
+  def withdraw(target) do
+    Joseph.Phone.Outbox.withdraw(target)
+  rescue
+    error ->
+      Logger.warning("Notification not taken back: #{Exception.message(error)}")
+      0
+  end
+
+  defp web_push(notification, opts) do
     payload = notification |> Map.take([:title, :body, :url, :tag]) |> Jason.encode!()
 
     query =

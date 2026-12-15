@@ -60,6 +60,20 @@ class Server(address: String) {
     fun editorAnswer(headers: Map<String, String>?): Boolean =
         headers != null && headers.keys.any { it.equals(EDITOR_HEADER, ignoreCase = true) }
 
+    /**
+     * The address a press on a notification opens, for the path the
+     * server sent with it, or null when the path is none of the pages a
+     * notification is about: the conversation, a session and the
+     * settings, at either of their addresses. Anything else, an address on another host included, opens
+     * the conversation instead. The activity that takes the press can be
+     * started by any app, so this is all such an app can make it show.
+     */
+    fun notificationPage(path: String?): String? {
+        if (path == null) return null
+        val known = path == "/" || path in SETTINGS || SESSION_PAGE.matches(path)
+        return if (known) origin + path else null
+    }
+
     /** The address the page fetches a shared file from. The app answers it itself. */
     fun shareUrl(share: String, index: Int): String = "$origin$SHARE_PATH$share/$index"
 
@@ -103,6 +117,12 @@ class Server(address: String) {
     }
 
     companion object {
+        /** Where the settings open: the overlay's address, and the old page's, which leads there. */
+        private val SETTINGS = setOf("/?settings=1", "/settings")
+
+        /** A session's page: its ID is letters, digits and hyphens. */
+        private val SESSION_PAGE = Regex("/sessions/[0-9A-Za-z-]{1,64}")
+
         /** No page of the server's begins like this. */
         const val SHARE_PATH = "/.joseph-app/share/"
 

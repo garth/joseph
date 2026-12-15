@@ -345,9 +345,10 @@ defmodule JosephWeb.SettingsPanelTest do
     assert has?(view, "#push-state", "HTTPS")
     refute has?(view, "#push-enable")
 
-    # The Android app's WebView has no Web Push.
+    # The Android app's WebView has no Web Push. Its notifications come
+    # over the phone's own connection (settings_phone_test.exs).
     send_event(view, "push_state", %{state: "app"})
-    assert has?(view, "#push-state", "Android app")
+    assert has?(view, "#push-state", "this phone's own connection")
     refute has?(view, "#push-enable")
 
     send_event(view, "push_state", %{state: "off"})

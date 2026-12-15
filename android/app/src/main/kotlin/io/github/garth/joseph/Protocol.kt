@@ -13,7 +13,9 @@ import java.util.Base64
  * The server speaks first, with a challenge. The app answers with its
  * public key and a signature over [signed], made with that key, which
  * the settings page enrolled. The server says `ready`, and which device
- * the key is enrolled for: the app never names one.
+ * the key is enrolled for: the app never names one. After that the
+ * server sends notifications to show and to clear, each with a number,
+ * and the app answers each with [ack].
  */
 object Protocol {
     /** Where the websocket is, on the server the app was built for. */
@@ -48,6 +50,23 @@ object Protocol {
         /** The signature passed, and the connection is open, as [device]'s. */
         data class Ready(val device: String?) : Message
 
+        /**
+         * A notification to show. One with the same [tag] replaces an
+         * earlier one. [category] is `message`, `permission` or `test`,
+         * and [url] is the page a press opens, a path on the server.
+         */
+        data class Notify(
+            val id: Long,
+            val tag: String,
+            val category: String,
+            val title: String,
+            val body: String,
+            val url: String,
+        ) : Message
+
+        /** Clears the notification with [tag], every one of [category], or with [all] every one there is. */
+        data class Dismiss(val id: Long, val tag: String?, val category: String?, val all: Boolean = false) : Message
+
         /** Anything this version does not know, which is passed over. */
         data object Other : Message
     }
@@ -63,9 +82,52 @@ object Protocol {
                 val nonce = message.optString("nonce")
                 if (nonce.isEmpty()) Message.Other else Message.Challenge(nonce)
             }
-            "ready" -> Message.Ready((message.opt("device") as? String)?.ifEmpty { null })
+            "ready" -> Message.Ready(text(message, "device"))
+            "notify" -> {
+                val id = message.optLong("id", -1)
+                val tag = text(message, "tag")
+                val title = text(message, "title")
+                if (id < 0 || tag == null || title == null) {
+                    Message.Other
+                } else {
+                    Message.Notify(
+                        id = id,
+                        tag = tag,
+                        category = text(message, "category") ?: "message",
+                        title = title,
+                        body = text(message, "body") ?: "",
+                        url = text(message, "url") ?: "/",
+                    )
+                }
+            }
+            "dismiss" -> {
+                val id = message.optLong("id", -1)
+                val tag = text(message, "tag")
+                val category = text(message, "category")
+                val all = message.opt("all") == true
+                if (id < 0 || (tag == null && category == null && !all)) {
+                    Message.Other
+                } else {
+                    Message.Dismiss(id, tag, category, all)
+                }
+            }
             else -> Message.Other
         }
+    }
+
+    // A member that is text and not empty. JSON's null is not text.
+    private fun text(message: JSONObject, name: String): String? =
+        (message.opt(name) as? String)?.ifEmpty { null }
+
+    /**
+     * Says the app has the notification or dismissal numbered [id]. With
+     * [shown] false it could not show the notification, as when Android
+     * does not let it, and the server then keeps nothing for it.
+     */
+    fun ack(id: Long, shown: Boolean = true): String {
+        val message = JSONObject().put("type", "ack").put("id", id)
+        if (!shown) message.put("shown", false)
+        return message.toString()
     }
 
     /**

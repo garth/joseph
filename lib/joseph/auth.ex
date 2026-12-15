@@ -365,6 +365,10 @@ defmodule Joseph.Auth do
         )
 
       if count == 1 do
+        # What waited for the device's Android app is the words of
+        # notifications, which are not kept for a device that cannot
+        # come for them.
+        Joseph.Phone.Outbox.clear(id)
         JosephWeb.Endpoint.broadcast(live_socket_id(id), "disconnect", %{})
         # The editor that is running now is the one to end. That is the
         # one already held, unless it restarted while the revoke waited

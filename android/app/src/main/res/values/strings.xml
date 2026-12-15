@@ -19,5 +19,9 @@
     <string name="connection_replace_yes">Connect again</string>
     <string name="connection_stop">Disconnect this phone? The app will stop running in the background.</string>
     <string name="connection_stop_yes">Disconnect</string>
+    <string name="notices_messages">Messages from Joseph</string>
+    <string name="notices_messages_about">What Joseph has to tell you</string>
+    <string name="notices_decisions">Decisions</string>
+    <string name="notices_decisions_about">A task that waits for you to allow or refuse something</string>
     <string name="connection_purpose">Keeps one connection to the user\'s own Joseph server open, to deliver its notifications and answer its requests while the app is closed</string>
 </resources>

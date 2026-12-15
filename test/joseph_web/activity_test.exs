@@ -114,8 +114,75 @@ defmodule JosephWeb.ActivityTest do
     setup do
       test = self()
       deliver = fn notification, seen_in -> send(test, {:pushed, notification, seen_in}) end
-      start_supervised!({Notifier, name: :notifier_under_test, deliver: deliver})
+      withdraw = fn target -> send(test, {:withdrawn, target}) end
+
+      start_supervised!(
+        {Notifier, name: :notifier_under_test, deliver: deliver, withdraw: withdraw}
+      )
+
       :ok
+    end
+
+    test "takes a request's notification back when the request is decided or runs out" do
+      session = create_session(%{name: "builder"})
+      {:ok, first} = Sessions.append_event(session.id, permission())
+      {:ok, second} = Sessions.append_event(session.id, permission())
+      assert_receive {:pushed, %{tag: tag, category: "permission"}, _}
+      assert tag == "permission-#{session.id}-#{first.seq}"
+
+      {:ok, _} =
+        Sessions.append_event(session.id, %{
+          type: "permission_answered",
+          payload: %{"request" => first.seq, "decision" => "allow"}
+        })
+
+      assert_receive {:withdrawn, {:tag, ^tag}}
+
+      {:ok, _} =
+        Sessions.append_event(session.id, %{
+          type: "permission_expired",
+          payload: %{"request" => second.seq, "reason" => "timeout"}
+        })
+
+      expired = "permission-#{session.id}-#{second.seq}"
+      assert_receive {:withdrawn, {:tag, ^expired}}
+    end
+
+    test "takes messages' notifications back once a page in use shows the conversation", %{
+      conn: conn
+    } do
+      # Nothing remembers across a restart, so the first look clears
+      # whatever an earlier run of the server left showing.
+      {:ok, settings, _html} = live(conn, ~p"/schedules")
+      used(settings)
+      refute_receive {:withdrawn, _}, 100
+
+      {:ok, dashboard, _html} = live(conn, ~p"/")
+      used(dashboard)
+      assert_receive {:withdrawn, {:category, "message"}}
+
+      # With nothing sent since, further use of the page asks for nothing.
+      used(dashboard, 10)
+      refute_receive {:withdrawn, _}, 100
+
+      # A message sent while the user was away is taken back when they
+      # are back at the conversation, on whichever device.
+      hidden(dashboard)
+      hidden(settings)
+      event(message("While you were out."))
+      assert_receive {:pushed, %{body: "While you were out.", category: "message"}, _}
+      refute_receive {:withdrawn, _}, 100
+
+      used(settings)
+      refute_receive {:withdrawn, _}, 100
+      used(dashboard)
+      assert_receive {:withdrawn, {:category, "message"}}
+    end
+
+    test "a page that is open but not in use takes nothing back", %{conn: conn} do
+      {:ok, dashboard, _html} = live(conn, ~p"/")
+      hidden(dashboard)
+      refute_receive {:withdrawn, _}, 100
     end
 
     defp message(text, seq \\ System.unique_integer([:positive])) do

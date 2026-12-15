@@ -42,6 +42,7 @@
 //   page -> app   {type: "enrolled", public_key}
 //   page -> app   {type: "disconnect"}
 //   app -> page   {type: "disconnected"}
+//   page -> app   {type: "notifications-ask"}
 //
 // A file's url is an address on this server that the app answers itself,
 // so the bytes come straight from the phone and are then uploaded like

@@ -18,8 +18,9 @@ function keyBytes(base64url) {
 
 // Why notifications cannot be turned on here, or null when they can.
 function obstacle() {
-  // The Android app's WebView has no Web Push, and the app does not have
-  // notifications of its own yet.
+  // The Android app's WebView has no Web Push. The app's notifications
+  // are Android's own, sent over the app's connection to the server, and
+  // the settings page draws their switch from what the Phone hook says.
   if (inApp()) return "app"
   if (!window.isSecureContext) return "insecure"
   if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {

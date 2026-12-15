@@ -194,6 +194,95 @@ defmodule JosephWeb.SettingsPhoneTest do
     assert has?(view, "#phone-state", "could not set the connection up")
   end
 
+  describe "notifications in the app" do
+    # What the Notifications hook says inside the app.
+    defp in_app(view), do: says(view, "push_state", %{"state" => "app"})
+
+    test "they need the phone's connection first", %{conn: conn} do
+      view = open_settings(conn)
+      in_app(view)
+      says(view, "phone_state", %{"state" => "off", "notifications" => true})
+
+      assert has?(view, "#push-state", "this phone's own connection")
+      refute has?(view, "#app-push-enable")
+      refute has?(view, "#app-push-test")
+      # None of the browser's buttons are offered in the app.
+      refute has?(view, "#push-enable")
+    end
+
+    test "they are on once the phone is connected, and can be turned off and on", %{
+      conn: conn,
+      device: device
+    } do
+      {public, _private} = key_pair()
+      {:ok, _key} = Phone.enrol(device, public)
+
+      view = open_settings(conn)
+      in_app(view)
+
+      says(view, "phone_state", %{"state" => "on", "device" => device.id, "notifications" => true})
+
+      assert has?(view, "#push-state", "On.")
+      assert has?(view, "#app-push-test[phx-target]")
+      assert has?(view, "#app-push-disable[phx-target]")
+
+      says(view, "app_push_off")
+      assert Phone.status(device.id).notifications == false
+      assert has?(view, "#push-state", "Off.")
+      assert has?(view, "#app-push-enable", "Turn on notifications")
+      refute has?(view, "#app-push-test")
+
+      # Turning them on asks the app to see that Android allows them.
+      says(view, "app_push_on")
+      assert Phone.status(device.id).notifications == true
+      assert_push_event(view, "phone:ask-notifications", %{})
+      assert has?(view, "#push-state", "On.")
+    end
+
+    test "Android refusing them is said, with a way to ask again", %{conn: conn, device: device} do
+      {public, _private} = key_pair()
+      {:ok, _key} = Phone.enrol(device, public)
+
+      view = open_settings(conn)
+      in_app(view)
+
+      says(view, "phone_state", %{
+        "state" => "on",
+        "device" => device.id,
+        "notifications" => false
+      })
+
+      assert has?(view, "#push-state", "Android does not let Joseph show notifications")
+      assert has?(view, "#app-push-enable", "Ask Android again")
+      refute has?(view, "#app-push-test")
+
+      says(view, "phone_state", %{"state" => "on", "device" => device.id, "notifications" => true})
+
+      assert has?(view, "#push-state", "On.")
+    end
+
+    test "a test is queued for this phone's app and no other", %{conn: conn, device: device} do
+      {public, _private} = key_pair()
+      {:ok, _key} = Phone.enrol(device, public)
+      other = device("Another phone")
+      {other_public, _} = key_pair()
+      {:ok, _} = Phone.enrol(other, other_public)
+
+      view = open_settings(conn)
+      in_app(view)
+
+      says(view, "phone_state", %{"state" => "on", "device" => device.id, "notifications" => true})
+
+      says(view, "push_test")
+      assert has?(view, "#settings-status", "Sent.")
+
+      assert [%{type: "notify", tag: "test", category: "test", url: "/?settings=1"}] =
+               Phone.Outbox.pending(device.id)
+
+      assert Phone.Outbox.pending(other.id) == []
+    end
+  end
+
   test "a closed overlay takes none of it", %{conn: conn, device: device} do
     {:ok, view, _html} = live(conn, ~p"/")
     {public, _private} = key_pair()
