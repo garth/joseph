@@ -142,6 +142,8 @@
     --glass-success:    light-dark(#245f17, #a6e3a1);
     --glass-warning:    light-dark(#7a4a00, #f9e2af);
     --glass-danger:     light-dark(#a00a2c, #f38ba8);
+    /* Text on a fill of --glass-danger (.glass-btn-destructive). */
+    --glass-danger-ink: light-dark(#ffffff, #2b0712);
 
     /* Radii. Nested corners stay concentric when inner = outer - gap. */
     --glass-radius-s: 10px;
@@ -320,6 +322,20 @@
   .glass-btn-danger:hover {
     background-color: color-mix(in oklab, var(--glass-danger) 14%, var(--glass-fill-hover));
   }
+  /* Destructive: a solid fill in the danger colour, for the button that
+     goes ahead with something that cannot be taken back (the confirmation
+     dialog's). The quiet danger button above only colours its words. */
+  .glass-btn-destructive {
+    background-color: var(--glass-danger);
+    color: var(--glass-danger-ink);
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.25),
+      0 4px 14px -6px color-mix(in oklab, var(--glass-danger) 70%, transparent);
+  }
+  .glass-btn-destructive:hover {
+    background-color: color-mix(in oklab, var(--glass-danger) 86%, light-dark(#000000, #ffffff));
+  }
+  .glass-btn-destructive:focus-visible { outline-color: var(--glass-danger); }
 
   /* Quiet: no fill until hovered, for the icon buttons in bars. */
   .glass-btn-quiet {

@@ -421,7 +421,10 @@ defmodule JosephWeb.DashboardLive do
                 type="button"
                 id="new-conversation"
                 phx-click="new_conversation"
-                data-confirm="Reset the conversation? Joseph starts afresh, and this one is kept in History. Tasks carry on."
+                data-confirm="Reset the conversation?"
+                data-confirm-detail="Joseph starts afresh, and this one is kept in History. Tasks carry on."
+                data-confirm-action="Reset"
+                data-confirm-tone="danger"
                 aria-label="Reset conversation"
                 title="Reset conversation"
                 class={["ml-auto", header_button_class()]}

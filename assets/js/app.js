@@ -49,6 +49,7 @@ import {cardFocusTarget} from "./card_focus"
 import {TaskMotion} from "./task_motion"
 import {ReplyLine, followReply} from "./reply"
 import {checkOrigin} from "./origin_check"
+import {installConfirmDialog} from "./confirm_dialog"
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 // An old link to one schedule (/schedules#schedule-<id>) opens it in the
@@ -68,6 +69,11 @@ const liveSocket = new LiveSocket("/live", Socket, {
 topbar.config({barColors: {0: "#8a78ec"}, shadowColor: "rgba(0, 0, 0, .3)"})
 window.addEventListener("phx:page-loading-start", _info => topbar.show(300))
 window.addEventListener("phx:page-loading-stop", _info => topbar.hide())
+
+// A button with data-confirm asks in the app's own dialog, never in the
+// browser's confirm() box (confirm_dialog.js).
+const confirmDialog = document.getElementById("confirm-dialog")
+if (confirmDialog) installConfirmDialog(confirmDialog)
 
 // The quote at the top of a reply goes to the message it answers.
 document.addEventListener("click", followReply)

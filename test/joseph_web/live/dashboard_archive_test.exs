@@ -187,8 +187,12 @@ defmodule JosephWeb.DashboardArchiveTest do
     task = finished("fix-login")
     {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
 
-    assert has_element?(view, "#archive-session[data-confirm*='kept for 7 days']")
-    assert has_element?(view, "#archive-session[data-confirm*='sooner if the disk runs short']")
+    assert has_element?(view, "#archive-session[data-confirm-detail*='kept for 7 days']")
+
+    assert has_element?(
+             view,
+             "#archive-session[data-confirm-detail*='sooner if the disk runs short']"
+           )
   end
 
   test "the session page's archive says what becomes of the files the task has",
@@ -202,8 +206,8 @@ defmodule JosephWeb.DashboardArchiveTest do
     assert scratch.id in Enum.map(Joseph.Workspaces.sweep(expired), & &1.id)
 
     {:ok, view, _html} = live(conn, ~p"/sessions/#{removed.id}")
-    assert has_element?(view, "#archive-session[data-confirm*='removed already']")
-    refute has_element?(view, "#archive-session[data-confirm*='Unarchive it before then']")
+    assert has_element?(view, "#archive-session[data-confirm-detail*='removed already']")
+    refute has_element?(view, "#archive-session[data-confirm-detail*='Unarchive it before then']")
 
     # A named workspace, which is never removed.
     {:ok, named} =
@@ -216,8 +220,8 @@ defmodule JosephWeb.DashboardArchiveTest do
     owner = finished("named", named.id)
 
     {:ok, view, _html} = live(conn, ~p"/sessions/#{owner.id}")
-    assert has_element?(view, "#archive-session[data-confirm*='named workspace stays']")
-    refute has_element?(view, "#archive-session[data-confirm*='removed']")
+    assert has_element?(view, "#archive-session[data-confirm-detail*='named workspace stays']")
+    refute has_element?(view, "#archive-session[data-confirm-detail*='removed']")
   end
 
   test "an archived card says nothing of removal once its area is promoted",

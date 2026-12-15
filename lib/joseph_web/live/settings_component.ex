@@ -362,7 +362,10 @@ defmodule JosephWeb.SettingsComponent do
                 type="submit"
                 name="remove"
                 value="true"
-                data-confirm="Remove the password? Logging in will need a link from the terminal again."
+                data-confirm="Remove the password?"
+                data-confirm-detail="Logging in will need a link from the terminal again."
+                data-confirm-action="Remove password"
+                data-confirm-tone="danger"
               >
                 Remove password
               </.action>
@@ -587,6 +590,9 @@ defmodule JosephWeb.SettingsComponent do
                 phx-target={@myself}
                 phx-value-id={device.id}
                 data-confirm={"Log out #{device.name}?"}
+                data-confirm-detail="That device will have to log in again."
+                data-confirm-action="Log out"
+                data-confirm-tone="danger"
               >
                 Log out
               </.action>

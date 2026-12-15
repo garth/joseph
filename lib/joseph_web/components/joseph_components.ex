@@ -267,6 +267,71 @@ defmodule JosephWeb.JosephComponents do
   end
 
   @doc """
+  The app's own confirmation dialog, which asks in place of the browser's
+  `confirm()` box. The root layout renders it once, outside LiveView, and
+  `assets/js/confirm_dialog.js` opens it for any element with
+  `data-confirm` and fills it in from that element's attributes
+  (`data-confirm-detail`, `data-confirm-action`, `data-confirm-dismiss`,
+  `data-confirm-tone`). It is a native modal dialog, `role="alertdialog"`,
+  of the thickest glass: centred on a wide screen and a sheet from the
+  bottom on a phone (`.confirm-dialog` in app.css). Its words here are
+  only placeholders.
+  """
+  attr :id, :string, default: "confirm-dialog"
+
+  def confirm_dialog(assigns) do
+    ~H"""
+    <%!-- As with the viewers, no class here may set display: a dialog that
+    is not open is hidden by the browser's own rule. --%>
+    <dialog
+      id={@id}
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby={"#{@id}-title"}
+      data-tone="default"
+      class="confirm-dialog glass glass-sheet"
+    >
+      <div class="confirm-dialog-grip" aria-hidden="true"></div>
+      <div class="flex items-start gap-3.5">
+        <span class="confirm-dialog-icon" aria-hidden="true">
+          <.icon name="hero-exclamation-triangle" class="confirm-dialog-icon-danger size-5" />
+          <.icon name="hero-question-mark-circle" class="confirm-dialog-icon-default size-5" />
+        </span>
+        <div class="min-w-0 flex-1 pt-1.5">
+          <h2
+            id={"#{@id}-title"}
+            data-confirm-dialog-title
+            class="text-base font-semibold leading-6 tracking-tight [overflow-wrap:anywhere]"
+          >
+            Are you sure?
+          </h2>
+          <p
+            id={"#{@id}-detail"}
+            data-confirm-dialog-detail
+            hidden
+            class="mt-1.5 text-sm leading-5 text-ink-muted [overflow-wrap:anywhere]"
+          >
+          </p>
+        </div>
+      </div>
+      <div class="confirm-dialog-actions">
+        <button type="button" id={"#{@id}-cancel"} data-confirm-dialog-cancel class="glass-btn">
+          Cancel
+        </button>
+        <button
+          type="button"
+          id={"#{@id}-confirm"}
+          data-confirm-dialog-confirm
+          class="glass-btn glass-btn-primary"
+        >
+          OK
+        </button>
+      </div>
+    </dialog>
+    """
+  end
+
+  @doc """
   A button of glass (`glass-btn` in glass.css). `variant` is `primary`,
   `danger` or `quiet`.
   """

@@ -633,12 +633,43 @@ defmodule JosephWeb.DashboardLiveTest do
     {:ok, view, _html} = live(conn, ~p"/")
     assert render(view) =~ "the word is marmalade"
 
+    # The button asks first, in the app's own dialog (confirm_dialog.js),
+    # as something that cannot be taken back. Its OK sends the click on.
+    assert has_element?(
+             view,
+             ~s(#new-conversation[data-confirm="Reset the conversation?"]) <>
+               ~s([data-confirm-detail*="kept in History"]) <>
+               ~s([data-confirm-action="Reset"][data-confirm-tone="danger"])
+           )
+
     view |> element("#new-conversation") |> render_click()
 
     assert Sessions.coordinator().id != session.id
     assert Sessions.get_session(session.id).status == "cancelled"
     refute render(view) =~ "the word is marmalade"
     assert has_element?(view, "#messages-empty")
+  end
+
+  test "the page carries the app's own confirmation dialog", %{conn: conn} do
+    coordinator()
+    html = conn |> get(~p"/") |> html_response(200) |> LazyHTML.from_document()
+    found = &(LazyHTML.query(html, &1) |> Enum.count())
+
+    # A native modal dialog, outside LiveView's container, named by its
+    # title, with a button that does nothing and one that goes ahead.
+    assert found.(
+             ~s(body > dialog#confirm-dialog[role="alertdialog"][aria-modal="true"]) <>
+               ~s([aria-labelledby="confirm-dialog-title"])
+           ) == 1
+
+    assert found.("#confirm-dialog h2#confirm-dialog-title[data-confirm-dialog-title]") == 1
+
+    assert found.("#confirm-dialog p#confirm-dialog-detail[data-confirm-dialog-detail][hidden]") ==
+             1
+
+    assert found.(~s(#confirm-dialog button#confirm-dialog-cancel[type="button"])) == 1
+    assert found.(~s(#confirm-dialog button#confirm-dialog-confirm[type="button"])) == 1
+    assert found.("[data-phx-main] #confirm-dialog") == 0
   end
 
   test "a permission request can be allowed from the dashboard", %{conn: conn} do
