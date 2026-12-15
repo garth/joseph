@@ -26,8 +26,9 @@ import {hooks as colocatedHooks} from "phoenix-colocated/joseph"
 import topbar from "../vendor/topbar"
 import {AppMenu} from "./app_menu"
 import {MarkdownViewer} from "./markdown_viewer"
-import {ScrollBottom, ScrollTarget, Composer, ImageViewer, LocalTime, Elapsed, NoteAge, Visibility, ZonePicker, TaskSearch, timeZone} from "./hooks"
+import {ScrollBottom, ScrollTarget, Composer, ImageViewer, LocalTime, Elapsed, NoteAge, Visibility, TaskSearch, timeZone} from "./hooks"
 import {TerminalHook} from "./terminal"
+import {scheduleLink} from "./schedule_link"
 import {Activity} from "./activity"
 import {Attach} from "./attachments"
 import {Notifications, PushClaim, registerServiceWorker} from "./notifications"
@@ -40,7 +41,7 @@ import {Dictation} from "./dictation"
 import {UsagePanel} from "./usage_panel"
 import {TopicPicker} from "./topic_picker"
 import {WidgetsArrange, WidgetsPanel, WidgetTime} from "./widgets"
-import {OverlayPanel} from "./overlay"
+import {OverlayBack, OverlayPanel} from "./overlay"
 import {WidgetTabs} from "./widget_tabs"
 import {inApp, watchAndroid} from "./android"
 import {keepAwake} from "./wake_lock"
@@ -51,11 +52,17 @@ import {checkOrigin} from "./origin_check"
 import {installConfirmDialog} from "./confirm_dialog"
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
+// An old link to one schedule (/schedules#schedule-<id>) opens it in the
+// schedules overlay. The address has to say so before the LiveSocket is
+// made, because it reads the address then.
+const scheduleAddress = scheduleLink(window.location.href)
+if (scheduleAddress) window.history.replaceState(window.history.state, "", scheduleAddress)
+
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   // A function, so that the time zone is read again at each connection.
   params: () => ({_csrf_token: csrfToken, time_zone: timeZone()}),
-  hooks: {...colocatedHooks, AppMenu, ScrollBottom, ScrollTarget, Composer, ImageViewer, MarkdownViewer, LocalTime, Elapsed, NoteAge, Visibility, Notifications, PushClaim, Phone, ZonePicker, Activity, TaskSearch, Attach, GlassRefract, Underlay, Dictation, UsagePanel, TopicPicker, WidgetsArrange, WidgetsPanel, OverlayPanel, WidgetTabs, WidgetTime, TaskMotion, ReplyLine, Terminal: TerminalHook},
+  hooks: {...colocatedHooks, AppMenu, ScrollBottom, ScrollTarget, Composer, ImageViewer, MarkdownViewer, LocalTime, Elapsed, NoteAge, Visibility, Notifications, PushClaim, Phone, Activity, TaskSearch, Attach, GlassRefract, Underlay, Dictation, UsagePanel, TopicPicker, WidgetsArrange, WidgetsPanel, OverlayPanel, OverlayBack, WidgetTabs, WidgetTime, TaskMotion, ReplyLine, Terminal: TerminalHook},
 })
 
 // Show progress bar on live navigation and form submits

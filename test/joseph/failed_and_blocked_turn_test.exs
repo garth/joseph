@@ -115,7 +115,8 @@ defmodule Joseph.FailedAndBlockedTurnTest do
       :ok = Sessions.signal(task.id, "turn_failed", nil)
 
       assert [report] = reports(coordinator)
-      assert report["payload"] == %{"error" => nil, "message" => nil, "times" => 1}
+      # A field with nothing in it is left out of the report.
+      assert report["payload"] == %{"times" => 1}
     end
 
     test "of Joseph's shows the user the error", %{coordinator: coordinator} do

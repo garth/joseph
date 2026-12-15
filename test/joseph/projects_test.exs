@@ -92,17 +92,20 @@ defmodule Joseph.ProjectsTest do
       coordinator = coordinator()
       task = task_in("app")
 
-      assert {:ok, %{event: %{payload: %{"projects" => ["app"]}}}} =
+      assert {:ok, %{seq: _}} =
                Tools.call(coordinator, "notify_user", %{
                  "message" => "Done.",
                  "about" => [task.id]
                })
 
-      assert {:ok, %{event: %{payload: %{"projects" => ["site", "app"]}}}} =
+      assert {:ok, %{seq: _}} =
                Tools.call(coordinator, "notify_user", %{
                  "message" => "Both.",
                  "about" => ["site", task.id]
                })
+
+      assert {"Done.", ["app"]} in notified(coordinator)
+      assert {"Both.", ["site", "app"]} in notified(coordinator)
 
       about = Enum.find(Tools.list(coordinator), &(&1.name == "notify_user")).inputSchema
       assert about.properties.about.type == "array"

@@ -45,7 +45,7 @@ A request that would join a session and names settings that session does not hav
 The model and effort in AGENTS.md belong to the harness AGENTS.md names.
 `Joseph.Preferences.policy/0` is the policy with those put in before the ones in AGENTS.md, with `harness_defaults` holding the task choices of every harness, which `Joseph.Tasks` uses for a task in a harness that is not the default, and is what `Joseph.Tasks.delegate/2` and `Joseph.Coordinator` launch from, so the order is the request, the app, AGENTS.md, the harness.
 A saved value the harness no longer takes is passed over.
-Joseph's instructions list the options and defaults (`Joseph.Coordinator.instructions/1`), and standing rules go in the body of AGENTS.md.
+Joseph's instructions list the options and defaults (`Joseph.Coordinator.instructions/1`), and standing rules go in the body of AGENTS.md. The rules for sparing a plan's allowance (session reuse, short messages, `get_usage` pacing, retries, review rounds) are built in, in `economy/0` of `Joseph.Coordinator`, so they reach every install; the starter template does not repeat them.
 Claude Code writes the model and the effort on each reply in its transcript (`message.model`, and `perTurnEffort` or `effort` beside the message), and gives the effort in its `Stop` hook as well.
 The session server asks `in_use/2` at each signal, every five seconds during a turn until both are known and every 30 seconds after that (`config :joseph, :in_use_interval`), and once more when the session closes, because a worker that does its task in one turn completes before `Stop` runs.
 `Joseph.Sessions.backfill_in_use/0` runs at boot and fills in closed sessions whose transcripts are still there.

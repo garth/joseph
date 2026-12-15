@@ -72,27 +72,6 @@ defmodule Joseph.Schedules.Zone do
   """
   def names, do: Enum.filter(@names, &valid?/1)
 
-  @doc """
-  The zones with the offset from UTC each has at `at`, such as
-  `{"America/Toronto", "UTC-05:00"}`, for a list to choose from.
-  """
-  def choices(%DateTime{} = at \\ DateTime.utc_now()) do
-    for name <- names(), do: {name, "UTC" <> offset(local(at, name))}
-  end
-
-  @doc """
-  What a search for a zone is matched against: the name in lower case,
-  with underscores and runs of white space as one space, so that
-  `America/New_York` is found by "new york" as well as "York". The
-  zone picker in the browser (`assets/js/zone_search.js`) does the same.
-  """
-  def search_key(text) when is_binary(text) do
-    text |> String.downcase() |> String.replace(~r/[\s_]+/u, " ") |> String.trim()
-  end
-
-  @doc "Whether the zone `name` matches what someone typed."
-  def matches?(name, query), do: String.contains?(search_key(name), search_key(query))
-
   @doc "The instant `at` as the clock shows it in `zone`."
   def local(%DateTime{} = at, zone), do: DateTime.shift_zone!(at, zone, @database)
 

@@ -39,6 +39,13 @@
         }
       );
 
+      checks = forAllSystems (system: {
+        auto-compact-window = import ./nix/tests/auto-compact-window.nix {
+          inherit nixpkgs;
+          pkgs = import nixpkgs { inherit system; };
+        };
+      });
+
       overlays.default = final: _prev: { joseph = packageFor final; };
 
       nixosModules.default =

@@ -117,6 +117,16 @@ defmodule Joseph.CoordinatorTest do
     assert instructions =~ "Use haiku for README edits."
   end
 
+  test "its instructions carry the rules that spare the plans' allowances" do
+    instructions = Coordinator.instructions()
+
+    assert instructions =~ "only for a direct follow-up"
+    assert instructions =~ "You can see plan usage with get_usage"
+    assert instructions =~ "ahead of an even pace"
+    assert instructions =~ "at most two rounds"
+    refute instructions =~ "cannot see plan usage"
+  end
+
   test "its instructions say what workspace a task gets when it names none" do
     {:ok, session} = Coordinator.ensure_started()
 
@@ -576,8 +586,10 @@ defmodule Joseph.CoordinatorTest do
   test "only Joseph can notify the user, and has no worker tools" do
     {:ok, coordinator} = Coordinator.ensure_started()
 
-    assert {:ok, %{event: %{type: "user_notified", payload: %{"message" => "Done."}}}} =
-             Tools.call(coordinator, "notify_user", %{"message" => "Done."})
+    assert {:ok, %{seq: seq}} = Tools.call(coordinator, "notify_user", %{"message" => "Done."})
+
+    assert %{type: "user_notified", payload: %{"message" => "Done."}} =
+             Enum.find(Sessions.list_events(coordinator.id), &(&1.seq == seq))
 
     names = coordinator |> Tools.list() |> Enum.map(& &1.name)
     assert "notify_user" in names

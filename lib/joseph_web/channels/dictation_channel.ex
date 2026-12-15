@@ -337,10 +337,11 @@ defmodule JosephWeb.DictationChannel do
   def handle_info(:replaced, socket), do: fail(socket, "replaced")
   def handle_info(_message, socket), do: {:noreply, socket}
 
-  defp corrections(%{text: text, changes: changes}) do
+  defp corrections(%{text: text, changes: changes} = result) do
     %{
       text: text,
-      changes: Enum.map(changes, &Map.take(&1, [:from, :to, :at, :by]))
+      changes: Enum.map(changes, &Map.take(&1, [:from, :to, :at, :by])),
+      fallback: result[:fallback]
     }
   end
 

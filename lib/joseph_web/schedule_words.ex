@@ -1,10 +1,10 @@
 defmodule JosephWeb.ScheduleWords do
   @moduledoc """
-  When a schedule fires, in words, for the Schedules page: "Every Monday
+  When a schedule fires, in words, for the schedules overlay: "Every Monday
   at 07:30", "Every 6 hours", "Once on Fri 1 Jan 2027 at 09:00".
 
-  Times are on the 24-hour clock in the schedule's own zone, which the page
-  names beside the words. A cron expression whose shape is not one of
+  Times are on the 24-hour clock in the schedule's own zone, which the overlay
+  names beside the words when it is not the browser's. A cron expression whose shape is not one of
   those described here comes back as it stands: a description is never
   given unless it says exactly when the schedule fires.
 

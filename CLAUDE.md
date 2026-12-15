@@ -88,6 +88,7 @@ These come from the design principles and are easy to break by accident:
 
 - The spec uses British spelling and so do identifiers taken from it: `artefacts`, `list_artefacts`, "licence".
 - Call the agent the user talks to Joseph in everything a person or an agent reads: the web app, the docs, comments, test names, instructions and tool descriptions. Keep `coordinator` in identifiers, and where a text has to mention such an identifier, put it in code formatting.
+- Rarely used settings that would clutter the UI get no form or control: Joseph changes them when the user asks, with a new tool if none fits, and [using.md](docs/using.md#things-you-change-by-asking-joseph) documents the request. The rule is the ninth of the [design principles](docs/design-spec.md#design-principles).
 - Use the spec's names for tools, tables, statuses and config keys exactly as written (for example session statuses `queued`, `starting`, `running`, `waiting_input`, `idle`, `completed`, `failed`, `cancelled`, `archived`).
 
 ## Writing

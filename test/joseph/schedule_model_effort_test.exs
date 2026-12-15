@@ -291,7 +291,7 @@ defmodule Joseph.ScheduleModelEffortTest do
   end
 
   describe "list_schedules" do
-    test "gives each schedule's model and effort, null when not set",
+    test "gives each schedule's model and effort, and leaves them out when not set",
          %{coordinator: coordinator} do
       {:ok, _} =
         create(coordinator, %{"id" => "chosen", "model" => "haiku", "effort" => "medium"})
@@ -301,8 +301,15 @@ defmodule Joseph.ScheduleModelEffortTest do
       assert {:ok, %{schedules: [chosen, plain]}} =
                Tools.call(coordinator, "list_schedules", %{})
 
-      assert %{id: "chosen", model: "haiku", effort: "medium", problem: nil} = chosen
-      assert %{id: "plain", model: nil, effort: nil, problem: nil} = plain
+      assert %{id: "chosen", model: "haiku", effort: "medium"} = chosen
+      assert %{id: "plain"} = plain
+
+      for key <- [:problem, :model, :effort], do: refute(Map.has_key?(plain, key))
+      refute Map.has_key?(chosen, :problem)
+
+      # get_schedule gives every field, null or not.
+      assert {:ok, %{schedule: %{model: nil, effort: nil, problem: nil}}} =
+               Tools.call(coordinator, "get_schedule", %{"id" => "plain"})
     end
   end
 

@@ -72,7 +72,7 @@ defmodule Joseph.MCPTest do
                ~w(start_task list_tasks get_task read_task_log send_to_task cancel_task archive_task
                   notify_user react_to_user list_topics rename_topic move_messages tag_messages
                   promote_workspace list_repos get_phone_location get_usage list_artefacts
-                  create_schedule list_schedules pause_schedule delete_schedule
+                  create_schedule list_schedules get_schedule pause_schedule delete_schedule
                   list_conversations read_conversation search_conversations memory
                   widget_schema create_widget update_widget delete_widget restore_widget
                   set_widget_data append_widget_data remove_widget_data arrange_widgets
@@ -122,9 +122,8 @@ defmodule Joseph.MCPTest do
                call_tool(coordinator, "start_task", %{brief: "Fix ticket X", name: "fix-x"})
 
       assert task["status"] == "running"
-      assert task["parent_id"] == coordinator.id
-
       new_worker = Sessions.get_session(task["id"])
+      assert new_worker.parent_id == coordinator.id
 
       assert %{"result" => %{"isError" => false}} =
                call_tool(new_worker, "complete_task", %{outcome: "Fixed", changes: ["a.ex"]})
@@ -160,7 +159,7 @@ defmodule Joseph.MCPTest do
       )
 
       assert %{"result" => %{"structuredContent" => %{"tasks" => [done]}}} =
-               call_tool(coordinator, "list_tasks", %{status: "completed"})
+               call_tool(coordinator, "list_tasks", %{status: "completed", full: true})
 
       assert done["started_at"] == DateTime.to_iso8601(started)
       assert done["ended_at"] == DateTime.to_iso8601(ended)
@@ -210,6 +209,9 @@ defmodule Joseph.MCPTest do
       assert %{"result" => %{"isError" => false, "structuredContent" => %{"task" => task}}} =
                call_tool(coordinator, "start_task", %{brief: "a", model: "opus", effort: "high"})
 
+      assert %{"result" => %{"structuredContent" => %{"task" => task}}} =
+               call_tool(coordinator, "get_task", %{task_id: task["id"]})
+
       assert %{"harness" => "claude-code", "model" => "opus", "effort" => "high"} = task
       assert %{"model_in_use" => nil, "effort_in_use" => nil} = task
 
@@ -222,7 +224,7 @@ defmodule Joseph.MCPTest do
 
       # A session launched with neither, as every one was before they were recorded.
       assert %{"result" => %{"structuredContent" => %{"tasks" => tasks}}} =
-               call_tool(coordinator, "list_tasks", %{})
+               call_tool(coordinator, "list_tasks", %{full: true})
 
       assert %{"model" => "default", "effort" => "default", "model_in_use" => nil} =
                Enum.find(tasks, &(&1["id"] == worker.id))
@@ -430,13 +432,16 @@ defmodule Joseph.MCPTest do
 
       assert asked["isError"] == false
 
+      assert %{"seq" => asked_seq, "topics" => _} = asked["structuredContent"]
+      asked_event = Enum.find(Sessions.list_events(coordinator.id), &(&1.seq == asked_seq))
+
       assert %{
                "message" => ^question,
                "reactions" => [
                  %{"emoji" => "👍🏽", "label" => "Yes ✅"},
                  %{"emoji" => "👎", "label" => nil}
                ]
-             } = asked["structuredContent"]["event"]["payload"]
+             } = asked_event.payload
 
       assert escaped["structuredContent"]["event"]["payload"]["emoji"] == "🎉"
 

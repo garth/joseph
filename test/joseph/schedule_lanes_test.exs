@@ -346,7 +346,7 @@ defmodule Joseph.ScheduleLanesTest do
       assert {:ok, _} =
                create(coordinator, %{"type" => "repo", "repo" => "app", "lane" => "direct"})
 
-      assert listed(coordinator, "log").problem == nil
+      assert listed(coordinator, "log")[:problem] == nil
       repos("branch")
       assert listed(coordinator, "log").problem =~ "the repository app is in git mode branch"
 
@@ -364,7 +364,7 @@ defmodule Joseph.ScheduleLanesTest do
       # Taking the lane off mends it.
       assert {:ok, _} = Schedules.set("log", "lane", nil)
       assert {:ok, _} = Schedules.set("log", "paused", false)
-      assert listed(coordinator, "log").problem == nil
+      assert listed(coordinator, "log")[:problem] == nil
       Scheduler.run(utc("2027-07-01T14:00:00Z"))
       assert fire_again("2027-07-01T15:00:00Z") == [{"log", "started"}]
       assert [task] = Tasks.list_tasks()

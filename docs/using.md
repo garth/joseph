@@ -233,7 +233,7 @@ Joseph remembers things across conversations: your preferences and corrections, 
 
 Each memory is a Markdown file in the vault: Joseph's own in `coordinator/`, and what it has learnt about a repository in `repos/<name>/`. Each folder has an index, `MEMORY.md`, which goes into the instructions at launch. A repository's memory is given to every task on that repository, whatever its harness, and tasks can read it but not change it. A task can suggest something for it when it finishes, and Joseph decides whether to keep it. Passwords, tokens and keys are refused.
 
-The light bulb in the header (Memory in the menu on a phone, or `/?memory=1`) opens an overlay that lists what Joseph has kept, by type, for itself or for one repository. Choose a memory to open it on the **Memory** page (`/memory`), where you can read it, edit it, delete it, or import a folder of Claude Code's own memories (from `~/.claude/projects/*/memory`). You can also edit the files in the vault directly. Joseph reads them as they are whenever it looks, and the index in its instructions is read again the next time it starts. **Settings** has a switch that turns memory off: Joseph and tasks then neither see nor change it, and the files stay where they are.
+The light bulb in the header (Memory in the menu on a phone, or `/?memory=1`) opens an overlay that lists what Joseph has kept, by type, for itself or for one repository. Choose a memory to read it in the overlay, then **Edit** to change the whole file or **Delete** to remove it and its line in the index. Back, Esc or the arrow beside the title goes back to the list. If you leave an edit without saving, what you typed comes back the next time you edit that memory. The overlay follows changes Joseph makes while it is open. You can also edit the files in the vault directly. Joseph reads them as they are whenever it looks, and the index in its instructions is read again the next time it starts. **Settings** has a switch that turns memory off: Joseph and tasks then neither see nor change it, and the files stay where they are.
 
 Claude Code has an auto memory of its own. While Joseph's memory is on, Joseph's own agent is started with it turned off, so that Joseph has one memory and it is the server's. Workers keep Claude Code's memory as usual, beside the repository's memory from Joseph. Codex's memory feature is off for Joseph's agent. Copilot's memory cannot be turned off for one session; Joseph on Copilot has no tool to write to it, but Copilot may still add what it recalls to Joseph's messages.
 
@@ -320,9 +320,9 @@ versions, run the tests, and open a PR if they pass.
 
 Add, edit or delete a file at any time. The server reads the folder again every five seconds, so there is nothing to restart and nothing to rebuild; schedules are never part of the NixOS configuration. The files may equally arrive through whatever syncs the vault.
 
-A file that cannot be read as a schedule is left out, and the server's log says why, with every problem found in the file (`journalctl -u joseph` on NixOS). The Schedules page lists such files too. The other schedules are not affected, and the file is taken up again once it is mended. Any other key in the front matter counts as a problem, so a misspelt one is caught. Every `.md` file in the folder is taken for a schedule; files of other kinds, and names that begin with a dot, are ignored.
+A file that cannot be read as a schedule is left out, and the server's log says why, with every problem found in the file (`journalctl -u joseph` on NixOS). The schedules overlay lists such files too, with what is wrong in each. The other schedules are not affected, and the file is taken up again once it is mended. Any other key in the front matter counts as a problem, so a misspelt one is caught. Every `.md` file in the folder is taken for a schedule; files of other kinds, and names that begin with a dot, are ignored.
 
-You do not have to write the files yourself. Ask Joseph: "run the dependency check every weekday at 07:30", "remind me at nine tonight to call the vet", "in two hours, look at the build again". Joseph makes the schedule with its `create_schedule` tool and tells you when it will next run. It can also list, pause, resume and delete schedules. The clock in the header (Schedules in the menu on a phone) opens the schedules overlay, which lists them all, with a button to pause or resume each and a link to each one's entry on the Schedules page (`/schedules`), where its time zone and lane are changed. Both say when each one runs in words, such as "Every Monday at 07:30" or "Every 6 hours", with the expression from the file in small type below; one it cannot put in words is shown as the expression.
+You do not have to write the files yourself. Ask Joseph: "run the dependency check every weekday at 07:30", "remind me at nine tonight to call the vet", "in two hours, look at the build again". Joseph makes the schedule with its `create_schedule` tool and tells you when it will next run. It can also list, pause, resume and delete schedules. The clock in the header (Schedules in the menu on a phone) opens the schedules overlay, which lists them all with when each runs in words, such as "Every Monday at 07:30" or "Every 6 hours", its next and last run, and a button to pause or resume it. One it cannot put in words is shown as the expression. Tap a schedule to see everything in its file: the expression, the workspace and lane, the harness, model and effort, how it reports, what happens to a run that overlaps or is missed, any problem, and the whole brief. From there you can pause, resume or delete it; delete asks first. To change anything else, such as when it runs, its zone or its lane, ask Joseph, or edit the file. `/schedules` opens the overlay, and `/?schedules=1&schedule=<id>` opens one schedule.
 
 ### Time zones
 
@@ -337,7 +337,7 @@ When you ask for something at a time on the clock, that time is in your zone:
 - The zone is written into the schedule's file as `tz`, and Joseph tells you the next run as your clock will show it, with the zone.
 - If no browser has reported a zone yet, a schedule that goes by the clock is refused and Joseph asks which zone you mean. Set `JOSEPH_DEFAULT_TIME_ZONE` to an IANA name to give the server a zone for that case.
 
-A schedule keeps the zone it was made in. "21:00" in `America/Toronto` fires at 21:00 in Toronto in winter and in summer, and it still does when you open the app from another country. To move a schedule, change its zone on the Schedules page, edit `tz` in its file, or ask Joseph. The same times on the clock then apply in the new zone.
+A schedule keeps the zone it was made in. "21:00" in `America/Toronto` fires at 21:00 in Toronto in winter and in summer, and it still does when you open the app from another country. To move a schedule, ask Joseph ("move the morning report to Lisbon time") or edit `tz` in its file. The same times on the clock then apply in the new zone.
 
 `every` is a plain interval and counts seconds, so `1d` is 24 hours even on a night when the clocks change. An `at` that ends in `Z`, such as `2026-12-20T14:00:00Z`, is an instant in UTC. Neither has a zone, and "in two hours" is stored as such an instant. A file with no `tz` is in UTC.
 
@@ -346,7 +346,7 @@ On the two days a year when a zone's clocks change:
 - A time that the clocks skip when they go forward (02:30 on a night when 02:00 becomes 03:00) fires once, at the moment of the change.
 - A time that comes twice when the clocks go back (01:30 on a night when 02:00 becomes 01:00) fires once, at the first of the two. A cron expression whose hour is `*` or `*/n` fires in both hours, because it asks for every hour that passes.
 
-The Schedules page shows each next and last run in your browser's zone, like every other time in the web app. It names the schedule's own zone, and when that differs from your browser's it gives the time there as well.
+The schedules overlay shows each next and last run in your browser's zone, like every other time in the web app. When a schedule's own zone differs from your browser's, it names that zone and gives the time there as well.
 
 The zone rules come from the IANA time zone database, built into the server through the `tz` package. It needs no network and does not use the machine's copy of the database. Governments change their rules a few times a year, and a new release of the data arrives when the package is updated: `mix deps.update tz`, then the new `hash` in `nix/package.nix`, then a rebuild.
 
@@ -372,16 +372,29 @@ workspace: { type: repo, repo: notes, lane: direct }
 
 `lane` is `branch` or `direct`, and it means what it does for any task. Leave it out and each run takes the lane the repository's git mode gives a task that names none: the branch lane in a `branch` or `mixed` repository, the direct lane in a `direct` one. So a scheduled task in a `mixed` repository takes the branch lane unless the schedule names `direct`, and a schedule file written before there were lanes keeps its meaning. The direct lane takes no `branch`, and only a `repo` workspace has a lane.
 
-Ask Joseph for the lane in words ("every evening, add the day's notes straight to main"), or write it in the file. To change it later, use the Lane box on the Schedules page, which appears for a schedule in a `mixed` repository and for any schedule that names a lane, edit the file, or ask Joseph, which sends the whole schedule again.
+Ask Joseph for the lane in words ("every evening, add the day's notes straight to main"), or write it in the file. To change it later, ask Joseph, which sends the whole schedule again, or edit the file. The schedules overlay shows each schedule's lane.
 
-The lane is checked against the repository's mode when the schedule is made or changed, with the same refusal a task gets: `direct` in a `branch` repository and `branch` in a `direct` one are refused, and nothing is written. Two things can still leave a schedule with a lane its repository does not allow: a file edited by hand, and a mode changed after the schedule was made. Such a schedule is never moved to the other lane. Each run fails and Joseph tells you the reason, the third failure in a row pauses the schedule, and until then the Schedules page marks it "cannot run" and says why. Take the lane off, change it, or put the repository's mode back. A `lane` that is neither word, or one on a workspace that is not a repository, makes the file one that cannot be read as a schedule, like any other mistake in it.
+The lane is checked against the repository's mode when the schedule is made or changed, with the same refusal a task gets: `direct` in a `branch` repository and `branch` in a `direct` one are refused, and nothing is written. Two things can still leave a schedule with a lane its repository does not allow: a file edited by hand, and a mode changed after the schedule was made. Such a schedule is never moved to the other lane. Each run fails and Joseph tells you the reason, the third failure in a row pauses the schedule, and until then the schedules overlay marks it "cannot run" and says why. Take the lane off, change it, or put the repository's mode back. A `lane` that is neither word, or one on a workspace that is not a repository, makes the file one that cannot be read as a schedule, like any other mistake in it.
 
 Only one session works on a repository's direct lane at a time, so a run can find it taken:
 
-- By the task from the schedule's own last run. `overlap` decides, and `skip`, the default, drops the run. The Schedules page shows `skipped_overlap` as the last outcome.
+- By the task from the schedule's own last run. `overlap` decides, and `skip`, the default, drops the run. The schedules overlay shows `skipped_overlap` as the last outcome.
 - By any other session. The delegation policy decides, as for any busy workspace. With the default `when_busy: queue` the brief goes to the session already there as a message, and that session does the work when its turn ends (`joined`). With `reuse: new` or `when_busy: new-session` the run becomes a session of its own that waits and starts when the lane is free (`queued`). With `when_busy: ask` nothing starts (`skipped_busy`), and Joseph is told which task is in the way and asks you what to do.
 
-In each case the run is in the log and on the Schedules page, and the next run comes at its usual time.
+In each case the run is in the log and in the schedules overlay, and the next run comes at its usual time.
+
+## Things you change by asking Joseph
+
+Some settings are used rarely enough that a form for them would only crowd the pages. They have no control in the web app. Tell Joseph what you want in the conversation and it makes the change with its tools, then says what it did. Where it helps, the app shows the current value without a way to edit it.
+
+| Change | Ask | Joseph uses |
+| --- | --- | --- |
+| Move a schedule to another time zone | "Move the weekly report schedule to London time." The same times on the clock then apply in the new zone, and Joseph tells you the next run in your own zone. See [Time zones](#time-zones). | `create_schedule` |
+| Rename a topic | "Rename the Fitness topic to Health." | `rename_topic` |
+| Merge two topics | "Merge Cooking into Food." Naming a topic that already exists merges the two. | `rename_topic` |
+| Move messages to another topic | "Move the soup messages into Cooking." | `move_messages` |
+
+If you want to change something that is not here, ask anyway. Joseph says if it has no tool for it, and a missing tool is a reason to add one, not a form. The rule behind this is the ninth of the [design principles](design-spec.md#design-principles).
 
 ## The editor
 

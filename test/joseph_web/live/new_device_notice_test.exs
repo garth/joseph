@@ -18,7 +18,7 @@ defmodule JosephWeb.NewDeviceNoticeTest do
 
   test "an open page says how and when, what the browser reported, and where to log it out",
        %{conn: conn} do
-    {:ok, view, _html} = live(conn, ~p"/memory")
+    {:ok, view, _html} = live(conn, ~p"/")
     refute has_element?(view, "#flash-info")
 
     link = Auth.create_login_link()
@@ -35,7 +35,7 @@ defmodule JosephWeb.NewDeviceNoticeTest do
   end
 
   test "a login with the password is told the same way", %{conn: conn} do
-    {:ok, view, _html} = live(conn, ~p"/memory")
+    {:ok, view, _html} = live(conn, ~p"/")
 
     :ok = Auth.set_password("correct horse battery")
     {:ok, _device, _} = Auth.log_in_with_password("correct horse battery", "Firefox on Windows")
@@ -44,7 +44,7 @@ defmodule JosephWeb.NewDeviceNoticeTest do
   end
 
   test "a second login while the first is still shown is added to it", %{conn: conn} do
-    {:ok, view, _html} = live(conn, ~p"/memory")
+    {:ok, view, _html} = live(conn, ~p"/")
 
     {:ok, _, _} = Auth.log_in_with_code(Auth.create_login_link().code, "Chrome on Linux")
     {:ok, _, _} = Auth.log_in_with_code(Auth.create_login_link().code, "Safari on iOS")
@@ -58,15 +58,15 @@ defmodule JosephWeb.NewDeviceNoticeTest do
   test "a page opened after a login it missed shows it, and only once", %{conn: conn} do
     {:ok, _, _} = Auth.log_in_with_code(Auth.create_login_link().code, "Chrome on Linux")
 
-    {:ok, view, _html} = live(conn, ~p"/memory")
+    {:ok, view, _html} = live(conn, ~p"/")
     assert notice(view) =~ "reported as Chrome on Linux"
 
-    {:ok, again, _html} = live(conn, ~p"/memory")
+    {:ok, again, _html} = live(conn, ~p"/")
     refute has_element?(again, "#flash-info")
   end
 
   test "a device's own page says nothing of its own login", %{conn: conn, device: device} do
-    {:ok, view, _html} = live(conn, ~p"/memory")
+    {:ok, view, _html} = live(conn, ~p"/")
 
     send(view.pid, {:device_logged_in, device})
 
@@ -89,7 +89,7 @@ defmodule JosephWeb.NewDeviceNoticeTest do
 
     :ok = Joseph.Push.subscribe(old, subscription)
 
-    {:ok, view, _html} = live(conn, ~p"/memory")
+    {:ok, view, _html} = live(conn, ~p"/")
     render_hook(element(view, "#push-claim"), "push_claim", subscription)
 
     assert %Subscription{device_id: id} =
