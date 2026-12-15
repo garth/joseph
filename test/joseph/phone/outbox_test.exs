@@ -6,7 +6,7 @@ defmodule Joseph.Phone.OutboxTest do
 
   alias Joseph.Auth
   alias Joseph.Phone
-  alias Joseph.Phone.{Notice, Outbox}
+  alias Joseph.Phone.{Key, Notice, Outbox}
 
   # A logged-in device with an app enrolled, which is sent notifications.
   defp phone(name \\ "Joseph app on Android") do
@@ -30,8 +30,27 @@ defmodule Joseph.Phone.OutboxTest do
     }
   end
 
+  defp key(device), do: Repo.get_by!(Key, device_id: device.id)
+
+  # What the app's connection is handed, as the socket takes it.
+  defp take(device, already \\ [], now \\ DateTime.utc_now()),
+    do: Outbox.take(key(device), already, now)
+
+  # Hands everything over and has the app acknowledge it.
+  defp deliver(device) do
+    for %{id: id} <- take(device), do: Outbox.acked(device.id, id)
+  end
+
   defp rows(device),
     do: Repo.all(from n in Notice, where: n.device_id == ^device.id, order_by: n.id)
+
+  defp age(device, seconds) do
+    then = DateTime.add(DateTime.utc_now(), -seconds)
+    Repo.update_all(from(n in Notice, where: n.device_id == ^device.id), set: [inserted_at: then])
+  end
+
+  @hour 60 * 60
+  @day 24 * @hour
 
   describe "notify/2" do
     test "queues for every app that is sent notifications, and tells its connection" do
@@ -83,31 +102,42 @@ defmodule Joseph.Phone.OutboxTest do
 
       assert [%{body: "3 new messages from Joseph."}] = Outbox.pending(device.id)
     end
-
-    test "turning notifications off drops what was waiting" do
-      device = phone()
-      Outbox.notify(message())
-      :ok = Phone.set_notifications(device, false)
-      assert rows(device) == []
-      assert Phone.status(device.id).notifications == false
-
-      assert Phone.set_notifications(device("No app"), true) == {:error, :not_enrolled}
-    end
   end
 
-  describe "delivery" do
+  describe "take/3" do
+    test "hands over what waits and marks it, and leaves out what the connection has sent" do
+      device = phone()
+      Outbox.notify(message("message-s-1"))
+      Outbox.notify(message("message-s-2"))
+
+      assert [%{id: first, tag: "message-s-1"}, %{id: second, tag: "message-s-2"}] = take(device)
+      assert Enum.all?(rows(device), & &1.sent_at)
+
+      # The same connection is not handed them again.
+      assert take(device, [first, second]) == []
+      # Another connection is, since they were not acknowledged.
+      assert [%{id: ^first}, %{id: ^second}] = take(device)
+    end
+
     test "what is acknowledged is not sent again, and its words are dropped" do
       device = phone()
       Outbox.notify(message())
-      [%{id: id}] = Outbox.pending(device.id)
-      Outbox.sent([id])
-
-      # Sent, and not yet acknowledged: it goes again on the next connection.
-      assert [%{id: ^id}] = Outbox.pending(device.id)
+      [%{id: id}] = take(device)
 
       Outbox.acked(device.id, id)
-      assert Outbox.pending(device.id) == []
+      assert take(device) == []
       assert [%Notice{payload: nil, tag: "message-s-1", delivered_at: %DateTime{}}] = rows(device)
+    end
+
+    test "one the app could not show leaves nothing behind" do
+      device = phone()
+      Outbox.notify(message())
+      [%{id: id}] = take(device)
+
+      Outbox.acked(device.id, id, false)
+      assert rows(device) == []
+      # There is nothing on the phone to take back.
+      assert Outbox.withdraw({:category, "message"}) == 0
     end
 
     test "an app acknowledges only its own" do
@@ -122,23 +152,172 @@ defmodule Joseph.Phone.OutboxTest do
       assert [%{id: ^id}] = Outbox.pending(one.id)
     end
 
-    test "one that has waited more than a day is dropped, and what is kept goes after a week" do
+    test "nothing is handed to a connection whose key is no longer the device's" do
       device = phone()
-      Outbox.notify(message("message-s-1"))
-      Outbox.notify(message("message-s-2"))
-      [%{id: first}, %{id: second}] = Outbox.pending(device.id)
-      Outbox.sent([second])
-      Outbox.acked(device.id, second)
+      old = key(device)
+      Outbox.notify(message())
 
-      later = DateTime.add(DateTime.utc_now(), 25 * 60 * 60)
-      assert Outbox.pending(device.id, later) == []
-      # The delivered one is still there for a withdrawal to find.
-      assert [%Notice{id: ^second}] = rows(device)
-      refute Repo.get(Notice, first)
+      # The key is replaced in the database, as it is a moment before the
+      # old connection hears of it.
+      {public, _private} = key_pair()
+      Repo.update_all(from(k in Key, where: k.id == ^old.id), set: [public_key: public])
 
-      much_later = DateTime.add(DateTime.utc_now(), 8 * 24 * 60 * 60)
-      Outbox.pending(device.id, much_later)
+      assert Outbox.take(old, []) == []
+      assert [%Notice{sent_at: nil}] = rows(device)
+      assert [%{tag: "message-s-1"}] = take(device)
+    end
+
+    test "nothing is handed over for a device that has been logged out, only in the database" do
+      device = phone()
+      held = key(device)
+      Outbox.notify(message())
+
+      Repo.update_all(from(d in Auth.Device, where: d.id == ^device.id),
+        set: [revoked_at: DateTime.utc_now()]
+      )
+
+      assert Outbox.take(held, []) == []
+    end
+
+    test "a notification written as they were turned off is not handed over" do
+      device = phone()
+      Outbox.notify(message())
+      # Off, without the clearing that goes with it: what a notification
+      # that slips in beside the turning off looks like.
+      Repo.update_all(from(k in Key, where: k.device_id == ^device.id),
+        set: [notifications: false]
+      )
+
+      assert take(device) == []
+    end
+
+    test "one that has waited more than a day is not sent" do
+      device = phone()
+      Outbox.notify(message())
+      later = DateTime.add(DateTime.utc_now(), 25 * @hour)
+
+      assert take(device, [], later) == []
       assert rows(device) == []
+    end
+  end
+
+  describe "what is kept" do
+    test "a notification that never left goes after a day" do
+      device = phone()
+      Outbox.notify(message())
+      age(device, 23 * @hour)
+      Outbox.prune()
+      assert [%Notice{payload: %{}}] = rows(device)
+
+      age(device, 25 * @hour)
+      Outbox.prune()
+      assert rows(device) == []
+    end
+
+    test "one that left and was never acknowledged keeps its row for a withdrawal, and not its words" do
+      device = phone()
+      Outbox.notify(request())
+      [%{id: id}] = take(device)
+      age(device, 25 * @hour)
+
+      Outbox.prune()
+      assert [%Notice{id: ^id, payload: nil, tag: "permission-s-7"}] = rows(device)
+      # It is not sent again, being a day old.
+      assert take(device) == []
+
+      # It may be on the phone, so deciding the request still clears it.
+      assert Outbox.withdraw({:tag, "permission-s-7"}) == 1
+      assert [%{type: "dismiss", tag: "permission-s-7"}] = take(device)
+    end
+
+    test "everything goes after a week" do
+      device = phone()
+      Outbox.notify(message())
+      deliver(device)
+      Outbox.notify(request())
+      deliver(device)
+      Outbox.withdraw({:tag, "permission-s-7"})
+      assert [_delivered, _dismissal] = rows(device)
+
+      age(device, 6 * @day)
+      Outbox.prune()
+      assert [_, _] = rows(device)
+
+      age(device, 8 * @day)
+      Outbox.prune()
+      assert rows(device) == []
+    end
+
+    test "the next notification deletes what has waited too long, with no app connecting" do
+      lost = phone("A phone that never comes back")
+      Outbox.notify(message("message-s-1", "Words that should not wait for ever."))
+      age(lost, 25 * @hour)
+
+      Outbox.notify(message("message-s-2"))
+      assert [%Notice{tag: "message-s-2"}] = rows(lost)
+    end
+
+    test "logging the device out deletes what waited for its app, words and all" do
+      device = phone()
+      other = phone("Another phone")
+      Outbox.notify(message("message-s-1", "Not for a phone that is gone."))
+      Outbox.notify(request())
+      [%{id: id} | _] = take(device)
+      Outbox.acked(device.id, id)
+
+      Auth.revoke_device(device.id)
+
+      assert rows(device) == []
+      assert length(rows(other)) == 2
+
+      # Nothing is queued for it afterwards, by a notification or a withdrawal.
+      assert Outbox.notify(message("message-s-3")) == 1
+      assert Outbox.withdraw({:category, "message"}) == 0
+      assert rows(device) == []
+    end
+
+    test "rows of a device with no key left are deleted" do
+      device = phone()
+      Outbox.notify(message())
+      Repo.delete_all(from k in Key, where: k.device_id == ^device.id)
+
+      Outbox.prune()
+      assert rows(device) == []
+    end
+
+    test "forgetting the app's key forgets what was queued for it" do
+      device = phone()
+      Outbox.notify(message())
+      Phone.forget(device)
+      assert rows(device) == []
+    end
+  end
+
+  describe "a new key for the device" do
+    test "is not handed what waited for the old one, and keeps the user's choice" do
+      device = phone()
+      :ok = Phone.set_notifications(device, false)
+      :ok = Phone.set_notifications(device, true)
+      Outbox.notify(message("message-s-1", "For the holder of the old key."))
+
+      {public, _private} = key_pair()
+      {:ok, _key} = Phone.enrol(device, public)
+      assert rows(device) == []
+      assert Phone.status(device.id).notifications == true
+
+      # Turned off, they stay off through a new key.
+      :ok = Phone.set_notifications(device, false)
+      {again, _private} = key_pair()
+      {:ok, _key} = Phone.enrol(device, again)
+      assert Phone.status(device.id).notifications == false
+      assert Outbox.notify(message()) == 0
+    end
+
+    test "the same key given again changes nothing" do
+      device = phone()
+      Outbox.notify(message())
+      {:ok, _key} = Phone.enrol(device, key(device).public_key)
+      assert [%Notice{}] = rows(device)
     end
   end
 
@@ -154,18 +333,15 @@ defmodule Joseph.Phone.OutboxTest do
     test "one that left is taken back with a dismissal, which goes once acknowledged" do
       device = phone()
       Outbox.notify(request())
-      [%{id: id}] = Outbox.pending(device.id)
-      Outbox.sent([id])
-      Outbox.acked(device.id, id)
+      deliver(device)
 
       Phoenix.PubSub.subscribe(Joseph.PubSub, Phone.device_topic(device.id))
       assert Outbox.withdraw({:tag, "permission-s-7"}) == 1
       assert_receive {:phone, :outbox}
 
       assert [%{type: "dismiss", tag: "permission-s-7", category: nil, id: dismissal}] =
-               Outbox.pending(device.id)
+               take(device)
 
-      Outbox.sent([dismissal])
       Outbox.acked(device.id, dismissal)
       assert rows(device) == []
 
@@ -176,11 +352,20 @@ defmodule Joseph.Phone.OutboxTest do
     test "one sent and not yet acknowledged may be on the phone, so it is dismissed too" do
       device = phone()
       Outbox.notify(request())
-      [%{id: id}] = Outbox.pending(device.id)
-      Outbox.sent([id])
+      [_sent] = take(device)
 
       assert Outbox.withdraw({:tag, "permission-s-7"}) == 1
-      assert [%{type: "dismiss", tag: "permission-s-7"}] = Outbox.pending(device.id)
+      assert [%{type: "dismiss", tag: "permission-s-7"}] = take(device)
+    end
+
+    test "taken back before it is handed over, it is never handed over" do
+      device = phone()
+      Outbox.notify(request())
+      assert Outbox.withdraw({:tag, "permission-s-7"}) == 0
+
+      # The connection that was about to send it finds nothing: marking
+      # and reading are one step, so it cannot send what is gone.
+      assert take(device) == []
     end
 
     test "a category takes back every one of its kind, and leaves the others" do
@@ -189,11 +374,7 @@ defmodule Joseph.Phone.OutboxTest do
       Outbox.notify(message("message-s-1"))
       Outbox.notify(message("catch-up"))
       Outbox.notify(request())
-
-      for %{id: id} <- Outbox.pending(device.id) do
-        Outbox.sent([id])
-        Outbox.acked(device.id, id)
-      end
+      deliver(device)
 
       # The other phone was never connected: its copies have not left.
       assert Outbox.withdraw({:category, "message"}) == 1
@@ -204,24 +385,89 @@ defmodule Joseph.Phone.OutboxTest do
     end
   end
 
+  describe "turning notifications off" do
+    test "drops what waited and has the app clear what it was sent" do
+      device = phone()
+      Outbox.notify(message("message-s-1"))
+      deliver(device)
+      Outbox.notify(message("message-s-2", "Still waiting."))
+
+      Phoenix.PubSub.subscribe(Joseph.PubSub, Phone.device_topic(device.id))
+      :ok = Phone.set_notifications(device, false)
+      assert_receive {:phone, :outbox}
+      assert Phone.status(device.id).notifications == false
+
+      # One word clears them all, and it is handed over though
+      # notifications are now off.
+      assert [%{type: "dismiss", all: true, id: id}] = take(device)
+      Outbox.acked(device.id, id)
+      assert rows(device) == []
+    end
+
+    test "with nothing sent, there is nothing to clear" do
+      device = phone()
+      Outbox.notify(message())
+      :ok = Phone.set_notifications(device, false)
+      assert rows(device) == []
+
+      assert Phone.set_notifications(device("No app"), true) == {:error, :not_enrolled}
+    end
+  end
+
   describe "Joseph.Push" do
     test "notify/2 counts the apps with the browsers, and withdraw/1 reaches the apps" do
       device = phone()
 
       assert Joseph.Push.notify(message(), seen_in: ["dashboard"]) == 1
-      [%{id: id}] = Outbox.pending(device.id)
-      Outbox.sent([id])
-      Outbox.acked(device.id, id)
+      deliver(device)
 
       assert Joseph.Push.withdraw({:category, "message"}) == 1
       assert [%{type: "dismiss"}] = Outbox.pending(device.id)
     end
-  end
 
-  test "forgetting the app's key forgets what was queued for it" do
-    device = phone()
-    Outbox.notify(message())
-    Phone.forget(device)
-    assert rows(device) == []
+    test "a browser's push that raises or is refused does not cost the app its notification" do
+      device = phone()
+      browser = device("A browser")
+
+      # A subscription whose key cannot be read makes the browsers' part
+      # raise.
+      Repo.insert!(%Joseph.Push.Subscription{
+        device_id: browser.id,
+        endpoint: "https://push.example/send/broken",
+        p256dh: "not base64url!",
+        auth: "nor this"
+      })
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert Joseph.Push.notify(message()) == 1
+        end)
+
+      assert log =~ "Push not sent"
+      assert [%{type: "notify", tag: "message-s-1"}] = Outbox.pending(device.id)
+    end
+
+    test "the app's notification is written before the browsers' push services are waited for" do
+      device = phone()
+      browser = device("A browser")
+      {p256dh, _} = :crypto.generate_key(:ecdh, :prime256v1)
+      test = self()
+
+      Repo.insert!(%Joseph.Push.Subscription{
+        device_id: browser.id,
+        endpoint: "https://push.example/send/slow",
+        p256dh: Base.url_encode64(p256dh, padding: false),
+        auth: Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
+      })
+
+      # The push service answers only once it has seen what the app has.
+      Req.Test.stub(Joseph.Push, fn conn ->
+        send(test, {:waiting_at_push, Outbox.pending(device.id)})
+        Plug.Conn.send_resp(conn, 201, "")
+      end)
+
+      assert Joseph.Push.notify(message()) == 2
+      assert_receive {:waiting_at_push, [%{type: "notify", tag: "message-s-1"}]}
+    end
   end
 end

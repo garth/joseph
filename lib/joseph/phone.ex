@@ -74,6 +74,8 @@ defmodule Joseph.Phone do
          true <- on_curve?(point) || {:error, :invalid_key},
          true <- Auth.active_device?(device_id) || {:error, :revoked},
          false <- taken?(device_id, Base.encode64(@spki_prefix <> point)) do
+      before = Repo.one(from k in Key, where: k.device_id == ^device_id, select: k.public_key)
+
       key =
         Repo.insert!(
           %Key{
@@ -81,19 +83,17 @@ defmodule Joseph.Phone do
             public_key: Base.encode64(@spki_prefix <> point),
             app_version: version(app_version)
           },
+          # Whether the app is sent notifications is the user's choice and
+          # stays as it was.
           on_conflict:
-            {:replace,
-             [
-               :public_key,
-               :app_version,
-               :notifications,
-               :connected_at,
-               :disconnected_at,
-               :updated_at
-             ]},
+            {:replace, [:public_key, :app_version, :connected_at, :disconnected_at, :updated_at]},
           conflict_target: :device_id,
           returning: true
         )
+
+      # What waited was for the holder of the key before, if there was
+      # one, and is not handed to another.
+      unless before == key.public_key, do: Joseph.Phone.Outbox.clear(device_id)
 
       changed(device_id, :key_changed)
       {:ok, key}
@@ -125,8 +125,9 @@ defmodule Joseph.Phone do
 
   @doc """
   Turns notifications to the app on `device` on or off
-  (`Joseph.Phone.Outbox`). Off also drops what was queued for it.
-  Returns `:ok`, or `{:error, :not_enrolled}` when the device has no app.
+  (`Joseph.Phone.Outbox`). Off also drops what was queued for it and has
+  the app clear what it was sent. Returns `:ok`, or
+  `{:error, :not_enrolled}` when the device has no app.
   """
   def set_notifications(%Device{id: device_id}, on?) when is_boolean(on?) do
     case Repo.update_all(from(k in Key, where: k.device_id == ^device_id),
@@ -136,7 +137,7 @@ defmodule Joseph.Phone do
         {:error, :not_enrolled}
 
       _ ->
-        unless on?, do: Joseph.Phone.Outbox.clear(device_id)
+        unless on?, do: Joseph.Phone.Outbox.silence(device_id)
         changed(device_id)
         :ok
     end

@@ -64,8 +64,8 @@ object Protocol {
             val url: String,
         ) : Message
 
-        /** Clears the notification with [tag], or every one of [category]. */
-        data class Dismiss(val id: Long, val tag: String?, val category: String?) : Message
+        /** Clears the notification with [tag], every one of [category], or with [all] every one there is. */
+        data class Dismiss(val id: Long, val tag: String?, val category: String?, val all: Boolean = false) : Message
 
         /** Anything this version does not know, which is passed over. */
         data object Other : Message
@@ -104,7 +104,12 @@ object Protocol {
                 val id = message.optLong("id", -1)
                 val tag = text(message, "tag")
                 val category = text(message, "category")
-                if (id < 0 || (tag == null && category == null)) Message.Other else Message.Dismiss(id, tag, category)
+                val all = message.opt("all") == true
+                if (id < 0 || (tag == null && category == null && !all)) {
+                    Message.Other
+                } else {
+                    Message.Dismiss(id, tag, category, all)
+                }
             }
             else -> Message.Other
         }
@@ -114,8 +119,16 @@ object Protocol {
     private fun text(message: JSONObject, name: String): String? =
         (message.opt(name) as? String)?.ifEmpty { null }
 
-    /** Says the app has the notification or dismissal numbered [id]. */
-    fun ack(id: Long): String = JSONObject().put("type", "ack").put("id", id).toString()
+    /**
+     * Says the app has the notification or dismissal numbered [id]. With
+     * [shown] false it could not show the notification, as when Android
+     * does not let it, and the server then keeps nothing for it.
+     */
+    fun ack(id: Long, shown: Boolean = true): String {
+        val message = JSONObject().put("type", "ack").put("id", id)
+        if (!shown) message.put("shown", false)
+        return message.toString()
+    }
 
     /**
      * The answer to a challenge: the app's [publicKey], as it was

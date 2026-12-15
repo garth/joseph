@@ -642,6 +642,66 @@ defmodule JosephWeb.AppSocketTest do
       assert [%{id: ^mine}] = Outbox.pending(device.id)
     end
 
+    test "a connection whose key has just been replaced is handed nothing meant for the new one",
+         %{port: port, phone: device, pair: pair} do
+      import Ecto.Query
+
+      client = join(port, pair)
+      {%{"type" => "ready"}, client} = message(client)
+
+      # The key is replaced in the database, and the old connection has
+      # not heard of it yet: the moment between the two.
+      {public, _private} = key_pair()
+
+      Joseph.Repo.update_all(from(k in Phone.Key, where: k.device_id == ^device.id),
+        set: [public_key: public]
+      )
+
+      assert Outbox.notify(note()) == 1
+      client = say(client, {:ping, "x"})
+      assert {{:pong, "x"}, _client} = frame(client)
+      assert [%{type: "notify"}] = Outbox.pending(device.id)
+      assert [%Phone.Notice{sent_at: nil}] = Joseph.Repo.all(Phone.Notice)
+    end
+
+    test "one the app says it could not show leaves nothing to take back", %{
+      port: port,
+      phone: device,
+      pair: pair
+    } do
+      client = join(port, pair)
+      {%{"type" => "ready"}, client} = message(client)
+
+      Outbox.notify(note())
+      {%{"type" => "notify", "id" => id}, client} = message(client)
+      client = tell(client, %{type: "ack", id: id, shown: false})
+      client = say(client, {:ping, "x"})
+      assert {{:pong, "x"}, _client} = frame(client)
+
+      assert Joseph.Repo.all(Phone.Notice) == []
+      assert Outbox.withdraw({:category, "message"}) == 0
+    end
+
+    test "turning notifications off has the app clear what it was sent", %{
+      port: port,
+      phone: device,
+      pair: pair
+    } do
+      client = join(port, pair)
+      {%{"type" => "ready"}, client} = message(client)
+
+      Outbox.notify(note())
+      {%{"type" => "notify", "id" => id}, client} = message(client)
+      client = tell(client, %{type: "ack", id: id})
+
+      :ok = Phone.set_notifications(device, false)
+      assert {%{"type" => "dismiss", "id" => dismissal, "all" => true}, client} = message(client)
+      client = tell(client, %{type: "ack", id: dismissal})
+      client = say(client, {:ping, "x"})
+      assert {{:pong, "x"}, _client} = frame(client)
+      assert Joseph.Repo.all(Phone.Notice) == []
+    end
+
     test "an app whose notifications are off is sent none", %{
       port: port,
       phone: device,

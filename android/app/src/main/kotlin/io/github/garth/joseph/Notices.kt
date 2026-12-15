@@ -21,6 +21,7 @@ import android.content.Intent
  */
 class Notices(private val context: Context) {
     private val manager = context.getSystemService(NotificationManager::class.java)
+    private val preferences = context.applicationContext.getSharedPreferences(STORE, Context.MODE_PRIVATE)
 
     /** Makes the categories. Safe to call again: Android keeps what the user has changed. */
     fun prepare() {
@@ -37,12 +38,44 @@ class Notices(private val context: Context) {
     /** Whether Android lets the app show notifications at all. */
     fun allowed(): Boolean = manager.areNotificationsEnabled()
 
-    fun show(notice: Protocol.Message.Notify) {
+    /**
+     * Shows [notice], and answers whether it did. It does not when
+     * Android does not let the app show notifications, or when the app
+     * has shown this number before: the server sends one again when it
+     * missed the acknowledgement, and the user may have swiped the first
+     * away since.
+     */
+    fun show(notice: Protocol.Message.Notify): Shown {
+        if (!allowed()) return Shown.NOT_ALLOWED
+        val recent = Recent(preferences.getString(RECENT, null))
+        if (notice.id in recent) return Shown.BEFORE
+        post(notice)
+        recent.add(notice.id)
+        preferences.edit().putString(RECENT, recent.toString()).apply()
+        return Shown.NOW
+    }
+
+    /** What became of a notification the server sent. */
+    enum class Shown {
+        NOW,
+
+        /** It was shown when the server sent it the first time. */
+        BEFORE,
+
+        /** Android does not let the app show notifications. */
+        NOT_ALLOWED,
+    }
+
+    private fun post(notice: Protocol.Message.Notify) {
+        // Android takes two of these for the same when only their extras
+        // differ, and would then open one notification's page for
+        // another. The identifier tells them apart.
         val open = PendingIntent.getActivity(
             context,
-            notice.tag.hashCode(),
+            0,
             Intent(context, MainActivity::class.java)
                 .setAction(ACTION_OPEN)
+                .setIdentifier(notice.tag)
                 .putExtra(EXTRA_PAGE, notice.url)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
@@ -55,6 +88,9 @@ class Notices(private val context: Context) {
             .setStyle(Notification.BigTextStyle().bigText(notice.body))
             .setContentIntent(open)
             .setAutoCancel(true)
+            // One that takes the place of another with its tag, the
+            // catch-up for one, does not sound again.
+            .setOnlyAlertOnce(true)
             .setShowWhen(true)
             .setCategory(Notification.CATEGORY_MESSAGE)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
@@ -64,8 +100,9 @@ class Notices(private val context: Context) {
         manager.notify(notice.tag, ID, notification)
     }
 
-    /** Clears the notification with the tag, or every one of the category. */
+    /** Clears the notification with the tag, every one of the category, or all of them. */
     fun dismiss(dismissal: Protocol.Message.Dismiss) {
+        if (dismissal.all) clear()
         dismissal.tag?.let { manager.cancel(it, ID) }
         dismissal.category?.let { category ->
             manager.activeNotifications
@@ -84,6 +121,8 @@ class Notices(private val context: Context) {
         const val ACTION_OPEN = "io.github.garth.joseph.OPEN"
         const val EXTRA_PAGE = "page"
 
+        private const val STORE = "notices"
+        private const val RECENT = "recent"
         private const val MESSAGES = "messages"
         private const val DECISIONS = "decisions"
         private const val CATEGORY_PERMISSION = "permission"

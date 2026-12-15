@@ -22,8 +22,14 @@ defmodule Joseph.Push.Notifier do
   A notification that no longer matters is taken back where that can be
   done (`Joseph.Push.withdraw/1`, which reaches the Android apps and not
   browsers): one for a permission request when the request is decided or
-  expires, and those for Joseph's messages, the catch-up among them, when
-  a page in use shows the conversation on any device.
+  expires, those for Joseph's messages, the catch-up among them, when a
+  page in use shows the conversation on any device, and a catch-up that
+  was only about requests once the last of them is decided.
+
+  What goes to the apps, and what is taken back from them, is written to
+  their outbox by this process itself, one after another, so a
+  withdrawal never comes before the notification it is for. Only the
+  browsers' part, which waits on push services, runs in a task.
 
   A notification passes through the push service of the user's browser
   and shows on a locked screen, so its text is masked as an agent's copy
@@ -53,10 +59,13 @@ defmodule Joseph.Push.Notifier do
   @doc """
   Starts the notifier. `opts[:deliver]` is the function that sends a
   notification, given the notification and the views it can be seen in;
-  by default it calls `Joseph.Push.notify/2` in a task. `opts[:withdraw]`
-  is the function that takes notifications back, given `{:tag, tag}` or
-  `{:category, category}`; by default it calls `Joseph.Push.withdraw/1`
-  in a task. `opts[:name]` names the process.
+  by default it queues it for the apps (`Joseph.Push.to_apps/2`) and
+  sends it to the browsers in a task (`Joseph.Push.to_browsers/2`).
+  `opts[:withdraw]` is the function that takes notifications back, given
+  `{:tag, tag}` or `{:category, category}`; by default it is
+  `Joseph.Push.withdraw/1`. `opts[:prune_every]` is how often what the
+  apps' outbox has kept long enough is deleted, an hour unless given, and
+  `nil` for never. `opts[:name]` names the process.
   """
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -67,12 +76,20 @@ defmodule Joseph.Push.Notifier do
     Sessions.subscribe_all()
     Phoenix.PubSub.subscribe(Joseph.PubSub, Presence.topic())
 
+    prune_every = Keyword.get(opts, :prune_every, :timer.hours(1))
+    if prune_every, do: Process.send_after(self(), :prune, prune_every)
+
     {:ok,
      %{
-       deliver: Keyword.get(opts, :deliver, &send_later/2),
-       withdraw: Keyword.get(opts, :withdraw, &withdraw_later/1),
+       deliver: Keyword.get(opts, :deliver, &deliver/2),
+       withdraw: Keyword.get(opts, :withdraw, &Push.withdraw/1),
+       prune_every: prune_every,
        held: [],
        timer: nil,
+       # The requests a catch-up that was only about requests stood for,
+       # while any of them is still open. Its notification is taken back
+       # when the last is decided.
+       catch_up: nil,
        # Whether a notification for a message may still be showing
        # somewhere. Nothing remembers across a restart, so it starts as
        # yes, and the first look at the conversation clears whatever is.
@@ -86,11 +103,13 @@ defmodule Joseph.Push.Notifier do
   def handle_info({:session_event, %{type: type} = event}, state)
       when type in ["permission_answered", "permission_expired"] do
     case get(event, "request") do
-      seq when is_integer(seq) -> state.withdraw.({:tag, permission_tag(event.session_id, seq)})
-      _ -> :ok
-    end
+      seq when is_integer(seq) ->
+        state.withdraw.({:tag, permission_tag(event.session_id, seq)})
+        {:noreply, decided(state, {event.session_id, seq})}
 
-    {:noreply, state}
+      _ ->
+        {:noreply, state}
+    end
   end
 
   def handle_info({:session_event, event}, state) do
@@ -106,6 +125,20 @@ defmodule Joseph.Push.Notifier do
 
   # The last page in use may have run out of its idle window.
   def handle_info(:review, state), do: {:noreply, review(%{state | timer: nil})}
+
+  # What the apps' outbox has kept long enough goes, whether or not
+  # anything else is happening.
+  def handle_info(:prune, state) do
+    Process.send_after(self(), :prune, state.prune_every)
+
+    try do
+      Joseph.Phone.Outbox.prune()
+    rescue
+      error -> Logger.warning("The apps' outbox was not pruned: #{Exception.message(error)}")
+    end
+
+    {:noreply, state}
+  end
 
   def handle_info(_message, state), do: {:noreply, state}
 
@@ -130,6 +163,21 @@ defmodule Joseph.Push.Notifier do
 
   defp sent(state, %{category: "message"}), do: %{state | showing: true}
   defp sent(state, _notification), do: state
+
+  # One of the requests a catch-up stood for has been decided. With the
+  # last of them, the catch-up says nothing true any more.
+  defp decided(%{catch_up: nil} = state, _request), do: state
+
+  defp decided(state, request) do
+    left = MapSet.delete(state.catch_up, request)
+
+    if MapSet.size(left) == 0 do
+      state.withdraw.({:tag, "catch-up"})
+      %{state | catch_up: nil}
+    else
+      %{state | catch_up: left}
+    end
+  end
 
   defp decide(item, state) do
     case Presence.activity() do
@@ -161,12 +209,28 @@ defmodule Joseph.Push.Notifier do
 
             {notification, seen_in} ->
               state.deliver.(notification, seen_in)
-              sent(state, notification)
+              state |> sent(notification) |> standing_for(notification, state.held)
           end
 
         %{state | held: []}
     end
   end
+
+  # A catch-up that is only about requests is remembered with the
+  # requests it stands for. Any other notification with the tag takes
+  # its place, and with it the memory.
+  defp standing_for(state, %{tag: "catch-up", category: "permission"}, held) do
+    requests =
+      for %{event: %{type: "permission_requested"} = event} = item <- held,
+          still_relevant?(item),
+          into: MapSet.new(),
+          do: {event.session_id, event.seq}
+
+    %{state | catch_up: requests}
+  end
+
+  defp standing_for(state, %{tag: "catch-up"}, _held), do: %{state | catch_up: nil}
+  defp standing_for(state, _notification, _held), do: state
 
   defp seen?(%{event: %{type: "user_notified"}} = item, views),
     do: Enum.any?(seen_in(item.event), &(&1 in views))
@@ -213,9 +277,10 @@ defmodule Joseph.Push.Notifier do
            body: Enum.join(parts, ", and ") <> ".",
            url: "/",
            tag: "catch-up",
-           # It opens the conversation, so reading the conversation
-           # takes it back.
-           category: "message"
+           # With a message in it, reading the conversation takes it
+           # back. One that is only about requests stays until they are
+           # decided, as a request's own notification does.
+           category: if(messages > 0, do: "message", else: "permission")
          }, ["dashboard"]}
     end
   end
@@ -276,16 +341,16 @@ defmodule Joseph.Push.Notifier do
   defp masked(text) when is_binary(text), do: Secrets.masked(text, timeout: @mask_timeout)
   defp masked(_other), do: "a tool"
 
-  # Sending waits on the push service, so it happens away from this
-  # process.
-  defp send_later(notification, seen_in) do
-    Task.Supervisor.start_child(Joseph.Push.TaskSupervisor, fn ->
-      Push.notify(notification, seen_in: seen_in)
-    end)
-  end
+  # The apps' part is a row in their outbox, written here and now, so
+  # that what this process does next, a withdrawal among it, comes after
+  # it. The browsers' part waits on push services, so it happens away
+  # from this process.
+  defp deliver(notification, seen_in) do
+    Push.to_apps(notification, seen_in: seen_in)
 
-  defp withdraw_later(target) do
-    Task.Supervisor.start_child(Joseph.Push.TaskSupervisor, fn -> Push.withdraw(target) end)
+    Task.Supervisor.start_child(Joseph.Push.TaskSupervisor, fn ->
+      Push.to_browsers(notification, seen_in: seen_in)
+    end)
   end
 
   @doc """

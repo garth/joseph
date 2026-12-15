@@ -198,15 +198,23 @@ class ConnectionService : Service() {
                         Connection.set(Connection.State.CONNECTED)
                     }
                 }
-                // The server sends one again until it is acknowledged, so
-                // the answer follows the showing.
-                is Protocol.Message.Notify -> {
-                    notices.show(message)
-                    webSocket.send(Protocol.ack(message.id))
+                // Only the websocket in use is listened to: one that has
+                // been given up may still be handed a message, and what it
+                // says could be out of date. The server sends a
+                // notification again until it is acknowledged, so the
+                // answer follows the showing, and says when Android did
+                // not let the app show it.
+                is Protocol.Message.Notify -> main.post {
+                    if (number == generation) {
+                        val shown = notices.show(message) != Notices.Shown.NOT_ALLOWED
+                        webSocket.send(Protocol.ack(message.id, shown))
+                    }
                 }
-                is Protocol.Message.Dismiss -> {
-                    notices.dismiss(message)
-                    webSocket.send(Protocol.ack(message.id))
+                is Protocol.Message.Dismiss -> main.post {
+                    if (number == generation) {
+                        notices.dismiss(message)
+                        webSocket.send(Protocol.ack(message.id))
+                    }
                 }
                 Protocol.Message.Other -> Unit
             }

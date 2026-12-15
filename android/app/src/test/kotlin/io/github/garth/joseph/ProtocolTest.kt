@@ -77,7 +77,12 @@ class ProtocolTest {
             Protocol.Message.Dismiss(14, null, "message"),
             Protocol.read("""{"type":"dismiss","id":14,"tag":null,"category":"message"}"""),
         )
+        assertEquals(
+            Protocol.Message.Dismiss(15, null, null, all = true),
+            Protocol.read("""{"type":"dismiss","id":15,"all":true}"""),
+        )
         assertEquals(Protocol.Message.Other, Protocol.read("""{"type":"dismiss","id":15}"""))
+        assertEquals(Protocol.Message.Other, Protocol.read("""{"type":"dismiss","id":15,"all":"yes"}"""))
         assertEquals(Protocol.Message.Other, Protocol.read("""{"type":"dismiss","tag":"a"}"""))
     }
 
@@ -86,6 +91,12 @@ class ProtocolTest {
         val ack = JSONObject(Protocol.ack(12))
         assertEquals("ack", ack.getString("type"))
         assertEquals(12, ack.getLong("id"))
+        assertTrue(!ack.has("shown"))
+
+        // One the app could not show says so.
+        val hidden = JSONObject(Protocol.ack(13, shown = false))
+        assertEquals(13, hidden.getLong("id"))
+        assertEquals(false, hidden.getBoolean("shown"))
     }
 
     @Test

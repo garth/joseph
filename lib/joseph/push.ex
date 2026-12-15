@@ -78,10 +78,43 @@ defmodule Joseph.Push do
   through a push service (`Joseph.Phone.Outbox`), with `:category`
   saying what kind it is.
 
+  The apps come first and the two do not depend on each other: a push
+  service that is slow or refuses, or a browser's subscription that
+  cannot be read, costs the apps nothing, and the other way round.
+
   Returns how many were accepted, by a push service or for an app.
   """
   def notify(notification, opts \\ []) do
-    web_push(notification, opts) + Joseph.Phone.Outbox.notify(notification, opts)
+    apps = to_apps(notification, opts)
+    apps + to_browsers(notification, opts)
+  end
+
+  @doc """
+  The Android apps' part of `notify/2`: writes the notification to their
+  outbox, which is quick and waits on nothing outside the server.
+  Returns how many apps it was queued for, 0 when it could not be
+  written, which is logged.
+  """
+  def to_apps(notification, opts \\ []) do
+    Joseph.Phone.Outbox.notify(notification, opts)
+  rescue
+    error ->
+      Logger.warning("Notification not queued for the apps: #{Exception.message(error)}")
+      0
+  end
+
+  @doc """
+  The browsers' part of `notify/2`: sends the notification to each
+  subscription's push service, one after another, each with a time
+  limit. Returns how many were accepted, 0 when it failed before any
+  was, which is logged.
+  """
+  def to_browsers(notification, opts \\ []) do
+    web_push(notification, opts)
+  rescue
+    error ->
+      Logger.warning("Push not sent: #{Exception.message(error)}")
+      0
   end
 
   @doc """
@@ -92,7 +125,13 @@ defmodule Joseph.Push do
   (`clearShown` in `assets/js/notifications.js`): Web Push has no way
   to remove one without showing another.
   """
-  def withdraw(target), do: Joseph.Phone.Outbox.withdraw(target)
+  def withdraw(target) do
+    Joseph.Phone.Outbox.withdraw(target)
+  rescue
+    error ->
+      Logger.warning("Notification not taken back: #{Exception.message(error)}")
+      0
+  end
 
   defp web_push(notification, opts) do
     payload = notification |> Map.take([:title, :body, :url, :tag]) |> Jason.encode!()

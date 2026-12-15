@@ -30,13 +30,17 @@ defmodule JosephWeb.AppSocket do
                        "title": "...", "body": "...", "url": "/..."}
       server -> app   {"type": "dismiss", "id": 13, "tag": "..."}
                       or {"type": "dismiss", "id": 14, "category": "message"}
+                      or {"type": "dismiss", "id": 15, "all": true}
       app -> server   {"type": "ack", "id": 12}
+                      or {"type": "ack", "id": 12, "shown": false}
 
   `notify` is a notification to show, which a later one with the same tag
   replaces, and whose `url` is the page a press opens. `dismiss` clears
-  the one with a tag, or all of a category. The app acknowledges each by
-  its number. One that is not acknowledged is sent again on the next
-  connection, so the app may be given a notification twice.
+  the one with a tag, all of a category, or all there are. The app
+  acknowledges each by its number, with `shown: false` when Android does
+  not let it show a notification, so that the server keeps nothing for
+  it. One that is not acknowledged is sent again on the next connection,
+  so the app may be given a number twice, and shows it once.
 
   After `ready` the server sends a websocket ping every `ping` seconds.
   The phone's processor sleeps between them and an arriving packet wakes
@@ -146,9 +150,12 @@ defmodule JosephWeb.AppSocket do
 
   def handle_in({data, opcode: :text}, %{phase: :ready} = state) do
     case Jason.decode(data) do
-      {:ok, %{"type" => "ack", "id" => id}} when is_integer(id) ->
-        # Only what this connection sent can be acknowledged on it.
-        if MapSet.member?(state.sent, id), do: Outbox.acked(state.key.device_id, id)
+      {:ok, %{"type" => "ack", "id" => id} = ack} when is_integer(id) ->
+        # Only what this connection sent can be acknowledged on it. An
+        # app that could not show a notification says so.
+        if MapSet.member?(state.sent, id),
+          do: Outbox.acked(state.key.device_id, id, ack["shown"] != false)
+
         {:ok, %{state | sent: MapSet.delete(state.sent, id)}}
 
       # A message of a kind this version does not know is passed over.
@@ -257,17 +264,13 @@ defmodule JosephWeb.AppSocket do
 
   def terminate(_reason, _state), do: :ok
 
-  # What the outbox holds that this connection has not sent yet, as
-  # frames.
+  # What the outbox hands this connection that it has not sent yet, as
+  # frames. The outbox gives nothing to a connection whose key is no
+  # longer its device's, so one that has not yet heard that its key was
+  # replaced gets nothing meant for the new one.
   defp outbox(state) do
-    fresh =
-      state.key.device_id
-      |> Outbox.pending()
-      |> Enum.reject(&MapSet.member?(state.sent, &1.id))
-
-    ids = Enum.map(fresh, & &1.id)
-    if ids != [], do: Outbox.sent(ids)
-    {Enum.map(fresh, &text/1), %{state | sent: Enum.into(ids, state.sent)}}
+    fresh = Outbox.take(state.key, state.sent)
+    {Enum.map(fresh, &text/1), %{state | sent: Enum.into(fresh, state.sent, & &1.id)}}
   end
 
   # `Joseph.Phone.current?/1`, or what a test puts in its place to play
