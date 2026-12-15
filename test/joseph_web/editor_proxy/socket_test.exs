@@ -140,7 +140,9 @@ defmodule JosephWeb.EditorProxy.SocketTest do
     [device] = Enum.filter(Joseph.Auth.list_devices(), &(&1.name == "Browser"))
     capture_log(fn -> Joseph.Auth.revoke_device(device.id) end)
 
-    assert {{:close, 1008, _reason}, _client} = frame(client)
+    # The editor is shut before the device is revoked, so that is the
+    # first thing its websocket hears.
+    assert {{:close, 1012, _reason}, _client} = frame(client)
     assert open(port, "/vscode/oss-dev", [@origin, cookie]) == {:refused, 401}
   end
 
@@ -166,7 +168,7 @@ defmodule JosephWeb.EditorProxy.SocketTest do
     capture_log(fn -> Joseph.Auth.revoke_device(gone.id) end)
     assert File.exists?(file)
 
-    assert {{:close, 1008, _reason}, _client} = frame(theirs)
+    assert {{:close, 1012, _reason}, _client} = frame(theirs)
     assert {{:close, 1012, _reason}, _client} = frame(mine)
 
     # The old editor is still there, and nobody is let back in to it.
@@ -302,6 +304,19 @@ defmodule JosephWeb.EditorProxy.SocketTest do
       # began, and that is held to as well.
       assert open(port, "/vscode/oss-dev", [@origin, cookie, {"sec-fetch-site", "cross-site"}]) ==
                {:refused, 403}
+
+      # Said twice, it once read as not said at all, which a websocket
+      # may do. No browser says it twice, so nothing is passed for it.
+      for said <- [
+            [{"sec-fetch-site", "cross-site"}, {"sec-fetch-site", "same-origin"}],
+            [{"sec-fetch-site", "same-origin"}, {"sec-fetch-site", "cross-site"}],
+            [{"sec-fetch-site", "same-origin"}, {"sec-fetch-site", "same-origin"}],
+            [{"sec-fetch-site", "same-origin, cross-site"}],
+            [{"sec-fetch-site", "cross-site, same-origin"}]
+          ] do
+        assert open(port, "/vscode/oss-dev", [@origin, cookie | said]) == {:refused, 403},
+               inspect(said)
+      end
     end)
 
     assert {:ok, _client} =

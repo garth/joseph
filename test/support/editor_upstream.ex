@@ -6,8 +6,10 @@ defmodule Joseph.EditorUpstream do
   `Joseph.EditorUpstream.Echo`.
 
   A few paths answer otherwise, to try the proxy's handling of answers:
-  `/vscode/set-cookie`, `/vscode/big`, `/vscode/no-content` and
-  `/vscode/cut`. An answer has the type its path's ending names (`.html`,
+  `/vscode/set-cookie`, `/vscode/big`, `/vscode/no-content`,
+  `/vscode/cut`, and `/vscode/held-first` and `/vscode/held-midway`,
+  during which a device is logged out (the editor is held shut) before
+  the answer begins or half way through it. An answer has the type its path's ending names (`.html`,
   `.svg`, `.js`), as the editor's have, and a file under `static` says it
   may be cached by anyone, as the editor's package files do.
   """
@@ -133,6 +135,20 @@ defmodule Joseph.EditorUpstream do
         conn = send_chunked(conn, 200)
         {:ok, _conn} = chunk(conn, "half")
         exit(:shutdown)
+
+      # The editor is shut, as at a logout, before any of the answer.
+      conn.request_path == "/vscode/held-first" ->
+        Joseph.Editor.Guard.restart()
+        send_resp(conn, 200, "what the logged-out device asked for")
+
+      # And between two pieces of it, once the first has gone through.
+      conn.request_path == "/vscode/held-midway" ->
+        conn = send_chunked(conn, 200)
+        {:ok, conn} = chunk(conn, "before")
+        Process.sleep(100)
+        Joseph.Editor.Guard.restart()
+        {:ok, conn} = chunk(conn, "after")
+        conn
 
       true ->
         conn
