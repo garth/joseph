@@ -301,7 +301,6 @@ defmodule JosephWeb.SettingsLive do
               id="phone-disconnect"
               variant="danger"
               phx-click="phone_disconnect"
-              data-confirm="Disconnect this phone? The app will stop running in the background."
             >
               Disconnect
             </.action>
@@ -710,13 +709,16 @@ defmodule JosephWeb.SettingsLive do
     device = socket.assigns.current_device
 
     case Phone.enrol(device, public_key, params["app"]) do
-      {:ok, _key} ->
+      {:ok, key} ->
+        # The app is told which key was taken, so that it starts with
+        # that key and no other it may have made since. The device it is
+        # for, the app learns from the server when it connects.
         {:noreply,
          socket
          |> assign(:phone_app, "on")
-         |> assign(:phone_device, device.id)
+         |> assign(:phone_device, nil)
          |> load()
-         |> push_event("phone:enrolled", %{device: device.id})}
+         |> push_event("phone:enrolled", %{public_key: key.public_key})}
 
       {:error, _reason} ->
         {:noreply, assign(socket, :phone_app, "failed")}
@@ -726,15 +728,20 @@ defmodule JosephWeb.SettingsLive do
   def handle_event("phone_enrol", _params, socket),
     do: {:noreply, assign(socket, :phone_app, "failed")}
 
+  # The app asks the user itself before it disconnects, and says when it
+  # has (`phone_forget`): nothing is forgotten here on the button alone.
   def handle_event("phone_disconnect", _params, socket) do
+    {:noreply, push_event(socket, "phone:disconnect", %{})}
+  end
+
+  def handle_event("phone_forget", _params, socket) do
     Phone.forget(socket.assigns.current_device)
 
     {:noreply,
      socket
      |> assign(:phone_app, "off")
      |> assign(:phone_device, nil)
-     |> load()
-     |> push_event("phone:disconnect", %{})}
+     |> load()}
   end
 
   def handle_event("revoke", %{"id" => id}, socket) do
@@ -980,12 +987,15 @@ defmodule JosephWeb.SettingsLive do
   defp capitalise(<<first::utf8, rest::binary>>), do: String.upcase(<<first::utf8>>) <> rest
 
   # What the page says of the app's connection, from what the app says
-  # (`app`, and the device it enrolled its key for) and what the server
+  # (`app`, and the device the server told it its key is for) and what the server
   # holds for this device (`status`). The two can differ: after a new
   # login the app still has the key of the device it was before.
   defp phone_view("failed", _app_device, _device, _status), do: :failed
   defp phone_view("off", _app_device, _device, _status), do: :off
   defp phone_view("on", _app_device, _device, nil), do: :stale
+  # Until the app has connected once, it does not know its device.
+  defp phone_view("on", nil, _device, %{connected: true}), do: :connected
+  defp phone_view("on", nil, _device, _status), do: :waiting
   defp phone_view("on", id, %{id: id}, %{connected: true}), do: :connected
   defp phone_view("on", id, %{id: id}, _status), do: :waiting
   defp phone_view("on", _app_device, _device, _status), do: :stale

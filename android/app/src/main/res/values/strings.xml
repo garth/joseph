@@ -15,5 +15,9 @@
     <string name="connection_connected">Connected to Joseph</string>
     <string name="connection_connecting">Connecting to Joseph</string>
     <string name="connection_lost">Not connected to Joseph since %1$s</string>
+    <string name="connection_replace">This phone is already connected to Joseph. Connect it again, with a new key?</string>
+    <string name="connection_replace_yes">Connect again</string>
+    <string name="connection_stop">Disconnect this phone? The app will stop running in the background.</string>
+    <string name="connection_stop_yes">Disconnect</string>
     <string name="connection_purpose">Keeps one connection to the user\'s own Joseph server open, to deliver its notifications and answer its requests while the app is closed</string>
 </resources>

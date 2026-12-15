@@ -2,6 +2,7 @@ package io.github.garth.joseph
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Intent
@@ -119,6 +120,12 @@ class MainActivity : ComponentActivity() {
         makeKey()
     }
 
+    /** Set from a request to connect until its key has been made, so that a second request waits. */
+    private var connecting = false
+
+    /** The public key the app last gave a page to enrol, in Base64, until the server has taken it. */
+    private var offered: String? = null
+
     private val connectionChanged: () -> Unit = { runOnUiThread { tellConnection() } }
 
     private val back = object : OnBackPressedCallback(false) {
@@ -200,6 +207,13 @@ class MainActivity : ComponentActivity() {
         web.saveState(outState)
     }
 
+    // Android may have refused to start the connection while the app was
+    // in the background. Coming back to the app starts it.
+    override fun onStart() {
+        super.onStart()
+        ConnectionService.start(this)
+    }
+
     override fun onPause() {
         super.onPause()
         // The login is a cookie, and it is written out before the app can be stopped.
@@ -252,9 +266,12 @@ class MainActivity : ComponentActivity() {
     // hold on the microphone) and wants to hear when it ends, "viewers"
     // when a viewer opens over it or the last one closes,
     // "back-unhandled" when it was asked to close a viewer and none was
-    // open by then, and from the settings page "connection-state",
-    // "connect", "enrolled" and "disconnect" for the app's own connection
-    // (assets/js/phone.js has what each means).
+    // open by then, and for the app's own connection "connection-state",
+    // "connect", "enrolled" and "disconnect" (assets/js/phone.js has what
+    // each means). Those four are meant to come from the settings page,
+    // but any page of the server's origin can send them, the editor's
+    // among them, so none of them is acted on alone where it would cost
+    // the user their connection.
     private fun heard(data: String?, reply: JavaScriptReplyProxy) {
         val message = try {
             JSONObject(data ?: return)
@@ -285,20 +302,21 @@ class MainActivity : ComponentActivity() {
                 page = reply
                 connect()
             }
-            "enrolled" -> enrolled(message.optString("device"))
+            "enrolled" -> enrolled(message.optString("public_key"))
             "disconnect" -> disconnect()
         }
     }
 
     // What the settings page shows of the connection: whether the app
-    // holds an enrolled key and for which device, how the connection
-    // stands, and whether Android lets the app show notifications.
+    // holds an enrolled key, the device the server said it is for, how
+    // the connection stands, and whether Android lets the app show
+    // notifications.
     private fun tellConnection() {
         val enrolled = identity.enrolled
         val message = JSONObject()
             .put("type", "connection")
             .put("enrolled", enrolled)
-            .put("device", if (enrolled) identity.device else JSONObject.NULL)
+            .put("device", (if (enrolled) identity.device else null) ?: JSONObject.NULL)
             .put("state", Connection.state.word)
             .put("notifications", notificationsAllowed())
         page?.postMessage(message.toString())
@@ -307,10 +325,24 @@ class MainActivity : ComponentActivity() {
     private fun notificationsAllowed(): Boolean =
         checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
-    // The user pressed "Connect this phone". Android is asked first to let
-    // the app show notifications, the service's own among them, and then
-    // the key is made.
+    // A page asked for the phone to be connected. Any page of the server
+    // can ask, not only the settings page with the user's finger on the
+    // button, so where a connection would be lost by it the app asks the
+    // user itself. One request is dealt with at a time.
     private fun connect() {
+        if (connecting) return
+        if (identity.enrolled) {
+            ask(R.string.connection_replace, R.string.connection_replace_yes) { allowThenMakeKey() }
+        } else {
+            allowThenMakeKey()
+        }
+    }
+
+    // Android is asked first to let the app show notifications, the
+    // service's own among them, and then the key is made.
+    private fun allowThenMakeKey() {
+        if (connecting) return
+        connecting = true
         if (notificationsAllowed()) makeKey() else askingForNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
@@ -320,31 +352,37 @@ class MainActivity : ComponentActivity() {
     // take a moment, so it is asked away from the main thread.
     private fun makeKey() {
         ConnectionService.stop(this)
+        offered = null
         Thread {
-            val message = try {
-                val key = identity.create()
-                JSONObject()
-                    .put("type", "app-key")
-                    .put("public_key", Base64.getEncoder().encodeToString(key))
-                    .put("app", BuildConfig.VERSION_NAME)
+            val key = try {
+                Base64.getEncoder().encodeToString(identity.create())
             } catch (_: Exception) {
-                JSONObject().put("type", "connection-failed")
+                null
             }
-            runOnUiThread { page?.postMessage(message.toString()) }
+            runOnUiThread {
+                connecting = false
+                offered = key
+                val message = if (key != null) {
+                    JSONObject().put("type", "app-key").put("public_key", key).put("app", BuildConfig.VERSION_NAME)
+                } else {
+                    JSONObject().put("type", "connection-failed")
+                }
+                page?.postMessage(message.toString())
+            }
         }.start()
     }
 
-    // The server has the key, as this device's: the app connects, and
-    // asks once not to be put to sleep with the apps Android saves
-    // battery on, so that the connection lasts while the phone is idle.
-    private fun enrolled(device: String) {
-        if (device.isEmpty()) return
-        identity.enrol(device)
-        if (!identity.enrolled) {
-            identity.forget()
-            tellConnection()
-            return
-        }
+    // The server has taken a key. The app starts with it only if it is
+    // the key the app offered last and still holds, so that a page cannot
+    // start it with another, and an answer about an earlier key is
+    // dropped. It then asks, once, not to be put to sleep with the apps
+    // Android saves battery on, so that the connection lasts while the
+    // phone is idle.
+    private fun enrolled(key: String) {
+        val held = identity.publicKey()?.let { Base64.getEncoder().encodeToString(it) }
+        if (key.isEmpty() || key != offered || key != held) return
+        offered = null
+        identity.enrol()
         ConnectionService.start(this)
         tellConnection()
         askToStayAwake()
@@ -352,7 +390,10 @@ class MainActivity : ComponentActivity() {
 
     @SuppressLint("BatteryLife")
     private fun askToStayAwake() {
+        val preferences = getPreferences(MODE_PRIVATE)
+        if (preferences.getBoolean(ASKED_TO_STAY_AWAKE, false)) return
         if (getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)) return
+        preferences.edit().putBoolean(ASKED_TO_STAY_AWAKE, true).apply()
         try {
             startActivity(
                 Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
@@ -362,11 +403,30 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // The user pressed "Disconnect": the service stops and the key goes.
+    // A page asked for the phone to be disconnected. The app asks the
+    // user itself, since any page of the server can send this, and only
+    // then stops the service and removes the key. The page is told, so
+    // that the server forgets its half too.
     private fun disconnect() {
-        ConnectionService.stop(this)
-        identity.forget()
-        tellConnection()
+        if (!identity.enrolled) {
+            tellConnection()
+            return
+        }
+        ask(R.string.connection_stop, R.string.connection_stop_yes) {
+            ConnectionService.stop(this)
+            identity.forget()
+            tellConnection()
+            page?.postMessage(JSONObject().put("type", "disconnected").toString())
+        }
+    }
+
+    // A question of the app's own, which no page can answer for the user.
+    private fun ask(question: Int, yes: Int, then: () -> Unit) {
+        AlertDialog.Builder(this)
+            .setMessage(question)
+            .setPositiveButton(yes) { _, _ -> then() }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     // Back closes the viewer open over the page first: the page closes the
@@ -656,5 +716,8 @@ class MainActivity : ComponentActivity() {
 
     private companion object {
         const val CAPTURES = "captures"
+
+        /** In the activity's own preferences: the battery question has been put once. */
+        const val ASKED_TO_STAY_AWAKE = "asked-to-stay-awake"
     }
 }

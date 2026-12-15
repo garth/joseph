@@ -37,8 +37,9 @@
 //   page -> app   {type: "connect"}
 //   app -> page   {type: "app-key", public_key, app}
 //                 or {type: "connection-failed"}
-//   page -> app   {type: "enrolled", device}
+//   page -> app   {type: "enrolled", public_key}
 //   page -> app   {type: "disconnect"}
+//   app -> page   {type: "disconnected"}
 //
 // A file's url is an address on this server that the app answers itself,
 // so the bytes come straight from the phone and are then uploaded like

@@ -17,5 +17,8 @@ defmodule Joseph.Repo.Migrations.CreateAppKeys do
     end
 
     create unique_index(:app_keys, [:device_id])
+    # The app says which key is its own when it connects, and the device
+    # is looked up from the key.
+    create unique_index(:app_keys, [:public_key])
   end
 end

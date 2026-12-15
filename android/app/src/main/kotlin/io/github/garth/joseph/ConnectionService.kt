@@ -36,7 +36,9 @@ import java.util.concurrent.TimeUnit
  * key replaced: the app forgets the key and the service stops. Anything
  * else is a network that went or a server that restarted, and the
  * service tries again, at once when Android says a network has come and
- * otherwise after [Backoff]'s waits.
+ * otherwise after [Backoff]'s waits. When Android moves the phone to
+ * another network while the connection looks open, the service opens a
+ * new one, since the old one may lead nowhere.
  *
  * Staying connected costs the phone no timer of its own. The server
  * sends the keep-alive pings, and an arriving packet wakes a sleeping
@@ -69,15 +71,29 @@ class ConnectionService : Service() {
 
     private val retry = Runnable { connect() }
 
+    /** The network Android last said the phone uses, to tell a change from a repeat. */
+    private var network: Network? = null
+
     private val networks = object : ConnectivityManager.NetworkCallback() {
-        // A network has come, or another has taken over: a wait that was
-        // under way is cut short.
-        override fun onAvailable(network: Network) {
+        // A network has come, or another has taken over. A wait that was
+        // under way is cut short. A connection that looks open was made
+        // over the network before, and may be going nowhere now, so it is
+        // replaced. The first call only says which network there is.
+        override fun onAvailable(available: Network) {
             main.post {
-                if (Connection.state == Connection.State.WAITING) {
-                    backoff.reset()
-                    main.removeCallbacks(retry)
-                    connect()
+                val changed = network != null && network != available
+                network = available
+                when (Connection.state) {
+                    Connection.State.WAITING -> {
+                        backoff.reset()
+                        main.removeCallbacks(retry)
+                        connect()
+                    }
+                    Connection.State.CONNECTED, Connection.State.CONNECTING -> if (changed) {
+                        backoff.reset()
+                        connect()
+                    }
+                    Connection.State.OFF -> Unit
                 }
             }
         }
@@ -134,11 +150,12 @@ class ConnectionService : Service() {
     }
 
     private fun connect() {
-        val device = identity.device
-        if (device == null) {
+        if (!identity.enrolled) {
             stopSelf()
             return
         }
+        // Whatever the websocket before this one says from now on is ignored.
+        socket?.cancel()
         val number = ++generation
         Connection.set(Connection.State.CONNECTING)
         // No Origin header is sent: the server refuses a request that has
@@ -147,26 +164,31 @@ class ConnectionService : Service() {
             .url(Protocol.address(server.origin))
             .header("User-Agent", "JosephAndroid/${BuildConfig.VERSION_NAME}")
             .build()
-        socket = client.newWebSocket(request, Listener(number, device))
+        socket = client.newWebSocket(request, Listener(number))
     }
 
     // Called on OkHttp's own threads.
-    private inner class Listener(private val number: Int, private val device: String) : WebSocketListener() {
+    private inner class Listener(private val number: Int) : WebSocketListener() {
         override fun onMessage(webSocket: WebSocket, text: String) {
             when (val message = Protocol.read(text)) {
                 is Protocol.Message.Challenge -> {
-                    val signature = identity.sign(Protocol.signed(device, message.nonce))
-                    if (signature == null) {
-                        // The key has gone, which ends it, or the Keystore
-                        // would not sign this once, which does not.
+                    val key = identity.publicKey()
+                    val signature = key?.let { identity.sign(Protocol.signed(server.origin, message.nonce)) }
+                    if (key == null || signature == null) {
+                        // Only a key the Keystore says it does not have ends
+                        // it. A Keystore that would not answer or sign this
+                        // once is tried again.
+                        val gone = identity.held() == Identity.Held.NO
                         webSocket.close(1000, null)
-                        main.post { ended(number, if (identity.enrolled) null else Protocol.REFUSED) }
+                        main.post { ended(number, if (gone) Protocol.REFUSED else null) }
                     } else {
-                        webSocket.send(Protocol.auth(device, signature, BuildConfig.VERSION_NAME))
+                        webSocket.send(Protocol.auth(key, server.origin, signature, BuildConfig.VERSION_NAME))
                     }
                 }
-                Protocol.Message.Ready -> main.post {
+                is Protocol.Message.Ready -> main.post {
                     if (number == generation) {
+                        // The device is what the server says the key is for.
+                        identity.device = message.device
                         backoff.reset()
                         Connection.set(Connection.State.CONNECTED)
                     }
@@ -175,8 +197,11 @@ class ConnectionService : Service() {
             }
         }
 
+        // The server's reason is acted on as soon as it is heard, since
+        // the close may never finish.
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
             webSocket.close(1000, null)
+            main.post { ended(number, code) }
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
@@ -191,9 +216,11 @@ class ConnectionService : Service() {
     }
 
     // The websocket numbered [number] has ended, with the server's close
-    // code if it gave one.
+    // code if it gave one. A websocket can say so more than once, on
+    // closing, closed and failure, and only the first is acted on.
     private fun ended(number: Int, code: Int?) {
         if (number != generation) return
+        generation++
         socket = null
         when (Protocol.after(code)) {
             Protocol.After.FORGET -> {
@@ -257,10 +284,26 @@ class ConnectionService : Service() {
          */
         private const val PING_SECONDS = 90L
 
-        /** Starts the service if the app is enrolled. Does nothing otherwise. */
-        fun start(context: Context) {
-            if (!Identity(context).enrolled) return
-            context.startForegroundService(Intent(context, ConnectionService::class.java))
+        /**
+         * Starts the service if the app is enrolled, and says whether it
+         * is started. Android refuses a start from the background in some
+         * states, such as an app whose battery use is restricted. The
+         * connection then waits for the app to be opened, which calls
+         * this again.
+         */
+        fun start(context: Context): Boolean {
+            if (!Identity(context).enrolled) return false
+            return try {
+                context.startForegroundService(Intent(context, ConnectionService::class.java))
+                true
+            } catch (_: IllegalStateException) {
+                // ForegroundServiceStartNotAllowedException is one of these.
+                Log.i(TAG, "Android did not let the connection start in the background")
+                false
+            } catch (_: SecurityException) {
+                Log.i(TAG, "Android did not let the connection start")
+                false
+            }
         }
 
         fun stop(context: Context) {

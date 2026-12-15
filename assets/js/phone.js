@@ -11,7 +11,9 @@
 //   page -> app   {type: "connection-state"}   asked when the section is drawn
 //   app -> page   {type: "connection", enrolled, device, state, notifications}
 //                                               whether the app holds a key, the
-//                                               device it was enrolled for, how
+//                                               device the server says the key
+//                                               is for (null until the app has
+//                                               connected once), how
 //                                               its connection stands, and
 //                                               whether Android lets it show
 //                                               notifications; sent again when
@@ -21,10 +23,21 @@
 //                                               a new key's public half, in
 //                                               Base64, and the app's version;
 //                                               or {type: "connection-failed"}
-//   page -> app   {type: "enrolled", device}    the server has the key, for
-//                                               this device: the app connects
-//   page -> app   {type: "disconnect"}          the user pressed Disconnect:
-//                                               the app stops and forgets its key
+//   page -> app   {type: "enrolled", public_key}
+//                                               the server has this key: the app
+//                                               connects, if it is the key it
+//                                               made last and it was waiting to
+//                                               hear
+//   page -> app   {type: "disconnect"}          the user pressed Disconnect: the
+//                                               app asks them itself, and only
+//                                               then stops and forgets its key
+//   app -> page   {type: "disconnected"}        it has, and the server can
+//                                               forget the key too
+//
+// The app does not take a page's word alone for anything that costs the
+// user their connection: it asks before it disconnects or replaces a key,
+// and it starts with a key only when it was waiting to hear about that
+// key. Any page of the server's origin can send these messages.
 
 import {hasApp, onApp, tellApp} from "./android.js"
 
@@ -59,10 +72,11 @@ export const Phone = {
         tell(key ? "phone_enrol" : "phone_state", key || {state: "failed"})
       }),
       onApp("connection-failed", () => tell("phone_state", {state: "failed"})),
+      onApp("disconnected", () => tell("phone_forget", {})),
     ]
 
     this.handleEvent("phone:connect", () => tellApp({type: "connect"}))
-    this.handleEvent("phone:enrolled", ({device}) => tellApp({type: "enrolled", device}))
+    this.handleEvent("phone:enrolled", ({public_key}) => tellApp({type: "enrolled", public_key}))
     this.handleEvent("phone:disconnect", () => tellApp({type: "disconnect"}))
 
     tellApp({type: "connection-state"})

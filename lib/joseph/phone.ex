@@ -13,10 +13,20 @@ defmodule Joseph.Phone do
   anyone in.
 
   To connect (`JosephWeb.AppSocket`) the app is sent a random challenge
-  and signs it. `authenticate/3` checks the signature against the key
-  enrolled for the device the app names, and refuses a device that has
-  been revoked. So the server stores nothing that lets anyone connect, a
-  copy of the database included, and no secret crosses the connection.
+  and signs it. `authenticate/4` finds the key the app says is its own
+  among the enrolled ones, checks the signature against it, and refuses
+  a device that has been revoked. The device is the one the key was
+  enrolled for: the app does not name it. So the server stores nothing
+  that lets anyone connect, a copy of the database included, and no
+  secret crosses the connection.
+
+  The key shows that the same holder is back, and nothing about what
+  kind of holder it is: any logged-in page can enrol a key, made by the
+  app or by a script. A logged-in page can already do everything in the
+  web app, so that is no new power, but it means what arrives over the
+  connection is to be read as a logged-in page's word and checked like
+  it, never trusted as the phone's (see "What the server takes from the
+  connection" in `docs/android-phone-plan.md`).
 
   Revoking the device (`Joseph.Auth.revoke_device/1`) ends the app's
   connection as it ends the device's pages, and the key goes with the
@@ -54,14 +64,16 @@ defmodule Joseph.Phone do
   key it had. The key is a P-256 public key as X.509
   SubjectPublicKeyInfo, in Base64, which is how Android gives one.
 
-  Returns `{:ok, key}`, `{:error, :invalid_key}` for anything else, or
+  Returns `{:ok, key}`, `{:error, :invalid_key}` for anything else,
+  `{:error, :key_in_use}` for a key another device has, or
   `{:error, :revoked}` for a device that has been logged out. A
   connection open with the earlier key is closed.
   """
   def enrol(%Device{id: device_id}, public_key, app_version \\ nil) do
     with {:ok, point} <- point(public_key),
          true <- on_curve?(point) || {:error, :invalid_key},
-         true <- Auth.active_device?(device_id) || {:error, :revoked} do
+         true <- Auth.active_device?(device_id) || {:error, :revoked},
+         false <- taken?(device_id, Base.encode64(@spki_prefix <> point)) do
       key =
         Repo.insert!(
           %Key{
@@ -77,7 +89,19 @@ defmodule Joseph.Phone do
 
       changed(device_id, :key_changed)
       {:ok, key}
+    else
+      true -> {:error, :key_in_use}
+      error -> error
     end
+  rescue
+    # Another device took the key between the look and the insert.
+    Ecto.ConstraintError -> {:error, :key_in_use}
+  end
+
+  # A key is one device's. An app makes a new one each time it is
+  # connected, so the same key coming from another device is not the app.
+  defp taken?(device_id, public_key) do
+    Repo.exists?(from k in Key, where: k.public_key == ^public_key and k.device_id != ^device_id)
   end
 
   @doc "Removes the key of the app on `device`, and closes its connection."
@@ -118,27 +142,38 @@ defmodule Joseph.Phone do
     do: @nonce_bytes |> :crypto.strong_rand_bytes() |> Base.url_encode64(padding: false)
 
   @doc """
-  The bytes an app signs to answer `nonce` as the device `device_id`. The
-  app in `android/` builds the same (`Protocol.signed`).
+  The bytes an app signs to answer `nonce` at the server it reaches at
+  `origin`. The app in `android/` builds the same (`Protocol.signed`).
+  The origin is in them so that an answer given to one server is no
+  answer at another.
   """
-  def signed(device_id, nonce), do: Enum.join([@domain, device_id, nonce], "\n")
+  def signed(origin, nonce), do: Enum.join([@domain, origin, nonce], "\n")
 
   @doc """
-  Checks an app's answer to a challenge: `signature` is an ECDSA
-  signature with SHA-256 over `signed/2`, DER-encoded and in Base64, made
-  with the key enrolled for `device_id`.
+  Checks an app's answer to a challenge. The app says which key is its
+  own (`public_key`, as it was enrolled) and the address it reaches the
+  server at (`origin`), and `signature` is an ECDSA signature with
+  SHA-256 over `signed/2`, DER-encoded and in Base64, made with that key.
 
-  Returns `{:ok, key}`; `{:error, :refused}` when the device is unknown
-  or revoked, has no key, or the signature is not that key's; or
+  The app names no device: the device is the one the key was enrolled
+  for, which only the server knows. So nothing a page tells the app can
+  make it answer as another device.
+
+  Returns `{:ok, key}`; `{:error, :refused}` when the origin is not one
+  of the server's (`JosephWeb.Origins`), the key is not enrolled, its
+  device is revoked, or the signature is not the key's; or
   `{:error, :unavailable}` when the key could not be read, which says
   nothing about the app, so it should try again.
   """
-  def authenticate(device_id, nonce, signature)
-      when is_binary(device_id) and is_binary(nonce) and is_binary(signature) do
-    with {:ok, device_id} <- Ecto.UUID.cast(device_id),
+  def authenticate(public_key, origin, nonce, signature)
+      when is_binary(public_key) and is_binary(origin) and is_binary(nonce) and
+             is_binary(signature) do
+    with true <- JosephWeb.Origins.allowed?(origin),
          {:ok, signature} <- Base.decode64(signature),
-         {:ok, %Key{} = key} <- fetch(device_id),
-         true <- valid?(key, signed(device_id, nonce), signature) do
+         # However the app wrote its key, it is looked up as it is stored.
+         {:ok, point} <- point(public_key),
+         {:ok, %Key{} = key} <- fetch_by_key(Base.encode64(@spki_prefix <> point)),
+         true <- valid?(key, signed(origin, nonce), signature) do
       {:ok, key}
     else
       {:error, :unavailable} -> {:error, :unavailable}
@@ -146,17 +181,17 @@ defmodule Joseph.Phone do
     end
   end
 
-  def authenticate(_device_id, _nonce, _signature), do: {:error, :refused}
+  def authenticate(_public_key, _origin, _nonce, _signature), do: {:error, :refused}
 
-  # The key of a device that can still log in, `{:ok, nil}` when there
-  # is none.
-  defp fetch(device_id) do
+  # The enrolled key that is `public_key`, of a device that can still log
+  # in. `{:ok, nil}` when there is none.
+  defp fetch_by_key(public_key) do
     {:ok,
      Repo.one(
        from k in Key,
          join: d in Device,
          on: d.id == k.device_id,
-         where: k.device_id == ^device_id and is_nil(d.revoked_at)
+         where: k.public_key == ^public_key and is_nil(d.revoked_at)
      )}
   rescue
     _ -> {:error, :unavailable}
@@ -174,38 +209,43 @@ defmodule Joseph.Phone do
 
   @doc """
   Whether `key` is still the key of its device, and the device can still
-  log in. An open connection asks this again from time to time.
+  log in: `true`, `false`, or `:unknown` when it could not be read. An
+  open connection asks this when it is told the key has changed, and
+  again from time to time, and does not stay open on `:unknown` for long.
   """
-  def current?(%Key{device_id: device_id, public_key: public_key}) do
-    case fetch(device_id) do
-      {:ok, %Key{public_key: ^public_key}} -> true
+  def current?(%Key{public_key: public_key, device_id: device_id}) do
+    case fetch_by_key(public_key) do
+      {:ok, %Key{device_id: ^device_id}} -> true
       {:ok, _} -> false
-      # Not known just now: the connection stays, and asks again.
-      {:error, :unavailable} -> true
+      {:error, :unavailable} -> :unknown
     end
   end
 
   @doc """
   Notes that the calling process is the connection of the app that holds
-  `key`. An earlier connection of the same device is told to close: an
-  app has one.
+  `key`, and returns the connection's number. An app has one connection:
+  the earlier ones of the same device are told of this one, and each
+  closes if its own number is the lower (`{:phone, :replaced, number}`
+  on `device_topic/1`). Two that open at the same moment hear of each
+  other, and the numbers leave exactly one of them open.
   """
   def connected(%Key{device_id: device_id}, app_version \\ nil) do
+    number = System.unique_integer([:monotonic, :positive])
+    {:ok, _} = Registry.register(@registry, device_id, number)
+
     Phoenix.PubSub.broadcast_from(
       @pubsub,
       self(),
       device_topic(device_id),
-      {:phone, :replaced, self()}
+      {:phone, :replaced, number}
     )
-
-    {:ok, _} = Registry.register(@registry, device_id, nil)
 
     set = [connected_at: DateTime.utc_now(), disconnected_at: nil]
     set = if version(app_version), do: [{:app_version, version(app_version)} | set], else: set
     Repo.update_all(from(k in Key, where: k.device_id == ^device_id), set: set)
 
     changed(device_id)
-    :ok
+    number
   end
 
   @doc "Notes that the calling process, a connection of `device_id`'s app, is closing."
@@ -224,6 +264,30 @@ defmodule Joseph.Phone do
 
   @doc "Whether the app on `device_id` has its connection open now."
   def connected?(device_id), do: Registry.lookup(@registry, device_id) != []
+
+  ## Connections that have not said who they are
+
+  @doc """
+  Counts the calling process among the connections that have not passed
+  the challenge yet, unless there are `limit` of them already. Returns
+  `:ok` or `{:error, :busy}`. The count is what keeps a flood of
+  connections that never answer from each holding a process for the
+  whole time allowed.
+  """
+  def waiting(limit) do
+    if Registry.count_match(@registry, :challenge, :_) >= limit do
+      {:error, :busy}
+    else
+      {:ok, _} = Registry.register(@registry, :challenge, nil)
+      :ok
+    end
+  end
+
+  @doc "The calling process has passed the challenge and no longer counts as waiting."
+  def answered do
+    Registry.unregister(@registry, :challenge)
+    :ok
+  end
 
   ## What the settings page shows
 

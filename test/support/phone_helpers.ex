@@ -13,12 +13,18 @@ defmodule Joseph.PhoneHelpers do
     {Base.encode64(@spki_prefix <> point), private}
   end
 
-  @doc "The app's signature for `nonce` as `device_id`, as it sends it."
-  def sign(private, device_id, nonce) do
+  @doc """
+  The app's signature for `nonce`, as it sends it, made for the server at
+  `origin`: this one's own address unless another is given.
+  """
+  def sign(private, nonce, origin \\ origin()) do
     :ecdsa
-    |> :crypto.sign(:sha256, Joseph.Phone.signed(device_id, nonce), [private, :secp256r1])
+    |> :crypto.sign(:sha256, Joseph.Phone.signed(origin, nonce), [private, :secp256r1])
     |> Base.encode64()
   end
+
+  @doc "The address the app reaches the server at, as the app has it."
+  def origin, do: JosephWeb.Endpoint.url()
 
   @doc "A logged-in device, as a browser or the app's WebView makes one."
   def device(name \\ "Joseph app on Android") do

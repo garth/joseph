@@ -20,10 +20,10 @@ class ProtocolTest {
     }
 
     @Test
-    fun whatIsSignedNamesTheDeviceAndTheChallenge() {
+    fun whatIsSignedNamesTheServerAndTheChallenge() {
         assertArrayEquals(
-            "joseph-app-auth-v1\ndevice-1\nnonce-1".toByteArray(),
-            Protocol.signed("device-1", "nonce-1"),
+            "joseph-app-auth-v1\nhttps://joseph.example\nnonce-1".toByteArray(),
+            Protocol.signed("https://joseph.example", "nonce-1"),
         )
     }
 
@@ -33,7 +33,12 @@ class ProtocolTest {
             Protocol.Message.Challenge("abc"),
             Protocol.read("""{"type":"challenge","nonce":"abc","v":1}"""),
         )
-        assertEquals(Protocol.Message.Ready, Protocol.read("""{"type":"ready","ping":45}"""))
+        assertEquals(
+            Protocol.Message.Ready("device-1"),
+            Protocol.read("""{"type":"ready","device":"device-1","ping":45}"""),
+        )
+        assertEquals(Protocol.Message.Ready(null), Protocol.read("""{"type":"ready","ping":45}"""))
+        assertEquals(Protocol.Message.Ready(null), Protocol.read("""{"type":"ready","device":7}"""))
     }
 
     @Test
@@ -47,12 +52,17 @@ class ProtocolTest {
     }
 
     @Test
-    fun theAnswerCarriesTheDeviceTheSignatureAndTheVersion() {
-        val answer = JSONObject(Protocol.auth("device-1", byteArrayOf(1, 2, 3), "0.2.0"))
+    fun theAnswerCarriesTheKeyTheServerTheSignatureAndTheVersion() {
+        val answer = JSONObject(
+            Protocol.auth(byteArrayOf(4, 5, 6), "https://joseph.example", byteArrayOf(1, 2, 3), "0.2.0")
+        )
         assertEquals("auth", answer.getString("type"))
-        assertEquals("device-1", answer.getString("device"))
+        assertEquals("BAUG", answer.getString("key"))
+        assertEquals("https://joseph.example", answer.getString("origin"))
         assertEquals("AQID", answer.getString("signature"))
         assertEquals("0.2.0", answer.getString("app"))
+        // The app names no device: the server knows it from the key.
+        assertTrue(!answer.has("device"))
     }
 
     @Test
@@ -69,15 +79,15 @@ class ProtocolTest {
     // server's test checks with Erlang's.
     @Test
     fun aSignatureOverTheSignedBytesVerifiesWithThePublicKeyAsItIsSent() {
-        val device = "6f1d2c3b-4a59-4e87-9c10-2b3a4d5e6f70"
+        val origin = "http://localhost:4002"
         val nonce = "c2FtcGxlLW5vbmNlLWZvci10aGUtam9zZXBoLWFwcA"
-        val public = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEb9L3PNNb92s7GbaJiTAD9sipt31wwcGSVeDD7Cg2xge/eQaiugxZRvqqLVWL9vWDtdnAH9m59lWbbg/coHiMng=="
-        val signature = "MEQCIF1pGeOBqZiDRQv1wCNNIiyBsiWe4WD3tluFNohBLOfjAiAAh+Z/GFBu2pqGqSgAaDp2WNGJNhM6dIhMAIoc3IQg9A=="
+        val public = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEzsrbDvKCNjLQKUOKXgnDyK8K0xfFBJChscSX0l7jfY+hQ/EeHjHLq5i+gstOvUscAefXG9GTdmYnQ+47sJ8Oyw=="
+        val signature = "MEUCIQC/w4EDBRe/FAGwKraM/bQrI54+/i6+jhPCclcUARDaoQIga/rgtGrVZB37JCCbjGtF1YPc1sCpudfOkk3GDk6Rozo="
 
         val key = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(public)))
         val check = Signature.getInstance("SHA256withECDSA").apply {
             initVerify(key)
-            update(Protocol.signed(device, nonce))
+            update(Protocol.signed(origin, nonce))
         }
         assertTrue(check.verify(Base64.getDecoder().decode(signature)))
     }
@@ -92,12 +102,12 @@ class ProtocolTest {
 
         val signed = Signature.getInstance("SHA256withECDSA").run {
             initSign(pair.private)
-            update(Protocol.signed("device", "nonce"))
+            update(Protocol.signed("https://joseph.example", "nonce"))
             sign()
         }
         val check = Signature.getInstance("SHA256withECDSA").apply {
             initVerify(pair.public)
-            update(Protocol.signed("device", "nonce"))
+            update(Protocol.signed("https://joseph.example", "nonce"))
         }
         assertTrue(check.verify(signed))
     }

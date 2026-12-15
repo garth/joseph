@@ -10,13 +10,17 @@ defmodule JosephWeb.AppSocket do
   The server speaks first:
 
       server -> app   {"type": "challenge", "nonce": "...", "v": 1}
-      app -> server   {"type": "auth", "device": "<device id>",
+      app -> server   {"type": "auth", "key": "<the app's public key>",
+                       "origin": "<the server's address, as the app has it>",
                        "signature": "<Base64>", "app": "<version>"}
-      server -> app   {"type": "ready", "ping": <seconds>}
+      server -> app   {"type": "ready", "device": "<device id>", "ping": <seconds>}
 
-  The signature is over `Joseph.Phone.signed/2`. Until it has passed, the
-  only message taken is `auth`, once, within `@auth_timeout`. Anything
-  else closes the connection.
+  The signature is over `Joseph.Phone.signed/2`: the origin and the
+  nonce. The app names no device. The device is the one its key was
+  enrolled for, and `ready` tells the app which that is. Until the
+  signature has passed, the only message taken is `auth`, once, within
+  `@auth_timeout`, and anything else closes the connection. No more than
+  `@max_waiting` connections may be at that stage at once.
 
   After `ready` the server sends a websocket ping every `ping` seconds.
   The phone's processor sleeps between them and an arriving packet wakes
@@ -25,20 +29,31 @@ defmodule JosephWeb.AppSocket do
   dropped. Messages of a type this version does not know are ignored, so
   an older server and a newer app can still speak.
 
+  A message is 64 KB at most, in one frame or in several, and the
+  process's memory is capped, so a connection that has not said who it is
+  cannot make the server hold much.
+
   What a close means is in its code:
 
-    * 4001, refused: the device is unknown or logged out, it has no key,
-      or the signature was not its key's. The app's key is no use any
-      more, and the app forgets it.
+    * 4001, refused: the key is not enrolled, its device is logged out,
+      the origin is not this server's, or the signature was not the
+      key's. The app's key is no use any more, and the app forgets it.
     * 4002, replaced: the same app opened a newer connection.
-    * 1013, try again later: the server could not read the key.
+    * 1013, try again later: the server could not read the key, or too
+      many connections are waiting to say who they are.
     * 1008: the app broke the protocol or took too long.
 
   A websocket is checked when it opens and then stays open, so the
-  handler keeps checking, as the editor's does: it subscribes to the
-  device's own topics before it checks the signature, closes at once
-  when the device is revoked or its key changes, and looks both up again
-  every `@recheck` ms in case a broadcast never arrived.
+  handler keeps checking, as the editor's does. Once it knows the device,
+  it subscribes to the device's own topics and then looks the key up
+  again, so that a logout or a change of key between the first look and
+  the subscription is seen one way or the other. It closes at once when
+  the device is revoked or its key changes, and looks both up again every
+  `@recheck` ms in case a broadcast never arrived. When the key cannot be
+  read, which says nothing either way, it does not stay open on trust:
+  after a change of key it closes with 1013 at once, and after
+  `@unknown_limit` rechecks in a row it does the same. The app then
+  connects again, which needs the key read.
   """
 
   @behaviour WebSock
@@ -52,8 +67,12 @@ defmodule JosephWeb.AppSocket do
   @ping 45_000
   @idle_timeout 120_000
   @recheck 30_000
+  @unknown_limit 3
+  @max_waiting 32
   # Nothing the app sends is large.
-  @max_frame 64 * 1024
+  @max_message 64 * 1024
+  # In words: 8 MB on a 64-bit machine, far more than a connection needs.
+  @max_heap 1_000_000
 
   @refused 4001
   @replaced 4002
@@ -62,25 +81,37 @@ defmodule JosephWeb.AppSocket do
   def upgrade(conn) do
     WebSockAdapter.upgrade(conn, __MODULE__, %{},
       timeout: setting(:idle_timeout, @idle_timeout),
-      max_frame_size: @max_frame
+      max_frame_size: @max_message,
+      # A message sent in pieces is put together before it is handed
+      # over, and Bandit allows 8 MB of that unless told.
+      max_fragmented_message_size: @max_message,
+      max_heap_size: @max_heap
     )
   end
 
   @impl true
   def init(_state) do
-    nonce = Phone.challenge()
-    timer = Process.send_after(self(), :auth_timeout, setting(:auth_timeout, @auth_timeout))
+    state = %{phase: :challenge, nonce: nil, timer: nil, key: nil, number: nil, unknown: 0}
 
-    {:push, text(%{type: "challenge", nonce: nonce, v: @version}),
-     %{phase: :challenge, nonce: nonce, timer: timer, key: nil}}
+    case Phone.waiting(setting(:max_waiting, @max_waiting)) do
+      :ok ->
+        nonce = Phone.challenge()
+        timer = Process.send_after(self(), :auth_timeout, setting(:auth_timeout, @auth_timeout))
+
+        {:push, text(%{type: "challenge", nonce: nonce, v: @version}),
+         %{state | nonce: nonce, timer: timer}}
+
+      {:error, :busy} ->
+        {:stop, :normal, {1013, "try again later"}, state}
+    end
   end
 
   @impl true
   def handle_in({data, opcode: :text}, %{phase: :challenge} = state) do
     case Jason.decode(data) do
-      {:ok, %{"type" => "auth", "device" => device, "signature" => signature} = message}
-      when is_binary(device) and is_binary(signature) ->
-        authenticate(device, signature, message["app"], state)
+      {:ok, %{"type" => "auth", "key" => key, "origin" => origin, "signature" => signature} = m}
+      when is_binary(key) and is_binary(origin) and is_binary(signature) ->
+        authenticate(key, origin, signature, m["app"], state)
 
       _ ->
         {:stop, :normal, {1008, "auth expected"}, state}
@@ -95,38 +126,31 @@ defmodule JosephWeb.AppSocket do
 
   def handle_in(_frame, state), do: {:stop, :normal, {1008, "text expected"}, state}
 
-  # Subscribed first and checked after, so that a logout or a change of
-  # key between the check and the subscription is seen one way or the
-  # other.
-  defp authenticate(device, signature, app_version, state) do
-    subscribed? =
-      case Ecto.UUID.cast(device) do
-        {:ok, id} ->
-          :ok = JosephWeb.Endpoint.subscribe(Joseph.Auth.live_socket_id(id))
-          :ok = Phoenix.PubSub.subscribe(Joseph.PubSub, Phone.device_topic(id))
-          true
+  defp authenticate(public_key, origin, signature, app_version, state) do
+    with {:ok, key} <- Phone.authenticate(public_key, origin, state.nonce, signature),
+         # Subscribed once the device is known, and the key looked up
+         # again after, so that a logout or a change of key between the
+         # two is seen one way or the other.
+         :ok <- JosephWeb.Endpoint.subscribe(Joseph.Auth.live_socket_id(key.device_id)),
+         :ok <- Phoenix.PubSub.subscribe(Joseph.PubSub, Phone.device_topic(key.device_id)),
+         true <- current?(key) do
+      Process.cancel_timer(state.timer)
+      Phone.answered()
+      number = Phone.connected(key, app_version)
+      Process.send_after(self(), :ping, setting(:ping, @ping))
+      Process.send_after(self(), :check, setting(:recheck, @recheck))
 
-        :error ->
-          false
-      end
+      ready = %{type: "ready", device: key.device_id, ping: div(setting(:ping, @ping), 1000)}
 
-    case subscribed? && Phone.authenticate(device, state.nonce, signature) do
-      {:ok, key} ->
-        Process.cancel_timer(state.timer)
-        Phone.connected(key, app_version)
-        Logger.metadata(device_id: key.device_id)
-        Process.send_after(self(), :ping, setting(:ping, @ping))
-        Process.send_after(self(), :check, setting(:recheck, @recheck))
-
-        {:push, text(%{type: "ready", ping: div(setting(:ping, @ping), 1000)}),
-         %{state | phase: :ready, key: key, nonce: nil, timer: nil}}
-
-      {:error, :unavailable} ->
+      {:push, text(ready),
+       %{state | phase: :ready, key: key, number: number, nonce: nil, timer: nil}}
+    else
+      unavailable when unavailable in [{:error, :unavailable}, :unknown] ->
         {:stop, :normal, {1013, "try again later"}, state}
 
       _ ->
         # Which of the reasons it was is not said, here or in the log.
-        Logger.info("App socket: a connection was refused")
+        Logger.debug("App socket: a connection was refused")
         {:stop, :normal, {@refused, "refused"}, state}
     end
   end
@@ -148,24 +172,40 @@ defmodule JosephWeb.AppSocket do
     do: {:stop, :normal, {@refused, "logged out"}, state}
 
   # The device's key was replaced or removed. A connection made with the
-  # key that is there now stays.
-  def handle_info({:phone, :key_changed}, %{phase: :ready} = state), do: check(state)
+  # key that is there now stays. When the key cannot be read, the
+  # connection goes: the app comes back, and is let in only once it can.
+  def handle_info({:phone, :key_changed}, %{phase: :ready} = state) do
+    case current?(state.key) do
+      true -> {:ok, state}
+      false -> {:stop, :normal, {@refused, "logged out"}, state}
+      :unknown -> {:stop, :normal, {1013, "try again later"}, state}
+    end
+  end
 
-  def handle_info({:phone, :replaced, _by}, %{phase: :ready} = state),
-    do: {:stop, :normal, {@replaced, "replaced"}, state}
+  # Another connection of the same app has opened. The one with the
+  # higher number stays (`Joseph.Phone.connected/2`).
+  def handle_info({:phone, :replaced, by}, %{phase: :ready, number: number} = state)
+      when by > number,
+      do: {:stop, :normal, {@replaced, "replaced"}, state}
 
   def handle_info(:check, %{phase: :ready} = state) do
     Process.send_after(self(), :check, setting(:recheck, @recheck))
-    check(state)
+
+    case current?(state.key) do
+      true ->
+        {:ok, %{state | unknown: 0}}
+
+      false ->
+        {:stop, :normal, {@refused, "logged out"}, state}
+
+      :unknown ->
+        if state.unknown + 1 >= setting(:unknown_limit, @unknown_limit),
+          do: {:stop, :normal, {1013, "try again later"}, state},
+          else: {:ok, %{state | unknown: state.unknown + 1}}
+    end
   end
 
   def handle_info(_message, state), do: {:ok, state}
-
-  defp check(state) do
-    if Phone.current?(state.key),
-      do: {:ok, state},
-      else: {:stop, :normal, {@refused, "logged out"}, state}
-  end
 
   @impl true
   def terminate(_reason, %{phase: :ready, key: key}) do
@@ -174,6 +214,10 @@ defmodule JosephWeb.AppSocket do
   end
 
   def terminate(_reason, _state), do: :ok
+
+  # `Joseph.Phone.current?/1`, or what a test puts in its place to play
+  # a database that cannot be read.
+  defp current?(key), do: setting(:current, &Phone.current?/1).(key)
 
   defp text(message), do: {:text, Jason.encode!(message)}
 

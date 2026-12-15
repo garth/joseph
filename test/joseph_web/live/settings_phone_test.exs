@@ -63,8 +63,9 @@ defmodule JosephWeb.SettingsPhoneTest do
 
     says(view, "phone_enrol", %{"public_key" => public, "app" => "0.2.0"})
 
-    device_id = device.id
-    assert_push_event(view, "phone:enrolled", %{device: ^device_id})
+    # The app is told which key was taken, and learns its device from
+    # the server when it connects.
+    assert_push_event(view, "phone:enrolled", %{public_key: ^public})
     assert %{connected: false, app_version: "0.2.0"} = Phone.status(device.id)
     assert has_element?(view, "#phone-state", "Waiting for the app to connect.")
     assert has_element?(view, "#phone-disconnect")
@@ -90,10 +91,12 @@ defmodule JosephWeb.SettingsPhoneTest do
     {:ok, key} = Phone.enrol(device, public)
 
     {:ok, view, _html} = live(conn, ~p"/settings")
-    says(view, "phone_state", %{"state" => "on", "device" => device.id})
+    # Before the app has connected once it does not know its device.
+    says(view, "phone_state", %{"state" => "on", "device" => nil})
     assert has_element?(view, "#phone-state", "Waiting for the app to connect.")
 
     connection = connection(key)
+    says(view, "phone_state", %{"state" => "on", "device" => device.id})
     assert render(view) =~ "Connected since"
     assert has_element?(view, "#phone-time")
     assert has_element?(view, "#device-#{device.id}-app", "app connected")
@@ -104,16 +107,23 @@ defmodule JosephWeb.SettingsPhoneTest do
     assert has_element?(view, "#device-#{device.id}-app", "app not connected")
   end
 
-  test "disconnecting forgets the key and tells the app", %{conn: conn, device: device} do
+  test "disconnecting asks the app, and the key is forgotten once the app has", %{
+    conn: conn,
+    device: device
+  } do
     {public, _private} = key_pair()
     {:ok, _key} = Phone.enrol(device, public)
 
     {:ok, view, _html} = live(conn, ~p"/settings")
     says(view, "phone_state", %{"state" => "on", "device" => device.id})
 
+    # The button only asks the app, which asks the user itself.
     view |> element("#phone-disconnect") |> render_click()
-
     assert_push_event(view, "phone:disconnect", %{})
+    assert Phone.status(device.id) != nil
+    assert has_element?(view, "#phone-disconnect")
+
+    says(view, "phone_forget", %{})
     assert Phone.status(device.id) == nil
     assert has_element?(view, "#phone-connect")
     refute has_element?(view, "#device-#{device.id}-app")

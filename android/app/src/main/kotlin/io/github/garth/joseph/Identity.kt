@@ -17,28 +17,57 @@ import java.security.spec.ECGenParameterSpec
 
 /**
  * Who the app is to the server, apart from the pages it shows: a key
- * pair in the Android Keystore, and the device the server enrolled its
- * public half for (`Joseph.Phone` on the server).
+ * pair in the Android Keystore (`Joseph.Phone` on the server).
  *
  * The private key is made inside the Keystore, in the phone's secure
  * chip (StrongBox) where it has one, and cannot be read out of it by
  * this app or any other: the app can only ask for a signature. It is
  * not tied to the screen lock, because the connection runs while the
- * phone is locked. The device's ID is no secret and is kept in the
- * app's preferences. Nothing of either is backed up
- * (data_extraction_rules.xml).
+ * phone is locked.
+ *
+ * The app's preferences hold two things that are no secret: that the
+ * server has taken the key ([enrolled]), and the device the server says
+ * the key is for ([device]), which the app only shows. Nothing of any of
+ * it is backed up (data_extraction_rules.xml).
+ *
+ * The Keystore can fail for a moment without the key being gone, so
+ * [held] says which it is, and nothing forgets a key because of a
+ * failure that may pass.
  */
 class Identity(context: Context) {
     private val preferences = context.applicationContext.getSharedPreferences(STORE, Context.MODE_PRIVATE)
 
-    /** The device the key is enrolled for, once the server has said so. */
+    /** Whether the Keystore has the key. */
+    enum class Held {
+        YES,
+
+        /** The Keystore answered, and has none. */
+        NO,
+
+        /** The Keystore did not answer, which says nothing either way. */
+        UNKNOWN,
+    }
+
+    /** The device the server says the key is enrolled for, once the app has connected. */
     var device: String?
         get() = preferences.getString(DEVICE, null)
-        private set(value) = preferences.edit().putString(DEVICE, value).apply()
+        set(value) = preferences.edit().putString(DEVICE, value).apply()
 
-    /** Whether the app has a key the server has enrolled. */
+    /**
+     * Whether the server has taken the app's key, so that there is a
+     * connection to keep. A Keystore that does not answer just now does
+     * not make this false.
+     */
     val enrolled: Boolean
-        get() = device != null && privateKey() != null
+        get() = preferences.getBoolean(ENROLLED, false) && held() != Held.NO
+
+    fun held(): Held = try {
+        if (store().containsAlias(ALIAS)) Held.YES else Held.NO
+    } catch (_: GeneralSecurityException) {
+        Held.UNKNOWN
+    } catch (_: ProviderException) {
+        Held.UNKNOWN
+    }
 
     /**
      * Makes a new key pair in place of any there was, and returns the
@@ -81,14 +110,23 @@ class Identity(context: Context) {
         "a place the Keystore does not name"
     }
 
-    /** The server has the key, as [device]'s. */
-    fun enrol(device: String) {
-        this.device = device
+    /** The public half of the key the Keystore has now, as the server takes it, or null. */
+    fun publicKey(): ByteArray? = try {
+        store().getCertificate(ALIAS)?.publicKey?.encoded
+    } catch (_: GeneralSecurityException) {
+        null
+    } catch (_: ProviderException) {
+        null
     }
 
-    /** The key's signature over [message], or null when there is no key or it cannot be used. */
+    /** The server has taken the key. */
+    fun enrol() {
+        preferences.edit().putBoolean(ENROLLED, true).remove(DEVICE).apply()
+    }
+
+    /** The key's signature over [message], or null when there is no key or it cannot be used just now. */
     fun sign(message: ByteArray): ByteArray? = try {
-        privateKey()?.let { key ->
+        (store().getKey(ALIAS, null) as? PrivateKey)?.let { key ->
             Signature.getInstance("SHA256withECDSA").run {
                 initSign(key)
                 update(message)
@@ -101,22 +139,16 @@ class Identity(context: Context) {
         null
     }
 
-    /** Removes the key and the device. The server's copy of the public key is then no use to anyone. */
+    /** Removes the key and what the app remembered of it. The server's copy of the public key is then no use to anyone. */
     fun forget() {
-        preferences.edit().remove(DEVICE).apply()
+        preferences.edit().remove(ENROLLED).remove(DEVICE).apply()
         try {
             store().deleteEntry(ALIAS)
         } catch (_: GeneralSecurityException) {
             // There was none.
+        } catch (_: ProviderException) {
+            // The Keystore would not say. A key left behind is replaced by the next one made.
         }
-    }
-
-    private fun privateKey(): PrivateKey? = try {
-        store().getKey(ALIAS, null) as? PrivateKey
-    } catch (_: GeneralSecurityException) {
-        null
-    } catch (_: ProviderException) {
-        null
     }
 
     private fun store(): KeyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
@@ -126,6 +158,7 @@ class Identity(context: Context) {
         const val KEYSTORE = "AndroidKeyStore"
         const val ALIAS = "joseph-connection"
         const val STORE = "connection"
+        const val ENROLLED = "enrolled"
         const val DEVICE = "device"
     }
 }
