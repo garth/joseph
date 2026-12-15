@@ -85,8 +85,12 @@ defmodule Joseph.Phone do
           },
           # Whether the app is sent notifications is the user's choice and
           # stays as it was.
+          # Nor does the server go on believing that a new key's holder
+          # lets Joseph ask where the phone is: the app says so itself
+          # when it connects.
           on_conflict:
-            {:replace, [:public_key, :app_version, :connected_at, :disconnected_at, :updated_at]},
+            {:replace,
+             [:public_key, :app_version, :location, :connected_at, :disconnected_at, :updated_at]},
           conflict_target: :device_id,
           returning: true
         )
@@ -350,6 +354,7 @@ defmodule Joseph.Phone do
     %{
       connected: connected?(key.device_id),
       notifications: key.notifications,
+      location: key.location,
       adb:
         key.adb_at &&
           %{

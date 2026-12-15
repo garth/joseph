@@ -135,7 +135,7 @@ The app could switch Wireless debugging back on after a reboot with `WRITE_SECUR
 1. The key, the socket and the service: enrol, connect, reconnect, revoke, and the "This phone" section. Built: `Joseph.Phone`, `JosephWeb.AppSocket`, and `Identity`, `ConnectionService` and `Protocol` in `android/`.
 2. Notifications (#51): delivery, the outbox, clearing, the channels and the press. Built: `Joseph.Phone.Outbox`, `Joseph.Push.withdraw/1`, `Notices` in `android/`, and `clearShown` for browsers. Still to check on the Pixel: the phone locked, and timing in Doze.
 3. The adb address (#55): the discovery and report in the app, the stored address, and the two `joseph phone` commands. Built: `Joseph.Phone.Adb`, and `AdbFinder`, `AdbProbe` and `Tailnet` in `android/`. Both checks of section 5 passed on the Pixel. Still to check there: a connect after Wireless debugging is switched off and on.
-4. "Where am I now" (#53). On the Pixel: the walk through the permissions, and a fix with the app closed and in Doze.
+4. "Where am I now" (#53). Built: `Joseph.Phone.Location`, Joseph's `get_phone_location`, and `Where` in `android/`. Not checked on the Pixel at all yet: the walk through the permissions, and a fix with the app closed and in Doze.
 
 The location track is deferred and has no pull request in this work. When it is taken up it is two more: capture, the buffer, the encrypted upload and removal on the server's answer; then the key's set-up, the export page and delete by date range.
 

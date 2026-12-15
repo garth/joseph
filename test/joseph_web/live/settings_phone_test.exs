@@ -315,6 +315,63 @@ defmodule JosephWeb.SettingsPhoneTest do
     refute has?(view, "#device-#{device.id}-adb")
   end
 
+  describe "letting Joseph ask where the phone is" do
+    setup %{device: device} do
+      {public, _private} = key_pair()
+      {:ok, _key} = Phone.enrol(device, public)
+      :ok
+    end
+
+    defp app_says(view, device, location) do
+      says(view, "phone_state", %{"state" => "on", "device" => device.id, "location" => location})
+    end
+
+    test "is off until the user turns it on, on the phone", %{conn: conn, device: device} do
+      view = open_settings(conn)
+      app_says(view, device, "off")
+
+      assert has?(view, "#phone-location-state", "Off.")
+      assert has?(view, "#phone-location-state", "Nothing is tracked or kept")
+      refute has?(view, "#phone-location-off")
+
+      # The button asks the app, which asks the user itself. Nothing is
+      # turned on here.
+      says(view, "phone_location_on")
+      assert_push_event(view, "phone:location", %{on: true})
+      assert has?(view, "#phone-location-state", "Off.")
+      assert Phone.status(device.id).location == false
+    end
+
+    test "shows what the app says, and offers to stop", %{conn: conn, device: device} do
+      view = open_settings(conn)
+
+      app_says(view, device, "on")
+      assert has?(view, "#phone-location-state", "On. Joseph may ask")
+      refute has?(view, "#phone-location-on")
+
+      app_says(view, device, "background")
+      assert has?(view, "#phone-location-state", "Allow all the time")
+
+      app_says(view, device, "permission")
+      assert has?(view, "#phone-location-state", "does not let the app read the location")
+
+      says(view, "phone_location_off")
+      assert_push_event(view, "phone:location", %{on: false})
+    end
+
+    test "an app that says nothing of it, or something unknown, is shown nothing", %{
+      conn: conn,
+      device: device
+    } do
+      view = open_settings(conn)
+      says(view, "phone_state", %{"state" => "on", "device" => device.id})
+      refute has?(view, "#phone-location")
+
+      app_says(view, device, "always, trust me")
+      refute has?(view, "#phone-location")
+    end
+  end
+
   test "a closed overlay takes none of it", %{conn: conn, device: device} do
     {:ok, view, _html} = live(conn, ~p"/")
     {public, _private} = key_pair()

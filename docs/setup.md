@@ -234,6 +234,17 @@ With the phone connected, notifications are on. Joseph's messages and requests f
 
 **Notifications on this device**, in the settings inside the app, has **Send a test** and **Turn off**. If it says Android does not let Joseph show notifications, allow them for Joseph in the phone's own settings. Android lists two categories for the app, "Messages from Joseph" and "Decisions", and either can be silenced there.
 
+### Where the phone is
+
+Joseph can ask the phone where it is, when you ask it for something that needs that. It is off until you turn it on:
+
+1. In the app's settings, under **This phone**, press **Let Joseph ask**. The app asks you itself whether Joseph may.
+2. Android then asks for the location, and after that sends you to its own settings to choose **Allow all the time**. The connection answers while the app is closed, and Android only lets it read the location then with that choice.
+
+After that the section says "On". If it says Android does not allow it, or only while the app is open, change that on the app's page in the phone's settings.
+
+Each time Joseph reads the location, the phone shows a notification, "Joseph read this phone's location". It is one fix on request. Nothing is tracked, and the server keeps no location: Joseph's log records that it asked and how accurate the answer was, never the place. The place itself is in what Joseph reads, so it goes to the model Joseph runs on, like the rest of what it reads. **Stop letting Joseph ask** turns it off again, and so does disconnecting the phone.
+
 ### adb to the phone
 
 Android's Wireless debugging listens on a port that changes each time it is switched on, so the address for `adb connect` used to be looked up on the phone. With the phone connected, the app finds the port itself and tells the server, and this connects with nobody looking anything up:

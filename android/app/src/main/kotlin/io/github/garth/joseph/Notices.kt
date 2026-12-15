@@ -33,6 +33,10 @@ class Notices(private val context: Context) {
             NotificationChannel(DECISIONS, context.getString(R.string.notices_decisions), NotificationManager.IMPORTANCE_HIGH)
                 .apply { description = context.getString(R.string.notices_decisions_about) }
         )
+        manager.createNotificationChannel(
+            NotificationChannel(ACCESS, context.getString(R.string.notices_access), NotificationManager.IMPORTANCE_LOW)
+                .apply { description = context.getString(R.string.notices_access_about) }
+        )
     }
 
     /** Whether Android lets the app show notifications at all. */
@@ -100,6 +104,23 @@ class Notices(private val context: Context) {
         manager.notify(notice.tag, ID, notification)
     }
 
+    /**
+     * Tells the user that Joseph has just read where the phone is. It is
+     * the app's own word and not the server's, so nothing the server
+     * sends clears it or keeps it from showing. A later one takes the
+     * place of an earlier, with its time.
+     */
+    fun read() {
+        val notification = Notification.Builder(context, ACCESS)
+            .setSmallIcon(R.drawable.ic_stat_joseph)
+            .setContentTitle(context.getString(R.string.notices_location_read))
+            .setShowWhen(true)
+            .setAutoCancel(true)
+            .setCategory(Notification.CATEGORY_STATUS)
+            .build()
+        manager.notify(READ, notification)
+    }
+
     /** Clears the notification with the tag, every one of the category, or all of them. */
     fun dismiss(dismissal: Protocol.Message.Dismiss) {
         if (dismissal.all) clear()
@@ -125,10 +146,14 @@ class Notices(private val context: Context) {
         private const val RECENT = "recent"
         private const val MESSAGES = "messages"
         private const val DECISIONS = "decisions"
+        private const val ACCESS = "access"
         private const val CATEGORY_PERMISSION = "permission"
         private const val EXTRA_CATEGORY = "joseph.category"
 
         /** Every notification from the server has this number and a tag of its own. The connection's own is 1. */
         private const val ID = 2
+
+        /** The app's own word that the phone's location was read. */
+        private const val READ = 3
     }
 }

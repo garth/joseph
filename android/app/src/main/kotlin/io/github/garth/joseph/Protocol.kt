@@ -67,8 +67,12 @@ object Protocol {
         /** Clears the notification with [tag], every one of [category], or with [all] every one there is. */
         data class Dismiss(val id: Long, val tag: String?, val category: String?, val all: Boolean = false) : Message
 
-        /** The server wants something of the app now: [what] is `adb` for where adb is reached. */
-        data class Ask(val what: String) : Message
+        /**
+         * The server wants something of the app now: [what] is `adb` for
+         * where adb is reached, or `location` for where the phone is,
+         * which comes with an [id] that the answer repeats.
+         */
+        data class Ask(val what: String, val id: String? = null) : Message
 
         /** Anything this version does not know, which is passed over. */
         data object Other : Message
@@ -114,7 +118,7 @@ object Protocol {
                     Message.Dismiss(id, tag, category, all)
                 }
             }
-            "ask" -> text(message, "what")?.let { Message.Ask(it) } ?: Message.Other
+            "ask" -> text(message, "what")?.let { Message.Ask(it, text(message, "id")) } ?: Message.Other
             else -> Message.Other
         }
     }
@@ -132,6 +136,30 @@ object Protocol {
             message.put("address", address).put("port", port).put("kind", kind).toString()
         }
     }
+
+    /** Whether the user has let Joseph ask where the phone is. */
+    fun state(location: Boolean): String =
+        JSONObject().put("type", "state").put("location", location).toString()
+
+    /**
+     * Where the phone is, in answer to the request numbered [id]:
+     * degrees, the accuracy in metres when the phone gives one, when the
+     * fix was made in milliseconds, and what made it.
+     */
+    fun location(id: String, latitude: Double, longitude: Double, accuracy: Float?, time: Long, provider: String?): String =
+        JSONObject()
+            .put("type", "location")
+            .put("id", id)
+            .put("latitude", latitude)
+            .put("longitude", longitude)
+            .put("accuracy", accuracy?.toDouble() ?: JSONObject.NULL)
+            .put("time", time)
+            .put("provider", provider ?: JSONObject.NULL)
+            .toString()
+
+    /** That the phone has no fix to give for the request numbered [id], and why ([Where.Problem]). */
+    fun noLocation(id: String, reason: String): String =
+        JSONObject().put("type", "location").put("id", id).put("error", reason).toString()
 
     // A member that is text and not empty. JSON's null is not text.
     private fun text(message: JSONObject, name: String): String? =
