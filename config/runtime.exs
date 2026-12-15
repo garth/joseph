@@ -343,6 +343,26 @@ if config_env() != :test do
     config :joseph, :phone, tailnet: ranges
   end
 
+  # Whose address is the phone's is the server's own finding, never the
+  # app's word (Joseph.Phone.Tailnet). JOSEPH_PHONE_ADDRESSES names the
+  # phone's addresses outright, separated by commas. Without it the
+  # server asks the tailnet, with `tailscale status --json`, and
+  # JOSEPH_TAILSCALE names that program when it is not on the PATH.
+  if addresses = System.get_env("JOSEPH_PHONE_ADDRESSES") do
+    addresses = addresses |> String.split(",", trim: true) |> Enum.map(&String.trim/1)
+
+    for address <- addresses do
+      if Joseph.Phone.Tailnet.parse(address) == :error,
+        do: raise("JOSEPH_PHONE_ADDRESSES: #{inspect(address)} is not an IP address")
+    end
+
+    config :joseph, :phone, addresses: addresses
+  end
+
+  if tailscale = System.get_env("JOSEPH_TAILSCALE") do
+    config :joseph, :phone, tailscale: tailscale
+  end
+
   # Dictation (docs/dictation.md). JOSEPH_WHISPER_URL is whisper-server's
   # address on loopback; without it there is no microphone button.
   # services.joseph.dictation in the NixOS module sets all of these.

@@ -28,5 +28,15 @@ object Tailnet {
         return found?.hostAddress?.substringBefore('%')
     }
 
+    /**
+     * Whether [host] is one of the phone's [own] addresses. The two are
+     * compared as addresses, by their bytes, since the same IPv6 address
+     * can be written with and without the name of an interface after it.
+     */
+    fun own(host: InetAddress?, own: List<InetAddress>): Boolean {
+        val bytes = host?.address ?: return false
+        return own.any { it.address.contentEquals(bytes) }
+    }
+
     private val PREFIX = byteArrayOf(0xfd.toByte(), 0x7a, 0x11, 0x5c, 0xa1.toByte(), 0xe0.toByte())
 }

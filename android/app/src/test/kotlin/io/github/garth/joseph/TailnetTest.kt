@@ -1,6 +1,8 @@
 package io.github.garth.joseph
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNull
 import org.junit.Test
 import java.net.InetAddress
@@ -20,6 +22,21 @@ class TailnetTest {
     @Test
     fun withNoIpv4OneTheIpv6OneIsTaken() {
         assertEquals("fd7a:115c:a1e0:0:0:0:0:5", Tailnet.address(addresses("192.168.0.42", "fd7a:115c:a1e0::5")))
+    }
+
+    @Test
+    fun anAdvertisedHostIsThePhonesOwnOnlyWhenItsAddressIs() {
+        val own = addresses("192.168.0.42", "100.64.0.5", "fe80::64ab:22ff:feb6:301f")
+        assertTrue(Tailnet.own(InetAddress.getByName("192.168.0.42"), own))
+        assertTrue(Tailnet.own(InetAddress.getByName("100.64.0.5"), own))
+        // The same address written another way, as a resolver may hand it over.
+        assertTrue(Tailnet.own(InetAddress.getByName("FE80:0:0:0:64AB:22FF:FEB6:301F"), own))
+
+        // Another host on the Wi-Fi, and no host at all.
+        assertFalse(Tailnet.own(InetAddress.getByName("192.168.0.77"), own))
+        assertFalse(Tailnet.own(InetAddress.getByName("fe80::1"), own))
+        assertFalse(Tailnet.own(null, own))
+        assertFalse(Tailnet.own(InetAddress.getByName("192.168.0.42"), emptyList()))
     }
 
     @Test

@@ -300,6 +300,8 @@ defmodule JosephWeb.SettingsPhoneTest do
     render(view)
     assert has?(view, "#phone-adb", "100.64.0.5:38605, by Wireless debugging")
     assert has?(view, "#phone-adb-time")
+    # The list of devices says which one adb's address comes from.
+    assert has?(view, "#device-#{device.id}-adb", "says where adb is on pixel")
 
     :ok =
       Phone.Adb.report(device.id, %{"address" => "100.64.0.5", "port" => 5555, "kind" => "tcp"})
@@ -310,6 +312,7 @@ defmodule JosephWeb.SettingsPhoneTest do
     :ok = Phone.Adb.report(device.id, %{"port" => nil})
     render(view)
     assert has?(view, "#phone-adb", "found no adb listening")
+    refute has?(view, "#device-#{device.id}-adb")
   end
 
   test "a closed overlay takes none of it", %{conn: conn, device: device} do

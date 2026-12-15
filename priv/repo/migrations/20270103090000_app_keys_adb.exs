@@ -8,6 +8,8 @@ defmodule Joseph.Repo.Migrations.AppKeysAdb do
       add :adb_address, :string
       add :adb_port, :integer
       add :adb_kind, :string
+      # The tailnet node the address is, by the server's own finding.
+      add :adb_node, :string
       add :adb_at, :utc_datetime_usec
     end
   end

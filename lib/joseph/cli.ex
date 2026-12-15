@@ -115,7 +115,7 @@ defmodule Joseph.CLI do
   def run(["phone", action]) when action in ["adb-address", "adb-connect"] do
     case Signal.request("joseph/phone_adb", %{}, token: "", wait: 10_000) do
       {:ok, %{"target" => target} = info} ->
-        phone_adb(action, target, info)
+        adb(action, target, info)
 
       {:ok, %{"error" => "no_phone"}} ->
         IO.puts(:stderr, "No phone is connected to Joseph. Connect it in the app's settings.")
@@ -135,24 +135,31 @@ defmodule Joseph.CLI do
     2
   end
 
-  defp phone_adb("adb-address", target, info) do
+  @doc """
+  What `joseph phone adb-address` and `adb-connect` do once the server
+  has said where adb is: `target` is `<address>:<port>` and `info` the
+  rest of its answer. Returns the exit status.
+  """
+  def adb("adb-address", target, info) do
     unless info["fresh"], do: IO.puts(:stderr, stale(info))
     IO.puts(target)
     0
   end
 
-  defp phone_adb("adb-connect", target, info) do
+  def adb("adb-connect", target, info) do
     unless info["fresh"], do: IO.puts(:stderr, stale(info))
     adb = System.get_env("JOSEPH_ADB") || "adb"
 
-    case Joseph.Command.run(adb, ["connect", target], timeout: 20_000, stderr_to_stdout: true) do
+    limit = Application.get_env(:joseph, :adb_timeout, 20_000)
+
+    case Joseph.Command.run(adb, ["connect", target], timeout: limit, stderr_to_stdout: true) do
       {output, status} ->
         IO.write(output)
         # adb says "failed to connect" and still exits 0.
         if status == 0 and output =~ ~r/\b(already )?connected to\b/, do: 0, else: 1
 
       :timeout ->
-        IO.puts(:stderr, "adb did not answer within 20 seconds.")
+        IO.puts(:stderr, "adb did not answer in time.")
         1
     end
   rescue

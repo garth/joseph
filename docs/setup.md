@@ -250,7 +250,7 @@ What this does not do:
 - It does not switch Wireless debugging on. After the phone restarts, and after it leaves the Wi-Fi it is allowed on, switch it on again on the phone. The app reports the new port when the phone is next unlocked, and `joseph phone adb-connect` asks for it anyway.
 - The server connects to nothing by itself. Only the command does, when it is run.
 
-The server takes an address from the app only when it is inside the tailnet's range (`JOSEPH_TAILNET`), so a report can never point `adb` at another host. A phone set up with a fixed port (`adb tcpip 5555`, or a persistent one on a build that allows it) is reported the same way.
+The server does not take the app's word for whose address it is, since a report is only as trustworthy as the login behind it. It takes an address only when it knows it as the phone's by its own means: it asks the tailnet (`tailscale status --json`) and the address has to belong to another node whose system is Android. So a report cannot point `adb` at the server itself, at another machine or outside the tailnet. If the server cannot run `tailscale`, name the phone's addresses in `JOSEPH_PHONE_ADDRESSES` instead, or no address is taken at all. The first app to report a phone's address keeps it: a second login that reports the same phone is not believed until the first is logged out, and **Settings** shows which device the address comes from. A phone set up with a fixed port (`adb tcpip 5555`, or a persistent one on a build that allows it) is reported the same way.
 
 **Disconnect** in the same section stops it, once you have confirmed in a question the app itself puts. Logging the app out, from the app or from **Settings** on another device, stops it too, and after logging in again you press **Connect this phone** again.
 
@@ -939,6 +939,8 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_USAGE_ACTIVE_WITHIN`, `JOSEPH_USAGE_CLAUDE_EVERY`, `JOSEPH_USAGE_CLAUDE_FLOOR`, `JOSEPH_USAGE_CODEX_EVERY`, `JOSEPH_USAGE_CODEX_FLOOR`, `JOSEPH_USAGE_CODEX_IDLE`, `JOSEPH_USAGE_COPILOT_EVERY`, `JOSEPH_USAGE_COPILOT_FLOOR` | How often plan usage is read, in minutes. See [Plan usage](#plan-usage). |
 | `JOSEPH_IDLE_WINDOW` | How many seconds a page of the app counts as in use after you last touched it. No notification is pushed while one is. A whole number above 0; anything else stops the server at boot with an error that names the variable. `120` by default. |
 | `JOSEPH_TAILNET` | The ranges the tailnet gives addresses from, separated by commas, when they are not Tailscale's own (`100.64.0.0/10,fd7a:115c:a1e0::/48`). An address the Android app reports for adb is taken only inside them. |
+| `JOSEPH_PHONE_ADDRESSES` | The phone's own addresses on the tailnet, separated by commas, such as `100.64.0.5`. With it, an address the Android app reports for adb is taken only when it is one of these, and the tailnet is not asked. |
+| `JOSEPH_TAILSCALE` | The `tailscale` program the server asks which node is the phone, when it is not the `tailscale` on the `PATH`. |
 | `JOSEPH_ADB` | The `adb` program `joseph phone adb-connect` runs, when it is not the `adb` on the `PATH`. |
 | `JOSEPH_WHISPER_URL` | The address of `whisper-server`, such as `http://127.0.0.1:8781`. Without it there is no dictation. See [Dictation](dictation.md). |
 | `JOSEPH_WHISPER_INTERIM_URL` | The address of the second `whisper-server`, with a small model, for live text while the user speaks. Without it there is no live text. |

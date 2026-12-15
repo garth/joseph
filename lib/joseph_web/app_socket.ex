@@ -98,6 +98,8 @@ defmodule JosephWeb.AppSocket do
   @recheck 30_000
   @unknown_limit 3
   @max_waiting 32
+  # The least time between two reports of where adb is that are looked at.
+  @adb_every 1_000
   # Nothing the app sends is large.
   @max_message 64 * 1024
   # In words: 8 MB on a 64-bit machine, far more than a connection needs.
@@ -128,7 +130,9 @@ defmodule JosephWeb.AppSocket do
       number: nil,
       unknown: 0,
       # The numbers of what this connection has sent from the outbox.
-      sent: MapSet.new()
+      sent: MapSet.new(),
+      # When this connection's last report of where adb is was looked at.
+      adb_at: nil
     }
 
     case Phone.waiting(setting(:max_waiting, @max_waiting)) do
@@ -167,10 +171,29 @@ defmodule JosephWeb.AppSocket do
         {:ok, %{state | sent: MapSet.delete(state.sent, id)}}
 
       # Where adb is reached on the phone. A report that is not taken is
-      # dropped without a word: the app can do nothing about it.
+      # dropped without a word to the app, which can do nothing about it,
+      # and with one in the log, since it may be an attempt to point adb
+      # somewhere else. Reports that come faster than the phone has any
+      # reason to make them are passed over.
       {:ok, %{"type" => "adb"} = report} ->
-        Joseph.Phone.Adb.report(state.key.device_id, report)
-        {:ok, state}
+        now = System.monotonic_time(:millisecond)
+
+        if state.adb_at == nil or now - state.adb_at >= setting(:adb_every, @adb_every) do
+          case Joseph.Phone.Adb.report(state.key.device_id, report) do
+            :ok ->
+              :ok
+
+            {:error, reason} ->
+              Logger.warning(
+                "App socket: a report of where adb is was not taken from device " <>
+                  "#{state.key.device_id} (#{refusal(reason)})"
+              )
+          end
+
+          {:ok, %{state | adb_at: now}}
+        else
+          {:ok, state}
+        end
 
       # A message of a kind this version does not know is passed over.
       _ ->
@@ -290,6 +313,12 @@ defmodule JosephWeb.AppSocket do
     fresh = Outbox.take(state.key, state.sent)
     {Enum.map(fresh, &text/1), %{state | sent: Enum.into(fresh, state.sent, & &1.id)}}
   end
+
+  # Why a report was not taken, for the log, without the address it named.
+  defp refusal({:held, device_id}), do: "the address is device #{device_id}'s"
+  defp refusal(:not_the_phone), do: "the address is not the phone's"
+  defp refusal(:unchecked), do: "whose the address is could not be found out"
+  defp refusal(_reason), do: "it is no address and port of the tailnet"
 
   # `Joseph.Phone.current?/1`, or what a test puts in its place to play
   # a database that cannot be read.

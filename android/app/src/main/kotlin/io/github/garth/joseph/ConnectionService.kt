@@ -72,6 +72,10 @@ class ConnectionService : Service() {
     /** What the server was last told of adb on the connection in use, so that it is told again only of a change. */
     private var told: AdbFinder.Found? = null
 
+    /** Whether a look for adb is under way, and whether what it finds is to be sent whatever it is. */
+    private var lookingNow = false
+    private var tellWhatever = false
+
     // The phone was unlocked. Wireless debugging is often switched on just
     // after, and Android says nothing of that itself.
     private val unlocked = object : BroadcastReceiver() {
@@ -272,12 +276,22 @@ class ConnectionService : Service() {
     // when that differs from what the server was told last. The look is
     // made away from the main thread, and what it finds goes to whichever
     // websocket is in use by then.
+    //
+    // One look is made at a time. Whoever asks while one is under way is
+    // answered by it, so however often the server asks, the phone browses
+    // its network once at a time and nothing queues up.
     private fun tellAdb(always: Boolean) {
         if (Connection.state != Connection.State.CONNECTED || looking.isShutdown) return
+        tellWhatever = tellWhatever || always
+        if (lookingNow) return
+        lookingNow = true
         looking.execute {
             val found = adb.find()
             main.post {
-                if (Connection.state == Connection.State.CONNECTED && (always || found != told)) {
+                val whatever = tellWhatever
+                lookingNow = false
+                tellWhatever = false
+                if (Connection.state == Connection.State.CONNECTED && (whatever || found != told)) {
                     told = found
                     socket?.send(Protocol.adb(found.address, found.port, found.kind))
                 }

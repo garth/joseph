@@ -34,7 +34,7 @@ A key shows that the same holder is back, not that the holder is the phone: any 
 
 So everything that arrives over the connection is treated as the word of a logged-in session and checked:
 
-- An adb address (#55) is taken only when it is inside the tailnet's range with a port from 1024 up, so a report cannot point `adb` at another host.
+- An adb address (#55) is taken only when the server itself knows it as the phone's: a node of the tailnet whose system is Android, by `tailscale status --json`, or an address the configuration names. The range alone is not enough, since the server's own address and every other node's are in it, and something there could pose as the phone's adb. The first app to report a phone's address keeps it, so a later enrolment cannot take it over. This was tightened after the review of the third pull request.
 - A location (#53) is passed on as what the phone said, with nothing done on the strength of it.
 - Sizes and rates are limited on the server whatever the app sends.
 

@@ -53,21 +53,20 @@ class AdbFinder(context: Context) {
 
     // The ports of the Wireless debugging advertisements that are this
     // phone's own, found within a few seconds of browsing.
+    //
+    // Anything on the Wi-Fi can advertise the same service, under any
+    // name and with any address in it. An advertisement only counts when
+    // its address is one of this phone's own, and what it leads to is
+    // then asked on loopback whether it is adb ([find]), so a false one
+    // can waste a moment and no more. Each advertisement is resolved with
+    // a listener of its own, so that many of them cannot keep the real
+    // one from being resolved, and only so many are looked at.
     @Suppress("DEPRECATION")
     private fun advertised(own: List<InetAddress>): List<Int> {
         val ports = CopyOnWriteArrayList<Int>()
+        val resolving = CopyOnWriteArrayList<NsdManager.ResolveListener>()
         val found = CountDownLatch(1)
 
-        val resolver = object : NsdManager.ResolveListener {
-            override fun onResolveFailed(info: NsdServiceInfo, error: Int) = Unit
-
-            override fun onServiceResolved(info: NsdServiceInfo) {
-                if (own.any { it.hostAddress == info.host?.hostAddress }) {
-                    ports += info.port
-                    found.countDown()
-                }
-            }
-        }
         val browser = object : NsdManager.DiscoveryListener {
             override fun onStartDiscoveryFailed(type: String, error: Int) = found.countDown()
             override fun onStopDiscoveryFailed(type: String, error: Int) = Unit
@@ -76,10 +75,24 @@ class AdbFinder(context: Context) {
             override fun onServiceLost(info: NsdServiceInfo) = Unit
 
             override fun onServiceFound(info: NsdServiceInfo) {
+                if (resolving.size >= MOST_RESOLVED) return
+                val resolver = object : NsdManager.ResolveListener {
+                    override fun onResolveFailed(info: NsdServiceInfo, error: Int) = Unit
+                    override fun onResolutionStopped(info: NsdServiceInfo) = Unit
+                    override fun onStopResolutionFailed(info: NsdServiceInfo, error: Int) = Unit
+
+                    override fun onServiceResolved(info: NsdServiceInfo) {
+                        if (Tailnet.own(info.host, own)) {
+                            ports += info.port
+                            found.countDown()
+                        }
+                    }
+                }
+                resolving += resolver
                 try {
                     nsd.resolveService(info, resolver)
-                } catch (_: IllegalArgumentException) {
-                    // Another advertisement is being resolved with this listener.
+                } catch (_: RuntimeException) {
+                    resolving -= resolver
                 }
             }
         }
@@ -99,6 +112,14 @@ class AdbFinder(context: Context) {
             } catch (_: RuntimeException) {
                 // It never started.
             }
+            // What has not been resolved by now is given up.
+            for (resolver in resolving) {
+                try {
+                    nsd.stopServiceResolution(resolver)
+                } catch (_: RuntimeException) {
+                    // It had finished.
+                }
+            }
         }
         return ports.distinct()
     }
@@ -108,5 +129,8 @@ class AdbFinder(context: Context) {
         const val FIXED_PORT = 5555
         const val SERVICE = "_adb-tls-connect._tcp"
         const val BROWSE_SECONDS = 3L
+
+        /** The most advertisements one look resolves. A phone has one of its own. */
+        const val MOST_RESOLVED = 16
     }
 }

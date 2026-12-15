@@ -528,6 +528,14 @@ defmodule JosephWeb.SettingsComponent do
                       do: "app connected",
                       else: "app not connected"}
                   </span>
+                  <%!-- Which device adb's address comes from, since only
+                       one device's app is believed for a phone. --%>
+                  <span
+                    :if={@phones[device.id] && @phones[device.id].adb && @phones[device.id].adb.port}
+                    id={"device-#{device.id}-adb"}
+                  >
+                    · says where adb is on {@phones[device.id].adb.node}
+                  </span>
                 </p>
               </div>
               <.action

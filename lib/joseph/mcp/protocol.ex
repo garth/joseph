@@ -59,8 +59,13 @@ defmodule Joseph.MCP.Protocol do
   end
 
   # `joseph phone adb-address` and `adb-connect`, which carry no session
-  # token either. The address is no secret from the server's own user,
-  # who could read it from the database.
+  # token either. That keeps an agent's own connection from asking, and
+  # no more than that: any process of the server's user, a task's agent
+  # among them, can run the command, which opens the socket with no
+  # token. The address is no secret from that user, who could read it
+  # from the database, and asking costs the phone little, since the
+  # server asks a phone at most once in a few seconds and one caller at
+  # a time (`Joseph.Phone.Adb.current/1`).
   defp request("joseph/phone_adb", _params, nil) do
     case Joseph.Phone.Adb.current() do
       {:ok, info} ->
@@ -162,7 +167,8 @@ defmodule Joseph.MCP.Protocol do
       at: info.at,
       fresh: info.fresh,
       connected: info.connected,
-      device: info.device
+      device: info.device,
+      node: info.node
     }
   end
 end
