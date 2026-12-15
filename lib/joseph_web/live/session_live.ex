@@ -88,7 +88,11 @@ defmodule JosephWeb.SessionLive do
                 id="cancel-session"
                 variant="danger"
                 phx-click="cancel"
-                data-confirm="Cancel this session and stop its agent?"
+                data-confirm="Cancel this session?"
+                data-confirm-detail="Its agent will be stopped."
+                data-confirm-action="Cancel session"
+                data-confirm-dismiss="Keep it running"
+                data-confirm-tone="danger"
               >
                 <.icon name="hero-stop-mini" class="size-4" /> Cancel
               </.action>
@@ -96,7 +100,9 @@ defmodule JosephWeb.SessionLive do
                 :if={@session.status in ~w(completed failed cancelled)}
                 id="archive-session"
                 phx-click="archive"
-                data-confirm={archive_confirm(@session, @workspace)}
+                data-confirm="Archive this session?"
+                data-confirm-detail={archive_detail(@session, @workspace)}
+                data-confirm-action="Archive"
               >
                 <.icon name="hero-archive-box-mini" class="size-4" /> Archive
               </.action>
@@ -329,7 +335,10 @@ defmodule JosephWeb.SessionLive do
                     type="button"
                     id="files-delete"
                     phx-click="delete_files"
-                    data-confirm="Delete every file this task has put out? Pictures and links to them in the conversation will stop working."
+                    data-confirm="Delete every file this task has put out?"
+                    data-confirm-detail="Pictures and links to them in the conversation will stop working."
+                    data-confirm-action="Delete files"
+                    data-confirm-tone="danger"
                     class="glass-btn glass-btn-quiet glass-btn-icon min-h-8 w-8 hover:text-error"
                   >
                     <.icon name="hero-trash-mini" class="size-4" />
@@ -863,8 +872,8 @@ defmodule JosephWeb.SessionLive do
   # What archiving does with the session's files, as the settings and the
   # files stand now. A named workspace and the direct lane's checkout are
   # never removed, and files that are gone already cannot come back.
-  defp archive_confirm(session, workspace) do
-    "Archive this session? #{files_on_archive(session, workspace)} The files it put out are kept."
+  defp archive_detail(session, workspace) do
+    "#{files_on_archive(session, workspace)} The files it put out are kept."
   end
 
   defp files_on_archive(_session, %Workspace{type: "named"}),

@@ -100,6 +100,18 @@ The real requests on the live server were all Bash, so other tools' shapes are C
 `test/joseph_web/permission_view_test.exs` holds the shapes.
 Before and after pictures are not part of the repository.
 
+## The confirmation dialog
+
+Nothing in the app asks with the browser's `confirm()`, `alert()` or `prompt()`.
+A button that asks first carries Phoenix's `data-confirm`, which holds the question, and may add `data-confirm-detail` (the line under it), `data-confirm-action` (the confirm button's label, "OK" by default), `data-confirm-dismiss` ("Cancel" by default) and `data-confirm-tone="danger"` for something that destroys or stops something.
+The root layout renders `JosephComponents.confirm_dialog/1` once, outside LiveView, as `#confirm-dialog`: a native modal `<dialog role="alertdialog">` in a `glass-sheet`, centred on a wide screen and a sheet from the bottom on a phone (`.confirm-dialog` in `app.css`).
+`installConfirmDialog/2` in `assets/js/confirm_dialog.js` takes phoenix_html's `phoenix.link.click` event in the window's capture phase, so phoenix_html never calls `window.confirm`, and opens the dialog instead; the confirm button clicks the element again and lets that click through, so a `phx-click` is pushed and a submit button submits its form with its own name and value, as the browser box's OK did.
+While it is open, every key and every click stops at the dialog: an overlay under it hears neither the Escape that closes it nor a click away from it.
+The danger tone makes the confirm button `glass-btn-destructive` (a solid `--glass-danger` fill with `--glass-danger-ink`) and puts the focus on Cancel; any other tone starts on the confirm button.
+Escape, Cancel, a click beside the dialog, a phone's back gesture and the Android app's Back (it is a layer in `viewers.js`) close it, and the focus goes back to the element.
+`assets/test/confirm_dialog_dom.test.mjs` runs it against phoenix_html's own script in Chromium.
+axe finds no violation in it, but cannot judge contrast on glass; measured from screenshot pixels, its text is at least 7 to 1 in both themes.
+
 ## Themes and liquid glass
 
 ### Colours, surfaces and the accent

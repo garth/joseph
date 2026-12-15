@@ -89,6 +89,8 @@ defmodule JosephWeb.MemoryLive do
               variant="danger"
               phx-click="delete"
               data-confirm={"Delete #{@file} from #{Memory.label(@scope)}'s memory?"}
+              data-confirm-action="Delete"
+              data-confirm-tone="danger"
             >
               Delete
             </.action>
@@ -226,7 +228,9 @@ defmodule JosephWeb.MemoryLive do
                 id="memory-import-run"
                 variant="primary"
                 type="submit"
-                data-confirm={"Import into #{Memory.label(@scope)}'s memory?"}
+                data-confirm={"Import the folder's memories into #{Memory.label(@scope)}'s memory?"}
+                data-confirm-detail="Memories whose names are already here, and any that look like they hold a secret, are skipped."
+                data-confirm-action="Import"
               >
                 Import
               </.action>

@@ -271,7 +271,9 @@ defmodule JosephWeb.SchedulesLive do
                 phx-click="set_zone"
                 phx-value-id={entry.schedule.id}
                 phx-value-tz={@viewer_zone}
-                data-confirm={"Move #{entry.schedule.id} to #{@viewer_zone}? It will fire at the same times on the clock, there."}
+                data-confirm={"Move #{entry.schedule.id} to #{@viewer_zone}?"}
+                data-confirm-detail="It will fire at the same clock times, in that time zone."
+                data-confirm-action="Move"
               >
                 Use this browser's
               </.action>

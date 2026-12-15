@@ -50,5 +50,8 @@
   </head>
   <body class="antialiased">
     {@inner_content}
+    <%!-- Asks before a button with data-confirm acts (confirm_dialog.js).
+    Out here, LiveView never redraws it. --%>
+    <.confirm_dialog />
   </body>
 </html>

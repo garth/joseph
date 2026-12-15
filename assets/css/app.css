@@ -409,6 +409,75 @@ body::before {
 }
 html:has(.markdown-viewer[open]) { overflow: hidden; }
 
+/* The confirmation dialog (JosephComponents.confirm_dialog/1, opened by
+   assets/js/confirm_dialog.js). A native modal dialog of the thickest
+   glass (dialog.glass-sheet in glass.css gives it the rim, the shadow, the
+   dimmed and blurred page behind it and the rise as it opens). On a wide
+   screen it sits in the middle of the window; on a phone it is a sheet
+   from the bottom, with a grip, clear of the home indicator, and its two
+   buttons share the width. The icon and the confirm button are red for
+   something that cannot be taken back (data-tone="danger"). */
+dialog.confirm-dialog {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(26rem, calc(100vw - 2rem));
+  height: fit-content;
+  max-height: calc(100dvh - 2rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 1.25rem;
+}
+.confirm-dialog-icon {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: var(--glass-radius-s);
+  background-color: color-mix(in oklab, var(--glass-accent) 14%, var(--glass-fill));
+  color: var(--glass-accent);
+}
+.confirm-dialog[data-tone="danger"] .confirm-dialog-icon {
+  background-color: color-mix(in oklab, var(--glass-danger) 14%, var(--glass-fill));
+  color: var(--glass-danger);
+}
+.confirm-dialog[data-tone="danger"] .confirm-dialog-icon-default,
+.confirm-dialog:not([data-tone="danger"]) .confirm-dialog-icon-danger { display: none; }
+.confirm-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-top: 1.25rem;
+}
+.confirm-dialog-grip { display: none; }
+html:has(.confirm-dialog[open]) { overflow: hidden; }
+@media (width < 40rem) {
+  dialog.confirm-dialog {
+    inset: auto 0 0;
+    width: 100%;
+    max-width: none;
+    max-height: calc(100dvh - var(--app-bar-top, 0px) - 1rem);
+    border-radius: var(--glass-radius-l) var(--glass-radius-l) 0 0;
+    padding: 0.625rem max(1.25rem, env(safe-area-inset-right)) calc(1.25rem + env(safe-area-inset-bottom)) max(1.25rem, env(safe-area-inset-left));
+  }
+  .confirm-dialog-grip {
+    display: block;
+    width: 2.5rem;
+    height: 0.3125rem;
+    margin: 0 auto 1rem;
+    border-radius: 999px;
+    background-color: color-mix(in oklab, var(--glass-ink) 22%, transparent);
+  }
+  .confirm-dialog-actions > .glass-btn { flex: 1 1 0; min-height: 2.75rem; }
+}
+@media (prefers-reduced-motion: no-preference) and (width < 40rem) {
+  dialog.confirm-dialog[open] { animation: usage-sheet-rise 240ms var(--glass-ease); }
+}
+@media (forced-colors: active) {
+  .confirm-dialog-icon { border: 1px solid CanvasText; }
+}
+
 /* The colours of topics (Joseph.Topics), numbered as that module numbers
    them: a conversation's first twelve topics take them in this order, so
    neighbours in the list are far apart in hue or lightness. Each keeps at
