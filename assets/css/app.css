@@ -1328,6 +1328,30 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
   .workspaces-sort[aria-pressed="true"] { outline: 2px solid Highlight; }
 }
 
+/* The history overlay (JosephWeb.HistoryComponent) is the same shell
+   (JosephWeb.OverlayComponents), as narrow as the workspaces overlay on a
+   wide screen. Each conversation and each search hit is a link drawn as a
+   row of glass-solid, like a workspace's, that lights up under the
+   pointer and shows a ring when it has the focus. */
+@media (width >= 40rem) {
+  .widgets-panel.history-panel { width: min(44rem, calc(100vw - var(--app-gutter-left) - var(--app-gutter-right))); }
+}
+.history-row, .history-note {
+  padding: 0.75rem 0.875rem;
+  border: 1px solid var(--glass-line);
+  border-radius: var(--glass-radius-m);
+}
+.history-row { display: block; transition: background-color 150ms var(--glass-ease); }
+.history-row.flex { display: flex; }
+.history-row:hover { background-color: var(--glass-fill-hover); }
+.history-row:focus-visible { outline: 2px solid var(--glass-accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  .history-row { transition: none; }
+}
+@media (forced-colors: active) {
+  .history-row, .history-note { border-color: CanvasText; }
+}
+
 /* The dot on the widgets button: a widget has changed since the user
    last looked. The button's label says so too, so the dot is not the only
    sign. A ring in the bar's own colour keeps it apart from the icon. */

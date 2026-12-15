@@ -64,6 +64,9 @@ defmodule JosephWeb.Router do
     # Usage is a panel over every page now; the old page's address opens
     # it over the dashboard.
     get "/usage", UsageController, :show
+    # So is the list of conversations; a conversation is still read at
+    # /history/<number>.
+    get "/history", HistoryController, :index
     # Links that open a workspace in the editor (Joseph.Editor). The
     # editor itself is under /vscode, served by JosephWeb.EditorProxy in
     # the endpoint.
@@ -77,6 +80,7 @@ defmodule JosephWeb.Router do
         JosephWeb.DictationHook,
         JosephWeb.WidgetsComponent,
         JosephWeb.WorkspacesComponent,
+        JosephWeb.HistoryComponent,
         JosephWeb.NextScheduleComponent,
         JosephWeb.ServerStatusComponent
       ] do
@@ -85,7 +89,6 @@ defmodule JosephWeb.Router do
       live "/settings", SettingsLive
       live "/schedules", SchedulesLive
       live "/memory", MemoryLive
-      live "/history", HistoryLive
       live "/history/:number", HistoryLive
     end
   end

@@ -45,7 +45,7 @@ The screenshots below come from a development server filled with made-up demo da
   </tr>
 </table>
 
-*History. Resetting the conversation starts a new one and keeps the old one. The History page lists them all, searches their messages and shows each one as it was, and Joseph can read them with its own tools after a reset.*
+*History. Resetting the conversation starts a new one and keeps the old one. The History overlay lists them all and searches their messages, the reader shows each one as it was, and Joseph can read them with its own tools after a reset.*
 
 ## Status
 
@@ -84,7 +84,7 @@ The first part of Phase 2 (everyday use) is built too:
 - An artefact store in the vault: what a task names as artefacts when it completes is copied there, and `list_artefacts` shows it
 - Schedules: files in the vault that the server reads, checks and fires. Joseph makes them from what you say ("every weekday at 07:30"), in the time zone your browser reports, and a schedule keeps its zone through daylight-saving changes. A page in the app lists them
 - Memory: what Joseph learns about you and about each repository, one Markdown file per fact in the vault, given to Joseph at the start of each conversation and, for a repository, to the tasks that work on it. Workers can suggest entries when they finish. The Memory page lists, edits and deletes them, and imports a Claude Code memory folder
-- A history of every conversation with Joseph. A reset ends the conversation in use and keeps it; the History page lists, searches and shows them, and Joseph is told which conversation came before its own and can read and search them all with its tools
+- A history of every conversation with Joseph. A reset ends the conversation in use and keeps it; the History overlay lists and searches them, a reader shows each one, and Joseph is told which conversation came before its own and can read and search them all with its tools
 - Widgets (phases 1 to 4 of [#104](https://github.com/garth/joseph/issues/104)): cards that Joseph builds from a fixed set of parts, with figures, bars, dials, statuses, times, Markdown, sparklines, charts and pictures. They are files in the vault, shown in an overlay that a header button opens, with a dot on the button while a change has not been seen. Tasks ask Joseph for changes, and a widget can name the schedule that feeds it, whose tasks then update its figures without asking. Joseph hears when a widget's figures go stale. You arrange, hide and delete them in the overlay, or ask Joseph to. Input from a widget comes in later phases ([widgets-plan.md](docs/widgets-plan.md))
 
 Dictation is built too, and is off unless the host turns it on: a microphone in the message box, speech to text on the server with Whisper, best on a GPU, live text while you speak, and a pass that puts misheard names right. [docs/dictation.md](docs/dictation.md) has how it works and the hardware it needs.

@@ -118,16 +118,9 @@ defmodule JosephWeb.Layouts do
             <.icon name="hero-light-bulb" class="size-5" />
             <span class="sr-only">Memory</span>
           </.link>
-          <.link
-            navigate={~p"/history"}
-            id="nav-history"
-            title="History"
-            aria-current={@page == :history && "page"}
-            class="glass-btn glass-btn-quiet glass-btn-icon hidden sm:inline-flex"
-          >
-            <.icon name="hero-chat-bubble-left-right" class="size-5" />
-            <span class="sr-only">History</span>
-          </.link>
+          <%!-- The history button, which opens the list of conversations
+          over the page. Below the sm width the menu opens it instead. --%>
+          <.live_component module={JosephWeb.HistoryComponent} id="history-menu" />
           <%!-- The usage button, which opens its panel over the page. --%>
           <.live_component module={JosephWeb.UsageComponent} id="usage-menu" />
           <.link
@@ -261,14 +254,18 @@ defmodule JosephWeb.Layouts do
             </.menu_link>
           </li>
           <li>
-            <.menu_link
+            <%!-- Opens the history overlay, as the workspaces item opens
+            its own. --%>
+            <button
+              type="button"
               id="menu-history"
-              navigate={~p"/history"}
-              icon="hero-chat-bubble-left-right"
-              current={@page == :history}
+              aria-haspopup="dialog"
+              phx-click={close_menu() |> JS.push("open", target: "#history-menu")}
+              class="app-menu-link w-full text-left"
             >
-              History
-            </.menu_link>
+              <.icon name="hero-chat-bubble-left-right" class="size-5 shrink-0" />
+              <span>History</span>
+            </button>
           </li>
           <li>
             <.menu_link
