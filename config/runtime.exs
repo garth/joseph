@@ -395,7 +395,12 @@ if config_env() == :prod and System.get_env("JOSEPH_CLI_COMMAND") == nil do
 
   # PHX_HOST is the name browsers use for the app. JOSEPH_ORIGINS lists
   # further origins that may open its sockets, separated by commas, for
-  # when it is reached by more than one name: https://joseph.example,//10.0.0.5
+  # when it is reached by more than one address:
+  # https://joseph.example,http://localhost:4000,//10.0.0.5
+  #
+  # An origin is matched exactly, scheme, host and port
+  # (JosephWeb.Origins). One written without a scheme or a port, as
+  # PHX_HOST is, takes those of the address browsers use (JOSEPH_URL).
   host = System.get_env("PHX_HOST") || "localhost"
 
   # JOSEPH_URL is the address browsers use when that differs from the
@@ -416,10 +421,14 @@ if config_env() == :prod and System.get_env("JOSEPH_CLI_COMMAND") == nil do
 
   config :joseph, :dns_cluster_query, System.get_env("DNS_CLUSTER_QUERY")
 
+  config :joseph, :origins, Enum.uniq(["//" <> host | origins])
+
   config :joseph, JosephWeb.Endpoint,
     url: public,
     http: [ip: ip, port: port],
-    check_origin: Enum.uniq(["//" <> host, "//" <> public[:host] | origins]),
+    # The sockets are held to the rule the editor is: an origin of the
+    # app's own exactly, never a host name on any port.
+    check_origin: {JosephWeb.Origins, :allowed?, []},
     secret_key_base: secret_key_base
 
   # ## SSL Support
