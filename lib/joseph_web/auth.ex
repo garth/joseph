@@ -13,12 +13,32 @@ defmodule JosephWeb.Auth do
   alias Joseph.Auth
 
   @session_key "device_token"
+  # Set in a session whose cookie has been sent as `secure`.
+  @secure_key "secure"
 
   @doc "Plug: assigns `:current_device`, or `nil` when the browser is not logged in."
   def fetch_device(conn, _opts) do
     device = conn |> get_session(@session_key) |> Auth.get_device_by_token()
     if device, do: Auth.touch(device)
     assign(conn, :current_device, device)
+  end
+
+  @doc """
+  Plug: gives a logged-in browser its session cookie again, once, when
+  the cookie is now set for HTTPS alone (`JosephWeb.Endpoint.secure_cookie?/0`)
+  and this browser's was set before that. A session cookie is otherwise
+  sent only when the session changes, so a browser that logged in earlier
+  would keep one it sends in the clear until it logged in again. The mark
+  in the session is what makes it change. For pages only: nothing else
+  needs to carry a cookie back.
+  """
+  def secure_cookie(conn, _opts) do
+    if conn.assigns[:current_device] && JosephWeb.Endpoint.secure_cookie?() &&
+         get_session(conn, @secure_key) != true do
+      put_session(conn, @secure_key, true)
+    else
+      conn
+    end
   end
 
   @doc "Plug: sends a browser that is not logged in to the login page."
@@ -45,6 +65,7 @@ defmodule JosephWeb.Auth do
     |> configure_session(renew: true)
     |> clear_session()
     |> put_session(@session_key, token)
+    |> put_session(@secure_key, JosephWeb.Endpoint.secure_cookie?())
     |> put_session(:live_socket_id, Auth.live_socket_id(device.id))
     |> redirect(to: ~p"/")
   end

@@ -860,7 +860,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | --- | --- |
 | `PHX_SERVER` | Set to serve the web app from a release. |
 | `PHX_HOST`, `PORT` | The host name browsers use, and the port. `localhost` and `4000` by default. |
-| `JOSEPH_URL` | The address browsers use, when a proxy in front of the web app handles HTTPS. Login links and the addresses of tasks' files are made from it. |
+| `JOSEPH_URL` | The address browsers use, when a proxy in front of the web app handles HTTPS. Login links and the addresses of tasks' files are made from it. When it is an `https` address, the session cookie is set for HTTPS alone (`Secure`), so a browser logs in only over HTTPS, or at `localhost`, which browsers treat as secure. A browser that was logged in before gets its cookie again that way on its next page. |
 | `JOSEPH_LISTEN_ADDRESS` | The address to listen on. `127.0.0.1` by default. |
 | `JOSEPH_ORIGINS` | Further origins allowed to open the app's sockets, separated by commas: `https://joseph.example,http://localhost:4000`. Each is matched exactly, scheme, host and port, and so is the app's own address (`JOSEPH_URL`, or `PHX_HOST` and `PORT`). One written without a scheme or a port takes those of the app's address. A page opened at any other address loads and then cannot connect. |
 | `SECRET_KEY_BASE` | The key that signs browser sessions and agents' tokens. Required in a release. |
