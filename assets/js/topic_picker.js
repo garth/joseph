@@ -12,7 +12,11 @@
 // - arrow keys, Home and End move between the options, and a letter goes
 //   to the next topic that begins with it;
 // - Escape closes the list and gives the focus back to the button, and a
-//   click outside the list and the button closes it.
+//   click outside the list and the button closes it;
+// - while the list is open, Back in the Android app and a phone browser's
+//   back gesture close it (viewers.js).
+
+import {followOpen} from "./viewers.js"
 
 // Where the list goes: `gap` pixels under the toolbar the button sits in
 // (`bar`, or the button itself), with its left edge at the button's and
@@ -159,6 +163,7 @@ export const TopicPicker = {
       this.close(false)
     }
     document.addEventListener("click", this.outside, true)
+    this.unfollow = followOpen(this.el, "class", this.open, () => this.close(true))
     window.addEventListener("resize", this.reflow)
     document.addEventListener("scroll", this.reflow, {capture: true, passive: true})
     window.visualViewport?.addEventListener("resize", this.reflow)
@@ -166,6 +171,7 @@ export const TopicPicker = {
   },
 
   destroyed() {
+    this.unfollow?.()
     document.removeEventListener("click", this.outside, true)
     window.removeEventListener("resize", this.reflow)
     document.removeEventListener("scroll", this.reflow, {capture: true})

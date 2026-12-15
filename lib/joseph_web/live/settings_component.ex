@@ -1,18 +1,35 @@
-defmodule JosephWeb.SettingsLive do
+defmodule JosephWeb.SettingsComponent do
   @moduledoc """
-  The user's preferences: the harness, model and effort of Joseph and
-  of tasks, how much the user hears of tasks' progress and how many days
-  an archived task's files are kept (`Joseph.Preferences`), the optional
-  password, and the browsers
-  that are logged in.
+  The settings button in the header and the overlay it opens: the user's
+  preferences, the harness, model and effort of Joseph and of tasks, how
+  much the user hears of tasks' progress and how many days an archived
+  task's files are kept (`Joseph.Preferences`), whether Joseph has a
+  memory, the optional password, notifications on this device, and the
+  browsers that are logged in.
 
   A browser that logged in with a link from `joseph login` may set, change
   or remove the password freely, because that link already shows access to
   the machine. A browser that logged in with the password has to give the
   password again to change or remove it.
+
+  The button and the overlay are `JosephWeb.OverlayComponents.overlay/1`,
+  the same as the history, memory, schedules and workspaces overlays':
+  closed by the button, Esc, a click outside it or its close button, with
+  the focus moved to its title and back. Below the `sm` width the phone's
+  menu has a Settings item that opens it. Everything is read afresh each
+  time it opens. What an action did is said in `#settings-status`, in the
+  fixed header, since a component's flash does not reach the page.
+
+  `on_mount/4`, in the `:device` live_session, hands it the device the
+  page belongs to and opens it when the address has `settings=1`, which
+  is where the old page's address, `/settings`, leads
+  (`JosephWeb.SettingsController`). The sections are `content/1`; a new
+  one goes there.
   """
 
-  use JosephWeb, :live_view
+  use JosephWeb, :live_component
+
+  import JosephWeb.OverlayComponents, only: [overlay: 1, root_attrs: 2]
 
   alias Joseph.Auth
   alias Joseph.Harness
@@ -21,34 +38,141 @@ defmodule JosephWeb.SettingsLive do
   alias Joseph.Push
   alias Joseph.Sessions
 
-  @impl true
-  def mount(_params, _session, socket) do
-    socket =
-      socket
-      |> assign(:page_title, "Settings")
-      |> assign(:push_state, nil)
-      |> assign(:phone_app, nil)
-      |> assign(:phone_device, nil)
-      |> assign(:form, password_form())
-      |> load()
-      |> load_agents()
-      |> assign_progress()
-      |> assign_archive()
-      |> assign(:memory_on, Joseph.Memory.enabled?())
+  @id "settings-menu"
 
-    if connected?(socket), do: Phone.subscribe()
+  @doc "The component's id, for `send_update/2`."
+  def id, do: @id
+
+  @doc "`on_mount` for the pages of a logged-in device."
+  def on_mount(:default, params, _session, socket) do
+    if connected?(socket) do
+      send_update(__MODULE__,
+        id: @id,
+        current_device: socket.assigns[:current_device],
+        open: params["settings"] in ["1", "open", "true"]
+      )
+
+      # A component hears no broadcast itself, so the page passes on what
+      # the Android apps' connections say (`Joseph.Phone`).
+      Phone.subscribe()
+      {:cont, attach_hook(socket, :settings_phone, :handle_info, &phone_changed/2)}
+    else
+      {:cont, socket}
+    end
+  end
+
+  defp phone_changed({:phone_changed, _device_id}, socket) do
+    send_update(__MODULE__, id: @id, phone_changed: true)
+    {:halt, socket}
+  end
+
+  defp phone_changed(_message, socket), do: {:cont, socket}
+
+  @doc """
+  The address that opens the overlay over the dashboard, keeping the
+  other parameters of the old page's address.
+  """
+  def path(params) do
+    ~p"/?#{params |> Map.delete("settings") |> Map.put("settings", "1")}"
+  end
+
+  @impl true
+  def mount(socket) do
+    {:ok,
+     assign(socket,
+       open: false,
+       current_device: nil,
+       status: nil,
+       push_state: nil,
+       phone_app: nil,
+       phone_device: nil,
+       phone_view: nil,
+       phone: nil,
+       phones: %{},
+       form: password_form()
+     )}
+  end
+
+  @impl true
+  def update(assigns, socket) do
+    socket = assign(socket, Map.drop(assigns, [:open, :phone_changed]))
+
+    socket =
+      if assigns[:open] == true and not socket.assigns.open,
+        do: open(socket),
+        else: socket
+
+    # An app connected or disconnected, or was enrolled or forgotten
+    # (`on_mount/4` passes the broadcast on).
+    socket =
+      if assigns[:phone_changed] && socket.assigns.open,
+        do: load_phones(socket),
+        else: socket
 
     {:ok, socket}
   end
 
+  # As with the other overlays, the button sends "open" or "close" for the
+  # state it was drawn in, never a toggle.
+  @impl true
+  def handle_event("open", _params, socket), do: {:noreply, open(socket)}
+  def handle_event("close", _params, socket), do: {:noreply, close(socket)}
+
+  def handle_event(event, params, socket) do
+    if socket.assigns.open,
+      do: settings_event(event, params, socket),
+      else: {:noreply, socket}
+  end
+
+  # Nothing can be shown before the page has said whose device it is.
+  defp open(%{assigns: %{current_device: nil}} = socket), do: socket
+
+  defp open(socket) do
+    socket
+    |> assign(open: true, status: nil, push_state: nil, form: password_form())
+    |> assign(phone_app: nil, phone_device: nil)
+    |> load()
+    |> load_agents()
+    |> assign_progress()
+    |> assign_archive()
+    |> assign(:memory_on, Joseph.Memory.enabled?())
+  end
+
+  defp close(socket), do: assign(socket, open: false, status: nil)
+
+  # What an action did, shown in the overlay's header.
+  defp say(socket, kind, text), do: assign(socket, :status, {kind, text})
+
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash} page={:settings}>
-      <div class="mx-auto max-w-2xl space-y-6">
-        <h1 class="glass-strip w-fit pr-4 text-sm normal-case tracking-tight text-ink">Settings</h1>
-
-        <section id="agents" class="glass glass-card p-5">
+    <div id={@id} class="contents" {root_attrs(@open, @myself)}>
+      <.overlay
+        name="settings"
+        open={@open}
+        target={@myself}
+        title="Settings"
+        icon="hero-cog-6-tooth"
+        close_label="Close settings"
+        panel_class="settings-panel"
+      >
+        <:summary>Agents, tasks, memory, the password and this device</:summary>
+        <:head>
+          <p
+            id="settings-status"
+            role="status"
+            data-tone={match?({:error, _}, @status) && "error"}
+            class={[
+              "mt-2 text-xs empty:hidden",
+              if(match?({:error, _}, @status), do: "text-error", else: "text-ink-muted")
+            ]}
+          >
+            {@status && elem(@status, 1)}
+          </p>
+        </:head>
+        <%!-- The sections, one after another (.settings-panel in app.css
+        spaces them). Their events go to this component (phx-target). --%>
+        <section id="agents" class="glass-solid settings-card p-5">
           <h2 class="text-sm font-bold">{agents_title(@agents)}</h2>
           <p class="mt-1 text-sm text-ink-muted">
             {agents_intro(@agents)} What you choose here comes before the defaults in AGENTS.md.
@@ -60,11 +184,11 @@ defmodule JosephWeb.SettingsLive do
             {@agents_error}
           </p>
           <div class="mt-4 divide-y divide-rim">
-            <.agent_group :for={group <- @agents} group={group} />
+            <.agent_group :for={group <- @agents} group={group} target={@myself} />
           </div>
         </section>
 
-        <section id="progress" class="glass glass-card p-5">
+        <section id="progress" class="glass-solid settings-card p-5">
           <h2 class="text-sm font-bold">Progress of tasks</h2>
           <p class="mt-1 text-sm text-ink-muted">
             How much Joseph tells you about tasks while they work. A task's latest progress note
@@ -75,6 +199,7 @@ defmodule JosephWeb.SettingsLive do
             for={@progress_form}
             id="progress-form"
             phx-submit="progress_save"
+            phx-target={@myself}
             class="mt-4 space-y-3"
           >
             <fieldset class="space-y-2">
@@ -103,7 +228,7 @@ defmodule JosephWeb.SettingsLive do
           </.form>
         </section>
 
-        <section id="archive" class="glass glass-card p-5">
+        <section id="archive" class="glass-solid settings-card p-5">
           <h2 class="text-sm font-bold">Archived tasks</h2>
           <p class="mt-1 text-sm text-ink-muted">
             How many days an archived task's workspace is kept: its scratch area or worktree.
@@ -117,6 +242,7 @@ defmodule JosephWeb.SettingsLive do
             for={@archive_form}
             id="archive-form"
             phx-submit="archive_save"
+            phx-target={@myself}
             class="mt-4 flex flex-wrap items-end gap-3"
           >
             <.input
@@ -134,7 +260,7 @@ defmodule JosephWeb.SettingsLive do
           </.form>
         </section>
 
-        <section id="memory" class="glass glass-card p-5">
+        <section id="memory" class="glass-solid settings-card p-5">
           <h2 class="text-sm font-bold">Memory</h2>
           <p class="mt-1 text-sm text-ink-muted">
             Joseph keeps what it learns about you and your repositories as files in the vault,
@@ -153,13 +279,14 @@ defmodule JosephWeb.SettingsLive do
               id="memory-toggle"
               variant={if @memory_on, do: "quiet", else: "primary"}
               phx-click="memory_toggle"
+              phx-target={@myself}
             >
               {if @memory_on, do: "Turn off", else: "Turn on"}
             </.action>
           </div>
         </section>
 
-        <section id="password" class="glass glass-card p-5">
+        <section id="password" class="glass-solid settings-card p-5">
           <h2 class="text-sm font-bold">Password</h2>
           <p class="mt-1 text-sm text-ink-muted">
             <span :if={@password?} id="password-state">
@@ -171,7 +298,13 @@ defmodule JosephWeb.SettingsLive do
             </span>
           </p>
 
-          <.form for={@form} id="password-form" phx-submit="set_password" class="mt-4 space-y-3">
+          <.form
+            for={@form}
+            id="password-form"
+            phx-submit="set_password"
+            phx-target={@myself}
+            class="mt-4 space-y-3"
+          >
             <div :if={@needs_current?}>
               <label for="password-current" class="block text-sm font-medium">Current password</label>
               <input
@@ -232,7 +365,8 @@ defmodule JosephWeb.SettingsLive do
         <section
           id="notifications"
           phx-hook="Notifications"
-          class="glass glass-card p-5"
+          phx-target={@myself}
+          class="glass-solid settings-card p-5"
         >
           <h2 class="text-sm font-bold">Notifications on this device</h2>
           <p id="push-state" class="mt-1 text-sm text-ink-muted">{push_text(@push_state)}</p>
@@ -242,10 +376,16 @@ defmodule JosephWeb.SettingsLive do
               id="push-enable"
               variant="primary"
               phx-click="push_enable"
+              phx-target={@myself}
             >
               <.icon name="hero-bell" class="size-4" /> Turn on notifications
             </.action>
-            <.action :if={@push_state == "on"} id="push-test" phx-click="push_test">
+            <.action
+              :if={@push_state == "on"}
+              id="push-test"
+              phx-click="push_test"
+              phx-target={@myself}
+            >
               Send a test
             </.action>
             <.action
@@ -253,6 +393,7 @@ defmodule JosephWeb.SettingsLive do
               id="push-disable"
               variant="danger"
               phx-click="push_disable"
+              phx-target={@myself}
             >
               Turn off
             </.action>
@@ -265,21 +406,22 @@ defmodule JosephWeb.SettingsLive do
         <section
           id="phone"
           phx-hook="Phone"
-          class={["glass glass-card p-5", is_nil(@phone_app) && "hidden"]}
+          phx-target={@myself}
+          class={["glass-solid settings-card p-5", is_nil(@phone_app) && "hidden"]}
         >
           <h2 class="text-sm font-bold">This phone</h2>
           <p id="phone-state" class="mt-1 text-sm text-ink-muted">
-            {phone_text(phone_view(@phone_app, @phone_device, @current_device, @phone), @phone)}
+            {phone_text(@phone_view, @phone)}
             <.clock
-              :if={phone_time(phone_view(@phone_app, @phone_device, @current_device, @phone), @phone)}
+              :if={phone_time(@phone_view, @phone)}
               id="phone-time"
-              at={phone_time(phone_view(@phone_app, @phone_device, @current_device, @phone), @phone)}
+              at={phone_time(@phone_view, @phone)}
             />
           </p>
           <div class="mt-3 flex gap-2">
             <.action
               :if={
-                phone_view(@phone_app, @phone_device, @current_device, @phone) in [
+                @phone_view in [
                   :off,
                   :stale,
                   :failed
@@ -288,12 +430,13 @@ defmodule JosephWeb.SettingsLive do
               id="phone-connect"
               variant="primary"
               phx-click="phone_connect"
+              phx-target={@myself}
             >
               <.icon name="hero-link" class="size-4" /> Connect this phone
             </.action>
             <.action
               :if={
-                phone_view(@phone_app, @phone_device, @current_device, @phone) in [
+                @phone_view in [
                   :connected,
                   :waiting
                 ]
@@ -301,13 +444,14 @@ defmodule JosephWeb.SettingsLive do
               id="phone-disconnect"
               variant="danger"
               phx-click="phone_disconnect"
+              phx-target={@myself}
             >
               Disconnect
             </.action>
           </div>
         </section>
 
-        <section id="devices" class="glass glass-card p-5">
+        <section id="devices" class="glass-solid settings-card p-5">
           <h2 class="text-sm font-bold">Logged-in browsers</h2>
           <ul class="mt-3 divide-y divide-rim">
             <li
@@ -347,6 +491,7 @@ defmodule JosephWeb.SettingsLive do
                 variant="danger"
                 class="ml-auto"
                 phx-click="revoke"
+                phx-target={@myself}
                 phx-value-id={device.id}
                 data-confirm={"Log out #{device.name}?"}
               >
@@ -365,7 +510,7 @@ defmodule JosephWeb.SettingsLive do
           </ul>
         </section>
 
-        <section id="server-status-section" class="glass glass-card p-5">
+        <section id="server-status-section" class="glass-solid settings-card p-5">
           <.link
             href={~p"/dashboard/live"}
             id="settings-server-status"
@@ -384,12 +529,13 @@ defmodule JosephWeb.SettingsLive do
             />
           </.link>
         </section>
-      </div>
-    </Layouts.app>
+      </.overlay>
+    </div>
     """
   end
 
   attr :group, :map, required: true
+  attr :target, :any, required: true
 
   # The model and effort of one kind of agent. The choices are the ones
   # its harness declares.
@@ -399,6 +545,7 @@ defmodule JosephWeb.SettingsLive do
       for={@group.form}
       id={"#{@group.id}-form"}
       phx-change="agent_change"
+      phx-target={@target}
       phx-submit="agent_save"
       class="space-y-3 py-4 first:pt-0 last:pb-0"
     >
@@ -498,12 +645,11 @@ defmodule JosephWeb.SettingsLive do
     """
   end
 
-  @impl true
-  def handle_event("agent_change", %{"agent" => params}, socket) do
+  defp settings_event("agent_change", %{"agent" => params}, socket) do
     {:noreply, update_group(socket, params["scope"], &change(&1, params))}
   end
 
-  def handle_event("agent_save", %{"agent" => params} = all, socket) do
+  defp settings_event("agent_save", %{"agent" => params} = all, socket) do
     clear? = all["clear"] == "true"
 
     case Enum.find(socket.assigns.agents, &(&1.id == params["scope"])) do
@@ -527,7 +673,7 @@ defmodule JosephWeb.SettingsLive do
         socket =
           case result do
             {:ok, _chosen} ->
-              socket |> put_flash(:info, saved_text(group.scope)) |> load_agents()
+              socket |> say(:info, saved_text(group.scope)) |> load_agents()
 
             true ->
               message = "Give the model's full name, or choose one from the list."
@@ -545,24 +691,24 @@ defmodule JosephWeb.SettingsLive do
     end
   end
 
-  def handle_event("progress_save", %{"progress" => %{"level" => level}}, socket) do
+  defp settings_event("progress_save", %{"progress" => %{"level" => level}}, socket) do
     socket =
       case Preferences.put_progress(level) do
-        {:ok, _level} -> put_flash(socket, :info, "Saved. It applies to tasks at once.")
+        {:ok, _level} -> say(socket, :info, "Saved. It applies to tasks at once.")
         {:error, :invalid} -> socket
       end
 
     {:noreply, assign_progress(socket)}
   end
 
-  def handle_event("progress_save", _params, socket), do: {:noreply, socket}
+  defp settings_event("progress_save", _params, socket), do: {:noreply, socket}
 
-  def handle_event("archive_save", %{"archive" => %{"days" => days}}, socket) do
+  defp settings_event("archive_save", %{"archive" => %{"days" => days}}, socket) do
     socket =
       case Preferences.put_archive_days(days) do
         {:ok, _days} ->
           socket
-          |> put_flash(:info, "Saved. It applies from the next sweep, within the hour.")
+          |> say(:info, "Saved. It applies from the next sweep, within the hour.")
           |> assign_archive()
 
         {:error, :invalid} ->
@@ -578,19 +724,19 @@ defmodule JosephWeb.SettingsLive do
     {:noreply, socket}
   end
 
-  def handle_event("archive_save", _params, socket), do: {:noreply, socket}
+  defp settings_event("archive_save", _params, socket), do: {:noreply, socket}
 
-  def handle_event("memory_toggle", _params, socket) do
+  defp settings_event("memory_toggle", _params, socket) do
     on? = not Joseph.Memory.enabled?()
     :ok = Joseph.Memory.put_enabled(on?)
 
     {:noreply,
      socket
      |> assign(:memory_on, on?)
-     |> put_flash(:info, if(on?, do: "Memory is on.", else: "Memory is off."))}
+     |> say(:info, if(on?, do: "Memory is on.", else: "Memory is off."))}
   end
 
-  def handle_event("set_password", %{"password" => params} = all, socket) do
+  defp settings_event("set_password", %{"password" => params} = all, socket) do
     remove? = all["remove"] == "true"
 
     current =
@@ -625,7 +771,7 @@ defmodule JosephWeb.SettingsLive do
           message =
             if remove?, do: "The password has been removed.", else: "The password has been set."
 
-          socket |> put_flash(:info, message) |> assign(:form, password_form()) |> load()
+          socket |> say(:info, message) |> assign(:form, password_form()) |> load()
 
         {:error, {:too_short, length}} ->
           assign(socket, :password_error, "The password needs at least #{length} characters.")
@@ -638,52 +784,52 @@ defmodule JosephWeb.SettingsLive do
   end
 
   # The browser reports what it can do: "on", "off", or why not.
-  def handle_event("push_state", %{"state" => state}, socket) do
+  defp settings_event("push_state", %{"state" => state}, socket) do
     device = socket.assigns.current_device
     # A browser that has lost its subscription is no use to send to.
     if state != "on" and Push.subscribed?(device), do: Push.unsubscribe(device)
     {:noreply, assign(socket, :push_state, state)}
   end
 
-  def handle_event("push_enable", _params, socket) do
+  defp settings_event("push_enable", _params, socket) do
     {:noreply, push_event(socket, "push:enable", %{key: Push.public_key()})}
   end
 
-  def handle_event("push_subscribed", subscription, socket) do
+  defp settings_event("push_subscribed", subscription, socket) do
     case Push.subscribe(socket.assigns.current_device, subscription) do
       :ok -> {:noreply, assign(socket, :push_state, "on")}
       {:error, _} -> {:noreply, assign(socket, :push_state, "failed")}
     end
   end
 
-  def handle_event("push_disable", _params, socket) do
+  defp settings_event("push_disable", _params, socket) do
     {:noreply, push_event(socket, "push:disable", %{})}
   end
 
-  def handle_event("push_unsubscribed", _params, socket) do
+  defp settings_event("push_unsubscribed", _params, socket) do
     Push.unsubscribe(socket.assigns.current_device)
     {:noreply, assign(socket, :push_state, "off")}
   end
 
-  def handle_event("push_test", _params, socket) do
+  defp settings_event("push_test", _params, socket) do
     notification = %{
       title: "Joseph",
       body: "Notifications work on this device.",
-      url: "/settings",
+      url: "/?settings=1",
       tag: "test"
     }
 
     socket =
       case Push.notify(notification, device: socket.assigns.current_device) do
         0 ->
-          put_flash(
+          say(
             socket,
             :error,
             "The push service did not accept the test. See the server log."
           )
 
         _ ->
-          put_flash(socket, :info, "Sent. It should arrive in a moment.")
+          say(socket, :info, "Sent. It should arrive in a moment.")
       end
 
     {:noreply, socket}
@@ -691,21 +837,23 @@ defmodule JosephWeb.SettingsLive do
 
   # What the Android app says of its own connection (the Phone hook):
   # whether it holds a key, and the device it enrolled the key for.
-  def handle_event("phone_state", %{"state" => state} = params, socket)
-      when state in ["on", "off", "failed"] do
+  defp settings_event("phone_state", %{"state" => state} = params, socket)
+       when state in ["on", "off", "failed"] do
     device = if is_binary(params["device"]), do: params["device"]
-    {:noreply, socket |> assign(:phone_app, state) |> assign(:phone_device, device)}
+
+    {:noreply,
+     socket |> assign(:phone_app, state) |> assign(:phone_device, device) |> view_phone()}
   end
 
-  def handle_event("phone_state", _params, socket), do: {:noreply, socket}
+  defp settings_event("phone_state", _params, socket), do: {:noreply, socket}
 
-  def handle_event("phone_connect", _params, socket) do
+  defp settings_event("phone_connect", _params, socket) do
     {:noreply, push_event(socket, "phone:connect", %{})}
   end
 
   # The app has made a key pair and hands over the public half. This page
   # is logged in as the device, so the key becomes that device's.
-  def handle_event("phone_enrol", %{"public_key" => public_key} = params, socket) do
+  defp settings_event("phone_enrol", %{"public_key" => public_key} = params, socket) do
     device = socket.assigns.current_device
 
     case Phone.enrol(device, public_key, params["app"]) do
@@ -718,41 +866,38 @@ defmodule JosephWeb.SettingsLive do
          |> assign(:phone_app, "on")
          |> assign(:phone_device, nil)
          |> load()
+         |> view_phone()
          |> push_event("phone:enrolled", %{public_key: key.public_key})}
 
       {:error, _reason} ->
-        {:noreply, assign(socket, :phone_app, "failed")}
+        {:noreply, socket |> assign(:phone_app, "failed") |> view_phone()}
     end
   end
 
-  def handle_event("phone_enrol", _params, socket),
-    do: {:noreply, assign(socket, :phone_app, "failed")}
+  defp settings_event("phone_enrol", _params, socket),
+    do: {:noreply, socket |> assign(:phone_app, "failed") |> view_phone()}
 
   # The app asks the user itself before it disconnects, and says when it
   # has (`phone_forget`): nothing is forgotten here on the button alone.
-  def handle_event("phone_disconnect", _params, socket) do
+  defp settings_event("phone_disconnect", _params, socket) do
     {:noreply, push_event(socket, "phone:disconnect", %{})}
   end
 
-  def handle_event("phone_forget", _params, socket) do
+  defp settings_event("phone_forget", _params, socket) do
     Phone.forget(socket.assigns.current_device)
 
     {:noreply,
      socket
      |> assign(:phone_app, "off")
      |> assign(:phone_device, nil)
-     |> load()}
+     |> load()
+     |> view_phone()}
   end
 
-  def handle_event("revoke", %{"id" => id}, socket) do
+  defp settings_event("revoke", %{"id" => id}, socket) do
     if id != socket.assigns.current_device.id, do: Auth.revoke_device(id)
     {:noreply, load(socket)}
   end
-
-  # An app connected or disconnected, or was enrolled or forgotten.
-  @impl true
-  def handle_info({:phone_changed, _device_id}, socket), do: {:noreply, load_phones(socket)}
-  def handle_info(_message, socket), do: {:noreply, socket}
 
   defp load(socket) do
     password? = Auth.password_set?()
@@ -771,6 +916,19 @@ defmodule JosephWeb.SettingsLive do
     socket
     |> assign(:phones, phones)
     |> assign(:phone, phones[socket.assigns.current_device.id])
+    |> view_phone()
+  end
+
+  # What the "This phone" section shows, worked out again whenever
+  # something it depends on has changed.
+  defp view_phone(socket) do
+    assigns = socket.assigns
+
+    assign(
+      socket,
+      :phone_view,
+      phone_view(assigns.phone_app, assigns.phone_device, assigns.current_device, assigns.phone)
+    )
   end
 
   # The value of the entry in the list of models that stands for a name
@@ -778,9 +936,11 @@ defmodule JosephWeb.SettingsLive do
   @other "~other"
   defp other, do: @other
 
+  # The ids begin settings-, because the dashboard under the overlay has
+  # ids that begin coordinator- and tasks-.
   @groups [
-    {:coordinator, "coordinator", "Joseph"},
-    {:tasks, "tasks", "Session agents"}
+    {:coordinator, "settings-coordinator", "Joseph"},
+    {:tasks, "settings-tasks", "Session agents"}
   ]
 
   defp load_agents(socket) do

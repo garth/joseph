@@ -2,6 +2,7 @@ defmodule JosephWeb.MemoryLiveTest do
   use JosephWeb.ConnCase
 
   import Phoenix.LiveViewTest
+  import JosephWeb.OverlayHelpers, only: [text: 3, push_to: 4]
 
   alias Joseph.Memory
 
@@ -129,17 +130,18 @@ defmodule JosephWeb.MemoryLiveTest do
   end
 
   test "says when memory is off, and Settings turns it on and off", %{conn: conn} do
-    {:ok, settings, _html} = live(conn, ~p"/settings")
-    assert has_element?(settings, "#memory-state", "Memory is on.")
+    {:ok, settings, _html} = live(conn, ~p"/?settings=1")
+    render(settings)
+    assert text(settings, "settings", "#memory-state") == "Memory is on."
 
-    settings |> element("#memory-toggle") |> render_click()
+    push_to(settings, "#settings-menu", "memory_toggle", %{})
     refute Memory.enabled?()
-    assert has_element?(settings, "#memory-state", "Memory is off.")
+    assert text(settings, "settings", "#memory-state") == "Memory is off."
 
     {:ok, view, _html} = live(conn, ~p"/memory")
     assert has_element?(view, "#memory-off")
 
-    settings |> element("#memory-toggle") |> render_click()
+    push_to(settings, "#settings-menu", "memory_toggle", %{})
     assert Memory.enabled?()
   end
 end

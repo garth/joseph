@@ -4,6 +4,7 @@
 import {duration} from "./hooks"
 import {whenText} from "./widget_time"
 import {dropIndex, moves} from "./widget_arrange"
+import {layer} from "./viewers.js"
 
 // The overlay: a dialog over the page that the widgets button in the
 // header opens. The server decides when it is open, and it is only in the
@@ -15,8 +16,12 @@ import {dropIndex, moves} from "./widget_arrange"
 // In Arrange mode a card that moves is drawn again in its new place, which
 // takes the focus from the button that moved it, so after each change the
 // server says where the focus goes (`widgets:focus`).
+//
+// Back in the Android app and a phone browser's back gesture close it
+// (viewers.js).
 export const WidgetsPanel = {
   mounted() {
+    this.release = layer(() => document.getElementById("widgets-close")?.click())
     this.button = document.getElementById(this.el.dataset.anchor)
     document.getElementById("widgets-title")?.focus({preventScroll: true})
     this.handleEvent("widgets:focus", ({to}) => {
@@ -38,6 +43,7 @@ export const WidgetsPanel = {
   },
 
   destroyed() {
+    this.release?.()
     const active = document.activeElement
     const lost = !active || active === document.body || !active.isConnected
     if (lost && this.button?.isConnected) this.button.focus({preventScroll: true})

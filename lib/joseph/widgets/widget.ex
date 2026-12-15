@@ -35,7 +35,8 @@ defmodule Joseph.Widgets.Widget do
   (`Joseph.Widgets.Requests`). It is not part of the spec, so no spec a
   task sends can carry it.
 
-  `data.json` holds `values`, `updated_at`, `updated_by` and `error`, and
+  `data.json` holds `values`, `updated_at`, `changed_at` (when the data last
+  differed, as against `updated_at`, when it was last set), `updated_by` and `error`, and
   `images` once the widget has any: each image's name with its `type`,
   `bytes`, `width`, `height` and `sha256` (`Joseph.Widgets.Images`). The
   image itself is `images/<name>`, beside it. A `data.json` that is there
@@ -85,6 +86,7 @@ defmodule Joseph.Widgets.Widget do
     series: %{},
     images: %{},
     updated_at: nil,
+    data_changed_at: nil,
     updated_by: nil,
     error: nil,
     data_problem: nil,
@@ -390,9 +392,13 @@ defmodule Joseph.Widgets.Widget do
     %{
       "values" => widget.values,
       "updated_at" => stamp(widget.updated_at),
+      "changed_at" => stamp(widget.data_changed_at),
       "updated_by" => widget.updated_by,
       "error" => widget.error
     }
+    |> then(fn data ->
+      if data["changed_at"] == nil, do: Map.delete(data, "changed_at"), else: data
+    end)
     |> then(fn data ->
       if widget.images == %{}, do: data, else: Map.put(data, "images", widget.images)
     end)
@@ -517,6 +523,7 @@ defmodule Joseph.Widgets.Widget do
             described_images: described,
             described_series: described_series(data["series"]),
             updated_at: instant(text_or_nil(data["updated_at"])),
+            data_changed_at: instant(text_or_nil(data["changed_at"])),
             updated_by: updated_by,
             error: error,
             problems:
@@ -700,9 +707,15 @@ defmodule Joseph.Widgets.Widget do
     end
   end
 
-  @doc "When the widget last changed: its layout or its data, whichever is later."
-  def changed_at(%__MODULE__{modified: modified, updated_at: updated}) do
-    [modified, updated]
+  @doc """
+  When the widget last changed to the eye: its layout or spec, or the last
+  write that left its values, series, pictures or error different,
+  whichever is later. A write that set what was already there moves
+  `updated_at`, which staleness counts from, and leaves this alone.
+  A `data.json` from before `changed_at` was kept counts from `updated_at`.
+  """
+  def changed_at(%__MODULE__{modified: modified, updated_at: updated, data_changed_at: data}) do
+    [modified, data || updated]
     |> Enum.reject(&is_nil/1)
     |> Enum.max(DateTime, fn -> nil end)
   end

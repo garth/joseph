@@ -1321,15 +1321,56 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
   font-weight: 600;
   white-space: nowrap;
 }
+/* A repository's worktrees and the scratch group's folders, shown by the
+   disclosure button, hang under their parent's row behind a rule. The rows
+   of archived tasks' workspaces are dimmed: no fill, a dashed rim and a
+   muted name, so the live ones stand out. */
+.workspaces-children {
+  display: grid;
+  /* minmax keeps a long path from widening the column past the panel. */
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.5rem;
+  margin: 0.5rem 0 0 0.75rem;
+  padding-left: 0.625rem;
+  border-left: 2px solid var(--glass-line);
+}
+@media (width >= 40rem) { .workspaces-children { margin-left: 1.25rem; padding-left: 0.875rem; } }
+.workspaces-row-archived { border-style: dashed; background: transparent; }
+.glass-btn.workspaces-disclosure {
+  gap: 0.25rem;
+  min-height: 1.75rem;
+  padding: 0.125rem 0.625rem 0.125rem 0.375rem;
+  font-size: 0.75rem;
+}
+.workspaces-chevron { transition: transform 150ms var(--glass-ease); }
+.workspaces-disclosure[aria-expanded="true"] .workspaces-chevron { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { .workspaces-chevron { transition: none; } }
+@media (pointer: coarse) { .glass-btn.workspaces-disclosure { min-height: 2.25rem; } }
+/* Previous, the range and Next under a group of more than ten. */
+.workspaces-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin: 0.5rem 0 0 0.75rem;
+  font-size: 0.75rem;
+  color: var(--glass-ink-muted);
+}
+@media (width >= 40rem) { .workspaces-pager { margin-left: 1.25rem; } }
+.glass-btn.workspaces-page { gap: 0.25rem; min-height: 1.75rem; padding: 0.125rem 0.625rem; font-size: 0.75rem; }
+.glass-btn.workspaces-page[aria-disabled="true"] { opacity: 0.45; cursor: default; }
+@media (pointer: coarse) { .glass-btn.workspaces-page { min-height: 2.75rem; } }
 .glass-btn.workspaces-sort { min-height: 1.75rem; padding: 0.125rem 0.625rem; font-size: 0.75rem; }
 @media (pointer: coarse) { .glass-btn.workspaces-sort { min-height: 2.25rem; } }
 @media (forced-colors: active) {
   .workspaces-row { border-color: CanvasText; }
+  .workspaces-children { border-left-color: CanvasText; }
   .workspaces-sort[aria-pressed="true"] { outline: 2px solid Highlight; }
 }
 
-/* The history, memory and schedules overlays (JosephWeb.HistoryComponent,
-   MemoryComponent, SchedulesComponent) are the same shell
+/* The history, memory, schedules and settings overlays
+   (JosephWeb.HistoryComponent, MemoryComponent, SchedulesComponent,
+   SettingsComponent) are the same shell
    (JosephWeb.OverlayComponents), as narrow as the workspaces overlay on a
    wide screen. Each item is an .overlay-row of glass-solid, like a
    workspace's row; one that is a link lights up under the pointer and
@@ -1338,7 +1379,18 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
 @media (width >= 40rem) {
   .widgets-panel.history-panel,
   .widgets-panel.memories-panel,
-  .widgets-panel.schedules-panel { width: min(44rem, calc(100vw - var(--app-gutter-left) - var(--app-gutter-right))); }
+  .widgets-panel.schedules-panel,
+  .widgets-panel.settings-panel { width: min(44rem, calc(100vw - var(--app-gutter-left) - var(--app-gutter-right))); }
+}
+/* The settings overlay (JosephWeb.SettingsComponent): its sections are
+   cards of glass-solid, one under another in the body. */
+.settings-panel .widgets-body { display: flex; flex-direction: column; gap: 1rem; }
+.settings-card {
+  border: 1px solid var(--glass-line);
+  border-radius: var(--glass-radius-l);
+}
+@media (forced-colors: active) {
+  .settings-card { border-color: CanvasText; }
 }
 .overlay-row {
   display: block;
@@ -2027,3 +2079,9 @@ a.overlay-row:focus-visible { outline: 2px solid var(--glass-accent); outline-of
 }
 /* It takes the focus too, which the mark shows already. */
 #messages > [tabindex="-1"]:focus, #history-messages > [tabindex="-1"]:focus { outline: none; }
+
+/* The warning origin_check.js shows when the server refuses the page's
+   origin: at the top, clear of a phone's status bar. */
+.origin-warning {
+  top: calc(env(safe-area-inset-top) + 0.75rem);
+}

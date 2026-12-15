@@ -81,7 +81,7 @@ defmodule JosephWeb.HistoryPanelTest do
 
   describe "the button and the overlay" do
     test "the header's button opens and closes it on every page", %{conn: conn} do
-      for path <- [~p"/", ~p"/memory", ~p"/settings", ~p"/history/1"] do
+      for path <- [~p"/", ~p"/memory", ~p"/schedules", ~p"/history/1"] do
         {:ok, view, _html} = live(conn, path)
 
         assert has_element?(

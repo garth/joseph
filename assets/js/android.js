@@ -5,8 +5,9 @@
 //
 // It carries what another app shared to Joseph, which the app keeps until
 // a page takes it, the end of a touch the page has lost, the Back button,
-// which closes a viewer before it leaves the page, and the setting up of
-// the app's own connection to the server (phone.js).
+// which closes whatever is open over the page (a viewer, an overlay, the
+// menu) before it leaves the page, and the setting up of the app's own
+// connection to the server (phone.js).
 //
 //   page -> app   {type: "hello"}       the page has loaded, or a message
 //                                       box has just been drawn
@@ -20,11 +21,12 @@
 //   app -> page   {type: "released"}    that touch has ended, or none was
 //                                       going on
 //   page -> app   {type: "viewers", open}
-//                                       whether a viewer (the document or
-//                                       image viewer) is open over the page,
-//                                       sent when that changes
+//                                       whether anything Back closes is open
+//                                       over the page (a viewer, a header
+//                                       overlay, the menu, the topic list:
+//                                       viewers.js), sent when that changes
 //   app -> page   {type: "back"}        Back was pressed while one was: the
-//                                       page closes the topmost viewer
+//                                       page closes the topmost
 //   page -> app   {type: "back-unhandled"}
 //                                       none was open by then, so the app
 //                                       does what Back does otherwise

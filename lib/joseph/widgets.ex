@@ -821,6 +821,8 @@ defmodule Joseph.Widgets do
                   Map.merge(widget.images, Map.new(for {n, {meta, _}} <- images, do: {n, meta}))
             }
 
+            widget = stamp_data_change(widget, before, now)
+
             with :ok <- check_sizes(widget, names, extra),
                  :ok <- check_data_size(widget),
                  :ok <- if(opts[:dry_run], do: :dry_run, else: :ok),
@@ -833,7 +835,7 @@ defmodule Joseph.Widgets do
                          {name, {_meta, bytes}} -> {image_path(id, name), bytes}
                        end) ++ [{id <> "/data.json", Widget.data_file(widget)}]
                    ) do
-              changed(widget, opts)
+              changed(widget, opts, visible?(widget, before))
             else
               :dry_run -> {:ok, widget}
               error -> error
@@ -895,6 +897,8 @@ defmodule Joseph.Widgets do
       names = Map.keys(changed_series)
       extra = extra(id, own_files(widget) ++ strays ++ Enum.map(names, &series_path(id, &1)))
 
+      before = widget
+
       widget = %{
         widget
         | values: Map.drop(widget.values, Map.keys(values)),
@@ -902,6 +906,8 @@ defmodule Joseph.Widgets do
           updated_at: now,
           updated_by: opts[:by]
       }
+
+      widget = stamp_data_change(widget, before, now)
 
       # Every size is checked before anything is written.
       with :ok <- check_sizes(widget, names, extra),
@@ -913,7 +919,7 @@ defmodule Joseph.Widgets do
                  series_changes(widget, names) ++
                  [{id <> "/data.json", Widget.data_file(widget)}]
              ) do
-        changed(widget, opts)
+        changed(widget, opts, visible?(widget, before))
       else
         :dry_run -> {:ok, widget}
         error -> error
@@ -1911,10 +1917,32 @@ defmodule Joseph.Widgets do
     end
   end
 
-  defp changed(widget, opts) do
-    put_mark("widgets.changed_at", mark_at(opts))
-    broadcast({:widget_changed, widget.id})
-    broadcast({:widget_marks, marks()})
+  # A data write whose values, series, pictures and error are what the
+  # widget had is no change to look at: it still moves `updated_at`, which
+  # staleness counts from, but the card's `changed_at` and the user's
+  # unseen mark stay where they were. The overlay is told all the same, so
+  # that its "updated" time stays right.
+  defp stamp_data_change(widget, before, now) do
+    changed_at =
+      if visible?(widget, before), do: now, else: before.data_changed_at || before.updated_at
+
+    %{widget | data_changed_at: changed_at}
+  end
+
+  defp visible?(widget, before) do
+    widget.values != before.values or widget.series != before.series or
+      widget.images != before.images or widget.error != before.error
+  end
+
+  defp changed(widget, opts, visible? \\ true) do
+    if visible? do
+      put_mark("widgets.changed_at", mark_at(opts))
+      broadcast({:widget_changed, widget.id})
+      broadcast({:widget_marks, marks()})
+    else
+      broadcast({:widget_changed, widget.id})
+    end
+
     {:ok, widget}
   end
 

@@ -19,9 +19,26 @@ The websocket client is OkHttp, the app's first library outside AndroidX. It fol
 
 Decided: a key pair in place of a token. The app makes an EC P-256 key in the Android Keystore, in StrongBox on the Pixel and not exportable. The private key never leaves the phone's secure chip and the server stores only the public key, so no secret crosses the wire and none can end up in a log.
 
-- Issuing. On the settings page inside the app, "Connect this phone" has the page ask the app for its public key over the existing `window.JosephAndroid` channel, which only the server's origin gets, and hand it to the settings LiveView, which is already logged in as the device. The key is stored against that device row. There is no second login.
-- Connecting. `GET /app/socket` is a plain websocket outside the `:browser` pipeline. The server sends a random challenge, the app signs it, and the server checks the signature against that device's key. A request that carries an `Origin` header is refused, so no web page can open the socket.
-- Revoking. The key belongs to the device, so the existing revoke (the settings page, or logging out) covers it. The socket listens on the device's disconnect topic as the editor's websocket does, closes at once, and looks the device up again every 30 seconds. The app then deletes its key and stops the service.
+- Issuing. In the settings inside the app, "Connect this phone" has the page ask the app for its public key over the existing `window.JosephAndroid` channel, which only the server's origin gets, and hand it to the server as the device it is logged in as. The key is stored against that device row. There is no second login.
+- Connecting. `GET /app/socket` is a plain websocket outside the `:browser` pipeline. The server sends a random challenge, the app answers with its public key, the server's address and a signature over that address and the challenge, and the server finds the device from the key and checks the signature. A request that carries an `Origin` header is refused, so no web page can open the socket.
+- Revoking. The key belongs to the device, so the existing revoke (the settings, or logging out) covers it. The socket listens on the device's disconnect topic as the editor's websocket does, closes at once, and looks the device up again every 30 seconds. The app then deletes its key and stops the service.
+
+As first written, the app named its device and signed the device's ID. The review of the first pull request changed that: the app is known by its key, and the server's address is in what it signs.
+
+### What the server takes from the connection
+
+A key shows that the same holder is back, not that the holder is the phone: any logged-in page can enrol one, made by the app or by a script. Android's key attestation, checked at enrolment, would prove the key lives in the secure hardware of a phone running this app. It was weighed after the review and left out, for these reasons:
+
+- It only stops someone who already has a logged-in session, and such a session can already have Joseph start tasks that run commands on the server. A false phone adds nothing to that.
+- It needs the attestation certificates parsed, Google's roots and their revocation list fetched and kept, and the app's signing certificate pinned, which for a debug build is the building machine's own.
+
+So everything that arrives over the connection is treated as the word of a logged-in session and checked:
+
+- An adb address (#55) is taken only when it is inside the tailnet's range with a port from 1024 up, so a report cannot point `adb` at another host.
+- A location (#53) is passed on as what the phone said, with nothing done on the strength of it.
+- Sizes and rates are limited on the server whatever the app sends.
+
+If the server ever has more than one user, or sessions that cannot start tasks, attestation is worth taking up again.
 
 The alternative that was turned down, a random token encrypted with a Keystore key, is a little less code, but it is a bearer secret sent on every connect.
 

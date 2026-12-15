@@ -108,7 +108,10 @@ class MainActivity : ComponentActivity() {
         if (granted) request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) else request.deny()
     }
 
-    /** Whether the page said a viewer is open over it (the document or image viewer). */
+    /**
+     * Whether the page said something Back closes is open over it: a viewer,
+     * an overlay, the menu or the topic list. See Back.
+     */
     private var viewersOpen = false
 
     /** The app's key and the device it is enrolled for. */
@@ -264,14 +267,14 @@ class MainActivity : ComponentActivity() {
     // message box is ready, "taken" when it has a share's contents,
     // "watch-release" when it has lost a touch that is still going on (a
     // hold on the microphone) and wants to hear when it ends, "viewers"
-    // when a viewer opens over it or the last one closes,
-    // "back-unhandled" when it was asked to close a viewer and none was
-    // open by then, and for the app's own connection "connection-state",
-    // "connect", "enrolled" and "disconnect" (assets/js/phone.js has what
-    // each means). Those four are meant to come from the settings page,
-    // but any page of the server's origin can send them, the editor's
-    // among them, so none of them is acted on alone where it would cost
-    // the user their connection.
+    // when something Back closes (a viewer, an overlay, the menu) opens
+    // over it or the last one closes, "back-unhandled" when it was asked
+    // to close one and none was open by then, and for the app's own
+    // connection "connection-state", "connect", "enrolled" and
+    // "disconnect" (assets/js/phone.js has what each means). Those four
+    // are meant to come from the settings, but any page of the server's
+    // origin can send them, the editor's among them, so none of them is
+    // acted on alone where it would cost the user their connection.
     private fun heard(data: String?, reply: JavaScriptReplyProxy) {
         val message = try {
             JSONObject(data ?: return)
@@ -293,7 +296,10 @@ class MainActivity : ComponentActivity() {
                 viewersOpen = message.optBoolean("open")
                 updateBack()
             }
-            "back-unhandled" -> if (web.canGoBack()) web.goBack() else leave()
+            "back-unhandled" -> when (Back.afterUnhandled(web.canGoBack())) {
+                Back.Step.PREVIOUS_PAGE -> web.goBack()
+                else -> leave()
+            }
             "connection-state" -> {
                 page = reply
                 tellConnection()
@@ -429,12 +435,12 @@ class MainActivity : ComponentActivity() {
             .show()
     }
 
-    // Back closes the viewer open over the page first: the page closes the
-    // topmost one and says again if another is still open. See Back.
+    // Back closes what is open over the page first: the page closes the
+    // topmost and says again if another is still open. See Back.
     private fun goBack() {
         val open = viewersOpen && page != null
         when (Back.step(open, web.canGoBack())) {
-            Back.Step.CLOSE_VIEWER -> {
+            Back.Step.CLOSE_LAYER -> {
                 viewersOpen = false
                 updateBack()
                 page?.postMessage(JSONObject().put("type", "back").toString())

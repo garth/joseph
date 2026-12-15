@@ -75,6 +75,8 @@ defmodule JosephWeb.Router do
     # So is the list of conversations; a conversation is still read at
     # /history/<number>.
     get "/history", HistoryController, :index
+    # And so are the settings.
+    get "/settings", SettingsController, :index
     # Links that open a workspace in the editor (Joseph.Editor). The
     # editor itself is under /vscode, served by JosephWeb.EditorProxy in
     # the endpoint.
@@ -90,13 +92,13 @@ defmodule JosephWeb.Router do
         JosephWeb.WorkspacesComponent,
         JosephWeb.HistoryComponent,
         JosephWeb.MemoryComponent,
+        JosephWeb.SettingsComponent,
         JosephWeb.SchedulesComponent,
         JosephWeb.NextScheduleComponent,
         JosephWeb.ServerStatusComponent
       ] do
       live "/", DashboardLive
       live "/sessions/:id", SessionLive
-      live "/settings", SettingsLive
       live "/schedules", SchedulesLive
       live "/memory", MemoryLive
       live "/history/:number", HistoryLive

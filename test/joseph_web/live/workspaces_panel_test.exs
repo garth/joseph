@@ -1,6 +1,7 @@
 defmodule JosephWeb.WorkspacesPanelTest do
   use JosephWeb.ConnCase
 
+  import Ecto.Query
   import Phoenix.LiveViewTest
   import Joseph.SessionHelpers
 
@@ -51,13 +52,26 @@ defmodule JosephWeb.WorkspacesPanelTest do
     end
   end
 
+  # Opens or closes the overlay, and waits for the list, which is read
+  # away from the page.
   defp toggle(view) do
     view |> element("#workspaces-toggle") |> render_click()
+    render_async(view)
     view
   end
 
+  # The disclosure button of a repository or the scratch group. It is in
+  # the portal, so the event is sent to the component.
+  defp expand(view, id) do
+    view |> with_target("#workspaces-menu") |> render_click("expand", %{"id" => id})
+    view
+  end
+
+  defp ids(view, selector),
+    do: view |> panel() |> LazyHTML.query(selector) |> Enum.map(&LazyHTML.attribute(&1, "id"))
+
   test "the header's button opens and closes the overlay on every page", %{conn: conn} do
-    for path <- [~p"/", ~p"/memory", ~p"/settings"] do
+    for path <- [~p"/", ~p"/memory", ~p"/schedules"] do
       {:ok, view, _html} = live(conn, path)
 
       assert has_element?(
@@ -97,6 +111,13 @@ defmodule JosephWeb.WorkspacesPanelTest do
     render(view)
     assert found?(view, "#workspaces-panel")
 
+    # The OverlayPanel hook registers the panel with the Back stack through
+    # the close button it names.
+    assert found?(
+             view,
+             ~s(#workspaces-panel[phx-hook="OverlayPanel"][data-close-button="workspaces-close"])
+           )
+
     assert has_element?(view, ~s(#workspaces-menu[phx-key="Escape"]))
     view |> element("#workspaces-menu") |> render_keydown(%{"key" => "Escape"})
     refute found?(view, "#workspaces-panel")
@@ -128,6 +149,7 @@ defmodule JosephWeb.WorkspacesPanelTest do
 
     {:ok, view, _html} = live(conn, ~p"/")
     toggle(view)
+    expand(view, "repo-app")
     # No editor, no links.
     assert found?(view, "#workspace-ws-#{worktree.id}")
     refute found?(view, "#workspace-ws-#{worktree.id}-code")
@@ -136,6 +158,7 @@ defmodule JosephWeb.WorkspacesPanelTest do
 
     Joseph.EditorUpstream.configure("/run/joseph-editor/editor.sock")
     toggle(view)
+    expand(view, "repo-app")
 
     assert found?(
              view,
@@ -150,6 +173,13 @@ defmodule JosephWeb.WorkspacesPanelTest do
     path = Path.join(root, "wt")
     File.mkdir_p!(path)
     File.write!(Path.join(path, "data.bin"), :binary.copy("x", 300_000))
+    named_path = Path.join(root, "notes")
+    File.mkdir_p!(named_path)
+    File.write!(Path.join(named_path, "notes.bin"), :binary.copy("x", 100_000))
+    File.write!(Path.join([root, "app", "readme.bin"]), :binary.copy("x", 20_000))
+
+    named =
+      Repo.insert!(%Workspace{type: "named", vault_path: "workspaces/notes", path: named_path})
 
     worktree =
       Repo.insert!(%Workspace{
@@ -166,11 +196,26 @@ defmodule JosephWeb.WorkspacesPanelTest do
     {:ok, view, _html} = live(conn, ~p"/")
     toggle(view)
 
+    # Sorted by size before the worktree is shown, the repository counts
+    # its checkout alone, which is the smaller.
+    eventually(fn -> text(view, "#workspace-ws-#{named.id}-size") =~ "KB" end)
+    eventually(fn -> text(view, "#workspace-repo-app-size") =~ "KB" end)
+    view |> with_target("#workspaces-menu") |> render_click("sort", %{"by" => "size"})
+    assert found?(view, ~s(#workspaces-sort-size[aria-pressed="true"]))
+
+    assert ids(view, "#workspaces-list > li") == [
+             ["workspace-ws-#{named.id}"],
+             ["workspace-repo-app"]
+           ]
+
+    assert text(view, "#workspace-repo-app-size") =~ "at least"
+
+    expand(view, "repo-app")
     assert text(view, "#{row}-name") == "fix-login"
     assert text(view, "#{row}-type") == "worktree"
 
-    assert text(view, "#{row}-git") ==
-             "app · branch lane · git mode mixed (default lane branch)"
+    # The repository and its mode are on the parent's row.
+    assert text(view, "#{row}-git") == "branch lane"
 
     assert text(view, "#workspace-repo-app-type") == "repo"
     assert text(view, "#workspace-repo-app-git") == "git mode mixed (default lane branch)"
@@ -183,12 +228,17 @@ defmodule JosephWeb.WorkspacesPanelTest do
     eventually(fn -> text(view, "#{row}-size") =~ "KB" end)
     refute found?(view, "#{row}-size [data-loading]")
     assert text(view, "#workspaces-total") =~ "in all"
+    refute text(view, "#workspaces-total") =~ "at least"
 
-    # Sorting by size puts the biggest first.
-    view |> with_target("#workspaces-menu") |> render_click("sort", %{"by" => "size"})
-    assert found?(view, ~s(#workspaces-sort-size[aria-pressed="true"]))
-    first = view |> panel() |> LazyHTML.query("#workspaces-list > li") |> Enum.at(0)
-    assert LazyHTML.attribute(first, "id") == ["workspace-ws-#{worktree.id}"]
+    # With its worktree measured, the repository's total is the larger, so
+    # it comes first, and its figure is whole.
+    assert ids(view, "#workspaces-list > li") == [
+             ["workspace-repo-app"],
+             ["workspace-ws-#{named.id}"]
+           ]
+
+    refute text(view, "#workspace-repo-app-size") =~ "at least"
+    assert text(view, "#workspace-repo-app-sizes") =~ ~r/^Checkout .+ · 1 worktree \d+ KB$/
   end
 
   test "the direct lane shows on the repository's row, not as a row of its own",
@@ -258,6 +308,268 @@ defmodule JosephWeb.WorkspacesPanelTest do
     assert_receive {:measuring, ^app, pid}
     assert text(view, "#workspace-repo-app-size") =~ "5.0 MB"
     send(pid, :go)
+  end
+
+  test "a repository's worktrees are under it, shown and hidden by a disclosure button",
+       %{conn: conn, root: root} do
+    rows =
+      for {branch, day} <- [{"older", 1}, {"newest", 9}, {"middle", 5}] do
+        path = Path.join(root, branch)
+        File.mkdir_p!(path)
+
+        Repo.insert!(%Workspace{
+          type: "repo",
+          repo: "app",
+          branch: branch,
+          path: path,
+          inserted_at: DateTime.new!(Date.new!(2026, 12, day), ~T[10:00:00.000000])
+        })
+      end
+
+    [older, newest, middle] = rows
+    archived = create_session(%{name: "Old work", workspace_id: older.id})
+
+    Repo.update_all(from(s in Joseph.Sessions.Session, where: s.id == ^archived.id),
+      set: [status: "archived", updated_at: ~U[2026-11-01 10:00:00.000000Z]]
+    )
+
+    scratch = Repo.insert!(%Workspace{type: "scratch", path: Path.join(root, "s")})
+
+    {:ok, view, _html} = live(conn, ~p"/")
+    toggle(view)
+
+    # One row a workspace, the worktrees out of sight.
+    assert ids(view, "#workspaces-list > li") ==
+             [["workspace-repo-app"], ["workspace-scratch-areas"]]
+
+    for row <- rows, do: refute(found?(view, "#workspace-ws-#{row.id}"))
+    assert text(view, "#workspaces-summary") =~ "2 workspaces"
+
+    button = "button#workspace-repo-app-toggle"
+    assert found?(view, ~s|#{button}[aria-expanded="false"]:not([aria-controls])|)
+    assert text(view, button) == "3 worktrees"
+    refute found?(view, "#workspace-repo-app-children")
+    assert text(view, "button#workspace-scratch-areas-toggle") == "1 folder"
+
+    expand(view, "repo-app")
+
+    assert found?(
+             view,
+             ~s(#{button}[aria-expanded="true"][aria-controls="workspace-repo-app-children"])
+           )
+
+    # Newest activity first; the archived task's worktree is dimmed.
+    assert ids(view, "#workspace-repo-app-children > li") ==
+             Enum.map([newest, middle, older], &["workspace-ws-#{&1.id}"])
+
+    assert found?(view, "#workspace-ws-#{older.id} > [data-archived]")
+    refute found?(view, "#workspace-ws-#{newest.id} > [data-archived]")
+    refute found?(view, "#workspace-scratch-areas-children")
+
+    # The state stays through a change of sort and a refresh...
+    view |> with_target("#workspaces-menu") |> render_click("sort", %{"by" => "size"})
+    view |> with_target("#workspaces-menu") |> render_click("refresh", %{})
+    assert found?(view, ~s(#{button}[aria-expanded="true"]))
+    assert found?(view, "#workspace-ws-#{middle.id}")
+
+    # ...and goes with a second press, or when the overlay closes.
+    expand(view, "scratch-areas")
+    assert found?(view, "#workspace-scratch-areas-children #workspace-ws-#{scratch.id}")
+    expand(view, "repo-app")
+    assert found?(view, ~s(#{button}[aria-expanded="false"]))
+    refute found?(view, "#workspace-repo-app-children")
+
+    toggle(view)
+    toggle(view)
+    assert found?(view, ~s(button#workspace-scratch-areas-toggle[aria-expanded="false"]))
+
+    # A name that is no group changes nothing.
+    expand(view, "nothing")
+    expand(view, "repo-site")
+    assert found?(view, ~s(#{button}[aria-expanded="false"]))
+  end
+
+  test "only the folders on show are measured: worktrees when their repository is expanded",
+       %{conn: conn, root: root} do
+    test = self()
+    name = :"sizes_#{System.unique_integer([:positive])}"
+
+    measure = fn path ->
+      send(test, {:measured, path})
+      {:ok, 1024 * 1024, false}
+    end
+
+    start_supervised!({Sizes, name: name, measure: measure})
+    Application.put_env(:joseph, :workspace_sizes, server: name)
+    on_exit(fn -> Application.delete_env(:joseph, :workspace_sizes) end)
+
+    worktrees =
+      for n <- 1..3 do
+        Repo.insert!(%Workspace{
+          type: "repo",
+          repo: "app",
+          branch: "b#{n}",
+          path: Path.join(root, "b#{n}")
+        })
+      end
+
+    {:ok, view, _html} = live(conn, ~p"/")
+    toggle(view)
+
+    app = Path.join(root, "app")
+    assert_receive {:measured, ^app}
+    refute_receive {:measured, _path}, 100
+
+    eventually(fn -> text(view, "#workspace-repo-app-size") == "at least 1.0 MB" end)
+
+    assert text(view, "#workspace-repo-app-sizes") ==
+             "Checkout 1.0 MB · 3 worktrees not measured yet"
+
+    assert text(view, "#workspaces-total") == ", at least 1.0 MB in all"
+
+    expand(view, "repo-app")
+    for wt <- worktrees, do: assert_receive({:measured, path} when path == wt.path)
+
+    # The total is the sum, whole once every figure is in.
+    eventually(fn -> text(view, "#workspace-repo-app-size") == "4.0 MB" end)
+    assert text(view, "#workspace-repo-app-sizes") == "Checkout 1.0 MB · 3 worktrees 3.0 MB"
+    assert text(view, "#workspaces-total") == ", 4.0 MB in all"
+
+    # Shown again, the fresh figures are not measured again.
+    expand(view, "repo-app")
+    expand(view, "repo-app")
+    refute_receive {:measured, _path}, 100
+  end
+
+  test "a group of more than ten is paged, ten at a time, newest first",
+       %{conn: conn, root: root} do
+    test = self()
+    name = :"sizes_#{System.unique_integer([:positive])}"
+
+    measure = fn path ->
+      send(test, {:measured, path})
+      {:ok, 1024, false}
+    end
+
+    start_supervised!({Sizes, name: name, measure: measure})
+    Application.put_env(:joseph, :workspace_sizes, server: name)
+    on_exit(fn -> Application.delete_env(:joseph, :workspace_sizes) end)
+
+    # 23 worktrees, wt1 the oldest and wt23 the newest.
+    rows =
+      for n <- 1..23 do
+        Repo.insert!(%Workspace{
+          type: "repo",
+          repo: "app",
+          branch: "wt#{n}",
+          path: Path.join(root, "wt#{n}"),
+          inserted_at: DateTime.add(~U[2026-12-01 00:00:00.000000Z], n * 3600, :second)
+        })
+      end
+
+    newest_first = Enum.reverse(rows)
+
+    page = fn n ->
+      newest_first |> Enum.slice(n * 10, 10) |> Enum.map(&["workspace-ws-#{&1.id}"])
+    end
+
+    paths = fn n ->
+      newest_first |> Enum.slice(n * 10, 10) |> Enum.map(& &1.path) |> Enum.sort()
+    end
+
+    measured = fn ->
+      Stream.repeatedly(fn ->
+        receive do
+          {:measured, path} -> path
+        after
+          100 -> nil
+        end
+      end)
+      |> Enum.take_while(& &1)
+      |> Enum.sort()
+    end
+
+    {:ok, view, _html} = live(conn, ~p"/")
+    toggle(view)
+    assert measured.() == [Path.join(root, "app")]
+
+    expand(view, "repo-app")
+    assert ids(view, "#workspace-repo-app-children > li") == page.(0)
+    assert measured.() == paths.(0)
+    assert text(view, "#workspace-repo-app-range") == "1–10 of 23"
+
+    assert found?(
+             view,
+             ~s|nav#workspace-repo-app-pager[aria-label="Pages of worktrees of app"]|
+           )
+
+    assert found?(
+             view,
+             ~s|button#workspace-repo-app-previous[aria-disabled="true"][aria-label="Previous 10 worktrees of app"]|
+           )
+
+    assert found?(
+             view,
+             ~s|button#workspace-repo-app-next[aria-disabled="false"][aria-label="Next 10 worktrees of app"]|
+           )
+
+    # Previous on the first page does nothing.
+    page_to = fn to ->
+      view
+      |> with_target("#workspaces-menu")
+      |> render_click("page", %{"id" => "repo-app", "to" => to})
+    end
+
+    page_to.("previous")
+    assert text(view, "#workspace-repo-app-range") == "1–10 of 23"
+
+    page_to.("next")
+    assert ids(view, "#workspace-repo-app-children > li") == page.(1)
+    assert text(view, "#workspace-repo-app-range") == "11–20 of 23"
+    assert measured.() == paths.(1)
+    assert found?(view, ~s|#workspace-repo-app-previous[aria-disabled="false"]|)
+
+    page_to.("next")
+    assert ids(view, "#workspace-repo-app-children > li") == page.(2)
+    assert text(view, "#workspace-repo-app-range") == "21–23 of 23"
+    assert measured.() == paths.(2)
+    assert found?(view, ~s|#workspace-repo-app-next[aria-disabled="true"]|)
+
+    # Next on the last page does nothing; the page stays through a collapse.
+    page_to.("next")
+    assert text(view, "#workspace-repo-app-range") == "21–23 of 23"
+    expand(view, "repo-app")
+    expand(view, "repo-app")
+    assert text(view, "#workspace-repo-app-range") == "21–23 of 23"
+
+    page_to.("previous")
+    assert text(view, "#workspace-repo-app-range") == "11–20 of 23"
+    # Those figures are fresh, so nothing is measured again.
+    assert measured.() == []
+
+    # Ten or fewer have no pager.
+    toggle(view)
+    toggle(view)
+    expand(view, "scratch-areas")
+    refute found?(view, "#workspace-scratch-areas-pager")
+  end
+
+  test "parts_line/2 says how much of a repository is measured" do
+    entry = %{children: [%{}, %{}, %{}]}
+
+    assert WorkspacesComponent.parts_line(entry, %{own: nil, children: nil, children_measured: 0}) ==
+             "Checkout not measured yet · 3 worktrees not measured yet"
+
+    assert WorkspacesComponent.parts_line(entry, %{
+             own: 2048,
+             children: 1024,
+             children_measured: 1
+           }) == "Checkout 2.0 KB · 3 worktrees 1.0 KB (1 of 3 measured)"
+  end
+
+  test "range_label/3 gives the range of a page" do
+    assert WorkspacesComponent.range_label(11, 20, 178) == "11–20 of 178"
+    assert WorkspacesComponent.range_label(21, 21, 21) == "21 of 21"
   end
 
   test "size_label/1 writes sizes for a person" do

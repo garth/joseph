@@ -149,4 +149,56 @@ defmodule JosephWeb.OriginsTest do
       assert config[:origins] == ["//joseph.example", "http://localhost:4000", "//10.0.0.5"]
     end
   end
+
+  describe "for_page/1" do
+    test "lists the origins as a browser writes them, only when the sockets check them" do
+      %URI{scheme: scheme, host: host, port: port} = own()
+      before = Application.get_env(:joseph, :origins)
+
+      on_exit(fn ->
+        if before,
+          do: Application.put_env(:joseph, :origins, before),
+          else: Application.delete_env(:joseph, :origins)
+      end)
+
+      Application.put_env(:joseph, :origins, [
+        "https://joseph.example",
+        "//[::1]",
+        "https://x.example:8443"
+      ])
+
+      assert Origins.for_page({Origins, :allowed?, []}) ==
+               "#{scheme}://#{host}:#{port} https://joseph.example #{scheme}://[::1]:#{port} " <>
+                 "https://x.example:8443"
+
+      assert Origins.for_page(false) == nil
+      assert Origins.for_page(true) == nil
+    end
+
+    test "the page carries them only when the sockets check them" do
+      html = build_conn() |> get(~p"/login") |> html_response(200)
+      refute html =~ ~s(name="joseph-origins")
+
+      before = Application.get_env(:joseph, JosephWeb.Endpoint)
+      now = Keyword.put(before, :check_origin, {Origins, :allowed?, []})
+      Application.put_env(:joseph, JosephWeb.Endpoint, now)
+      :ok = JosephWeb.Endpoint.config_change([{JosephWeb.Endpoint, now}], [])
+
+      on_exit(fn ->
+        Application.put_env(:joseph, JosephWeb.Endpoint, before)
+        :ok = JosephWeb.Endpoint.config_change([{JosephWeb.Endpoint, before}], [])
+      end)
+
+      html = build_conn() |> get(~p"/login") |> html_response(200)
+
+      [content] =
+        html
+        |> LazyHTML.from_document()
+        |> LazyHTML.query(~s(meta[name="joseph-origins"]))
+        |> LazyHTML.attribute("content")
+
+      assert content == Origins.for_page()
+      assert content =~ JosephWeb.Endpoint.url()
+    end
+  end
 end
