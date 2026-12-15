@@ -48,14 +48,18 @@ defmodule Joseph.Harness.Tmux do
 
   The command goes in a file because tmux refuses one longer than about
   16 kB ("command too long"), and the environment goes there so that the
-  session's token is on no command line. The file can be read by its
+  session's token is on no command line. Before the exports the script
+  removes every variable of the server's own from the environment tmux
+  gave it (`Joseph.ServerEnv`), so the agent has the server's secrets
+  and settings only where `env` names one. The file can be read by its
   owner alone from the moment it is made, in a folder only the owner may
   enter, and is written beside itself and renamed into place, so a link
   left at its name is replaced, not written through
-  (`Joseph.PrivateFile`). The script removes itself as it starts (the
-  shell goes on reading the file it has open), so the token is not left
-  on disk for the agent's life or after it; `remove_launcher/1` removes
-  one that never ran.
+  (`Joseph.PrivateFile`). The script removes itself once the server's
+  variables are gone, so that the `rm` it runs does not get them either
+  (the shell goes on reading the file it has open), and the token is not
+  left on disk for the agent's life or after it; `remove_launcher/1`
+  removes one that never ran.
   """
   def launcher(runtime_dir, argv, env) do
     path = Path.join(runtime_dir, @launcher)
@@ -67,6 +71,7 @@ defmodule Joseph.Harness.Tmux do
       end
 
     Joseph.PrivateFile.write!(path, [
+      Joseph.ServerEnv.strip_script(),
       ~s(rm -f -- "$0"\n),
       exports,
       "exec ",
@@ -84,6 +89,58 @@ defmodule Joseph.Harness.Tmux do
   end
 
   defp shell_quote(text), do: "'" <> String.replace(text, "'", "'\\''") <> "'"
+
+  @doc """
+  Takes every variable of the server's own (`Joseph.ServerEnv`) out of
+  the environment the running tmux server keeps for the sessions it
+  starts. A tmux server keeps the environment of whoever started it and
+  outlives the Joseph server, so one started by an earlier release, or
+  before the server's variables were kept from it, still holds them.
+  The launcher removes them from each agent anyway; this is so that the
+  tmux server does not go on offering them. It is also the one place
+  that removes a name of the server's that is not a shell identifier,
+  such as `JOSEPH_A-B`, which a shell passes on to what it runs but
+  cannot unset (`Joseph.ServerEnv.strip_script/0`).
+
+  It starts no tmux server, and one that is not running has nothing to
+  scrub. Each tmux command it runs has `timeout` milliseconds (5 seconds
+  by default), so a tmux server that does not answer cannot hold up
+  whoever asked.
+
+  Returns `{:ok, names}` with the names it asked tmux to remove, or
+  `{:error, reason}` when tmux could not be asked or did not answer in
+  time.
+  """
+  def scrub(timeout \\ 5_000) do
+    with {:ok, output} <- tmux_within(["show-environment", "-g"], timeout),
+         [_ | _] = names <- own_names(output),
+         {:ok, _} <-
+           names
+           |> Enum.map(&["set-environment", "-g", "-u", &1])
+           |> Enum.intersperse([";"])
+           |> List.flatten()
+           |> tmux_within(timeout) do
+      {:ok, names}
+    else
+      [] -> {:ok, []}
+      {:error, _} = error -> if probe_result(error) == :gone, do: {:ok, []}, else: error
+    end
+  end
+
+  # `show-environment` prints `NAME=value`, and `-NAME` for a variable
+  # marked as removed. A line of a value that looks like one names a
+  # variable tmux does not have, and unsetting that does nothing. Names
+  # are taken whatever characters they have, since a shell cannot remove
+  # the ones that are not identifiers and this can.
+  defp own_names(output) do
+    for line <- String.split(output, "\n", trim: true),
+        not String.starts_with?(line, "-"),
+        [name, _value] <- [String.split(line, "=", parts: 2)],
+        name != "",
+        Joseph.ServerEnv.own?(name),
+        uniq: true,
+        do: name
+  end
 
   @doc "Whether the session's tmux session is there for certain (see `presence/1`)."
   def alive?(%Session{} = session), do: presence(session) == :alive
@@ -308,11 +365,36 @@ defmodule Joseph.Harness.Tmux do
   # The trailing colon makes it a pane target: the session's active pane.
   defp pane(session), do: target(session) <> ":"
 
+  # A tmux command with a time limit that ends the client, not only the
+  # wait (`Joseph.Command`), which also keeps the server's variables from
+  # it.
+  defp tmux_within(args, timeout) do
+    command = Keyword.get(config(), :command, "tmux")
+    socket = Keyword.get(config(), :socket, "joseph")
+
+    case Joseph.Command.run(command, ["-L", socket | args],
+           timeout: timeout,
+           stderr_to_stdout: true
+         ) do
+      {output, 0} -> {:ok, output}
+      {output, _status} -> {:error, {:tmux, String.trim(output)}}
+      :timeout -> {:error, :timeout}
+    end
+  rescue
+    error in ErlangError -> {:error, {:tmux, error.original}}
+  end
+
   defp tmux(args) do
     command = Keyword.get(config(), :command, "tmux")
     socket = Keyword.get(config(), :socket, "joseph")
 
-    case System.cmd(command, ["-L", socket | args], stderr_to_stdout: true) do
+    # Without the server's own variables: a tmux client that finds no
+    # server starts one, which keeps the client's environment for every
+    # session after.
+    case System.cmd(command, ["-L", socket | args],
+           stderr_to_stdout: true,
+           env: Joseph.ServerEnv.child()
+         ) do
       {output, 0} -> {:ok, output}
       {output, _status} -> {:error, {:tmux, String.trim(output)}}
     end

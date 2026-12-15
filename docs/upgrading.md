@@ -4,6 +4,34 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History** page and the **Settings** page are overlays now, opened from the header.
 
+## 15 December 2026: notifications in the Android app
+
+PR #191.
+
+- Build and install the app again, and connect the phone if it is not connected (the note below). With the phone connected, notifications are on, and **Notifications on this device** in the app's settings has **Send a test** and **Turn off**.
+- They arrive over the app's own connection, with no push service. One sent while the phone could not reach the server arrives when it can again, unless it has waited more than a day.
+- A notification on the phone clears itself once the conversation has been read on any device, or the decision has been made. A browser's notification is cleared only by a page on that same device.
+- The notice of a new login (two notes below) reaches a connected app as a notification too, and stays until it is dismissed.
+
+## 15 December 2026: the Android app keeps a connection of its own
+
+PR #189.
+
+The Android app can keep a connection to the server open while it is closed. Nothing uses the connection yet: notifications, and the address adb is reached at, are to travel over it. A server nobody uses the Android app with needs nothing.
+
+- Build and install the app again. The connection is in the app's own code, which an older build does not have, and an older build shows no **This phone** section.
+- In the app, open **Settings**, find **This phone** and press **Connect this phone** (see [Connecting the phone](android.md#connecting-the-phone)).
+- The app has to be built with an address the server knows as its own (`url`, or one listed in `origins`), because it signs that address when it connects.
+- A proxy in front of the server has to pass the websocket at `/app/socket`. One that already passes websockets on every path needs no change.
+
+## 15 December 2026: agents lose the server's environment, and new logins are announced
+
+- An agent no longer gets the server's own environment variables: every `JOSEPH_*`, `PHX_*` and `RELEASE_*` variable, `SECRET_KEY_BASE`, `DATABASE_PATH`, `PORT` and the others listed in [What agents get of the environment](configuration.md#what-agents-get-of-the-environment). It still gets `JOSEPH_MCP_SOCKET`, `JOSEPH_MCP_TOKEN`, `JOSEPH_FILES_DIR` and `JOSEPH_FILES_URL`, and everything of yours, such as `DOCKER_HOST` and the toolchain variables. If a script of yours read one of the server's variables inside a task (`JOSEPH_URL`, `JOSEPH_REPOS`, `PORT`), it now finds it unset. A variable you set for tasks must not have a name that begins `JOSEPH_`, `PHX_` or `RELEASE_`.
+- Nothing needs doing at the update. Agents started from then on are clean, including those started by a tmux server from before it, which still holds the old environment: the server takes its own variables out of what that tmux server hands on when it starts, and each agent's launcher removes them again. Agents that were already running keep the environment they were started with until they end. The old tmux server's own process holds the variables until it exits, which it does at a reboot or once no agent is left in it.
+- If your host copies `services.joseph.environment` into the running tmux server when the service starts, as a way to give new variables to tasks without a reboot, that still works and needs no change.
+- Each new login is announced to the devices already logged in, by notification and on open pages: see [When a new device logs in](using.md#when-a-new-device-logs-in). **Settings** now says "with a login code" for a device that logged in with the short code. Nothing recorded which of the two a device from before the update used, so a migration marks those as "with a login link or code".
+- A browser with notifications turned on now files its subscription under the device it is logged in as each time it loads a page. One that had lost its cookie and logged in again was still being sent notifications under its old, forgotten device.
+
 ## 14 December 2026: the worktrees folder and the direct lane in the listed checkout
 
 PR #179.

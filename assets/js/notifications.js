@@ -18,8 +18,9 @@ function keyBytes(base64url) {
 
 // Why notifications cannot be turned on here, or null when they can.
 function obstacle() {
-  // The Android app's WebView has no Web Push, and the app does not have
-  // notifications of its own yet.
+  // The Android app's WebView has no Web Push. The app's notifications
+  // are Android's own, sent over the app's connection to the server, and
+  // the settings page draws their switch from what the Phone hook says.
   if (inApp()) return "app"
   if (!window.isSecureContext) return "insecure"
   if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
@@ -76,5 +77,26 @@ export const Notifications = {
     const subscription = registration && (await registration.pushManager.getSubscription())
     if (subscription) await subscription.unsubscribe()
     this.push("push_unsubscribed", {})
+  },
+}
+
+// On every page: a browser that is subscribed tells the server so once
+// a page load, which ties the subscription to the device it is logged in
+// as now. A browser that lost its cookie and logged in again keeps its
+// subscription, and the server would otherwise go on sending to it under
+// its old device, and tell it of its own new login.
+let claimed = false
+
+export const PushClaim = {
+  async mounted() {
+    if (claimed || obstacle() || Notification.permission !== "granted") return
+    claimed = true
+    try {
+      const registration = await navigator.serviceWorker.getRegistration()
+      const subscription = registration && (await registration.pushManager.getSubscription())
+      if (subscription) this.pushEvent("push_claim", subscription.toJSON())
+    } catch (_error) {
+      claimed = false
+    }
   },
 }

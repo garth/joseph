@@ -27,6 +27,12 @@ The words these guides use:
 - A browser. Notifications also need the app to be reached over HTTPS, or from `localhost`.
 - For dictation, which is optional: a GPU with a Vulkan driver, or a CPU that can wait a few seconds longer. See [Dictation](dictation.md#hardware-requirements).
 
+### What a task can reach
+
+A task's agent runs as the user the server runs as. It can read and write whatever that user can: the server's database, the file that holds its signing key, its socket, the vault and the other tasks' folders. The rules the server enforces (which tools an agent has, who may log in, what Joseph may be told) hold for an agent that keeps to its tools, and for no other. Give Joseph work, and repositories, on that understanding, and run the service as an account that holds only what tasks may have.
+
+Two things narrow the gap without closing it. An agent's environment holds none of the server's own variables, so the key is not in a log because something printed its environment ([What agents get of the environment](configuration.md#what-agents-get-of-the-environment)). And every new login is told to the devices already logged in ([When a new device logs in](using.md#when-a-new-device-logs-in)), so a login you did not make is seen. Running tasks as a user of their own is proposed in [issue #198](https://github.com/garth/joseph/issues/198).
+
 ## Install on NixOS
 
 Add the flake as an input of your host's flake and import the module:

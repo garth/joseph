@@ -78,7 +78,8 @@ defmodule Joseph.Usage.Codex.AppServer do
     {:ok,
      %{
        command: Keyword.get(opts, :command) || Keyword.get(config, :command, "codex"),
-       env: Enum.map(env ++ Keyword.get(opts, :env, []), fn {k, v} -> {~c"#{k}", ~c"#{v}"} end),
+       # Without the server's own variables, as an agent is started.
+       env: Joseph.ServerEnv.port(env ++ Keyword.get(opts, :env, [])),
        timeout: Keyword.get(opts, :timeout, @timeout),
        max_line: Keyword.get(opts, :max_line, @max_line),
        idle: Keyword.get_lazy(opts, :idle, fn -> Joseph.Usage.setting(:app_server_idle) end),

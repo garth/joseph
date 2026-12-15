@@ -4,9 +4,10 @@
 // browser there is no such object and nothing here does anything.
 //
 // It carries what another app shared to Joseph, which the app keeps until
-// a page takes it, the end of a touch the page has lost, and the Back
-// button, which closes whatever is open over the page (a viewer, an
-// overlay, the menu) before it leaves the page.
+// a page takes it, the end of a touch the page has lost, the Back button,
+// which closes whatever is open over the page (a viewer, an overlay, the
+// menu) before it leaves the page, and the setting up of the app's own
+// connection to the server (phone.js).
 //
 //   page -> app   {type: "hello"}       the page has loaded, or a message
 //                                       box has just been drawn
@@ -29,6 +30,19 @@
 //   page -> app   {type: "back-unhandled"}
 //                                       none was open by then, so the app
 //                                       does what Back does otherwise
+//
+// The connection the app keeps to the server in the background, which
+// the settings page sets up (see phone.js for what each means):
+//
+//   page -> app   {type: "connection-state"}
+//   app -> page   {type: "connection", enrolled, device, state, notifications}
+//   page -> app   {type: "connect"}
+//   app -> page   {type: "app-key", public_key, app}
+//                 or {type: "connection-failed"}
+//   page -> app   {type: "enrolled", public_key}
+//   page -> app   {type: "disconnect"}
+//   app -> page   {type: "disconnected"}
+//   page -> app   {type: "notifications-ask"}
 //
 // A file's url is an address on this server that the app answers itself,
 // so the bytes come straight from the phone and are then uploaded like
@@ -64,6 +78,9 @@ export const withText = (current, text) => {
 
 // Who waits to hear that a lost touch has ended (watchRelease).
 let onRelease = null
+
+// Who hears the app's other messages, by type (onApp).
+const listeners = new Map()
 
 // The attach forms on the page (the Attach hook, in attachments.js).
 let forms = []
@@ -129,9 +146,26 @@ export function watchAndroid() {
     if (message && message.type === "share") take(message)
     if (message && message.type === "released") released()
     if (message && message.type === "back" && !viewers.closeTop()) say({type: "back-unhandled"})
+    if (message && listeners.has(message.type)) {
+      for (const callback of [...listeners.get(message.type)]) callback(message)
+    }
   }
   say({type: "hello"})
   viewers.listen(open => say({type: "viewers", open}))
+}
+
+// Whether there is an app to speak to.
+export const hasApp = () => bridge() != null
+
+// Says something to the app. Nothing happens in a browser.
+export const tellApp = message => say(message)
+
+// Has `callback` called with each message of `type` the app sends.
+// Answers a function that stops it.
+export function onApp(type, callback) {
+  if (!listeners.has(type)) listeners.set(type, new Set())
+  listeners.get(type).add(callback)
+  return () => listeners.get(type)?.delete(callback)
 }
 
 function released() {

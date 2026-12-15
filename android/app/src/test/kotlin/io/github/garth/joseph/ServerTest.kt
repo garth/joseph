@@ -8,6 +8,42 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ServerTest {
+    @Test
+    fun aPressOpensThePagesANotificationIsAbout() {
+        val server = Server("https://joseph.example")
+        assertEquals("https://joseph.example/", server.notificationPage("/"))
+        assertEquals("https://joseph.example/settings", server.notificationPage("/settings"))
+        assertEquals("https://joseph.example/?settings=1", server.notificationPage("/?settings=1"))
+        assertEquals(
+            "https://joseph.example/sessions/0b0e4f0a-58a5-4a39-9a4d-3d6a0a5e8c11",
+            server.notificationPage("/sessions/0b0e4f0a-58a5-4a39-9a4d-3d6a0a5e8c11"),
+        )
+    }
+
+    @Test
+    fun aPressOpensNothingElse() {
+        val server = Server("https://joseph.example")
+        for (path in listOf(
+            null,
+            "",
+            "//elsewhere.example/",
+            "https://elsewhere.example/",
+            "/login/link/abc",
+            "/logout",
+            "/files/abc/page.html",
+            "/sessions/abc/../../settings",
+            "/sessions/abc?x=1",
+            "/?settings=1&x=1",
+            "/?usage=1",
+            "/sessions/",
+            "/vscode/",
+            "javascript:alert(1)",
+            "settings",
+        )) {
+            assertNull(path, server.notificationPage(path))
+        }
+    }
+
     private val server = Server("https://joseph.example")
 
     @Test

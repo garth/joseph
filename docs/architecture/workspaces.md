@@ -74,6 +74,7 @@ The workspaces overlay shows the direct lane on the repository's own entry (`:re
 Every git command has a time limit, run by `Joseph.Command.run/3`: those that talk to a remote (`fetch`, `clone`, `ls-remote`, `push`, `pull`) give up after `config :joseph, :git_timeout` (a minute), and local ones, which can take long on a big tree, after `:git_local_timeout` (ten minutes), so that only a hang ends them.
 `gh pr view` gives up after `:gh_timeout`.
 `Joseph.Command.run/3` runs the program under GNU `timeout` and sends `KILL` to its process group afterwards, so a grandchild that ignores `TERM` goes too; one that left the group with `setsid` does not.
+The wait for the output ends as well, at the limit plus `--kill-after` and a second, even when something outside the group still holds the pipe: a daemon the program started, or a stopped tmux server holding a client's (the tmux client passes its stdout to the server).
 Without a GNU `timeout` it only stops waiting.
 
 ## The workspaces overlay, and the shared overlay shell

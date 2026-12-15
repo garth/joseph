@@ -30,7 +30,21 @@ Once logged in, open **Settings** (the cog in the header, or Settings in the men
 
 ### Logging out
 
-**Settings** (the cog in the page header, or Settings in the menu on a phone) lists every logged-in browser and can log any of them out, the one you are using included.
+**Settings** (the cog in the page header, or Settings in the menu on a phone) lists every logged-in browser, with how each logged in (a login link, a login code or the password), and can log any of them out, the one you are using included.
+
+### When a new device logs in
+
+Each time a browser or the app logs in, by a link, a code or the password, your other devices are told:
+
+- Every device with notifications turned on gets a notification within about ten seconds, even while you are using Joseph, since the login may not be yours. It leads with how and when, then the name the browser gave, for example "New login with the password: at 14:32 CET on 15 December, from a browser reported as Chrome on Linux". Pressing it opens **Settings**. Several logins close together come as one notification that lists them, and after one has gone the next waits at least a minute. A device that was logged in when the login happened is told even if it was logged out straight afterwards.
+- Every page that is open shows the same as a notice at the top. If another login comes while it is still showing, it is added to that notice. The Android app shows it there too, and gets the notification as well once it is [connected](android.md#connecting-the-phone) with its notifications on.
+- A page opened later, or one that lost its connection for a while, shows the logins of the last day that this device has not been shown yet.
+
+The device that logged in is not told. If the login was not yours, log that device out under **Logged-in browsers** in **Settings**, and change the password if it was used. The notice holds the way in, the time and the browser's name, and nothing of the link, the code or the password. A first login on a new server tells nobody, because there is no other device.
+
+Trust the way in and the time, which come from the server. The name does not: it comes from what the browser says about itself, and whoever logs in can make it say anything, the name of one of your own devices included. So "reported as Chrome on Linux" at a time you were not logging in is a login to look at, whatever the name.
+
+It tells you of a login and cannot stop one. What it does not cover is in [What a task can reach](setup.md#what-a-task-can-reach).
 
 ## Notifications and installing the app
 
@@ -43,6 +57,7 @@ Even while you are away, a device that has the news on screen is not notified: t
 - Browsers only allow this on a page loaded over HTTPS or from `localhost`.
 - On an iPhone or iPad, first add Joseph to the Home Screen (Share, then Add to Home Screen, with "Open as Web App" switched on where the sheet offers it), log the installed app in with the short code from `joseph login`, and turn notifications on from there.
 - The server needs to reach the browser makers' push services on the internet.
+- The Android app has notifications of its own, which need no push service: see [Connecting the phone](android.md#connecting-the-phone).
 
 ### Keeping the screen awake
 
