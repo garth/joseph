@@ -327,13 +327,6 @@ defmodule JosephWeb.SettingsLive do
                   >
                     this browser
                   </span>
-                  <span
-                    :if={@phones[device.id]}
-                    id={"device-#{device.id}-app"}
-                    class="glass-chip ml-1"
-                  >
-                    {if @phones[device.id].connected, do: "app connected", else: "app not connected"}
-                  </span>
                 </p>
                 <p class="text-xs text-ink-muted">
                   Logged in with {if device.method == "link", do: "a link", else: "the password"} ·
@@ -342,6 +335,11 @@ defmodule JosephWeb.SettingsLive do
                     id={"device-#{device.id}-seen"}
                     at={device.last_seen_at || device.inserted_at}
                   />
+                  <span :if={@phones[device.id]} id={"device-#{device.id}-app"}>
+                    · {if @phones[device.id].connected,
+                      do: "app connected",
+                      else: "app not connected"}
+                  </span>
                 </p>
               </div>
               <.action

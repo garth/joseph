@@ -49,13 +49,16 @@ export const Phone = {
   mounted() {
     if (!hasApp()) return
 
+    // The events go to whichever view or component drew the section.
+    const tell = (event, payload) => this.pushEventTo(this.el, event, payload)
+
     this.stop = [
-      onApp("connection", message => this.pushEvent("phone_state", appState(message))),
+      onApp("connection", message => tell("phone_state", appState(message))),
       onApp("app-key", message => {
         const key = enrolment(message)
-        this.pushEvent(key ? "phone_enrol" : "phone_state", key || {state: "failed"})
+        tell(key ? "phone_enrol" : "phone_state", key || {state: "failed"})
       }),
-      onApp("connection-failed", () => this.pushEvent("phone_state", {state: "failed"})),
+      onApp("connection-failed", () => tell("phone_state", {state: "failed"})),
     ]
 
     this.handleEvent("phone:connect", () => tellApp({type: "connect"}))

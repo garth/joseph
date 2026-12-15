@@ -2,9 +2,12 @@ package io.github.garth.joseph
 
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
+import android.util.Log
 import java.security.GeneralSecurityException
+import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.PrivateKey
@@ -60,7 +63,22 @@ class Identity(context: Context) {
             .build()
         val generator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, KEYSTORE)
         generator.initialize(spec)
-        return generator.generateKeyPair().public.encoded
+        val pair = generator.generateKeyPair()
+        Log.i(TAG, "The connection's key is held in ${holder(pair.private)}")
+        return pair.public.encoded
+    }
+
+    // Where the Keystore says it keeps the key, for the log.
+    private fun holder(key: PrivateKey): String = try {
+        val info = KeyFactory.getInstance(key.algorithm, KEYSTORE).getKeySpec(key, KeyInfo::class.java)
+        when (info.securityLevel) {
+            KeyProperties.SECURITY_LEVEL_STRONGBOX -> "StrongBox, the phone's secure chip"
+            KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT -> "the trusted execution environment"
+            KeyProperties.SECURITY_LEVEL_SOFTWARE -> "software"
+            else -> "secure hardware of a kind the phone does not name"
+        }
+    } catch (_: GeneralSecurityException) {
+        "a place the Keystore does not name"
     }
 
     /** The server has the key, as [device]'s. */
@@ -104,6 +122,7 @@ class Identity(context: Context) {
     private fun store(): KeyStore = KeyStore.getInstance(KEYSTORE).apply { load(null) }
 
     private companion object {
+        const val TAG = "JosephConnection"
         const val KEYSTORE = "AndroidKeyStore"
         const val ALIAS = "joseph-connection"
         const val STORE = "connection"
