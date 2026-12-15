@@ -92,7 +92,10 @@ async function shot(name, path, opts = {}, act) {
 await shot('dashboard', '/');
 await shot('session', `/sessions/${PRICING_ID}`, {}, page => page.waitForTimeout(2000));
 await shot('schedules', '/schedules');
-await shot('memory', '/memory');
+await shot('memory', '/?memory=1', {}, async page => {
+  await page.locator('#memories-body button[id^="memories-entry-"]').first().click();
+  await page.waitForTimeout(800);
+});
 // The grouped task list: the default view, a group closed and Archived
 // opened, on a wide screen and a phone. Taken only when asked for
 // (run.sh groups).

@@ -57,7 +57,7 @@ defmodule JosephWeb.UsagePanelTest do
   end
 
   test "the header's button toggles the panel on every page", %{conn: conn} do
-    for path <- [~p"/", ~p"/memory", ~p"/schedules"] do
+    for path <- [~p"/", ~p"/schedules"] do
       {:ok, view, _html} = live(conn, path)
 
       assert has_element?(view, ~s(#nav-usage[aria-expanded="false"][aria-haspopup="dialog"]))
@@ -187,7 +187,7 @@ defmodule JosephWeb.UsagePanelTest do
   end
 
   test "while open it follows new readings; while closed it reads nothing", %{conn: conn} do
-    {:ok, view, _html} = live(conn, ~p"/memory")
+    {:ok, view, _html} = live(conn, ~p"/schedules")
     open(view)
     assert found?(view, "#usage-empty")
 

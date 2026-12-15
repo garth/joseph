@@ -2,7 +2,15 @@
 
 What each update changed and what it needs from you, newest first. Each note is headed with the date its pull requests were merged. The server runs its own database migrations when it starts, so no update needs a step for those. [Restarting and updating the service](setup.md#restarting-and-updating-the-service) says what a restart does to running agents.
 
-The notes are kept as they were written, so an older one can name a page that has since changed: the **History** page and the **Settings** page are overlays now, opened from the header.
+The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings** and **Memory** pages are overlays now, opened from the header.
+
+## 15 December 2026: the Memory page is now the Memory overlay
+
+PR #212.
+
+- The light bulb in the header lists what Joseph remembers, as before. Choosing a memory now opens it in the overlay, where you can edit or delete it. The `/memory` page has gone, and its old addresses, bookmarks included, open the overlay on the same memory.
+- Importing a Claude Code memory folder has no button any more.
+- Back, Esc and the arrow beside the title go from a memory to the list before they close the overlay. In the Android app, Back does the same.
 
 ## 15 December 2026: overlays keep above the keyboard
 

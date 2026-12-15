@@ -10,6 +10,8 @@ defmodule JosephWeb.RetiredPageController do
   - `/history?q=&in=&page=` opens the list of conversations with that
     search and page (`JosephWeb.HistoryComponent.path/1`). A conversation
     is still read at `/history/<number>` (`JosephWeb.HistoryLive`).
+  - `/memory?scope=&file=` opens the memory overlay on that scope and
+    file (`?memory=1&memory_scope=&memory_file=`).
 
   A page retired later gets an action here and a route to it, and
   `overlay_path/3` builds its address. Its overlay's `on_mount/4` reads
@@ -23,6 +25,11 @@ defmodule JosephWeb.RetiredPageController do
   def usage(conn, _params), do: redirect(conn, to: overlay_path("usage", %{}, %{}))
   def settings(conn, params), do: redirect(conn, to: overlay_path("settings", params, :all))
   def history(conn, params), do: redirect(conn, to: JosephWeb.HistoryComponent.path(params))
+
+  def memory(conn, params) do
+    renames = %{"scope" => "memory_scope", "file" => "memory_file"}
+    redirect(conn, to: overlay_path("memory", params, renames))
+  end
 
   @doc """
   The dashboard's address with the overlay `name` open (`?<name>=1`),

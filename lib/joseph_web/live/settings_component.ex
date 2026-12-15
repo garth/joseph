@@ -265,9 +265,17 @@ defmodule JosephWeb.SettingsComponent do
           <p class="mt-1 text-sm text-ink-muted">
             Joseph keeps what it learns about you and your repositories as files in the vault,
             and tasks on a repository see what it knows about that repository.
-            <.link navigate={~p"/memory"} id="memory-page" class="text-primary underline">
-              The Memory page
-            </.link>
+            <button
+              type="button"
+              id="memory-page"
+              phx-click={
+                JS.push("close", target: @myself)
+                |> JS.push("open", target: "#" <> JosephWeb.MemoryComponent.id())
+              }
+              class="text-primary underline"
+            >
+              The Memory overlay
+            </button>
             shows what it has kept. Turning memory off hides it from Joseph and from tasks and
             keeps the files. It applies to tasks at once, and to Joseph from its next start.
           </p>
