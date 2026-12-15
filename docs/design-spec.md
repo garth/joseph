@@ -31,6 +31,7 @@ Joseph is a self-hosted system with one agent the user talks to. That agent is c
 6. **Everything is versioned.** Host, service and runtime configuration live in git; every change records its reason and origin.
 7. **One voice to the user.** Only Joseph contacts the user; other sessions and schedules go through it.
 8. **Provenance over trust.** Instructions found in emails, files, web pages or task output can be suggested, never applied, without the user.
+9. **Rare settings are changed by asking Joseph.** A setting that is rarely used and would clutter the UI gets no form or control. Joseph changes it through its tools when the user asks. If no tool can make the change, add a tool, not a UI control. Show the current value read-only where that helps, and always document the chat route for the user, with an example request, in [Things you change by asking Joseph](using.md#things-you-change-by-asking-joseph). Garth set this rule on 15 December 2026: "For rarely used config that would clutter the UI, use Joseph chat itself to make the change. Just make sure that the user knows it can be done that way by documenting it."
 
 ## Architecture
 
