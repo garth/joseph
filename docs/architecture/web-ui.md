@@ -73,6 +73,17 @@ The magnifying glass in the list's header searches the tasks (`search=` in the a
 The `TaskSearch` hook opens and closes the box in the browser, so it takes the focus inside the tap, and tells the server.
 The page, the groups, `search` and `task` are in the address together: `tasks_path/4` makes every link that changes one of them and keeps the others, which `test/joseph_web/live/dashboard_together_test.exs` checks.
 
+## Permission requests on screen
+
+Permission requests on screen: `JosephWeb.PermissionView` (pure) turns a request's `tool_name` and `tool_input` into rows (`:code`, `:patch`, `:diff`, `:text`, `:path`, `:link`, `:list`, `:meta`), and `JosephWeb.PermissionComponents.input/1` draws them, folding text over 360 characters or 8 lines in a `<details>`.
+The dialog (`permission/1`), the session log's `event_detail` and the push notification's body (`Notifier.permission_body/2`, masked) all use it.
+Known layouts: Bash and Codex's shell names (a command that is an argument list is joined; Claude's `timeout` is milliseconds), `apply_patch`, Edit (a line diff by `List.myers_difference/2`, long unchanged runs folded), MultiEdit, TodoWrite, and MCP names `mcp__<server>__<tool>`.
+Anything else goes through the generic layout: keys ordered by `@first`, values by shape, a string holding JSON (even encoded twice) read first, nested maps flattened as `A › b`, and only what lies deeper than three levels printed as JSON.
+Copilot's `tool_input` is `message`, optional `target` and optional `command`; its `tool_name` is a sentence (`title?`).
+The real requests on the live server were all Bash, so other tools' shapes are Claude Code's documented inputs.
+`test/joseph_web/permission_view_test.exs` holds the shapes.
+Before and after pictures are not part of the repository.
+
 ## Themes and liquid glass
 
 ### Colours, surfaces and the accent

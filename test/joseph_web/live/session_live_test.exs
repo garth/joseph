@@ -241,6 +241,30 @@ defmodule JosephWeb.SessionLiveTest do
     assert has_element?(view, "#workspace", "removed")
   end
 
+  test "a permission request with several arguments is laid out, not printed as JSON", %{
+    conn: conn,
+    task: task
+  } do
+    {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
+
+    asking =
+      Task.async(fn ->
+        Sessions.request_permission(task.id, %{
+          tool_name: "Edit",
+          tool_input: %{file_path: "/work/a.ex", old_string: "one", new_string: "two"}
+        })
+      end)
+
+    [request] = wait_for(fn -> Sessions.open_permissions(task.id) end)
+    key = "#{task.id}-#{request.seq}"
+    assert has_element?(view, "#permission-#{key}-row-0", "/work/a.ex")
+    assert has_element?(view, "#permission-#{key}-row-1", "two")
+    refute render(view) =~ "&quot;file_path&quot;"
+
+    view |> element("#deny-#{key}") |> render_click()
+    Task.await(asking)
+  end
+
   test "a permission request can be refused", %{conn: conn, task: task} do
     {:ok, view, _html} = live(conn, ~p"/sessions/#{task.id}")
 

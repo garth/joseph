@@ -129,7 +129,7 @@ The architecture files, with the modules each one covers:
 | [workspaces.md](docs/architecture/workspaces.md) | `Joseph.Workspaces`, archive clean-up, how a repo task ends, git modes and lanes, `Joseph.Command`, the workspaces overlay and the shared overlay shell (`JosephWeb.OverlayComponents`) |
 | [files.md](docs/architecture/files.md) | `Joseph.Files`, `Joseph.VerifiedFile`, the image and document viewers, `JosephWeb.Markdown`, `Joseph.Vault`, `Joseph.Memory` |
 | [terminal.md](docs/architecture/terminal.md) | `Joseph.Terminal` |
-| [web-ui.md](docs/architecture/web-ui.md) | The pages, `JosephWeb.DashboardLive`, the settings overlay, the task list, motion, the phone's header and menu, liquid glass, the on-screen keyboard, the wake lock |
+| [web-ui.md](docs/architecture/web-ui.md) | The pages, `JosephWeb.DashboardLive`, the settings overlay, the task list, motion, the phone's header and menu, permission requests on screen (`JosephWeb.PermissionView`), liquid glass, the on-screen keyboard, the wake lock |
 | [operations.md](docs/architecture/operations.md) | `Joseph.Auth`, `Joseph.Push`, `JosephWeb.Health`, LiveDashboard and metrics, the README screenshots, Nix |
 | [widgets.md](docs/architecture/widgets.md) | `Joseph.Widgets`, `Joseph.Widgets.Requests`, feeders, bars, tabs |
 | [schedules.md](docs/architecture/schedules.md) | `Joseph.Schedules`, the rules for time and time zones |
