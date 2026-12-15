@@ -504,6 +504,78 @@ defmodule Joseph.WidgetsTest do
       assert %{seen_at: ~U[2026-12-12 10:05:00Z]} = Widgets.marks()
     end
 
+    test "only the widget written is changed to the eye" do
+      {:ok, _} = Widgets.create("calories-today", @calories, now: ~U[2026-12-12 10:00:00Z])
+      {:ok, _} = Widgets.create("weight-goal", @calories, now: ~U[2026-12-12 10:00:00Z])
+      {:ok, _} = Widgets.set_data("weight-goal", %{"eaten" => 1}, now: ~U[2026-12-12 10:01:00Z])
+      Widgets.mark_seen(~U[2026-12-12 10:05:00Z])
+
+      {:ok, _} =
+        Widgets.set_data("calories-today", %{"eaten" => 2}, now: ~U[2026-12-12 10:06:00Z])
+
+      changed = fn id ->
+        Widget.changed_at(Enum.find(Widgets.list(), &(&1.id == id)))
+        |> DateTime.compare(~U[2026-12-12 10:05:00Z])
+      end
+
+      assert changed.("calories-today") == :gt
+      assert changed.("weight-goal") == :lt
+    end
+
+    test "a write that sets what is already there is no change" do
+      {:ok, _} = Widgets.create("calories-today", @calories, now: ~U[2026-12-12 10:00:00Z])
+
+      {:ok, _} =
+        Widgets.set_data("calories-today", %{"eaten" => 1}, now: ~U[2026-12-12 10:01:00Z])
+
+      Widgets.mark_seen(~U[2026-12-12 10:05:00Z])
+      flush()
+
+      {:ok, _} =
+        Widgets.set_data("calories-today", %{"eaten" => 1}, now: ~U[2026-12-12 10:06:00Z])
+
+      {:ok, _} =
+        Widgets.append_data("calories-today", %{"eaten" => 1}, %{}, now: ~U[2026-12-12 10:07:00Z])
+
+      refute Widgets.unseen?(Widgets.marks())
+      refute_received {:widget_marks, _}
+
+      {:ok, widget} = Widgets.get("calories-today")
+      assert widget.updated_at == ~U[2026-12-12 10:07:00Z]
+      assert Widget.changed_at(widget) == ~U[2026-12-12 10:01:00Z]
+
+      # The same data again still refreshes what staleness counts from.
+      {:ok, _} =
+        Widgets.set_data("calories-today", %{"eaten" => 3}, now: ~U[2026-12-12 10:08:00Z])
+
+      assert Widgets.unseen?(Widgets.marks())
+      assert Widget.changed_at(elem(Widgets.get("calories-today"), 1)) == ~U[2026-12-12 10:08:00Z]
+    end
+
+    defp flush do
+      receive do
+        _ -> flush()
+      after
+        0 -> :ok
+      end
+    end
+
+    test "a data.json from before changed_at counts from updated_at" do
+      {:ok, _} = Widgets.create("calories-today", @calories, now: ~U[2026-12-12 10:00:00Z])
+
+      {:ok, _} =
+        Widgets.set_data("calories-today", %{"eaten" => 1}, now: ~U[2026-12-12 10:01:00Z])
+
+      path = Path.join([Widgets.dir(), "calories-today", "data.json"])
+      data = path |> File.read!() |> Jason.decode!() |> Map.delete("changed_at")
+      File.write!(path, Jason.encode!(data))
+
+      {:ok, _} =
+        Widgets.set_data("calories-today", %{"eaten" => 1}, now: ~U[2026-12-12 10:09:00Z])
+
+      assert Widget.changed_at(elem(Widgets.get("calories-today"), 1)) == ~U[2026-12-12 10:01:00Z]
+    end
+
     test "a delete is not news" do
       {:ok, _} = Widgets.create("calories-today", @calories, now: ~U[2026-12-12 10:00:00Z])
       Widgets.mark_seen(~U[2026-12-12 10:05:00Z])
