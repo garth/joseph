@@ -1368,8 +1368,9 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
   .workspaces-sort[aria-pressed="true"] { outline: 2px solid Highlight; }
 }
 
-/* The history, memory and schedules overlays (JosephWeb.HistoryComponent,
-   MemoryComponent, SchedulesComponent) are the same shell
+/* The history, memory, schedules and settings overlays
+   (JosephWeb.HistoryComponent, MemoryComponent, SchedulesComponent,
+   SettingsComponent) are the same shell
    (JosephWeb.OverlayComponents), as narrow as the workspaces overlay on a
    wide screen. Each item is an .overlay-row of glass-solid, like a
    workspace's row; one that is a link lights up under the pointer and
@@ -1378,7 +1379,18 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
 @media (width >= 40rem) {
   .widgets-panel.history-panel,
   .widgets-panel.memories-panel,
-  .widgets-panel.schedules-panel { width: min(44rem, calc(100vw - var(--app-gutter-left) - var(--app-gutter-right))); }
+  .widgets-panel.schedules-panel,
+  .widgets-panel.settings-panel { width: min(44rem, calc(100vw - var(--app-gutter-left) - var(--app-gutter-right))); }
+}
+/* The settings overlay (JosephWeb.SettingsComponent): its sections are
+   cards of glass-solid, one under another in the body. */
+.settings-panel .widgets-body { display: flex; flex-direction: column; gap: 1rem; }
+.settings-card {
+  border: 1px solid var(--glass-line);
+  border-radius: var(--glass-radius-l);
+}
+@media (forced-colors: active) {
+  .settings-card { border-color: CanvasText; }
 }
 .overlay-row {
   display: block;

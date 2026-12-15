@@ -128,7 +128,7 @@ defmodule JosephWeb.WidgetsArrangeTest do
 
     # The order is kept for every page.
     assert Enum.map(Widgets.list(), & &1.id) == ~w(beta gamma alpha)
-    {:ok, other, _html} = live(conn, ~p"/settings?widgets=1")
+    {:ok, other, _html} = live(conn, ~p"/schedules?widgets=1")
     render(other)
     assert cards(other) == ~w(beta gamma alpha)
   end

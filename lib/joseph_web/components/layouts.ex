@@ -37,10 +37,10 @@ defmodule JosephWeb.Layouts do
 
   attr :page, :atom,
     default: nil,
-    values: [nil, :home, :history, :schedules, :memory, :settings],
+    values: [nil, :home, :history, :schedules, :memory],
     doc: "which page of the menu this is, marked as the current one there"
 
-  slot :actions, doc: "a page's own buttons, shown in the header after the settings link"
+  slot :actions, doc: "a page's own buttons, shown in the header after the settings button"
 
   slot :inner_block, required: true
 
@@ -120,17 +120,11 @@ defmodule JosephWeb.Layouts do
           <.live_component module={JosephWeb.HistoryComponent} id="history-menu" />
           <%!-- The usage button, which opens its panel over the page. --%>
           <.live_component module={JosephWeb.UsageComponent} id="usage-menu" />
-          <.link
-            navigate={~p"/settings"}
-            id="nav-settings"
-            title="Settings"
-            class="glass-btn glass-btn-quiet glass-btn-icon hidden sm:inline-flex"
-          >
-            <.icon name="hero-cog-6-tooth" class="size-5" />
-            <span class="sr-only">Settings</span>
-          </.link>
-          <%!-- After the settings link, so that the dashboard's tasks button
-          is at the edge its panel slides in from. --%>
+          <%!-- The settings button, which opens the settings over the page.
+          Below the sm width the menu opens it instead. --%>
+          <.live_component module={JosephWeb.SettingsComponent} id="settings-menu" />
+          <%!-- After the settings button, so that the dashboard's tasks
+          button is at the edge its panel slides in from. --%>
           {render_slot(@actions)}
         </div>
       </header>
@@ -267,14 +261,16 @@ defmodule JosephWeb.Layouts do
             </button>
           </li>
           <li>
-            <.menu_link
+            <button
+              type="button"
               id="menu-settings"
-              navigate={~p"/settings"}
-              icon="hero-cog-6-tooth"
-              current={@page == :settings}
+              aria-haspopup="dialog"
+              phx-click={close_menu() |> JS.push("open", target: "#settings-menu")}
+              class="app-menu-link w-full text-left"
             >
-              Settings
-            </.menu_link>
+              <.icon name="hero-cog-6-tooth" class="size-5 shrink-0" />
+              <span>Settings</span>
+            </button>
           </li>
         </ul>
       </nav>
