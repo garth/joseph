@@ -103,7 +103,7 @@ defmodule JosephWeb.NextScheduleTest do
     test "is on every page, not only the dashboard", %{conn: conn} do
       write("resume-pr91-review", "every: 35m")
 
-      {:ok, view, _html} = live(conn, ~p"/settings")
+      {:ok, view, _html} = live(conn, ~p"/memory")
       assert has_element?(view, "#nav-schedules-name", "resume-pr91-review")
     end
 

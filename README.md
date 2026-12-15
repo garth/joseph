@@ -56,13 +56,13 @@ Phase 1 (the core loop) is built:
 - Session processes with an append-only event log and input queue in SQLite
 - MCP server over stdio (task and worker-reporting tools)
 - Claude Code adapter running workers in tmux on the host, in `scratch` areas or git worktrees, with permission prompts passed to the web app to allow or deny
-- A second adapter for OpenAI's Codex CLI and a third for GitHub Copilot CLI, so that tasks, and Joseph itself, can run in any of the three harnesses. With more than one harness, the settings page has a harness for Joseph and one for tasks, and each harness keeps its own model and effort
+- A second adapter for OpenAI's Codex CLI and a third for GitHub Copilot CLI, so that tasks, and Joseph itself, can run in any of the three harnesses. With more than one harness, the settings have a harness for Joseph and one for tasks, and each harness keeps its own model and effort
 - Joseph's own session, with the AGENTS.md delegation policy enforced by the server
 - LiveView dashboard and session page. The dashboard has the conversation with Joseph, shown as Markdown, and a paged task list that can be searched and shown newest first or grouped by status; tasks and messages are coloured by topic, a click on a task shows only Joseph's messages about it, and a message you are half way through can be stashed as a draft. The app follows the device's light or dark setting
 - Files attached to a message, by a button, a drop or a paste, which Joseph passes on to the task that does the work
 - Emoji reactions both ways: Joseph can answer with an emoji, and offer a few for you to answer a question with one tap
 - Progress notes from tasks on their cards, with the important ones passed on by Joseph, and how long each task has run
-- Archiving and unarchiving from a task's card. An archived task's agent stops at once, and its scratch area or worktree is kept for a number of days you set on the settings page (7 unless you change it), so that unarchiving within that time brings the task back as it was. An hourly sweep removes them after that, or sooner when the disk runs low
+- Archiving and unarchiving from a task's card. An archived task's agent stops at once, and its scratch area or worktree is kept for a number of days you set in the settings (7 unless you change it), so that unarchiving within that time brings the task back as it was. An hourly sweep removes them after that, or sooner when the disk runs low
 - How much of each plan's allowance is used (the Claude subscription, the ChatGPT plan behind Codex and Copilot's monthly credits), in a panel in the header and for Joseph through `get_usage`. The figures are read only while a harness is in use or has been in the last 45 minutes
 - A terminal for each session, shared by every browser that has it open, with copy and paste through the browser's clipboard
 - The harness, model and effort of every session, shown in the app and in the task tools as launched and as the harness reports them. You can choose them for one task in conversation, set defaults in the app's settings or in the policy, and write standing rules for Joseph in AGENTS.md
