@@ -177,6 +177,8 @@ On a phone the header holds only the menu button and the Joseph icon on the left
 - The microphone button in the message box works, once the server has [dictation](dictation.md) turned on. Android asks the first time whether Joseph may record audio, and the app lets only the server's own pages use the microphone.
 - The page fills the whole screen. The conversation and the task list scroll under the clear status bar and navigation bar, and the header and the message box stay clear of them. This needs Android System WebView 136 or later, which an up-to-date phone has; with an older one the app keeps the page below the status bar and above the navigation bar. An app built before 11 December 2026 keeps the page clear of the bars, so build and install it again to get this.
 
+- It can keep a connection of its own to the server open while it is closed (see [Connecting the phone](#connecting-the-phone) below). Nothing uses the connection yet: notifications, and the address adb is reached at, are to travel over it.
+
 It has no notifications yet ([#51](https://github.com/garth/joseph/issues/51)). Until it has, keep the web app installed from the browser for those. The rest of what is planned for the app is in [#46](https://github.com/garth/joseph/issues/46).
 
 ### Building it
@@ -197,6 +199,7 @@ The app is built for one server. The settings below are given with `-P` on the c
 | --- | --- |
 | `joseph.url` | The address the phone reaches the server at, for example `https://joseph.example`. Required. |
 | `joseph.ca` | The certificate of a private CA, as a PEM file, when the server's certificate comes from one. Leave it out for a certificate from a public CA. Give the certificate only, never the CA's key. |
+| `joseph.debug.suffix` | The ending of a debug build's application ID, `.debug` unless given. With another, such as `.dev`, a debug build for a development server sits beside the debug build for the server you use, as an app of its own with its own login. |
 | `joseph.keystore` | A keystore to sign a release build with. |
 | `joseph.keystore.password`, `joseph.key.alias`, `joseph.key.password` | The keystore's password, and the key's name and password. |
 
@@ -215,6 +218,22 @@ adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 Open the app. It shows the login page. Run `joseph login` on the server and type the short code into the page, as for an installed web app: the app keeps its own cookies, so a link opened in the phone's browser does not log it in. The password works too, if one is set.
 
 The app is then listed under **Settings** as "Joseph app on Android", and logging it out there logs the app out.
+
+### Connecting the phone
+
+The pages the app shows are logged in, but they stop when the app is closed. For what the app does in the background it keeps a connection of its own to the server, which you turn on once:
+
+1. In the app, open **Settings** and find **This phone**. The section is only there inside the app.
+2. Press **Connect this phone**. Android asks whether Joseph may show notifications, and then whether it may run in the background without battery restrictions. Allow both: the first shows the connection's own notification, and without the second Android may put the connection to sleep while the phone is idle.
+3. The section then says "Connected since" and a time, and the list of logged-in browsers marks the app as "app connected".
+
+While it is on, Android shows a permanent, silent notification, "Connected to Joseph", or "Not connected to Joseph since" a time while the server cannot be reached. To hide it, long-press it and turn off the "Connection to Joseph" category. The connection goes on either way. The app reconnects by itself when the network or the server comes back, and starts the connection again after the phone restarts, once the phone has been unlocked.
+
+**Disconnect** on the same page stops it. Logging the app out, from the app or from **Settings** on another device, stops it too, and after logging in again you press **Connect this phone** again.
+
+What makes this safe to leave on: the app proves who it is with a key that is made inside the phone's Android Keystore and cannot be copied out of it, the server stores only the public half, and nothing secret is sent when the app connects. The key belongs to the app's login, so logging the app out makes it useless.
+
+A proxy in front of the server has to pass the websocket at `/app/socket`, as it does the web app's own. The server sends something every 45 seconds, so nginx's default limit of 60 seconds on an idle connection (`proxy_read_timeout`) is enough.
 
 ### Trying it against a development server
 

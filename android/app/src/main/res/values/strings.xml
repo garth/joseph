@@ -10,4 +10,10 @@
     <string name="share_unreadable">Could not read %1$s</string>
     <string name="share_nothing">There was nothing in that share that Joseph can take</string>
     <string name="link_no_app">No app on this phone opens that link</string>
+    <string name="connection_channel">Connection to Joseph</string>
+    <string name="connection_channel_about">Shown while the app keeps its connection to Joseph open in the background</string>
+    <string name="connection_connected">Connected to Joseph</string>
+    <string name="connection_connecting">Connecting to Joseph</string>
+    <string name="connection_lost">Not connected to Joseph since %1$s</string>
+    <string name="connection_purpose">Keeps one connection to the user\'s own Joseph server open, to deliver its notifications and answer its requests while the app is closed</string>
 </resources>

@@ -148,6 +148,7 @@ Every page needs a logged-in device, except the login page.
 | `/usage` | Leads to `/` with the usage panel open (`?usage=1`). The panel itself is on every page: see Plan usage below |
 | `/settings` | Notifications for the device, the password, the harness, model and effort for Joseph and for tasks, how much Joseph hears of tasks' progress, how many days an archived task's files are kept, the memory switch, and the logged-in devices |
 | `/login` | Login by link, code or password |
+| `/app/socket` | Not a page: the Android app's own websocket, which takes no cookie and refuses a browser (see [Android app](#android-app)) |
 | `/files/<session id>/<path>` | A file from a task's files area |
 | `/documents/<session id>/<path>` | A Markdown file from a task's files area, rendered for the document viewer, as JSON |
 | `/uploads/<attachment id>/<name>` | A file the user attached to a message |
@@ -179,7 +180,7 @@ Below the `sm` width the header keeps only a menu button, the Joseph icon (a lin
 
 ## Android app
 
-*Phase 1 of the app is built: the wrapper. The rest is planned, and each part has an issue, listed below.* The app and its features were asked for in [#46](https://github.com/garth/joseph/issues/46).
+*Phase 1 of the app is built: the wrapper. So is the app's own connection to the server, which the next parts use. The rest is planned, and each part has an issue, listed below.* The app and its features were asked for in [#46](https://github.com/garth/joseph/issues/46).
 
 The app wraps the web app and gives Joseph what a web page on a phone cannot reach. The web app stays the client everywhere else, on an iPhone included.
 
@@ -190,8 +191,9 @@ The app wraps the web app and gives Joseph what a web page on a phone cannot rea
 - An app is built for one server. The server's address and the certificate of its private CA are build settings and are not in the repository. For the server's host the app trusts that CA and no other, through Android's network security configuration, which the WebView follows (checked on a Pixel 8 Pro with LineageOS 24.0). Other hosts are never shown in the app: a link to one opens in the phone's browser.
 - The app logs in as a device like any browser, with the short code from `joseph login` or the password, and keeps the token in the WebView's cookie. It adds `JosephAndroid/<version>` to the WebView's User-Agent, and the server names the device "Joseph app on Android" from that. Nothing of the app is backed up or copied to another phone.
 - The minimum is Android 14, the first version with Health Connect built in.
-- Notifications in the app are to be Android's own. A WebView is believed to offer no Web Push, which was not checked on the phone. They are not built ([#51](https://github.com/garth/joseph/issues/51)), and the settings page says so inside the app.
-- For adb, the app's part is to report the phone's adb connection status and to show it. It does not relay or tunnel adb and does not keep adb reachable itself. The route to adb is set up on the phone outside the app ([#55](https://github.com/garth/joseph/issues/55)).
+- Notifications in the app are to be Android's own. A WebView is believed to offer no Web Push, which was not checked on the phone. They are not built ([#51](https://github.com/garth/joseph/issues/51)), and the settings page says so inside the app. They are to arrive over the app's own connection (below), with no push service: Firebase Cloud Messaging was left out, and UnifiedPush would only move the same background service into a second app.
+- For adb, the app's part is to tell the server the address and port adb is reached at, so that the server can connect without anyone looking them up. It does not relay or tunnel adb, does not switch debugging on and does not keep adb reachable itself ([#55](https://github.com/garth/joseph/issues/55)).
+- The decisions of 15 December 2026 on the connection, notifications, the adb address and location, with what was weighed, are in [android-phone-plan.md](android-phone-plan.md). A continuous location track was designed there and deferred.
 
 **What the wrapper does.**
 
@@ -201,6 +203,16 @@ The app wraps the web app and gives Joseph what a web page on a phone cannot rea
 - It lets the server's own pages use the microphone, for dictation (`RECORD_AUDIO` and `MODIFY_AUDIO_SETTINGS`, and `onPermissionRequest` granting audio capture to the server's origin alone). Android asks the user the first time. Push-to-talk in [#52](https://github.com/garth/joseph/issues/52) is to send its audio to the same pipeline.
 - It shows a screen of its own, with a button to try again, when the server cannot be reached.
 - It is edge to edge: the WebView fills the screen under a clear status bar and a clear navigation bar, with no contrast band behind three-button navigation, and the system's icons follow the light or dark theme. The WebView passes the bars and the camera's cutout to the page as `env(safe-area-inset-*)`, so the page keeps clear of them as it does on an iPhone. Android System WebView does this from version 136 (checked with 157 on the Pixel, in both orientations and with both kinds of navigation). With an older WebView the app keeps the page clear of the bars itself, which then show the window's colour. The keyboard makes the WebView shorter, as in a browser, so the page's keyboard handling works as before, and the navigation bar under the keyboard is not kept clear.
+
+**The app's own connection.** The pages the app shows log in with a cookie, like a browser's. What the app does while no page is open cannot use that, so the app has a connection and an identity of its own (`Joseph.Phone`, `JosephWeb.AppSocket`; `Identity`, `ConnectionService` and `Protocol` in `android/`).
+
+- The app holds a P-256 key pair made in the Android Keystore, in the phone's secure chip (StrongBox) where there is one. The private key cannot be read out of it, by the app or anything else, and is not tied to the screen lock, since the connection runs while the phone is locked.
+- The public key is enrolled from the settings page inside the app ("This phone", "Connect this phone"). The page asks the app for the key over `window.JosephAndroid` and hands it to the settings LiveView, which is already logged in as the device, so the key becomes that device's (`app_keys`, one for each device at most). No second login exists, and the server stores nothing that lets anyone connect.
+- The connection is a websocket at `/app/socket`, outside the `:browser` pipeline: no cookie is read and no forgery token checked. A request that names an `Origin`, as every browser's does, is refused, so no web page can open one. The server sends a random challenge, the app signs it with its device's ID (ECDSA with SHA-256, over `joseph-app-auth-v1`, the ID and the challenge), and the server checks the signature against that device's key. Until then it takes nothing else, and it waits ten seconds at most.
+- Logging the device out ends the connection at once, through the same broadcast that closes the device's pages, and the key goes with the device's row. The connection also looks its device and key up again every 30 seconds. A close with code 4001 tells the app its key was refused, and the app then forgets the key and stops. Any other end is a network that went or a server that restarted, and the app tries again: at once when Android reports a network, and otherwise after waits that grow from a second to five minutes.
+- On the phone a foreground service holds the websocket, with a permanent, silent notification that says whether it is connected. It starts again after the phone restarts (once it has been unlocked) and after the app is updated. The app asks once to be left out of battery optimisation. The server sends a websocket ping every 45 seconds: an arriving packet wakes a sleeping phone, so the phone runs no timer of its own to stay connected, and the interval stays under the 60 seconds a proxy such as nginx allows an idle connection by default.
+- The websocket client is OkHttp, the app's one library outside AndroidX. It follows the app's network security configuration, so the server's CA applies to it as it does to the pages.
+- Messages are JSON objects with a `type`, and a type one side does not know is passed over, so the parts below can add theirs. So far the connection carries nothing but the handshake.
 
 **Planned**, in the order suggested in #46:
 
@@ -213,7 +225,7 @@ The app wraps the web app and gives Joseph what a web page on a phone cannot rea
 | The phone's adb connection status | [#55](https://github.com/garth/joseph/issues/55) |
 | Signed release builds, updates and what else phase 1 left out | [#56](https://github.com/garth/joseph/issues/56) |
 
-Each of these still has decisions open, which its issue lists: how a request from Joseph reaches a phone whose app is closed, the tools Joseph gets and who may call them, and what is kept of location and health data and for how long.
+A request from Joseph reaches a phone whose app is closed over the app's own connection. For notifications, the adb address and location, the tools Joseph gets and what is kept are decided in [android-phone-plan.md](android-phone-plan.md). The other parts still have decisions open, which their issues list.
 
 ## Workspaces and the vault
 
@@ -763,7 +775,7 @@ The server is Elixir/OTP with Phoenix, because supervised processes, PubSub and 
 | Notifications | Web Push to the browser or the installed PWA; the encryption and signing are written on Erlang's `:crypto`, sent with Req |
 | Login | One-time links from `joseph login` (QR code by `eqrcode`) and an optional password hashed with PBKDF2 from `:crypto` |
 | Policy file | YAML front matter read with `yaml_elixir` |
-| Android app | Kotlin and a WebView, built with Gradle in `android/`; AndroidX `activity`, `core` and `webkit` are its only libraries |
+| Android app | Kotlin and a WebView, built with Gradle in `android/`; its libraries are AndroidX `activity`, `core` and `webkit`, and OkHttp for the websocket of its own connection |
 | Packaging | A Mix release built by the flake (`nix build .#joseph`), whose `joseph` command also serves agents and `joseph login` |
 
 **Mobile.** The LiveView app is installed on the phone as a PWA and receives Web Push notifications. LiveView needs a live connection and reconnects cleanly. On Android there is also an app that wraps the web app in a WebView (see [Android app](#android-app)), for what a web page cannot reach on a phone.
@@ -789,7 +801,7 @@ Supporting tables: `schedules` (id, version, next\_run\_at, last\_run\_at, last\
 
 Choices made in the web app: `preferences` (key, value), which holds the harness chosen for Joseph and for tasks, the model and effort chosen for each in each harness (keys such as `delegation.default_model:codex`), the progress level (`progress`), the memory switch (`memory`, `off` when memory is off), how many days an archived task's files are kept (`archive.keep_days`). The server also keeps there when a widget last changed and when the user last looked (`widgets.changed_at`, `widgets.seen_at`) and each stale episode of a widget (`widgets.stale:<id>`).
 
-Login and notifications: `devices` (id, name, token\_hash, method (link / password), last\_seen\_at, revoked\_at, time\_zone, time\_zone\_at; the last two are the zone the browser last reported and when), `login_links` (token\_hash, code\_hash, expires\_at, used\_at), `credentials` (the password's hash, salt and iteration count; one row at most), `push_subscriptions` (id, device\_id, endpoint, p256dh, auth) and `push_keys` (the server's push key pair; one row at most). These are not rebuilt from the event log.
+Login and notifications: `devices` (id, name, token\_hash, method (link / password), last\_seen\_at, revoked\_at, time\_zone, time\_zone\_at; the last two are the zone the browser last reported and when), `login_links` (token\_hash, code\_hash, expires\_at, used\_at), `credentials` (the password's hash, salt and iteration count; one row at most), `push_subscriptions` (id, device\_id, endpoint, p256dh, auth), `push_keys` (the server's push key pair; one row at most) and `app_keys` (id, device\_id, public\_key, app\_version, connected\_at, disconnected\_at: the public key of the Android app on a device, one for each device at most, and when the app last connected). These are not rebuilt from the event log.
 
 Plan usage: `usage_harnesses` (harness, account, plan, changed\_at, allowed, errors, generation, not\_before, polled\_at) holds each harness's account and the last error of each source; `usage_windows` (harness, window, label, model, minutes, percent, resets\_at, observed\_at, source) the current figure of each window, which is what the page shows; and `usage_samples` (harness, window, model, percent, resets\_at, observed\_at, source, account, generation) every reading, kept for 30 days for the burn rate of later phases. A change of account or plan clears the harness's windows.
 

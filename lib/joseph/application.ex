@@ -29,6 +29,8 @@ defmodule Joseph.Application do
       Joseph.History.Masker,
       {Registry, keys: :unique, name: Joseph.Terminal.Registry},
       {DynamicSupervisor, name: Joseph.Terminal.Supervisor, strategy: :one_for_one},
+      # The Android apps that have their own connection open (Joseph.Phone).
+      {Registry, keys: :duplicate, name: Joseph.Phone.Registry},
       {Registry, keys: :unique, name: Joseph.Dictation.Registry},
       {Task.Supervisor, name: Joseph.Dictation.TaskSupervisor},
       # The quick guesses at the topics of the user's messages.

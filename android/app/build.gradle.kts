@@ -60,7 +60,10 @@ android {
         debug {
             // A debug build is a different app to the phone, so it can sit
             // beside a release build and be removed without touching it.
-            applicationIdSuffix = ".debug"
+            // joseph.debug.suffix gives it another ending, such as .dev, so
+            // that a build for a development server can sit beside the
+            // debug build for the server in use, with a login of its own.
+            applicationIdSuffix = setting("joseph.debug.suffix") ?: ".debug"
         }
         release {
             isMinifyEnabled = false
@@ -79,8 +82,14 @@ dependencies {
     implementation("androidx.activity:activity:1.13.0")
     implementation("androidx.core:core:1.19.1")
     implementation("androidx.webkit:webkit:1.18.0")
+    // The websocket of the app's own connection to the server
+    // (ConnectionService). It follows Android's trust settings, so the
+    // server's CA applies to it as it does to the pages.
+    implementation("com.squareup.okhttp3:okhttp:5.5.1")
 
     testImplementation("junit:junit:4.13.2")
+    // Android's own org.json is not there in a unit test.
+    testImplementation("org.json:json:20240303")
 }
 
 // Resources made from this installation's settings and from the web app's
