@@ -84,9 +84,11 @@ defmodule JosephWeb.Auth do
   `on_mount` for LiveViews that need a logged-in device.
 
   `:require_device` also tracks the page in `JosephWeb.Presence`, which
-  holds push notifications back while the user is on it. `:device_only`
-  checks the device and tracks nothing, for pages such as LiveDashboard
-  that are not part of the conversation.
+  holds push notifications back while the user is on it, and shows the
+  logins of other devices (`watch_logins/1`). `:device_only` checks the
+  device and does neither, for pages such as LiveDashboard that are not
+  part of the conversation: LiveDashboard draws no flash to show a login
+  in, and the next page of the app's own that the device opens shows it.
   """
   def on_mount(:device_only, _params, session, socket) do
     case Auth.get_device_by_token(session[@session_key]) do
@@ -115,27 +117,81 @@ defmodule JosephWeb.Auth do
   # user may not be the one who did (`Joseph.Auth.subscribe/0`). The
   # notification the other devices get is `Joseph.Push.Notifier`'s; this
   # reaches a page that is in use, and the app, which takes no
-  # notifications.
+  # notifications. When it connects, which it does again after a lost
+  # connection, it also shows the logins of the last day that this
+  # device has not been shown (`Joseph.Auth.unseen_logins/1`). Logins
+  # that come while one notice is still up are added to it, not put in
+  # its place.
+  #
+  # The page also claims this browser's push subscription for this
+  # device (the PushClaim hook): a browser that lost its cookie and
+  # logged in again keeps its subscription, which the server still has
+  # under its old device record.
   defp watch_logins(socket) do
-    if Phoenix.LiveView.connected?(socket), do: Auth.subscribe()
-    own = socket.assigns.current_device.id
+    own = socket.assigns.current_device
 
-    Phoenix.LiveView.attach_hook(socket, :new_device, :handle_info, fn
-      {:device_logged_in, %Auth.Device{id: ^own}}, socket ->
+    socket =
+      if Phoenix.LiveView.connected?(socket) do
+        Auth.subscribe()
+        show_logins(socket, Auth.unseen_logins(own))
+      else
+        socket
+      end
+
+    socket
+    |> Phoenix.LiveView.attach_hook(:new_device, :handle_info, fn
+      {:device_logged_in, %Auth.Device{id: id}}, socket when id == own.id ->
         {:halt, socket}
 
       {:device_logged_in, %Auth.Device{} = device}, socket ->
-        {:halt, Phoenix.LiveView.put_flash(socket, :info, new_device_notice(device))}
+        Auth.mark_logins_seen(own, device.inserted_at)
+        {:halt, show_logins(socket, [device])}
 
       _message, socket ->
         {:cont, socket}
     end)
+    |> Phoenix.LiveView.attach_hook(:push_claim, :handle_event, fn
+      "push_claim", subscription, socket ->
+        Joseph.Push.subscribe(socket.assigns.current_device, subscription)
+        {:halt, socket}
+
+      _event, _params, socket ->
+        {:cont, socket}
+    end)
   end
 
-  @doc "What a page says when another device has logged in."
-  def new_device_notice(%Auth.Device{} = device) do
-    "#{Auth.login_words(device)} just now. If this was not you, open Settings " <>
+  defp show_logins(socket, []), do: socket
+
+  defp show_logins(socket, devices) do
+    notice = socket.assigns[:new_logins_notice]
+
+    # The notice up now is this hook's own until it is closed or another
+    # takes its place.
+    shown =
+      if notice && Phoenix.Flash.get(socket.assigns.flash, :info) == notice,
+        do: socket.assigns.new_logins,
+        else: []
+
+    devices = Enum.uniq_by(shown ++ devices, & &1.id)
+    notice = new_device_notice(devices)
+
+    socket
+    |> Phoenix.Component.assign(new_logins: devices, new_logins_notice: notice)
+    |> Phoenix.LiveView.put_flash(:info, notice)
+  end
+
+  @doc """
+  What a page says when other devices have logged in: how and when
+  first, then the name each browser reported.
+  """
+  def new_device_notice([%Auth.Device{} = device]) do
+    "New login #{Auth.login_line(device)}. If this was not you, open Settings " <>
       "and log it out under Logged-in browsers."
+  end
+
+  def new_device_notice([_ | _] = devices) do
+    "#{length(devices)} new logins: #{Enum.map_join(devices, "; ", &Auth.login_line/1)}. " <>
+      "If one was not you, open Settings and log it out under Logged-in browsers."
   end
 
   # The browser sends its time zone when a page connects (`time_zone` in

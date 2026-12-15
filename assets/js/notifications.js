@@ -78,3 +78,24 @@ export const Notifications = {
     this.push("push_unsubscribed", {})
   },
 }
+
+// On every page: a browser that is subscribed tells the server so once
+// a page load, which ties the subscription to the device it is logged in
+// as now. A browser that lost its cookie and logged in again keeps its
+// subscription, and the server would otherwise go on sending to it under
+// its old device, and tell it of its own new login.
+let claimed = false
+
+export const PushClaim = {
+  async mounted() {
+    if (claimed || obstacle() || Notification.permission !== "granted") return
+    claimed = true
+    try {
+      const registration = await navigator.serviceWorker.getRegistration()
+      const subscription = registration && (await registration.pushManager.getSubscription())
+      if (subscription) this.pushEvent("push_claim", subscription.toJSON())
+    } catch (_error) {
+      claimed = false
+    }
+  },
+}

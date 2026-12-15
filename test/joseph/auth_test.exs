@@ -342,7 +342,10 @@ defmodule Joseph.AuthTest do
 
       assert_receive {:device_logged_in, %Device{id: ^id, method: "link"} = device}
       assert Auth.how(device) == "with a login link"
-      assert Auth.login_words(device) == "Chrome on Linux logged in with a login link"
+      at = Calendar.strftime(device.inserted_at, "%H:%M UTC on %-d %B")
+
+      assert Auth.login_line(device) ==
+               "with a login link at #{at}, from a browser reported as Chrome on Linux"
     end
 
     test "is announced when it logs in with the code, as the app does" do
@@ -350,7 +353,7 @@ defmodule Joseph.AuthTest do
         Auth.log_in_with_code(Auth.create_login_link().code, "Joseph app on Android")
 
       assert_receive {:device_logged_in, %Device{id: ^id, method: "code"} = device}
-      assert Auth.login_words(device) == "Joseph app on Android logged in with a login code"
+      assert Auth.login_line(device) =~ ~r/\Awith a login code at .*Joseph app on Android\z/
     end
 
     test "is announced when a link is pasted where the code goes" do
@@ -365,7 +368,7 @@ defmodule Joseph.AuthTest do
       {:ok, %Device{id: id}, _} = Auth.log_in_with_password("correct horse battery", "Safari")
 
       assert_receive {:device_logged_in, %Device{id: ^id, method: "password"} = device}
-      assert Auth.login_words(device) == "Safari logged in with the password"
+      assert Auth.login_line(device) =~ ~r/\Awith the password at .*reported as Safari\z/
     end
 
     test "nothing is announced for a login that fails" do
@@ -382,7 +385,7 @@ defmodule Joseph.AuthTest do
       link = Auth.create_login_link()
       {:ok, device, device_token} = Auth.log_in_with_code(link.code, "Chrome on Linux")
 
-      words = Auth.login_words(device)
+      words = Auth.login_line(device)
       refute words =~ device_token
       refute words =~ link.code
       refute words =~ token(link)
@@ -391,16 +394,60 @@ defmodule Joseph.AuthTest do
 
     test "a name that looks like a secret is masked, and one with no name still reads" do
       masked =
-        Auth.login_words(%Device{
+        Auth.login_line(%Device{
           name: "token: ghp_R7xK2mQ9vL4pZ8wN3jH6tY1cF5bD0sA2gE7u",
           method: "link"
         })
 
       refute masked =~ "ghp_"
-      assert masked =~ "logged in with a login link"
+      assert masked =~ "with a login link at "
 
-      assert Auth.login_words(%Device{name: "", method: "password"}) ==
-               "A browser logged in with the password"
+      assert Auth.reported_as(%Device{name: "", method: "password"}) ==
+               "from a browser that gave no name"
+    end
+
+    # Recorded as `link` before codes were told apart, and nothing says
+    # which it was.
+    test "a device from before the link and the code were told apart says either" do
+      assert Auth.how(%Device{method: "link_or_code"}) == "with a login link or code"
+    end
+  end
+
+  describe "unseen_logins/1" do
+    test "gives the other devices' logins of the last day once, oldest first" do
+      {:ok, mine, _} = Auth.log_in_with_code(Auth.create_login_link().code, "Mine")
+      assert Auth.unseen_logins(mine) == []
+
+      {:ok, first, _} = Auth.log_in_with_code(Auth.create_login_link().code, "First")
+      {:ok, second, _} = Auth.log_in_with_code(Auth.create_login_link().code, "Second")
+      :ok = Auth.revoke_device(second.id)
+
+      mine = Repo.get!(Device, mine.id)
+      assert Enum.map(Auth.unseen_logins(mine), & &1.id) == [first.id, second.id]
+
+      mine = Repo.get!(Device, mine.id)
+      assert Auth.unseen_logins(mine) == []
+    end
+
+    test "leaves out what came before the device and what is more than a day old" do
+      ago = fn hours -> DateTime.add(DateTime.utc_now(), -hours, :hour) end
+
+      at = fn name, hours ->
+        {:ok, device, _} = Auth.log_in_with_code(Auth.create_login_link().code, name)
+
+        Repo.update_all(from(d in Device, where: d.id == ^device.id),
+          set: [inserted_at: ago.(hours)]
+        )
+
+        Repo.get!(Device, device.id)
+      end
+
+      _before_mine = at.("Before mine", 31)
+      mine = at.("Mine", 30)
+      _too_old = at.("Too old", 25)
+      recent = at.("Recent", 1)
+
+      assert Enum.map(Auth.unseen_logins(mine), & &1.id) == [recent.id]
     end
   end
 

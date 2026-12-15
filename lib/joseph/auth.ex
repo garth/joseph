@@ -20,9 +20,17 @@ defmodule Joseph.Auth do
   the server's log, and `{:device_logged_in, device}` to whoever called
   `subscribe/0`. `Joseph.Push.Notifier` turns that into a notification
   for the other devices and `JosephWeb.Auth` into a notice on the pages
-  they have open, so a login the user did not make is seen. It detects
-  and does not prevent: what stops a login is the link, the code or the
-  password.
+  they have open, and a page opened later shows the logins of the last
+  day it has not been told of (`unseen_logins/1`), so a login the user
+  did not make is seen. It detects and does not prevent: what stops a
+  login is the link, the code or the password.
+
+  The way in and the time are the server's own record. The device's
+  name is not: it is made from the User-Agent its browser sent
+  (`JosephWeb.Auth.device_name/1`), which whoever logs in chooses, so a
+  login can be made to look like one of the user's own devices. The
+  words for it (`login_line/1`) put the way in and the time first and
+  give the name as what the browser reported.
   """
 
   import Ecto.Query
@@ -380,28 +388,105 @@ defmodule Joseph.Auth do
   @doc """
   How a device logged in, in words that follow "logged in": `with the
   password`, `with a login code` (the short code `joseph login` shows,
-  typed on the login page, which is how the installed app logs in) or
-  `with a login link`.
+  typed on the login page, which is how the installed app logs in),
+  `with a login link`, or `with a login link or code` for a device made
+  before the two were told apart.
   """
   def how(%Device{method: "password"}), do: "with the password"
   def how(%Device{method: "code"}), do: "with a login code"
-  def how(%Device{}), do: "with a login link"
+  def how(%Device{method: "link"}), do: "with a login link"
+  def how(%Device{}), do: "with a login link or code"
 
   @doc """
-  What logged in and how, for a notice to the user: `Chrome on Linux
-  logged in with the password`. The name is the one made from the
-  browser's User-Agent (`JosephWeb.Auth.device_name/1`), masked like any
-  text that goes into a notification, and nothing else about the login
-  is in it: no token, code or address.
+  A login in a line, for a notice to the user, beginning with what the
+  server knows for certain: `with the password at 14:32 CET on 15
+  December, from a browser reported as Chrome on Linux`. The name is what
+  the browser said of itself (see the moduledoc), masked like any text
+  that goes into a notification. Nothing else about the login is in it:
+  no token, code or address.
   """
-  def login_words(%Device{} = device) do
-    name =
-      case Joseph.Secrets.masked(device.name || "", timeout: 2_000) do
-        "" -> "A browser"
-        name -> name
+  def login_line(%Device{} = device),
+    do: "#{how(device)} at #{login_time(device)}, #{reported_as(device)}"
+
+  @doc """
+  Where a login came from, as its browser told it: `from a browser
+  reported as Chrome on Linux`, or `from a browser that gave no name`.
+  """
+  def reported_as(%Device{} = device) do
+    case Joseph.Secrets.masked(device.name || "", timeout: 2_000) do
+      "" -> "from a browser that gave no name"
+      name -> "from a browser reported as #{name}"
+    end
+  end
+
+  @doc """
+  When a device logged in, on the user's clock as far as the server
+  knows their zone (`Joseph.Schedules.Zone.of_user/1`), and in UTC when
+  it does not: `14:32 CET on 15 December`.
+  """
+  def login_time(%Device{} = device) do
+    at = device.inserted_at || DateTime.utc_now()
+
+    local =
+      try do
+        {zone, _source} = Joseph.Schedules.Zone.of_user()
+        Joseph.Schedules.Zone.local(at, zone)
+      rescue
+        _ -> at
+      catch
+        # A database that does not answer must not cost the notice.
+        :exit, _ -> at
       end
 
-    "#{name} logged in #{how(device)}"
+    Calendar.strftime(local, "%H:%M %Z on %-d %B")
+  end
+
+  @unseen_window_hours 24
+
+  @doc """
+  The other devices that logged in after `device` and in the last day,
+  and that it has not been told of, oldest first; they are marked as told
+  as they are returned. A device is told of a login when one of its
+  pages shows it (`JosephWeb.Auth`), so a page opened after a login it
+  missed, or connected again after one, still shows it. Devices since
+  logged out are included: one that logged in and out again is still a
+  login the user should know of.
+  """
+  def unseen_logins(%Device{id: id} = device) do
+    now = DateTime.utc_now()
+
+    since =
+      Enum.max(
+        [
+          device.logins_seen_at || device.inserted_at,
+          DateTime.add(now, -@unseen_window_hours, :hour)
+        ],
+        DateTime
+      )
+
+    logins =
+      Repo.all(
+        from d in Device,
+          where: d.id != ^id and d.inserted_at > ^since and d.inserted_at <= ^now,
+          order_by: [asc: d.inserted_at]
+      )
+
+    # Nothing to mark when there was nothing to show: the window moves
+    # on by itself, and a page opened is not a write.
+    if logins != [], do: mark_logins_seen(device, List.last(logins).inserted_at)
+    logins
+  end
+
+  @doc "Records that `device` has been told of every login up to `at`."
+  def mark_logins_seen(%Device{id: id}, at \\ DateTime.utc_now()) do
+    Repo.update_all(
+      from(d in Device,
+        where: d.id == ^id and (is_nil(d.logins_seen_at) or d.logins_seen_at < ^at)
+      ),
+      set: [logins_seen_at: at]
+    )
+
+    :ok
   end
 
   # Every way in ends here, so every new device is announced.
