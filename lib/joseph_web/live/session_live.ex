@@ -788,11 +788,7 @@ defmodule JosephWeb.SessionLive do
   end
 
   defp event_detail(%{type: "permission_requested"} = event) do
-    case get(event, "tool_input") do
-      %{"command" => command} -> command
-      nil -> nil
-      input -> Jason.encode!(input)
-    end
+    JosephWeb.PermissionView.text(get(event, "tool_name"), get(event, "tool_input"))
   end
 
   defp event_detail(%{type: "permission_answered"} = event), do: get(event, "message")
