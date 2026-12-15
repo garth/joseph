@@ -144,6 +144,12 @@ phone (`groups-*`): the default view, the Finished group closed
 (`/?expanded=archived`), in the light theme, and the last of those on a
 desktop in the dark theme. Those pictures are not in the README.
 
+`run.sh workspaces` photographs the workspaces overlay with the first
+repository's worktrees opened, light and dark, on a desktop and a phone
+(`workspaces`, `workspaces-dark`, `phone-workspaces`,
+`phone-workspaces-light`). The demo repositories are empty folders, so the
+sizes read 0 B, and those pictures are not in the README.
+
 `run.sh motion` records the task list's motion (the `TaskMotion` hook in
 `assets/js/task_motion.js`): a task added, the same task moving from Active
 to Finished, and that task archived from its card. It writes
