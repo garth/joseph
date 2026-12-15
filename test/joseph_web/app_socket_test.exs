@@ -717,6 +717,88 @@ defmodule JosephWeb.AppSocketTest do
     end
   end
 
+  describe "the adb address" do
+    alias Joseph.Phone.Adb
+
+    test "the app's report is kept, and one that points outside the tailnet is not", %{
+      port: port,
+      phone: device,
+      pair: pair
+    } do
+      configure(adb_every: 0)
+      client = join(port, pair)
+      {%{"type" => "ready"}, client} = message(client)
+
+      client = tell(client, %{type: "adb", address: "100.64.0.5", port: 38_605, kind: "tls"})
+      wait_until(fn -> match?(%{adb: %{port: 38_605}}, Phone.status(device.id)) end)
+
+      # Dropped without a word to the app, and with one in the log that
+      # names the device and not the address. The connection goes on.
+      log =
+        capture_log(fn ->
+          client = tell(client, %{type: "adb", address: "192.168.0.42", port: 5555, kind: "tcp"})
+          client = tell(client, %{type: "adb", address: "100.64.0.3", port: 5555, kind: "tcp"})
+          client = tell(client, %{type: "adb"})
+          client = say(client, {:ping, "x"})
+          assert {{:pong, "x"}, _client} = frame(client)
+        end)
+
+      assert log =~ "was not taken from device #{device.id}"
+      assert log =~ "the address is not the phone's"
+      refute log =~ "192.168.0.42"
+      refute log =~ "100.64.0.3"
+      assert %{adb: %{address: "100.64.0.5", port: 38_605}} = Phone.status(device.id)
+
+      tell(client, %{type: "adb", port: nil})
+      wait_until(fn -> match?(%{adb: %{port: nil}}, Phone.status(device.id)) end)
+    end
+
+    test "reports that come faster than a phone makes them are passed over", %{
+      port: port,
+      phone: device,
+      pair: pair
+    } do
+      configure(adb_every: 60_000)
+      client = join(port, pair)
+      {%{"type" => "ready"}, client} = message(client)
+
+      client = tell(client, %{type: "adb", address: "100.64.0.5", port: 38_605, kind: "tls"})
+      wait_until(fn -> match?(%{adb: %{port: 38_605}}, Phone.status(device.id)) end)
+
+      client =
+        Enum.reduce(1..50, client, fn n, client ->
+          tell(client, %{type: "adb", address: "100.64.0.5", port: 40_000 + n, kind: "tls"})
+        end)
+
+      client = say(client, {:ping, "x"})
+      assert {{:pong, "x"}, _client} = frame(client)
+      assert %{adb: %{port: 38_605}} = Phone.status(device.id)
+    end
+
+    test "the server asks a connected app, and gives what it answers", %{
+      port: port,
+      phone: device,
+      pair: pair
+    } do
+      client = join(port, pair)
+      {%{"type" => "ready"}, client} = message(client)
+      :ok = Adb.report(device.id, %{"address" => "100.64.0.5", "port" => 38_605, "kind" => "tls"})
+
+      # Old enough to be asked for again.
+      import Ecto.Query
+
+      Joseph.Repo.update_all(from(k in Phone.Key, where: k.device_id == ^device.id),
+        set: [adb_at: DateTime.add(DateTime.utc_now(), -60)]
+      )
+
+      asking = Task.async(fn -> Adb.current() end)
+      assert {%{"type" => "ask", "what" => "adb"}, client} = message(client)
+      tell(client, %{type: "adb", address: "100.64.0.5", port: 41_233, kind: "tls"})
+
+      assert {:ok, %{port: 41_233, fresh: true, connected: true}} = Task.await(asking)
+    end
+  end
+
   test "another device's app is left alone by all of this", %{
     port: port,
     phone: device,

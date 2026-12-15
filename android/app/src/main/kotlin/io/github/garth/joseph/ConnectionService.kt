@@ -6,8 +6,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
@@ -22,6 +24,7 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.text.DateFormat
 import java.util.Date
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
@@ -41,7 +44,10 @@ import java.util.concurrent.TimeUnit
  * new one, since the old one may lead nowhere.
  *
  * Over the connection the server sends the notifications to show and to
- * clear ([Notices]), and the service acknowledges each.
+ * clear ([Notices]), and the service acknowledges each. The service
+ * tells the server where adb is reached on the phone ([AdbFinder]): when
+ * it connects, when the network changes, when the phone is unlocked, and
+ * when the server asks.
  *
  * Staying connected costs the phone no timer of its own. The server
  * sends the keep-alive pings, and an arriving packet wakes a sleeping
@@ -58,6 +64,23 @@ class ConnectionService : Service() {
     private val backoff = Backoff()
     private lateinit var identity: Identity
     private lateinit var notices: Notices
+    private lateinit var adb: AdbFinder
+
+    /** Looking for adb takes seconds, so it has a thread of its own, one look at a time. */
+    private val looking = Executors.newSingleThreadExecutor()
+
+    /** What the server was last told of adb on the connection in use, so that it is told again only of a change. */
+    private var told: AdbFinder.Found? = null
+
+    /** Whether a look for adb is under way, and whether what it finds is to be sent whatever it is. */
+    private var lookingNow = false
+    private var tellWhatever = false
+
+    // The phone was unlocked. Wireless debugging is often switched on just
+    // after, and Android says nothing of that itself.
+    private val unlocked = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = tellAdb(always = false)
+    }
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -93,6 +116,7 @@ class ConnectionService : Service() {
                         main.removeCallbacks(retry)
                         connect()
                     }
+                    // The new connection says where adb is once it is open.
                     Connection.State.CONNECTED, Connection.State.CONNECTING -> if (changed) {
                         backoff.reset()
                         connect()
@@ -109,6 +133,8 @@ class ConnectionService : Service() {
         super.onCreate()
         identity = Identity(this)
         notices = Notices(this).apply { prepare() }
+        adb = AdbFinder(this)
+        registerReceiver(unlocked, IntentFilter(Intent.ACTION_USER_PRESENT), Context.RECEIVER_NOT_EXPORTED)
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, getString(R.string.connection_channel), NotificationManager.IMPORTANCE_LOW).apply {
                 description = getString(R.string.connection_channel_about)
@@ -145,6 +171,8 @@ class ConnectionService : Service() {
 
     override fun onDestroy() {
         getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networks)
+        unregisterReceiver(unlocked)
+        looking.shutdownNow()
         main.removeCallbacks(retry)
         generation++
         socket?.close(1000, null)
@@ -196,7 +224,13 @@ class ConnectionService : Service() {
                         identity.device = message.device
                         backoff.reset()
                         Connection.set(Connection.State.CONNECTED)
+                        // A new connection knows nothing of what the last was told.
+                        told = null
+                        tellAdb(always = true)
                     }
+                }
+                is Protocol.Message.Ask -> main.post {
+                    if (number == generation && message.what == "adb") tellAdb(always = true)
                 }
                 // Only the websocket in use is listened to: one that has
                 // been given up may still be handed a message, and what it
@@ -235,6 +269,33 @@ class ConnectionService : Service() {
             // The reason names no secret: there is none on this connection.
             Log.i(TAG, "The connection to the server failed: ${t.javaClass.simpleName}")
             main.post { ended(number, null) }
+        }
+    }
+
+    // Looks for adb and tells the server where it is: [always], or only
+    // when that differs from what the server was told last. The look is
+    // made away from the main thread, and what it finds goes to whichever
+    // websocket is in use by then.
+    //
+    // One look is made at a time. Whoever asks while one is under way is
+    // answered by it, so however often the server asks, the phone browses
+    // its network once at a time and nothing queues up.
+    private fun tellAdb(always: Boolean) {
+        if (Connection.state != Connection.State.CONNECTED || looking.isShutdown) return
+        tellWhatever = tellWhatever || always
+        if (lookingNow) return
+        lookingNow = true
+        looking.execute {
+            val found = adb.find()
+            main.post {
+                val whatever = tellWhatever
+                lookingNow = false
+                tellWhatever = false
+                if (Connection.state == Connection.State.CONNECTED && (whatever || found != told)) {
+                    told = found
+                    socket?.send(Protocol.adb(found.address, found.port, found.kind))
+                }
+            }
         }
     }
 

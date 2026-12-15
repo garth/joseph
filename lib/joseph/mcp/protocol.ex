@@ -58,6 +58,28 @@ defmodule Joseph.MCP.Protocol do
     {:ok, %{url: link.url, code: link.code, expires_at: link.expires_at}}
   end
 
+  # `joseph phone adb-address` and `adb-connect`, which carry no session
+  # token either. That keeps an agent's own connection from asking, and
+  # no more than that: any process of the server's user, a task's agent
+  # among them, can run the command, which opens the socket with no
+  # token. The address is no secret from that user, who could read it
+  # from the database, and asking costs the phone little, since the
+  # server asks a phone at most once in a few seconds and one caller at
+  # a time (`Joseph.Phone.Adb.current/1`).
+  defp request("joseph/phone_adb", _params, nil) do
+    case Joseph.Phone.Adb.current() do
+      {:ok, info} ->
+        {:ok,
+         info |> adb_info() |> Map.put(:target, Joseph.Phone.Adb.target(info)) |> adb_program()}
+
+      {:error, :no_phone} ->
+        {:ok, %{error: "no_phone"}}
+
+      {:error, {:no_adb, info}} ->
+        {:ok, info |> adb_info() |> Map.put(:error, "no_adb")}
+    end
+  end
+
   defp request(_method, _params, nil) do
     {:error, @unauthorised,
      "Not authorised. The bridge must be started with a valid JOSEPH_MCP_TOKEN."}
@@ -136,5 +158,29 @@ defmodule Joseph.MCP.Protocol do
       Jason.encode_to_iodata!(%{jsonrpc: "2.0", id: id, error: %{code: code, message: message}}),
       ?\n
     ]
+  end
+
+  # The adb program the operator named (`JOSEPH_ADB`), for the command to
+  # run. The command cannot read the setting itself where an agent runs
+  # it: an agent's shell is not given the server's settings
+  # (`Joseph.ServerEnv`).
+  defp adb_program(answer) do
+    case Application.get_env(:joseph, :phone, [])[:adb] do
+      program when is_binary(program) and program != "" -> Map.put(answer, :adb, program)
+      _ -> answer
+    end
+  end
+
+  defp adb_info(info) do
+    %{
+      address: info.address,
+      port: info.port,
+      kind: info.kind,
+      at: info.at,
+      fresh: info.fresh,
+      connected: info.connected,
+      device: info.device,
+      node: info.node
+    }
   end
 end

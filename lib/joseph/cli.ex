@@ -20,7 +20,7 @@ defmodule Joseph.CLI do
   alias Joseph.Harness.{Permission, Signal}
   alias Joseph.MCP.Bridge
 
-  @usage "usage: joseph mcp | joseph signal <event> | joseph permission [copilot] | joseph login [address]"
+  @usage "usage: joseph mcp | joseph signal <event> | joseph permission [copilot] | joseph login [address] | joseph phone adb-address | joseph phone adb-connect"
 
   @doc """
   Runs the command named by the `JOSEPH_CLI_COMMAND` environment variable,
@@ -112,9 +112,90 @@ defmodule Joseph.CLI do
     end
   end
 
+  # Where adb is reached on the phone, as the Android app last reported
+  # it (`Joseph.Phone.Adb`): `adb-address` prints `<address>:<port>` and
+  # nothing else, for a script, and `adb-connect` runs `adb connect` with
+  # it. The server asks the app afresh when it is connected, which can
+  # take a few seconds.
+  def run(["phone", action]) when action in ["adb-address", "adb-connect"] do
+    case Signal.request("joseph/phone_adb", %{}, token: "", wait: 10_000) do
+      {:ok, %{"target" => target} = info} ->
+        adb(action, target, info)
+
+      {:ok, %{"error" => "no_phone"}} ->
+        IO.puts(:stderr, "No phone is connected to Joseph. Connect it in the app's settings.")
+        1
+
+      {:ok, %{"error" => "no_adb"} = info} ->
+        IO.puts(:stderr, no_adb(info))
+        1
+
+      {:error, reason} ->
+        report("phone", {:error, reason})
+    end
+  end
+
   def run(_args) do
     IO.puts(:stderr, @usage)
     2
+  end
+
+  @doc """
+  What `joseph phone adb-address` and `adb-connect` do once the server
+  has said where adb is: `target` is `<address>:<port>` and `info` the
+  rest of its answer. Returns the exit status.
+  """
+  def adb("adb-address", target, info) do
+    unless info["fresh"], do: IO.puts(:stderr, stale(info))
+    IO.puts(target)
+    0
+  end
+
+  def adb("adb-connect", target, info) do
+    unless info["fresh"], do: IO.puts(:stderr, stale(info))
+    # The program named where the command runs, then the one the server
+    # is set to (its answer's `adb`), then the one on the PATH.
+    adb = System.get_env("JOSEPH_ADB") || info["adb"] || "adb"
+
+    limit = Application.get_env(:joseph, :adb_timeout, 20_000)
+
+    case Joseph.Command.run(adb, ["connect", target], timeout: limit, stderr_to_stdout: true) do
+      {output, status} ->
+        IO.write(output)
+        # adb says "failed to connect" and still exits 0.
+        if status == 0 and output =~ ~r/\b(already )?connected to\b/, do: 0, else: 1
+
+      :timeout ->
+        IO.puts(:stderr, "adb did not answer in time.")
+        1
+    end
+  rescue
+    error in ErlangError ->
+      IO.puts(:stderr, "adb could not be run: #{inspect(error.original)}")
+      1
+  end
+
+  # What is said when the address is the phone's last word and not what
+  # it says now.
+  defp stale(info) do
+    state = if info["connected"], do: "did not answer", else: "is not connected to Joseph"
+    "The phone #{state}. This is what it reported #{reported(info["at"])}."
+  end
+
+  defp no_adb(%{"at" => nil}), do: "The phone has not said where adb is yet."
+
+  defp no_adb(info) do
+    "The phone found no adb listening (#{reported(info["at"])}). " <>
+      "Switch Wireless debugging on, on a Wi-Fi it is allowed on."
+  end
+
+  defp reported(at) do
+    with at when is_binary(at) <- at,
+         {:ok, time, _} <- DateTime.from_iso8601(at) do
+      "at #{Calendar.strftime(time, "%H:%M:%S")} UTC on #{Calendar.strftime(time, "%-d %B %Y")}"
+    else
+      _ -> "at a time it did not give"
+    end
   end
 
   defp read_json do

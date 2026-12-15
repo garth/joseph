@@ -350,6 +350,15 @@ defmodule Joseph.Phone do
     %{
       connected: connected?(key.device_id),
       notifications: key.notifications,
+      adb:
+        key.adb_at &&
+          %{
+            address: key.adb_address,
+            port: key.adb_port,
+            kind: key.adb_kind,
+            node: key.adb_node,
+            at: key.adb_at
+          },
       enrolled_at: key.inserted_at,
       connected_at: key.connected_at,
       disconnected_at: key.disconnected_at,

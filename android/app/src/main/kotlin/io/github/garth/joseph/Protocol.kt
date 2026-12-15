@@ -67,6 +67,9 @@ object Protocol {
         /** Clears the notification with [tag], every one of [category], or with [all] every one there is. */
         data class Dismiss(val id: Long, val tag: String?, val category: String?, val all: Boolean = false) : Message
 
+        /** The server wants something of the app now: [what] is `adb` for where adb is reached. */
+        data class Ask(val what: String) : Message
+
         /** Anything this version does not know, which is passed over. */
         data object Other : Message
     }
@@ -111,7 +114,22 @@ object Protocol {
                     Message.Dismiss(id, tag, category, all)
                 }
             }
+            "ask" -> text(message, "what")?.let { Message.Ask(it) } ?: Message.Other
             else -> Message.Other
+        }
+    }
+
+    /**
+     * Where adb is reached on the phone: its tailnet [address], the [port]
+     * and its [kind] ([AdbProbe.TLS] or [AdbProbe.TCP]). With no port, or
+     * no address to reach it at, it says the phone found none.
+     */
+    fun adb(address: String?, port: Int?, kind: String?): String {
+        val message = JSONObject().put("type", "adb")
+        return if (address == null || port == null || kind == null) {
+            message.put("port", JSONObject.NULL).toString()
+        } else {
+            message.put("address", address).put("port", port).put("kind", kind).toString()
         }
     }
 

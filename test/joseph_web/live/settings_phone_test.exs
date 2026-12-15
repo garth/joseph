@@ -283,6 +283,38 @@ defmodule JosephWeb.SettingsPhoneTest do
     end
   end
 
+  test "where the phone said adb is reached is shown, and follows a new report", %{
+    conn: conn,
+    device: device
+  } do
+    {public, _private} = key_pair()
+    {:ok, _key} = Phone.enrol(device, public)
+
+    view = open_settings(conn)
+    says(view, "phone_state", %{"state" => "on", "device" => device.id})
+    refute has?(view, "#phone-adb")
+
+    :ok =
+      Phone.Adb.report(device.id, %{"address" => "100.64.0.5", "port" => 38_605, "kind" => "tls"})
+
+    render(view)
+    assert has?(view, "#phone-adb", "100.64.0.5:38605, by Wireless debugging")
+    assert has?(view, "#phone-adb-time")
+    # The list of devices says which one adb's address comes from.
+    assert has?(view, "#device-#{device.id}-adb", "says where adb is on pixel")
+
+    :ok =
+      Phone.Adb.report(device.id, %{"address" => "100.64.0.5", "port" => 5555, "kind" => "tcp"})
+
+    render(view)
+    assert has?(view, "#phone-adb", "100.64.0.5:5555, a fixed port")
+
+    :ok = Phone.Adb.report(device.id, %{"port" => nil})
+    render(view)
+    assert has?(view, "#phone-adb", "found no adb listening")
+    refute has?(view, "#device-#{device.id}-adb")
+  end
+
   test "a closed overlay takes none of it", %{conn: conn, device: device} do
     {:ok, view, _html} = live(conn, ~p"/")
     {public, _private} = key_pair()

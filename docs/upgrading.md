@@ -4,6 +4,15 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History** page and the **Settings** page are overlays now, opened from the header.
 
+## 15 December 2026: the phone tells the server where adb is
+
+PR #194.
+
+- Build and install the app again. With the phone connected, `joseph phone adb-connect` on the server's machine connects adb with nobody looking the address up, and `joseph phone adb-address` prints the address (see [adb to the phone](android.md#adb-to-the-phone)).
+- Pair the server's adb with the phone once by hand, and turn on **Disable adb authorisation timeout** in the phone's Developer options.
+- The server takes an address only when the tailnet lists it as an Android node's, so the service has to be able to run `tailscale status --json`. Where it cannot, name the phone's addresses in `JOSEPH_PHONE_ADDRESSES` (see [Environment variables](configuration.md#environment-variables)), or no address is taken.
+- Joseph is not told of the commands by this update. A line in its memory or in `AGENTS.md` tells it.
+
 ## 15 December 2026: notifications in the Android app
 
 PR #191.

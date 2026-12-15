@@ -324,6 +324,53 @@ if config_env() != :test do
     end
   end
 
+  # The ranges the tailnet gives addresses from, separated by commas, when
+  # they are not Tailscale's own. An address the Android app reports for
+  # adb is taken only inside them (Joseph.Phone.Adb).
+  if tailnet = System.get_env("JOSEPH_TAILNET") do
+    ranges = tailnet |> String.split(",", trim: true) |> Enum.map(&String.trim/1)
+
+    for range <- ranges do
+      with [base, bits] <- String.split(range, "/"),
+           {:ok, _ip} <- :inet.parse_strict_address(String.to_charlist(base)),
+           {_bits, ""} <- Integer.parse(bits) do
+        :ok
+      else
+        _ -> raise "JOSEPH_TAILNET: #{inspect(range)} is not a range such as 100.64.0.0/10"
+      end
+    end
+
+    config :joseph, :phone, tailnet: ranges
+  end
+
+  # Whose address is the phone's is the server's own finding, never the
+  # app's word (Joseph.Phone.Tailnet). JOSEPH_PHONE_ADDRESSES names the
+  # phone's addresses outright, separated by commas. Without it the
+  # server asks the tailnet, with `tailscale status --json`, and
+  # JOSEPH_TAILSCALE names that program when it is not on the PATH.
+  if addresses = System.get_env("JOSEPH_PHONE_ADDRESSES") do
+    addresses = addresses |> String.split(",", trim: true) |> Enum.map(&String.trim/1)
+
+    for address <- addresses do
+      if Joseph.Phone.Tailnet.parse(address) == :error,
+        do: raise("JOSEPH_PHONE_ADDRESSES: #{inspect(address)} is not an IP address")
+    end
+
+    config :joseph, :phone, addresses: addresses
+  end
+
+  if tailscale = System.get_env("JOSEPH_TAILSCALE") do
+    config :joseph, :phone, tailscale: tailscale
+  end
+
+  # The adb program `joseph phone adb-connect` runs, when it is not the
+  # `adb` on the PATH. The command is told it with the address, because
+  # an agent's shell is not given the server's settings
+  # (Joseph.ServerEnv).
+  if adb = System.get_env("JOSEPH_ADB") do
+    config :joseph, :phone, adb: adb
+  end
+
   # Dictation (docs/dictation.md). JOSEPH_WHISPER_URL is whisper-server's
   # address on loopback; without it there is no microphone button.
   # services.joseph.dictation in the NixOS module sets all of these.

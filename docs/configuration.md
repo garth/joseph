@@ -48,7 +48,7 @@ The options of `services.joseph`. [Install on NixOS](setup.md#install-on-nixos) 
 
 The service's `PATH` also takes in the user's own profile, so agents find what the user has installed. Stopping the service leaves agents running in tmux, and the server finds them again when it starts; see [Restarting and updating the service](setup.md#restarting-and-updating-the-service).
 
-Some settings have no option of their own: `JOSEPH_DEFAULT_TIME_ZONE` (see [Time zones](using.md#time-zones)), `JOSEPH_IDLE_WINDOW` (see [Notifications and installing the app](using.md#notifications-and-installing-the-app)), the limits on attachments (see [Attaching files](using.md#attaching-files)), the limits on widgets (see [Widgets](using.md#widgets)) and the plan usage settings (see [Plan usage](using.md#plan-usage)). Set them through `environment`, for example `environment.JOSEPH_UPLOAD_MAX_MB = "50";`.
+Some settings have no option of their own: `JOSEPH_DEFAULT_TIME_ZONE` (see [Time zones](using.md#time-zones)), `JOSEPH_IDLE_WINDOW` (see [Notifications and installing the app](using.md#notifications-and-installing-the-app)), the limits on attachments (see [Attaching files](using.md#attaching-files)), the limits on widgets (see [Widgets](using.md#widgets)), the plan usage settings (see [Plan usage](using.md#plan-usage)) and what the Android app's adb report is checked against (`JOSEPH_TAILNET`, `JOSEPH_PHONE_ADDRESSES`, `JOSEPH_TAILSCALE` and `JOSEPH_ADB`; see [adb to the phone](android.md#adb-to-the-phone)). Set them through `environment`, for example `environment.JOSEPH_UPLOAD_MAX_MB = "50";`.
 
 ## Environment variables
 
@@ -87,6 +87,10 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_USAGE` | `0` turns off plan usage: nothing is read and Claude Code agents get no status line command. On by default. |
 | `JOSEPH_USAGE_ACTIVE_WITHIN`, `JOSEPH_USAGE_CLAUDE_EVERY`, `JOSEPH_USAGE_CLAUDE_FLOOR`, `JOSEPH_USAGE_CODEX_EVERY`, `JOSEPH_USAGE_CODEX_FLOOR`, `JOSEPH_USAGE_CODEX_IDLE`, `JOSEPH_USAGE_COPILOT_EVERY`, `JOSEPH_USAGE_COPILOT_FLOOR` | How often plan usage is read, in minutes. See [Plan usage](using.md#plan-usage). |
 | `JOSEPH_IDLE_WINDOW` | How many seconds a page of the app counts as in use after you last touched it. No notification is pushed while one is. A whole number above 0; anything else stops the server at boot with an error that names the variable. `120` by default. |
+| `JOSEPH_TAILNET` | The ranges the tailnet gives addresses from, separated by commas, when they are not Tailscale's own (`100.64.0.0/10,fd7a:115c:a1e0::/48`). An address the Android app reports for adb is taken only inside them. |
+| `JOSEPH_PHONE_ADDRESSES` | The phone's own addresses on the tailnet, separated by commas, such as `100.64.0.5`. With it, an address the Android app reports for adb is taken only when it is one of these, and the tailnet is not asked. |
+| `JOSEPH_TAILSCALE` | The `tailscale` program the server asks which node is the phone, when it is not the `tailscale` on the `PATH`. |
+| `JOSEPH_ADB` | The `adb` program `joseph phone adb-connect` runs, when it is not the `adb` on the `PATH`. Set it for the server, which hands it to the command with the address, since a task's shell is not given the server's variables. The same variable set in the shell the command runs in comes first. |
 | `JOSEPH_WHISPER_URL` | The address of `whisper-server`, such as `http://127.0.0.1:8781`. Without it there is no dictation. See [Dictation](dictation.md). |
 | `JOSEPH_WHISPER_INTERIM_URL` | The address of the second `whisper-server`, with a small model, for live text while the user speaks. Without it there is no live text. |
 | `JOSEPH_DICTATION_INTERIM` | `0` or `false` turns live text off even with `JOSEPH_WHISPER_INTERIM_URL` set. |

@@ -67,6 +67,24 @@ With the phone connected, notifications are on. Joseph's messages and requests f
 
 **Notifications on this device**, in the settings inside the app, has **Send a test** and **Turn off**. If it says Android does not let Joseph show notifications, allow them for Joseph in the phone's own settings. Android lists two categories for the app, "Messages from Joseph" and "Decisions", and either can be silenced there.
 
+## adb to the phone
+
+Android's Wireless debugging listens on a port that changes each time it is switched on, so the address for `adb connect` used to be looked up on the phone. With the phone connected, the app finds the port itself and tells the server, and this connects with nobody looking anything up:
+
+```sh
+joseph phone adb-connect
+```
+
+It runs `adb connect` with the address the phone reported, asking the phone afresh first when its app is connected. `joseph phone adb-address` prints the address alone, for a script: `adb -s "$(joseph phone adb-address)" shell`. Both are for a person or a task on the server's own machine, like `joseph login`. The **This phone** section of the settings shows the address and when the phone said it.
+
+What this does not do:
+
+- It does not pair. The phone has to trust this machine's adb key first, which is done once by hand: on the phone, **Developer options**, **Wireless debugging**, **Pair device with pairing code**, and on the server `adb pair <address>:<port>` with the code shown. Turn on **Disable adb authorisation timeout** in Developer options as well, or Android forgets a key that has gone unused for seven days.
+- It does not switch Wireless debugging on. After the phone restarts, and after it leaves the Wi-Fi it is allowed on, switch it on again on the phone. The app reports the new port when the phone is next unlocked, and `joseph phone adb-connect` asks for it anyway.
+- The server connects to nothing by itself. Only the command does, when it is run.
+
+The server does not take the app's word for whose address it is, since a report is only as trustworthy as the login behind it. It takes an address only when it knows it as the phone's by its own means: it asks the tailnet (`tailscale status --json`) and the address has to belong to another node whose system is Android. So a report cannot point `adb` at the server itself, at another machine or outside the tailnet. If the server cannot run `tailscale`, name the phone's addresses in `JOSEPH_PHONE_ADDRESSES` instead, or no address is taken at all. The first app to report a phone's address keeps it: a second login that reports the same phone is not believed until the first is logged out, and **Settings** shows which device the address comes from. A phone set up with a fixed port (`adb tcpip 5555`, or a persistent one on a build that allows it) is reported the same way.
+
 **Disconnect** in the same section stops it, once you have confirmed in a question the app itself puts. Logging the app out, from the app or from **Settings** on another device, stops it too, and after logging in again you press **Connect this phone** again.
 
 What makes this safe to leave on: the app proves who it is with a key that is made inside the phone's Android Keystore and cannot be copied out of it, the server stores only the public half, and nothing secret is sent when the app connects. The key belongs to the app's login, so logging the app out makes it useless.

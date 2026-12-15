@@ -53,7 +53,7 @@ On the phone, `ConnectionService` is a foreground service of type `specialUse` h
 `Protocol`, `Backoff` and `Connection` need no Android and are unit-tested.
 `test/joseph/phone_test.exs` and `ProtocolTest.kt` share one key and signature made by Java, so each side checks what the other makes; `test/joseph_web/app_socket_test.exs` plays the app with `Mint.WebSocket` over a real port (the server speaks first, so its first frame can arrive with the answer to the upgrade; `raw_frame/3` writes fragments), and `Joseph.PhoneHelpers` in `test/support` makes keys and signatures.
 Notifications travel over the connection (`Joseph.Phone.Outbox`, the next entry).
-The adb address (#55) and "where am I now" (#53) are the next parts of the plan.
+The adb address (`Joseph.Phone.Adb`, below) is the third part, and "where am I now" (#53) is the next.
 Checked on the Pixel on 2026-12-15 with a second debug build (`-Pjoseph.debug.suffix=.dev`) against a dev server behind `socat` TLS with a throwaway CA given as `joseph.ca`: StrongBox key, connect, a process killed in the background, an update, the server going and returning, Disconnect, and a revoke.
 Not checked there: a restart of the phone, Doze, battery, a network change, nginx.
 The dev server binds 127.0.0.1 only, so the phone reached it through a forwarder on the tailnet address, and the test app was driven over adb with `uiautomator dump` for positions (ask Garth before driving any app).
@@ -78,3 +78,26 @@ A press starts `MainActivity` with the action `io.github.garth.joseph.OPEN`, the
 `Notices.kt` itself has no unit tests: it is calls into Android's notification manager, and the app has no Robolectric.
 In the settings (`JosephWeb.SettingsComponent`), `app_push/4` draws the app's own switch when the Notifications hook says `"app"`: `:unconnected`, `:off`, `:blocked` (Android's permission, which the Phone hook reports as `notifications`) or `:on`, with `app_push_on`, `app_push_off` and the shared `push_test`.
 Checked on the Pixel on 2026-12-15 against a dev server, before the review's changes: a test, a message and a request (made with `Sessions.append_event/2` over rpc) arrived with the app in the background, each cleared itself, and one sent while `socat` was down arrived when it was back; killing only `socat`'s listener leaves its forked connections up, so kill every `socat` to cut a phone off.
+
+## The adb address: `Joseph.Phone.Adb`
+
+`Joseph.Phone.Adb`: where adb is reached on the phone, the third part of the plan (#55), so that `adb connect` needs nobody to look the address up.
+The app reports `{"type": "adb", "address", "port", "kind"}` (`tls` for Wireless debugging, `tcp` for a fixed port; no port when it found none) over its connection when it connects, when the default network changes, on `ACTION_USER_PRESENT`, and when the server sends `{"type": "ask", "what": "adb"}`.
+A report is a logged-in session's word, so `report/2` does not take it for whose address it is: the address must be written plainly (`Joseph.Phone.Tailnet.parse/1`: no leading zeros, octal, hexadecimal, zone or IPv4 wrapped in IPv6), inside the tailnet's range (`tailnet?/1`; `config :joseph, :phone, tailnet:`, `JOSEPH_TAILNET`), with a port of 1024 or more, and `Joseph.Phone.Tailnet.phone/1` must know it as the phone's: one of `config :joseph, :phone, addresses:` (`JOSEPH_PHONE_ADDRESSES`), or failing that a peer whose `OS` is `android` in `tailscale status --json` (`JOSEPH_TAILSCALE` names the program, run through `Joseph.Command.run/3`; this machine is `Self` there and never a peer).
+When the tailnet cannot be asked, nothing is taken (`{:error, :unchecked}`).
+Tests give the nodes as `config :joseph, :tailnet_nodes` (a list in `config/test.exs`, or a function).
+What is stored is `:inet.ntoa/1` of the parsed address, with the node's name (`adb_node`).
+An address another active device's app already holds is refused (`{:held, device_id}`), so a later enrolment cannot take a phone's address over, and `current/1` picks the app with a port on record that was enrolled first, never the one that reported last.
+An unchanged report writes at most every 30 seconds and broadcasts only on `Adb.topic/1`.
+`JosephWeb.AppSocket` looks at one report a second at most (`:adb_every`) and logs a refused one as a warning with the device and the reason, never the address.
+`current/1` asks a connected app afresh (`{:phone, :ask, "adb"}` on `Phone.device_topic/1`, answered on `Adb.topic/1`, five seconds) unless its report is under three seconds old, one caller at a time for each device (`:global.trans`), and otherwise gives the stored report with `fresh: false`.
+The MCP socket's `joseph/phone_adb` request takes no session token, like `joseph/login`: a connection that carries a token is refused, but any process of the server's user, a task's agent among them, can run the command, and is meant to.
+`Joseph.CLI` has `joseph phone adb-address` (the address alone on standard output, a note on standard error when it is not fresh) and `joseph phone adb-connect`, which runs `adb connect` itself through `Joseph.Command.run/3` (the program is `JOSEPH_ADB` in the command's own environment, then the `adb` in the server's answer, which is `config :joseph, :phone, adb:` from the server's `JOSEPH_ADB`, because `Joseph.ServerEnv` keeps that variable from an agent's shell, then `adb` on the `PATH`; `config :joseph, :adb_timeout` is the limit) and exits 1 unless adb says "connected to", since adb exits 0 on a failure; `Joseph.CLI.adb/3` is that part alone, which `test/joseph/cli_phone_test.exs` runs with scripts in place of adb.
+`bin/joseph`, `mix joseph.phone` and the wrapper in `nix/package.nix` each name the subcommand.
+The server connects to nothing by itself, and pairing is done once by hand (`docs/setup.md`).
+In the app, `AdbFinder` asks `127.0.0.1:5555` first and then browses `_adb-tls-connect._tcp` with `NsdManager` for three seconds, resolving each advertisement with a listener of its own (sixteen at most, and those not resolved in time are stopped) and keeping one whose host is one of the phone's own addresses (`Tailnet.own()` in Kotlin, which compares bytes), and `AdbProbe.kind()` says an adb client's `CNXN` to the port on loopback and reads `STLS`, `AUTH` or `CNXN`, which is what makes a false advertisement harmless; `Tailnet.address()` in Kotlin picks the tailnet address from the interfaces.
+`ConnectionService.tellAdb` makes one look at a time, and a request that comes during one is answered by it.
+`AdbProbe` and `Tailnet` need no Android and are unit-tested, the probe against a local `ServerSocket`; `AdbFinder` itself is `NsdManager` calls and has no unit test.
+The settings show the report in `#phone-adb` and, in the device list, which device it comes from (`#device-<id>-adb`).
+Checked on the Pixel on 2026-12-15, before the review's changes (Android 17, `targetSdk` 36, where local network access comes with `INTERNET`): the port and address were found, and `adb-connect` reconnected adb after a disconnect.
+With `targetSdk` 37 the browse needs `ACCESS_LOCAL_NETWORK`.

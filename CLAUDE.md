@@ -135,7 +135,7 @@ The architecture files, with the modules each one covers:
 | [schedules.md](docs/architecture/schedules.md) | `Joseph.Schedules`, the rules for time and time zones |
 | [editor.md](docs/architecture/editor.md) | `Joseph.Editor`, `JosephWeb.EditorProxy`, `Joseph.Editor.Guard` |
 | [dictation.md](docs/architecture/dictation.md) | `Joseph.Dictation` |
-| [android.md](docs/architecture/android.md) | `android/` and `assets/js/android.js`, `Joseph.Phone` (the connection the app keeps), `Joseph.Phone.Outbox` (its notifications) |
+| [android.md](docs/architecture/android.md) | `android/` and `assets/js/android.js`, `Joseph.Phone` (the connection the app keeps), `Joseph.Phone.Outbox` (its notifications), `Joseph.Phone.Adb` (the adb address) |
 | [usage.md](docs/architecture/usage.md) | `Joseph.Usage` |
 
 To find where an identifier is described, search `docs/architecture/` and `lib/` for it.
