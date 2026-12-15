@@ -546,13 +546,20 @@ defmodule JosephWeb.SessionLive do
     end
   end
 
-  # The link that opens the task's workspace in the editor, when the
-  # server has an editor and the workspace's directory is still there.
+  # The link that opens the task's workspace in the editor. There is none
+  # without an editor, for a task with no workspace folder (type `none`),
+  # or once the folder has been removed or is no longer one the editor
+  # may open (`Joseph.Editor.resolve/1` checks the disk).
   defp assign_code(socket) do
     code =
       case socket.assigns.workspace do
-        %Workspace{removed_at: nil} = workspace ->
-          if Joseph.Editor.enabled?(), do: Joseph.Editor.link(workspace)
+        %Workspace{type: type, removed_at: nil} = workspace when type != "none" ->
+          with true <- Joseph.Editor.enabled?(),
+               {:ok, _folder} <- Joseph.Editor.resolve({:workspace, workspace.id}) do
+            Joseph.Editor.link(workspace)
+          else
+            _ -> nil
+          end
 
         _ ->
           nil
