@@ -68,5 +68,6 @@ Retake them after a change to the pages they show.
 ## Nix
 
 Nix: `flake.nix`, `nix/package.nix` (the release) and `nix/module.nix` (`services.joseph`).
+`nix/tests/auto-compact-window.nix` is the flake check for `claude.autoCompactWindow` (`nix build .#checks.x86_64-linux.auto-compact-window`); the option reaches agents through the service environment and the `ExecStartPost` that copies it into the tmux server.
 After changing dependencies, update the `hash` in `nix/package.nix`.
 The flake only sees files git knows about.

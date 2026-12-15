@@ -448,6 +448,30 @@ in
       description = "Packages added to the PATH of the server and its agents.";
     };
 
+    claude = {
+      autoCompactWindow = mkOption {
+        type = types.nullOr (types.addCheck types.int (n: n >= 100000) // {
+          description = "integer of at least 100000";
+        });
+        default = 233000;
+        example = 300000;
+        description = ''
+          The auto-compact window, in tokens, for the Claude Code sessions
+          the server starts, passed as `CLAUDE_CODE_AUTO_COMPACT_WINDOW`.
+          Claude Code compacts a conversation when it reaches the window
+          less 33000 tokens (20000 kept for the reply and a 13000 margin),
+          so the default, 233000, compacts at about 200000. Claude Code
+          2.1.331 sends no window for Opus 5.5 and Haiku 5.5, which then
+          use their whole 1M window and compact at 967000. The smallest
+          value Claude Code accepts is 100000. The variable overrides
+          `autoCompactWindow` in every settings file, `/autocompact` and
+          `--autocompact`. `null` sets nothing, which leaves Claude Code's
+          own choice. A `CLAUDE_CODE_AUTO_COMPACT_WINDOW` in `environment`
+          wins over this option.
+        '';
+      };
+    };
+
     codex = {
       enable = mkOption {
         type = types.bool;
@@ -1022,6 +1046,9 @@ in
           )
           // lib.optionalAttrs (cfg.pushContact != null) { JOSEPH_PUSH_CONTACT = cfg.pushContact; }
           // lib.optionalAttrs (cfg.url != null) { JOSEPH_URL = cfg.url; }
+          // lib.optionalAttrs (cfg.claude.autoCompactWindow != null) {
+            CLAUDE_CODE_AUTO_COMPACT_WINDOW = toString cfg.claude.autoCompactWindow;
+          }
           // cfg.environment;
 
           serviceConfig = {
@@ -1040,6 +1067,26 @@ in
             # Stopping the server leaves the agents running in tmux; the server
             # finds them again when it starts.
             KillMode = "process";
+            # Agents take their environment from the tmux server, which
+            # outlives the service and keeps the one it started with. Copy
+            # the auto-compact window into it at each start, so sessions
+            # started afterwards get the current value (or none, when it was
+            # taken away). Sessions already running keep theirs.
+            ExecStartPost = [
+              (pkgs.writeShellScript "joseph-tmux-auto-compact-window" ''
+                tmux=${lib.getExe pkgs.tmux}
+                "$tmux" -L joseph has-session 2>/dev/null || exit 0
+                ${
+                  let
+                    value = config.systemd.services.joseph.environment.CLAUDE_CODE_AUTO_COMPACT_WINDOW or null;
+                  in
+                  if value == null then
+                    ''"$tmux" -L joseph set-environment -g -u CLAUDE_CODE_AUTO_COMPACT_WINDOW || true''
+                  else
+                    ''"$tmux" -L joseph set-environment -g CLAUDE_CODE_AUTO_COMPACT_WINDOW ${lib.escapeShellArg value} || true''
+                }
+              '')
+            ];
           };
         };
       }

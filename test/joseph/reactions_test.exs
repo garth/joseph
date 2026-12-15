@@ -29,6 +29,10 @@ defmodule Joseph.ReactionsTest do
 
   defp joseph(session), do: Sessions.get_session(session.id)
 
+  # notify_user gives back only the message's seq; the event is in the log.
+  defp stored(session, seq),
+    do: Enum.find(Sessions.list_events(session.id), &(&1.seq == seq))
+
   describe "emoji/1" do
     test "takes one emoji, whatever it is made of" do
       for emoji <- [
@@ -286,7 +290,7 @@ defmodule Joseph.ReactionsTest do
 
   describe "notify_user with reactions" do
     test "keeps the options in the event", %{session: session} do
-      assert {:ok, %{event: event}} =
+      assert {:ok, %{seq: seq}} =
                Tools.call(joseph(session), "notify_user", %{
                  "message" => "Merge pull request #31?",
                  "reactions" => [
@@ -294,6 +298,8 @@ defmodule Joseph.ReactionsTest do
                    %{"emoji" => "👎", "label" => "No"}
                  ]
                })
+
+      event = stored(session, seq)
 
       assert event.payload["reactions"] == [
                %{"emoji" => "👍", "label" => "Yes"},
@@ -306,8 +312,10 @@ defmodule Joseph.ReactionsTest do
              ]
 
       # A message without options offers none, and says nothing of them.
-      assert {:ok, %{event: plain}} =
+      assert {:ok, %{seq: plain_seq}} =
                Tools.call(joseph(session), "notify_user", %{"message" => "Done."})
+
+      plain = stored(session, plain_seq)
 
       refute Map.has_key?(plain.payload, "reactions")
       assert Reactions.offered(plain) == []

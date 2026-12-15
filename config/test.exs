@@ -87,6 +87,10 @@ config :joseph, :archive, keep_days: 0, clean_up: :inline, low_disk_percent: nil
 # which the dashboard otherwise takes as a double tap.
 config :joseph, :card_action_bounce_ms, 0
 
+# An overlay hears a broadcast at once, by itself, rather than in a batch
+# a little later (JosephWeb.OverlayFeed).
+config :joseph, :overlay_feed, flush_ms: 0
+
 # Tests read the schedule files when they choose to, and fire the
 # schedules themselves.
 config :joseph, :schedules, poll_interval: nil, tick: nil

@@ -17,10 +17,19 @@ defmodule Joseph.Dictation.Vocabulary do
   Anything that is not a list item is left alone, so the file can explain
   itself.
 
+  A workspace can have a glossary of its own, in the same format, at
+  `dictation/workspaces/<name>.md` in the vault, where `<name>` is the
+  repository's name (a `repo` workspace) or the folder name of a named
+  workspace. When the user dictates into a task with such a workspace, its
+  terms come first, then the terms harvested from the workspace
+  (`harvest/1`), then the global glossary. Joseph's own conversation has no
+  workspace and keeps the global vocabulary alone.
+
   `prompt/1` makes Whisper's initial prompt from these, as one sentence,
   because Whisper copies the style of its prompt.
   """
 
+  alias Joseph.Dictation.Matcher
   alias Joseph.{Sessions, Vault, Workspaces}
 
   # Names that come up in any conversation with Joseph.
@@ -51,6 +60,129 @@ defmodule Joseph.Dictation.Vocabulary do
     end
   end
 
+  # Files a workspace's terms are harvested from, the most bytes read of
+  # each, and how many terms a harvest gives.
+  @harvest_files ~w(README.md CLAUDE.md AGENTS.md)
+  @harvest_bytes 100_000
+  @harvest_terms 12
+
+  # All capitals that are words of ordinary documents, not names.
+  @not_acronyms ~w(README TODO NOTE API URL HTTP HTTPS JSON YAML HTML CSS SQL CLI UI UX OK AND NOT THE FOR YES
+                   MIT GPL PR CI ID IDS TL DR FAQ ASAP USB RAM CPU GPU OS PDF PNG SVG XML TCP UDP DNS)
+
+  @doc """
+  The glossary of the session's workspace: `%{term: term, aliases:
+  [alias]}` entries from `dictation/workspaces/<name>.md`, or `[]` when
+  the session has no workspace or the file is missing.
+  """
+  def workspace_glossary(context \\ %{}) do
+    with {key, _path} <- workspace(context),
+         {:ok, path} <- Vault.resolve(:dictation, Path.join("workspaces", key <> ".md")),
+         {:ok, text} <- File.read(path) do
+      parse(text)
+    else
+      _none -> []
+    end
+  end
+
+  @doc """
+  Terms harvested from the workspace of the session in `context`: the
+  acronyms and names in `README.md`, `CLAUDE.md` and `AGENTS.md` (capitals
+  of two to six letters used at least twice, CamelCase words, and
+  uncommon capitalised words of headings), the most used first, at most a
+  dozen. Cached for as long as the files stay as they are.
+  """
+  def harvest(context \\ %{}) do
+    case workspace(context) do
+      {_key, path} -> harvest_path(path)
+      nil -> []
+    end
+  end
+
+  # {key, directory} of the session's workspace, or nil.
+  defp workspace(context) do
+    with id when is_binary(id) <- context[:session_id],
+         %{workspace_id: wid} when is_binary(wid) <- Sessions.get_session(id),
+         %{type: type, path: path} = workspace when type in ["repo", "named"] <-
+           Workspaces.get(wid),
+         key when is_binary(key) <-
+           if(type == "repo", do: workspace.repo, else: path && Path.basename(path)),
+         true <- key != "" and key not in [".", ".."] and not String.contains?(key, ["/", "\\"]) do
+      {key, path}
+    else
+      _none -> nil
+    end
+  end
+
+  defp harvest_path(nil), do: []
+
+  defp harvest_path(dir) do
+    files =
+      for name <- @harvest_files,
+          path = Path.join(dir, name),
+          {:ok, %{mtime: mtime, size: size}} <- [File.stat(path, time: :posix)],
+          do: {path, mtime, size}
+
+    key = {__MODULE__, :harvest, files}
+
+    case :persistent_term.get(key, nil) do
+      nil ->
+        terms = files |> Enum.map(&read_head/1) |> Enum.join("\n") |> harvest_text()
+        # Old entries for the same files go when the files change.
+        for {{__MODULE__, :harvest, _} = old, _} <- :persistent_term.get(),
+            old != key,
+            elem(old, 2) |> Enum.map(&elem(&1, 0)) == Enum.map(files, &elem(&1, 0)),
+            do: :persistent_term.erase(old)
+
+        :persistent_term.put(key, terms)
+        terms
+
+      terms ->
+        terms
+    end
+  end
+
+  defp read_head({path, _mtime, _size}) do
+    case File.open(path, [:read, :binary]) do
+      {:ok, io} ->
+        text = IO.binread(io, @harvest_bytes)
+        File.close(io)
+        if is_binary(text) and String.valid?(text), do: text, else: ""
+
+      _error ->
+        ""
+    end
+  end
+
+  @doc false
+  def harvest_text(text) do
+    heading_words =
+      for line <- String.split(text, ~r/\R/),
+          [_, heading] <- [Regex.run(~r/^\s*\#{1,6}\s+(.+)$/, line)],
+          [word] <- Regex.scan(~r/\b[A-Z][A-Za-z0-9]{3,}\b/u, heading),
+          not Matcher.common?(String.downcase(word)),
+          do: word
+
+    acronyms =
+      for [word] <- Regex.scan(~r/\b[A-Z][A-Z0-9]{1,5}\b/u, text),
+          word not in @not_acronyms,
+          do: word
+
+    camel =
+      for [word] <- Regex.scan(~r/\b[A-Z][a-z0-9]+(?:[A-Z][A-Za-z0-9]*)+\b/u, text), do: word
+
+    counts = Enum.frequencies(acronyms ++ camel ++ heading_words)
+    # An acronym once is more likely a shout than a name.
+    acronym? = &Regex.match?(~r/^[A-Z][A-Z0-9]+$/, &1)
+
+    counts
+    |> Enum.filter(fn {word, n} -> n >= 2 or not acronym?.(word) end)
+    |> Enum.reject(fn {word, _n} -> identifier?(word) end)
+    |> Enum.sort_by(fn {word, n} -> {-n, word} end)
+    |> Enum.take(@harvest_terms)
+    |> Enum.map(&elem(&1, 0))
+  end
+
   @doc "Reads glossary entries from the text of `glossary.md`."
   def parse(text) do
     for line <- String.split(text, ~r/\R/),
@@ -74,14 +206,17 @@ defmodule Joseph.Dictation.Vocabulary do
 
   @doc """
   Every term, most likely first: the task the user is looking at (from
-  `context[:session_id]`), the glossary, the repositories, the open
-  tasks, then Joseph's own names. Each appears once.
+  `context[:session_id]`), its workspace's glossary and harvested terms,
+  the glossary, the repositories, the open tasks, then Joseph's own
+  names. Each appears once.
   """
   def terms(context \\ %{}) do
     session = context[:session_id] && Sessions.get_session(context[:session_id])
 
     [
       if(session && session.name, do: [session.name], else: []),
+      Enum.map(workspace_glossary(context), & &1.term),
+      harvest(context),
       Enum.map(glossary(), & &1.term),
       Enum.map(Workspaces.repos(), & &1.name),
       open_tasks(),
@@ -94,12 +229,20 @@ defmodule Joseph.Dictation.Vocabulary do
   end
 
   @doc """
-  The terms the correction pass may put into a transcript: the glossary,
-  the repositories and Joseph's own names. Task names are left out: they
-  are phrases, not words that get misheard.
+  The terms the correction pass may put into a transcript: the
+  workspace's glossary and harvested terms, the glossary, the
+  repositories, Joseph's own names and the names of open tasks, with the
+  identifier-like ones left out as in `prompt/1`.
   """
-  def match_terms do
-    [Enum.map(glossary(), & &1.term), Enum.map(Workspaces.repos(), & &1.name), @builtin]
+  def match_terms(context \\ %{}) do
+    [
+      Enum.map(workspace_glossary(context), & &1.term),
+      harvest(context),
+      Enum.map(glossary(), & &1.term),
+      Enum.map(Workspaces.repos(), & &1.name),
+      @builtin,
+      Enum.reject(open_tasks(), &identifier?/1)
+    ]
     |> List.flatten()
     |> Enum.map(&String.trim/1)
     |> Enum.reject(&(&1 == ""))
@@ -110,8 +253,10 @@ defmodule Joseph.Dictation.Vocabulary do
   Misheard forms, from the glossary and from what dictation has learned
   (`Joseph.Dictation.Learned`): a list of `{heard, term}`, longest first.
   """
-  def aliases do
-    for %{term: term, aliases: heard} <- glossary() ++ Joseph.Dictation.Learned.aliases(),
+  def aliases(context \\ %{}) do
+    entries = workspace_glossary(context) ++ glossary() ++ Joseph.Dictation.Learned.aliases()
+
+    for %{term: term, aliases: heard} <- entries,
         alias <- heard do
       {alias, term}
     end

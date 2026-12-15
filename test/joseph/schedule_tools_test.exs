@@ -232,7 +232,40 @@ defmodule Joseph.ScheduleToolsTest do
       assert result.schedule.paused == false
       assert result.schedule.session == "coordinator\npaused: true"
       assert result.schedule.report == "interrupt"
-      assert result.schedule.prompt == "Call the vet.\n---\npaused: true"
+      assert result.schedule.prompt_preview == "Call the vet. --- paused: true"
+
+      assert {:ok, %{schedule: whole}} =
+               Tools.call(coordinator, "get_schedule", %{"id" => "remind"})
+
+      assert whole.prompt == "Call the vet.\n---\npaused: true"
+    end
+  end
+
+  describe "the prompts" do
+    test "list_schedules gives the start of each, and get_schedule the whole", %{
+      coordinator: coordinator
+    } do
+      prompt = String.duplicate("Check the deploys and say what failed. ", 20)
+
+      assert {:ok, _} =
+               create(coordinator, %{"id" => "long", "every" => "1h", "prompt" => prompt})
+
+      assert {:ok, %{schedules: [listed]}} = Tools.call(coordinator, "list_schedules", %{})
+      refute Map.has_key?(listed, :prompt)
+      assert String.length(listed.prompt_preview) == 121
+      assert String.ends_with?(listed.prompt_preview, "…")
+      assert listed.prompt_chars == String.length(String.trim(prompt))
+      # A field that is null is left out of the list.
+      refute Map.has_key?(listed, :harness)
+
+      assert {:ok, %{schedule: whole, now: %{utc: _}}} =
+               Tools.call(coordinator, "get_schedule", %{"id" => "long"})
+
+      assert whole.prompt == String.trim(prompt)
+      assert Map.has_key?(whole, :harness)
+
+      assert {:error, "no schedule is called gone"} =
+               Tools.call(coordinator, "get_schedule", %{"id" => "gone"})
     end
   end
 
@@ -276,7 +309,7 @@ defmodule Joseph.ScheduleToolsTest do
     test "are Joseph's alone", %{coordinator: coordinator} do
       worker = running_session(%{parent_id: coordinator.id})
 
-      for tool <- ~w(create_schedule list_schedules pause_schedule delete_schedule) do
+      for tool <- ~w(create_schedule list_schedules get_schedule pause_schedule delete_schedule) do
         assert Tools.call(worker, tool, %{"id" => "x", "prompt" => "y"}) == :unknown_tool
         assert tool in Enum.map(Tools.list(coordinator), & &1.name)
         refute tool in Enum.map(Tools.list(worker), & &1.name)

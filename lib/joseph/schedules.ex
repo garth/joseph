@@ -89,7 +89,7 @@ defmodule Joseph.Schedules do
   `write/2` refuses a schedule that has one. A file can still come to have
   one, written by hand or because the repository's mode or the harnesses
   were changed later. Such a schedule stays in use, each firing fails and is reported,
-  and the Schedules page and `list_schedules` show this text.
+  and the schedules overlay and `list_schedules` show this text.
   """
   def problem(%Schedule{} = schedule), do: lane_problem(schedule) || settings_problem(schedule)
 

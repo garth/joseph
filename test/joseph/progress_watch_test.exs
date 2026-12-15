@@ -410,9 +410,7 @@ defmodule Joseph.ProgressWatchTest do
                  "progress" => "all"
                })
 
-      assert task.progress == "all"
-
-      assert {:ok, %{tasks: tasks}} = Tools.call(coordinator, "list_tasks", %{})
+      assert {:ok, %{tasks: tasks}} = Tools.call(coordinator, "list_tasks", %{"full" => true})
       assert Enum.find(tasks, &(&1.id == task.id)).progress == "all"
 
       assert {:ok, %{task: %{progress: "all"}}} =
@@ -428,7 +426,7 @@ defmodule Joseph.ProgressWatchTest do
       assert message =~ "progress must be off, important or all"
 
       {:ok, plain} = Tasks.start_task(coordinator, %{brief: "b", name: "plain"})
-      {:ok, %{tasks: tasks}} = Tools.call(coordinator, "list_tasks", %{})
+      {:ok, %{tasks: tasks}} = Tools.call(coordinator, "list_tasks", %{"full" => true})
       assert Enum.find(tasks, &(&1.id == plain.id)).progress == "default"
 
       tool = Enum.find(Tools.list(coordinator), &(&1.name == "start_task"))

@@ -511,8 +511,12 @@ defmodule Joseph.ServerEnvTest do
       assert "DATABASE_PATH" in names
       assert "JOSEPH_EDITOR_SOCKET" in names
 
-      # The locale is for agents too.
-      assert [] == Enum.reject(names -- ["LANG"], &ServerEnv.own?/1)
+      # The locale and Claude Code's auto-compact window are for agents too.
+      assert [] ==
+               Enum.reject(
+                 names -- ["LANG", "CLAUDE_CODE_AUTO_COMPACT_WINDOW"],
+                 &ServerEnv.own?/1
+               )
 
       # What the start script exports besides: the two secrets, and the
       # path, which agents are meant to share.

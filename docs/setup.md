@@ -126,6 +126,7 @@ The server speaks plain HTTP on `listenAddress` and `port`. To reach it over HTT
 After the first `nixos-rebuild switch`, as the user the service runs as:
 
 1. Sign in to Claude Code: run `claude` once and follow its login. Joseph and its tasks use that login.
+   The module also makes Claude Code compact at about 200000 tokens (`claude.autoCompactWindow`; see [Compaction of Claude Code sessions](configuration.md#compaction-of-claude-code-sessions)).
 2. Sign in to GitHub: `gh auth login`. Tasks open pull requests with `gh` and push with that user's credentials, so check that the user can push to each listed repository (see [How a task in a repository ends](configuration.md#how-a-task-in-a-repository-ends)).
 3. If you want the `codex` harness: `codex login` (see [Codex](harnesses.md#codex)).
 4. If you want the `copilot` harness: nothing more when `gh auth status` shows you signed in, otherwise `copilot login` (see [GitHub Copilot](harnesses.md#github-copilot)).

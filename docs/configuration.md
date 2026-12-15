@@ -27,6 +27,7 @@ The options of `services.joseph`. [Install on NixOS](setup.md#install-on-nixos) 
 | `secretKeyBaseFile` | `null` | A file with the key that signs browser sessions and agents' tokens. When unset, a key is made on first start and kept in `/var/lib/joseph`. |
 | `pushContact` | `null` | A `mailto:` or `https:` address sent with notifications, so a push service can reach whoever runs the server. Some services refuse a made-up one. |
 | `extraPackages` | `[ ]` | Packages added to the `PATH` of the server and its agents. |
+| `claude.autoCompactWindow` | `233000` | The auto-compact window in tokens for Claude Code sessions, passed as `CLAUDE_CODE_AUTO_COMPACT_WINDOW`. Claude Code compacts 33000 tokens below the window (20000 kept for the reply, a 13000 margin), so 233000 compacts at about 200000. Claude Code 2.1.331 sends no window for Opus 5.5 and Haiku 5.5, so without this they use the whole 1M window and compact at 967000. The least Claude Code accepts is 100000. The variable overrides `autoCompactWindow` in any settings file, `/autocompact` and `--autocompact`. `null` sets nothing. See [Compaction of Claude Code sessions](#compaction-of-claude-code-sessions). |
 | `codex.enable` | `true` | Offer OpenAI's Codex CLI as the harness `codex` when it is found. `false` never offers it. See [Codex](harnesses.md#codex). |
 | `codex.package` | `null` | The Codex package, added to the `PATH` and run as the harness's command. Unset, `codex` is looked for on the `PATH`. |
 | `codex.models`, `codex.efforts` | `[ ]` | The models and effort levels a Codex session may ask for. Empty, they come from Codex's own catalogue for the account it is logged in with. |
@@ -114,6 +115,22 @@ The NixOS module sets these from its options. Set them yourself when running a r
 
 Without the module, a location left unset is in a folder named `joseph` (`joseph-dev` when the server runs from a checkout). The scratch areas, worktrees, files, uploads and vault are `scratch`, `workspaces`, `files`, `uploads` and `vault` in that folder under `$XDG_DATA_HOME` (`~/.local/share` when unset). The config folder is that folder under `$XDG_CONFIG_HOME` (`~/.config`). The runtime files (`sessions`) and the socket (`mcp.sock`) are in that folder under `$XDG_RUNTIME_DIR`, or under the system's temporary directory when that is unset.
 
+### Compaction of Claude Code sessions
+
+The module sets `CLAUDE_CODE_AUTO_COMPACT_WINDOW` in the service's environment, and the server's tmux server is given the same value each time the service starts (an `ExecStartPost` runs `tmux set-environment -g`), because agents take their environment from tmux, which outlives the service. Joseph's own session and every task started after the switch get it. Sessions already running keep the window they started with.
+
+A `CLAUDE_CODE_AUTO_COMPACT_WINDOW` in `services.joseph.environment` wins over the option. With `claude.autoCompactWindow = null` and no such entry the module sets nothing and removes the variable from the tmux server at the next start, so Claude Code decides.
+
+Outside the module (a release or checkout you run yourself) the server does not set the variable. Export it before starting the server, or the tmux server, if you want it.
+
+To check the threshold in force, run a short session with a debug log and look for `effectiveWindow`, which is the window less 20000 (213000 with the default):
+
+```sh
+cd "$(mktemp -d)"
+claude -p --model haiku --debug-file debug.log "Reply with just: ok"
+grep effectiveWindow debug.log
+```
+
 ### What agents get of the environment
 
 An agent's shell does not get the server's own variables. The server takes them out when it starts an agent, and out of the environment of git, `gh` and the other programs it runs.
@@ -167,7 +184,7 @@ workspaces:
 
 Standing rules about which harness, model and effort to use for which kind of work go in the text, in plain language, as in the last section above. Joseph reads the text when it starts, and its instructions list the harnesses, the models and effort levels each takes, and the defaults, so it can apply a rule when it calls `start_task`. A rule is guidance for Joseph's judgement. When Joseph names nothing, the server applies what you chose under **Settings**, and failing that the defaults in the front matter. What you ask for in a message comes before all of these. An edit to the text reaches Joseph the next time it starts, so use **Reset conversation** after changing the rules.
 
-Some habits are built into Joseph's own instructions, so a fresh install and an existing `AGENTS.md` both have them: it names a task by its name in a message (the task ID goes only in the `about` list), and it links to files in a task's files area by file name, never to a folder.
+Some habits are built into Joseph's own instructions, so a fresh install and an existing `AGENTS.md` both have them: it names a task by its name in a message (the task ID goes only in the `about` list), and it links to files in a task's files area by file name, never to a folder. The same goes for the rules that spare the plans' allowances: continue a session only for a direct follow-up and otherwise start a new task, keep messages short and prefer small tool results, look at `get_usage` before heavy work and step down one level when a weekly window is ahead of an even pace, keep a retry's model and effort, use `xhigh` and `max` only when asked, and stop reviews after two rounds with fix rounds at `high` at most. Rules in `AGENTS.md` come after these and can say otherwise.
 
 | Setting | Meaning |
 | --- | --- |
@@ -296,9 +313,9 @@ Agents open pull requests with `gh`, so it has to be installed and logged in (`g
 | `/` | The dashboard: the conversation with Joseph, requests for your decision and the task list. |
 | `/sessions/<id>` | One session's page: its terminal, log and files. Joseph's own session has one too. |
 | `/?history=1` | Opens the history overlay, every conversation with Joseph with a search, over the dashboard; `/history` leads there too, and `/history/<number>` shows one conversation. |
-| `/schedules` | The schedules, each with its time zone and lane to change. The clock in the header (Schedules in the menu on a phone, or `/?schedules=1`) opens an overlay that lists them and pauses or resumes each. |
+| `/?schedules=1` | Opens the schedules overlay: every schedule, each opening to show all its settings and its whole prompt, with pause, resume and delete. The clock in the header opens it, or Schedules in the menu on a phone. `/schedules` leads here too, and `?schedule=<id>` opens one schedule. |
 | `/usage` | Opens the usage panel over the dashboard (see [Plan usage](using.md#plan-usage)). |
-| `/memory` | What Joseph remembers, for itself and for each repository, to read, edit or delete. The light bulb in the header (`/?memory=1`) opens the list as an overlay. |
+| `/?memory=1` | Opens the memory overlay over the dashboard: what Joseph remembers, for itself and for each repository, to read, edit or delete. The light bulb in the header opens it over any page, and `/memory` leads here. |
 | `/?workspaces=1` | Opens the workspaces overlay, the list of every workspace with its size, over the dashboard. Its header button is beside the widgets button. |
 | `/?settings=1` | Opens the settings over the dashboard: notifications, the password, harness, model and effort, how much you hear of tasks' progress, how long archived tasks' files are kept, the memory switch, logged-in browsers, and a link to the server status page. The cog in the header opens them over any page, and `/settings` leads here. |
 | `/login` | The login page. |

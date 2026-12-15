@@ -2,7 +2,53 @@
 
 What each update changed and what it needs from you, newest first. Each note is headed with the date its pull requests were merged. The server runs its own database migrations when it starts, so no update needs a step for those. [Restarting and updating the service](setup.md#restarting-and-updating-the-service) says what a restart does to running agents.
 
-The notes are kept as they were written, so an older one can name a page that has since changed: the **History** page and the **Settings** page are overlays now, opened from the header.
+The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
+
+## 15 December 2026: the Schedules page is now the schedules overlay
+
+PR #214.
+
+- The Schedules page is gone. The clock in the header (Schedules in the menu on a phone) opens the schedules overlay as before, and a schedule in it now opens to show everything in its file, the whole brief included, with buttons to pause, resume and delete it. Delete asks first.
+- `/schedules` leads to the overlay, and an old link to one schedule (`/schedules#schedule-<id>`) opens that schedule.
+- The time zone picker and the Lane box are gone. To move a schedule to another zone or lane, ask Joseph, or edit the file. A schedule's zone is shown only when it is not your browser's.
+- Nothing needs doing.
+
+## 15 December 2026: the Memory page is now the Memory overlay
+
+PR #212.
+
+- The light bulb in the header lists what Joseph remembers, as before. Choosing a memory now opens it in the overlay, where you can edit or delete it. The `/memory` page has gone, and its old addresses, bookmarks included, open the overlay on the same memory.
+- Importing a Claude Code memory folder has no button any more.
+- Back, Esc and the arrow beside the title go from a memory to the list before they close the overlay. In the Android app, Back does the same.
+
+## 15 December 2026: overlays keep above the keyboard
+
+PR #211.
+
+- On a phone, an overlay with a field in it (Settings now, more later) moves up to sit on the on-screen keyboard while you type, and the field stays in view. Nothing needs doing.
+
+## 15 December 2026: Joseph spares the plans' allowances
+
+Joseph's built-in instructions now carry rules that keep a plan from running out: continue a session only for a direct follow-up, keep messages short, check `get_usage` before heavy work and step down one level when a weekly window is ahead of an even pace, keep a retry's model and effort, and review in at most two rounds. They apply to every install and need no step. Rules in your `AGENTS.md` come after them and win where they differ. The starter template no longer says to prefer continuing a session, but an `AGENTS.md` you already have is not touched.
+
+## 15 December 2026: Claude Code sessions compact at about 200k tokens
+
+- The NixOS module has a new option, `services.joseph.claude.autoCompactWindow`, `233000` by default. It sets `CLAUDE_CODE_AUTO_COMPACT_WINDOW` for the service and for its tmux server, so Claude Code sessions compact at about 200000 tokens. Claude Code 2.1.331 had them running to 967000 on Opus 5.5 and Haiku 5.5.
+- Rebuild and switch. Tasks started afterwards get the window; running tasks and Joseph's current session keep theirs until they restart.
+- To keep Claude Code's own choice, set `services.joseph.claude.autoCompactWindow = null;`. A `CLAUDE_CODE_AUTO_COMPACT_WINDOW` in `services.joseph.environment` still wins over the option, so an existing line there keeps working and can be dropped if its value is the one you want. See [Compaction of Claude Code sessions](configuration.md#compaction-of-claude-code-sessions).
+
+## 15 December 2026: dictation's second pass uses the right context
+
+- The correction pass reads recent messages from the task you are dictating into, not always from Joseph's conversation, and the names of open tasks are terms it can match. Transcript and candidate words are escaped in its prompt.
+- Workspaces can have a dictation glossary of their own (`dictation/workspaces/<name>.md` in the vault), and terms are harvested from a workspace's README, CLAUDE.md and AGENTS.md. See [Workspace terms](dictation.md#workspace-terms). No step is needed.
+- A short note shows when the correction pass fell back, and each pass sends telemetry. No step is needed.
+
+## 15 December 2026: Joseph's tools give shorter answers
+
+- Joseph's most used tools give back less, so its context fills more slowly and each of its turns uses less of the plan: `notify_user` gives the message's number and topics only, `start_task`, `cancel_task` and `archive_task` a short summary of the task, and `list_tasks` a short line for each task unless Joseph asks for `full`. `list_schedules` gives the start of each prompt, and the new `get_schedule` gives one schedule whole (see [Short results](design-spec.md#mcp-interface)).
+- Reports from tasks reach Joseph as JSON on one line, without the fields that are empty.
+- Nothing to do. A conversation that was open before the update has the old instructions until it is reset, and it copes, since every answer still names what it gives; reset it to give Joseph the new instructions.
+- The web app and the Android app read none of this and are unchanged.
 
 ## 15 December 2026: memory no longer imports from Claude Code
 
