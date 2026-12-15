@@ -19,9 +19,10 @@ defmodule Joseph.Policy do
     * `coordinator.harness`, `coordinator.model` and `coordinator.effort`:
       the same for Joseph's own session. The harness defaults to
       `delegation.default_harness`.
-    * `delegation.reuse`: `new`, `per-workspace` or `per-topic`. The server
-      has no notion of a topic, so `per-topic` is enforced as
-      `per-workspace` and the rest is left to Joseph.
+    * `delegation.reuse`: `new`, `per-workspace` or `per-topic`. Reuse by
+      topic is not built (the topics of `Joseph.Topics` file messages and
+      decide nothing here), so `per-topic` is enforced as `per-workspace`
+      and the rest is left to Joseph.
     * `delegation.when_busy`: `queue`, `new-session` or `ask`
     * `delegation.max_concurrent`: how many tasks may be in a turn at
       once. `0` means no limit.

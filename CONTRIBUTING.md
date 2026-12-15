@@ -29,3 +29,13 @@ mix precommit    # compile with warnings as errors, unlock unused deps, format, 
 ```
 
 Run `mix precommit` before you open a pull request and keep each pull request to one topic.
+
+### Before you open a pull request
+
+- `mix precommit` passes. `mix test` also runs the JavaScript tests in `assets/test/` when Node is installed, so install it; the tests that need a browser use the Chromium that `dev/screenshots` finds and say so when they are skipped.
+- When a change alters how Joseph is installed, configured or used, update the guides under [docs/](docs/) and the relevant section of [docs/design-spec.md](docs/design-spec.md) in the same pull request.
+- Write in British English ("licence", "artefacts", "colour"), in the app, the docs, comments and commit messages. The repository has a `humanizer` skill for Claude Code (`.claude/skills/humanizer/`) that the maintainer runs over every change to prose; plain, direct text passes it unchanged.
+- Call the agent the user talks to Joseph. `coordinator` survives only in identifiers.
+- If you develop on a machine that also runs an installed Joseph service, keep your development server off its state: run `. dev/isolated-env.sh` first, which drops the service's settings from the shell and points the database, folders, socket and tmux server at a temporary folder. Tests set their own.
+- After changing dependencies, update the `hash` in `nix/package.nix`.
+- Retake the README's screenshots when you change a page they show ([dev/screenshots/README.md](dev/screenshots/README.md)).

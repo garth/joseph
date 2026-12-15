@@ -5,11 +5,16 @@ defmodule Joseph.CLI do
   copilot` for GitHub Copilot's notifications). A person runs
   `joseph login` to get a login link for a browser.
 
-  Each talks to the running server over its Unix socket, as the session
-  named by `JOSEPH_MCP_TOKEN`, and needs nothing else from the
-  application: no database, no configuration and no started processes. In
-  development `bin/joseph` reaches it through Mix; a release reaches it
-  with `eval` (see `main/0`).
+  Each talks to the running server over its Unix socket and needs nothing
+  else from the application: no database, no configuration and no started
+  processes. The agents' commands speak as the session named by
+  `JOSEPH_MCP_TOKEN`; `joseph login` sends no token. In development
+  `bin/joseph` reaches it through Mix; a release reaches it with `eval`
+  (see `main/0`).
+
+  The packaged `joseph` (`nix/package.nix`) takes only these four commands
+  itself. Any other, such as `start`, `eval` or `remote`, it passes to the
+  release's own script, which is installed beside it as `joseph-release`.
   """
 
   alias Joseph.Harness.{Permission, Signal}
