@@ -4,12 +4,15 @@
 #
 #   . dev/isolated-env.sh
 #
-# A task's shell inherits everything the installed service runs with: its
-# folders, database, port, sockets, listed repositories, public address,
-# the dictation engines and their restart files, the editor's socket and
-# restart files, the release's settings and its secrets. A development
-# server reads nearly all of them, so repointing a few is not enough. This
-# script drops every one and then sets its own, all inside one folder.
+# A shell on the service's machine can hold what the installed service runs
+# with: its folders, database, port, sockets, listed repositories, public
+# address, the dictation engines and their restart files, the editor's
+# socket and restart files, the release's settings and its secrets. The
+# server keeps all of that from the agents it starts (Joseph.ServerEnv),
+# but an agent started before it did still has them, and so may a shell
+# opened another way. A development server reads nearly all of them, so
+# repointing a few is not enough. This script drops every one and then
+# sets its own, all inside one folder.
 #
 # Settings, read before anything is dropped:
 #

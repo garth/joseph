@@ -153,7 +153,9 @@ defmodule Joseph.CLI do
 
   def adb("adb-connect", target, info) do
     unless info["fresh"], do: IO.puts(:stderr, stale(info))
-    adb = System.get_env("JOSEPH_ADB") || "adb"
+    # The program named where the command runs, then the one the server
+    # is set to (its answer's `adb`), then the one on the PATH.
+    adb = System.get_env("JOSEPH_ADB") || info["adb"] || "adb"
 
     limit = Application.get_env(:joseph, :adb_timeout, 20_000)
 

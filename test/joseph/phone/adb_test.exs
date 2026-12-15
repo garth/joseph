@@ -503,10 +503,23 @@ defmodule Joseph.Phone.AdbTest do
                  "fresh" => false,
                  "connected" => false,
                  "at" => at
-               }
+               } = result
              } = ask()
 
       assert {:ok, _time, 0} = DateTime.from_iso8601(at)
+      # No program is named unless the server is set to one.
+      refute Map.has_key?(result, "adb")
+    end
+
+    test "names the adb program the server is set to, for the command to run" do
+      {device, _key} = phone()
+      :ok = Adb.report(device.id, wireless())
+      before = Application.get_env(:joseph, :phone, [])
+      Application.put_env(:joseph, :phone, Keyword.put(before, :adb, "/opt/platform-tools/adb"))
+      on_exit(fn -> Application.put_env(:joseph, :phone, before) end)
+
+      assert %{"result" => %{"target" => "100.64.0.5:38605", "adb" => "/opt/platform-tools/adb"}} =
+               ask()
     end
 
     test "says when there is no phone, or the phone found no adb" do

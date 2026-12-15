@@ -363,6 +363,14 @@ if config_env() != :test do
     config :joseph, :phone, tailscale: tailscale
   end
 
+  # The adb program `joseph phone adb-connect` runs, when it is not the
+  # `adb` on the PATH. The command is told it with the address, because
+  # an agent's shell is not given the server's settings
+  # (Joseph.ServerEnv).
+  if adb = System.get_env("JOSEPH_ADB") do
+    config :joseph, :phone, adb: adb
+  end
+
   # Dictation (docs/dictation.md). JOSEPH_WHISPER_URL is whisper-server's
   # address on loopback; without it there is no microphone button.
   # services.joseph.dictation in the NixOS module sets all of these.

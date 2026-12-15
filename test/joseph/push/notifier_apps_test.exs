@@ -205,6 +205,46 @@ defmodule Joseph.Push.NotifierAppsTest do
     assert [%{type: "dismiss", category: "message"}] = Outbox.take(key(phone), [])
   end
 
+  test "a new login is queued for the apps on the other devices, and not for the new one's own",
+       %{phone: phone, conn: conn} do
+    start_supervised!(
+      {Notifier, name: :login_notifier, alert_grace: 100, alert_interval: 0, prune_every: nil},
+      id: :logins
+    )
+
+    Phoenix.PubSub.subscribe(Joseph.PubSub, Phone.device_topic(phone.id))
+
+    # The new device has an app of its own by the time the notice goes.
+    new = device("Another phone")
+    {public, _private} = key_pair()
+    {:ok, _key} = Phone.enrol(new, public)
+
+    assert_receive {:phone, :outbox}, 2_000
+    tag = "login-#{new.id}"
+
+    assert [
+             %{
+               type: "notify",
+               category: "login",
+               tag: ^tag,
+               title: "New login with a login link",
+               body: "At " <> _,
+               url: "/?settings=1",
+               id: id
+             }
+           ] = Outbox.take(key(phone), [])
+
+    assert Outbox.take(key(new), []) == []
+    Outbox.acked(phone.id, id)
+
+    # Reading the conversation takes back Joseph's messages, and not this.
+    {:ok, dashboard, _html} = live(conn, ~p"/")
+    used(dashboard)
+    :sys.get_state(:login_notifier)
+    assert Outbox.take(key(phone), []) == []
+    assert [%{kind: "notify", category: "login"}] = rows(phone)
+  end
+
   test "what the outbox has kept long enough is deleted on a timer", %{phone: phone} do
     Outbox.notify(%{title: "Joseph", body: "Old words.", tag: "message-s-1", category: "message"})
     then = DateTime.add(DateTime.utc_now(), -25 * 60 * 60)
