@@ -82,7 +82,15 @@ defmodule Joseph.Phone do
             app_version: version(app_version)
           },
           on_conflict:
-            {:replace, [:public_key, :app_version, :connected_at, :disconnected_at, :updated_at]},
+            {:replace,
+             [
+               :public_key,
+               :app_version,
+               :notifications,
+               :connected_at,
+               :disconnected_at,
+               :updated_at
+             ]},
           conflict_target: :device_id,
           returning: true
         )
@@ -104,11 +112,34 @@ defmodule Joseph.Phone do
     Repo.exists?(from k in Key, where: k.public_key == ^public_key and k.device_id != ^device_id)
   end
 
-  @doc "Removes the key of the app on `device`, and closes its connection."
+  @doc """
+  Removes the key of the app on `device`, with anything still queued for
+  it, and closes its connection.
+  """
   def forget(%Device{id: device_id}) do
     Repo.delete_all(from k in Key, where: k.device_id == ^device_id)
+    Joseph.Phone.Outbox.clear(device_id)
     changed(device_id, :key_changed)
     :ok
+  end
+
+  @doc """
+  Turns notifications to the app on `device` on or off
+  (`Joseph.Phone.Outbox`). Off also drops what was queued for it.
+  Returns `:ok`, or `{:error, :not_enrolled}` when the device has no app.
+  """
+  def set_notifications(%Device{id: device_id}, on?) when is_boolean(on?) do
+    case Repo.update_all(from(k in Key, where: k.device_id == ^device_id),
+           set: [notifications: on?]
+         ) do
+      {0, _} ->
+        {:error, :not_enrolled}
+
+      _ ->
+        unless on?, do: Joseph.Phone.Outbox.clear(device_id)
+        changed(device_id)
+        :ok
+    end
   end
 
   # The point of a key given as Base64 SubjectPublicKeyInfo.
@@ -317,6 +348,7 @@ defmodule Joseph.Phone do
   defp status_of(%Key{} = key) do
     %{
       connected: connected?(key.device_id),
+      notifications: key.notifications,
       enrolled_at: key.inserted_at,
       connected_at: key.connected_at,
       disconnected_at: key.disconnected_at,

@@ -86,7 +86,9 @@ defmodule JosephWeb.SettingsComponent do
        push_state: nil,
        phone_app: nil,
        phone_device: nil,
+       phone_allowed: nil,
        phone_view: nil,
+       app_push: nil,
        phone: nil,
        phones: %{},
        form: password_form()
@@ -130,7 +132,13 @@ defmodule JosephWeb.SettingsComponent do
   defp open(socket) do
     socket
     |> assign(open: true, status: nil, push_state: nil, form: password_form())
-    |> assign(phone_app: nil, phone_device: nil)
+    |> assign(
+      phone_app: nil,
+      phone_device: nil,
+      phone_allowed: nil,
+      phone_view: nil,
+      app_push: nil
+    )
     |> load()
     |> load_agents()
     |> assign_progress()
@@ -369,8 +377,37 @@ defmodule JosephWeb.SettingsComponent do
           class="glass-solid settings-card p-5"
         >
           <h2 class="text-sm font-bold">Notifications on this device</h2>
-          <p id="push-state" class="mt-1 text-sm text-ink-muted">{push_text(@push_state)}</p>
+          <p id="push-state" class="mt-1 text-sm text-ink-muted">
+            {if @app_push, do: app_push_text(@app_push), else: push_text(@push_state)}
+          </p>
           <div class="mt-3 flex gap-2">
+            <.action
+              :if={@app_push in [:off, :blocked]}
+              id="app-push-enable"
+              variant="primary"
+              phx-click="app_push_on"
+              phx-target={@myself}
+            >
+              <.icon name="hero-bell" class="size-4" />
+              {if @app_push == :blocked, do: "Ask Android again", else: "Turn on notifications"}
+            </.action>
+            <.action
+              :if={@app_push == :on}
+              id="app-push-test"
+              phx-click="push_test"
+              phx-target={@myself}
+            >
+              Send a test
+            </.action>
+            <.action
+              :if={@app_push in [:on, :blocked]}
+              id="app-push-disable"
+              variant="danger"
+              phx-click="app_push_off"
+              phx-target={@myself}
+            >
+              Turn off
+            </.action>
             <.action
               :if={@push_state in ["off", "failed"]}
               id="push-enable"
@@ -788,7 +825,7 @@ defmodule JosephWeb.SettingsComponent do
     device = socket.assigns.current_device
     # A browser that has lost its subscription is no use to send to.
     if state != "on" and Push.subscribed?(device), do: Push.unsubscribe(device)
-    {:noreply, assign(socket, :push_state, state)}
+    {:noreply, socket |> assign(:push_state, state) |> view_phone()}
   end
 
   defp settings_event("push_enable", _params, socket) do
@@ -816,7 +853,8 @@ defmodule JosephWeb.SettingsComponent do
       title: "Joseph",
       body: "Notifications work on this device.",
       url: "/?settings=1",
-      tag: "test"
+      tag: "test",
+      category: "test"
     }
 
     socket =
@@ -825,7 +863,10 @@ defmodule JosephWeb.SettingsComponent do
           say(
             socket,
             :error,
-            "The push service did not accept the test. See the server log."
+            if(socket.assigns.push_state == "app",
+              do: "Notifications are not on for this phone, so no test was sent.",
+              else: "The push service did not accept the test. See the server log."
+            )
           )
 
         _ ->
@@ -840,9 +881,15 @@ defmodule JosephWeb.SettingsComponent do
   defp settings_event("phone_state", %{"state" => state} = params, socket)
        when state in ["on", "off", "failed"] do
     device = if is_binary(params["device"]), do: params["device"]
+    # Whether Android lets the app show notifications, when the app says.
+    allowed = if is_boolean(params["notifications"]), do: params["notifications"]
 
     {:noreply,
-     socket |> assign(:phone_app, state) |> assign(:phone_device, device) |> view_phone()}
+     socket
+     |> assign(:phone_app, state)
+     |> assign(:phone_device, device)
+     |> assign(:phone_allowed, allowed)
+     |> view_phone()}
   end
 
   defp settings_event("phone_state", _params, socket), do: {:noreply, socket}
@@ -894,6 +941,19 @@ defmodule JosephWeb.SettingsComponent do
      |> view_phone()}
   end
 
+  # Notifications in the Android app, which come over its own connection
+  # (`Joseph.Phone.Outbox`). The app is asked to see that Android lets it
+  # show them, and says what Android answered in its next `phone_state`.
+  defp settings_event("app_push_on", _params, socket) do
+    Phone.set_notifications(socket.assigns.current_device, true)
+    {:noreply, socket |> load_phones() |> push_event("phone:ask-notifications", %{})}
+  end
+
+  defp settings_event("app_push_off", _params, socket) do
+    Phone.set_notifications(socket.assigns.current_device, false)
+    {:noreply, load_phones(socket)}
+  end
+
   defp settings_event("revoke", %{"id" => id}, socket) do
     if id != socket.assigns.current_device.id, do: Auth.revoke_device(id)
     {:noreply, load(socket)}
@@ -924,11 +984,12 @@ defmodule JosephWeb.SettingsComponent do
   defp view_phone(socket) do
     assigns = socket.assigns
 
-    assign(
-      socket,
-      :phone_view,
+    view =
       phone_view(assigns.phone_app, assigns.phone_device, assigns.current_device, assigns.phone)
-    )
+
+    socket
+    |> assign(:phone_view, view)
+    |> assign(:app_push, app_push(assigns.push_state, view, assigns.phone, assigns.phone_allowed))
   end
 
   # The value of the entry in the list of models that stands for a name
@@ -1206,12 +1267,45 @@ defmodule JosephWeb.SettingsComponent do
 
   defp push_text("unsupported"), do: "This browser does not support notifications."
 
-  defp push_text("app"),
-    do:
-      "The Android app has no notifications yet. Until it does, turn them on in the web app installed from the browser."
+  # In the Android app the section is drawn from `app_push/4`.
+  defp push_text("app"), do: ""
 
   defp push_text("failed"), do: "Turning notifications on did not work. Try again."
   defp push_text(_other), do: "Off."
+
+  # How notifications stand in the Android app, or `nil` in a browser.
+  # They arrive over the phone's own connection, so there has to be one,
+  # the server has to be sending them (`status.notifications`), and
+  # Android has to let the app show them (`allowed`, which the app
+  # reports, `nil` until it has).
+  defp app_push("app", view, status, allowed) do
+    cond do
+      view not in [:connected, :waiting] -> :unconnected
+      not status.notifications -> :off
+      allowed == false -> :blocked
+      true -> :on
+    end
+  end
+
+  defp app_push(_push_state, _view, _status, _allowed), do: nil
+
+  defp app_push_text(:unconnected),
+    do:
+      "In the app, notifications arrive over this phone's own connection. " <>
+        "Connect this phone below, and they are on."
+
+  defp app_push_text(:off), do: "Off."
+
+  defp app_push_text(:blocked),
+    do:
+      "Android does not let Joseph show notifications. Allow them for Joseph in the " <>
+        "phone's settings, or ask Android again."
+
+  defp app_push_text(:on),
+    do:
+      "On. Joseph tells you here when it has something to say or a task needs your " <>
+        "decision. A notification clears itself once you have read the conversation on " <>
+        "any device, or the decision is made."
 
   defp password_form do
     to_form(%{"current" => "", "password" => "", "confirmation" => ""}, as: :password)

@@ -233,7 +233,8 @@ defmodule Joseph.PushTest do
       start_supervised!(
         {Notifier,
          name: :masking_notifier,
-         deliver: fn notification, _seen_in -> send(test, {:delivered, notification}) end}
+         deliver: fn notification, _seen_in -> send(test, {:delivered, notification}) end,
+         withdraw: fn _target -> :ok end}
       )
 
       {:ok, joseph} = Joseph.Coordinator.ensure_started()

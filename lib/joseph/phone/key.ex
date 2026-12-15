@@ -14,6 +14,8 @@ defmodule Joseph.Phone.Key do
     # The key as X.509 SubjectPublicKeyInfo, in Base64.
     field :public_key, :string
     field :app_version, :string
+    # Whether the app is sent notifications (`Joseph.Phone.Outbox`).
+    field :notifications, :boolean, default: true
     field :connected_at, :utc_datetime_usec
     field :disconnected_at, :utc_datetime_usec
 

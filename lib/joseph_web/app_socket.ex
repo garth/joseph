@@ -22,6 +22,22 @@ defmodule JosephWeb.AppSocket do
   `@auth_timeout`, and anything else closes the connection. No more than
   `@max_waiting` connections may be at that stage at once.
 
+  Once the connection is open, the server hands over what
+  `Joseph.Phone.Outbox` holds for the app, and more as it comes:
+
+      server -> app   {"type": "notify", "id": 12, "tag": "...",
+                       "category": "message" | "permission" | "test",
+                       "title": "...", "body": "...", "url": "/..."}
+      server -> app   {"type": "dismiss", "id": 13, "tag": "..."}
+                      or {"type": "dismiss", "id": 14, "category": "message"}
+      app -> server   {"type": "ack", "id": 12}
+
+  `notify` is a notification to show, which a later one with the same tag
+  replaces, and whose `url` is the page a press opens. `dismiss` clears
+  the one with a tag, or all of a category. The app acknowledges each by
+  its number. One that is not acknowledged is sent again on the next
+  connection, so the app may be given a notification twice.
+
   After `ready` the server sends a websocket ping every `ping` seconds.
   The phone's processor sleeps between them and an arriving packet wakes
   it, so the keep-alive is the server's, and the app runs no timer to stay
@@ -61,6 +77,7 @@ defmodule JosephWeb.AppSocket do
   require Logger
 
   alias Joseph.Phone
+  alias Joseph.Phone.Outbox
 
   @version 1
   @auth_timeout 10_000
@@ -91,7 +108,16 @@ defmodule JosephWeb.AppSocket do
 
   @impl true
   def init(_state) do
-    state = %{phase: :challenge, nonce: nil, timer: nil, key: nil, number: nil, unknown: 0}
+    state = %{
+      phase: :challenge,
+      nonce: nil,
+      timer: nil,
+      key: nil,
+      number: nil,
+      unknown: 0,
+      # The numbers of what this connection has sent from the outbox.
+      sent: MapSet.new()
+    }
 
     case Phone.waiting(setting(:max_waiting, @max_waiting)) do
       :ok ->
@@ -118,10 +144,17 @@ defmodule JosephWeb.AppSocket do
     end
   end
 
-  def handle_in({_data, opcode: :text}, %{phase: :ready} = state) do
-    # Nothing is asked of the app yet. A message of a kind this version
-    # does not know is passed over.
-    {:ok, state}
+  def handle_in({data, opcode: :text}, %{phase: :ready} = state) do
+    case Jason.decode(data) do
+      {:ok, %{"type" => "ack", "id" => id}} when is_integer(id) ->
+        # Only what this connection sent can be acknowledged on it.
+        if MapSet.member?(state.sent, id), do: Outbox.acked(state.key.device_id, id)
+        {:ok, %{state | sent: MapSet.delete(state.sent, id)}}
+
+      # A message of a kind this version does not know is passed over.
+      _ ->
+        {:ok, state}
+    end
   end
 
   def handle_in(_frame, state), do: {:stop, :normal, {1008, "text expected"}, state}
@@ -142,8 +175,9 @@ defmodule JosephWeb.AppSocket do
 
       ready = %{type: "ready", device: key.device_id, ping: div(setting(:ping, @ping), 1000)}
 
-      {:push, text(ready),
-       %{state | phase: :ready, key: key, number: number, nonce: nil, timer: nil}}
+      state = %{state | phase: :ready, key: key, number: number, nonce: nil, timer: nil}
+      {frames, state} = outbox(state)
+      {:push, [text(ready) | frames], state}
     else
       unavailable when unavailable in [{:error, :unavailable}, :unknown] ->
         {:stop, :normal, {1013, "try again later"}, state}
@@ -170,6 +204,14 @@ defmodule JosephWeb.AppSocket do
   # The device was logged out.
   def handle_info(%Phoenix.Socket.Broadcast{event: "disconnect"}, state),
     do: {:stop, :normal, {@refused, "logged out"}, state}
+
+  # There is something new for the app in the outbox.
+  def handle_info({:phone, :outbox}, %{phase: :ready} = state) do
+    case outbox(state) do
+      {[], state} -> {:ok, state}
+      {frames, state} -> {:push, frames, state}
+    end
+  end
 
   # The device's key was replaced or removed. A connection made with the
   # key that is there now stays. When the key cannot be read, the
@@ -214,6 +256,19 @@ defmodule JosephWeb.AppSocket do
   end
 
   def terminate(_reason, _state), do: :ok
+
+  # What the outbox holds that this connection has not sent yet, as
+  # frames.
+  defp outbox(state) do
+    fresh =
+      state.key.device_id
+      |> Outbox.pending()
+      |> Enum.reject(&MapSet.member?(state.sent, &1.id))
+
+    ids = Enum.map(fresh, & &1.id)
+    if ids != [], do: Outbox.sent(ids)
+    {Enum.map(fresh, &text/1), %{state | sent: Enum.into(ids, state.sent)}}
+  end
 
   # `Joseph.Phone.current?/1`, or what a test puts in its place to play
   # a database that cannot be read.

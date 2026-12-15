@@ -74,9 +74,27 @@ defmodule Joseph.Push do
   is about. A device with one of them on screen is not notified, since
   its user is looking at it (see `JosephWeb.Presence`).
 
-  Returns how many were accepted by a push service.
+  The Android apps are sent it too, over their own connections and not
+  through a push service (`Joseph.Phone.Outbox`), with `:category`
+  saying what kind it is.
+
+  Returns how many were accepted, by a push service or for an app.
   """
   def notify(notification, opts \\ []) do
+    web_push(notification, opts) + Joseph.Phone.Outbox.notify(notification, opts)
+  end
+
+  @doc """
+  Takes back notifications that no longer matter: the one with a tag
+  (`{:tag, tag}`) or all of a category (`{:category, category}`). Only
+  the Android apps can be reached this way. A browser's notification
+  stays until it is dismissed or a page on that device clears it
+  (`clearShown` in `assets/js/notifications.js`): Web Push has no way
+  to remove one without showing another.
+  """
+  def withdraw(target), do: Joseph.Phone.Outbox.withdraw(target)
+
+  defp web_push(notification, opts) do
     payload = notification |> Map.take([:title, :body, :url, :tag]) |> Jason.encode!()
 
     query =

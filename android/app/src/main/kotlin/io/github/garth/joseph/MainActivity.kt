@@ -66,7 +66,8 @@ import java.util.Base64
  *     (see [TouchFocus]).
  *   * The settings page can set up the app's own connection to the
  *     server, which [ConnectionService] then keeps open while the app is
- *     closed (see [Identity]).
+ *     closed (see [Identity]). The server's notifications arrive over
+ *     it, and a press on one opens the page it is about (see [Notices]).
  *
  * Whom the app trusts is in the network security configuration, which the
  * build writes from the server's address and its CA (app/build.gradle.kts).
@@ -121,6 +122,12 @@ class MainActivity : ComponentActivity() {
     // either way: without them its own notification is only not shown.
     private val askingForNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         makeKey()
+    }
+
+    // The settings turned notifications on, and Android has said whether
+    // the app may show them. The page is told either way.
+    private val askingToNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+        tellConnection()
     }
 
     /** Set from a request to connect until its key has been made, so that a second request waits. */
@@ -197,12 +204,27 @@ class MainActivity : ComponentActivity() {
         // An activity that is started again is handed the intent it first
         // had, and a share in it has been dealt with already.
         if (savedInstanceState == null) receive(intent)
-        if (savedInstanceState == null || web.restoreState(savedInstanceState) == null) web.loadUrl(server.start)
+        val pressed = if (savedInstanceState == null) notificationPage(intent) else null
+        if (pressed != null) {
+            web.loadUrl(pressed)
+        } else if (savedInstanceState == null || web.restoreState(savedInstanceState) == null) {
+            web.loadUrl(server.start)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         receive(intent)
+        notificationPage(intent)?.let { web.loadUrl(it) }
+    }
+
+    // The page a pressed notification is about, when the intent is such a
+    // press. Any app can start this activity, so the page is one of the
+    // few a notification can name (Server.notificationPage), and an
+    // intent that names another opens the conversation.
+    private fun notificationPage(intent: Intent?): String? {
+        if (intent?.action != Notices.ACTION_OPEN) return null
+        return server.notificationPage(intent.getStringExtra(Notices.EXTRA_PAGE)) ?: server.start
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -270,9 +292,9 @@ class MainActivity : ComponentActivity() {
     // when something Back closes (a viewer, an overlay, the menu) opens
     // over it or the last one closes, "back-unhandled" when it was asked
     // to close one and none was open by then, and for the app's own
-    // connection "connection-state", "connect", "enrolled" and
-    // "disconnect" (assets/js/phone.js has what each means). Those four
-    // are meant to come from the settings, but any page of the server's
+    // connection "connection-state", "connect", "enrolled", "disconnect"
+    // and "notifications-ask" (assets/js/phone.js has what each means).
+    // They are meant to come from the settings, but any page of the server's
     // origin can send them, the editor's among them, so none of them is
     // acted on alone where it would cost the user their connection.
     private fun heard(data: String?, reply: JavaScriptReplyProxy) {
@@ -310,6 +332,10 @@ class MainActivity : ComponentActivity() {
             }
             "enrolled" -> enrolled(message.optString("public_key"))
             "disconnect" -> disconnect()
+            "notifications-ask" -> {
+                page = reply
+                if (notificationsAllowed()) tellConnection() else askingToNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
         }
     }
 
@@ -328,8 +354,7 @@ class MainActivity : ComponentActivity() {
         page?.postMessage(message.toString())
     }
 
-    private fun notificationsAllowed(): Boolean =
-        checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    private fun notificationsAllowed(): Boolean = Notices(this).allowed()
 
     // A page asked for the phone to be connected. Any page of the server
     // can ask, not only the settings page with the user's finger on the
@@ -421,6 +446,8 @@ class MainActivity : ComponentActivity() {
         ask(R.string.connection_stop, R.string.connection_stop_yes) {
             ConnectionService.stop(this)
             identity.forget()
+            // What the server sent was for the connection that is going.
+            Notices(this).clear()
             tellConnection()
             page?.postMessage(JSONObject().put("type", "disconnected").toString())
         }

@@ -133,7 +133,7 @@ The app could switch Wireless debugging back on after a reboot with `WRITE_SECUR
 ## 6. Order of work
 
 1. The key, the socket and the service: enrol, connect, reconnect, revoke, and the "This phone" section. Built: `Joseph.Phone`, `JosephWeb.AppSocket`, and `Identity`, `ConnectionService` and `Protocol` in `android/`.
-2. Notifications (#51): delivery, the outbox, clearing, the channels and the press. On the Pixel: with the app closed and the phone locked, held back while the laptop is in use, the catch-up, cleared when the conversation is read on the laptop and when a request is decided, and timing in Doze.
+2. Notifications (#51): delivery, the outbox, clearing, the channels and the press. Built: `Joseph.Phone.Outbox`, `Joseph.Push.withdraw/1`, `Notices` in `android/`, and `clearShown` for browsers. Still to check on the Pixel: the phone locked, and timing in Doze.
 3. The adb address (#55), which is small once the socket exists: the discovery and report in the app, the stored address, and the two `joseph phone` commands. On the Pixel: the two checks in section 5, and a connect after Wireless debugging is switched off and on.
 4. "Where am I now" (#53). On the Pixel: the walk through the permissions, and a fix with the app closed and in Doze.
 

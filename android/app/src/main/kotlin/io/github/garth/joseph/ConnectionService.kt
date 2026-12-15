@@ -40,6 +40,9 @@ import java.util.concurrent.TimeUnit
  * another network while the connection looks open, the service opens a
  * new one, since the old one may lead nowhere.
  *
+ * Over the connection the server sends the notifications to show and to
+ * clear ([Notices]), and the service acknowledges each.
+ *
  * Staying connected costs the phone no timer of its own. The server
  * sends the keep-alive pings, and an arriving packet wakes a sleeping
  * phone. The app's own pings ([PING_SECONDS]) are there to notice a
@@ -54,6 +57,7 @@ class ConnectionService : Service() {
     private val main = Handler(Looper.getMainLooper())
     private val backoff = Backoff()
     private lateinit var identity: Identity
+    private lateinit var notices: Notices
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -104,6 +108,7 @@ class ConnectionService : Service() {
     override fun onCreate() {
         super.onCreate()
         identity = Identity(this)
+        notices = Notices(this).apply { prepare() }
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, getString(R.string.connection_channel), NotificationManager.IMPORTANCE_LOW).apply {
                 description = getString(R.string.connection_channel_about)
@@ -193,6 +198,16 @@ class ConnectionService : Service() {
                         Connection.set(Connection.State.CONNECTED)
                     }
                 }
+                // The server sends one again until it is acknowledged, so
+                // the answer follows the showing.
+                is Protocol.Message.Notify -> {
+                    notices.show(message)
+                    webSocket.send(Protocol.ack(message.id))
+                }
+                is Protocol.Message.Dismiss -> {
+                    notices.dismiss(message)
+                    webSocket.send(Protocol.ack(message.id))
+                }
                 Protocol.Message.Other -> Unit
             }
         }
@@ -226,6 +241,8 @@ class ConnectionService : Service() {
             Protocol.After.FORGET -> {
                 Log.i(TAG, "The server refused this app's key, so it is forgotten")
                 identity.forget()
+                // What the server sent is the logged-out device's.
+                notices.clear()
                 Connection.set(Connection.State.OFF)
                 stopSelf()
             }

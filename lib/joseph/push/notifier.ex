@@ -19,6 +19,12 @@ defmodule Joseph.Push.Notifier do
   page in use shows the conversation. What is held back lives in this
   process, so a restart of the server forgets it.
 
+  A notification that no longer matters is taken back where that can be
+  done (`Joseph.Push.withdraw/1`, which reaches the Android apps and not
+  browsers): one for a permission request when the request is decided or
+  expires, and those for Joseph's messages, the catch-up among them, when
+  a page in use shows the conversation on any device.
+
   A notification passes through the push service of the user's browser
   and shows on a locked screen, so its text is masked as an agent's copy
   of the history is (`Joseph.Secrets`): a message is masked whole and
@@ -47,8 +53,10 @@ defmodule Joseph.Push.Notifier do
   @doc """
   Starts the notifier. `opts[:deliver]` is the function that sends a
   notification, given the notification and the views it can be seen in;
-  by default it calls `Joseph.Push.notify/2` in a task. `opts[:name]`
-  names the process.
+  by default it calls `Joseph.Push.notify/2` in a task. `opts[:withdraw]`
+  is the function that takes notifications back, given `{:tag, tag}` or
+  `{:category, category}`; by default it calls `Joseph.Push.withdraw/1`
+  in a task. `opts[:name]` names the process.
   """
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -58,10 +66,33 @@ defmodule Joseph.Push.Notifier do
   def init(opts) do
     Sessions.subscribe_all()
     Phoenix.PubSub.subscribe(Joseph.PubSub, Presence.topic())
-    {:ok, %{deliver: Keyword.get(opts, :deliver, &send_later/2), held: [], timer: nil}}
+
+    {:ok,
+     %{
+       deliver: Keyword.get(opts, :deliver, &send_later/2),
+       withdraw: Keyword.get(opts, :withdraw, &withdraw_later/1),
+       held: [],
+       timer: nil,
+       # Whether a notification for a message may still be showing
+       # somewhere. Nothing remembers across a restart, so it starts as
+       # yes, and the first look at the conversation clears whatever is.
+       showing: true
+     }}
   end
 
   @impl true
+  # A permission request was decided or ran out: its notification says
+  # nothing true any more.
+  def handle_info({:session_event, %{type: type} = event}, state)
+      when type in ["permission_answered", "permission_expired"] do
+    case get(event, "request") do
+      seq when is_integer(seq) -> state.withdraw.({:tag, permission_tag(event.session_id, seq)})
+      _ -> :ok
+    end
+
+    {:noreply, state}
+  end
+
   def handle_info({:session_event, event}, state) do
     case notification(event) do
       nil -> {:noreply, state}
@@ -70,22 +101,41 @@ defmodule Joseph.Push.Notifier do
   end
 
   # A page came, went or reported on itself.
-  def handle_info(%Phoenix.Socket.Broadcast{event: "presence_diff"}, %{held: []} = state),
-    do: {:noreply, state}
-
   def handle_info(%Phoenix.Socket.Broadcast{event: "presence_diff"}, state),
-    do: {:noreply, review(state)}
+    do: {:noreply, state |> read() |> review()}
 
   # The last page in use may have run out of its idle window.
   def handle_info(:review, state), do: {:noreply, review(%{state | timer: nil})}
 
   def handle_info(_message, state), do: {:noreply, state}
 
+  # While a page in use shows the conversation, the user has read what
+  # Joseph said, so notifications for its messages are taken back.
+  defp read(%{showing: false} = state), do: state
+
+  defp read(state) do
+    case Presence.activity() do
+      {:active, views, _until} ->
+        if "dashboard" in views do
+          state.withdraw.({:category, "message"})
+          %{state | showing: false}
+        else
+          state
+        end
+
+      :away ->
+        state
+    end
+  end
+
+  defp sent(state, %{category: "message"}), do: %{state | showing: true}
+  defp sent(state, _notification), do: state
+
   defp decide(item, state) do
     case Presence.activity() do
       :away ->
         state.deliver.(item.notification, seen_in(item.event))
-        state
+        sent(state, item.notification)
 
       {:active, views, until} ->
         Logger.debug("Notification held back while the user is present: #{item.notification.tag}")
@@ -104,10 +154,15 @@ defmodule Joseph.Push.Notifier do
         schedule(%{state | held: Enum.reject(state.held, &seen?(&1, views))}, until)
 
       :away ->
-        case catch_up(state.held) do
-          nil -> :ok
-          {notification, seen_in} -> state.deliver.(notification, seen_in)
-        end
+        state =
+          case catch_up(state.held) do
+            nil ->
+              state
+
+            {notification, seen_in} ->
+              state.deliver.(notification, seen_in)
+              sent(state, notification)
+          end
 
         %{state | held: []}
     end
@@ -153,8 +208,15 @@ defmodule Joseph.Push.Notifier do
           ]
           |> Enum.filter(& &1)
 
-        {%{title: "Joseph", body: Enum.join(parts, ", and ") <> ".", url: "/", tag: "catch-up"},
-         ["dashboard"]}
+        {%{
+           title: "Joseph",
+           body: Enum.join(parts, ", and ") <> ".",
+           url: "/",
+           tag: "catch-up",
+           # It opens the conversation, so reading the conversation
+           # takes it back.
+           category: "message"
+         }, ["dashboard"]}
     end
   end
 
@@ -175,7 +237,8 @@ defmodule Joseph.Push.Notifier do
       title: "Joseph",
       body: event |> get("message") |> body(),
       url: "/",
-      tag: "message-#{event.session_id}-#{event.seq}"
+      tag: "message-#{event.session_id}-#{event.seq}",
+      category: "message"
     }
   end
 
@@ -188,11 +251,16 @@ defmodule Joseph.Push.Notifier do
       title: "#{masked(name)} needs your decision",
       body: "It wants to use #{masked(tool)}.",
       url: "/sessions/#{event.session_id}",
-      tag: "permission-#{event.session_id}-#{event.seq}"
+      tag: permission_tag(event.session_id, event.seq),
+      category: "permission"
     }
   end
 
   def notification(_event), do: nil
+
+  # A request's notification is known by the number of the event that
+  # asked, which the event that decides it names.
+  defp permission_tag(session_id, seq), do: "permission-#{session_id}-#{seq}"
 
   # A message, masked and then cut, or the generic words when it cannot
   # be checked in time or is not text.
@@ -214,6 +282,10 @@ defmodule Joseph.Push.Notifier do
     Task.Supervisor.start_child(Joseph.Push.TaskSupervisor, fn ->
       Push.notify(notification, seen_in: seen_in)
     end)
+  end
+
+  defp withdraw_later(target) do
+    Task.Supervisor.start_child(Joseph.Push.TaskSupervisor, fn -> Push.withdraw(target) end)
   end
 
   @doc """

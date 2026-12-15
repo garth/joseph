@@ -530,6 +530,133 @@ defmodule JosephWeb.AppSocketTest do
     assert {{:close, 4002, "replaced"}, _client} = frame(client)
   end
 
+  describe "notifications" do
+    alias Joseph.Phone.Outbox
+
+    defp note(tag \\ "message-s-1") do
+      %{title: "Joseph", body: "Done.", url: "/", tag: tag, category: "message"}
+    end
+
+    test "one that waited is handed over when the app connects, and one that comes is sent at once",
+         %{port: port, phone: device, pair: pair} do
+      assert Outbox.notify(note("message-s-1")) == 1
+
+      client = join(port, pair)
+      {%{"type" => "ready"}, client} = message(client)
+
+      assert {%{
+                "type" => "notify",
+                "id" => first,
+                "tag" => "message-s-1",
+                "category" => "message",
+                "title" => "Joseph",
+                "body" => "Done.",
+                "url" => "/"
+              }, client} = message(client)
+
+      assert Outbox.notify(note("message-s-2")) == 1
+
+      assert {%{"type" => "notify", "id" => second, "tag" => "message-s-2"}, client} =
+               message(client)
+
+      assert second > first
+
+      # Acknowledged, they are not kept waiting.
+      client = tell(client, %{type: "ack", id: first})
+      client = tell(client, %{type: "ack", id: second})
+      client = say(client, {:ping, "x"})
+      assert {{:pong, "x"}, _client} = frame(client)
+      assert Outbox.pending(device.id) == []
+    end
+
+    test "one that was not acknowledged is sent again on the next connection, and not twice on one",
+         %{port: port, phone: device, pair: pair} do
+      Outbox.notify(note())
+
+      client = join(port, pair)
+      {%{"type" => "ready"}, client} = message(client)
+      {%{"type" => "notify", "id" => id}, client} = message(client)
+
+      # Something else arriving does not send the first again.
+      Outbox.notify(note("message-s-2"))
+      {%{"type" => "notify", "tag" => "message-s-2"}, client} = message(client)
+      say(client, {:close, 1000, ""})
+      wait_until(fn -> not Phone.connected?(device.id) end)
+
+      client = join(port, pair)
+      {%{"type" => "ready"}, client} = message(client)
+      assert {%{"type" => "notify", "id" => ^id}, client} = message(client)
+      assert {%{"type" => "notify", "tag" => "message-s-2"}, _client} = message(client)
+    end
+
+    test "one that is taken back is cleared on the phone, or never sent", %{
+      port: port,
+      phone: device,
+      pair: pair
+    } do
+      # Withdrawn before the app connected: it never arrives.
+      Outbox.notify(note("permission-s-7"))
+      Outbox.withdraw({:tag, "permission-s-7"})
+
+      client = join(port, pair)
+      {%{"type" => "ready"}, client} = message(client)
+
+      Outbox.notify(note("message-s-1"))
+      {%{"type" => "notify", "id" => id, "tag" => "message-s-1"}, client} = message(client)
+      client = tell(client, %{type: "ack", id: id})
+
+      assert Outbox.withdraw({:category, "message"}) == 1
+
+      assert {%{"type" => "dismiss", "id" => dismissal, "category" => "message"}, client} =
+               message(client)
+
+      client = tell(client, %{type: "ack", id: dismissal})
+      client = say(client, {:ping, "x"})
+      assert {{:pong, "x"}, _client} = frame(client)
+      assert Outbox.pending(device.id) == []
+    end
+
+    test "an app cannot acknowledge what it was not sent", %{
+      port: port,
+      phone: device,
+      pair: pair
+    } do
+      other = device("Another phone")
+      {public, _private} = key_pair()
+      {:ok, _} = Phone.enrol(other, public)
+      Outbox.notify(note())
+      [%{id: theirs}] = Outbox.pending(other.id)
+      [%{id: mine}] = Outbox.pending(device.id)
+
+      client = join(port, pair)
+      {%{"type" => "ready"}, client} = message(client)
+      {%{"type" => "notify", "id" => ^mine}, client} = message(client)
+
+      client = tell(client, %{type: "ack", id: theirs})
+      client = tell(client, %{type: "ack", id: "#{mine}"})
+      client = tell(client, %{type: "ack"})
+      client = say(client, {:ping, "x"})
+      assert {{:pong, "x"}, _client} = frame(client)
+
+      assert [%{id: ^theirs}] = Outbox.pending(other.id)
+      assert [%{id: ^mine}] = Outbox.pending(device.id)
+    end
+
+    test "an app whose notifications are off is sent none", %{
+      port: port,
+      phone: device,
+      pair: pair
+    } do
+      :ok = Phone.set_notifications(device, false)
+      assert Outbox.notify(note()) == 0
+
+      client = join(port, pair)
+      {%{"type" => "ready"}, client} = message(client)
+      client = say(client, {:ping, "x"})
+      assert {{:pong, "x"}, _client} = frame(client)
+    end
+  end
+
   test "another device's app is left alone by all of this", %{
     port: port,
     phone: device,

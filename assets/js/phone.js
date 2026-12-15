@@ -33,6 +33,11 @@
 //                                               then stops and forgets its key
 //   app -> page   {type: "disconnected"}        it has, and the server can
 //                                               forget the key too
+//   page -> app   {type: "notifications-ask"}   the user turned notifications
+//                                               on: the app asks Android to let
+//                                               it show them, if it does not
+//                                               already, and answers with a
+//                                               "connection" message
 //
 // The app does not take a page's word alone for anything that costs the
 // user their connection: it asks before it disconnects or replaces a key,
@@ -48,6 +53,8 @@ export const appState = message => {
   return {
     state: enrolled ? "on" : "off",
     device: enrolled && typeof message.device === "string" ? message.device : null,
+    // Whether Android lets the app show notifications, when the app says.
+    notifications: typeof message.notifications === "boolean" ? message.notifications : null,
   }
 }
 
@@ -78,6 +85,7 @@ export const Phone = {
     this.handleEvent("phone:connect", () => tellApp({type: "connect"}))
     this.handleEvent("phone:enrolled", ({public_key}) => tellApp({type: "enrolled", public_key}))
     this.handleEvent("phone:disconnect", () => tellApp({type: "disconnect"}))
+    this.handleEvent("phone:ask-notifications", () => tellApp({type: "notifications-ask"}))
 
     tellApp({type: "connection-state"})
   },

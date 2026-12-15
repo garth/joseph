@@ -32,6 +32,7 @@ import {Activity} from "./activity"
 import {Attach} from "./attachments"
 import {Notifications, registerServiceWorker} from "./notifications"
 import {Phone} from "./phone"
+import {clearShown} from "./notification_clear"
 import {watchViewport} from "./viewport"
 import {GlassRefract} from "./glass"
 import {Underlay} from "./underlay"
@@ -123,6 +124,13 @@ keepAwake()
 
 // The service worker shows notifications and makes Joseph installable.
 window.addEventListener("load", () => registerServiceWorker())
+
+// A page that shows what a notification on this device was about clears
+// it: when the page loads or is navigated to, and when it comes back on
+// screen.
+window.addEventListener("load", () => clearShown())
+window.addEventListener("phx:page-loading-stop", () => clearShown())
+document.addEventListener("visibilitychange", () => clearShown())
 
 // connect if there are any LiveViews on the page
 liveSocket.connect()
