@@ -6,14 +6,15 @@ defmodule JosephWeb.WorkspacesComponent do
   and for a git workspace the repository's git mode, its lane and its
   branch, with a link to the task that used it last.
 
-  It opens and closes as the widgets overlay does
-  (`JosephWeb.WidgetsComponent`): a non-modal dialog in a portal at the
-  end of `body`, under the header on a wide screen and a sheet from the
-  bottom on a phone, closed by the button, Esc, a click outside it or its
-  close button. The `WorkspacesPanel` hook (`assets/js/workspaces.js`)
-  moves the focus into it and back. Below the `sm` width the header has no
-  room for the button, so the phone's menu has a Workspaces item that
-  opens the same overlay.
+  The button and the overlay are `JosephWeb.OverlayComponents.overlay/1`,
+  shared with the history overlay, and open and close as the widgets
+  overlay does (`JosephWeb.WidgetsComponent`): a non-modal dialog in a
+  portal at the end of `body`, under the header on a wide screen and a
+  sheet from the bottom on a phone, closed by the button, Esc, a click
+  outside it or its close button. The `OverlayPanel` hook
+  (`assets/js/overlay.js`) moves the focus into it and back. Below the
+  `sm` width the header has no room for the button, so the phone's menu
+  has a Workspaces item that opens the same overlay.
 
   The list is read when the overlay opens. Sizes come from
   `Joseph.Workspaces.Sizes`, which measures away from the page: the
@@ -32,6 +33,7 @@ defmodule JosephWeb.WorkspacesComponent do
   alias Joseph.Workspaces.{Overview, Sizes}
 
   import JosephWeb.JosephComponents, only: [code_link: 1, status: 1]
+  import JosephWeb.OverlayComponents, only: [overlay: 1, root_attrs: 2]
 
   @id "workspaces-menu"
 
@@ -203,131 +205,77 @@ defmodule JosephWeb.WorkspacesComponent do
       )
 
     ~H"""
-    <div
-      id={@id}
-      class="contents"
-      phx-window-keydown={@open && JS.push("close", target: @myself)}
-      phx-key={@open && "Escape"}
-    >
-      <button
-        type="button"
-        id="workspaces-toggle"
+    <div id={@id} class="contents" {root_attrs(@open, @myself)}>
+      <.overlay
+        name="workspaces"
+        open={@open}
+        target={@myself}
         title="Workspaces"
-        aria-label="Workspaces"
-        aria-haspopup="dialog"
-        aria-expanded={to_string(@open)}
-        aria-controls={@open && "workspaces-panel"}
-        phx-click={JS.push(if(@open, do: "close", else: "open"), target: @myself)}
-        class={[
-          "glass-btn glass-btn-quiet glass-btn-icon hidden sm:inline-flex",
-          @open && "widgets-open"
-        ]}
+        icon="hero-folder-open"
+        close_label="Close workspaces"
+        panel_class="workspaces-panel"
       >
-        <.icon name="hero-folder-open" class="size-5" />
-      </button>
-
-      <.portal id="workspaces-portal" target="body">
-        <div :if={@open} id="workspaces-layer">
-          <div id="workspaces-scrim" class="widgets-scrim glass-scrim" aria-hidden="true"></div>
-          <section
-            id="workspaces-panel"
-            role="dialog"
-            aria-labelledby="workspaces-title"
-            aria-describedby="workspaces-summary"
-            phx-hook="WorkspacesPanel"
-            data-anchor="workspaces-toggle"
-            data-fallback="nav-menu"
-            phx-click-away={JS.push("close", target: @myself)}
-            class="widgets-panel workspaces-panel glass glass-sheet"
+        <:summary>
+          {count_label(length(@entries))}<span :if={@any_measured} id="workspaces-total">, {if(
+            @partial,
+            do: "at least "
+          )}{size_label(@total)} in all</span><span
+            :if={@pending > 0}
+            id="workspaces-pending"
+          >, {@pending} still measuring</span>
+        </:summary>
+        <:tools>
+          <button
+            type="button"
+            id="workspaces-refresh"
+            title="Measure the sizes again"
+            aria-label="Measure the sizes again"
+            phx-click={JS.push("refresh", target: @myself)}
+            class="glass-btn glass-btn-quiet glass-btn-icon"
           >
-            <header id="workspaces-head" class="widgets-head">
-              <div class="widgets-grip" aria-hidden="true"></div>
-              <div class="flex items-center gap-3">
-                <span class="grid size-10 shrink-0 place-items-center rounded-xl bg-fill">
-                  <.icon name="hero-folder-open" class="size-5" />
-                </span>
-                <div class="min-w-0 flex-1">
-                  <h2
-                    id="workspaces-title"
-                    tabindex="-1"
-                    class="text-lg font-bold tracking-tight focus:outline-none"
-                  >
-                    Workspaces
-                  </h2>
-                  <p id="workspaces-summary" class="text-xs text-ink-muted">
-                    {count_label(length(@entries))}<span :if={@any_measured} id="workspaces-total">, {if(
-                      @partial,
-                      do: "at least "
-                    )}{size_label(@total)} in all</span><span
-                      :if={@pending > 0}
-                      id="workspaces-pending"
-                    >, {@pending} still measuring</span>
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  id="workspaces-refresh"
-                  title="Measure the sizes again"
-                  aria-label="Measure the sizes again"
-                  phx-click={JS.push("refresh", target: @myself)}
-                  class="glass-btn glass-btn-quiet glass-btn-icon"
-                >
-                  <.icon
-                    name="hero-arrow-path"
-                    class={if(@pending > 0, do: "size-5 motion-safe:animate-spin", else: "size-5")}
-                  />
-                </button>
-                <button
-                  type="button"
-                  id="workspaces-close"
-                  aria-label="Close workspaces"
-                  title="Close"
-                  phx-click={JS.push("close", target: @myself)}
-                  class="glass-btn glass-btn-quiet glass-btn-icon"
-                >
-                  <.icon name="hero-x-mark" class="size-5" />
-                </button>
-              </div>
-              <div
-                :if={@entries != []}
-                id="workspaces-sort"
-                role="group"
-                aria-label="Sort workspaces"
-                class="mt-3 flex items-center gap-1.5 text-xs"
-              >
-                <span class="mr-1 text-ink-muted">Sort</span>
-                <button
-                  :for={{by, label} <- [type: "By type", size: "By size"]}
-                  type="button"
-                  id={"workspaces-sort-#{by}"}
-                  aria-pressed={to_string(@sort == by)}
-                  phx-click={JS.push("sort", value: %{by: by}, target: @myself)}
-                  class={["glass-btn workspaces-sort", @sort == by && "glass-btn-primary"]}
-                >
-                  {label}
-                </button>
-              </div>
-            </header>
+            <.icon
+              name="hero-arrow-path"
+              class={if(@pending > 0, do: "size-5 motion-safe:animate-spin", else: "size-5")}
+            />
+          </button>
+        </:tools>
+        <:head>
+          <div
+            :if={@entries != []}
+            id="workspaces-sort"
+            role="group"
+            aria-label="Sort workspaces"
+            class="mt-3 flex items-center gap-1.5 text-xs"
+          >
+            <span class="mr-1 text-ink-muted">Sort</span>
+            <button
+              :for={{by, label} <- [type: "By type", size: "By size"]}
+              type="button"
+              id={"workspaces-sort-#{by}"}
+              aria-pressed={to_string(@sort == by)}
+              phx-click={JS.push("sort", value: %{by: by}, target: @myself)}
+              class={["glass-btn workspaces-sort", @sort == by && "glass-btn-primary"]}
+            >
+              {label}
+            </button>
+          </div>
+        </:head>
 
-            <div id="workspaces-body" class="widgets-body">
-              <p :if={@entries == []} id="workspaces-empty" class="text-sm text-ink-muted">
-                No workspaces yet. They appear here once a repository is listed or a task has
-                somewhere to work.
-              </p>
+        <p :if={@entries == []} id="workspaces-empty" class="text-sm text-ink-muted">
+          No workspaces yet. They appear here once a repository is listed or a task has
+          somewhere to work.
+        </p>
 
-              <ul :if={@entries != []} id="workspaces-list" class="space-y-2">
-                <.row
-                  :for={entry <- @sorted}
-                  entry={entry}
-                  code={@editor && Joseph.Editor.link_for(entry)}
-                  size={@sizes[entry.path]}
-                  measuring={is_binary(entry.path) and MapSet.member?(@measuring, entry.path)}
-                />
-              </ul>
-            </div>
-          </section>
-        </div>
-      </.portal>
+        <ul :if={@entries != []} id="workspaces-list" class="space-y-2">
+          <.row
+            :for={entry <- @sorted}
+            entry={entry}
+            code={@editor && Joseph.Editor.link_for(entry)}
+            size={@sizes[entry.path]}
+            measuring={is_binary(entry.path) and MapSet.member?(@measuring, entry.path)}
+          />
+        </ul>
+      </.overlay>
     </div>
     """
   end

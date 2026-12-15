@@ -175,12 +175,12 @@ with the user's bubbles before and after the change to the accent gradient
 | `phone-widgets` | `/` with the widgets sheet open | as `phone` |
 | `phone-widgets-light` | `/` with the widgets sheet open | as `phone`, light |
 | `widgets-scrolled`, `widgets-scrolled-dark`, `phone-widgets-scrolled`, `phone-widgets-scrolled-light` | the widgets overlay scrolled down, so the fixed header shows over moved cards | as the shots above |
-| `history` | `/history` | 1440 × 1000, light |
-| `history-dark` | `/history` | 1440 × 1000, dark |
+| `history` | `/?history=1`, the overlay | 1440 × 1000, light |
+| `history-dark` | `/?history=1`, the overlay | 1440 × 1000, dark |
 | `history-conversation` | `/history/1`, an earlier conversation | 1440 × 1000, light |
 | `history-conversation-dark` | `/history/1` | 1440 × 1000, dark |
-| `phone-history` | `/history` | as `phone` |
-| `phone-history-light` | `/history` | as `phone`, light |
+| `phone-history` | `/?history=1`, the overlay | as `phone` |
+| `phone-history-light` | `/?history=1`, the overlay | as `phone`, light |
 | `phone-history-conversation` | `/history/1` | as `phone` |
 | `phone-history-conversation-light` | `/history/1` | as `phone`, light |
 
