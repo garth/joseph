@@ -61,13 +61,17 @@ defmodule JosephWeb.OverlayComponentsTest do
   end
 
   test "Esc goes back from a detail view and closes the list" do
-    assert OverlayComponents.root_attrs(true, "#t", true)["phx-window-keydown"]
-           |> inspect() =~ "back"
+    back =
+      inspect(OverlayComponents.root_attrs(true, "#t", "Back to the list")["phx-window-keydown"])
+
+    assert back =~ "back"
+    # It says which step it was sent from, as the back button does.
+    assert back =~ "Back to the list"
 
     assert OverlayComponents.root_attrs(true, "#t")["phx-window-keydown"]
            |> inspect() =~ "close"
 
-    refute OverlayComponents.root_attrs(false, "#t", true)["phx-window-keydown"]
+    refute OverlayComponents.root_attrs(false, "#t", "Back to the list")["phx-window-keydown"]
   end
 
   test "say/3 keeps the status for the line" do

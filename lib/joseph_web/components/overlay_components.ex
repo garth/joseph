@@ -55,15 +55,22 @@ defmodule JosephWeb.OverlayComponents do
 
   @doc """
   The attributes of the component's root: Esc sends `close` to `target`
-  while the overlay is open, or `back` while it shows a detail view
-  (`back?`), and nothing listens while it is closed.
+  while the overlay is open, or `back` while it shows a detail view, and
+  nothing listens while it is closed.
+
+  `back` is the back button's label, as given to `overlay/1`, or nil
+  while no detail view is shown. Both Esc and the button send it as
+  `from`, so that the component can ignore a second `back` sent from the
+  same step: on a touch screen with a keyboard, Esc also reaches the
+  button through the browser's CloseWatcher (`viewers.js`).
   """
-  def root_attrs(open, target, back? \\ false) do
-    %{
-      "phx-window-keydown" =>
-        open && JS.push(if(back?, do: "back", else: "close"), target: target),
-      "phx-key" => open && "Escape"
-    }
+  def root_attrs(open, target, back \\ nil) do
+    push =
+      if back,
+        do: JS.push("back", value: %{from: back}, target: target),
+        else: JS.push("close", target: target)
+
+    %{"phx-window-keydown" => open && push, "phx-key" => open && "Escape"}
   end
 
   @doc """
@@ -176,7 +183,7 @@ defmodule JosephWeb.OverlayComponents do
                 phx-hook="OverlayBack"
                 data-panel={"#{@name}-panel"}
                 data-return={@back_focus}
-                phx-click={JS.push("back", target: @target)}
+                phx-click={JS.push("back", value: %{from: @back}, target: @target)}
                 class="glass-btn glass-btn-quiet glass-btn-icon -ml-1 shrink-0"
               >
                 <.icon name="hero-arrow-left" class="size-5" />
