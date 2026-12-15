@@ -24,8 +24,8 @@
 
 export const ENTER_MS = 240
 export const LEAVE_MS = 220
-const ENTER_EASING = "cubic-bezier(0.2, 0, 0, 1)"
-const LEAVE_EASING = "cubic-bezier(0.4, 0, 0.2, 1)"
+export const ENTER_EASING = "cubic-bezier(0.2, 0, 0, 1)"
+export const LEAVE_EASING = "cubic-bezier(0.4, 0, 0.2, 1)"
 
 // What changed between two readings of the list, each a list of
 // `{id, group}` in order. `enter` holds the ids that grow in (new, or moved

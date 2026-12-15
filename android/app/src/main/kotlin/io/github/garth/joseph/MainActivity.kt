@@ -64,6 +64,12 @@ import java.util.Base64
  *   * A touch is not cancelled when another window takes the focus for a
  *     moment, so a hold on the microphone lasts until the finger lifts
  *     (see [TouchFocus]).
+ *   * Back closes what is open over the page before it leaves the page
+ *     (see [Back]).
+ *   * The page runs edge to edge, under the system's bars (see [SafeArea]).
+ *   * When the server cannot be reached, the app shows a screen of its own
+ *     with a button to try again. A page of the server's that says the
+ *     editor is restarting is shown as it is (see [Server.editorAnswer]).
  *   * The settings page can set up the app's own connection to the
  *     server, which [ConnectionService] then keeps open while the app is
  *     closed (see [Identity]). The server's notifications arrive over

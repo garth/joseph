@@ -1,6 +1,6 @@
 defmodule JosephWeb.Health do
   @moduledoc """
-  The health check: `GET /health` answers 200 with `{"status":"ok"}` when
+  The health check: `GET /health` (or `HEAD`) answers 200 with `{"status":"ok"}` when
   the app is up and its database answers a query, and 503 with
   `{"status":"unavailable"}` when the database does not.
 

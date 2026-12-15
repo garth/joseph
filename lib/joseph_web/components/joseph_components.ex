@@ -304,6 +304,13 @@ defmodule JosephWeb.JosephComponents do
       assigns
       |> assign(:key, "#{assigns.event.session_id}-#{assigns.event.seq}")
       |> assign(:colour, Joseph.Topics.colour(assigns.topics))
+      |> assign(
+        :view,
+        JosephWeb.PermissionView.build(
+          assigns.event.payload["tool_name"],
+          assigns.event.payload["tool_input"]
+        )
+      )
 
     ~H"""
     <div
@@ -319,10 +326,25 @@ defmodule JosephWeb.JosephComponents do
       <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm font-semibold">
         <.icon name="hero-shield-exclamation" class="size-4 shrink-0 text-warning" />
         <span :if={@session_name} class="truncate">{@session_name}</span>
-        <span class="font-normal text-ink-muted">wants to use</span>
-        <code class="rounded-md bg-well px-1.5 py-0.5 text-xs">{@event.payload["tool_name"]}</code>
+        <span class="font-normal text-ink-muted">
+          {if @view.title?, do: "needs a decision:", else: "wants to use"}
+        </span>
+        <code id={"permission-#{@key}-tool"} class="rounded-md bg-well px-1.5 py-0.5 text-xs">
+          {@view.tool}
+        </code>
+        <span
+          :if={@view.via}
+          id={"permission-#{@key}-via"}
+          class="text-xs font-normal text-ink-muted"
+        >
+          from {@view.via}
+        </span>
       </div>
-      <pre class="max-h-40 overflow-auto rounded-xl bg-well p-2.5 text-xs leading-relaxed whitespace-pre-wrap break-words inset-shadow-xs">{tool_input(@event.payload["tool_input"])}</pre>
+      <JosephWeb.PermissionComponents.input
+        id={"permission-#{@key}"}
+        tool_name={@event.payload["tool_name"]}
+        tool_input={@event.payload["tool_input"]}
+      />
       <div class="flex gap-2">
         <.action
           id={"allow-#{@key}"}
@@ -346,14 +368,6 @@ defmodule JosephWeb.JosephComponents do
     </div>
     """
   end
-
-  defp tool_input(%{"command" => command} = input)
-       when map_size(input) <= 2 and is_binary(command),
-       do: command
-
-  defp tool_input(input) when is_map(input), do: Jason.encode!(input, pretty: true)
-  defp tool_input(nil), do: ""
-  defp tool_input(input), do: inspect(input)
 
   @doc """
   What a session is called on the page: its name, or its kind when it has
