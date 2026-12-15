@@ -100,6 +100,28 @@ class ProtocolTest {
     }
 
     @Test
+    fun theServerAsksWhereAdbIs() {
+        assertEquals(Protocol.Message.Ask("adb"), Protocol.read("""{"type":"ask","what":"adb"}"""))
+        assertEquals(Protocol.Message.Other, Protocol.read("""{"type":"ask"}"""))
+    }
+
+    @Test
+    fun theAppSaysWhereAdbIsOrThatItFoundNone() {
+        val found = JSONObject(Protocol.adb("100.64.0.5", 38605, "tls"))
+        assertEquals("adb", found.getString("type"))
+        assertEquals("100.64.0.5", found.getString("address"))
+        assertEquals(38605, found.getInt("port"))
+        assertEquals("tls", found.getString("kind"))
+
+        for (none in listOf(Protocol.adb("100.64.0.5", null, null), Protocol.adb(null, 38605, "tls"))) {
+            val message = JSONObject(none)
+            assertEquals("adb", message.getString("type"))
+            assertTrue(message.isNull("port"))
+            assertTrue(!message.has("address"))
+        }
+    }
+
+    @Test
     fun whatIsNotUnderstoodIsPassedOver() {
         assertEquals(Protocol.Message.Other, Protocol.read("""{"type":"something-newer"}"""))
         assertEquals(Protocol.Message.Other, Protocol.read("""{"type":"challenge"}"""))

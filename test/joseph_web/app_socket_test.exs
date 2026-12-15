@@ -717,6 +717,48 @@ defmodule JosephWeb.AppSocketTest do
     end
   end
 
+  describe "the adb address" do
+    alias Joseph.Phone.Adb
+
+    test "the app's report is kept, and one that points outside the tailnet is not", %{
+      port: port,
+      phone: device,
+      pair: pair
+    } do
+      client = join(port, pair)
+      {%{"type" => "ready"}, client} = message(client)
+
+      client = tell(client, %{type: "adb", address: "100.64.0.5", port: 38_605, kind: "tls"})
+      wait_until(fn -> match?(%{adb: %{port: 38_605}}, Phone.status(device.id)) end)
+
+      # Dropped without a word, and the connection goes on.
+      client = tell(client, %{type: "adb", address: "192.168.0.42", port: 5555, kind: "tcp"})
+      client = tell(client, %{type: "adb"})
+      client = say(client, {:ping, "x"})
+      assert {{:pong, "x"}, client} = frame(client)
+      assert %{adb: %{address: "100.64.0.5", port: 38_605}} = Phone.status(device.id)
+
+      tell(client, %{type: "adb", port: nil})
+      wait_until(fn -> match?(%{adb: %{port: nil}}, Phone.status(device.id)) end)
+    end
+
+    test "the server asks a connected app, and gives what it answers", %{
+      port: port,
+      phone: device,
+      pair: pair
+    } do
+      client = join(port, pair)
+      {%{"type" => "ready"}, client} = message(client)
+      :ok = Adb.report(device.id, %{"address" => "100.64.0.5", "port" => 38_605, "kind" => "tls"})
+
+      asking = Task.async(fn -> Adb.current() end)
+      assert {%{"type" => "ask", "what" => "adb"}, client} = message(client)
+      tell(client, %{type: "adb", address: "100.64.0.5", port: 41_233, kind: "tls"})
+
+      assert {:ok, %{port: 41_233, fresh: true, connected: true}} = Task.await(asking)
+    end
+  end
+
   test "another device's app is left alone by all of this", %{
     port: port,
     phone: device,

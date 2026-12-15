@@ -455,6 +455,14 @@ defmodule JosephWeb.SettingsComponent do
               at={phone_time(@phone_view, @phone)}
             />
           </p>
+          <p
+            :if={@phone_view in [:connected, :waiting] && @phone && @phone.adb}
+            id="phone-adb"
+            class="mt-1 text-sm text-ink-muted"
+          >
+            {adb_text(@phone.adb)}
+            <.clock id="phone-adb-time" at={@phone.adb.at} />
+          </p>
           <div class="mt-3 flex gap-2">
             <.action
               :if={
@@ -1240,6 +1248,17 @@ defmodule JosephWeb.SettingsComponent do
 
   defp phone_text(:failed, _status), do: "The phone could not set the connection up. Try again."
   defp phone_text(nil, _status), do: ""
+
+  # Where the phone last said adb is reached on it (`Joseph.Phone.Adb`).
+  defp adb_text(%{port: nil}), do: "The phone found no adb listening, as it said at"
+
+  defp adb_text(%{kind: "tcp"} = adb),
+    do: "adb is reached at #{Joseph.Phone.Adb.target(adb)}, a fixed port, as the phone said at"
+
+  defp adb_text(adb),
+    do:
+      "adb is reached at #{Joseph.Phone.Adb.target(adb)}, by Wireless debugging, " <>
+        "as the phone said at"
 
   defp phone_time(:connected, %{connected_at: at}), do: at
   defp phone_time(:waiting, %{connected_at: at}), do: at

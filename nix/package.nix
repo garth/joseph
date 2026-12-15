@@ -59,7 +59,7 @@ beamPackages.mixRelease {
     cat > $out/bin/joseph <<EOF
     #!/bin/sh
     case "\''${1-}" in
-      mcp | signal | permission | login)
+      mcp | signal | permission | login | phone)
         export JOSEPH_CLI_COMMAND="\$1" JOSEPH_CLI_ARG="\''${2-}"
         export RELEASE_DISTRIBUTION=none RELEASE_COOKIE=none
         export RELEASE_TMP="\''${TMPDIR:-/tmp}"

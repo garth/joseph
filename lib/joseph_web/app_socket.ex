@@ -42,6 +42,14 @@ defmodule JosephWeb.AppSocket do
   it. One that is not acknowledged is sent again on the next connection,
   so the app may be given a number twice, and shows it once.
 
+  The app says where adb is reached on the phone (`Joseph.Phone.Adb`),
+  when it connects, when that changes, and when the server asks:
+
+      server -> app   {"type": "ask", "what": "adb"}
+      app -> server   {"type": "adb", "address": "100.64.0.5", "port": 38605,
+                       "kind": "tls" | "tcp"}
+                      or {"type": "adb", "port": null} when it finds none
+
   After `ready` the server sends a websocket ping every `ping` seconds.
   The phone's processor sleeps between them and an arriving packet wakes
   it, so the keep-alive is the server's, and the app runs no timer to stay
@@ -158,6 +166,12 @@ defmodule JosephWeb.AppSocket do
 
         {:ok, %{state | sent: MapSet.delete(state.sent, id)}}
 
+      # Where adb is reached on the phone. A report that is not taken is
+      # dropped without a word: the app can do nothing about it.
+      {:ok, %{"type" => "adb"} = report} ->
+        Joseph.Phone.Adb.report(state.key.device_id, report)
+        {:ok, state}
+
       # A message of a kind this version does not know is passed over.
       _ ->
         {:ok, state}
@@ -219,6 +233,10 @@ defmodule JosephWeb.AppSocket do
       {frames, state} -> {:push, frames, state}
     end
   end
+
+  # The server wants something of the app now, such as where adb is.
+  def handle_info({:phone, :ask, what}, %{phase: :ready} = state) when is_binary(what),
+    do: {:push, text(%{type: "ask", what: what}), state}
 
   # The device's key was replaced or removed. A connection made with the
   # key that is there now stays. When the key cannot be read, the

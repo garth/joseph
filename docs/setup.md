@@ -234,6 +234,24 @@ With the phone connected, notifications are on. Joseph's messages and requests f
 
 **Notifications on this device**, in the settings inside the app, has **Send a test** and **Turn off**. If it says Android does not let Joseph show notifications, allow them for Joseph in the phone's own settings. Android lists two categories for the app, "Messages from Joseph" and "Decisions", and either can be silenced there.
 
+### adb to the phone
+
+Android's Wireless debugging listens on a port that changes each time it is switched on, so the address for `adb connect` used to be looked up on the phone. With the phone connected, the app finds the port itself and tells the server, and this connects with nobody looking anything up:
+
+```sh
+joseph phone adb-connect
+```
+
+It runs `adb connect` with the address the phone reported, asking the phone afresh first when its app is connected. `joseph phone adb-address` prints the address alone, for a script: `adb -s "$(joseph phone adb-address)" shell`. Both are for a person or a task on the server's own machine, like `joseph login`. The **This phone** section of the settings shows the address and when the phone said it.
+
+What this does not do:
+
+- It does not pair. The phone has to trust this machine's adb key first, which is done once by hand: on the phone, **Developer options**, **Wireless debugging**, **Pair device with pairing code**, and on the server `adb pair <address>:<port>` with the code shown. Turn on **Disable adb authorisation timeout** in Developer options as well, or Android forgets a key that has gone unused for seven days.
+- It does not switch Wireless debugging on. After the phone restarts, and after it leaves the Wi-Fi it is allowed on, switch it on again on the phone. The app reports the new port when the phone is next unlocked, and `joseph phone adb-connect` asks for it anyway.
+- The server connects to nothing by itself. Only the command does, when it is run.
+
+The server takes an address from the app only when it is inside the tailnet's range (`JOSEPH_TAILNET`), so a report can never point `adb` at another host. A phone set up with a fixed port (`adb tcpip 5555`, or a persistent one on a build that allows it) is reported the same way.
+
 **Disconnect** in the same section stops it, once you have confirmed in a question the app itself puts. Logging the app out, from the app or from **Settings** on another device, stops it too, and after logging in again you press **Connect this phone** again.
 
 What makes this safe to leave on: the app proves who it is with a key that is made inside the phone's Android Keystore and cannot be copied out of it, the server stores only the public half, and nothing secret is sent when the app connects. The key belongs to the app's login, so logging the app out makes it useless.
@@ -920,6 +938,8 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_USAGE` | `0` turns off plan usage: nothing is read and Claude Code agents get no status line command. On by default. |
 | `JOSEPH_USAGE_ACTIVE_WITHIN`, `JOSEPH_USAGE_CLAUDE_EVERY`, `JOSEPH_USAGE_CLAUDE_FLOOR`, `JOSEPH_USAGE_CODEX_EVERY`, `JOSEPH_USAGE_CODEX_FLOOR`, `JOSEPH_USAGE_CODEX_IDLE`, `JOSEPH_USAGE_COPILOT_EVERY`, `JOSEPH_USAGE_COPILOT_FLOOR` | How often plan usage is read, in minutes. See [Plan usage](#plan-usage). |
 | `JOSEPH_IDLE_WINDOW` | How many seconds a page of the app counts as in use after you last touched it. No notification is pushed while one is. A whole number above 0; anything else stops the server at boot with an error that names the variable. `120` by default. |
+| `JOSEPH_TAILNET` | The ranges the tailnet gives addresses from, separated by commas, when they are not Tailscale's own (`100.64.0.0/10,fd7a:115c:a1e0::/48`). An address the Android app reports for adb is taken only inside them. |
+| `JOSEPH_ADB` | The `adb` program `joseph phone adb-connect` runs, when it is not the `adb` on the `PATH`. |
 | `JOSEPH_WHISPER_URL` | The address of `whisper-server`, such as `http://127.0.0.1:8781`. Without it there is no dictation. See [Dictation](dictation.md). |
 | `JOSEPH_WHISPER_INTERIM_URL` | The address of the second `whisper-server`, with a small model, for live text while the user speaks. Without it there is no live text. |
 | `JOSEPH_DICTATION_INTERIM` | `0` or `false` turns live text off even with `JOSEPH_WHISPER_INTERIM_URL` set. |
