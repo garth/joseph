@@ -19,20 +19,17 @@ defmodule Joseph.MemoryTest do
 
   setup do
     root = Path.join(System.tmp_dir!(), "joseph-memory-#{System.unique_integer([:positive])}")
-    claude = Path.join(root, "claude")
 
     Application.put_env(:joseph, :vault_folders,
       coordinator: Path.join(root, "coordinator"),
       repos: Path.join(root, "repos")
     )
 
-    Application.put_env(:joseph, :claude_config_dir, claude)
     repos = Application.get_env(:joseph, :repos)
     Application.put_env(:joseph, :repos, %{"app" => Path.join(root, "app")})
 
     on_exit(fn ->
       Application.delete_env(:joseph, :vault_folders)
-      Application.delete_env(:joseph, :claude_config_dir)
 
       if repos,
         do: Application.put_env(:joseph, :repos, repos),
@@ -41,7 +38,7 @@ defmodule Joseph.MemoryTest do
       File.rm_rf!(root)
     end)
 
-    %{root: root, claude: claude}
+    %{root: root}
   end
 
   describe "the switch" do
@@ -184,93 +181,6 @@ defmodule Joseph.MemoryTest do
       assert Memory.index_for_prompt(:joseph) == ""
       {:ok, _} = Memory.write(:joseph, "MEMORY.md", "- [A](a.md) — a\n")
       assert Memory.index_for_prompt(:joseph) == "- [A](a.md) — a"
-    end
-  end
-
-  describe "import" do
-    setup %{claude: claude} do
-      folder = Path.join([claude, "projects", "-home-user", "memory"])
-      File.mkdir_p!(folder)
-
-      File.write!(Path.join(folder, "user-profile.md"), """
-      ---
-      name: user-profile
-      description: The user runs a small company
-      metadata:
-        type: user
-      ---
-
-      The user runs a small company.
-      """)
-
-      File.write!(Path.join(folder, "nix.md"), """
-      ---
-      name: nix-workflow
-      description: "Format, install, then commit: in that order"
-      metadata:
-        type: feedback
-      ---
-
-      Format first.
-      """)
-
-      File.write!(Path.join(folder, "token.md"), """
-      ---
-      name: token
-      description: A token
-      metadata:
-        type: reference
-      ---
-
-      GH_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz1234
-      """)
-
-      File.write!(Path.join(folder, "plain.md"), "No front matter.")
-
-      File.write!(Path.join(folder, "MEMORY.md"), """
-      - [User profile](user-profile.md) — who the user is
-      """)
-
-      File.mkdir_p!(Path.join([claude, "projects", "-empty", "memory"]))
-
-      %{folder: folder}
-    end
-
-    test "Claude Code's memory folders with memories in them are found", %{folder: folder} do
-      assert [%{path: ^folder, project: "-home-user", count: 4}] = Memory.claude_code_folders()
-    end
-
-    test "each memory is copied with its type and marked as imported", %{folder: folder} do
-      assert {:ok, %{imported: imported, skipped: skipped}} =
-               Memory.import_folder(folder, :joseph)
-
-      assert imported == ["nix.md", "user-profile.md"]
-      assert {"token.md", _} = List.keyfind(skipped, "token.md", 0)
-      assert {"plain.md", _} = List.keyfind(skipped, "plain.md", 0)
-
-      {:ok, profile} = Memory.read(:joseph, "user-profile.md")
-      meta = Memory.meta(profile)
-      assert meta["type"] == "user"
-      assert meta["source"] == "imported"
-      assert meta["imported_from"] == folder
-      assert meta["created"]
-      refute Map.has_key?(meta, "metadata")
-      assert profile =~ "The user runs a small company."
-
-      {:ok, nix} = Memory.read(:joseph, "nix.md")
-      assert Memory.meta(nix)["description"] == "Format, install, then commit: in that order"
-
-      index = Memory.index(:joseph)
-      assert index =~ "- [User profile](user-profile.md) — who the user is"
-      assert index =~ "- [nix-workflow](nix.md) — Format, install, then commit: in that order"
-      assert Enum.all?(Memory.list(:joseph), & &1.indexed)
-
-      # A second import skips what is there and leaves the index alone.
-      assert {:ok, %{imported: []}} = Memory.import_folder(folder, :joseph)
-      assert Memory.index(:joseph) == index
-
-      # The source is not changed.
-      assert File.exists?(Path.join(folder, "token.md"))
     end
   end
 end

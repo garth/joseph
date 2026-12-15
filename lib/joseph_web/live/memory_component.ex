@@ -13,7 +13,7 @@ defmodule JosephWeb.MemoryComponent do
 
   Choosing a memory goes to the Memory page (`JosephWeb.MemoryLive`,
   `/memory?scope=...&file=...`), which shows it and edits it as a whole
-  file, deletes it and imports Claude Code memory folders. The overlay
+  file and deletes it. The overlay
   reads the list when it opens and when the scope changes; it does not
   follow changes made while it is open.
 

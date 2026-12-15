@@ -4,6 +4,10 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History** page and the **Settings** page are overlays now, opened from the header.
 
+## 15 December 2026: memory no longer imports from Claude Code
+
+The **Import from Claude Code** section is gone from the **Memory** page. Memories already imported stay where they are, and their `source: imported` still validates. Nothing needs doing.
+
 ## 15 December 2026: the conversation is drawn a hundred messages at a time
 
 PR #204.
@@ -159,7 +163,7 @@ PR #86.
 This version gives Joseph a memory (see [Memory](using.md#memory)).
 
 - Nothing to migrate in the database. The memory is files in the vault, in two new folders, `coordinator/` and `repos/`, which the server makes as it first writes them. They are backed up with the rest of the vault.
-- Memory is on from the start. To import what Claude Code already knows, open **Memory**, choose a folder under **Import from Claude Code** (the one named after your home directory holds what Claude Code learnt in sessions started there) and press **Import**. Then delete anything Joseph does not need. `~/.claude/CLAUDE.md` is guidance for coding sessions, not memory, and stays where it is.
+- Memory is on from the start.
 - Press **Reset conversation** once the server is back, so that Joseph's agent is started with the memory rules and the index, and with Claude Code's own auto memory off.
 - Workers started before the update have no memory tool and no repository memory until they finish.
 

@@ -63,5 +63,5 @@ The launch context has `memory`, and while it is true the Claude Code adapter st
 ### The overlay and the page
 
 `JosephWeb.MemoryComponent` is the memory overlay (`#memories-toggle` in the header, `#menu-memory` on a phone, `?memory=1` with `memory_scope`; its ids begin `memories-` because the page's begin `memory-`): one scope's memories by type (`groups/1`, shared with the page), the scope buttons and links to the page (`memory_path/2`); it reads on open and on a scope change and does not follow changes.
-`JosephWeb.MemoryLive` is `/memory`: list by type, view, edit, delete (with the index line) and import of a Claude Code memory folder (`claude_code_folders/0`, `import_folder/2`; `config :joseph, :claude_config_dir` in tests).
+`JosephWeb.MemoryLive` is `/memory`: list by type, view, edit and delete (with the index line).
 Nothing is sent to a running Joseph when the files change.

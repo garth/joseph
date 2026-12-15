@@ -19,20 +19,17 @@ defmodule JosephWeb.MemoryLiveTest do
 
   setup do
     root = Path.join(System.tmp_dir!(), "joseph-memlive-#{System.unique_integer([:positive])}")
-    claude = Path.join(root, "claude")
 
     Application.put_env(:joseph, :vault_folders,
       coordinator: Path.join(root, "coordinator"),
       repos: Path.join(root, "repos")
     )
 
-    Application.put_env(:joseph, :claude_config_dir, claude)
     repos = Application.get_env(:joseph, :repos)
     Application.put_env(:joseph, :repos, %{"app" => Path.join(root, "app")})
 
     on_exit(fn ->
       Application.delete_env(:joseph, :vault_folders)
-      Application.delete_env(:joseph, :claude_config_dir)
 
       if repos,
         do: Application.put_env(:joseph, :repos, repos),
@@ -41,7 +38,7 @@ defmodule JosephWeb.MemoryLiveTest do
       File.rm_rf!(root)
     end)
 
-    %{claude: claude}
+    :ok
   end
 
   test "lists Joseph's memories by type and each repository", %{conn: conn} do
@@ -94,39 +91,6 @@ defmodule JosephWeb.MemoryLiveTest do
     assert Memory.files(:joseph) == []
     assert Memory.index(:joseph) == ""
     refute has_element?(view, "#memory-file")
-  end
-
-  test "imports a Claude Code memory folder", %{conn: conn, claude: claude} do
-    folder = Path.join([claude, "projects", "-home-user", "memory"])
-    File.mkdir_p!(folder)
-
-    File.write!(Path.join(folder, "profile.md"), """
-    ---
-    name: profile
-    description: Who the user is
-    metadata:
-      type: user
-    ---
-
-    A founder.
-    """)
-
-    {:ok, view, _html} = live(conn, ~p"/memory")
-    assert has_element?(view, "#memory-import-folder option", "-home-user (1)")
-
-    view
-    |> form("#memory-import-form", import: %{folder: folder})
-    |> render_submit()
-
-    assert Memory.files(:joseph) == ["profile.md"]
-    assert has_element?(view, "#memory-type-user #memory-entry-profile-md")
-
-    # Only a folder the page offers can be imported.
-    view
-    |> form("#memory-import-form")
-    |> render_submit(%{import: %{folder: "/etc"}})
-
-    assert Memory.files(:joseph) == ["profile.md"]
   end
 
   test "says when memory is off, and Settings turns it on and off", %{conn: conn} do

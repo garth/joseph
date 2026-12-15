@@ -25,13 +25,11 @@ defmodule JosephWeb.MemoryPanelTest do
       repos: Path.join(root, "repos")
     )
 
-    Application.put_env(:joseph, :claude_config_dir, Path.join(root, "claude"))
     repos = Application.get_env(:joseph, :repos)
     Application.put_env(:joseph, :repos, %{"app" => Path.join(root, "app")})
 
     on_exit(fn ->
       Application.delete_env(:joseph, :vault_folders)
-      Application.delete_env(:joseph, :claude_config_dir)
 
       if repos,
         do: Application.put_env(:joseph, :repos, repos),

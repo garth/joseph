@@ -152,7 +152,7 @@ Every page needs a logged-in device, except the login page.
 | `/history` | Opens the history overlay over the dashboard (`/?history=1`), keeping a search (`?q=`, `?in=`) or a page (`?page=`) as `history_q`, `history_in` and `history_page`. See [Conversation history](#conversation-history) |
 | `/history/<number>` | One conversation, read-only. `?at=<seq>` scrolls to a message |
 | `/schedules` | The schedules, with a button to pause each and a way to change its zone or lane. The header's schedules button opens the schedules overlay (`/?schedules=1`): every schedule with when it runs, its zone, next and last run, whether it is paused or cannot run, and a pause or resume button, each linking here |
-| `/memory` | Joseph's memory and each repository's: list, view, edit, delete and import. The header's memory button opens the memory overlay (`/?memory=1`, `memory_scope=repo:<name>`), the same list by scope, each memory leading here. See [Memory](#memory) |
+| `/memory` | Joseph's memory and each repository's: list, view, edit and delete. The header's memory button opens the memory overlay (`/?memory=1`, `memory_scope=repo:<name>`), the same list by scope, each memory leading here. See [Memory](#memory) |
 | `/usage` | Leads to `/` with the usage panel open (`?usage=1`). The panel itself is on every page: see the plan usage bullet under [Harness adapters](#harness-adapters) |
 | `/settings` | Opens the settings overlay over the dashboard (`/?settings=1`), keeping any other parameters. The overlay, on every page, holds notifications for the device, the password, the harness, model and effort for Joseph and for tasks, how much Joseph hears of tasks' progress, how many days an archived task's files are kept, the memory switch, and the logged-in devices |
 | `/login` | Login by link, code or password |
@@ -466,11 +466,9 @@ Joseph has a memory that lasts across conversations and does not depend on the h
 
 **Changes made elsewhere.** The user can change the files in the vault or on the Memory page while Joseph runs. Nothing is sent to Joseph: `view` always reads the files as they are, its instructions say that the index it was given may be out of date, and the index in its instructions is read again at its next launch. A worker gets the index at its launch.
 
-**The user's control.** The Memory page (`/memory`) lists the memories of Joseph and of each repository by type, shows one, edits it as a whole file (with the same checks), deletes it with its line in the index, and imports a Claude Code memory folder. Settings has a switch: with memory off, no session has the tool and no instructions mention memory. The files are kept.
+**The user's control.** The Memory page (`/memory`) lists the memories of Joseph and of each repository by type, shows one, edits it as a whole file (with the same checks), deletes it with its line in the index. Settings has a switch: with memory off, no session has the tool and no instructions mention memory. The files are kept.
 
 **Claude Code's own memory.** While Joseph's memory is on, the Claude Code adapter launches Joseph's agent with `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, so that Joseph has one memory and it is the server's. Codex's own `memories` feature is off for Joseph's agent always. Workers keep their harness's memory as it is: a Claude Code worker still has the auto memory of its project in `~/.claude/projects/`, beside the repository's memory from Joseph, and each harness works its own way.
-
-**Import.** The Memory page lists Claude Code's memory folders that hold memories (`projects/*/memory` under `CLAUDE_CONFIG_DIR` or `~/.claude`). Importing one into a scope copies each file, takes its type from `metadata.type`, sets `source: imported` and `imported_from`, dates it, skips a name the scope already has and a file that cannot be read as a memory or holds what looks like a secret, and adds an index line for each one (its line from the folder's own `MEMORY.md` when there is one). The folder is not changed. CLAUDE.md files are guidance, not memory, and are not imported.
 
 *Not built:* a summarising step when the conversation is reset, expiry, and suggesting that a memory that has held for a while be moved into AGENTS.md.
 

@@ -2,8 +2,7 @@ defmodule JosephWeb.MemoryLive do
   @moduledoc """
   The Memory page: what Joseph remembers (`Joseph.Memory`), for itself and
   for each repository. It lists the memories of one scope by type, shows
-  one, edits it as a whole file, deletes it (with its line in the index),
-  and imports a Claude Code memory folder.
+  one, edits it as a whole file, deletes it (with its line in the index).
 
   The header's Memory button opens the memory overlay
   (`JosephWeb.MemoryComponent`), which lists the same memories and leads
@@ -28,8 +27,7 @@ defmodule JosephWeb.MemoryLive do
     {:ok,
      socket
      |> assign(:page_title, "Memory")
-     |> assign(:editing, nil)
-     |> assign(:import_form, to_form(%{"folder" => ""}, as: :import))}
+     |> assign(:editing, nil)}
   end
 
   @impl true
@@ -187,52 +185,6 @@ defmodule JosephWeb.MemoryLive do
             do: "Joseph remembers nothing yet.",
             else: "Joseph has kept nothing about #{Memory.label(@scope)} yet."}
         </p>
-
-        <section id="memory-import" class="glass glass-card p-5">
-          <h2 class="text-sm font-bold">Import from Claude Code</h2>
-          <p class="mt-1 text-sm text-ink-muted">
-            Copies the memories in one of Claude Code's memory folders into {if @scope == :joseph,
-              do: "Joseph's memory",
-              else: "the memory of #{Memory.label(@scope)}"},
-            and adds a line to the index for each one. Memories whose names are already here,
-            and any that look like they hold a secret, are skipped. The folder is not changed.
-          </p>
-          <%= if @folders == [] do %>
-            <p id="memory-import-none" class="mt-3 text-sm text-ink-muted">
-              No Claude Code memory folder with memories in it was found.
-            </p>
-          <% else %>
-            <.form
-              for={@import_form}
-              id="memory-import-form"
-              phx-submit="import"
-              class="mt-3 flex flex-wrap items-end gap-2"
-            >
-              <div class="min-w-0 flex-[1_1_16rem]">
-                <label for="memory-import-folder" class="block text-xs text-ink-muted">
-                  Folder
-                </label>
-                <select
-                  id="memory-import-folder"
-                  name={@import_form[:folder].name}
-                  class="glass-input mt-1"
-                >
-                  <option :for={folder <- @folders} value={folder.path}>
-                    {folder.project} ({folder.count})
-                  </option>
-                </select>
-              </div>
-              <.action
-                id="memory-import-run"
-                variant="primary"
-                type="submit"
-                data-confirm={"Import into #{Memory.label(@scope)}'s memory?"}
-              >
-                Import
-              </.action>
-            </.form>
-          <% end %>
-        </section>
       </div>
     </Layouts.app>
     """
@@ -284,23 +236,6 @@ defmodule JosephWeb.MemoryLive do
     end
   end
 
-  def handle_event("import", %{"import" => %{"folder" => folder}}, socket) do
-    scope = socket.assigns.scope
-
-    # Only a folder the page offered can be imported.
-    if Enum.any?(Memory.claude_code_folders(), &(&1.path == folder)) do
-      case Memory.import_folder(folder, scope) do
-        {:ok, %{imported: imported, skipped: skipped}} ->
-          {:noreply, socket |> put_flash(:info, imported_words(imported, skipped)) |> load()}
-
-        {:error, reason} ->
-          {:noreply, put_flash(socket, :error, "Nothing imported: " <> refusal(reason))}
-      end
-    else
-      {:noreply, put_flash(socket, :error, "That folder cannot be imported.")}
-    end
-  end
-
   @impl true
   def handle_info({:memory_changed, _scope}, socket) do
     # An edit in progress keeps what has been typed.
@@ -325,34 +260,12 @@ defmodule JosephWeb.MemoryLive do
     |> assign(:groups, groups)
     |> assign(:index, Memory.index(scope))
     |> assign(:content, content)
-    |> assign(:folders, Memory.claude_code_folders())
   end
 
   defp index_lines(index) do
     case index |> String.trim() |> String.split("\n") |> length() do
       1 -> "One line"
       n -> "#{n} lines"
-    end
-  end
-
-  defp imported_words([], []), do: "There was nothing to import."
-
-  defp imported_words(imported, skipped) do
-    done =
-      case length(imported) do
-        0 -> "Nothing was imported."
-        1 -> "Imported 1 memory."
-        n -> "Imported #{n} memories."
-      end
-
-    case skipped do
-      [] ->
-        done
-
-      _ ->
-        done <>
-          " Skipped " <>
-          Enum.map_join(skipped, "; ", fn {file, why} -> "#{file}: #{why}" end) <> "."
     end
   end
 
