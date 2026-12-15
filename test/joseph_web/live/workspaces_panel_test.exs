@@ -111,6 +111,13 @@ defmodule JosephWeb.WorkspacesPanelTest do
     render(view)
     assert found?(view, "#workspaces-panel")
 
+    # The OverlayPanel hook registers the panel with the Back stack through
+    # the close button it names.
+    assert found?(
+             view,
+             ~s(#workspaces-panel[phx-hook="OverlayPanel"][data-close-button="workspaces-close"])
+           )
+
     assert has_element?(view, ~s(#workspaces-menu[phx-key="Escape"]))
     view |> element("#workspaces-menu") |> render_keydown(%{"key" => "Escape"})
     refute found?(view, "#workspaces-panel")
