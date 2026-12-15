@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Reads a commit message or pull request text on stdin and fails when it
+# carries an AI attribution: a Co-Authored-By trailer naming an AI tool,
+# a "Generated with" line, or the robot emoji. Used by the commit-msg
+# hook and by the pull request check, so both apply the same rule.
+set -euo pipefail
+
+ai='claude|anthropic|copilot|codex|openai|chatgpt|gpt-|gemini|cursor|aider|devin'
+
+found=$(grep -n -i -E \
+  -e "^[[:space:]]*co-authored-by:.*(${ai})" \
+  -e '^[[:space:]]*generated (with|by) ' \
+  -e '🤖' || true)
+
+if [ -n "$found" ]; then
+  echo "AI attribution is not allowed in commit messages or pull request text:" >&2
+  echo "$found" | sed 's/^/  /' >&2
+  exit 1
+fi

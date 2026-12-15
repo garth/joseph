@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Rejects a commit message that carries an AI attribution. `mix setup`
+# turns the hook on with `git config core.hooksPath .githooks`.
+set -euo pipefail
+dir=$(dirname "$0")
+{ grep -v '^#' "$1" || true; } | "$dir/check-attribution" || {
+  echo "Remove the line and commit again." >&2
+  exit 1
+}
