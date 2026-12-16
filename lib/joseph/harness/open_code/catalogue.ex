@@ -104,9 +104,16 @@ defmodule Joseph.Harness.OpenCode.Catalogue do
     config = Application.get_env(:joseph, Joseph.Harness.OpenCode, [])
     command = Keyword.get(config, :command, "opencode")
 
+    case Joseph.Harness.OpenCode.command_dir() do
+      {:ok, dir} -> run(command, dir)
+      {:error, _reason} -> :error
+    end
+  end
+
+  defp run(command, dir) do
     case Joseph.Command.run(command, ["api", "GET", "/api/model", "--standalone"],
            timeout: 30_000,
-           cd: Joseph.Harness.OpenCode.command_dir()
+           cd: dir
          ) do
       {output, 0} ->
         case Jason.decode(output) do

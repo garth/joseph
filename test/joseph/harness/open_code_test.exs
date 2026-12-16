@@ -52,6 +52,28 @@ defmodule Joseph.Harness.OpenCodeTest do
     %{dir: dir, session: session, context: context}
   end
 
+  # A screen the stand-in draws as OpenCode would: its rows fill the pane
+  # (50 rows high, as `Tmux` starts it) down to the bottom, and the cursor
+  # stays on the last one.
+  defp put_screen(dir, name) do
+    rows =
+      "test/support/fixtures/open_code/#{name}.screen"
+      |> File.read!()
+      |> String.trim_trailing("\n")
+      |> String.split("\n")
+
+    screen = String.duplicate("\n", 50 - length(rows)) <> Enum.join(rows, "\n")
+    File.write!(Path.join(dir, "screen"), screen)
+  end
+
+  # Whether the stand-in has drawn its screen down to the pane's bottom.
+  defp drawn?(session) do
+    case Tmux.capture(session) do
+      {:ok, screen} -> String.contains?(screen, "oc/proj")
+      _ -> false
+    end
+  end
+
   defp wait_for(fun, attempts \\ 200) do
     case fun.() do
       falsy when falsy in [nil, false] and attempts > 0 ->
@@ -225,20 +247,20 @@ defmodule Joseph.Harness.OpenCodeTest do
 
   test "send types a message in and presses Enter",
        %{dir: dir, session: session, context: context} do
-    File.cp!("test/support/fixtures/open_code/empty.screen", Path.join(dir, "screen"))
+    put_screen(dir, "empty")
     assert {:ok, _} = OpenCode.start(session, nil, context)
     read(dir, "args")
-    wait_for(fn -> match?({:ok, "  " <> _}, Tmux.capture(session)) end)
+    assert wait_for(fn -> drawn?(session) end)
     assert :ok = OpenCode.send(session, "Next step.")
     assert wait_for(fn -> File.read(Path.join(dir, "input")) == {:ok, "Next step.\n"} end)
   end
 
   test "send holds a message while a dialog is on the screen",
        %{dir: dir, session: session, context: context} do
-    File.cp!("test/support/fixtures/open_code/permission.screen", Path.join(dir, "screen"))
+    put_screen(dir, "permission")
     assert {:ok, _} = OpenCode.start(session, nil, context)
     read(dir, "args")
-    wait_for(fn -> match?({:ok, "  " <> _}, Tmux.capture(session)) end)
+    assert wait_for(fn -> drawn?(session) end)
     assert {:hold, :dialog} = OpenCode.send(session, "Next step.")
     Process.sleep(200)
     refute File.exists?(Path.join(dir, "input")) and File.read!(Path.join(dir, "input")) != ""
@@ -246,10 +268,10 @@ defmodule Joseph.Harness.OpenCodeTest do
 
   test "a message is typed mid-turn only into an empty composer",
        %{dir: dir, session: session, context: context} do
-    File.cp!("test/support/fixtures/open_code/permission.screen", Path.join(dir, "screen"))
+    put_screen(dir, "permission")
     assert {:ok, _} = OpenCode.start(session, nil, context)
     read(dir, "args")
-    wait_for(fn -> match?({:ok, "  " <> _}, Tmux.capture(session)) end)
+    assert wait_for(fn -> drawn?(session) end)
 
     assert {:hold, :dialog} = OpenCode.interject(session, "Also this.")
 

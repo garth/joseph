@@ -26,16 +26,22 @@ function run(command, args, input) {
 
 // Signals go one at a time, in the order they happened. One that could
 // not be sent, because the server was restarting for longer than `joseph
-// signal` waits for it, say, is tried again after each of these pauses
-// before it is given up, and the signals after it wait for it.
+// signal` waits for it, say, is tried again after each of these pauses,
+// and then after the last of them for as long as it takes: a signal given
+// up would leave the server thinking a turn still runs, or never ran. The
+// signals after it wait for it.
 const RETRY = JOSEPH.signal_retry ?? [2000, 10000, 30000]
 let signals = Promise.resolve()
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
 
 async function send(event, data) {
   for (let attempt = 0; ; attempt++) {
     const { code } = await run(JOSEPH.cli, ["signal", event], data)
-    if (code === 0 || attempt >= RETRY.length) return
-    await new Promise((resolve) => setTimeout(resolve, RETRY[attempt]))
+    if (code === 0) return
+    await sleep(RETRY[Math.min(attempt, RETRY.length - 1)] ?? 30000)
   }
 }
 
@@ -100,9 +106,21 @@ async function forcePush(event) {
 // tool runs: otherwise a turn_started still on its way would arrive after
 // a request_input the turn made, and take the session out of waiting.
 // The pause lets an event OpenCode has just published be handled first.
+// A signal the server cannot take is tried again for as long as it takes,
+// so the tool waits for the signals only as long as their first tries
+// last (`signal_settle`), and then goes ahead.
+const SETTLE = JOSEPH.signal_settle ?? 45000
+
+// Signals a turn's start that is still held for its first step (see
+// `setup`); a tool call always comes after one, but nothing is lost if not.
+let started = () => {}
+
 async function delivered() {
   await new Promise((resolve) => setImmediate(resolve))
-  await signals
+  started()
+  let timer
+  await Promise.race([signals, new Promise((resolve) => (timer = setTimeout(resolve, SETTLE)))])
+  clearTimeout(timer)
 }
 
 async function evaluate(event) {
@@ -147,6 +165,20 @@ export default {
     const stop = new AbortController()
     let used = {}
     let said = null
+    // A turn's start is signalled at its first step, which names the
+    // model the turn runs with: the execution starts before it, and a
+    // model chosen since the last turn is not known until then. A turn
+    // that ends before any step, or a tool call, signals it first, and so
+    // does a step that has not come after `start_wait`, with the model
+    // known so far.
+    let starting = false
+    const START_WAIT = JOSEPH.start_wait ?? 2000
+
+    started = () => {
+      if (!starting) return
+      starting = false
+      signal("turn_started", { session_id: JOSEPH.session, ...used })
+    }
 
     signal("ready", { session_id: JOSEPH.session })
 
@@ -157,8 +189,12 @@ export default {
 
         switch (event.type) {
           case "session.created":
+            if (data.model) used = model(data.model)
+            break
+
           case "session.step.started":
             if (data.model) used = model(data.model)
+            started()
             break
 
           case "session.text.ended":
@@ -167,18 +203,24 @@ export default {
 
           case "session.execution.started":
             said = null
-            signal("turn_started", { session_id: JOSEPH.session, ...used })
+            started()
+            if (data.model) used = model(data.model)
+            starting = true
+            setTimeout(() => started(), START_WAIT)
             break
 
           case "session.execution.succeeded":
+            started()
             signal("turn_ended", { session_id: JOSEPH.session, ...used, last_assistant_message: said })
             break
 
           case "session.execution.interrupted":
+            started()
             signal("turn_ended", { session_id: JOSEPH.session, ...used, interrupted: data.reason ?? true })
             break
 
           case "session.execution.failed":
+            started()
             signal("turn_failed", {
               session_id: JOSEPH.session,
               ...used,

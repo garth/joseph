@@ -46,13 +46,14 @@ defmodule Joseph.Harness.OpenCode.Transcript do
   def export(session) do
     native_id = OpenCode.native_id(session)
 
-    if session.native_session_id == native_id do
+    with true <- session.native_session_id == native_id || {:error, :not_started},
+         {:ok, dir} <- OpenCode.command_dir() do
       config = Application.get_env(:joseph, OpenCode, [])
       command = Keyword.get(config, :command, "opencode")
 
       case Joseph.Command.run(command, ["session", "export", native_id, "--standalone"],
              timeout: @timeout,
-             cd: Joseph.Harness.OpenCode.command_dir()
+             cd: dir
            ) do
         {output, 0} ->
           case Jason.decode(output) do
@@ -67,7 +68,8 @@ defmodule Joseph.Harness.OpenCode.Transcript do
           {:error, :timeout}
       end
     else
-      {:error, :not_started}
+      {:error, :not_started} -> {:error, :not_started}
+      {:error, _reason} -> {:error, :unsafe_folder}
     end
   rescue
     ErlangError -> {:error, :missing}

@@ -95,9 +95,28 @@ defmodule Joseph.Harness.OpenCode.CatalogueTest do
       File.chmod!(command, 0o755)
 
       assert Catalogue.models() == []
-      dir = Joseph.Harness.OpenCode.command_dir()
+      {:ok, dir} = Joseph.Harness.OpenCode.command_dir()
       assert File.read!(out) |> String.trim() |> Path.expand() == Path.expand(dir)
       assert File.stat!(dir).mode |> Bitwise.band(0o777) == 0o700
+    end
+
+    @tag capture_log: true
+    test "OpenCode is not run when its folder could be changed by others", %{command: command} do
+      out = Path.join(Path.dirname(command), "ran")
+      File.write!(command, "#!/bin/sh\ntouch #{out}\necho '{\"data\": []}'\n")
+      File.chmod!(command, 0o755)
+
+      open = Path.join(Path.dirname(command), "open")
+      File.mkdir_p!(open)
+      File.chmod!(open, 0o777)
+      paths = Application.fetch_env!(:joseph, :paths)
+      Application.put_env(:joseph, :paths, Keyword.put(paths, :runtime, Path.join(open, "rt")))
+      on_exit(fn -> Application.put_env(:joseph, :paths, paths) end)
+
+      assert {:error, reason} = Joseph.Harness.OpenCode.command_dir()
+      assert reason =~ "others can write to"
+      assert Catalogue.models() == []
+      refute File.exists?(out)
     end
   end
 end

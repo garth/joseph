@@ -369,19 +369,23 @@ defmodule Joseph.Harness.OpenCode do
   @doc """
   The folder the server runs OpenCode's own commands in (the model list,
   a transcript's export): `opencode` in the runtime location, which only
-  the server's user may open. OpenCode reads the configuration and
-  plugins of the folder it runs in, so a folder others can write to, such
-  as the temporary folder, would let them change what it answers or run
-  code as the server's user.
+  the server's user may open, as `{:ok, dir}`. OpenCode reads the
+  configuration and plugins of the folder it runs in, so a folder others
+  can change, such as one in the temporary folder that another user made
+  first, would let them change what it answers or run code as the
+  server's user. `Joseph.Paths.private_dir/1` checks the folder and those
+  above it, and when the check fails this gives `{:error, reason}`, logs
+  why, and OpenCode is not run.
   """
   def command_dir do
-    root = Paths.get(:runtime)
-    File.mkdir_p!(root)
-    _ = File.chmod(root, 0o700)
-    dir = Path.join(root, "opencode")
-    File.mkdir_p!(dir)
-    File.chmod!(dir, 0o700)
-    dir
+    case Paths.private_dir(Path.join(Paths.get(:runtime), "opencode")) do
+      {:ok, dir} ->
+        {:ok, dir}
+
+      {:error, reason} ->
+        Logger.error("OpenCode's commands are not run: #{reason}")
+        {:error, reason}
+    end
   end
 
   @doc "Whether workers are kept from force pushes (`:block_force_push`, on by default)."

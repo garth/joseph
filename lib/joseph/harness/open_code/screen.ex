@@ -15,9 +15,12 @@ defmodule Joseph.Harness.OpenCode.Screen do
   A dialog, such as "△ Permission required", is drawn in the composer's
   place, with no border below it. So a message is typed only when the
   border and the footer are there and the composer above them is empty.
-  Both are looked for only at the bottom of the screen, where OpenCode
-  draws them: text in the conversation above that looks like a border,
-  or says "Permission required", is not taken for either.
+  Both are looked for only in the rows where OpenCode draws them: the
+  bottom row of the screen is blank, and the status line (or a dialog's
+  last row) is the one above it. Each must be one unbroken block of rows
+  from there up. Text in the conversation that looks like a composer or
+  a dialog is drawn above them and is not taken for either, whatever
+  follows it.
 
   As with the other harnesses, anything not known to be safe is taken
   as unsafe. The screen is not a stable interface; this is what OpenCode
@@ -51,17 +54,16 @@ defmodule Joseph.Harness.OpenCode.Screen do
     lines = lines(screen)
 
     with nil <- composer(lines),
-         index when is_integer(index) <- permission(lines) do
+         {title, buttons} <- permission(lines) do
       about =
         lines
-        |> Enum.drop(index + 1)
+        |> Enum.slice((title + 1)..(buttons - 1)//1)
         |> Enum.map(&dialog_text/1)
-        |> Enum.take_while(&(not String.contains?(&1, "Allow once")))
         |> Enum.reject(&(&1 == ""))
         |> Enum.join(" ")
 
       title =
-        lines |> Enum.at(index) |> dialog_text() |> String.replace_prefix("△ ", "")
+        lines |> Enum.at(title) |> dialog_text() |> String.replace_prefix("△ ", "")
 
       message = if about == "", do: title, else: title <> ": " <> about
       %{kind: "approval_prompt", message: message}
@@ -73,69 +75,77 @@ defmodule Joseph.Harness.OpenCode.Screen do
   @doc "The screen without its colours and other control sequences."
   def plain(text), do: String.replace(text, @sequence, "")
 
+  # The screen's rows, top to bottom, as plain text. tmux ends each row
+  # with a newline, so the last one adds no row.
   defp lines(screen) do
     screen
     |> String.split("\n")
+    |> then(fn rows -> if List.last(rows) == "", do: List.delete_at(rows, -1), else: rows end)
     |> Enum.map(&(&1 |> plain() |> String.trim_trailing()))
   end
 
-  # The index of the title of a permission dialog at the bottom of the
-  # screen, or `nil`. The dialog's buttons ("Allow once") are its last
-  # row but one, the folder after them; the title is the last above them.
-  defp permission(lines) do
-    case bottom(lines, 2) do
-      {buttons, _line} ->
-        if dialog_text(Enum.at(lines, buttons)) =~ ~r/^Allow once\b/u do
-          lines
-          |> Enum.take(buttons)
-          |> Enum.with_index()
-          |> Enum.filter(fn {line, _} ->
-            bar?(line) and dialog_text(line) =~ ~r/^△ Permission required/u
-          end)
-          |> List.last()
-          |> case do
-            {_line, index} -> index
-            nil -> nil
-          end
-        end
-
-      nil ->
-        nil
+  # The index of the screen's last row that OpenCode draws on. OpenCode
+  # leaves the bottom row of the screen blank, and draws its composer or
+  # dialog straight above it. Only that one blank row is passed over:
+  # with more, what is at the bottom is not OpenCode's layout, and nothing
+  # there is taken for it. A conversation, however it ends, is drawn above
+  # the composer or the dialog, never in these rows.
+  defp last_drawn(lines) do
+    case Enum.reverse(lines) do
+      ["" | [row | _]] when row != "" -> length(lines) - 2
+      _ -> nil
     end
   end
 
-  # The line `from_end` lines up from the last one that is not blank, with
-  # its index, or `nil`.
-  defp bottom(lines, from_end) do
-    lines
-    |> Enum.with_index()
-    |> Enum.reject(fn {line, _} -> String.trim(line) == "" end)
-    |> Enum.reverse()
-    |> Enum.at(from_end - 1)
-    |> case do
-      {line, index} -> {index, line}
-      nil -> nil
+  # The indices of the title and the buttons of a permission dialog at the
+  # bottom of the screen, or `nil`. The dialog is one block of rows that
+  # begin with the bar: its last row holds the folder, the one above it
+  # the buttons ("Allow once"), and its title is the nearest row above
+  # them, inside the same block, that says "△ Permission required". A
+  # row without the bar ends the block, so a dialog's title in the
+  # conversation above is never reached.
+  defp permission(lines) do
+    with last when is_integer(last) and last >= 2 <- last_drawn(lines),
+         buttons = last - 1,
+         true <- bar?(Enum.at(lines, last)),
+         button_row = Enum.at(lines, buttons),
+         true <- bar?(button_row) and dialog_text(button_row) =~ ~r/^Allow once\b/u,
+         title when is_integer(title) <- title(lines, buttons - 1) do
+      {title, buttons}
+    else
+      _ -> nil
+    end
+  end
+
+  defp title(_lines, index) when index < 0, do: nil
+
+  defp title(lines, index) do
+    line = Enum.at(lines, index)
+
+    cond do
+      not bar?(line) -> nil
+      dialog_text(line) =~ ~r/^△ Permission required/u -> index
+      true -> title(lines, index - 1)
     end
   end
 
   # The text of each row of the composer above its footer, inside its
-  # border, or `nil` when the composer is not on the screen. The border is
-  # the last line but one that is not blank: only the status line is
-  # drawn below it.
+  # border, or `nil` when the composer is not on the screen. From the
+  # bottom of what OpenCode draws: the status line, the border, the footer
+  # with the agent and the model, and above it the composer's rows, every
+  # one beginning with the bar, up to the first row that does not.
   defp composer(lines) do
-    border =
-      case bottom(lines, 2) do
-        {index, line} -> if line =~ @border, do: {line, index}
-        nil -> nil
-      end
-
-    with {line, index} when index >= 2 <- border,
-         width = String.length(line),
-         footer = Enum.at(lines, index - 1),
+    with last when is_integer(last) and last >= 3 <- last_drawn(lines),
+         status = Enum.at(lines, last),
+         true <- not bar?(status) and not (status =~ @border),
+         border = Enum.at(lines, last - 1),
+         true <- border =~ @border,
+         width = String.length(border),
+         footer = Enum.at(lines, last - 2),
          true <- bar?(footer) and bar_text(footer) =~ ~r/ · /u do
       rows =
         lines
-        |> Enum.take(index - 1)
+        |> Enum.take(last - 2)
         |> Enum.reverse()
         |> Enum.take_while(&bar?/1)
         |> Enum.map(&inside(&1, width))

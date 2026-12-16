@@ -24,7 +24,7 @@ The words these guides use:
 - Claude Code, installed and logged in for the user the server runs as. Workers run as that user, with that user's tools, files and logins.
 - Optionally, OpenAI's Codex CLI, installed and logged in (`codex login`) for the same user. The server offers it as the harness `codex` when it finds `codex` on its `PATH`. See [Codex](harnesses.md#codex).
 - Optionally, GitHub Copilot CLI, installed and signed in for the same user (`copilot login`, or a `gh` sign-in, which Copilot uses). The server offers it as the harness `copilot` when it finds `copilot` on its `PATH`. See [GitHub Copilot](harnesses.md#github-copilot).
-- Optionally, OpenCode, installed for the same user and signed in to at least one model provider (`opencode auth login`). Any provider OpenCode supports will do. The server offers it as the harness `opencode` when it finds `opencode` on its `PATH`, signed in or not; without a provider it has only OpenCode's free models. See [OpenCode](harnesses.md#opencode).
+- Optionally, OpenCode, installed for the same user. The server offers it as the harness `opencode` when it finds `opencode` on its `PATH`. Signing in to a model provider (`opencode auth login`) is optional: any provider OpenCode supports will do, and without one OpenCode has only its own free models. See [OpenCode](harnesses.md#opencode).
 - A browser. Notifications also need the app to be reached over HTTPS, or from `localhost`.
 - For dictation, which is optional: a GPU with a Vulkan driver, or a CPU that can wait a few seconds longer. See [Dictation](dictation.md#hardware-requirements).
 

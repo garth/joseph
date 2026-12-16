@@ -251,14 +251,32 @@ defmodule Joseph.Harness.OpenCode.PluginTest do
       signal_retry: [50, 50, 50]
     }
 
+    events = [event("session.execution.started", %{}), event("session.step.started", %{})]
+    {[], calls} = run(dir, constants, %{events: events, questions: []})
+
+    assert ["signal ready " <> _, "signal turn_started " <> _] = calls
+  end
+
+  test "a turn whose first step is slow to come is signalled as started all the same",
+       %{dir: dir, cli: cli} do
+    constants = %{
+      cli: cli,
+      session: "ses_1",
+      role: "worker",
+      relay: false,
+      force_push_script: nil,
+      start_wait: 100
+    }
+
     events = [event("session.execution.started", %{})]
     {[], calls} = run(dir, constants, %{events: events, questions: []})
 
     assert ["signal ready " <> _, "signal turn_started " <> _] = calls
   end
 
-  test "a signal is given up after its last retry", %{dir: dir, cli: cli} do
-    File.write!(Path.join(dir, "fails"), "3")
+  test "a signal is tried until it goes through, however many tries that takes",
+       %{dir: dir, cli: cli} do
+    File.write!(Path.join(dir, "fails"), "6")
 
     constants = %{
       cli: cli,
@@ -266,13 +284,79 @@ defmodule Joseph.Harness.OpenCode.PluginTest do
       role: "worker",
       relay: false,
       force_push_script: nil,
-      signal_retry: [50, 50]
+      signal_retry: [20, 50]
     }
 
-    events = [event("session.execution.started", %{})]
+    events = [event("session.execution.started", %{}), event("session.execution.succeeded", %{})]
     {[], calls} = run(dir, constants, %{events: events, questions: []})
 
-    assert ["signal turn_started " <> _] = calls
+    assert ["signal ready " <> _, "signal turn_started " <> _, "signal turn_ended " <> _] = calls
+    assert File.read!(Path.join(dir, "fails")) |> String.trim() == "0"
+  end
+
+  test "a tool call waits for signals the server cannot take only for a while",
+       %{dir: dir, cli: cli} do
+    File.write!(Path.join(dir, "fails"), "1000")
+
+    constants = %{
+      cli: cli,
+      session: "ses_1",
+      role: "worker",
+      relay: false,
+      force_push_script: nil,
+      signal_retry: [50],
+      signal_settle: 200
+    }
+
+    questions = [%{"action" => "read", "resources" => ["/a"], "effect" => "allow"}]
+
+    {decided, calls} =
+      run(dir, constants, %{events: [event("session.step.started", %{})], questions: questions})
+
+    assert [%{"effect" => "allow"}] = decided
+    assert calls == ["decided read"]
+  end
+
+  test "a turn's start names the model of its first step, not the last turn's",
+       %{dir: dir, cli: cli} do
+    old = %{"id" => "old-model", "providerID" => "x"}
+    new = %{"id" => "new-model", "providerID" => "x", "variant" => "high"}
+
+    events = [
+      event("session.created", %{"model" => old}),
+      event("session.execution.started", %{}),
+      event("session.step.started", %{"model" => new}),
+      event("session.step.started", %{"model" => new}),
+      event("session.execution.succeeded", %{}),
+      event("session.execution.started", %{}),
+      event("session.execution.failed", %{"error" => %{"type" => "x", "message" => "No."}})
+    ]
+
+    constants = %{
+      cli: cli,
+      session: "ses_1",
+      role: "worker",
+      relay: false,
+      force_push_script: nil
+    }
+
+    {[], calls} = run(dir, constants, %{events: events, questions: []})
+
+    signals =
+      for "signal " <> rest <- calls do
+        [event, json] = String.split(rest, " ", parts: 2)
+        {event, Jason.decode!(json) |> Map.take(["model", "effort"])}
+      end
+
+    used = %{"model" => "x/new-model", "effort" => "high"}
+
+    assert signals == [
+             {"ready", %{}},
+             {"turn_started", used},
+             {"turn_ended", used},
+             {"turn_started", used},
+             {"turn_failed", used}
+           ]
   end
 
   test "a shell command is refused when the force-push check cannot run",
