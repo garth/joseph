@@ -13,7 +13,7 @@ defmodule Joseph.Workspaces.Icons do
 
   An icon comes in one of two ways:
 
-    * Found: `detect/3` looks in the project for its own favicon
+    * Found: `detect/4` looks in the project for its own favicon
       (`Joseph.Workspaces.IconFinder`). `backfill/0` does so for every
       project that has no row yet, a little after the server starts, and
       `detect_later/2` for a named workspace when it is made. A project
@@ -21,7 +21,7 @@ defmodule Joseph.Workspaces.Icons do
       the next start.
     * Chosen: Joseph's `set_workspace_icon` tool takes an image from a
       task's files area or one the user attached (`set/4`), or looks for
-      the favicon again (`detect/3` with `force: true`).
+      the favicon again (`detect/4` with `force: true`).
 
   `clear/2` takes an icon away and leaves a `cleared` row, so that a
   favicon is not put back at the next start. Every icon is checked by
