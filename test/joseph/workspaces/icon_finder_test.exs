@@ -119,4 +119,82 @@ defmodule Joseph.Workspaces.IconFinderTest do
 
     assert IconFinder.find(root) == :none
   end
+
+  test "a manifest with an odd purpose is read, not a crash", %{root: root} do
+    put(root, "static/manifest.json", ~s({"icons": [
+      {"src": "/a.png", "purpose": {"any": true}},
+      {"src": "/b.png", "purpose": ["any", "maskable"]},
+      {"src": "/c.png", "purpose": 7},
+      "not an icon",
+      {"src": 12}
+    ]}))
+
+    put(root, "static/a.png", png(64, 64))
+    put(root, "static/b.png", png(512, 512))
+    put(root, "static/c.png", png(32, 32))
+
+    assert {:ok, %{width: 64, origin: "static/a.png"}} = IconFinder.find(root)
+  end
+
+  test "a folder that is a link is not looked in, on the way or at the end", %{root: root} do
+    outside = root <> "-elsewhere"
+    on_exit(fn -> File.rm_rf!(outside) end)
+    put(outside, "pics/favicon.png", png(64, 64))
+    put(outside, "static/favicon.png", png(64, 64))
+
+    # `public` leads out of the project; `static/pics` sits under a real
+    # `static` but is itself a link.
+    File.ln_s!(outside, Path.join(root, "public"))
+    File.mkdir_p!(Path.join(root, "static"))
+    File.ln_s!(Path.join(outside, "pics"), Path.join(root, "static/pics"))
+
+    put(root, "static/manifest.json", ~s({"icons": [{"src": "/pics/favicon.png"}]}))
+    assert IconFinder.candidates(root) == []
+    assert IconFinder.find(root) == :none
+
+    # An address through a linked folder does not hide a real file in a
+    # later folder a site is served from.
+    put(root, "priv/static/pics/favicon.png", png(48, 48))
+    assert {:ok, %{origin: "priv/static/pics/favicon.png"}} = IconFinder.find(root)
+  end
+
+  test "addresses that name no file take no place among the candidates", %{root: root} do
+    refs = for i <- 1..100, do: ~s({"src": "/missing-#{i}.png"})
+    put(root, "static/manifest.json", ~s({"icons": [#{Enum.join(refs, ",")}]}))
+    put(root, "static/favicon.svg", @svg)
+
+    assert IconFinder.candidates(root) == [["static", "favicon.svg"]]
+    assert {:ok, %{origin: "static/favicon.svg"}} = IconFinder.find(root)
+  end
+
+  test "the work is bounded: 40 pictures, 8 pages or manifests, 16 icons from each",
+       %{root: root} do
+    for i <- 1..60, do: put(root, "public/favicon-#{i}.png", png(16, 16))
+    assert length(IconFinder.candidates(root)) == 40
+
+    File.rm_rf!(Path.join(root, "public"))
+
+    # A manifest in each of ten folders, each naming its own picture; only
+    # the first eight are read.
+    dirs =
+      ~w(public static priv/static assets assets/static app app/static app/public src src/assets)
+
+    for dir <- dirs do
+      slug = String.replace(dir, "/", "-")
+      put(root, "#{dir}/manifest.json", ~s({"icons": [{"src": "#{slug}.png"}]}))
+      put(root, "#{dir}/#{slug}.png", png(16, 16))
+    end
+
+    found = IconFinder.candidates(root) |> Enum.map(&List.last/1)
+    assert length(found) == 8
+    refute "src.png" in found
+    refute "src-assets.png" in found
+
+    # At most 16 icons are taken from one manifest.
+    File.rm_rf!(root)
+    refs = for i <- 1..30, do: ~s({"src": "i#{i}.png"})
+    put(root, "static/manifest.json", ~s({"icons": [#{Enum.join(refs, ",")}]}))
+    for i <- 1..30, do: put(root, "static/i#{i}.png", png(16, 16))
+    assert length(IconFinder.candidates(root)) == 16
+  end
 end

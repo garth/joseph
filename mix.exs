@@ -21,7 +21,7 @@ defmodule Joseph.MixProject do
   def application do
     [
       mod: {Joseph.Application, []},
-      extra_applications: [:logger, :runtime_tools, :os_mon]
+      extra_applications: [:logger, :runtime_tools, :os_mon, :xmerl]
     ]
   end
 
