@@ -18,7 +18,7 @@ Every decision is a `policy_decision` event.
 ### The agent, and what counts as an answer
 
 `Joseph.Coordinator`: Joseph's session.
-Its agent is launched with `--tools "" --strict-mcp-config` in Claude Code (read-only, with Codex's own tools off, in Codex, and with `--available-tools joseph` in Copilot), so it has the server's MCP tools and nothing else, and it talks to the user through `notify_user`.
+Its agent is launched with `--tools "" --strict-mcp-config` in Claude Code (read-only, with Codex's own tools off, in Codex, with `--available-tools joseph` in Copilot, and with permission rules that refuse every tool but the joseph ones, each named, in OpenCode), so it has the server's MCP tools and nothing else, and it talks to the user through `notify_user`.
 It is told so in its instructions and in an opening message from the server (`Joseph.Coordinator.opening/0`).
 When a turn still ends with nothing said to the user and no reaction to their message, the session server passes on the harness's `last_assistant_message` as a `user_notified` event with `source: "reply"`, only from the conversation in use.
 What counts as nothing said is `said_enough?/1`: since the input that began the turn (the latest `input_delivered` written when the agent took an input up, or an `input_sent` from the user typed in during the turn; `turn_start?/3`), a `user_notified`, or in a turn that began with a message from the user a `reacted_to_user`, exists.

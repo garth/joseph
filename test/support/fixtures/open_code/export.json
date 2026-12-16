@@ -1,0 +1,21 @@
+{
+  "info": {"id": "ses_abc", "model": {"id": "claude-haiku-5.5", "providerID": "github-copilot", "variant": "high"}},
+  "messages": [
+    {"id": "m1", "time": {"created": 1797433295701}, "type": "user", "text": "Fix the bug.", "files": [], "agents": []},
+    {"id": "m2", "time": {"created": 1797433295718}, "type": "assistant",
+     "content": [
+       {"type": "reasoning", "text": "Thinking it over."},
+       {"type": "text", "text": "Looking at it."},
+       {"type": "tool", "id": "c1", "name": "shell", "state": {"status": "completed", "input": {"command": "ls", "description": "List"}, "content": [{"type": "text", "text": "a\nb"}]}},
+       {"type": "tool", "id": "c2", "name": "edit", "state": {"status": "error", "input": {"path": "a"}, "error": {"type": "permission.rejected", "message": "Nobody allowed this."}}},
+       {"type": "tool", "id": "c3", "name": "read", "state": {"status": "running", "input": {"path": "b"}}}
+     ]},
+    {"id": "m3", "time": {"created": 1797433295758}, "type": "assistant", "content": [{"type": "text", "text": "Done."}]},
+    {"id": "m4", "time": {"created": 1797433295774}, "type": "idle", "outcome": "succeeded"},
+    {"id": "m5", "time": {"created": 1797433295800}, "type": "model-selected"},
+    {"id": "m6", "time": {"created": 1797433295900}, "type": "compaction", "status": "completed", "summary": "We fixed a bug."},
+    {"id": "m7", "time": {"created": 1797433296000}, "type": "user", "text": "Again."},
+    {"id": "m8", "time": {"created": 1797433296100}, "type": "idle", "outcome": "failed", "error": {"type": "provider.free-limit", "message": "Free usage limit reached."}},
+    "junk"
+  ]
+}

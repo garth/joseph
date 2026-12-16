@@ -96,6 +96,7 @@ The dialog (`permission/1`), the session log's `event_detail` and the push notif
 Known layouts: Bash and Codex's shell names (a command that is an argument list is joined; Claude's `timeout` is milliseconds), `apply_patch`, Edit (a line diff by `List.myers_difference/2`, long unchanged runs folded), MultiEdit, TodoWrite, and MCP names `mcp__<server>__<tool>`.
 Anything else goes through the generic layout: keys ordered by `@first`, values by shape, a string holding JSON (even encoded twice) read first, nested maps flattened as `A › b`, and only what lies deeper than three levels printed as JSON.
 Copilot's `tool_input` is `message`, optional `target` and optional `command`; its `tool_name` is a sentence (`title?`).
+OpenCode's `tool_name` is its permission action (such as `shell` or `edit`), and its `tool_input` is the tool's `metadata` with the resources put under a name the layouts know: `command` for `shell` (joined by lines), `url` for `webfetch`, `query` for `websearch`, `pattern` for `grep` and `glob`, and otherwise `path`, or `paths` for several.
 The real requests on the live server were all Bash, so other tools' shapes are Claude Code's documented inputs.
 `test/joseph_web/permission_view_test.exs` holds the shapes.
 Before and after pictures are not part of the repository.

@@ -26,6 +26,9 @@ defmodule Joseph.Harness.Fake do
   @doc "Makes `interject/2` answer `{:hold, reason}`, or stops that with `nil`."
   def hold(reason), do: put(:hold, reason)
 
+  @doc "Makes `send/2` answer `{:hold, reason}`, or stops that with `nil`."
+  def hold_send(reason), do: put(:hold_send, reason)
+
   @doc """
   Sets what `transcript/2` reads: a list of entries, as an adapter gives
   them to `Joseph.Transcript.add/2`, or `{:error, reason}`.
@@ -45,7 +48,11 @@ defmodule Joseph.Harness.Fake do
   def resume(session, input, _context), do: record(:resume, session, input)
 
   @impl true
-  def send(session, input), do: record(:send, session, input)
+  def send(session, input) do
+    with :ok <- record(:send, session, input) do
+      if reason = config()[:hold_send], do: {:hold, reason}, else: :ok
+    end
+  end
 
   @impl true
   def interject(session, input) do

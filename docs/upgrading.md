@@ -4,6 +4,16 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 16 December 2026: OpenCode
+
+This version adds OpenCode as a fourth harness, `opencode`.
+
+- Nothing to migrate. OpenCode is offered when the server finds `opencode` on its `PATH` as it starts, or when `services.joseph.opencode.package` is set (`pkgs.opencode`). Set `services.joseph.opencode.enable = false;` to leave it out. See [OpenCode](harnesses.md#opencode).
+- Before using it, sign in to at least one model provider as the user the server runs as, with `opencode auth login`. Any provider OpenCode supports will do. `opencode auth list` shows what it is signed in to.
+- Models are named `provider/model`, as OpenCode names them, and effort levels are the models' variants (see [Harness, model and effort](using.md#harness-model-and-effort)). The options `opencode.models`, `opencode.efforts`, `opencode.permissions` (`auto` by default, or `ask`) and `opencode.blockForcePush` are in [configuration.md](configuration.md).
+- The usage panel has no figures for OpenCode.
+- Press **Reset conversation** once the server is back, so that Joseph's instructions list the new harness and its models.
+
 ## 15 December 2026: workspace icons
 
 - A repository or a named workspace can have an icon, shown at the top left of its tasks' cards and pages and in the workspaces overlay. See [Workspace icons](using.md#workspace-icons).

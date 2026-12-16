@@ -667,7 +667,10 @@ defmodule Joseph.Sessions.Server do
           :ok ->
             {_session, state} = transact(state, &deliver!(&1, input))
             # More can follow it, in a harness that takes input mid-turn.
-            maybe_deliver(state)
+            maybe_deliver(%{state | held: nil})
+
+          {:hold, reason} ->
+            note_held(state, input, reason)
 
           {:workspace, reason} ->
             workspace_failed(state, reason)

@@ -1,0 +1,560 @@
+defmodule Joseph.Harness.OpenCode do
+  @moduledoc """
+  Runs OpenCode (`opencode`, opencode.ai) in tmux.
+
+  OpenCode is started in its terminal UI with `--standalone`, which runs
+  a private OpenCode server inside the UI's own process, so the session
+  gets its own environment (the token among it) and its own plugins and
+  MCP server, and never shares the background service a person may use.
+  Its sessions are still kept in OpenCode's usual database, so a person
+  can open one later with `opencode --session <id>`.
+
+  Nothing is written to the user's own OpenCode settings. Each launch
+  writes, in the session's runtime folder:
+
+    * a plugin, `plugin/index.js`, from `priv/opencode/plugin.js`. It
+      follows the session's events and runs `joseph signal` at turn
+      boundaries: `ready` when it is loaded, `turn_started` at
+      `session.execution.started`, `turn_ended` at `.succeeded` and
+      `.interrupted`, and `turn_failed` at `.failed`, each with the model
+      and variant the turn ran with and, at the end, the agent's last
+      text. Its permission hook (`evaluate`) refuses a force push and,
+      when asked to, passes OpenCode's permission questions to the server
+      (below)
+    * `instructions.md`, the instructions, which OpenCode adds to the
+      system prompt
+
+  The configuration goes in `OPENCODE_CONFIG_CONTENT` in the launcher's
+  environment, which OpenCode lays over the user's own: the joseph MCP
+  server (`joseph mcp`, which takes the session's token and socket from
+  the environment it inherits), the plugin, the instructions, the model
+  and the permission rules. The MCP server has `codemode` off, so its
+  tools are ordinary tools named `joseph_<tool>` and not scripts run
+  through OpenCode's `execute` tool ("Code Mode"), which is where 2.3
+  puts an MCP server's tools by default. The tool names in the
+  instructions and the permission rules depend on that. The environment is in the launcher script,
+  `launch.sh`, which only the owner may read, and never on tmux's command
+  line. The brief is on OpenCode's own command line (`--prompt`), as the
+  other harnesses have theirs, so anyone on the machine who may list its
+  processes can read it.
+
+  The adapter chooses the session ID: `ses_` and the Joseph session's
+  own ID, which OpenCode takes with `--session` both to create the
+  session and to resume it.
+
+  ## Permissions
+
+  Every agent is refused OpenCode's `question` tool, which asks whoever
+  sits at the terminal: nobody does. Workers run with the permissions in
+  `:permissions`:
+
+    * `"auto"` (the default): `--auto`, which allows whatever OpenCode's
+      rules do not refuse. OpenCode's own rules allow nearly everything,
+      so this is like Copilot's `allow-tools` without its path checks
+    * `"ask"`: OpenCode's own rules, and each question they raise is
+      passed to the server by the plugin's permission hook (`joseph
+      permission`), which waits for a person's answer in the web app. The
+      answer goes back to OpenCode from the hook, so nothing is typed on
+      the screen
+
+  Workers are refused a force push unless `:block_force_push` is
+  `false`, by the plugin's permission hook, which runs Copilot's script
+  (`Joseph.Harness.Copilot.force_push_script/0`) on each shell command,
+  and by git hooks (`Joseph.Harness.Copilot.git_hook_script/0`) that the
+  worker's git uses through `GIT_CONFIG_*` in its environment. As with
+  Copilot, neither is a boundary.
+
+  Joseph's own agent (the role `:coordinator`) gets rules that refuse
+  every tool but the joseph MCP server's, which takes the rest out of its
+  tool list (all but `skill`, checked by hand with OpenCode 2.3.0, whose
+  every call the same rules refuse), and the plugin refuses anything else
+  it is asked about. The joseph tools are named one by one
+  (`tool_names/1`), in the rules and in the plugin, for every role: a
+  pattern such as `joseph_*` would also let through a tool of the user's
+  whose name begins the same way. Joseph's agent is launched with
+  `OPENCODE_DISABLE_CLAUDE_CODE`, so that it reads no `CLAUDE.md` or
+  Claude Code skills.
+
+  ## Models
+
+  A model is named as OpenCode names it, `<provider>/<model>`, such as
+  `anthropic/claude-sonnet-4-5`, and an effort is one of the model's
+  variants, such as `high`. The list comes from OpenCode
+  (`Joseph.Harness.OpenCode.Catalogue`): the models of the providers it
+  is signed in to. An effort without a model is not passed on, as
+  OpenCode only takes a variant with its model.
+
+  Configuration, under `config :joseph, Joseph.Harness.OpenCode`:
+
+    * `:command` is the OpenCode command (default `opencode`)
+    * `:models` and `:efforts` are the models and effort levels a session
+      may ask for, in place of OpenCode's own list
+    * `:permissions` is how workers run (above); a value that is neither
+      `"auto"` nor `"ask"` is taken as `"ask"`
+    * `:block_force_push`, set to `false`, lets workers force push
+    * `:args` are extra arguments added to every launch
+  """
+
+  @behaviour Joseph.Harness
+
+  import Kernel, except: [send: 2]
+
+  alias Joseph.Harness
+  alias Joseph.Harness.Copilot
+  alias Joseph.Harness.OpenCode.{Catalogue, Screen, Transcript}
+  alias Joseph.Harness.Tmux
+  alias Joseph.Paths
+
+  require Logger
+
+  @permissions ~w(auto ask)
+
+  # How many lines from the end of the screen go into a report.
+  @screen_lines 40
+
+  # How many times a draft left in the composer is cleared before a
+  # message is typed over it.
+  @clear_tries 3
+
+  @external_resource Path.expand("../../../priv/opencode/plugin.js", __DIR__)
+  @plugin File.read!(Path.expand("../../../priv/opencode/plugin.js", __DIR__))
+
+  @worker_opening """
+  Nobody reads this terminal: not the user and not Joseph. A reply you write here is seen \
+  by nobody. What you find or do reaches someone only through a call to a joseph tool. In \
+  this terminal the joseph tools are named joseph_complete_task, joseph_request_input, \
+  joseph_fail_task and joseph_report_progress, and every turn of yours must end with one of \
+  the first three.
+  """
+
+  @worker_closing """
+  Before a turn of yours ends, check that you called joseph_complete_task, \
+  joseph_request_input or joseph_fail_task in it, and if you did not, call one now: a reply \
+  left in the terminal is never seen. In complete_task, put the result itself in outcome, not \
+  an account of the work.
+  """
+
+  @brief_footer """
+  ---
+  From the Joseph server: nobody reads this terminal. End your turn by calling \
+  joseph_complete_task with the result itself (the answer, figures, findings, links) in \
+  outcome. If you need an answer first, call joseph_request_input; if you cannot finish, call \
+  joseph_fail_task.\
+  """
+
+  @impl true
+  def worker_instructions(_session, instructions) do
+    @worker_opening <> "\n" <> instructions <> "\n" <> @worker_closing
+  end
+
+  @doc "The brief as an OpenCode worker gets it, with the reporting rule after it."
+  def brief(nil), do: nil
+  def brief(brief), do: String.trim_trailing(brief) <> "\n\n" <> @brief_footer
+
+  @doc "OpenCode's ID for the session: `ses_` and the Joseph session's ID."
+  def native_id(%{id: id}) when is_binary(id), do: "ses_" <> id
+
+  @impl true
+  def start(session, brief, context) do
+    native_id = native_id(session)
+    brief = if context[:role] == :worker, do: brief(brief), else: brief
+
+    with :ok <- launch(session, native_id, brief, context) do
+      {:ok, native_id}
+    end
+  end
+
+  @impl true
+  def resume(%{native_session_id: "ses_" <> _ = native_id} = session, input, context) do
+    if native_id == native_id(session),
+      do: launch(session, native_id, input, context),
+      else: {:error, :no_native_session_id}
+  end
+
+  def resume(_session, _input, _context), do: {:error, :no_native_session_id}
+
+  # A message goes into an empty composer. OpenCode can put the text of a
+  # turn that failed back in it, which would be sent at the head of the
+  # next message, so a draft is cleared first. While a dialog is on the
+  # screen, or the screen cannot be read, nothing is typed: Enter would
+  # answer the dialog. The message is held, and the server tries again.
+  @impl true
+  def send(session, input) do
+    case clear_draft(session, @clear_tries) do
+      :ok -> Tmux.submit(session, input, Paths.session_dir(:runtime, session.id))
+      hold -> hold
+    end
+  end
+
+  defp clear_draft(session, tries) do
+    case Tmux.capture(session, escapes: true) do
+      {:ok, screen} ->
+        case Screen.state(screen) do
+          :draft when tries > 0 ->
+            Tmux.send_key(session, "C-u")
+            Process.sleep(100)
+            clear_draft(session, tries - 1)
+
+          :dialog ->
+            {:hold, :dialog}
+
+          _prompt_or_draft ->
+            :ok
+        end
+
+      {:error, _reason} ->
+        {:hold, :unreadable}
+    end
+  end
+
+  # OpenCode takes a message typed while it works and gives it to the
+  # agent in the same turn. It is typed only when the composer is on the
+  # screen and empty: in a dialog, Enter would answer it, and a draft may
+  # be a person's.
+  @impl true
+  def interject(session, input) do
+    case Tmux.capture(session, escapes: true) do
+      {:ok, screen} ->
+        case Screen.state(screen) do
+          :prompt -> Tmux.submit(session, input, Paths.session_dir(:runtime, session.id))
+          other -> {:hold, other}
+        end
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @impl true
+  def interrupt(session), do: Tmux.send_key(session, "Escape")
+
+  @impl true
+  def stop(session), do: Tmux.stop(session)
+
+  @impl true
+  def status(session), do: Tmux.status(session)
+
+  @impl true
+  def capabilities,
+    do: %{mcp: true, resume: true, structured_output: false, mid_turn_input: true}
+
+  @impl true
+  def transcript(session, opts), do: Transcript.read(session, opts)
+
+  @impl true
+  def screen(session) do
+    case Tmux.capture(session, escapes: true) do
+      {:ok, screen} ->
+        text =
+          screen
+          |> Screen.plain()
+          |> String.split("\n")
+          |> Enum.map(&String.trim_trailing/1)
+          |> Enum.join("\n")
+          |> String.trim("\n")
+
+        {:ok, %{text: text, state: Atom.to_string(Screen.state(screen))}}
+
+      {:error, _reason} ->
+        {:error, :gone}
+    end
+  end
+
+  @impl true
+  def screen_waiting(session) do
+    case Tmux.capture(session, escapes: true) do
+      {:ok, screen} -> Screen.waiting(screen)
+      {:error, _reason} -> nil
+    end
+  end
+
+  @impl true
+  def screen_tail(session) do
+    case Tmux.capture(session) do
+      {:ok, screen} ->
+        screen
+        |> String.split("\n")
+        |> Enum.map(&String.trim_trailing/1)
+        |> Enum.reject(&(String.trim(&1) == ""))
+        |> Enum.take(-@screen_lines)
+        |> Enum.join("\n")
+
+      _ ->
+        nil
+    end
+  end
+
+  # OpenCode animates its status line for as long as a turn runs.
+  @impl true
+  def last_output(session), do: Tmux.last_output(session)
+
+  @impl true
+  def options do
+    config = Application.get_env(:joseph, __MODULE__, [])
+    models = Keyword.get(config, :models)
+    efforts = Keyword.get(config, :efforts)
+
+    catalogue =
+      if filled?(models) and filled?(efforts), do: [], else: Catalogue.models()
+
+    %{
+      models: if(filled?(models), do: named(models), else: Enum.map(catalogue, & &1.id)),
+      efforts: if(filled?(efforts), do: efforts, else: Catalogue.efforts(catalogue))
+    }
+  end
+
+  # A configured model OpenCode could not be given, one not named
+  # `provider/model`, is left out, so that a session asking for it is
+  # refused rather than run with OpenCode's default model.
+  defp named(models) do
+    {named, unnamed} = Enum.split_with(models, &(split_model(&1) != nil))
+
+    if unnamed != [] do
+      Logger.warning(
+        "OpenCode's models must be named provider/model; left out: #{Enum.join(unnamed, ", ")}"
+      )
+    end
+
+    named
+  end
+
+  defp filled?(list), do: is_list(list) and list != []
+
+  # The plugin sends the model and variant each turn ran with. A model run
+  # with no variant is said to have the variant "default", which is no
+  # effort level.
+  @impl true
+  def in_use(_session, %{} = data) do
+    %{model: data["model"], effort: data["effort"]}
+    |> Enum.filter(fn {_key, value} -> is_binary(value) and Harness.setting(value) != nil end)
+    |> Map.new()
+  end
+
+  @impl true
+  def turn_failure(_session, %{} = data) do
+    %{error: string(data["error"]), message: string(data["message"])}
+  end
+
+  defp string(value) when is_binary(value), do: value
+  defp string(_value), do: nil
+
+  # The plugin sends the ID the adapter chose, and only that one counts.
+  @impl true
+  def native_session_id(session, _data), do: native_id(session)
+
+  @doc """
+  How workers run: one of #{Enum.join(@permissions, ", ")}. Unset, it is
+  `"auto"`. A value that is neither is taken as `"ask"`, the safer of the
+  two, so that a mistyped setting never runs workers with fewer checks
+  than were asked for, and a warning is logged.
+  """
+  def permissions(config \\ Application.get_env(:joseph, __MODULE__, [])) do
+    case Keyword.get(config, :permissions) do
+      nil ->
+        "auto"
+
+      value when value in @permissions ->
+        value
+
+      value ->
+        Logger.warning(
+          "OpenCode's permissions setting #{inspect(value)} is not one of " <>
+            "#{Enum.join(@permissions, ", ")}; workers run with \"ask\""
+        )
+
+        "ask"
+    end
+  end
+
+  @doc """
+  The folder the server runs OpenCode's own commands in (the model list,
+  a transcript's export): `opencode` in the runtime location, which only
+  the server's user may open, as `{:ok, dir}`. OpenCode reads the
+  configuration and plugins of the folder it runs in, so a folder others
+  can change, such as one in the temporary folder that another user made
+  first, would let them change what it answers or run code as the
+  server's user. `Joseph.Paths.private_dir/1` checks the folder and those
+  above it, and when the check fails this gives `{:error, reason}`, logs
+  why, and OpenCode is not run.
+  """
+  def command_dir do
+    case Paths.private_dir(Path.join(Paths.get(:runtime), "opencode")) do
+      {:ok, dir} ->
+        {:ok, dir}
+
+      {:error, reason} ->
+        Logger.error("OpenCode's commands are not run: #{reason}")
+        {:error, reason}
+    end
+  end
+
+  @doc "Whether workers are kept from force pushes (`:block_force_push`, on by default)."
+  def block_force_push?(config \\ Application.get_env(:joseph, __MODULE__, [])) do
+    Keyword.get(config, :block_force_push, true) != false
+  end
+
+  ## Launch
+
+  defp launch(session, native_id, prompt, context) do
+    config = Application.get_env(:joseph, __MODULE__, [])
+    command = Keyword.get(config, :command, "opencode")
+    role = context[:role]
+    worker? = role != :coordinator
+
+    force_push? = worker? and block_force_push?(config)
+    force_push_script = if force_push?, do: write_force_push_script(context)
+    plugin_dir = write_plugin(context, session, role, config, force_push_script)
+    instructions = write_instructions(context)
+
+    argv =
+      [command, "--standalone", "--session", native_id] ++
+        if(worker? and permissions(config) == "auto", do: ["--auto"], else: []) ++
+        Keyword.get(config, :args, []) ++
+        if(prompt, do: ["--prompt", prompt], else: [])
+
+    settings = settings(session, context, plugin_dir, instructions)
+
+    env =
+      context.env
+      |> Map.put("OPENCODE_CONFIG_CONTENT", Jason.encode!(settings))
+      |> then(&if(worker?, do: &1, else: Map.put(&1, "OPENCODE_DISABLE_CLAUDE_CODE", "1")))
+      |> then(fn env ->
+        if force_push?,
+          do: Map.merge(env, Copilot.git_hooks_env(write_git_hooks(context))),
+          else: env
+      end)
+
+    Tmux.start(session, Tmux.launcher(context.runtime_dir, argv, env), context.cwd)
+  end
+
+  @doc """
+  The configuration a launch lays over the user's own, as a map: the
+  joseph MCP server, the plugin, the instructions, the model and variant,
+  and the permission rules for the role.
+  """
+  def settings(session, context, plugin_dir, instructions) do
+    %{
+      "mcp" => %{
+        "servers" => %{
+          "joseph" => %{
+            "type" => "local",
+            "command" => [context.cli, "mcp"],
+            "pool" => false,
+            "codemode" => false
+          }
+        }
+      },
+      "plugins" => [plugin_dir],
+      "instructions" => [instructions],
+      "permissions" => rules(context[:role]),
+      "share" => "disabled",
+      "update" => "disable"
+    }
+    |> put_model(Map.get(session, :model), Map.get(session, :effort))
+  end
+
+  defp put_model(settings, model, effort) do
+    case split_model(model) do
+      {provider, id} ->
+        selected = %{"providerID" => provider, "model" => id}
+        selected = if is_binary(effort), do: Map.put(selected, "variant", effort), else: selected
+        Map.put(settings, "model", selected)
+
+      nil ->
+        settings
+    end
+  end
+
+  @doc "A model name split into OpenCode's provider and model, or `nil`."
+  def split_model(model) when is_binary(model) do
+    case String.split(model, "/", parts: 2) do
+      [provider, id] when provider != "" and id != "" -> {provider, id}
+      _ -> nil
+    end
+  end
+
+  def split_model(_model), do: nil
+
+  # OpenCode applies the last rule that matches. Joseph's agent has the
+  # joseph tools and nothing else; nobody answers a question at the
+  # terminal. The joseph tools are named one by one: a pattern such as
+  # `joseph_*` would also match a tool of another MCP server or plugin of
+  # the user's whose name begins the same way.
+  defp rules(role) do
+    allowed =
+      for name <- tool_names(role),
+          do: %{"action" => name, "resource" => "*", "effect" => "allow"}
+
+    case role do
+      :coordinator ->
+        [%{"action" => "*", "resource" => "*", "effect" => "deny"} | allowed]
+
+      _worker ->
+        allowed ++ [%{"action" => "question", "resource" => "*", "effect" => "deny"}]
+    end
+  end
+
+  @doc "The names OpenCode gives the joseph tools `role` may be given: `joseph_<tool>`."
+  def tool_names(role),
+    do: for(name <- Joseph.MCP.Tools.names(role || :worker), do: "joseph_" <> name)
+
+  defp write_plugin(context, session, role, config, force_push_script) do
+    dir = Path.join(context.runtime_dir, "plugin")
+    File.mkdir_p!(dir)
+
+    constants = %{
+      cli: context.cli,
+      session: native_id(session),
+      role: Atom.to_string(role || :worker),
+      relay: role != :coordinator and permissions(config) == "ask",
+      force_push_script: force_push_script,
+      tools: tool_names(role)
+    }
+
+    path = Path.join(dir, "index.js")
+    File.write!(path, plugin_source(constants))
+    File.chmod!(path, 0o600)
+    dir
+  end
+
+  @doc "The plugin's source, with `constants` filled in."
+  def plugin_source(constants) do
+    String.replace(@plugin, "__JOSEPH__", Jason.encode!(constants), global: false)
+  end
+
+  defp write_instructions(context) do
+    path = Path.join(context.runtime_dir, "instructions.md")
+    File.write!(path, context.instructions)
+    File.chmod!(path, 0o600)
+    path
+  end
+
+  defp write_force_push_script(context) do
+    path = Path.join(context.runtime_dir, "force-push.sh")
+    File.write!(path, Copilot.force_push_script())
+    File.chmod!(path, 0o600)
+    path
+  end
+
+  # The hooks git looks for in a working tree, as Copilot's workers have
+  # them (`Joseph.Harness.Copilot.git_hook_script/0`).
+  @git_hooks ~w(applypatch-msg pre-applypatch post-applypatch pre-commit pre-merge-commit
+                prepare-commit-msg commit-msg post-commit pre-rebase post-checkout post-merge
+                pre-push reference-transaction pre-auto-gc post-rewrite sendemail-validate
+                post-index-change p4-changelist p4-prepare-changelist p4-post-changelist
+                p4-pre-submit)
+
+  defp write_git_hooks(context) do
+    dir = Path.join(context.runtime_dir, "git-hooks")
+    File.mkdir_p!(dir)
+    script = Copilot.git_hook_script()
+
+    for name <- @git_hooks do
+      path = Path.join(dir, name)
+      File.write!(path, script)
+      File.chmod!(path, 0o700)
+    end
+
+    dir
+  end
+end

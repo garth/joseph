@@ -65,8 +65,15 @@ defmodule Joseph.Harness do
   """
   @callback resume(Session.t(), input :: String.t() | nil, context()) :: :ok | {:error, term()}
 
-  @doc "Delivers the next queued message to a live agent that is waiting for one."
-  @callback send(Session.t(), input :: String.t()) :: :ok | {:error, term()}
+  @doc """
+  Delivers the next queued message to a live agent that is waiting for one.
+
+  `{:hold, reason}` means, as for `c:interject/2`, that the agent cannot
+  take it at this moment: nothing was given to it, the message stays
+  queued and the server tries again.
+  """
+  @callback send(Session.t(), input :: String.t()) ::
+              :ok | {:hold, reason :: atom()} | {:error, term()}
 
   @doc """
   Gives a message to an agent that is in the middle of a turn, to be read

@@ -82,8 +82,8 @@ defmodule Joseph.MCP.Tools do
             type: "string",
             description:
               "Harness to run the worker in: one of those this tool's description lists, " <>
-                "such as claude-code, codex or copilot. Each takes its own models and effort " <>
-                "levels."
+                "such as claude-code, codex, copilot or opencode. Each takes its own models and " <>
+                "effort levels."
           },
           model: %{
             type: "string",
@@ -768,6 +768,12 @@ defmodule Joseph.MCP.Tools do
            MemoryTools.definitions() ++
            Joseph.MCP.WidgetTools.definitions() ++
            Joseph.MCP.WorkspaceIconTools.definitions()
+
+  @doc """
+  The names of every tool `role` may be given, whether or not a tool that
+  can be switched off (such as `memory`) is on.
+  """
+  def names(role), do: for(tool <- @tools, role in tool.roles, do: tool.name)
 
   @doc "The tool definitions `caller` may use, in the shape `tools/list` returns."
   def list(%Session{} = caller) do

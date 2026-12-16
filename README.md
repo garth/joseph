@@ -1,6 +1,6 @@
 # Joseph
 
-Joseph is a self-hosted system with one agent you talk to, which is called Joseph too. Joseph delegates all real work to separate worker sessions, tracks them, and reports back with summaries. The design is agent-agnostic: any MCP-capable agent can be Joseph, and any supported harness can run a worker. Three harnesses are built: Claude Code, OpenAI's Codex CLI and GitHub Copilot CLI.
+Joseph is a self-hosted system with one agent you talk to, which is called Joseph too. Joseph delegates all real work to separate worker sessions, tracks them, and reports back with summaries. The design is agent-agnostic: any MCP-capable agent can be Joseph, and any supported harness can run a worker. Four harnesses are built: Claude Code, OpenAI's Codex CLI, GitHub Copilot CLI and OpenCode.
 
 [docs/setup.md](docs/setup.md) covers installing and running it, [docs/using.md](docs/using.md) what you do in the web app, and [docs/configuration.md](docs/configuration.md) its settings. The full design is in [docs/design-spec.md](docs/design-spec.md), and [docs/README.md](docs/README.md) lists every document.
 
@@ -51,7 +51,7 @@ The screenshots below come from a development server filled with made-up demo da
 
 - You talk to Joseph, and Joseph starts a task for each piece of work, follows it and reports back. It can answer with an emoji, offer answers to tap, and take a reply to one particular message. Messages and tasks are filed and coloured by topic, and the conversation can be filtered by topic or by task ([using.md](docs/using.md#tell-joseph-what-to-do)).
 - The task list is grouped by status and can be searched. Each task has a page with its live terminal, shared by every browser that has it open, its log and its files, and its card carries progress notes, the time it has run and a link to its pull request. Archived tasks keep their files for a number of days you choose.
-- Claude Code, OpenAI's Codex CLI and GitHub Copilot CLI run tasks, and any of them can be Joseph. You choose the harness, model and effort for one task in conversation, as defaults in the settings, or as rules in `AGENTS.md`. A panel in the header shows how much of each plan's allowance is used ([harnesses.md](docs/harnesses.md)).
+- Claude Code, OpenAI's Codex CLI, GitHub Copilot CLI and OpenCode run tasks, and any of them can be Joseph. OpenCode runs the models of whichever providers it is signed in to. You choose the harness, model and effort for one task in conversation, as defaults in the settings, or as rules in `AGENTS.md`. A panel in the header shows how much of each plan's allowance is used ([harnesses.md](docs/harnesses.md)).
 - `AGENTS.md` says how work is delegated: the server enforces its front matter in code, and its text guides Joseph ([configuration.md](docs/configuration.md#delegation-policy-agentsmd)).
 - In a repository, a task works in a git worktree on a branch of its own and ends with a pull request. In a repository you set to `direct` it works on the default branch in the listed checkout itself, which the server checks and fast-forwards first. The server does not complete a task whose work is not committed and pushed ([configuration.md](docs/configuration.md#work-on-a-repository)).
 - You attach files to a message, and a task puts out what you should open: pictures show in the conversation, and a Markdown document opens in a reader. What a task hands in is kept in an artefact store.
@@ -84,7 +84,7 @@ Elixir/OTP and Phoenix: one GenServer per session, Phoenix.PubSub for fan-out, E
 
 ## Development
 
-Requirements: Elixir 1.15 or later with Erlang/OTP, SQLite, tmux and git. Running real workers also needs Claude Code, logged in, or Codex for tasks in the `codex` harness, or GitHub Copilot CLI, signed in, for tasks in the `copilot` harness.
+Requirements: Elixir 1.15 or later with Erlang/OTP, SQLite, tmux and git. Running real workers also needs Claude Code, logged in, or Codex for tasks in the `codex` harness, or GitHub Copilot CLI, signed in, for tasks in the `copilot` harness, or OpenCode, signed in to a model provider with `opencode auth login`, for tasks in the `opencode` harness.
 
 ```sh
 mix setup          # fetch deps, create and migrate the database, build assets
@@ -95,7 +95,7 @@ mix precommit      # compile with warnings as errors, unlock unused deps, format
 nix build .#joseph # build the release with Nix
 ```
 
-The development database is `joseph_dev.db` in the project root and is ignored by git. `mix phx.server` starts Joseph's agent, which is a real Claude Code session unless the settings or the policy choose Codex or Copilot; `JOSEPH_COORDINATOR=0` turns that off. After changing dependencies, update the `hash` in `nix/package.nix`.
+The development database is `joseph_dev.db` in the project root and is ignored by git. `mix phx.server` starts Joseph's agent, which is a real Claude Code session unless the settings or the policy choose Codex, Copilot or OpenCode; `JOSEPH_COORDINATOR=0` turns that off. After changing dependencies, update the `hash` in `nix/package.nix`.
 
 ## Licence and contributions
 

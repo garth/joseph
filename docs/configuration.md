@@ -39,6 +39,11 @@ The options of `services.joseph`. [Install on NixOS](setup.md#install-on-nixos) 
 | `copilot.models`, `copilot.efforts` | `[ ]` | The models and effort levels a Copilot session may ask for. Empty, they are the ones Copilot lists for the account it is signed in with. |
 | `copilot.permissions` | `allow-tools` | How Copilot workers run: `allow-tools` (every tool and address without asking, files outside the task's folders asked about), `allow-all` (nothing asked) or `ask` (Copilot's own rules, which ask before most edits and commands). |
 | `copilot.blockForcePush` | `true` | Refuse Copilot workers a force push in every mode: `git push` with `--force`, `-f`, `--force-with-lease`, `--force-if-includes`, a `+` refspec or `--no-verify`, and, through git hooks of the server's, any push that would not fast-forward a remote branch, would change a remote tag or other ref that is not a branch, or would delete one. |
+| `opencode.enable` | `true` | Offer OpenCode as the harness `opencode` when it is found. `false` never offers it. See [OpenCode](harnesses.md#opencode). |
+| `opencode.package` | `null` | The OpenCode package (`pkgs.opencode`), added to the `PATH` and run as the harness's command. Unset, `opencode` is looked for on the `PATH`. |
+| `opencode.models`, `opencode.efforts` | `[ ]` | The models and effort levels an OpenCode session may ask for: models named `provider/model` as OpenCode names them, and efforts that are the models' variants. Empty, they are the ones OpenCode lists for the providers it is signed in to. |
+| `opencode.permissions` | `auto` | How OpenCode workers run: `auto` (OpenCode's `--auto`, which allows whatever OpenCode's own rules do not refuse; no sandbox) or `ask` (OpenCode's own rules, with each question sent to the web app as a permission request). |
+| `opencode.blockForcePush` | `true` | Refuse OpenCode workers a force push in either mode, with the same checks as `copilot.blockForcePush` except Copilot's `--deny-tool` rules. |
 | `dictation.enable` | `false` | Speech to text in the message box. It and the other `dictation` options are in [Dictation](dictation.md#turning-it-on). |
 | `editor.enable` | `false` | VS Code in the browser for the workspaces, as `joseph-editor.service`. See [The editor](setup.md#running-the-editor). |
 | `editor.package` | `pkgs.openvscode-server` | The openvscode-server package, from the host's nixpkgs. |
@@ -112,6 +117,11 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_COPILOT_MODELS`, `JOSEPH_COPILOT_EFFORTS` | The models and effort levels a Copilot session may ask for, separated by commas. Without them, those Copilot lists for the account. |
 | `JOSEPH_COPILOT_PERMISSIONS` | How Copilot workers run: `allow-tools` (the default), `allow-all` or `ask`. See [GitHub Copilot](harnesses.md#github-copilot). |
 | `JOSEPH_COPILOT_BLOCK_FORCE_PUSH` | `0` or `false` lets Copilot workers force push. Refused by default. |
+| `JOSEPH_OPENCODE` | `0` or `false` never offers OpenCode as a harness. Otherwise it is offered when `opencode` is on the `PATH` or `JOSEPH_OPENCODE_COMMAND` names it. |
+| `JOSEPH_OPENCODE_COMMAND` | The OpenCode command. |
+| `JOSEPH_OPENCODE_MODELS`, `JOSEPH_OPENCODE_EFFORTS` | The models (`provider/model`) and effort levels (variants) an OpenCode session may ask for, separated by commas. Without them, those OpenCode lists for the providers it is signed in to. |
+| `JOSEPH_OPENCODE_PERMISSIONS` | How OpenCode workers run: `auto` (the default) or `ask`. Any other value is taken as `ask`, and a warning is logged. See [OpenCode](harnesses.md#opencode). |
+| `JOSEPH_OPENCODE_BLOCK_FORCE_PUSH` | `0` or `false` lets OpenCode workers force push. Refused by default. |
 
 Without the module, a location left unset is in a folder named `joseph` (`joseph-dev` when the server runs from a checkout). The scratch areas, worktrees, files, uploads and vault are `scratch`, `workspaces`, `files`, `uploads` and `vault` in that folder under `$XDG_DATA_HOME` (`~/.local/share` when unset). The config folder is that folder under `$XDG_CONFIG_HOME` (`~/.config`). The runtime files (`sessions`) and the socket (`mcp.sock`) are in that folder under `$XDG_RUNTIME_DIR`, or under the system's temporary directory when that is unset.
 
@@ -155,7 +165,7 @@ Joseph's policy is `AGENTS.md` in the config folder (`paths.config`, or `JOSEPH_
 ```markdown
 ---
 delegation:
-  default_harness: claude-code # or codex or copilot, where installed
+  default_harness: claude-code # or codex, copilot or opencode, where installed
   default_model: sonnet    # left out, the harness chooses
   default_effort: medium   # left out, the harness chooses
   reuse: per-workspace     # new | per-workspace | per-topic
@@ -193,7 +203,7 @@ Some habits are built into Joseph's own instructions, so a fresh install and an 
 | `reuse: per-workspace` | A repository and branch, or a named workspace, has one session at a time. More work for it goes to the session already there. |
 | `reuse: new` | Every request is its own session. A second one for the same branch waits for the first. |
 | `reuse: per-topic` | Enforced as `per-workspace`. Matching by subject is left to Joseph. |
-| `when_busy: queue` | Work for a session that is in the middle of a turn is sent to it as a message. Claude Code, Codex and Copilot read it during the turn; the session cannot complete without having been shown it. |
+| `when_busy: queue` | Work for a session that is in the middle of a turn is sent to it as a message. Claude Code, Codex, Copilot and OpenCode read it during the turn; the session cannot complete without having been shown it. |
 | `when_busy: new-session` | A second session is made, and waits until the first has finished with the workspace. |
 | `when_busy: ask` | Nothing is done and Joseph asks you. |
 | `max_concurrent` | How many tasks may be in a turn at once. `0` means no limit. Tasks over the limit wait and start by themselves. |
