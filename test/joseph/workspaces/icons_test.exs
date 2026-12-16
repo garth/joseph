@@ -232,4 +232,187 @@ defmodule Joseph.Workspaces.IconsTest do
     assert Icons.get("repo", "app") == nil
     assert Icons.versions() == %{}
   end
+
+  describe "a look for a favicon that a change overtakes" do
+    test "never puts a favicon over an icon chosen meanwhile", %{app: app} do
+      choose = fn -> {:ok, _} = Icons.set("repo", "app", png(24, 24), "test") end
+
+      assert {:ok, :kept} = Icons.detect("repo", "app", app, after_find: choose)
+      assert %Icon{source: "chosen", type: "image/png"} = Icons.get("repo", "app")
+
+      # Nor does a forced look that began before the choice.
+      choose_again = fn -> {:ok, _} = Icons.set("repo", "app", png(30, 30), "test") end
+
+      assert {:ok, :kept} =
+               Icons.detect("repo", "app", app, force: true, after_find: choose_again)
+
+      assert %Icon{source: "chosen", width: 30} = Icons.get("repo", "app")
+    end
+
+    test "never puts a favicon back over a clear made meanwhile", %{app: app} do
+      clear = fn -> {:ok, _} = Icons.clear("repo", "app") end
+
+      assert {:ok, :kept} = Icons.detect("repo", "app", app, after_find: clear)
+      assert %Icon{source: "cleared"} = Icons.row("repo", "app")
+
+      {:ok, _} = Icons.detect("repo", "app", app, force: true)
+      assert {:ok, :kept} = Icons.detect("repo", "app", app, force: true, after_find: clear)
+      assert Icons.get("repo", "app") == nil
+    end
+
+    test "writes and broadcasts when nothing changed meanwhile", %{app: app} do
+      Icons.subscribe()
+      assert {:ok, %Icon{source: "detected"}} = Icons.detect("repo", "app", app)
+      assert_received {:workspace_icon, "repo", "app"}
+
+      {:ok, _} = Icons.set("repo", "app", png(24, 24), "test")
+      assert_received {:workspace_icon, "repo", "app"}
+
+      assert {:ok, %Icon{source: "detected"}} = Icons.detect("repo", "app", app, force: true)
+      assert_received {:workspace_icon, "repo", "app"}
+
+      assert {:ok, :kept} = Icons.detect("repo", "app", app, after_find: fn -> :ok end)
+      refute_received {:workspace_icon, _, _}
+    end
+  end
+
+  describe "where an icon is read from" do
+    test "an attachment whose folder became a link is refused", %{joseph: joseph} do
+      attachment = attach(joseph.id, "logo.png", png(40, 40))
+      folder = Path.join(Joseph.Attachments.root(), attachment.id)
+      elsewhere = folder <> "-elsewhere"
+      File.rename!(folder, elsewhere)
+      File.ln_s!(elsewhere, folder)
+
+      assert {:error, message} =
+               Tools.call(joseph, "set_workspace_icon", %{
+                 "workspace" => "plain",
+                 "attachment" => attachment.id
+               })
+
+      assert message =~ "cannot be read"
+      assert Icons.row("repo", "plain") == nil
+    end
+
+    test "another conversation's attachment and a removed one are refused",
+         %{joseph: joseph, worker: worker} do
+      theirs = attach(worker.id, "logo.png", png(40, 40))
+
+      assert {:error, message} =
+               Tools.call(joseph, "set_workspace_icon", %{
+                 "workspace" => "plain",
+                 "attachment" => theirs.id
+               })
+
+      assert message =~ "is not the id of a file the user attached"
+
+      gone = attach(joseph.id, "old.png", png(40, 40))
+      File.rm_rf!(Path.join(Joseph.Attachments.root(), gone.id))
+
+      assert {:error, message} =
+               Tools.call(joseph, "set_workspace_icon", %{
+                 "workspace" => "plain",
+                 "attachment" => gone.id
+               })
+
+      assert message =~ "old.png is no longer on the server"
+      assert Icons.row("repo", "plain") == nil
+    end
+
+    test "a named workspace whose folder became a link is not looked in" do
+      {:ok, workspace} = Workspaces.create(%{type: "named", name: "linked"}, [])
+      elsewhere = workspace.path <> "-elsewhere"
+      on_exit(fn -> File.rm_rf!(elsewhere) end)
+      File.mkdir_p!(elsewhere)
+      File.write!(Path.join(elsewhere, "favicon.png"), png(32, 32))
+      File.rm_rf!(workspace.path)
+      File.ln_s!(elsewhere, workspace.path)
+
+      assert {:error, :not_found} = Icons.detect("named", "linked", workspace.path)
+      assert Icons.backfill() |> Enum.member?({"named", "linked"}) == false
+    end
+  end
+
+  describe "naming the project" do
+    setup %{app: app} do
+      {:ok, workspace} = Workspaces.create(%{type: "named", name: "app"}, [])
+      File.write!(Path.join(workspace.path, "favicon.png"), png(32, 32))
+      %{named: workspace, repo: app}
+    end
+
+    test "a name that is both a repository and a named workspace needs its kind",
+         %{joseph: joseph} do
+      assert {:error, message} =
+               Tools.call(joseph, "set_workspace_icon", %{"workspace" => "app", "detect" => true})
+
+      assert message =~ "both a repository and a named workspace"
+
+      assert {:ok, %{kind: "named", icon: %{type: "image/png"}}} =
+               Tools.call(joseph, "set_workspace_icon", %{
+                 "workspace" => "app",
+                 "kind" => "named",
+                 "detect" => true
+               })
+
+      assert {:ok, %{kind: "repo", icon: %{type: "image/svg+xml"}}} =
+               Tools.call(joseph, "set_workspace_icon", %{
+                 "workspace" => "app",
+                 "kind" => "repo",
+                 "detect" => true
+               })
+
+      assert {:ok, %{kind: "named", icon: nil}} =
+               Tools.call(joseph, "clear_workspace_icon", %{
+                 "workspace" => "app",
+                 "kind" => "named"
+               })
+
+      assert Icons.get("named", "app") == nil
+      assert %Icon{} = Icons.get("repo", "app")
+
+      assert {:error, "kind must be repo or named"} =
+               Tools.call(joseph, "set_workspace_icon", %{
+                 "workspace" => "app",
+                 "kind" => "other",
+                 "detect" => true
+               })
+    end
+  end
+
+  describe "looking later" do
+    setup do
+      on_exit(fn ->
+        Application.put_env(:joseph, :workspace_icons, backfill: nil, detect: false)
+      end)
+    end
+
+    test "detect_later/2 looks in a process of its own by default" do
+      {:ok, workspace} = Workspaces.create(%{type: "named", name: "later"}, [])
+      File.write!(Path.join(workspace.path, "favicon.png"), png(32, 32))
+
+      Application.put_env(:joseph, :workspace_icons, backfill: nil, detect: :async)
+      Icons.subscribe()
+      assert :ok = Icons.detect_later("named", "later")
+      assert_receive {:workspace_icon, "named", "later"}, 5_000
+      assert %Icon{source: "detected"} = Icons.get("named", "later")
+    end
+
+    test "a scratch area kept as a named workspace gets its favicon" do
+      Application.put_env(:joseph, :workspace_icons, backfill: nil, detect: :inline)
+      {:ok, scratch} = Workspaces.create(%{type: "scratch"}, [])
+      File.write!(Path.join(scratch.path, "favicon.png"), png(32, 32))
+
+      assert {:ok, %Workspaces.Workspace{type: "named"}} = Workspaces.promote(scratch, "kept")
+      assert %Icon{type: "image/png", origin: "favicon.png"} = Icons.get("named", "kept")
+    end
+
+    test "the backfill process looks, then looks again after its interval" do
+      alias Joseph.Workspaces.IconBackfill
+
+      assert {:ok, 0} = IconBackfill.init(0)
+      assert {:noreply, 0} = IconBackfill.handle_info(:backfill, 0)
+      assert %Icon{source: "detected"} = Icons.get("repo", "app")
+      assert_receive :backfill, 1_000
+    end
+  end
 end

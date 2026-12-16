@@ -13,7 +13,7 @@ defmodule Joseph.Workspaces.Icons do
 
   An icon comes in one of two ways:
 
-    * Found: `detect/3` looks in the project for its own favicon
+    * Found: `detect/4` looks in the project for its own favicon
       (`Joseph.Workspaces.IconFinder`). `backfill/0` does so for every
       project that has no row yet, a little after the server starts, and
       `detect_later/2` for a named workspace when it is made. A project
@@ -21,7 +21,7 @@ defmodule Joseph.Workspaces.Icons do
       the next start.
     * Chosen: Joseph's `set_workspace_icon` tool takes an image from a
       task's files area or one the user attached (`set/4`), or looks for
-      the favicon again (`detect/3` with `force: true`).
+      the favicon again (`detect/4` with `force: true`).
 
   `clear/2` takes an icon away and leaves a `cleared` row, so that a
   favicon is not put back at the next start. Every icon is checked by
@@ -207,19 +207,52 @@ defmodule Joseph.Workspaces.Icons do
   Looks in the project at `root` for its favicon and makes it the icon of
   `{kind, name}`. Without `force: true` it does nothing to a project that
   has a row already: an icon found before, one the user chose, or none by
-  the user's choice (`{:ok, :kept}`). Returns `{:ok, icon}`, `{:ok,
-  :kept}` or `{:error, :not_found}`.
+  the user's choice (`{:ok, :kept}`). With it, the row is replaced.
+
+  The look can take seconds, and the icon may be chosen or cleared
+  meanwhile, so what is found is written only if the row is still as it
+  was when the look began, in one statement: inserted only where there is
+  no row, or put over the row only while its `updated_at` is unchanged.
+  Otherwise the newer row stays (`{:ok, :kept}`) and nothing is
+  broadcast.
+
+  A named workspace's folder must be a real folder, not a link. For tests,
+  `:after_find` is a function run between the look and the write. Returns
+  `{:ok, icon}`, `{:ok, :kept}`, `{:error, :not_found}` or `{:error,
+  :failed}` when the look failed.
   """
   def detect(kind, name, root, opts \\ []) do
-    if not Keyword.get(opts, :force, false) and row(kind, name) do
-      {:ok, :kept}
-    else
-      case IconFinder.find(root) do
-        {:ok, image} -> put(kind, name, image, "detected", image.origin)
-        :none -> {:error, :not_found}
-      end
+    seen = row(kind, name)
+
+    cond do
+      seen && not Keyword.get(opts, :force, false) ->
+        {:ok, :kept}
+
+      not root_ok?(kind, root) ->
+        {:error, :not_found}
+
+      true ->
+        case safely(fn -> IconFinder.find(root) end) do
+          {:ok, image} ->
+            if after_find = opts[:after_find], do: after_find.()
+            put_if_unchanged(kind, name, image, seen)
+
+          :none ->
+            {:error, :not_found}
+
+          {:error, :failed} ->
+            {:error, :failed}
+        end
     end
   end
+
+  # A listed repository's root is configured, and may be a link; a named
+  # workspace's folder is the server's own, and a link there was put by
+  # something else.
+  defp root_ok?("named", root),
+    do: match?({:ok, %File.Stat{type: :directory}}, File.lstat(root))
+
+  defp root_ok?(_kind, _root), do: true
 
   @doc """
   Looks for the favicon of every project that has no row yet. Returns the
@@ -293,6 +326,56 @@ defmodule Joseph.Workspaces.Icons do
     })
   end
 
+  # Writes a found icon only over the row `seen` as it was: inserts it
+  # where there was none and still is none, or updates `seen` while its
+  # `updated_at` is unchanged. Each is one statement, so a choice or a
+  # clear made meanwhile is never overwritten.
+  defp put_if_unchanged(kind, name, image, seen) when kind in @kinds and is_binary(name) do
+    now = DateTime.utc_now()
+    attrs = found_attrs(image, now)
+
+    count =
+      case seen do
+        nil ->
+          row =
+            Map.merge(attrs, %{id: Ecto.UUID.generate(), kind: kind, name: name, inserted_at: now})
+
+          {count, _} =
+            Repo.insert_all(Icon, [row], on_conflict: :nothing, conflict_target: [:kind, :name])
+
+          count
+
+        %Icon{id: id, updated_at: updated_at} ->
+          {count, _} =
+            Repo.update_all(
+              from(i in Icon, where: i.id == ^id and i.updated_at == ^updated_at),
+              set: Map.to_list(attrs)
+            )
+
+          count
+      end
+
+    if count == 1 do
+      Phoenix.PubSub.broadcast(Joseph.PubSub, @topic, {:workspace_icon, kind, name})
+      {:ok, row(kind, name)}
+    else
+      {:ok, :kept}
+    end
+  end
+
+  defp found_attrs(image, now) do
+    %{
+      type: image.type,
+      data: image.data,
+      width: image.width,
+      height: image.height,
+      sha256: Images.digest(image.data),
+      source: "detected",
+      origin: image.origin && String.slice(image.origin, 0, 500),
+      updated_at: now
+    }
+  end
+
   defp upsert(attrs) when attrs.kind in @kinds and is_binary(attrs.name) do
     now = DateTime.utc_now()
 
@@ -330,9 +413,11 @@ defmodule Joseph.Workspaces.Icons do
 
   def read_source(%Session{} = caller, nil, attachment) when is_binary(attachment) do
     with {:ok, [found]} <- Attachments.fetch_for(caller, [attachment]) do
+      # The attachment's own folder is a segment, so a link put in its
+      # place is refused as any link is (`Joseph.VerifiedFile`).
       case VerifiedFile.read_whole(
-             Path.join(Attachments.root(), found.id),
-             [found.stored_name],
+             Attachments.root(),
+             [found.id, found.stored_name],
              IconImage.max_bytes()
            ) do
         {:ok, bytes} ->

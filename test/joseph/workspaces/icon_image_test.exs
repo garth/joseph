@@ -92,6 +92,32 @@ defmodule Joseph.Workspaces.IconImageTest do
       # A picture that is neither PNG nor BMP.
       assert {:error, _} = IconImage.check(ico([{16, 16, "not a picture at all, no"}]))
     end
+
+    test "a BMP picture cut short of the pixels its header promises is refused" do
+      # A 40-byte header that says 16 by 16 at 32 bits, with no pixels.
+      header = binary_part(bmp(16, 16), 0, 40)
+      assert {:error, text} = IconImage.check(ico([{16, 16, header}]))
+      assert text =~ "damaged or cut short"
+
+      # Only the header's first 12 bytes.
+      assert {:error, _} = IconImage.check(ico([{16, 16, binary_part(header, 0, 12)}]))
+
+      # One byte short of the pixels.
+      whole = bmp(16, 16)
+
+      assert {:error, _} =
+               IconImage.check(ico([{16, 16, binary_part(whole, 0, byte_size(whole) - 1)}]))
+
+      # An 8-bit picture needs its palette too.
+      eight =
+        <<40::little-32, 16::little-32, 32::little-32, 1::little-16, 8::little-16>> <>
+          :binary.copy(<<0>>, 24)
+
+      assert {:error, _} = IconImage.check(ico([{16, 16, eight <> :binary.copy(<<0>>, 256)}]))
+
+      assert {:ok, %{type: "image/x-icon"}} =
+               IconImage.check(ico([{16, 16, eight <> :binary.copy(<<0>>, 1024 + 256)}]))
+    end
   end
 
   describe "SVG" do
@@ -110,7 +136,7 @@ defmodule Joseph.Workspaces.IconImageTest do
         <style>.a { fill: url(#g); }</style>
         <rect class="a" width="64" height="48" fill="url(#g)"/>
         <use xlink:href="#p"/><use href="#p"/>
-        <image href="data:image/png;base64,iVBORw0KGgo="/>
+        <image href="data:image/png;base64,#{Base.encode64(png(4, 4))}"/>
       </svg>
       """
 
@@ -155,6 +181,125 @@ defmodule Joseph.Workspaces.IconImageTest do
         svg = head <> @svg
         assert {:error, _} = IconImage.check(svg), head
       end
+    end
+
+    test "what a deny-list of patterns missed is refused" do
+      xhtml = ~s(xmlns:x="http://www.w3.org/1999/xhtml")
+      xlink = ~s(xmlns:x="http://www.w3.org/1999/xlink")
+      svgns = ~s(xmlns:s="http://www.w3.org/2000/svg")
+
+      for {attrs, body} <- [
+            # Namespace prefixes.
+            {svgns, ~s|<s:script>alert(1)</s:script>|},
+            {svgns, ~s|<s:foreignObject/>|},
+            {svgns, ~s|<s:a href="#x"><s:rect/></s:a>|},
+            {svgns, ~s|<s:set attributeName="href" to="#x"/>|},
+            {xhtml, ~s|<x:iframe src="https://example.com"/>|},
+            {xhtml, ~s|<x:script>alert(1)</x:script>|},
+            {xlink, ~s|<use x:href="https://example.com/x.svg#a"/>|},
+            # Character references, which the parser decodes first.
+            {"", ~s|<animate attributeName="&#104;ref" values="https://example.com"/>|},
+            {"", ~s|<rect fill="&#x75;rl(https://example.com/x)"/>|},
+            {"", ~s|<style>@&#x69;mport "https://example.com/x.css";</style>|},
+            {"", ~s|<rect &#x6f;nclick="x()"/>|},
+            # CSS escapes.
+            {"", ~s|<style>@\\69mport "https://example.com/x.css";</style>|},
+            {"", ~s|<rect style="fill: u\\72l(https://example.com/x)"/>|},
+            {"", ~s|<rect fill="u\\72l(https://example.com/x)"/>|},
+            # Functions that fetch, and other at-rules.
+            {"", ~s|<style>rect { fill: image-set("https://example.com/x.png" 1x); }</style>|},
+            {"", ~s|<style>rect { fill: src("https://example.com/x"); }</style>|},
+            {"", ~s|<style>@font-face { font-family: x; }</style>|},
+            {"", ~s|<rect style="fill: url( https://example.com/x )"/>|},
+            # Elements with no namespace, an unknown attribute, xml:base.
+            {"", ~s|<g xmlns=""><script>alert(1)</script></g>|},
+            {"", ~s|<rect formaction="https://example.com"/>|},
+            {"", ~s|<g xml:base="https://example.com/"><use href="#a"/></g>|},
+            # A picture written in that is over the size limits.
+            {"", ~s|<image href="data:image/gif;base64,#{Base.encode64(gif(4000, 10))}"/>|},
+            {"", ~s|<image href="data:image/png;base64,not-a-png"/>|}
+          ] do
+        svg = ~s(<svg xmlns="http://www.w3.org/2000/svg" #{attrs} viewBox="0 0 8 8">#{body}</svg>)
+        assert {:error, text} = IconImage.check(svg), body
+        assert text =~ "the SVG holds", body
+      end
+    end
+
+    test "what is not well-formed, or comes after the root, is refused" do
+      for svg <- [
+            ~s(<svg xmlns="http://www.w3.org/2000/svg"><rect></svg>),
+            @svg <> "<script>alert(1)</script>",
+            @svg <> @svg,
+            ~s(<?xml version="1.0" encoding="UTF-16"?>) <> @svg,
+            ~s(<svg viewBox="0 0 8 8"><rect/></svg>)
+          ] do
+        assert {:error, _} = IconImage.check(svg), svg
+      end
+    end
+
+    test "many comments before the root neither raise nor take long" do
+      # The first version's start pattern raised once PCRE's match limit
+      # was reached, at about 800 comments.
+      comments = String.duplicate("<!---->", 60_000)
+
+      {time, result} = :timer.tc(fn -> IconImage.check(comments <> "x") end)
+      assert {:error, _} = result
+      assert time < 2_000_000
+
+      assert {:ok, %{width: 32}} = IconImage.check(comments <> @svg)
+    end
+
+    test "the size comes from the root, not from a comment before it" do
+      svg = ~s(<!-- <svg width="999" height="999"> -->) <> @svg
+      assert {:ok, %{width: 32, height: 32}} = IconImage.check(svg)
+
+      assert {:ok, %{width: 24, height: 12}} =
+               IconImage.check(
+                 ~s(<svg xmlns="http://www.w3.org/2000/svg" width="24px" height="12"><rect/></svg>)
+               )
+    end
+
+    test "a favicon as drawing programs and sites write them passes" do
+      inkscape = """
+      <?xml version="1.0" encoding="UTF-8" standalone="no"?>
+      <!-- Created with Inkscape (http://www.inkscape.org/) -->
+      <svg
+         xmlns:dc="http://purl.org/dc/elements/1.1/"
+         xmlns:cc="http://creativecommons.org/ns#"
+         xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+         xmlns:svg="http://www.w3.org/2000/svg"
+         xmlns="http://www.w3.org/2000/svg"
+         xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
+         xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+         width="32" height="32" viewBox="0 0 32 32" version="1.1" id="svg8"
+         inkscape:version="1.0" sodipodi:docname="favicon.svg">
+        <sodipodi:namedview id="base" pagecolor="#ffffff" inkscape:zoom="1.4"/>
+        <metadata id="metadata5"><rdf:RDF><cc:Work rdf:about="">
+          <dc:format>image/svg+xml</dc:format>
+          <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
+        </cc:Work></rdf:RDF></metadata>
+        <g inkscape:label="Layer 1" inkscape:groupmode="layer" id="layer1">
+          <svg:circle style="fill:#c0392b;fill-opacity:1;stroke:none" cx="16" cy="16" r="12"/>
+        </g>
+      </svg>
+      """
+
+      assert {:ok, %{width: 32}} = IconImage.check(inkscape)
+
+      dark = """
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+        <style>
+          path { fill: #000; transform: rotate(0deg) }
+          @media (prefers-color-scheme: dark) { path { fill: hsl(0 0% 100%); } }
+        </style>
+        <path d="M4 4h24v24H4z" data-name="square" aria-hidden="true"/>
+        <circle cx="16" cy="16" r="4" fill="var(--x, rgb(1, 2, 3))">
+          <animate attributeName="r" values="4;6;4" dur="2s" repeatCount="indefinite"/>
+        </circle>
+      </svg>
+      """
+
+      assert {:ok, %{width: 32}} = IconImage.check(dark)
     end
 
     test "text that is not an SVG is refused" do

@@ -124,4 +124,29 @@ defmodule JosephWeb.WorkspaceIconsTest do
            |> LazyHTML.query("span#workspace-ws-#{worktree.id}-icon")
            |> Enum.any?()
   end
+
+  test "a named workspace's icon shows on its task's card, its page and in the list",
+       %{conn: conn} do
+    named =
+      Repo.insert!(%Workspace{
+        type: "named",
+        vault_path: "workspaces/notes/site",
+        path: Path.join(System.tmp_dir!(), "joseph-wsicons-site")
+      })
+
+    task = running_session(%{name: "write-notes", workspace_id: named.id})
+    {:ok, icon} = Icons.set("named", "notes/site", png(32, 32), "test")
+    src = "/workspace-icons/named/notes/site?v=#{binary_part(icon.sha256, 0, 16)}"
+
+    {:ok, view, _html} = live(conn, ~p"/")
+    assert has_element?(view, ~s(#task-#{task.id} img#task-#{task.id}-icon[src="#{src}"]))
+
+    view |> element("#workspaces-toggle") |> render_click()
+    render_async(view)
+    assert icon_src(view, "img#workspace-ws-#{named.id}-icon") == src
+
+    {:ok, page, _html} = live(conn, ~p"/sessions/#{task.id}")
+    assert has_element?(page, ~s(h1 img#session-icon[src="#{src}"]))
+    assert has_element?(page, ~s(#workspace img#workspace-icon[src="#{src}"]))
+  end
 end

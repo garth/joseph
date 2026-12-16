@@ -109,6 +109,16 @@ defmodule Joseph.MCP.WorkspaceIconTools do
               {:error,
                "no favicon was found in #{name}, so its icon is as it was. Ask the user " <>
                  "for a picture, or have a task make one."}
+
+            {:ok, :kept} ->
+              {:error,
+               "the icon of #{name} was changed while its favicon was looked for, so the " <>
+                 "newer change stands and the favicon was not put over it."}
+
+            {:error, :failed} ->
+              {:error,
+               "looking for the favicon in #{name} failed, so its icon is as it was. Ask " <>
+                 "the user for a picture, or have a task make one."}
           end
 
         {:ok, image, attachment} ->

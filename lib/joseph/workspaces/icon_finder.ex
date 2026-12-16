@@ -11,7 +11,11 @@ defmodule Joseph.Workspaces.IconFinder do
   icons that a web app manifest (`manifest.json`, `*.webmanifest`) lists
   and the `<link rel="icon">` of an `index.html` or `app.html` in those
   folders. Nothing is looked for deeper than that, and nothing outside the
-  project is read: a link is never followed (`Joseph.VerifiedFile`).
+  project is read: a link is never followed, to a file or to a folder on
+  the way (`Joseph.VerifiedFile`). The work is bounded: at most
+  `@max_pages` pages and manifests are read, `@max_refs` icons taken from
+  each, and `@max_reads` pictures read, and an address that names no file
+  takes no place among them.
 
   Every file found is checked as any icon is (`Joseph.Workspaces.IconImage`),
   and of those that pass, an SVG is taken first, since it is sharp at any
@@ -51,8 +55,11 @@ defmodule Joseph.Workspaces.IconFinder do
   @manifests ~w(manifest.json manifest.webmanifest site.webmanifest app.webmanifest)
   @extensions ~w(.svg .png .ico .webp .jpg .jpeg .gif)
 
-  # The most files read for one project.
+  # The most pictures read for one project, the most pages and manifests
+  # read for the icons they name, and the most icons taken from each.
   @max_reads 40
+  @max_pages 8
+  @max_refs 16
   @read_timeout 5_000
 
   @doc """
@@ -63,32 +70,42 @@ defmodule Joseph.Workspaces.IconFinder do
   def find(root) when is_binary(root) do
     root
     |> candidates()
-    |> Enum.take(@max_reads)
     |> Enum.flat_map(&read(root, &1))
     |> best()
   end
 
-  @doc "The files in `root` that may be its favicon, as lists of path segments, best first."
+  @doc """
+  The files in `root` that may be its favicon, as lists of path segments,
+  best first: at most `@max_reads` of them, each a regular file reached
+  through real folders. The list is made lazily, so no more pages and
+  manifests are read than it takes to fill it, and never more than
+  `@max_pages`.
+  """
   def candidates(root) do
-    dirs = for r <- @roots, s <- @subdirs, do: join(r, s)
+    dirs = Enum.uniq(for r <- @roots, s <- @subdirs, do: join(r, s))
 
     named =
-      for dir <- Enum.uniq(dirs),
-          name <- list(root, dir),
-          Regex.match?(@name, name),
-          not maskable?(name),
-          do: segments(join(dir, name))
+      Stream.flat_map(dirs, fn dir ->
+        for name <- list(root, dir),
+            Regex.match?(@name, name),
+            not maskable?(name),
+            path = segments(join(dir, name)),
+            regular?(root, path),
+            do: path
+      end)
 
     linked =
-      for dir <- @roots,
-          name <- list(root, dir),
-          name in @pages or name in @manifests,
-          path <- linked(root, dir, name),
-          do: path
+      @roots
+      |> Stream.flat_map(fn dir ->
+        for name <- list(root, dir), name in @pages or name in @manifests, do: {dir, name}
+      end)
+      |> Stream.take(@max_pages)
+      |> Stream.flat_map(fn {dir, name} -> linked(root, dir, name) end)
 
-    (linked ++ named)
-    |> Enum.reject(&is_nil/1)
-    |> Enum.uniq()
+    linked
+    |> Stream.concat(named)
+    |> Stream.uniq()
+    |> Enum.take(@max_reads)
   end
 
   defp best([]), do: :none
@@ -118,19 +135,23 @@ defmodule Joseph.Workspaces.IconFinder do
     end
   end
 
+  # The names in the folder `dir` of the project, when it and every folder
+  # on the way to it is a real folder, not a link.
   defp list(root, dir) do
-    path = if dir == "", do: root, else: Path.join(root, dir)
-
-    case File.lstat(path) do
-      {:ok, %File.Stat{type: :directory}} ->
-        case File.ls(path) do
-          {:ok, names} -> Enum.sort(names)
-          _ -> []
-        end
-
-      _ ->
-        []
+    if real_dirs?(root, segments(dir)) do
+      case File.ls(Path.join([root | segments(dir)])) do
+        {:ok, names} -> Enum.sort(names)
+        _ -> []
+      end
+    else
+      []
     end
+  end
+
+  defp real_dirs?(root, parts) do
+    parts
+    |> Enum.scan(root, &Path.join(&2, &1))
+    |> Enum.all?(&match?({:ok, %File.Stat{type: :directory}}, File.lstat(&1)))
   end
 
   defp maskable?(name), do: String.contains?(String.downcase(name), "mask")
@@ -148,7 +169,11 @@ defmodule Joseph.Workspaces.IconFinder do
          ) do
       {:ok, text} ->
         refs = if name in @manifests, do: manifest_refs(text), else: page_refs(text)
-        for ref <- refs, path = resolve(root, dir, ref), do: path
+
+        for ref <- Enum.take(refs, @max_refs),
+            path = resolve(root, dir, ref),
+            regular?(root, path),
+            do: path
 
       _ ->
         []
@@ -160,13 +185,23 @@ defmodule Joseph.Workspaces.IconFinder do
       {:ok, %{"icons" => icons}} when is_list(icons) ->
         for %{"src" => src} = icon <- icons,
             is_binary(src),
-            not String.contains?(to_string(icon["purpose"]), "maskable"),
+            not maskable_purpose?(icon["purpose"]),
             do: src
 
       _ ->
         []
     end
   end
+
+  # A purpose is a string of words; a list or anything else is read as
+  # leniently as a browser would, and never stops the search.
+  defp maskable_purpose?(purpose) when is_binary(purpose),
+    do: String.contains?(purpose, "maskable")
+
+  defp maskable_purpose?(purpose) when is_list(purpose),
+    do: Enum.any?(purpose, &maskable_purpose?/1)
+
+  defp maskable_purpose?(_purpose), do: false
 
   @link ~r/<link\b[^>]*>/is
   @rel ~r/\brel\s*=\s*["']([^"']*)["']/i
@@ -212,8 +247,13 @@ defmodule Joseph.Workspaces.IconFinder do
     end
   end
 
-  defp regular?(root, segments),
-    do: match?({:ok, %File.Stat{type: :regular}}, File.lstat(Path.join([root | segments])))
+  # A regular file at `segments`, reached through real folders only.
+  defp regular?(root, segments) do
+    {folders, _name} = Enum.split(segments, -1)
+
+    real_dirs?(root, folders) and
+      match?({:ok, %File.Stat{type: :regular}}, File.lstat(Path.join([root | segments])))
+  end
 
   # Only a path with no `.` or `..` part is taken.
   defp clean(path) do
