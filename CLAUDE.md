@@ -69,7 +69,7 @@ This is the design, and parts of it are not built; the spec's roadmap says what 
 - **Workspaces** (`repo` worktree, `scratch`, `named`, `none`) are separate from sessions and are created, mounted and cleaned up by the server.
 - **Terminal**: belongs to the task. A process per session drives tmux in control mode; clients multi-attach with an optional take-control lock. The browser side is ghostty-web over a Phoenix Channel, coded against the xterm.js-compatible API.
 
-Tables that exist: `sessions`, `events`, `event_masks`, `inputs`, `workspaces`, `artefacts`, `attachments`, `schedules`, `preferences`, `drafts`, `topics`, `message_topics`, `task_topics`, `usage_harnesses`, `usage_windows`, `usage_samples`, and for login and push `devices`, `login_links`, `credentials`, `push_subscriptions`, `push_keys`, `app_keys` and `app_notices`. In the spec's data model and not built: `config_changes`, `approvals`. Memory has no table: it is files in the vault.
+Tables that exist: `sessions`, `events`, `event_masks`, `inputs`, `workspaces`, `artefacts`, `attachments`, `schedules`, `preferences`, `drafts`, `topics`, `message_topics`, `task_topics`, `workspace_icons`, `usage_harnesses`, `usage_windows`, `usage_samples`, and for login and push `devices`, `login_links`, `credentials`, `push_subscriptions`, `push_keys`, `app_keys` and `app_notices`. In the spec's data model and not built: `config_changes`, `approvals`. Memory has no table: it is files in the vault.
 
 ## Invariants to preserve
 
@@ -127,7 +127,7 @@ The architecture files, with the modules each one covers:
 | [mcp.md](docs/architecture/mcp.md) | `Joseph.MCP`, the bridge, `Joseph.CLI` |
 | [harnesses.md](docs/architecture/harnesses.md) | `Joseph.Harness`, `Joseph.Harness.ClaudeCode`, `Joseph.ServerEnv` (what an agent's environment leaves out), `Joseph.Harness.Codex`, `Joseph.Harness.Copilot` |
 | [secrets.md](docs/architecture/secrets.md) | `Joseph.Secrets` |
-| [workspaces.md](docs/architecture/workspaces.md) | `Joseph.Workspaces`, archive clean-up, how a repo task ends, git modes and lanes, `Joseph.Command`, the workspaces overlay and the shared overlay shell (`JosephWeb.OverlayComponents`) |
+| [workspaces.md](docs/architecture/workspaces.md) | `Joseph.Workspaces`, archive clean-up, how a repo task ends, git modes and lanes, `Joseph.Command`, the workspaces overlay and the shared overlay shell (`JosephWeb.OverlayComponents`), project icons (`Joseph.Workspaces.Icons`) |
 | [files.md](docs/architecture/files.md) | `Joseph.Files`, `Joseph.VerifiedFile`, the image and document viewers, `JosephWeb.Markdown`, `Joseph.Vault`, `Joseph.Memory` |
 | [terminal.md](docs/architecture/terminal.md) | `Joseph.Terminal` |
 | [web-ui.md](docs/architecture/web-ui.md) | The pages, `JosephWeb.DashboardLive`, the settings overlay, the task list, motion, the phone's header and menu, permission requests on screen (`JosephWeb.PermissionView`), liquid glass, the on-screen keyboard, the wake lock |

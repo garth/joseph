@@ -1473,6 +1473,17 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
   }
 }
 
+/* A project's icon (JosephWeb.JosephComponents.workspace_icon/1) is a
+   favicon, drawn at the size of the generic icon it stands for. It keeps
+   its shape, and its corners are rounded a little, as a browser's tab
+   draws one. */
+.workspace-icon {
+  object-fit: contain;
+  border-radius: 0.1875rem;
+  -webkit-user-drag: none;
+  user-select: none;
+}
+
 /* The workspaces overlay (JosephWeb.WorkspacesComponent) takes the widgets
    overlay's panel, header, body, scrim and grip, narrower on a wide
    screen. Each workspace is a row of glass-solid in a grid of two lines:
@@ -1515,6 +1526,9 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
   background-color: var(--glass-fill);
   color: var(--glass-ink-muted);
 }
+/* A project's own icon fills more of the tile than the generic one. */
+.workspaces-icon-own { background-color: transparent; }
+
 .workspaces-head {
   grid-area: head;
   display: flex;

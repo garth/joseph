@@ -528,6 +528,39 @@ defmodule JosephWeb.JosephComponents do
   defp code_icon, do: "hero-pencil-square-mini"
 
   @doc """
+  A project's icon (`Joseph.Workspaces.Icons`) where it has one, or the
+  generic icon `fallback` where it has none (`src` is `nil`). The picture
+  says nothing the words beside it do not, so it has no text of its own.
+  It keeps its shape inside the square `class` gives it, on a faint tile
+  that keeps a dark icon visible on the dark theme
+  (`.workspace-icon` in `app.css`).
+  """
+  attr :src, :string, default: nil
+  attr :fallback, :string, required: true, doc: "a full `hero-*` name"
+  attr :id, :string, default: nil
+  attr :class, :string, default: "size-4"
+
+  def workspace_icon(%{src: src} = assigns) when is_binary(src) do
+    ~H"""
+    <img
+      id={@id}
+      src={@src}
+      alt=""
+      decoding="async"
+      draggable="false"
+      data-workspace-icon
+      class={["workspace-icon shrink-0", @class]}
+    />
+    """
+  end
+
+  def workspace_icon(assigns) do
+    ~H"""
+    <span id={@id} class={[@fallback, "shrink-0", @class]} aria-hidden="true" />
+    """
+  end
+
+  @doc """
   A link to a task's pull request, which opens in a new tab. Only an
   `http` or `https` address is made into a link.
   """

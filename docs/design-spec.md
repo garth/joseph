@@ -284,6 +284,8 @@ Tasks hand outputs to an artefact store via `complete_task(…, artefacts)` befo
 
 **Named workspaces.** A named workspace is a directory in the vault's `workspaces/` folder, and its name is its path there. A name is one or more parts joined by `/`; each part begins with a letter or a digit and goes on with letters, digits, `.`, `_` and `-`. A name that passes through a link is refused, and one named workspace cannot be inside another. Asking for a name that exists gives the workspace there is, with its files; a folder the user put in `workspaces/` themselves is taken up as it is. The server never removes a named workspace, at archive or in the sweep. If the user deletes the directory, the next task that names it gets an empty one.
 
+**Project icons.** A listed repository or a named workspace may have an icon of its own, which the web app shows in place of the generic icon at the top left of every task card and task page there, and on its row in the workspaces overlay. Every worktree of a repository shows the repository's icon; a scratch area has none. The server finds a project's favicon by itself, a little after it starts and then every hour for the projects that have no icon yet, and when a named workspace is made or promoted. It looks in the folders a web project serves its files from, in the icons a web app manifest lists and in the `<link rel="icon">` of an `index.html` or `app.html`, and takes an SVG first, then the largest raster picture. Joseph's `set_workspace_icon` takes a picture from a task's files area or one the user attached in place of what was found, or looks for the favicon again, and `clear_workspace_icon` goes back to the generic icon for good. An icon is copied into the database, so it does not change with the checkout and needs no file read to draw a page, and is served only to logged-in browsers. It must be SVG, PNG, ICO, JPEG, WebP or GIF, at most 512 KB and 2048 pixels a side. An SVG is taken only if it holds nothing that could run or fetch anything; it is never cleaned to make it pass. The page shows an icon only in an `<img>`, and the server sends it with `nosniff` and a sandbox that allows no sources.
+
 **Promotion.** `promote_workspace(task_id, name)` moves the scratch area of a task into the vault under `name` and makes it a named workspace: the same row in `workspaces`, with its type, path and `vault_path` changed and `promoted_at` set. Because the directory moves, no session may still be at work in it, so the task must have completed, failed or been cancelled; and its area must still be there: an archived task's area can be promoted until the archive grace period ends. The name must be free: no named workspace and no folder in the vault has it or overlaps it. Each session that used the area gets a `workspace_promoted` event.
 
 **No workspace.** A `none` workspace has no directory. An agent still has to start somewhere, so the session gets an empty directory of its own under the scratch location, which is removed at the end of the archive grace period. `workspaces.default` may be `scratch` or `none`, the two types that need nothing else said.
@@ -626,7 +628,7 @@ The bridge lasts as long as its agent and outlives the server. Claude Code does 
 | Tasks | `start_task`, `list_tasks`, `get_task`, `read_task_log`, `send_to_task`, `cancel_task`, `archive_task`, `list_repos` | Joseph, `ops` | Yes |
 | User | `notify_user`, `react_to_user` | Joseph only | Yes |
 | Worker reporting | `report_progress`, `request_input`, `complete_task`, `fail_task` | Workers | Yes |
-| Workspaces | `promote_workspace`, `list_artefacts` | Joseph | Yes |
+| Workspaces | `promote_workspace`, `list_artefacts`, `set_workspace_icon`, `clear_workspace_icon` | Joseph | Yes |
 | Usage | `get_usage` | Joseph, `ops` | Yes |
 | The phone | `get_phone_location` | Joseph | Yes |
 | Schedules | `create_schedule`, `list_schedules`, `get_schedule`, `pause_schedule`, `delete_schedule` | Joseph | Yes |
@@ -854,6 +856,8 @@ Stashed drafts: `drafts` (id, body, device, inserted\_at) holds messages the use
 
 Topics: `topics` (id, session\_id, name, key, colour, inserted\_at) holds the topics of each conversation with Joseph, unique by `key`, the name folded for case, with the number of the colour each is drawn in; `message_topics` (session\_id, seq, topic\_id, source, inserted\_at) says which message is under which topic; and `task_topics` (session\_id, name, key, inserted\_at) holds a task's topics by name. The first two are rebuilt from the log of Joseph's session (see [Conversation topics](#conversation-topics)); `task_topics` is not.
 
+Project icons: `workspace_icons` (id, kind (repo / named), name, type, data, width, height, sha256, source (detected / chosen / cleared), origin, inserted\_at, updated\_at), one row for each listed repository or named workspace that has an icon or had one cleared, unique by kind and name. `data` is the picture itself. A `cleared` row has no picture and stops the server from looking for a favicon again. A repository has no row in `workspaces`, so the key is the project's name, not a workspace's id.
+
 Attachments: `attachments` (id, session\_id, name, stored\_name, content\_type, size, device, inserted\_at) records each file the user attached to a message. `session_id` is the session the message went to, which is the only session that may pass the file on. The file is in the uploads location and not in the database. The `input_queued` event of the message has the same facts, so the table can be rebuilt from the log.
 
 The `container_id` column of `sessions` is unused, since workers do not run in containers.
@@ -905,6 +909,7 @@ Much of what is built was not in any phase and was added as daily use asked for 
 - [Conversation history](#conversation-history) across resets, with masked copies for what agents read.
 - [Widgets](#widgets), ahead of the input phases of their plan.
 - Progress notes from tasks, the reports on a task that stops, stalls or waits at a prompt, and the grace period for an archived task's files (see [Sessions and multi-client access](#sessions-and-multi-client-access) and [Workspaces and the vault](#workspaces-and-the-vault)).
+- Project icons: a favicon found by itself or a picture chosen through Joseph, on task cards, task pages and the workspaces overlay (see [Workspaces and the vault](#workspaces-and-the-vault)).
 - Git modes and the direct lane, the workspaces overlay and the files area of each task (see [Workspaces and the vault](#workspaces-and-the-vault)).
 - Codex and GitHub Copilot CLI as harnesses, and plan usage (see [Harness adapters](#harness-adapters)).
 - The [editor](#editor), VS Code in the browser behind the app's login.

@@ -4,6 +4,11 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 15 December 2026: workspace icons
+
+- A repository or a named workspace can have an icon, shown at the top left of its tasks' cards and pages and in the workspaces overlay. See [Workspace icons](using.md#workspace-icons).
+- About ten seconds after the update starts the server, it looks for the favicon of every listed repository and named workspace and keeps what it finds in a new table, `workspace_icons`. Nothing needs doing. To change or take away an icon, ask Joseph.
+
 ## 15 December 2026: the Schedules page is now the schedules overlay
 
 PR #214.

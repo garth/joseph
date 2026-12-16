@@ -1261,8 +1261,11 @@ defmodule Joseph.Workspaces do
     if overlapping(vault_path) do
       {:error, {:name_taken, name}}
     else
-      with :ok <- make_dir(path) do
-        Repo.insert(%Workspace{type: "named", path: path, vault_path: vault_path})
+      with :ok <- make_dir(path),
+           {:ok, workspace} <-
+             Repo.insert(%Workspace{type: "named", path: path, vault_path: vault_path}) do
+        Joseph.Workspaces.Icons.detect_later("named", name)
+        {:ok, workspace}
       end
     end
   end
@@ -1300,6 +1303,7 @@ defmodule Joseph.Workspaces do
         |> Repo.update!()
 
       note(workspace, "workspace_promoted", %{from: from, name: name})
+      Joseph.Workspaces.Icons.detect_later("named", name)
       {:ok, workspace}
     end
   end

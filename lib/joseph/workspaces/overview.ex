@@ -57,6 +57,7 @@ defmodule Joseph.Workspaces.Overview do
   alias Joseph.Repo
   alias Joseph.Sessions.Session
   alias Joseph.Workspaces
+  alias Joseph.Workspaces.Icons
   alias Joseph.Workspaces.Workspace
 
   @kinds [:repo, :named, :worktree, :clone, :scratch_areas]
@@ -100,7 +101,25 @@ defmodule Joseph.Workspaces.Overview do
         %{entry | children: by_activity(children), active_at: latest([entry | children])}
       end
 
-    sort(repos ++ top ++ scratch_group(scratch), :type)
+    icons = Icons.versions()
+
+    (repos ++ top ++ scratch_group(scratch))
+    |> Enum.map(&with_icon(&1, icons))
+    |> sort(:type)
+  end
+
+  # A listed repository and a named workspace show their project's icon
+  # where it has one (`Joseph.Workspaces.Icons`).
+  defp with_icon(%{kind: :repo, repo: repo} = entry, icons),
+    do: %{entry | icon: icon_url({"repo", repo}, icons)}
+
+  defp with_icon(%{kind: :named, name: name} = entry, icons),
+    do: %{entry | icon: icon_url({"named", name}, icons)}
+
+  defp with_icon(entry, _icons), do: entry
+
+  defp icon_url({kind, name} = key, icons) do
+    if version = icons[key], do: Icons.url(kind, name, version)
   end
 
   # Every scratch area and `none` folder in one group, so that a server
@@ -327,7 +346,8 @@ defmodule Joseph.Workspaces.Overview do
         task: nil,
         tasks: 0,
         children: [],
-        active_at: nil
+        active_at: nil,
+        icon: nil
       },
       fields
     )

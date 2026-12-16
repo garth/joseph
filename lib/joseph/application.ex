@@ -60,6 +60,8 @@ defmodule Joseph.Application do
       Joseph.Sessions.Boot,
       # Removes an archived session's files away from whoever archived it.
       {Task.Supervisor, name: Joseph.Sessions.CleanupSupervisor},
+      # Looks for a new named workspace's favicon (Joseph.Workspaces.Icons).
+      {Task.Supervisor, name: Joseph.Workspaces.IconSupervisor},
       {Joseph.Schedules.Store, schedules()},
       {Joseph.MCP.Server, socket: Joseph.MCP.socket_path()}
     ]
@@ -67,6 +69,7 @@ defmodule Joseph.Application do
     children =
       children ++
         sweeper() ++
+        icon_backfill() ++
         notifier() ++
         scheduler() ++
         usage() ++
@@ -197,6 +200,13 @@ defmodule Joseph.Application do
          |> Keyword.get(:sweep_interval, :timer.hours(1)) do
       nil -> []
       interval -> [{Joseph.Workspaces.Sweeper, interval}]
+    end
+  end
+
+  defp icon_backfill do
+    case Joseph.Workspaces.Icons.setting(:backfill, :timer.hours(1)) do
+      nil -> []
+      every -> [{Joseph.Workspaces.IconBackfill, every}]
     end
   end
 
