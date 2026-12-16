@@ -1,10 +1,10 @@
 # Harness adapters
 
-The adapter behaviour and the three adapters: Claude Code, Codex and GitHub Copilot CLI.
+The adapter behaviour and the four adapters: Claude Code, Codex, GitHub Copilot CLI and OpenCode.
 
 These are build notes for people and agents changing the code: what each part does, why it is the way it is, and what to check when it changes. Each sentence is on a line of its own, so that a change shows as one line in a diff. The moduledocs are the first reference for a single module, and the [design spec](../design-spec.md) says what the design is and why.
 
-The operator's guide to Codex and Copilot is [harnesses.md](../harnesses.md).
+The operator's guide to Codex, Copilot and OpenCode is [harnesses.md](../harnesses.md).
 
 ## The behaviour and Claude Code: `Joseph.Harness`
 
@@ -112,3 +112,65 @@ A configured `:home` is exported as `COPILOT_HOME` to the agent and the headless
 The screen and log fixtures are in `test/support/fixtures/copilot/`.
 Checked by hand on 2026-12-11 against a dev server with Copilot CLI 1.0.108: a worker completed through the joseph tools, a path prompt was relayed and answered from the server, and Joseph on Copilot answered through `notify_user` with no shell.
 None of Copilot's hooks, log, screen or headless methods is a stable interface, so check these modules when Copilot is updated.
+
+## OpenCode: `Joseph.Harness.OpenCode`
+
+### Launch and configuration
+
+`Joseph.Harness.OpenCode`: OpenCode (`opencode`, opencode.ai) as the harness `opencode`, for workers and for Joseph.
+`config/runtime.exs` registers it when `JOSEPH_OPENCODE_COMMAND` names the command or `opencode` is on the `PATH`, unless `JOSEPH_OPENCODE=0` (`services.joseph.opencode` in `nix/module.nix`).
+It runs OpenCode's terminal UI in tmux as `opencode --standalone --session ses_<id>`, with `--auto` for a worker in the `auto` mode and `--prompt` for the brief.
+`--standalone` runs a private OpenCode server inside the UI's process, so the session has its own environment (the token in it), plugin and MCP server, and never shares a background OpenCode service a person may run.
+The adapter picks the ID (`native_id/1`, `ses_` and the Joseph session's ID), and `--session` both creates and resumes the session, so there is no provisional ID; `resume/3` takes only that ID.
+The sessions are kept in OpenCode's usual database, where a person can open one with `opencode --session <id>`.
+The configuration is a JSON object in `OPENCODE_CONFIG_CONTENT` (`settings/4`), exported by the 0600 `launch.sh` from `Joseph.Harness.Tmux.launcher/3`, and OpenCode lays it over the user's own, so nothing is written to the user's settings.
+It holds the joseph MCP server (`joseph mcp`, with `codemode: false`), the plugin folder, the instructions file, the model as `providerID`, `model` and `variant` (`split_model/1`), the permission rules, `share: disabled` and `update: disable`.
+With `codemode` off the joseph tools are plain tools named `joseph_<tool>`, where OpenCode 2.3 would otherwise put an MCP server's tools behind its Code Mode `execute` tool; the tool names in the instructions and the permission rules depend on that.
+It writes in the runtime folder: `plugin/index.js` (0600), from `priv/opencode/plugin.js` with the session's constants put in by `plugin_source/1`, and `instructions.md` (0600), which OpenCode adds to the system prompt.
+`worker_instructions/2` puts the reporting rule, with the tools' OpenCode names, before and after the shared instructions, and `brief/1` puts it after a worker's brief, as Codex's do.
+An effort without a model is not passed on, since OpenCode takes a variant only with its model.
+
+### The plugin
+
+The plugin follows the session's events through `ctx.event.subscribe` and runs `joseph signal`, one signal at a time and in order: `ready` when it loads, `turn_started` at `session.execution.started`, `turn_ended` at `session.execution.succeeded` (with the agent's last text as `last_assistant_message`) and at `session.execution.interrupted`, and `turn_failed` at `session.execution.failed` (with OpenCode's error type and message, which `turn_failure/2` passes on).
+Each signal carries the model (`provider/model`) and variant the turn ran with, which `in_use/2` records; a model run with no variant reports `default`, which is not recorded as an effort.
+`native_session_id/2` always gives the adapter's ID, whatever the plugin sends.
+Its permission hook, `evaluate`, runs before every tool call and first waits for the signals of the turn so far to reach the server, so a `turn_started` still on its way cannot arrive after a `request_input` in the same turn and take the session out of `waiting_input`.
+For Joseph it then refuses anything not named `joseph_*`.
+For a worker it runs Copilot's `force-push.sh` (`Joseph.Harness.Copilot.force_push_script/0`) on each shell command and refuses one it flags, and with permissions `ask` it passes each call OpenCode's rules would ask about to `joseph permission` as a request (`tool_name` is OpenCode's action, and `tool_input` the tool's `metadata` with the resources under a name the web app's layouts know, such as `command` for `shell`; see [web-ui.md](web-ui.md#permission-requests-on-screen)) and gives OpenCode the decision, refusing when there is none.
+`test/joseph/harness/open_code/plugin_test.exs` runs the plugin under node with `test/support/fixtures/open_code/plugin_driver.mjs` standing in for OpenCode, and is skipped without node.
+
+### Permissions and the force-push guard
+
+Every agent's rules refuse OpenCode's `question` tool, since nobody answers at the terminal.
+Workers run as `config :joseph, Joseph.Harness.OpenCode, permissions:` says (`JOSEPH_OPENCODE_PERMISSIONS`, `permissions/1`): `auto` (default; `--auto`, which allows whatever OpenCode's rules do not refuse, and they refuse almost nothing; there is no sandbox and no path check) or `ask` (OpenCode's own rules, with each question relayed by the plugin and answered through the hook, so nothing is typed on the screen).
+In both modes workers are refused a force push unless `:block_force_push` is false (`JOSEPH_OPENCODE_BLOCK_FORCE_PUSH`, `block_force_push?/1`, `services.joseph.opencode.blockForcePush`): by the plugin's hook above, and by Copilot's git hooks (`Joseph.Harness.Copilot.git_hook_script/0`) in the runtime folder's `git-hooks`, which git uses through `GIT_CONFIG_*` (`Joseph.Harness.Copilot.git_hooks_env/2`).
+As with Copilot, neither is a boundary.
+Joseph's rules deny `*` and allow `joseph_*` (OpenCode applies the last rule that matches), which takes every other tool out of its list except `skill`, whose calls the same rules refuse (checked by hand with OpenCode 2.3.0).
+Joseph's agent is launched with `OPENCODE_DISABLE_CLAUDE_CODE=1`, so it reads no `CLAUDE.md` or Claude Code skills.
+
+### Messages and the screen
+
+`send/2` first clears a draft from the composer (`C-u`, up to three times), since OpenCode can put a failed turn's text back there and it would go at the head of the next message, then types the message and presses Enter (`Joseph.Harness.Tmux.submit/3`).
+`interject/2` types a message mid-turn only while the composer is on the screen and empty, and otherwise holds it.
+`Joseph.Harness.OpenCode.Screen` reads `capture-pane -e`: the composer is the lines that begin with `┃` above a border of `╹▀▀▀`, the last of them the footer (agent, model and variant, separated by " · "), and only the columns inside the border count, since a sidebar may be drawn beside it.
+`Screen.state/1` gives `:prompt`, `:draft` or `:dialog`, and `Screen.waiting/1` reports the "Permission required" dialog as `approval_prompt`, which `screen_waiting/1` passes to the session server's check.
+The screen fixtures are in `test/support/fixtures/open_code/`.
+
+### The transcript and the catalogue
+
+`Joseph.Harness.OpenCode.Transcript` reads `opencode session export <id> --standalone`, run through `Joseph.Command.run/3` from the temporary folder with the adapter's own ID, and maps it to the usual entries: `input`, `said`, `tool_call`, `tool_result`, `turn_ended` and `compacted` (`export.json` is the fixture).
+`read_task_log` shows it.
+`Joseph.Harness.OpenCode.Catalogue` takes the models from `opencode api GET /api/model --standalone`: those of the providers OpenCode is signed in to, without disabled or deprecated ones, each named `<providerID>/<id>` with its variants as efforts, in the order none, minimal, low, medium, high, xhigh, max and then any others (`Catalogue.efforts/1`).
+The list is kept six hours in `:persistent_term`, refreshed in the background, and asked for again after five minutes when OpenCode does not answer.
+The answer holds each provider's settings, keys among them, so `Catalogue.parse/1` reads only the ID, name and variants, and nothing of it is logged.
+`options/0` has no `model_pattern`, so `Joseph.Harness.check/3` refuses a model or effort not on the list; `:models` and `:efforts` (`JOSEPH_OPENCODE_MODELS`, `JOSEPH_OPENCODE_EFFORTS`) replace it.
+There is no usage source for OpenCode, so the usage panel has no figures for it.
+
+### Tests and what was checked by hand
+
+`test/joseph/harness/open_code_test.exs` (tagged `:tmux`) runs a stand-in for `opencode` in tmux and checks the command line, `OPENCODE_CONFIG_CONTENT`, the environment and the messages; `test/joseph/harness/open_code/` has the tests of the screen, the transcript, the catalogue and the plugin.
+Checked by hand on 2026-12-16 against an isolated dev server with OpenCode 2.3.0, with a local fake OpenAI-compatible model and once with `github-copilot/claude-haiku-5.5`: a worker started, reported progress, asked through `request_input`, got its answer and completed through `complete_task`, `read_task_log` showed its transcript, and `start_task` refused an unknown model and an unknown effort.
+Joseph on OpenCode was checked only for its tool list (all but `skill` hidden), not run as Joseph.
+Not built: usage figures, and an effort without a model.
+None of OpenCode's events, plugin interface, export, `/api/model` answer or screen is a stable interface, so check these modules when OpenCode is updated.

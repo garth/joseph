@@ -66,18 +66,23 @@ if config_env() != :test do
   end
 end
 
-# OpenAI's Codex CLI and GitHub Copilot CLI as harnesses beside Claude Code,
-# `codex` and `copilot`. Each is offered when its command is named
-# (JOSEPH_CODEX_COMMAND, JOSEPH_COPILOT_COMMAND) or is on the PATH (`codex`,
-# `copilot`), unless JOSEPH_CODEX=0 or JOSEPH_COPILOT=0. JOSEPH_CODEX_MODELS,
-# JOSEPH_CODEX_EFFORTS, JOSEPH_COPILOT_MODELS and JOSEPH_COPILOT_EFFORTS (names
-# separated by commas) set the models and effort levels sessions may ask for;
-# without them they are the ones each CLI lists for the account.
+# OpenAI's Codex CLI, GitHub Copilot CLI and OpenCode as harnesses beside
+# Claude Code, `codex`, `copilot` and `opencode`. Each is offered when its
+# command is named (JOSEPH_CODEX_COMMAND, JOSEPH_COPILOT_COMMAND,
+# JOSEPH_OPENCODE_COMMAND) or is on the PATH (`codex`, `copilot`, `opencode`),
+# unless JOSEPH_CODEX=0, JOSEPH_COPILOT=0 or JOSEPH_OPENCODE=0.
+# JOSEPH_CODEX_MODELS, JOSEPH_CODEX_EFFORTS, JOSEPH_COPILOT_MODELS,
+# JOSEPH_COPILOT_EFFORTS, JOSEPH_OPENCODE_MODELS and JOSEPH_OPENCODE_EFFORTS
+# (names separated by commas) set the models and effort levels sessions may
+# ask for; without them they are the ones each CLI lists for the account.
 # JOSEPH_CODEX_SANDBOX, JOSEPH_CODEX_APPROVAL_POLICY and
 # JOSEPH_CODEX_APPROVALS_REVIEWER set how Codex workers run (see
 # Joseph.Harness.Codex), and JOSEPH_COPILOT_PERMISSIONS (allow-tools,
 # allow-all or ask) how Copilot workers run, with force pushes refused unless
 # JOSEPH_COPILOT_BLOCK_FORCE_PUSH=0 (see Joseph.Harness.Copilot).
+# JOSEPH_OPENCODE_PERMISSIONS (auto or ask) sets how OpenCode workers run,
+# with force pushes refused unless JOSEPH_OPENCODE_BLOCK_FORCE_PUSH=0 (see
+# Joseph.Harness.OpenCode).
 # Tests register their harnesses themselves.
 if config_env() != :test do
   list = fn name ->
@@ -109,6 +114,7 @@ if config_env() != :test do
 
   codex = command.("JOSEPH_CODEX", "JOSEPH_CODEX_COMMAND", "codex")
   copilot = command.("JOSEPH_COPILOT", "JOSEPH_COPILOT_COMMAND", "copilot")
+  opencode = command.("JOSEPH_OPENCODE", "JOSEPH_OPENCODE_COMMAND", "opencode")
 
   if codex do
     config :joseph,
@@ -131,15 +137,27 @@ if config_env() != :test do
            block_force_push: System.get_env("JOSEPH_COPILOT_BLOCK_FORCE_PUSH") not in ~w(0 false)
   end
 
-  if codex || copilot do
+  if opencode do
+    config :joseph,
+           Joseph.Harness.OpenCode,
+           command: opencode,
+           models: list.("JOSEPH_OPENCODE_MODELS"),
+           efforts: list.("JOSEPH_OPENCODE_EFFORTS"),
+           permissions: setting.("JOSEPH_OPENCODE_PERMISSIONS", "auto"),
+           block_force_push: System.get_env("JOSEPH_OPENCODE_BLOCK_FORCE_PUSH") not in ~w(0 false)
+  end
+
+  if codex || copilot || opencode do
     config :joseph,
            :harnesses,
-           Map.merge(
-             %{"claude-code" => Joseph.Harness.ClaudeCode},
-             Map.merge(
-               if(codex, do: %{"codex" => Joseph.Harness.Codex}, else: %{}),
-               if(copilot, do: %{"copilot" => Joseph.Harness.Copilot}, else: %{})
-             )
+           Enum.into(
+             [
+               codex && {"codex", Joseph.Harness.Codex},
+               copilot && {"copilot", Joseph.Harness.Copilot},
+               opencode && {"opencode", Joseph.Harness.OpenCode}
+             ]
+             |> Enum.filter(& &1),
+             %{"claude-code" => Joseph.Harness.ClaudeCode}
            )
   end
 end

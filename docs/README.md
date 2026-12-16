@@ -11,7 +11,7 @@ Kept up to date with the code. A change to how Joseph is installed, configured o
 | [setup.md](setup.md) | Whoever installs and runs the server | What it needs, the install on NixOS with a reverse proxy and a first-run checklist, running from a checkout, running the editor, the health check, where things are kept, restarting, restoring |
 | [using.md](using.md) | The user | Logging in, notifications, the dashboard and its task list, harness and model, files, attachments, memory, widgets, plan usage, the terminal, schedules, the editor |
 | [configuration.md](configuration.md) | Whoever configures it | The NixOS options, the environment variables, the delegation policy in `AGENTS.md`, git modes and lanes, the addresses of the pages |
-| [harnesses.md](harnesses.md) | Whoever runs tasks in Codex or Copilot | How each differs from Claude Code, Copilot's permissions and force-push guard, where the usage figures come from |
+| [harnesses.md](harnesses.md) | Whoever runs tasks in Codex, Copilot or OpenCode | How each differs from Claude Code, installing and signing in to each, Copilot's and OpenCode's permissions and force-push guard, where the usage figures come from |
 | [android.md](android.md) | Whoever builds the Android app | What the app adds, building it, installing it, connecting the phone, its notifications, adb to the phone, where the phone is |
 | [dictation.md](dictation.md) | Whoever turns dictation on | How it works, the options, the hardware it needs and what was measured |
 | [upgrading.md](upgrading.md) | Whoever updates a server | A dated note for each update that changed behaviour or needs a step, newest first |
@@ -34,7 +34,7 @@ Build notes for people and agents changing the code, one file for each area in [
 | [history.md](architecture/history.md) | Earlier conversations, masked copies, what agents may read of a task |
 | [topics.md](architecture/topics.md) | Topics, the picker, the backfill, colours |
 | [mcp.md](architecture/mcp.md) | The MCP server, the bridge, the `joseph` command |
-| [harnesses.md](architecture/harnesses.md) | The adapters for Claude Code, Codex and Copilot |
+| [harnesses.md](architecture/harnesses.md) | The adapters for Claude Code, Codex, Copilot and OpenCode |
 | [secrets.md](architecture/secrets.md) | Finding and masking secrets |
 | [workspaces.md](architecture/workspaces.md) | Workspaces, archive clean-up, git modes, the header overlays' shared shell |
 | [files.md](architecture/files.md) | Files areas and their viewers, the vault, memory |

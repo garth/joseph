@@ -4,7 +4,7 @@ How to install Joseph, start it for the first time, keep it running, back it up 
 
 - [using.md](using.md): logging in, the dashboard, tasks, schedules and everything else you do in the web app.
 - [configuration.md](configuration.md): the NixOS options, the environment variables, the delegation policy in `AGENTS.md`, git modes and the addresses of the pages.
-- [harnesses.md](harnesses.md): what to know about running tasks in Codex and GitHub Copilot, and where the usage figures come from.
+- [harnesses.md](harnesses.md): what to know about running tasks in Codex, GitHub Copilot and OpenCode, and where the usage figures come from.
 - [android.md](android.md): building and installing the Android app.
 - [upgrading.md](upgrading.md): what each update changes and what it needs from you.
 - [dictation.md](dictation.md): speech to text in the message box.
@@ -24,6 +24,7 @@ The words these guides use:
 - Claude Code, installed and logged in for the user the server runs as. Workers run as that user, with that user's tools, files and logins.
 - Optionally, OpenAI's Codex CLI, installed and logged in (`codex login`) for the same user. The server offers it as the harness `codex` when it finds `codex` on its `PATH`. See [Codex](harnesses.md#codex).
 - Optionally, GitHub Copilot CLI, installed and signed in for the same user (`copilot login`, or a `gh` sign-in, which Copilot uses). The server offers it as the harness `copilot` when it finds `copilot` on its `PATH`. See [GitHub Copilot](harnesses.md#github-copilot).
+- Optionally, OpenCode, installed for the same user and signed in to at least one model provider (`opencode auth login`). Any provider OpenCode supports will do. The server offers it as the harness `opencode` when it finds `opencode` on its `PATH`. See [OpenCode](harnesses.md#opencode).
 - A browser. Notifications also need the app to be reached over HTTPS, or from `localhost`.
 - For dictation, which is optional: a GPU with a Vulkan driver, or a CPU that can wait a few seconds longer. See [Dictation](dictation.md#hardware-requirements).
 
@@ -130,13 +131,14 @@ After the first `nixos-rebuild switch`, as the user the service runs as:
 2. Sign in to GitHub: `gh auth login`. Tasks open pull requests with `gh` and push with that user's credentials, so check that the user can push to each listed repository (see [How a task in a repository ends](configuration.md#how-a-task-in-a-repository-ends)).
 3. If you want the `codex` harness: `codex login` (see [Codex](harnesses.md#codex)).
 4. If you want the `copilot` harness: nothing more when `gh auth status` shows you signed in, otherwise `copilot login` (see [GitHub Copilot](harnesses.md#github-copilot)).
-5. Restart the service if you installed or signed in to a harness after it started (`sudo systemctl restart joseph`), since it looks for `codex` and `copilot` when it starts.
-6. Check that it is up: `curl -fsS http://127.0.0.1:4000/health` (see [Health check](#health-check)).
-7. Optionally, put an `AGENTS.md` in `paths.config`. Without one the starter policy applies (see [Delegation policy: AGENTS.md](configuration.md#delegation-policy-agentsmd)).
-8. Log in from a browser: `joseph login` prints a link, a QR code and a short code (see [Log in](using.md#log-in)).
-9. In **Settings**, set a password, so that you can log in later without the terminal, and choose the harness, model and effort for Joseph and for tasks.
-10. On each device, turn on notifications in **Settings** and install the app (see [Notifications and installing the app](using.md#notifications-and-installing-the-app)).
-11. Say something to Joseph. If it does not answer, open **Terminal and log** above the conversation and look at its terminal, which shows any sign-in or trust question the agent is waiting at.
+5. If you want the `opencode` harness: install it (`services.joseph.opencode.package = pkgs.opencode;`, or any install that puts `opencode` on the server's `PATH`), then `opencode auth login` for the provider you want to use. `opencode auth list` shows what it is signed in to (see [OpenCode](harnesses.md#opencode)).
+6. Restart the service if you installed or signed in to a harness after it started (`sudo systemctl restart joseph`), since it looks for `codex`, `copilot` and `opencode` when it starts.
+7. Check that it is up: `curl -fsS http://127.0.0.1:4000/health` (see [Health check](#health-check)).
+8. Optionally, put an `AGENTS.md` in `paths.config`. Without one the starter policy applies (see [Delegation policy: AGENTS.md](configuration.md#delegation-policy-agentsmd)).
+9. Log in from a browser: `joseph login` prints a link, a QR code and a short code (see [Log in](using.md#log-in)).
+10. In **Settings**, set a password, so that you can log in later without the terminal, and choose the harness, model and effort for Joseph and for tasks.
+11. On each device, turn on notifications in **Settings** and install the app (see [Notifications and installing the app](using.md#notifications-and-installing-the-app)).
+12. Say something to Joseph. If it does not answer, open **Terminal and log** above the conversation and look at its terminal, which shows any sign-in or trust question the agent is waiting at.
 
 ## Run from a checkout
 
@@ -225,7 +227,7 @@ Every log line from a session's process, or from the process that drives its ter
 | `joseph login [address]` | You | Prints a one-time login as a QR code, an address and a short code. |
 | `joseph mcp` | Agents | The MCP bridge to the server. |
 | `joseph signal <event>` | Agents' hooks | Tells the server a turn has begun or ended. |
-| `joseph permission` | Agents' hooks | Passes a permission prompt to the server and waits for the decision. `joseph permission copilot` is Copilot's notification hook: a prompt on Copilot's screen becomes a permission request, which the server answers on the screen. |
+| `joseph permission` | Agents' hooks | Passes a permission prompt to the server and waits for the decision. `joseph permission copilot` is Copilot's notification hook: a prompt on Copilot's screen becomes a permission request, which the server answers on the screen. OpenCode's plugin runs it for each question when `opencode.permissions` is `ask`. |
 | anything else | You | Goes to the release's own script (`start`, `remote`, `eval`). |
 
 ## Where things are kept
@@ -237,6 +239,7 @@ Every log line from a session's process, or from the process that drives its ter
 - Claude Code asks before working in a directory it has not seen. The server marks the scratch location, the vault's `workspaces/` folder and each listed repository as trusted in `~/.claude.json`, so workers do not wait at that question. Claude Code asks about the repository a worktree belongs to, so that covers the task worktrees, and the direct lane works in the listed checkout itself.
 - Codex is told on its command line that the session's working directory, and nothing else, is trusted, so nothing is written to `~/.codex/config.toml`. In a git worktree that is enough, though Codex's own question would trust the whole repository. Codex keeps its rollouts in `~/.codex/sessions/`.
 - Copilot keeps the folders a person trusted in `trustedFolders` in `~/.copilot/config.json` (in `COPILOT_HOME` when that is set). The server adds a task's own working directory there while the task needs it, notes the entry in `joseph-trust.json` beside that file, and takes out only the entries it noted. Copilot keeps each session's log in `~/.copilot/session-state/`.
+- OpenCode is given its configuration in its environment, so nothing is written to its settings. It keeps each session in its own database, where `opencode --session <id>` opens it.
 
 ## Restarting and updating the service
 

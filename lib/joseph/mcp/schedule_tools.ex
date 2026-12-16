@@ -144,7 +144,7 @@ defmodule Joseph.MCP.ScheduleTools do
             type: "string",
             description:
               "With new-session: the harness each task the schedule starts runs in, such " <>
-                "as claude-code, codex or copilot, as start_task takes it. Left out, the default " <>
+                "as claude-code, codex, copilot or opencode, as start_task takes it. Left out, the default " <>
                 "harness."
           },
           model: %{

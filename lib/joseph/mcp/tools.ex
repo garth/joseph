@@ -82,8 +82,8 @@ defmodule Joseph.MCP.Tools do
             type: "string",
             description:
               "Harness to run the worker in: one of those this tool's description lists, " <>
-                "such as claude-code, codex or copilot. Each takes its own models and effort " <>
-                "levels."
+                "such as claude-code, codex, copilot or opencode. Each takes its own models and " <>
+                "effort levels."
           },
           model: %{
             type: "string",

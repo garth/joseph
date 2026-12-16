@@ -663,6 +663,85 @@ in
       };
     };
 
+    opencode = {
+      enable = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Whether to offer OpenCode as a harness, `opencode`, beside Claude
+          Code, Codex and Copilot, for tasks and for Joseph itself. It is
+          offered when `opencode.package` is set or when `opencode` is on the
+          server's PATH, so a host without OpenCode works as before. OpenCode
+          must be signed in to at least one model provider (`opencode auth
+          login`) as the user the server runs as.
+        '';
+      };
+
+      package = mkOption {
+        type = types.nullOr types.package;
+        default = null;
+        example = lib.literalExpression "pkgs.opencode";
+        description = ''
+          The OpenCode package. It is added to the PATH of the server and its
+          agents and is the command the harness runs. Left unset, `opencode`
+          is looked for on the PATH.
+        '';
+      };
+
+      models = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        example = [
+          "anthropic/claude-sonnet-5"
+          "github-copilot/claude-haiku-5.5"
+        ];
+        description = ''
+          The models an OpenCode session may ask for, named `provider/model`
+          as OpenCode names them. Left empty, they are the models OpenCode
+          lists for the providers it is signed in to.
+        '';
+      };
+
+      efforts = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        example = [
+          "low"
+          "high"
+        ];
+        description = ''
+          The effort levels an OpenCode session may ask for: the models'
+          variants. Left empty, every variant the listed models take.
+        '';
+      };
+
+      permissions = mkOption {
+        type = types.enum [
+          "auto"
+          "ask"
+        ];
+        default = "auto";
+        description = ''
+          How OpenCode workers run. `auto` (OpenCode's `--auto`) allows
+          whatever OpenCode's own rules do not refuse, which is nearly
+          everything: there is no sandbox. `ask` keeps OpenCode's rules, and
+          each question they raise goes to the web app as a permission
+          request. Joseph's own agent has only the server's tools.
+        '';
+      };
+
+      blockForcePush = mkOption {
+        type = types.bool;
+        default = true;
+        description = ''
+          Whether OpenCode workers are refused a force push, in either
+          permission mode, by the same checks as Copilot's (see
+          `copilot.blockForcePush`). A worker set on getting round them can;
+          protect the branches on the remote as well.
+        '';
+      };
+    };
+
     dictation = {
       enable = mkEnableOption ''
         dictation in the message box: speech to text with whisper.cpp,
@@ -981,6 +1060,7 @@ in
           ]
           ++ lib.optional (cfg.codex.enable && cfg.codex.package != null) cfg.codex.package
           ++ lib.optional (cfg.copilot.enable && cfg.copilot.package != null) cfg.copilot.package
+          ++ lib.optional (cfg.opencode.enable && cfg.opencode.package != null) cfg.opencode.package
           ++ cfg.extraPackages;
 
           environment = {
@@ -1043,6 +1123,24 @@ in
               }
             else
               { JOSEPH_COPILOT = "0"; }
+          )
+          // (
+            if cfg.opencode.enable then
+              {
+                JOSEPH_OPENCODE_PERMISSIONS = cfg.opencode.permissions;
+                JOSEPH_OPENCODE_BLOCK_FORCE_PUSH = if cfg.opencode.blockForcePush then "1" else "0";
+              }
+              // lib.optionalAttrs (cfg.opencode.package != null) {
+                JOSEPH_OPENCODE_COMMAND = lib.getExe cfg.opencode.package;
+              }
+              // lib.optionalAttrs (cfg.opencode.models != [ ]) {
+                JOSEPH_OPENCODE_MODELS = lib.concatStringsSep "," cfg.opencode.models;
+              }
+              // lib.optionalAttrs (cfg.opencode.efforts != [ ]) {
+                JOSEPH_OPENCODE_EFFORTS = lib.concatStringsSep "," cfg.opencode.efforts;
+              }
+            else
+              { JOSEPH_OPENCODE = "0"; }
           )
           // lib.optionalAttrs (cfg.pushContact != null) { JOSEPH_PUSH_CONTACT = cfg.pushContact; }
           // lib.optionalAttrs (cfg.url != null) { JOSEPH_URL = cfg.url; }
