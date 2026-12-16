@@ -68,9 +68,12 @@ defmodule Joseph.Harness.OpenCode do
   every tool but the joseph MCP server's, which takes the rest out of its
   tool list (all but `skill`, checked by hand with OpenCode 2.3.0, whose
   every call the same rules refuse), and the plugin refuses anything else
-  it is asked about. It
-  is launched with `OPENCODE_DISABLE_CLAUDE_CODE`, so that it reads no
-  `CLAUDE.md` or Claude Code skills.
+  it is asked about. The joseph tools are named one by one
+  (`tool_names/1`), in the rules and in the plugin, for every role: a
+  pattern such as `joseph_*` would also let through a tool of the user's
+  whose name begins the same way. Joseph's agent is launched with
+  `OPENCODE_DISABLE_CLAUDE_CODE`, so that it reads no `CLAUDE.md` or
+  Claude Code skills.
 
   ## Models
 
@@ -86,7 +89,8 @@ defmodule Joseph.Harness.OpenCode do
     * `:command` is the OpenCode command (default `opencode`)
     * `:models` and `:efforts` are the models and effort levels a session
       may ask for, in place of OpenCode's own list
-    * `:permissions` is how workers run (above)
+    * `:permissions` is how workers run (above); a value that is neither
+      `"auto"` nor `"ask"` is taken as `"ask"`
     * `:block_force_push`, set to `false`, lets workers force push
     * `:args` are extra arguments added to every launch
   """
@@ -100,6 +104,8 @@ defmodule Joseph.Harness.OpenCode do
   alias Joseph.Harness.OpenCode.{Catalogue, Screen, Transcript}
   alias Joseph.Harness.Tmux
   alias Joseph.Paths
+
+  require Logger
 
   @permissions ~w(auto ask)
 
@@ -169,28 +175,35 @@ defmodule Joseph.Harness.OpenCode do
 
   # A message goes into an empty composer. OpenCode can put the text of a
   # turn that failed back in it, which would be sent at the head of the
-  # next message, so a draft is cleared first.
+  # next message, so a draft is cleared first. While a dialog is on the
+  # screen, or the screen cannot be read, nothing is typed: Enter would
+  # answer the dialog. The message is held, and the server tries again.
   @impl true
   def send(session, input) do
-    clear_draft(session, @clear_tries)
-    Tmux.submit(session, input, Paths.session_dir(:runtime, session.id))
+    case clear_draft(session, @clear_tries) do
+      :ok -> Tmux.submit(session, input, Paths.session_dir(:runtime, session.id))
+      hold -> hold
+    end
   end
-
-  defp clear_draft(_session, 0), do: :ok
 
   defp clear_draft(session, tries) do
     case Tmux.capture(session, escapes: true) do
       {:ok, screen} ->
-        if Screen.state(screen) == :draft do
-          Tmux.send_key(session, "C-u")
-          Process.sleep(100)
-          clear_draft(session, tries - 1)
-        else
-          :ok
+        case Screen.state(screen) do
+          :draft when tries > 0 ->
+            Tmux.send_key(session, "C-u")
+            Process.sleep(100)
+            clear_draft(session, tries - 1)
+
+          :dialog ->
+            {:hold, :dialog}
+
+          _prompt_or_draft ->
+            :ok
         end
 
-      _ ->
-        :ok
+      {:error, _reason} ->
+        {:hold, :unreadable}
     end
   end
 
@@ -285,9 +298,24 @@ defmodule Joseph.Harness.OpenCode do
       if filled?(models) and filled?(efforts), do: [], else: Catalogue.models()
 
     %{
-      models: if(filled?(models), do: models, else: Enum.map(catalogue, & &1.id)),
+      models: if(filled?(models), do: named(models), else: Enum.map(catalogue, & &1.id)),
       efforts: if(filled?(efforts), do: efforts, else: Catalogue.efforts(catalogue))
     }
+  end
+
+  # A configured model OpenCode could not be given, one not named
+  # `provider/model`, is left out, so that a session asking for it is
+  # refused rather than run with OpenCode's default model.
+  defp named(models) do
+    {named, unnamed} = Enum.split_with(models, &(split_model(&1) != nil))
+
+    if unnamed != [] do
+      Logger.warning(
+        "OpenCode's models must be named provider/model; left out: #{Enum.join(unnamed, ", ")}"
+      )
+    end
+
+    named
   end
 
   defp filled?(list), do: is_list(list) and list != []
@@ -314,12 +342,46 @@ defmodule Joseph.Harness.OpenCode do
   @impl true
   def native_session_id(session, _data), do: native_id(session)
 
-  @doc "How workers run: one of #{Enum.join(@permissions, ", ")}."
+  @doc """
+  How workers run: one of #{Enum.join(@permissions, ", ")}. Unset, it is
+  `"auto"`. A value that is neither is taken as `"ask"`, the safer of the
+  two, so that a mistyped setting never runs workers with fewer checks
+  than were asked for, and a warning is logged.
+  """
   def permissions(config \\ Application.get_env(:joseph, __MODULE__, [])) do
     case Keyword.get(config, :permissions) do
-      value when value in @permissions -> value
-      _ -> "auto"
+      nil ->
+        "auto"
+
+      value when value in @permissions ->
+        value
+
+      value ->
+        Logger.warning(
+          "OpenCode's permissions setting #{inspect(value)} is not one of " <>
+            "#{Enum.join(@permissions, ", ")}; workers run with \"ask\""
+        )
+
+        "ask"
     end
+  end
+
+  @doc """
+  The folder the server runs OpenCode's own commands in (the model list,
+  a transcript's export): `opencode` in the runtime location, which only
+  the server's user may open. OpenCode reads the configuration and
+  plugins of the folder it runs in, so a folder others can write to, such
+  as the temporary folder, would let them change what it answers or run
+  code as the server's user.
+  """
+  def command_dir do
+    root = Paths.get(:runtime)
+    File.mkdir_p!(root)
+    _ = File.chmod(root, 0o700)
+    dir = Path.join(root, "opencode")
+    File.mkdir_p!(dir)
+    File.chmod!(dir, 0o700)
+    dir
   end
 
   @doc "Whether workers are kept from force pushes (`:block_force_push`, on by default)."
@@ -411,20 +473,26 @@ defmodule Joseph.Harness.OpenCode do
 
   # OpenCode applies the last rule that matches. Joseph's agent has the
   # joseph tools and nothing else; nobody answers a question at the
-  # terminal.
-  defp rules(:coordinator) do
-    [
-      %{"action" => "*", "resource" => "*", "effect" => "deny"},
-      %{"action" => "joseph_*", "resource" => "*", "effect" => "allow"}
-    ]
+  # terminal. The joseph tools are named one by one: a pattern such as
+  # `joseph_*` would also match a tool of another MCP server or plugin of
+  # the user's whose name begins the same way.
+  defp rules(role) do
+    allowed =
+      for name <- tool_names(role),
+          do: %{"action" => name, "resource" => "*", "effect" => "allow"}
+
+    case role do
+      :coordinator ->
+        [%{"action" => "*", "resource" => "*", "effect" => "deny"} | allowed]
+
+      _worker ->
+        allowed ++ [%{"action" => "question", "resource" => "*", "effect" => "deny"}]
+    end
   end
 
-  defp rules(_role) do
-    [
-      %{"action" => "joseph_*", "resource" => "*", "effect" => "allow"},
-      %{"action" => "question", "resource" => "*", "effect" => "deny"}
-    ]
-  end
+  @doc "The names OpenCode gives the joseph tools `role` may be given: `joseph_<tool>`."
+  def tool_names(role),
+    do: for(name <- Joseph.MCP.Tools.names(role || :worker), do: "joseph_" <> name)
 
   defp write_plugin(context, session, role, config, force_push_script) do
     dir = Path.join(context.runtime_dir, "plugin")
@@ -435,7 +503,8 @@ defmodule Joseph.Harness.OpenCode do
       session: native_id(session),
       role: Atom.to_string(role || :worker),
       relay: role != :coordinator and permissions(config) == "ask",
-      force_push_script: force_push_script
+      force_push_script: force_push_script,
+      tools: tool_names(role)
     }
 
     path = Path.join(dir, "index.js")

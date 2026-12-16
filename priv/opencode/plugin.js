@@ -24,11 +24,23 @@ function run(command, args, input) {
   })
 }
 
-// Signals go one at a time, in the order they happened.
+// Signals go one at a time, in the order they happened. One that could
+// not be sent, because the server was restarting for longer than `joseph
+// signal` waits for it, say, is tried again after each of these pauses
+// before it is given up, and the signals after it wait for it.
+const RETRY = JOSEPH.signal_retry ?? [2000, 10000, 30000]
 let signals = Promise.resolve()
 
+async function send(event, data) {
+  for (let attempt = 0; ; attempt++) {
+    const { code } = await run(JOSEPH.cli, ["signal", event], data)
+    if (code === 0 || attempt >= RETRY.length) return
+    await new Promise((resolve) => setTimeout(resolve, RETRY[attempt]))
+  }
+}
+
 function signal(event, data) {
-  signals = signals.then(() => run(JOSEPH.cli, ["signal", event], data)).catch(() => {})
+  signals = signals.then(() => send(event, data)).catch(() => {})
   return signals
 }
 
@@ -62,10 +74,14 @@ async function forcePush(event) {
   if (!JOSEPH.force_push_script || event.action !== "shell") return null
 
   for (const command of event.resources ?? []) {
-    const { out } = await run("sh", [JOSEPH.force_push_script], {
+    const { code, out } = await run("sh", [JOSEPH.force_push_script], {
       toolName: "shell",
       toolArgs: { command },
     })
+
+    // The check always ends with status 0. Any other status means it did
+    // not run to the end, and a command nobody checked is refused.
+    if (code !== 0) return "The check for force pushes could not run, so this command was refused."
 
     if (out.trim()) {
       try {
@@ -93,7 +109,7 @@ async function evaluate(event) {
   await delivered()
 
   if (JOSEPH.role === "coordinator") {
-    if (!String(event.action).startsWith("joseph_")) {
+    if (!JOSEPH.tools.includes(event.action)) {
       event.effect = "deny"
       event.message = "Joseph has only the joseph tools."
     }

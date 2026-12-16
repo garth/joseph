@@ -15,6 +15,9 @@ defmodule Joseph.Harness.OpenCode.Screen do
   A dialog, such as "△ Permission required", is drawn in the composer's
   place, with no border below it. So a message is typed only when the
   border and the footer are there and the composer above them is empty.
+  Both are looked for only at the bottom of the screen, where OpenCode
+  draws them: text in the conversation above that looks like a border,
+  or says "Permission required", is not taken for either.
 
   As with the other harnesses, anything not known to be safe is taken
   as unsafe. The screen is not a stable interface; this is what OpenCode
@@ -48,8 +51,7 @@ defmodule Joseph.Harness.OpenCode.Screen do
     lines = lines(screen)
 
     with nil <- composer(lines),
-         index when is_integer(index) <-
-           Enum.find_index(lines, &String.contains?(&1, "Permission required")) do
+         index when is_integer(index) <- permission(lines) do
       about =
         lines
         |> Enum.drop(index + 1)
@@ -77,11 +79,55 @@ defmodule Joseph.Harness.OpenCode.Screen do
     |> Enum.map(&(&1 |> plain() |> String.trim_trailing()))
   end
 
+  # The index of the title of a permission dialog at the bottom of the
+  # screen, or `nil`. The dialog's buttons ("Allow once") are its last
+  # row but one, the folder after them; the title is the last above them.
+  defp permission(lines) do
+    case bottom(lines, 2) do
+      {buttons, _line} ->
+        if dialog_text(Enum.at(lines, buttons)) =~ ~r/^Allow once\b/u do
+          lines
+          |> Enum.take(buttons)
+          |> Enum.with_index()
+          |> Enum.filter(fn {line, _} ->
+            bar?(line) and dialog_text(line) =~ ~r/^△ Permission required/u
+          end)
+          |> List.last()
+          |> case do
+            {_line, index} -> index
+            nil -> nil
+          end
+        end
+
+      nil ->
+        nil
+    end
+  end
+
+  # The line `from_end` lines up from the last one that is not blank, with
+  # its index, or `nil`.
+  defp bottom(lines, from_end) do
+    lines
+    |> Enum.with_index()
+    |> Enum.reject(fn {line, _} -> String.trim(line) == "" end)
+    |> Enum.reverse()
+    |> Enum.at(from_end - 1)
+    |> case do
+      {line, index} -> {index, line}
+      nil -> nil
+    end
+  end
+
   # The text of each row of the composer above its footer, inside its
-  # border, or `nil` when the composer is not on the screen.
+  # border, or `nil` when the composer is not on the screen. The border is
+  # the last line but one that is not blank: only the status line is
+  # drawn below it.
   defp composer(lines) do
     border =
-      lines |> Enum.with_index() |> Enum.filter(fn {l, _} -> l =~ @border end) |> List.last()
+      case bottom(lines, 2) do
+        {index, line} -> if line =~ @border, do: {line, index}
+        nil -> nil
+      end
 
     with {line, index} when index >= 2 <- border,
          width = String.length(line),

@@ -120,7 +120,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_OPENCODE` | `0` or `false` never offers OpenCode as a harness. Otherwise it is offered when `opencode` is on the `PATH` or `JOSEPH_OPENCODE_COMMAND` names it. |
 | `JOSEPH_OPENCODE_COMMAND` | The OpenCode command. |
 | `JOSEPH_OPENCODE_MODELS`, `JOSEPH_OPENCODE_EFFORTS` | The models (`provider/model`) and effort levels (variants) an OpenCode session may ask for, separated by commas. Without them, those OpenCode lists for the providers it is signed in to. |
-| `JOSEPH_OPENCODE_PERMISSIONS` | How OpenCode workers run: `auto` (the default) or `ask`. See [OpenCode](harnesses.md#opencode). |
+| `JOSEPH_OPENCODE_PERMISSIONS` | How OpenCode workers run: `auto` (the default) or `ask`. Any other value is taken as `ask`, and a warning is logged. See [OpenCode](harnesses.md#opencode). |
 | `JOSEPH_OPENCODE_BLOCK_FORCE_PUSH` | `0` or `false` lets OpenCode workers force push. Refused by default. |
 
 Without the module, a location left unset is in a folder named `joseph` (`joseph-dev` when the server runs from a checkout). The scratch areas, worktrees, files, uploads and vault are `scratch`, `workspaces`, `files`, `uploads` and `vault` in that folder under `$XDG_DATA_HOME` (`~/.local/share` when unset). The config folder is that folder under `$XDG_CONFIG_HOME` (`~/.config`). The runtime files (`sessions`) and the socket (`mcp.sock`) are in that folder under `$XDG_RUNTIME_DIR`, or under the system's temporary directory when that is unset.

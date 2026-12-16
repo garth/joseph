@@ -140,6 +140,32 @@ defmodule Joseph.InputDeliveryTest do
       assert_received {:harness, :send, ^task_id, "next"}
       assert [_brief, %Input{state: "delivered"}] = inputs(task)
     end
+
+    test "a message an idle agent cannot take now stays queued and is tried again",
+         %{coordinator: coordinator} do
+      task = task(coordinator)
+      task_id = task.id
+      :ok = Sessions.signal(task.id, "turn_ended")
+      assert status(task) == "idle"
+
+      Fake.hold_send(:dialog)
+      assert {:ok, %Input{state: "queued"}} = Tasks.send_to_task(coordinator, task.id, "later")
+      assert_received {:harness, :send, ^task_id, "later"}
+      assert status(task) == "idle"
+      assert "input_held" in types(task)
+
+      # Tried again at the next check, quietly.
+      send(GenServer.whereis(Sessions.Server.via(task_id)), :check_agent)
+      assert_receive {:harness, :send, ^task_id, "later"}
+      assert Enum.count(types(task), &(&1 == "input_held")) == 1
+
+      Fake.hold_send(nil)
+      send(GenServer.whereis(Sessions.Server.via(task_id)), :check_agent)
+      assert_receive {:harness, :send, ^task_id, "later"}
+      _ = :sys.get_state(GenServer.whereis(Sessions.Server.via(task_id)))
+      assert [_brief, %Input{body: "later", state: "delivered"}] = inputs(task)
+      assert status(task) == "running"
+    end
   end
 
   describe "a harness that takes input during a turn" do

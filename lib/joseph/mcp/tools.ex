@@ -769,6 +769,12 @@ defmodule Joseph.MCP.Tools do
            Joseph.MCP.WidgetTools.definitions() ++
            Joseph.MCP.WorkspaceIconTools.definitions()
 
+  @doc """
+  The names of every tool `role` may be given, whether or not a tool that
+  can be switched off (such as `memory`) is on.
+  """
+  def names(role), do: for(tool <- @tools, role in tool.roles, do: tool.name)
+
   @doc "The tool definitions `caller` may use, in the shape `tools/list` returns."
   def list(%Session{} = caller) do
     role = MCP.role(caller)

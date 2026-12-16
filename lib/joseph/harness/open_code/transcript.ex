@@ -4,7 +4,7 @@ defmodule Joseph.Harness.OpenCode.Transcript do
 
   OpenCode keeps its sessions in its own database, and gives one out as
   JSON with `opencode session export <id> --standalone`, which works from
-  any folder. The ID is the one the adapter chose (`ses_` and the Joseph
+  any folder; it runs in `Joseph.Harness.OpenCode.command_dir/0`. The ID is the one the adapter chose (`ses_` and the Joseph
   session's ID), so nothing an agent wrote is ever passed to the command.
 
   The format is not a documented interface. This is what OpenCode 2.3
@@ -52,7 +52,7 @@ defmodule Joseph.Harness.OpenCode.Transcript do
 
       case Joseph.Command.run(command, ["session", "export", native_id, "--standalone"],
              timeout: @timeout,
-             cd: System.tmp_dir!()
+             cd: Joseph.Harness.OpenCode.command_dir()
            ) do
         {output, 0} ->
           case Jason.decode(output) do
@@ -121,7 +121,7 @@ defmodule Joseph.Harness.OpenCode.Transcript do
   end
 
   defp part(%{"type" => "tool", "name" => name} = part, at, state) do
-    tool_state = part["state"] || %{}
+    tool_state = map(part["state"])
     call = Transcript.next(state.window)
     state = add(state, %{kind: "tool_call", at: at, tool: name, text: input(tool_state["input"])})
 
@@ -136,7 +136,11 @@ defmodule Joseph.Harness.OpenCode.Transcript do
         })
 
       "error" ->
-        error = tool_state["error"] || %{}
+        error =
+          case tool_state["error"] do
+            message when is_binary(message) -> %{"message" => message}
+            error -> map(error)
+          end
 
         add(state, %{
           kind: "tool_result",
@@ -153,6 +157,11 @@ defmodule Joseph.Harness.OpenCode.Transcript do
   end
 
   defp part(_part, _at, state), do: state
+
+  # The export is not a documented interface, so a field that should be
+  # an object and is not counts as empty.
+  defp map(%{} = map), do: map
+  defp map(_other), do: %{}
 
   defp add(state, entry) do
     entry = for {key, value} <- entry, value not in [nil, false], into: %{}, do: {key, value}

@@ -14,10 +14,17 @@ defmodule Joseph.Harness.OpenCode.PluginTest do
   # Records each call and its standard input, one to a line, and answers
   # a permission question about `rm` with a refusal and any other with an
   # allowance. With a file `slow` beside it, a signal takes half a second.
+  # With a number in a file `fails` beside it, that many signals fail
+  # first, as when the server cannot be reached, and are not recorded.
   @cli """
   #!/bin/sh
   input=$(cat)
-  [ "$1" = signal ] && [ -f "$(dirname "$0")/slow" ] && sleep 0.5
+  here=$(dirname "$0")
+  [ "$1" = signal ] && [ -f "$here/slow" ] && sleep 0.5
+  if [ "$1" = signal ] && [ -s "$here/fails" ]; then
+    n=$(cat "$here/fails")
+    if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$here/fails"; exit 1; fi
+  fi
   printf '%s %s %s\\n' "$1" "$2" "$input" >> "$(dirname "$0")/calls"
   if [ "$1" = permission ]; then
     case "$input" in
@@ -212,7 +219,8 @@ defmodule Joseph.Harness.OpenCode.PluginTest do
       session: "ses_1",
       role: "coordinator",
       relay: true,
-      force_push_script: nil
+      force_push_script: nil,
+      tools: OpenCode.tool_names(:coordinator)
     }
 
     questions = [
@@ -228,5 +236,88 @@ defmodule Joseph.Harness.OpenCode.PluginTest do
              %{"effect" => "deny", "message" => "Joseph has only the joseph tools."},
              %{"effect" => "deny"}
            ] = decided
+  end
+
+  test "a signal that could not be sent is tried again, and the next waits for it",
+       %{dir: dir, cli: cli} do
+    File.write!(Path.join(dir, "fails"), "2")
+
+    constants = %{
+      cli: cli,
+      session: "ses_1",
+      role: "worker",
+      relay: false,
+      force_push_script: nil,
+      signal_retry: [50, 50, 50]
+    }
+
+    events = [event("session.execution.started", %{})]
+    {[], calls} = run(dir, constants, %{events: events, questions: []})
+
+    assert ["signal ready " <> _, "signal turn_started " <> _] = calls
+  end
+
+  test "a signal is given up after its last retry", %{dir: dir, cli: cli} do
+    File.write!(Path.join(dir, "fails"), "3")
+
+    constants = %{
+      cli: cli,
+      session: "ses_1",
+      role: "worker",
+      relay: false,
+      force_push_script: nil,
+      signal_retry: [50, 50]
+    }
+
+    events = [event("session.execution.started", %{})]
+    {[], calls} = run(dir, constants, %{events: events, questions: []})
+
+    assert ["signal turn_started " <> _] = calls
+  end
+
+  test "a shell command is refused when the force-push check cannot run",
+       %{dir: dir, cli: cli} do
+    constants = %{
+      cli: cli,
+      session: "ses_1",
+      role: "worker",
+      relay: false,
+      force_push_script: Path.join(dir, "missing.sh")
+    }
+
+    questions = [
+      %{
+        "action" => "shell",
+        "resources" => ["git push --force --no-verify"],
+        "effect" => "allow"
+      },
+      %{"action" => "read", "resources" => ["/a"], "effect" => "allow"}
+    ]
+
+    {decided, _calls} = run(dir, constants, %{events: [], questions: questions})
+
+    assert [%{"effect" => "deny", "message" => refusal}, %{"effect" => "allow"}] = decided
+    assert refusal =~ "could not run"
+  end
+
+  test "Joseph's agent is refused a tool that only looks like a joseph one",
+       %{dir: dir, cli: cli} do
+    constants = %{
+      cli: cli,
+      session: "ses_1",
+      role: "coordinator",
+      relay: false,
+      force_push_script: nil,
+      tools: OpenCode.tool_names(:coordinator)
+    }
+
+    questions = [
+      %{"action" => "joseph_start_task", "resources" => ["*"], "effect" => "allow"},
+      %{"action" => "joseph_extra_shell", "resources" => ["*"], "effect" => "allow"}
+    ]
+
+    {decided, _calls} = run(dir, constants, %{events: [], questions: questions})
+
+    assert [%{"effect" => "allow"}, %{"effect" => "deny"}] = decided
   end
 end

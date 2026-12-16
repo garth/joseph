@@ -83,4 +83,29 @@ defmodule Joseph.Harness.OpenCode.TranscriptTest do
       refute File.exists?(Path.join(dir, "args"))
     end
   end
+
+  test "a tool part whose state or error is not an object does not break the reading" do
+    tool = fn state ->
+      %{
+        "type" => "assistant",
+        "content" => [%{"type" => "tool", "name" => "shell", "state" => state}]
+      }
+    end
+
+    messages = [
+      tool.("running"),
+      tool.(%{"status" => "error", "input" => "ls", "error" => "It broke."}),
+      tool.(%{"status" => "error", "error" => 42})
+    ]
+
+    window = Transcript.window(%{"messages" => messages}, limit: 100)
+
+    assert [
+             %{kind: "tool_call", tool: "shell", text: ""},
+             %{kind: "tool_call", text: ~s("ls")},
+             %{kind: "tool_result", error: true, text: "It broke."},
+             %{kind: "tool_call"},
+             %{kind: "tool_result", error: true, text: ""}
+           ] = window.entries
+  end
 end

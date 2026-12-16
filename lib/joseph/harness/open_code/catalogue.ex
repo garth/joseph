@@ -16,8 +16,8 @@ defmodule Joseph.Harness.OpenCode.Catalogue do
 
   The list is kept for `@fresh_for` and then fetched again in the
   background, the old one standing in the meantime; the first call waits
-  for it. When OpenCode does not answer, the list is empty and is asked
-  for again after `@retry_after`.
+  for it. When OpenCode does not answer, or its answer has no list of
+  models, the list is empty and is asked for again after `@retry_after`.
   """
 
   require Logger
@@ -106,12 +106,16 @@ defmodule Joseph.Harness.OpenCode.Catalogue do
 
     case Joseph.Command.run(command, ["api", "GET", "/api/model", "--standalone"],
            timeout: 30_000,
-           cd: System.tmp_dir!()
+           cd: Joseph.Harness.OpenCode.command_dir()
          ) do
       {output, 0} ->
         case Jason.decode(output) do
-          {:ok, answer} ->
+          {:ok, %{"data" => models} = answer} when is_list(models) ->
             {:ok, parse(answer)}
+
+          {:ok, _answer} ->
+            Logger.warning("OpenCode's model list could not be read (no list of models)")
+            :error
 
           {:error, _} ->
             Logger.warning("OpenCode's model list could not be read (not JSON)")

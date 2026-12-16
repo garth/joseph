@@ -141,13 +141,19 @@ defmodule Joseph.Harness.OpenCodeTest do
     assert env =~ "OPENCODE_DISABLE_CLAUDE_CODE=1"
     refute env =~ "GIT_CONFIG_"
 
-    assert config(dir)["permissions"] == [
-             %{"action" => "*", "resource" => "*", "effect" => "deny"},
-             %{"action" => "joseph_*", "resource" => "*", "effect" => "allow"}
-           ]
+    # The joseph tools are named one by one: `joseph_*` would let through
+    # a tool of the user's whose name begins the same way.
+    assert [%{"action" => "*", "resource" => "*", "effect" => "deny"} | allowed] =
+             config(dir)["permissions"]
+
+    assert Enum.all?(allowed, &(&1["effect"] == "allow" and &1["resource"] == "*"))
+    assert "joseph_start_task" in Enum.map(allowed, & &1["action"])
+    assert Enum.map(allowed, & &1["action"]) == OpenCode.tool_names(:coordinator)
+    refute Enum.any?(allowed, &String.contains?(&1["action"], "*"))
 
     plugin = File.read!(Path.join([context.runtime_dir, "plugin", "index.js"]))
     assert plugin =~ ~s("role":"coordinator")
+    assert plugin =~ ~s("joseph_start_task")
     assert plugin =~ ~s("force_push_script":null)
   end
 
@@ -219,10 +225,23 @@ defmodule Joseph.Harness.OpenCodeTest do
 
   test "send types a message in and presses Enter",
        %{dir: dir, session: session, context: context} do
+    File.cp!("test/support/fixtures/open_code/empty.screen", Path.join(dir, "screen"))
     assert {:ok, _} = OpenCode.start(session, nil, context)
     read(dir, "args")
+    wait_for(fn -> match?({:ok, "  " <> _}, Tmux.capture(session)) end)
     assert :ok = OpenCode.send(session, "Next step.")
     assert wait_for(fn -> File.read(Path.join(dir, "input")) == {:ok, "Next step.\n"} end)
+  end
+
+  test "send holds a message while a dialog is on the screen",
+       %{dir: dir, session: session, context: context} do
+    File.cp!("test/support/fixtures/open_code/permission.screen", Path.join(dir, "screen"))
+    assert {:ok, _} = OpenCode.start(session, nil, context)
+    read(dir, "args")
+    wait_for(fn -> match?({:ok, "  " <> _}, Tmux.capture(session)) end)
+    assert {:hold, :dialog} = OpenCode.send(session, "Next step.")
+    Process.sleep(200)
+    refute File.exists?(Path.join(dir, "input")) and File.read!(Path.join(dir, "input")) != ""
   end
 
   test "a message is typed mid-turn only into an empty composer",
@@ -267,6 +286,33 @@ defmodule Joseph.Harness.OpenCodeTest do
              models: ["anthropic/claude-sonnet-5", "github-copilot/claude-haiku-5.5"],
              efforts: ~w(low high)
            }
+  end
+
+  test "a configured model not named provider/model is left out, so it is refused" do
+    Application.put_env(:joseph, OpenCode,
+      models: ["sonnet", "anthropic/claude-sonnet-5", "/x"],
+      efforts: ~w(high)
+    )
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert OpenCode.options().models == ["anthropic/claude-sonnet-5"]
+      end)
+
+    assert log =~ "sonnet, /x"
+  end
+
+  test "permissions are auto when unset and ask when mistyped" do
+    assert OpenCode.permissions([]) == "auto"
+    assert OpenCode.permissions(permissions: "auto") == "auto"
+    assert OpenCode.permissions(permissions: "ask") == "ask"
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert OpenCode.permissions(permissions: "Ask") == "ask"
+      end)
+
+    assert log =~ ~s("Ask")
   end
 
   test "a model is split into OpenCode's provider and model" do

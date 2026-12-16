@@ -1,5 +1,5 @@
 defmodule Joseph.Harness.OpenCode.CatalogueTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias Joseph.Harness.OpenCode.Catalogue
 
@@ -50,5 +50,54 @@ defmodule Joseph.Harness.OpenCode.CatalogueTest do
 
   test "the efforts are every variant, the usual levels in order first" do
     assert @answer |> Catalogue.parse() |> Catalogue.efforts() == ~w(none low high turbo)
+  end
+
+  describe "fetching the list" do
+    setup do
+      dir = Path.join(System.tmp_dir!(), "joseph-catalogue-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(dir)
+      command = Path.join(dir, "opencode")
+      Application.put_env(:joseph, Joseph.Harness.OpenCode, command: command)
+      Catalogue.forget()
+
+      on_exit(fn ->
+        Catalogue.forget()
+        Application.delete_env(:joseph, Joseph.Harness.OpenCode)
+        File.rm_rf!(dir)
+      end)
+
+      %{command: command}
+    end
+
+    defp answers(command, json) do
+      File.write!(command, "#!/bin/sh\ncat <<'EOF'\n#{Jason.encode!(json)}\nEOF\n")
+      File.chmod!(command, 0o755)
+    end
+
+    defp kept_for, do: elem(:persistent_term.get({Catalogue, :models}), 2)
+
+    test "an answer with a list of models is kept for hours", %{command: command} do
+      answers(command, @answer)
+      assert [_, _, _] = Catalogue.models()
+      assert kept_for() == :timer.hours(6)
+    end
+
+    test "an answer without a list of models is asked for again in minutes",
+         %{command: command} do
+      answers(command, %{"error" => "not signed in"})
+      assert Catalogue.models() == []
+      assert kept_for() == :timer.minutes(5)
+    end
+
+    test "OpenCode is run in a folder only the server's user can open", %{command: command} do
+      out = Path.join(Path.dirname(command), "cwd")
+      File.write!(command, "#!/bin/sh\npwd > #{out}\necho '{\"data\": []}'\n")
+      File.chmod!(command, 0o755)
+
+      assert Catalogue.models() == []
+      dir = Joseph.Harness.OpenCode.command_dir()
+      assert File.read!(out) |> String.trim() |> Path.expand() == Path.expand(dir)
+      assert File.stat!(dir).mode |> Bitwise.band(0o777) == 0o700
+    end
   end
 end
