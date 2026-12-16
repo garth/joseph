@@ -64,7 +64,7 @@ defmodule Joseph.MCPTest do
   end
 
   describe "tools by role" do
-    test "Joseph gets task, schedule, history, memory and widget tools and the phone's location only",
+    test "Joseph gets task, schedule, history, memory, widget and icon tools and the phone's location only",
          %{
            coordinator: coordinator
          } do
@@ -76,7 +76,8 @@ defmodule Joseph.MCPTest do
                   list_conversations read_conversation search_conversations memory
                   widget_schema create_widget update_widget delete_widget restore_widget
                   set_widget_data append_widget_data remove_widget_data arrange_widgets
-                  list_widgets get_widget apply_widget_request)
+                  list_widgets get_widget apply_widget_request set_workspace_icon
+                  clear_workspace_icon)
     end
 
     test "a worker gets reporting tools, and reads and asks for widgets", %{worker: worker} do

@@ -761,10 +761,13 @@ defmodule Joseph.MCP.Tools do
   @schedule_tools Joseph.MCP.ScheduleTools.names()
   @history_tools Joseph.MCP.HistoryTools.names()
   @widget_tools Joseph.MCP.WidgetTools.names()
+  @workspace_icon_tools Joseph.MCP.WorkspaceIconTools.names()
   @tools @tools ++
            Joseph.MCP.ScheduleTools.definitions() ++
            Joseph.MCP.HistoryTools.definitions() ++
-           MemoryTools.definitions() ++ Joseph.MCP.WidgetTools.definitions()
+           MemoryTools.definitions() ++
+           Joseph.MCP.WidgetTools.definitions() ++
+           Joseph.MCP.WorkspaceIconTools.definitions()
 
   @doc "The tool definitions `caller` may use, in the shape `tools/list` returns."
   def list(%Session{} = caller) do
@@ -1050,6 +1053,11 @@ defmodule Joseph.MCP.Tools do
          do: {:ok, {:widgets, result}}
   end
 
+  defp run(caller, name, args) when name in @workspace_icon_tools do
+    with {:ok, result} <- Joseph.MCP.WorkspaceIconTools.run(caller, name, args),
+         do: {:ok, {:workspace_icons, result}}
+  end
+
   defp suggestions(list) when is_list(list),
     do: for(item <- list, text = text(item), do: text)
 
@@ -1166,6 +1174,7 @@ defmodule Joseph.MCP.Tools do
   defp result({:ok, {:schedules, result}}), do: {:ok, result}
   defp result({:ok, {:history, result}}), do: {:ok, result}
   defp result({:ok, {:widgets, result}}), do: {:ok, result}
+  defp result({:ok, {:workspace_icons, result}}), do: {:ok, result}
   defp result({:ok, {:topics, result}}), do: {:ok, result}
   defp result({:ok, {:memory, text}}), do: {:ok, %{result: text}}
   defp result({:ok, {:repos, repos}}), do: {:ok, %{repos: Enum.map(repos, &repo/1)}}

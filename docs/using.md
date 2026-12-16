@@ -383,6 +383,14 @@ Only one session works on a repository's direct lane at a time, so a run can fin
 
 In each case the run is in the log and in the schedules overlay, and the next run comes at its usual time.
 
+## Workspace icons
+
+A repository or a named workspace can have an icon of its own. Each task there shows it at the top left of its card in the task list and beside its name on its page, and the workspaces overlay shows it on the project's row. Every worktree of a repository shows the repository's icon. Without one, the generic icons stay: speech bubbles on a card, a folder on a task's page and the kind's icon in the overlay.
+
+You usually do nothing. A little after the server starts, and every hour after that, it looks in each project that has no icon yet for its own favicon: `favicon.svg`, `favicon.ico`, `icon-512.png` and the like in `public`, `static`, `priv/static`, `src/lib/assets` and the other usual folders, the icons a web app manifest lists, and the icon an `index.html` links. An SVG is taken first, then the largest picture. A named workspace is looked at as soon as it is made. A project with no favicon keeps the generic icon.
+
+To choose another picture, attach it to a message and ask Joseph to use it, or have a task make one and ask Joseph to use the file. The picture must be SVG, PNG, ICO, JPEG, WebP or GIF, at most 512 KB and 2048 pixels a side, and is best square. An SVG with script, links to other files or anything else that could act is refused; a PNG of it will do. A picture you chose is kept until you change it, and an icon you take away stays away. See the table below for what to ask.
+
 ## Things you change by asking Joseph
 
 Some settings are used rarely enough that a form for them would only crowd the pages. They have no control in the web app. Tell Joseph what you want in the conversation and it makes the change with its tools, then says what it did. Where it helps, the app shows the current value without a way to edit it.
@@ -393,6 +401,9 @@ Some settings are used rarely enough that a form for them would only crowd the p
 | Rename a topic | "Rename the Fitness topic to Health." | `rename_topic` |
 | Merge two topics | "Merge Cooking into Food." Naming a topic that already exists merges the two. | `rename_topic` |
 | Move messages to another topic | "Move the soup messages into Cooking." | `move_messages` |
+| Give a workspace an icon | "Use this picture as the icon for the website repository," with the picture attached, or "Make the logo the last task drew the icon for notes." | `set_workspace_icon` |
+| Look for a workspace's favicon again | "Find the favicon for the website repository again." | `set_workspace_icon` with `detect` |
+| Go back to the generic icon | "Take the icon off the notes workspace." | `clear_workspace_icon` |
 
 If you want to change something that is not here, ask anyway. Joseph says if it has no tool for it, and a missing tool is a reason to add one, not a form. The rule behind this is the ninth of the [design principles](design-spec.md#design-principles).
 

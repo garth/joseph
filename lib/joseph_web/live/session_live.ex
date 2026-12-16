@@ -12,6 +12,7 @@ defmodule JosephWeb.SessionLive do
   alias Joseph.Sessions
   alias Joseph.Sessions.Session
   alias Joseph.Workspaces
+  alias Joseph.Workspaces.Icons
   alias Joseph.Workspaces.Workspace
   alias JosephWeb.AttachmentUploads
   alias JosephWeb.TerminalChannel
@@ -26,6 +27,7 @@ defmodule JosephWeb.SessionLive do
       events =
         if connected?(socket) do
           {:ok, events} = Sessions.subscribe(id)
+          Icons.subscribe()
           events
         else
           Sessions.list_events(id)
@@ -78,8 +80,15 @@ defmodule JosephWeb.SessionLive do
               <.icon name="hero-arrow-left-mini" class="size-5" />
               <span class="sr-only">Back to the dashboard</span>
             </.link>
-            <h1 class="min-w-0 flex-[1_1_8rem] text-lg font-bold tracking-tight [overflow-wrap:anywhere]">
-              {session_title(@session)}
+            <h1 class="flex min-w-0 flex-[1_1_8rem] items-start gap-2 text-lg font-bold tracking-tight [overflow-wrap:anywhere]">
+              <.workspace_icon
+                :if={@workspace_icon}
+                id="session-icon"
+                src={@workspace_icon}
+                fallback="hero-folder-mini"
+                class="mt-[0.1875rem] size-5"
+              />
+              <span class="min-w-0">{session_title(@session)}</span>
             </h1>
 
             <div class="ml-auto flex items-center gap-2">
@@ -133,7 +142,12 @@ defmodule JosephWeb.SessionLive do
             id="workspace"
             class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-muted"
           >
-            <.icon name="hero-folder-mini" class="size-4 shrink-0" />
+            <.workspace_icon
+              id="workspace-icon"
+              src={@workspace_icon}
+              fallback="hero-folder-mini"
+              class="size-4"
+            />
             <span class="font-semibold text-ink">{workspace_label(@workspace)}</span>
             <code
               :if={@workspace.path}
@@ -529,6 +543,9 @@ defmodule JosephWeb.SessionLive do
   end
 
   @impl true
+  def handle_info({:workspace_icon, _kind, _name}, socket),
+    do: {:noreply, assign_workspace(socket, socket.assigns.workspace)}
+
   def handle_info({:session_event, %{seq: seq} = event}, socket) do
     # An event written while the page was subscribing can arrive twice.
     if seq > socket.assigns.last_seq do
@@ -585,11 +602,18 @@ defmodule JosephWeb.SessionLive do
     |> assign(:attention_message, attention_message(session))
     |> assign(:note, latest_note(session))
     |> assign(:quiet_since, session_quiet_since(session))
-    |> assign(:workspace, Workspaces.get(session.workspace_id))
+    |> assign_workspace(Workspaces.get(session.workspace_id))
     |> assign_code()
     |> assign_topics(session)
     |> assign(:permissions, Sessions.open_permissions(session.id))
     |> assign(:files, Joseph.Files.list(session.id))
+  end
+
+  # The task's workspace, and the icon of its project where it has one.
+  defp assign_workspace(socket, workspace) do
+    socket
+    |> assign(:workspace, workspace)
+    |> assign(:workspace_icon, workspace && Icons.url_for(workspace))
   end
 
   # The task's topics, with the colours the conversation in use gives them.

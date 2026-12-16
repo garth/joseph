@@ -55,6 +55,7 @@ defmodule JosephWeb.DashboardLive do
   alias Joseph.Tasks
   alias Joseph.Topics
   alias Joseph.Workspaces
+  alias Joseph.Workspaces.Icons
   alias Joseph.Workspaces.Workspace
   alias JosephWeb.AttachmentUploads
 
@@ -78,6 +79,7 @@ defmodule JosephWeb.DashboardLive do
   def mount(_params, _session, socket) do
     if connected?(socket), do: Sessions.subscribe_all()
     if connected?(socket), do: Drafts.subscribe()
+    if connected?(socket), do: Icons.subscribe()
 
     socket =
       socket
@@ -1410,14 +1412,17 @@ defmodule JosephWeb.DashboardLive do
             else: "Show Joseph's messages about"}
         </span>
         <%!-- The speech bubbles mark the card as the way to Joseph's
-        messages about the task, and the funnel shows they are filtered. A
-        long name takes two lines, and the status goes below it when the
-        card is too narrow for both. --%>
+        messages about the task, and the funnel shows they are filtered.
+        A task whose project has an icon shows that in place of the
+        bubbles. A long name takes two lines, and the status goes below it
+        when the card is too narrow for both. --%>
         <div class="flex flex-wrap items-start gap-x-2 gap-y-1">
-          <.icon
+          <.workspace_icon
             :if={!@task.active?}
-            name="hero-chat-bubble-left-right-mini"
-            class="mt-0.5 size-4 shrink-0 text-ink-faint transition group-hover:text-primary"
+            id={"#{@id}-icon"}
+            src={@task.icon}
+            fallback="hero-chat-bubble-left-right-mini"
+            class="mt-0.5 size-4 text-ink-faint transition group-hover:text-primary"
           />
           <.icon
             :if={@task.active?}
@@ -2014,6 +2019,9 @@ defmodule JosephWeb.DashboardLive do
   # The drafts changed. When this page made the change it has the new list
   # already, and what it says about the change stays as it is.
   @impl true
+  def handle_info({:workspace_icon, _kind, _name}, socket),
+    do: {:noreply, load_tasks(socket, false)}
+
   def handle_info(:drafts_changed, socket) do
     if Drafts.list() == socket.assigns.drafts,
       do: {:noreply, socket},
@@ -2947,10 +2955,11 @@ defmodule JosephWeb.DashboardLive do
     notes = Sessions.latest_progress(ids)
     began = ids |> Enum.filter(&running?(sessions, &1)) |> Sessions.turns_began()
     topics = Topics.of_tasks(ids, coordinator_id(socket.assigns.coordinator))
+    icons = Icons.versions()
 
     Enum.map(
       sessions,
-      &task(&1, notes[&1.id], began[&1.id], Map.get(topics, &1.id, []), socket)
+      &task(&1, notes[&1.id], began[&1.id], Map.get(topics, &1.id, []), icons, socket)
     )
   end
 
@@ -2963,7 +2972,7 @@ defmodule JosephWeb.DashboardLive do
   # address its card leads to: the filter by the task, or none when it is
   # the filter already. The address keeps the page, the archived tasks and
   # the search as they are.
-  defp task(%Session{} = session, note, turn_began, topics, socket) do
+  defp task(%Session{} = session, note, turn_began, topics, icons, socket) do
     workspace = Workspaces.get(session.workspace_id)
 
     %{page: page, collapsed: collapsed, search: search, filter: filter} =
@@ -2974,6 +2983,7 @@ defmodule JosephWeb.DashboardLive do
     %{
       session: session,
       workspace: workspace_label(workspace),
+      icon: Icons.url_for(workspace, icons),
       topics: topics,
       colour: Topics.colour(topics),
       note: if(progress_note?(session, note), do: note),

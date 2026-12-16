@@ -309,7 +309,9 @@ defmodule Joseph.MCP.NoRawTextTest do
       "arrange_widgets" => %{},
       "list_widgets" => %{},
       "get_widget" => %{"id" => "deploys"},
-      "apply_widget_request" => %{"request" => "nothing", "decision" => "reject"}
+      "apply_widget_request" => %{"request" => "nothing", "decision" => "reject"},
+      "set_workspace_icon" => %{"workspace" => "no-such-project", "detect" => true},
+      "clear_workspace_icon" => %{"workspace" => "no-such-project"}
     }
   end
 end

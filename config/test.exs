@@ -95,6 +95,9 @@ config :joseph, :overlay_feed, flush_ms: 0
 # schedules themselves.
 config :joseph, :schedules, poll_interval: nil, tick: nil
 
+# Tests look for workspace icons themselves (Joseph.Workspaces.Icons).
+config :joseph, :workspace_icons, backfill: nil, detect: false
+
 # Tests check widgets for stale data themselves (Joseph.Widgets.Stale.check/1).
 config :joseph, :widget_stale_check, nil
 config :joseph, :topic_settle_check, nil

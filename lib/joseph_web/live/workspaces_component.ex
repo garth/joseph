@@ -55,7 +55,7 @@ defmodule JosephWeb.WorkspacesComponent do
 
   alias Joseph.Workspaces.{Overview, Sizes}
 
-  import JosephWeb.JosephComponents, only: [code_link: 1, status: 1]
+  import JosephWeb.JosephComponents, only: [code_link: 1, status: 1, workspace_icon: 1]
   import JosephWeb.OverlayComponents, only: [overlay: 1, root_attrs: 2]
 
   @id "workspaces-menu"
@@ -523,8 +523,17 @@ defmodule JosephWeb.WorkspacesComponent do
         ]}
         data-archived={@archived}
       >
-        <span class="workspaces-icon" aria-hidden="true" title={kind_title(@entry.kind)}>
-          <.icon name={kind_icon(@entry.kind)} class="size-4" />
+        <span
+          class={["workspaces-icon", @entry.icon && "workspaces-icon-own"]}
+          aria-hidden="true"
+          title={kind_title(@entry.kind)}
+        >
+          <.workspace_icon
+            id={"workspace-#{@entry.id}-icon"}
+            src={@entry.icon}
+            fallback={kind_icon(@entry.kind)}
+            class={if(@entry.icon, do: "size-5", else: "size-4")}
+          />
         </span>
         <div class="workspaces-head">
           <span

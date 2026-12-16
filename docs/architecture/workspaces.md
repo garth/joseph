@@ -1,6 +1,6 @@
 # Workspaces and git
 
-Scratch areas and worktrees, archive clean-up, how a repo task ends, git modes and lanes, and the workspaces overlay with the overlay shell the other header overlays share.
+Scratch areas and worktrees, archive clean-up, how a repo task ends, git modes and lanes, the workspaces overlay with the overlay shell the other header overlays share, and project icons.
 
 These are build notes for people and agents changing the code: what each part does, why it is the way it is, and what to check when it changes. Each sentence is on a line of its own, so that a change shows as one line in a diff. The moduledocs are the first reference for a single module, and the [design spec](../design-spec.md) says what the design is and why.
 
@@ -112,3 +112,27 @@ The task's name is cut short with an ellipsis, with the whole name in its title,
 On a coarse pointer the VS Code button, the disclosure button and the pager's buttons are 44 pixels, and the task link 24.
 
 Checked by hand in Chromium on 15 December 2026, at 1280 and 390 pixels wide in both themes, with the website's 23 worktrees open: axe-core finds nothing in the rows (its one finding, `landmark-no-duplicate-banner`, is the shell's `<header>`, and it cannot judge contrast on glass); contrast measured from the screenshot's pixels, with the text made transparent, is at least 4.65 to 1 for every text in the rows, the path included, which is muted because faint fell to 3.7; and the Tab order is the one above.
+
+## Project icons: `Joseph.Workspaces.Icons`
+
+An icon belongs to a project, `{kind, name}`: `{"repo", name}` for a listed repository and `{"named", name}` for a named workspace, its `vault_path` less `workspaces/`. `Icons.key/1` gives a workspace row's project, so every worktree and the direct lane's row show the repository's icon, and a scratch area or `none` workspace has none.
+The table is `workspace_icons` (`Joseph.Workspaces.Icon`), unique by kind and name, with the picture's bytes in `data`. It is a table and not files in the vault because a page reads every icon's version in one query (`Icons.versions/0`, which leaves out the bytes) and serving one reads no file, so there is no `Joseph.VerifiedFile` helper per icon, and because a repository has no row of its own to hang one on.
+`source` is `detected`, `chosen` or `cleared`. A `cleared` row has no type or data. `Icons.detect/4` leaves any row alone unless given `force: true`, so neither the backfill nor a new named workspace replaces a choice or brings back a cleared icon.
+Every change goes through one upsert, which broadcasts `{:workspace_icon, kind, name}` on `Icons.subscribe/0`'s topic.
+
+`Joseph.Workspaces.IconImage.check/1` is the one gate, for found and chosen pictures alike. Rasters go through `Joseph.Widgets.Images.sniff/1` and `frames/4`. From an ICO the largest picture is kept if it is a PNG; otherwise the ICO is kept whole as `image/x-icon`, after its directory, offsets and each picture's header have been checked. An SVG is refused, never cleaned: no script, `foreignObject`, `iframe`, `embed`, `object`, `a`, `set`, no animation of `href`, no `on*=` attribute, no `javascript:` or `vbscript:`, no DOCTYPE, entity or style sheet instruction, no `@import`, and every `href` and `url()` must point into the file or at a `data:` PNG, JPEG, GIF or WebP. The limits are 512 KB and 2048 pixels a side.
+
+`Joseph.Workspaces.IconFinder.find/1` looks in a fixed list of web roots and their `images`, `icons` and `img` folders for favicon names, and reads the icons named by manifests and by the `<link rel="icon">` of `index.html` and `app.html` (with SvelteKit's `%sveltekit.assets%` taken out). An address starting `/` is tried in each web root and the first regular file wins. It reads at most 40 files, each through `Joseph.VerifiedFile` with a 5 s limit, so a link is never followed, and refuses any path with `..`. It takes an SVG first, then the largest shorter side, then the earliest found. On 15 December 2026 it found an icon in all 11 repositories on the development host: SVGs in eight, a PNG from a manifest in `wheel`, the largest `favicon-228.png` in `ecs`, and the PNG inside `askme`'s `favicon.ico`.
+
+The backfill is `Joseph.Workspaces.IconBackfill`: once ten seconds after the start, then every `:backfill` milliseconds under `config :joseph, :workspace_icons` (an hour; `nil` turns it off, as `config/test.exs` does). `Icons.detect_later/2` looks at a named workspace when `Workspaces.create/2` makes it or `promote/2` moves a scratch area into the vault: in a task under the icons' `Task.Supervisor` (started in `Joseph.Application`), or with `detect: :inline` in a test that wants it, or not at all with `detect: false`, the tests' default.
+
+`JosephWeb.WorkspaceIconController` serves `/workspace-icons/<kind>/<name>` (the name in as many parts as it has) in the `:browser_media` pipeline behind `:require_device`, with the widget pictures' headers: `nosniff`, `cross-origin-resource-policy: same-origin`, `private, no-cache` and the SHA-256 as the ETag, answered 304. Its CSP lets an SVG opened as a page use its own inline styles and `data:` pictures and nothing else, sandboxed. `Icons.url/3` adds `?v=` with the start of the SHA-256.
+
+`JosephWeb.JosephComponents.workspace_icon/1` draws an `<img alt="">` with the `.workspace-icon` class (`object-fit: contain`, slightly rounded) when there is a `src`, and otherwise a span with the `fallback` hero class, both with the given `id`. The places:
+
+- The task card: `#task-<id>-icon`, in place of the speech bubbles; the funnel of a filtered card stays. `DashboardLive` puts `icon` on each card from one `Icons.versions/0` read and reloads the cards on a change.
+- The task page: `#session-icon` before the name in the `h1`, only when there is an icon, and `#workspace-icon` in place of the folder on the `#workspace` line. `SessionLive` subscribes and reassigns.
+- The workspaces overlay: `#workspace-<id>-icon` in the row's tile, at `size-5` on a clear tile (`.workspaces-icon-own`) for an icon and as before for the kind's icon. `Overview.list/0` puts `icon` on `repo` and `named` entries.
+
+Joseph's tools are `set_workspace_icon` (`workspace`, optional `kind`, and one of `image`, a files-area address read by `Images.read_source/4`, `attachment`, an id checked by `Joseph.Attachments.fetch_for/2`, or `detect: true`) and `clear_workspace_icon`, in `Joseph.MCP.WorkspaceIconTools`.
+The tests are `test/joseph/workspaces/icon_image_test.exs`, `icon_finder_test.exs` and `icons_test.exs` (which covers the tools), `test/joseph_web/controllers/workspace_icon_controller_test.exs` and `test/joseph_web/live/workspace_icons_test.exs`.

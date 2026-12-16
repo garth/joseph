@@ -106,6 +106,7 @@ defmodule JosephWeb.Router do
     pipe_through [:browser_media, :require_device]
 
     get "/widgets/:id/images/:name", WidgetImageController, :show
+    get "/workspace-icons/:kind/*name", WorkspaceIconController, :show
   end
 
   scope "/", JosephWeb do
