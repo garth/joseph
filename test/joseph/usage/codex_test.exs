@@ -226,6 +226,26 @@ defmodule Joseph.Usage.CodexTest do
       assert Bitwise.band(mode, 0o777) == 0o700
     end
 
+    test "is not run in a folder that fails the check, and says why",
+         %{dir: dir, name: name, opts: opts} do
+      elsewhere = Path.join(dir, "elsewhere")
+      File.mkdir_p!(elsewhere)
+      folder = Path.join(dir, "usage-codex")
+      File.ln_s!(elsewhere, folder)
+
+      start(Keyword.put(opts, :folder, folder))
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:error, {:unsafe_folder, reason}} = AppServer.read(name)
+          assert reason =~ "symbolic link"
+        end)
+
+      assert log =~ "Codex's usage is not polled: #{folder} is a symbolic link"
+      assert pids(dir) == []
+      assert AppServer.os_pid(name) == nil
+    end
+
     test "gives up on a line too long to be an answer", %{dir: dir, name: name, opts: opts} do
       first = start(opts)
       File.write!(Path.join(dir, "mode"), "flood")

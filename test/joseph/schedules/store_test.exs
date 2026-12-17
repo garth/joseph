@@ -127,7 +127,11 @@ defmodule Joseph.Schedules.StoreTest do
     assert log =~ "nightly.md"
 
     # The same problem is not logged at every reading.
-    assert capture_log(fn -> Store.reload(store) end) == ""
+    # Only schedule lines count: a warning from another test running at the
+    # same time can land in the capture, and is not this store's.
+    again = capture_log(fn -> Store.reload(store) end)
+    refute again =~ "nightly.md"
+    refute again =~ "Schedule file"
     refute_received {:schedules_changed, _}
 
     put(dir, "nightly.md", @good)

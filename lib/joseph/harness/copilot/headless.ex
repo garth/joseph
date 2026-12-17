@@ -47,7 +47,7 @@ defmodule Joseph.Harness.Copilot.Headless do
   started or did not answer them all within `:timeout` milliseconds.
 
   Options: `:command` (default the configured Copilot command),
-  `:timeout`, `:cd` (the folder to run in), `:env` and `:dd` (the `dd`
+  `:timeout`, `:cd` (the folder to run in), `:runtime` (the runtime location the default folder is in), `:env` and `:dd` (the `dd`
   command, by default the one on the `PATH`).
   """
   def call(requests, opts \\ []) when is_list(requests) do
@@ -96,14 +96,31 @@ defmodule Joseph.Harness.Copilot.Headless do
     end
   end
 
+  # A folder given as `:cd` is used as it is. The default is `copilot-rpc`
+  # in the runtime location, which `Joseph.Paths.private_dir/1` checks with
+  # the folders above it, since Copilot reads the configuration of the
+  # folder it runs in. A folder that fails the check is not used.
   defp dir(opts) do
-    dir =
-      Keyword.get_lazy(opts, :cd, fn -> Path.join(Joseph.Paths.get(:runtime), "copilot-rpc") end)
+    case Keyword.fetch(opts, :cd) do
+      {:ok, dir} ->
+        with :ok <- File.mkdir_p(dir), :ok <- File.chmod(dir, 0o700) do
+          {:ok, dir}
+        else
+          {:error, reason} -> {:error, {:dir, reason}}
+        end
 
-    with :ok <- File.mkdir_p(dir), :ok <- File.chmod(dir, 0o700) do
-      {:ok, dir}
-    else
-      {:error, reason} -> {:error, {:dir, reason}}
+      :error ->
+        runtime = Keyword.get_lazy(opts, :runtime, fn -> Joseph.Paths.get(:runtime) end)
+
+        case Joseph.Paths.private_dir(Path.join(runtime, "copilot-rpc")) do
+          {:ok, dir} ->
+            {:ok, dir}
+
+          {:error, reason} ->
+            require Logger
+            Logger.error("Copilot's headless server is not run: #{reason}")
+            {:error, {:dir, reason}}
+        end
     end
   end
 
