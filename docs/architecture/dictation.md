@@ -42,6 +42,21 @@ A NaN answer makes the checker write `JOSEPH_LLM_RESTART_FILE`, which `joseph-ll
 Whisper's text is checked too (`Joseph.Dictation.Whisper.garbled/2`): what looks like a broken GPU's output is refused as `garbled` and `JOSEPH_WHISPER_RESTART_FILE` written, and a loop is refused without a restart.
 `mix dictation.bench` runs the pass over benchmark cases.
 
+### Push-to-talk from a key or an app button (#114)
+
+`assets/js/ptt.js` holds one window listener in the capture phase for the key chosen in the settings (`joseph:ptt-key` in localStorage, F13 by default), so nothing else on the page, the terminal included, sees it.
+Its pure parts are tested in node (`assets/test/ptt.test.mjs`): `chosenKey`, `usableKey`, `keyEvent` (press, release, swallow or pass, with the keyboard's repeats swallowed) and `holdEdge` (start, take, stop or `stopWhenListening`, given the hook's state and which source holds it).
+Each `Dictation` hook registers with `holdMounted` and leaves with `holdDestroyed`; a press goes to the hook whose box has the focus, or else the first one on screen, and its release to the same hook whatever has the focus by then.
+The hook's `holdDown(source)` and `holdUp(source)` run `holdEdge` and use the same `start()`, `stop()` and `stopWhenListening` as a held microphone, with `mode` set to `hold`; `this.holder` is the source holding it and is cleared at `idle` and `error`.
+The window's `blur` and the page becoming hidden release the key.
+The settings section `#push-to-talk` in `JosephWeb.SettingsComponent` (drawn only when dictation is on, `phx-update="ignore"`) is filled by the `PushToTalkSetting` hook: `#push-to-talk-key`, `#push-to-talk-other` (the next usable key pressed, through `captureKey`) and `#push-to-talk-state`.
+The app's keys are offered and used only when `appCatchesKeys` finds JosephAndroid 0.3.0 or later in the browser's name for itself: earlier versions have the same name and catch nothing.
+Losing the window's focus, or the page being hidden, lets go of the key and of `app-key` too (the notification shade takes the focus without pausing the app); a Flic button is not let go, since its own release still comes over Bluetooth.
+A keyup of a key that went down while a message box was there is still taken after the last box has gone, so that the next press is not taken for a repeat.
+In the Android app the page tells the app which of `APP_KEYS` to catch (`ptt-key`, null while no message box is on the page) and takes `ptt` messages from the app as presses and releases from `app-<source>` (`appSource`); the app's side is in [android.md](android.md).
+`assets/test/ptt_dom.test.mjs` checks it in Chromium with real key events sent through the DevTools protocol, since Playwright's keyboard has no F13, and with a stand-in for the app's end of `window.JosephAndroid`; it needs playwright-core in `dev/screenshots/node_modules` and is skipped without it.
+Not checked on a device: a keyboard-only button on a phone, and whether a press relayed from the app starts the `AudioContext` with no touch on the page ([push-to-talk-plan.md](../push-to-talk-plan.md)).
+
 ### Live text (phase C, part one)
 
 Live text (phase C, part one): with `:interim_url` (`JOSEPH_WHISPER_INTERIM_URL`, `joseph-whisper-interim.service` with base.en), the channel runs a live pass each `:interim_every` ms of new audio (`JOSEPH_DICTATION_INTERIM_EVERY`, 1000 by default; `JOSEPH_DICTATION_INTERIM=0` turns live text off) (`Joseph.Dictation.interim/2`, `:interim` in the GPU queue, dropped while it is busy) and pushes `interim` (`seq`, `stable`, `tentative`) from `Joseph.Dictation.Interim`, which settles words by LocalAgreement-2, aligning them by text and using Whisper's times only to cut the window.

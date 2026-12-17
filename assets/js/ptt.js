@@ -1,0 +1,388 @@
+// Push-to-talk: hold a key, or a button the Android app hears, to dictate
+// into the message box, and let go to stop (issue #114). It drives the
+// same Dictation hook as the microphone button (assets/js/dictation.js).
+//
+// The key is chosen on each device, in the settings ("Push-to-talk on
+// this device", the PushToTalkSetting hook below), and kept in this
+// browser's localStorage. F13 is the default: no laptop has it, so it
+// types nothing, and a foot pedal or a macro pad can be set to send it.
+// Enter, Space and the keys that type a character can never be chosen.
+//
+// While the key is held:
+//   - the first keydown starts a dictation, or takes over one that a tap
+//     on the microphone started, and the keyup stops it;
+//   - the keyboard's own repeats change nothing;
+//   - the key goes no further than this page: it types nothing in the
+//     box, and on a session page the terminal never sees it;
+//   - the window losing focus, or the page being hidden, counts as letting
+//     go, since no keyup will come. That goes for a key the app caught as
+//     well: the notification shade can take the focus without the app
+//     pausing, and the key's release then goes to the shade;
+//   - a keyup is still ours when the message box went while the key was
+//     held, so that the next press is a press.
+// Escape still throws a dictation away, and nothing is sent unless the
+// user sends it.
+//
+// Some keys never reach a page in Android's WebView: the volume keys and
+// a wired headset's button. In the app those can be chosen too, and the
+// page tells the app which (`ptt-key`), so the app catches it and says
+// `ptt` with down true or false. The app's other buttons (a Flic, later)
+// use the same message, each with a source of its own, so they all drive
+// the dictation in the same way (assets/js/android.js lists the messages).
+// Versions of the app before 0.3.0 have the same name in the browser's
+// name for itself but catch nothing, so the app's keys are offered only
+// from 0.3.0 on (appCatchesKeys).
+//
+// The pure parts (chosenKey, keyEvent, holdEdge) are tested in node, in
+// assets/test/ptt.test.mjs. The rest listens on the page.
+
+import {onApp, tellApp} from "./android.js"
+
+// Where the choice is kept, in this browser.
+export const KEY_SETTING = "joseph:ptt-key"
+export const DEFAULT_KEY = "F13"
+export const OFF = "off"
+
+// The keys the settings offer, by their KeyboardEvent.key name. Those
+// marked `app` are the Android app's to catch, and are offered only there.
+export const KEYS = [
+  {key: "F13", label: "F13 (the default)"},
+  {key: "F14", label: "F14"},
+  {key: "F15", label: "F15"},
+  {key: "ScrollLock", label: "Scroll Lock"},
+  {key: "Pause", label: "Pause"},
+  {key: "PageDown", label: "Page Down"},
+  {key: "PageUp", label: "Page Up"},
+  {key: "MediaPlayPause", label: "Play/Pause (a media key)"},
+  {key: "VolumeDown", label: "Volume down", app: true},
+  {key: "VolumeUp", label: "Volume up", app: true},
+  {key: "HeadsetHook", label: "A wired headset's button", app: true},
+]
+
+// The names the app catches. The app keeps the same list (PushToTalk.kt).
+export const APP_KEYS = KEYS.filter(k => k.app).map(k => k.key)
+
+// The first version of the Android app that catches them
+// (android/app/build.gradle.kts has its versionName).
+const APP_KEYS_SINCE = [0, 3, 0]
+
+// Whether the page is shown by an app that catches APP_KEYS, by the
+// version the app adds to the browser's name for itself.
+export function appCatchesKeys(agent = navigator.userAgent) {
+  const found = /\bJosephAndroid\/(\d+)\.(\d+)\.(\d+)\b/.exec(agent)
+  if (!found) return false
+  const version = found.slice(1).map(Number)
+  for (let i = 0; i < version.length; i++) {
+    if (version[i] !== APP_KEYS_SINCE[i]) return version[i] > APP_KEYS_SINCE[i]
+  }
+  return true
+}
+
+// Keys that may never be chosen: they type, move the focus, end or undo
+// something, or are only held with another key.
+const NEVER = new Set([
+  "Enter",
+  // Old names for Space and Escape.
+  "Spacebar",
+  "Esc",
+  "Tab",
+  "Escape",
+  "Backspace",
+  "Delete",
+  "Shift",
+  "Control",
+  "Alt",
+  "AltGraph",
+  "Meta",
+  "OS",
+  "Super",
+  "Hyper",
+  "Fn",
+  "FnLock",
+  "CapsLock",
+  "NumLock",
+  "Unidentified",
+  "Dead",
+  "Process",
+  "Compose",
+])
+
+// Whether a key may be chosen. A key that types a character has a name
+// one character long (" " is Space), so none of those can be.
+export const usableKey = key =>
+  typeof key === "string" && key.length > 1 && key.length <= 32 && /^[A-Za-z0-9]+$/.test(key) && !NEVER.has(key)
+
+// The key in use: what was stored, or the default when nothing was. Off
+// is null, and so is anything that may not be chosen (a stored value
+// someone edited) and a key only the app catches, outside the app.
+export function chosenKey(stored, {app = false} = {}) {
+  if (stored === null || stored === undefined) return DEFAULT_KEY
+  if (stored === OFF || !usableKey(stored)) return null
+  if (APP_KEYS.includes(stored) && !app) return null
+  return stored
+}
+
+// What to do with a key event. `chosen` is the key in use (or null) and
+// `down` whether it is held now. Answers an action and whether it is held
+// after:
+//   "press"    the key went down: push-to-talk starts
+//   "release"  it came up, or the page lost it: push-to-talk stops
+//   "swallow"  the key is ours but changes nothing (a repeat): the page
+//              must not see it
+//   "pass"     not ours: let it be
+export function keyEvent({type, key, repeat = false, chosen, down}) {
+  if (type === "blur") return down ? {action: "release", down: false} : {action: "pass", down: false}
+  if (!chosen || key !== chosen) return {action: "pass", down}
+  if (type === "keydown") {
+    if (repeat || down) return {action: "swallow", down: true}
+    return {action: "press", down: true}
+  }
+  if (type === "keyup") return down ? {action: "release", down: false} : {action: "swallow", down: false}
+  return {action: "pass", down}
+}
+
+// What a press or a release from `source` does to the dictation, given its
+// state and the source that holds it now (`owner`, or null). Answers an
+// action for the Dictation hook and the owner after:
+//   "start"              start a dictation, held from now on
+//   "take"               a dictation is starting or running, started by a
+//                        tap: it is held from now on, and letting go stops it
+//   "stop"               stop it, and transcribe what was said
+//   "stopWhenListening"  let go while the microphone is still opening:
+//                        stop as soon as it is open
+//   "none"               nothing
+// A second source pressed while one holds the dictation changes nothing,
+// and only the owner's release stops it.
+export function holdEdge({edge, source, state, owner}) {
+  if (edge === "down") {
+    if (state === "idle" || state === "error") return {action: "start", owner: source}
+    if ((state === "starting" || state === "listening") && !owner) return {action: "take", owner: source}
+    return {action: "none", owner}
+  }
+  if (source !== owner) return {action: "none", owner}
+  if (state === "listening") return {action: "stop", owner: null}
+  if (state === "starting") return {action: "stopWhenListening", owner: null}
+  return {action: "none", owner: null}
+}
+
+// The sources the app may name in a `ptt` message.
+const APP_SOURCES = new Set(["key", "flic", "headset", "media"])
+export const appSource = source => `app-${APP_SOURCES.has(source) ? source : "other"}`
+
+// The rest is the page's side: one listener for the whole page, whichever
+// message boxes are on it.
+
+const stored = () => {
+  try {
+    return window.localStorage.getItem(KEY_SETTING)
+  } catch (_error) {
+    return null
+  }
+}
+
+// The key in use on this device, as the settings show it ("off" for none).
+export const currentKey = () => chosenKey(stored(), {app: appCatchesKeys()}) || OFF
+
+export function saveKey(key) {
+  const value = key === OFF || usableKey(key) ? key : OFF
+  try {
+    window.localStorage.setItem(KEY_SETTING, value)
+  } catch (_error) {}
+  refresh()
+}
+
+// The Dictation hooks on the page (the message boxes' microphones).
+const hooks = new Set()
+let chosen = null
+let down = false
+// The hook the held key (or an app button) started or took, which its
+// release goes to, whichever box has the focus by then.
+const holders = new Map()
+let installed = false
+// While the settings wait for a key to be pressed, it goes to them.
+let capture = null
+
+// The box a press goes to: the one with the focus, or else the first one
+// on screen.
+function target() {
+  const all = [...hooks].filter(hook => hook.el.isConnected)
+  const focused = all.find(hook => {
+    const box = hook.box()
+    return box && (box === document.activeElement || box.contains(document.activeElement))
+  })
+  return focused || all.find(hook => hook.el.getClientRects().length > 0) || all[0] || null
+}
+
+function press(source) {
+  const hook = target()
+  if (!hook) return
+  holders.set(source, hook)
+  hook.holdDown(source)
+}
+
+function release(source) {
+  const hook = holders.get(source)
+  holders.delete(source)
+  if (hook && hooks.has(hook)) hook.holdUp(source)
+}
+
+// The app catches only a key it was told about, and only while a message
+// box is on the page.
+function tellAppKey() {
+  if (!appCatchesKeys()) return
+  const key = hooks.size > 0 && APP_KEYS.includes(chosen) ? chosen : null
+  tellApp({type: "ptt-key", key})
+}
+
+function refresh() {
+  const next = chosenKey(stored(), {app: appCatchesKeys()})
+  if (next !== chosen && down) {
+    down = false
+    release("key")
+  }
+  chosen = next
+  tellAppKey()
+}
+
+function onKey(event) {
+  if (capture && event.type === "keydown") {
+    const take = capture
+    if (event.key === "Escape") {
+      capture = null
+      take(null)
+    } else if (usableKey(event.key) && !event.repeat) {
+      capture = null
+      take(event.key)
+    } else {
+      return
+    }
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    return
+  }
+  // With no message box the key is the page's, unless it went down while
+  // there was one: its keyup is ours, or the next press would be taken
+  // for a repeat.
+  if (hooks.size === 0 && !down) return
+  const {action, down: now} = keyEvent({type: event.type, key: event.key, repeat: event.repeat, chosen, down})
+  down = now
+  if (action === "pass") return
+  event.preventDefault()
+  event.stopImmediatePropagation()
+  if (action === "press") press("key")
+  if (action === "release") release("key")
+}
+
+function lost() {
+  const {action} = keyEvent({type: "blur", down})
+  down = false
+  if (action === "release") release("key")
+  // A key the app caught is let go too. The app does the same when its
+  // window loses the focus (MainActivity.onWindowFocusChanged), so the
+  // release it may send after this changes nothing.
+  release(appSource("key"))
+}
+
+function install() {
+  if (installed) return
+  installed = true
+  // On the window and in the capture phase, so that nothing on the page
+  // (the terminal, the box) sees the key first.
+  window.addEventListener("keydown", onKey, true)
+  window.addEventListener("keyup", onKey, true)
+  window.addEventListener("blur", lost)
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") lost()
+  })
+  // Another tab of this browser changed the key.
+  window.addEventListener("storage", event => {
+    if (event.key === KEY_SETTING) refresh()
+  })
+  onApp("ptt", message => {
+    const source = appSource(message.source)
+    if (message.down === true) press(source)
+    else if (message.down === false) release(source)
+  })
+  chosen = chosenKey(stored(), {app: appCatchesKeys()})
+}
+
+// A Dictation hook was mounted, or destroyed.
+export function holdMounted(hook) {
+  install()
+  const first = hooks.size === 0
+  hooks.add(hook)
+  if (first) tellAppKey()
+}
+
+export function holdDestroyed(hook) {
+  hooks.delete(hook)
+  for (const [source, held] of holders) if (held === hook) holders.delete(source)
+  if (hooks.size === 0) tellAppKey()
+}
+
+// The settings wait for the next key that may be chosen, and `callback`
+// gets it, or null after Escape. A second call replaces the first.
+export function captureKey(callback) {
+  install()
+  capture = callback
+  return () => {
+    if (capture === callback) capture = null
+  }
+}
+
+// The section in the settings overlay, JosephWeb.SettingsComponent's
+// #push-to-talk. The server draws it only when dictation is set up, and
+// this hook fills its list, since the keys are known here and some are
+// offered only in the app.
+export const PushToTalkSetting = {
+  mounted() {
+    this.select = this.el.querySelector("[data-ptt-key]")
+    this.other = this.el.querySelector("[data-ptt-other]")
+    this.state = this.el.querySelector("[data-ptt-state]")
+    this.select.addEventListener("change", () => {
+      saveKey(this.select.value)
+      this.show()
+    })
+    this.other.addEventListener("click", () => {
+      this.stopCapture?.()
+      this.state.textContent = "Press the key or button you want to use, or Escape to keep the one you have."
+      this.stopCapture = captureKey(key => {
+        this.stopCapture = null
+        if (key) saveKey(key)
+        this.show()
+      })
+    })
+    this.onStorage = event => event.key === KEY_SETTING && this.show()
+    window.addEventListener("storage", this.onStorage)
+    this.show()
+  },
+
+  updated() {
+    this.show()
+  },
+
+  destroyed() {
+    this.stopCapture?.()
+    window.removeEventListener("storage", this.onStorage)
+  },
+
+  show() {
+    const app = appCatchesKeys()
+    const key = currentKey()
+    const options = [{key: OFF, label: "Off"}, ...KEYS.filter(k => app || !k.app)]
+    if (key !== OFF && !options.some(o => o.key === key)) options.push({key, label: key})
+    this.select.replaceChildren(
+      ...options.map(({key: value, label}) => {
+        const option = document.createElement("option")
+        option.value = value
+        option.textContent = label
+        return option
+      })
+    )
+    this.select.value = key
+    this.state.textContent =
+      key === OFF
+        ? "Push-to-talk is off on this device."
+        : `Hold ${options.find(o => o.key === key).label.replace(" (the default)", "")} to dictate, and let go to stop.`
+  },
+}

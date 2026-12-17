@@ -45,6 +45,21 @@
 //   page -> app   {type: "notifications-ask"}
 //   page -> app   {type: "location-on"} or {type: "location-off"}
 //
+// Push-to-talk (ptt.js), for buttons the page cannot hear itself:
+//
+//   page -> app   {type: "ptt-key", key}
+//                                       the key the app is to catch, by its
+//                                       name in ptt.js ("VolumeDown",
+//                                       "VolumeUp", "HeadsetHook"), or null
+//                                       for none; sent when a message box
+//                                       comes or goes and when the choice
+//                                       changes
+//   app -> page   {type: "ptt", down, source}
+//                                       a push-to-talk button went down
+//                                       (true) or came up (false); source
+//                                       is "key" for a key the app caught,
+//                                       "flic" for a Flic button
+//
 // A file's url is an address on this server that the app answers itself,
 // so the bytes come straight from the phone and are then uploaded like
 // any other attachment.

@@ -13,6 +13,7 @@ import android.os.PowerManager
 import android.provider.MediaStore
 import android.provider.Settings
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -66,6 +67,9 @@ import java.util.Base64
  *     (see [TouchFocus]).
  *   * Back closes what is open over the page before it leaves the page
  *     (see [Back]).
+ *   * Push-to-talk: the volume keys or a wired headset's button can be
+ *     held to dictate, when the page's settings choose one, and the app
+ *     tells the page each press and release (see [PushToTalk]).
  *   * The page runs edge to edge, under the system's bars (see [SafeArea]).
  *   * When the server cannot be reached, the app shows a screen of its own
  *     with a button to try again. A page of the server's that says the
@@ -120,6 +124,9 @@ class MainActivity : ComponentActivity() {
      * an overlay, the menu or the topic list. See Back.
      */
     private var viewersOpen = false
+
+    /** The key the page chose for push-to-talk, and what is held. */
+    private val pushToTalk = PushToTalk()
 
     /** The app's key and the device it is enrolled for. */
     private lateinit var identity: Identity
@@ -267,8 +274,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
+        // No release comes for a button held while the app goes.
+        pushToTalk.releaseAll().forEach { tellPushToTalk(it, false) }
         // The login is a cookie, and it is written out before the app can be stopped.
         CookieManager.getInstance().flush()
+    }
+
+    // The notification shade, or a dialog, can take the focus without the
+    // app pausing, and the push-to-talk key's release then goes to it.
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus && pushToTalk.lostFocus()) tellPushToTalk(PushToTalk.KEY_SOURCE, false)
     }
 
     override fun onDestroy() {
@@ -293,6 +309,10 @@ class MainActivity : ComponentActivity() {
             allowContentAccess = false
             setSupportMultipleWindows(false)
             userAgentString = Server.userAgent(userAgentString, BuildConfig.VERSION_NAME)
+            // A dictation that push-to-talk starts from a button the app
+            // hears (PushToTalk) begins with no touch on the page, and the
+            // page's audio would otherwise wait for one.
+            mediaPlaybackRequiresUserGesture = false
         }
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false)
@@ -320,7 +340,9 @@ class MainActivity : ComponentActivity() {
     // to close one and none was open by then, and for the app's own
     // connection "connection-state", "connect", "enrolled", "disconnect",
     // "notifications-ask", "location-on" and "location-off"
-    // (assets/js/phone.js has what each means).
+    // (assets/js/phone.js has what each means), and "ptt-key" with the key
+    // the app is to catch for push-to-talk, or null for none
+    // (assets/js/ptt.js).
     // They are meant to come from the settings, but any page of the server's
     // origin can send them, the editor's among them, so none of them is
     // acted on alone where it would cost the user their connection.
@@ -368,6 +390,11 @@ class MainActivity : ComponentActivity() {
                 where.allowed = false
                 ConnectionService.tellState(this)
                 tellConnection()
+            }
+            "ptt-key" -> {
+                page = reply
+                val name = if (message.isNull("key")) null else message.optString("key")
+                if (pushToTalk.choose(name)) tellPushToTalk(PushToTalk.KEY_SOURCE, false)
             }
             "notifications-ask" -> {
                 page = reply
@@ -556,6 +583,32 @@ class MainActivity : ComponentActivity() {
         page?.postMessage(JSONObject().put("type", "released").toString())
     }
 
+    // The key the page chose for push-to-talk goes to the page as a press
+    // and a release, and goes no further: it does not change the volume.
+    // Every other key is Android's and the page's as usual.
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val down = event.action == KeyEvent.ACTION_DOWN
+        if (!down && event.action != KeyEvent.ACTION_UP) return super.dispatchKeyEvent(event)
+        return when (pushToTalk.key(event.keyCode, down, event.repeatCount)) {
+            PushToTalk.Key.PASS -> super.dispatchKeyEvent(event)
+            PushToTalk.Key.EAT -> true
+            PushToTalk.Key.DOWN -> {
+                tellPushToTalk(PushToTalk.KEY_SOURCE, true)
+                true
+            }
+            PushToTalk.Key.UP -> {
+                tellPushToTalk(PushToTalk.KEY_SOURCE, false)
+                true
+            }
+        }
+    }
+
+    // A push-to-talk button went down or up. A Flic button will say the
+    // same, with "flic" as its source.
+    private fun tellPushToTalk(source: String, down: Boolean) {
+        page?.postMessage(JSONObject().put("type", "ptt").put("down", down).put("source", source).toString())
+    }
+
     // A share from another app waits until a page takes it. The page may
     // not have loaded yet, or may be the login page.
     private fun receive(intent: Intent) {
@@ -614,8 +667,10 @@ class MainActivity : ComponentActivity() {
         override fun onPageStarted(view: WebView, url: String?, favicon: android.graphics.Bitmap?) {
             failed = false
             if (url != null && server.destination(url) == Destination.APP) wanted = url
-            // The page that said hello is going away, with any viewer.
+            // The page that said hello is going away, with any viewer, and
+            // the new one says which key it wants caught.
             page = null
+            pushToTalk.reset()
             viewersOpen = false
             updateBack()
         }

@@ -4,6 +4,11 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 17 December 2026: push-to-talk from a key
+
+- With dictation on, holding F13 dictates into the message box and letting go stops it, on every device. To use another key, or to turn it off on a device, see "Push-to-talk on this device" in the settings and [Push-to-talk from a key or a button](dictation.md#push-to-talk-from-a-key-or-a-button). Nothing needs doing on the server.
+- The volume keys and a wired headset's button need the Android app built and installed again, at version 0.3.0 or later. An older app shows the page's keys only.
+
 ## 16 December 2026: OpenCode
 
 This version adds OpenCode as a fourth harness, `opencode`.

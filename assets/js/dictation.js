@@ -17,6 +17,10 @@
 // and the panel says to tap to stop.
 // Escape, or a tap while it transcribes, throws the dictation away.
 //
+// A key held down does the same as holding the button, and so does a
+// button the Android app hears (assets/js/ptt.js, which calls holdDown and
+// holdUp here).
+//
 // On a touch screen a panel over the box says which of the two it is
 // ("Tap to stop", "Release to stop"), with the time and the level, and is
 // a stop button itself while a tap would stop (assets/js/dictation_panel.js).
@@ -51,6 +55,7 @@ import {panelText} from "./dictation_panel.js"
 import {pressEnd} from "./press.js"
 import {accept, render as renderLive, clear as clearLive} from "./live_text.js"
 import {createHold} from "./mic_hold.js"
+import {holdEdge, holdMounted, holdDestroyed} from "./ptt.js"
 
 const HOLD_MS = 300
 const TOKEN_MS = 5000
@@ -316,9 +321,14 @@ export const Dictation = {
       if (document.visibilityState === "hidden" && touch() && this.state === "listening") this.stop("hidden")
     }
     document.addEventListener("visibilitychange", this.hidden)
+
+    // Push-to-talk from a key or the app (assets/js/ptt.js).
+    this.holder = null
+    holdMounted(this)
   },
 
   destroyed() {
+    holdDestroyed(this)
     document.removeEventListener("keydown", this.escape, true)
     const box = this.box()
     if (box && this.onInput) box.removeEventListener("input", this.onInput)
@@ -331,6 +341,42 @@ export const Dictation = {
 
   box() {
     return document.getElementById(this.el.dataset.box)
+  },
+
+  // A push-to-talk key, or a button the app hears, went down (`source` is
+  // "key" or "app-<name>"). It starts a dictation, or holds one a tap
+  // started, as a hold on the button would.
+  holdDown(source) {
+    const {action, owner} = holdEdge({edge: "down", source, state: this.state, owner: this.holder})
+    this.holder = owner
+    if (action === "start") {
+      this.forgetLift()
+      this.pressedAt = null
+      this.startedByPress = false
+      this.liftPending = false
+      this.mode = "hold"
+      this.start()
+      this.note(`${source}-down`)
+    } else if (action === "take") {
+      this.note(`${source}-down`)
+      this.mode = "hold"
+      this.stopWhenListening = false
+      this.updatePanel()
+    }
+  },
+
+  // That key or button came up: the dictation it holds stops.
+  holdUp(source) {
+    this.resumeAudio()
+    const {action, owner} = holdEdge({edge: "up", source, state: this.state, owner: this.holder})
+    this.holder = owner
+    if (action === "stop") {
+      rememberHeld()
+      this.stop(`${source}-up`)
+    } else if (action === "stopWhenListening") {
+      this.note(`${source}-up`)
+      this.stopWhenListening = true
+    }
   },
 
   // Asks the Android app to say when the finger of a cancelled press
@@ -348,6 +394,8 @@ export const Dictation = {
 
   setState(state) {
     this.state = state
+    // A dictation that has ended is held by nothing.
+    if (state === "idle" || state === "error") this.holder = null
     this.button.dataset.state = state
     const label =
       state === "listening" || state === "starting"
