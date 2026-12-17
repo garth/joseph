@@ -4,6 +4,13 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 17 December 2026: Joseph as the phone's assistant, and replies read aloud
+
+- Each device can have Joseph's replies read aloud. It is off until you turn on "Read replies aloud on this device" in the settings; see [Reading replies aloud](using.md#reading-replies-aloud). Nothing needs doing on the server.
+- The Android app can be the phone's digital assistant, so that holding the power button starts a dictation in the conversation. It needs the app built and installed again, at version 0.4.0, and then Joseph chosen as the assistant on the phone: see [Joseph as the phone's assistant](android.md#joseph-as-the-phones-assistant). An older app reads replies with the WebView's own speech, if it has any, and is not offered as an assistant. The app reads nothing aloud while the phone is locked, except the reply to words just sent with the power button.
+- After a dictation, sending a message now clears the strip of corrections and learns from words you retyped just before sending. A slip in the page had stopped both, so the strip stayed after sending, and a word retyped less than two seconds before sending was not learnt.
+- A debug build of the app is now called "Joseph debug" on the phone (or "Joseph dev", after its `joseph.debug.suffix`), and a release is still "Joseph", so the copies can be told apart.
+
 ## 17 December 2026: push-to-talk keys a MacBook has, and pages that reload after an update
 
 - Push-to-talk's default key is now Right Option on a Mac, Right Control on other computers and Volume down in the Android app. F13, which no MacBook has, is still in the list. A key chosen before is kept.

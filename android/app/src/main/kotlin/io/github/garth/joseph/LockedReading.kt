@@ -1,0 +1,43 @@
+package io.github.garth.joseph
+
+/**
+ * When read-aloud (Speech) may read while the phone is locked: only the
+ * reply to the assistant gesture the user has just sent. Anything else
+ * that comes while the phone is locked is not read, and a reading going
+ * on when the phone locks stops, so that nothing of the conversation is
+ * spoken to whoever is near a locked phone.
+ *
+ * The exception is the first reading to start within [REPLY_MS] of the
+ * page saying the gesture's words were sent (assist.js's "sent"), which
+ * comes only after an unlock or with the phone already open. It may start
+ * while the phone is locked and goes on if the phone locks.
+ *
+ * Nothing here needs Android, so it is tested on its own.
+ */
+class LockedReading(private val clock: () -> Long = System::currentTimeMillis) {
+    private var sentAt: Long? = null
+
+    /** Whether the reading going on now is the reply to the gesture. */
+    private var reply = false
+
+    /** The page sent the words of an assistant gesture. */
+    fun assistSent() {
+        sentAt = clock()
+    }
+
+    /** Whether a reading may start, with the phone locked or not. The first one after a send uses it up. */
+    fun mayStart(locked: Boolean): Boolean {
+        val at = sentAt
+        sentAt = null
+        reply = at != null && clock() - at <= REPLY_MS
+        return !locked || reply
+    }
+
+    /** Whether the reading going on must stop now the phone has locked. */
+    fun stopOnLock(): Boolean = !reply
+
+    companion object {
+        /** How long after a send its reply may still be read over the lock screen. */
+        const val REPLY_MS = 120_000L
+    }
+}

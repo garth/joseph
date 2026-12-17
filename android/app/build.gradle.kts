@@ -35,13 +35,17 @@ android {
         // Android 14, the first with Health Connect built in.
         minSdk = 34
         targetSdk = 36
-        versionCode = 3
-        // From 0.3.0 the app catches push-to-talk keys for the page, which
-        // offers them only from that version on (appCatchesKeys in
-        // assets/js/ptt.js).
-        versionName = "0.3.0"
+        versionCode = 4
+        // The page offers what an app can do only from the version that
+        // does it: from 0.3.0 the app catches push-to-talk keys
+        // (appCatchesKeys in assets/js/ptt.js), and from 0.4.0 it reads
+        // replies aloud and can be the phone's assistant (APP_SPEECH_SINCE
+        // in assets/js/read_aloud.js, APP_ASSIST_SINCE in assist.js).
+        versionName = "0.4.0"
 
         buildConfigField("String", "SERVER_URL", "\"${serverUrl.orEmpty()}\"")
+        // The name under the launcher icon and in Android's lists of apps.
+        manifestPlaceholders["appLabel"] = "Joseph"
     }
 
     buildFeatures {
@@ -66,7 +70,12 @@ android {
             // joseph.debug.suffix gives it another ending, such as .dev, so
             // that a build for a development server can sit beside the
             // debug build for the server in use, with a login of its own.
-            applicationIdSuffix = setting("joseph.debug.suffix") ?: ".debug"
+            val suffix = setting("joseph.debug.suffix") ?: ".debug"
+            applicationIdSuffix = suffix
+            // Named after its ending ("Joseph debug", "Joseph dev"), so that
+            // the copies on one phone can be told apart in the launcher and
+            // in Android's choice of digital assistant.
+            manifestPlaceholders["appLabel"] = "Joseph ${suffix.trimStart('.')}"
         }
         release {
             isMinifyEnabled = false

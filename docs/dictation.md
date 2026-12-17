@@ -34,6 +34,8 @@ A key can be held to dictate, as the microphone button can, and letting go stops
 - Pulling down the notification shade while the key is held counts as letting go, as does the page losing the focus in any other way.
 - The key types nothing and the terminal on a session page never sees it. Holding it while a tap's dictation is running takes that dictation over, and letting go stops it. Switching away from the page counts as letting go. Escape still throws a dictation away, and nothing is sent unless you send it.
 
+In the Android app, from version 0.4.0, holding the phone's power button can start a dictation in the conversation, once Joseph is chosen as the phone's digital assistant ([issue #52](https://github.com/garth/joseph/issues/52)). Android does not tell an app when that button is let go, so this dictation ends on a pause of a second and a half after speech, or a tap, and its words are sent when the box was empty. [Joseph as the phone's assistant](android.md#joseph-as-the-phones-assistant) has the details.
+
 A Flic button in the Android app is planned and will drive dictation the same way; [push-to-talk-plan.md](push-to-talk-plan.md) has the plan.
 
 Not built yet: picking up again after a dropped connection, and stopping by itself after a silence (the rest of phase C of #70). The opt-in pass through Claude is off and not built; it waits on the choice between an API key and `claude -p`.
