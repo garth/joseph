@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Joseph</string>
     <string name="unreachable_title">Joseph cannot be reached</string>
     <string name="unreachable_detail">The app could not load %1$s. Check that the phone is on the network the server is on, then try again.</string>
     <string name="unreachable_retry">Try again</string>

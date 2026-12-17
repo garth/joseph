@@ -38,7 +38,7 @@ The app is built for one server. The settings below are given with `-P` on the c
 | `joseph.ca` | The certificate of a private CA, as a PEM file, when the server's certificate comes from one. Leave it out for a certificate from a public CA. Give the certificate only, never the CA's key. |
 | `joseph.keystore` | A keystore to sign a release build with. |
 | `joseph.keystore.password`, `joseph.key.alias`, `joseph.key.password` | The keystore's password, and the key's name and password. |
-| `joseph.debug.suffix` | The ending of a debug build's application ID, `.debug` unless given. With another, such as `.dev`, a debug build for a development server sits beside the debug build for the server you use, as an app of its own with its own login. |
+| `joseph.debug.suffix` | The ending of a debug build's application ID, `.debug` unless given. With another, such as `.dev`, a debug build for a development server sits beside the debug build for the server you use, as an app of its own with its own login. A debug build is named after its ending, such as "Joseph debug" or "Joseph dev", so the copies can be told apart in the launcher and in Android's list of digital assistants. |
 
 `gradle assembleDebug` writes `android/app/build/outputs/apk/debug/app-debug.apk`. A debug build is a different app to the phone (`io.github.garth.joseph.debug`), so it can sit beside a release build. `gradle assembleRelease` writes a release build, signed when a keystore is given and unsigned when not. Keep the keystore outside the repository and outside the vault.
 
