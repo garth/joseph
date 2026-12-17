@@ -8,6 +8,11 @@
 // length in milliseconds. The time is counted in audio, not on the clock,
 // so a slow page cannot make a pause out of a late frame. It is pure, and
 // assets/test/pause.test.mjs tests it in node.
+//
+// Sound that never stops, such as talk nearby, would keep such a dictation
+// open for ever, so it ends at longestMs whatever is heard. What it heard
+// by then is not the user's own pause, so assist.js keeps those words in
+// the box and sends nothing.
 
 export const PAUSE = {
   // A frame at this level or above is speech. The worklet's level is the
@@ -21,11 +26,14 @@ export const PAUSE = {
   quietMs: 1500,
   // With no speech by then, nothing is going to be said.
   waitMs: 8000,
+  // The longest such a dictation lasts.
+  longestMs: 30_000,
 }
 
 // Answers an object whose feed(level, ms) says, for each frame, "pause"
 // once the user has spoken and then been quiet for long enough,
-// "nothing" once the wait for speech has run out, and null otherwise.
+// "nothing" once the wait for speech has run out, "limit" at the longest
+// a dictation lasts, and null otherwise.
 // After it has said either, it says nothing more.
 export function pauseWatch(options = {}) {
   const limits = {...PAUSE, ...options}
@@ -37,6 +45,10 @@ export function pauseWatch(options = {}) {
     feed(level, ms) {
       if (done) return null
       time += ms
+      if (time >= limits.longestMs) {
+        done = true
+        return "limit"
+      }
       if (level >= limits.speaking) {
         speech += ms
         quiet = 0

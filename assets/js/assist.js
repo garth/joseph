@@ -8,7 +8,11 @@
 //
 //   * With the phone unlocked, after a short countdown above the box,
 //     which "Don't send", a touch on the box or a key stops, leaving the
-//     words there to edit.
+//     words there to edit. So does anything that means the user is no
+//     longer watching it or has moved on: the page going out of sight (the
+//     phone locking), the phone's screen going off, or another dictation
+//     starting. At nought it sends only from a page in sight, with no
+//     dictation running and no files waiting to go with the words.
 //   * Over the lock screen, the app covers the conversation with a screen
 //     of its own, and sending waits for the phone to be unlocked: the
 //     app asks Android to show the unlock, and once the user has unlocked
@@ -16,7 +20,14 @@
 //     box and the app's screen offers to unlock or to throw them away.
 //
 // A draft already in the box is never sent this way: the words are added
-// to it and the user sends it themselves.
+// to it and the user sends it themselves. The box counts as a draft if it
+// held anything when the dictation started or holds more than its words
+// when it ends (something shared into the box meanwhile), and so do files
+// waiting to be sent with the message.
+//
+// A gesture the page cannot take at once (the conversation still being
+// drawn) waits for as long as the app does (ASSIST_WAIT_MS), then is
+// dropped. On the login page the app is told, so its screen can say so.
 //
 // The messages with the app (android.js lists the others):
 //
@@ -33,7 +44,10 @@
 //                                       in the box, unsent), "draft" (added
 //                                       to a draft), "nothing" (nothing was
 //                                       heard), "error" (text says what),
-//                                       "sent" or "idle"
+//                                       "long" (the dictation ran to its
+//                                       longest and its words were kept),
+//                                       "login" (the page wants a login
+//                                       first), "sent" or "idle"
 //   app -> page   {type: "assist-stop"} the app's screen was tapped: stop
 //                                       listening
 //   app -> page   {type: "assist-discard"}
@@ -45,6 +59,7 @@
 //                                       user has just unlocked it
 //   app -> page   {type: "unlock-failed"}
 //                                       the user did not unlock
+//   app -> page   {type: "screen-off"}  the phone's screen went off
 //
 // And for the settings (AssistantSetting):
 //
@@ -62,12 +77,17 @@
 // assets/test/read_aloud_dom.test.mjs.
 
 import {appAtLeast, hasApp, onApp, tellApp} from "./android.js"
+import {PAUSE} from "./pause.js"
 
 // The first version of the Android app that can be the assistant.
 export const APP_ASSIST_SINCE = [0, 4, 0]
 
 // How long the countdown before sending lasts, in seconds.
 export const SEND_AFTER = 3
+
+// How long a gesture waits for the page to take it, in milliseconds. The
+// app waits as long (Assist.WAIT_MS in the Android app).
+export const ASSIST_WAIT_MS = 15_000
 
 // What to do with the gesture on this page. A message box for Joseph's
 // conversation starts the dictation. The conversation while it is still
@@ -80,22 +100,35 @@ export function assistStep({joseph, path}) {
 }
 
 // What follows the dictation's final text: it is sent if it was all the
-// box held, added to a draft otherwise, and with no words nothing is.
-export function afterText({text, wasEmpty}) {
+// box held, from start to end, with no files waiting, added to a draft
+// otherwise, and with no words nothing is. `box` is what the box holds
+// now, with the words in it; left out, only `wasEmpty` counts. Words of a
+// dictation that ran to its longest (pause.js) are kept ("long").
+export function afterText({text, wasEmpty, box, attached = false, limited = false}) {
   if (!text || !text.trim()) return "nothing"
-  return wasEmpty ? "send" : "draft"
+  if (limited) return "long"
+  if (!wasEmpty || attached) return "draft"
+  if (box !== undefined && box.trim() !== text.trim()) return "draft"
+  return "send"
+}
+
+// Whether files are waiting to be sent with the box's message: the form
+// says so (JosephWeb's composer sets data-has-attachments).
+function attached(box) {
+  return Boolean(box && box.form && box.form.hasAttribute("data-has-attachments"))
 }
 
 // The Dictation hooks of message boxes for Joseph's conversation.
 const hooks = new Set()
-let pending = false
+// When the gesture waiting to be taken came, or null.
+let pending = null
 let installed = false
 
 function install() {
   if (installed) return
   installed = true
   onApp("assist", () => {
-    pending = true
+    pending = Date.now()
     take()
   })
   onApp("assist-stop", () => {
@@ -106,6 +139,9 @@ function install() {
   })
   onApp("unlocked", ({was}) => {
     for (const hook of hooks) unlocked(hook, was)
+  })
+  onApp("screen-off", () => {
+    for (const hook of hooks) if (hook.countdown) keep(hook)
   })
   onApp("unlock-failed", () => {
     for (const hook of hooks) {
@@ -122,13 +158,27 @@ function install() {
 install()
 
 function take() {
-  if (!pending) return
+  if (pending === null) return
+  if (Date.now() - pending > ASSIST_WAIT_MS) {
+    pending = null
+    return
+  }
   const hook = [...hooks][0]
-  const step = assistStep({joseph: Boolean(hook), path: window.location.pathname})
+  const path = window.location.pathname
+  const step = assistStep({joseph: Boolean(hook), path})
   if (step === "home") return window.location.assign("/")
-  if (step !== "start") return
-  pending = false
+  if (step !== "start") {
+    if (path !== "/") report(null, "login")
+    return
+  }
+  pending = null
   tellApp({type: "assist-taken"})
+  // Whatever an earlier gesture left waiting (an unlock not given, a
+  // countdown) is over: this one's words decide what is sent.
+  for (const each of hooks) {
+    each.waiting = null
+    stopCountdown(each)
+  }
   hook.assist()
 }
 
@@ -153,9 +203,15 @@ export function report(_hook, state, text) {
 
 // The dictation the gesture started has its final text, which the hook
 // has put in the box.
-export function assistFinished(hook, {text, wasEmpty}) {
-  const next = afterText({text, wasEmpty})
+export function assistFinished(hook, {text, wasEmpty, limited = false}) {
+  const box = hook.box()
+  const next = afterText({text, wasEmpty, box: box ? box.value : undefined, attached: attached(box), limited})
+  hook.waiting = null
   if (next === "nothing") return report(hook, "nothing")
+  if (next === "long") {
+    report(hook, "long")
+    return hook.hint(`Stopped after ${PAUSE.longestMs / 1000} seconds, and not sent`)
+  }
   // What else the box holds is not shown over the lock screen.
   if (next === "draft") return report(hook, "draft")
   report(hook, "sending", text)
@@ -178,8 +234,18 @@ function send(hook) {
   stopCountdown(hook)
   const box = hook.box()
   if (!box || !box.form || box.value.trim() === "") return report(hook, "idle")
+  // Files attached meanwhile would go with the words unseen, and the user
+  // is not watching a page out of sight or one taking a new dictation.
+  if (attached(box) || document.visibilityState !== "visible" || hook.state !== "idle") return keep(hook)
   box.form.requestSubmit()
   report(hook, "sent")
+}
+
+// The countdown is stopped and the words stay in the box, unsent.
+function keep(hook) {
+  stopCountdown(hook)
+  report(hook, "kept")
+  hook.say("Not sent")
 }
 
 function discard(hook) {
@@ -209,9 +275,14 @@ function countdown(hook) {
   const cancel = event => {
     if (event && event.type === "keydown" && ["Shift", "Control", "Alt", "Meta"].includes(event.key)) return
     if (event && event.target && event.target.closest && event.target.closest("[data-assist-send]")) return
-    stopCountdown(hook)
-    report(hook, "kept")
-    hook.say("Not sent")
+    keep(hook)
+  }
+  const hidden = () => {
+    if (document.visibilityState !== "visible") keep(hook)
+  }
+  // Push-to-talk or the microphone button starting a dictation.
+  const dictating = event => {
+    if (event.detail && event.detail.state === "starting") keep(hook)
   }
   const now = event => {
     event.preventDefault()
@@ -230,6 +301,8 @@ function countdown(hook) {
     [box, "pointerdown", cancel],
     [box, "input", typed],
     [document, "keydown", cancel],
+    [document, "visibilitychange", hidden],
+    [window, "joseph:dictation", dictating],
   ].filter(([target]) => target)
   listeners.forEach(([target, type, fn]) => target.addEventListener(type, fn))
   const timer = window.setInterval(() => {

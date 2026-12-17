@@ -24,3 +24,16 @@ test("words are sent only if the box held nothing else", () => {
   assert.equal(afterText({text: "  ", wasEmpty: true}), "nothing")
   assert.equal(afterText({text: "", wasEmpty: false}), "nothing")
 })
+
+test("words with more in the box by the end, or with files waiting, are a draft", () => {
+  assert.equal(afterText({text: "Book a table", wasEmpty: true, box: "Book a table"}), "send")
+  assert.equal(afterText({text: "Book a table", wasEmpty: true, box: " Book a table\n"}), "send")
+  assert.equal(afterText({text: "Book a table", wasEmpty: true, box: "https://example.com Book a table"}), "draft")
+  assert.equal(afterText({text: "Book a table", wasEmpty: true, box: "Book a table", attached: true}), "draft")
+  assert.equal(afterText({text: "", wasEmpty: true, attached: true}), "nothing")
+})
+
+test("the words of a dictation that ran to its longest are kept, not sent", () => {
+  assert.equal(afterText({text: "Talk nearby", wasEmpty: true, box: "Talk nearby", limited: true}), "long")
+  assert.equal(afterText({text: "", wasEmpty: true, limited: true}), "nothing")
+})

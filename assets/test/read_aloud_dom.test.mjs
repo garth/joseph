@@ -117,8 +117,19 @@ const PAGE = `<!doctype html>
     write(target, value) { this.ours = true; target.value = value; target.dispatchEvent(new Event("input", {bubbles: true})); this.ours = false },
   }
   window.hook = hook
-  window.finished = (text, wasEmpty) => { box.value = text; assistFinished(hook, {text, wasEmpty}) }
-  if (location.search.includes("app")) assistMounted(hook)
+  window.finished = (text, wasEmpty, limited) => { box.value = text; assistFinished(hook, {text, wasEmpty, limited}) }
+  // The box holds value once the dictation has put text in it.
+  window.finishedWith = (value, text, wasEmpty) => { box.value = value; assistFinished(hook, {text, wasEmpty}) }
+  window.attached = on => document.getElementById("message-form").toggleAttribute("data-has-attachments", on)
+  // A page that goes out of sight, as a WebView's does when the phone locks.
+  window.visible = (on, {quietly = false} = {}) => {
+    Object.defineProperty(document, "visibilityState", {value: on ? "visible" : "hidden", configurable: true})
+    if (!quietly) document.dispatchEvent(new Event("visibilitychange"))
+  }
+  window.dictation = state => window.dispatchEvent(new CustomEvent("joseph:dictation", {detail: {state}}))
+  // The message box drawn later than the gesture came.
+  window.mountLate = () => assistMounted(hook)
+  if (location.search.includes("app") && !location.search.includes("late")) assistMounted(hook)
 
   // A message as LiveView would add it.
   window.add = (seq, html, {own = false} = {}) => {
@@ -142,28 +153,32 @@ const PAGE = `<!doctype html>
     checked: document.getElementById("settings-read-aloud-on").checked,
   })
   window.clear = () => { spoken.length = 0; said.length = 0; calls.length = 0 }
+  window.reset = () => { window.clear(); submits = 0; box.value = "" }
   window.ready = true
 </script>
 </body></html>`
 
-async function open(t, {app = false} = {}) {
+async function open(t, {app = false, clock = false, path = "/", query = ""} = {}) {
   const {chromium} = await import(pathToFileURL(driver).href)
   const browser = await chromium.launch({executablePath: chrome})
   t.after(() => browser.close())
   const page = await browser.newPage(app ? {userAgent: APP_AGENT} : {})
+  // The page's own timers, run on by the test.
+  if (clock) await page.clock.install()
   page.setDefaultTimeout(5_000)
   const errors = []
   page.on("pageerror", error => errors.push(error.message))
   await page.route(`${ORIGIN}/**`, route => {
     const {pathname} = new URL(route.request().url())
-    if (pathname === "/") return route.fulfill({contentType: "text/html", body: PAGE})
+    if (pathname === "/" || pathname === "/login") return route.fulfill({contentType: "text/html", body: PAGE})
     if (pathname.startsWith("/js/")) {
       const file = join(js, pathname.slice(4))
       if (existsSync(file)) return route.fulfill({contentType: "text/javascript", body: readFileSync(file, "utf8")})
     }
     return route.fulfill({status: 404, body: ""})
   })
-  await page.goto(`${ORIGIN}/${app ? "?app" : ""}`)
+  const search = [app ? "app" : "", query].filter(Boolean).join("&")
+  await page.goto(`${ORIGIN}${path}${search ? `?${search}` : ""}`)
   await page.waitForFunction(() => window.ready).catch(error => {
     throw new Error(`the page did not load: ${errors.join("; ") || error.message}`)
   })
@@ -248,6 +263,23 @@ test("reading replies aloud with the browser's voice", {skip}, async t => {
     await page.evaluate(() => window.finishSpeech())
     await settle(page)
     assert.equal((await state()).stopShown, false)
+  })
+
+  await t.test("a change of view stops what is read and forgets what waits", async () => {
+    await clear()
+    await add(14, "<p>Being read.</p>")
+    await add(15, "<p>Waiting.</p>")
+    await settle(page)
+    assert.deepEqual((await state()).spoken, ["<cancel>", "Being read."])
+    await page.evaluate(() => (document.getElementById("messages").dataset.filter = "topic-5"))
+    await settle(page)
+    let now = await state()
+    assert.equal(now.stopShown, false)
+    assert.equal(now.spoken.at(-1), "<cancel>")
+    await page.evaluate(() => window.finishSpeech())
+    await settle(page)
+    now = await state()
+    assert.ok(!now.spoken.includes("Waiting."))
   })
 
   await t.test("turned off, nothing more is read", async () => {
@@ -378,5 +410,149 @@ test("reading replies aloud in the Android app, and the assistant's send", {skip
     const now = await state()
     assert.deepEqual(now.said, [{type: "assist-state", state: "draft"}])
     assert.equal(now.submits, 4)
+  })
+})
+
+test("the assistant's send is held back when it should be", {skip}, async t => {
+  const page = await open(t, {app: true, clock: true})
+  const state = () => page.evaluate(() => window.state())
+  const clear = () => page.evaluate(() => window.reset())
+  const fromApp = message => page.evaluate(m => window.fromApp(m), message)
+  const run = ms => page.clock.runFor(ms)
+  const kept = said => said.some(m => m.type === "assist-state" && m.state === "kept")
+  const countdown = async text => {
+    await page.evaluate(t => window.finished(t, true), text)
+    await fromApp({type: "unlocked", was: "open"})
+    assert.equal((await state()).countdown, "Sending in 3…")
+  }
+
+  await t.test("a dictation started during the countdown stops it", async () => {
+    await clear()
+    await countdown("Push to talk")
+    await page.evaluate(() => window.dictation("starting"))
+    let now = await state()
+    assert.equal(now.countdown, null)
+    assert.ok(kept(now.said))
+    await run(4_000)
+    now = await state()
+    assert.equal(now.submits, 0)
+    assert.equal(now.box, "Push to talk")
+  })
+
+  await t.test("the page going out of sight stops it", async () => {
+    await clear()
+    await countdown("Locked meanwhile")
+    await page.evaluate(() => window.visible(false))
+    assert.equal((await state()).countdown, null)
+    await run(4_000)
+    const now = await state()
+    assert.equal(now.submits, 0)
+    assert.ok(kept(now.said))
+    await page.evaluate(() => window.visible(true))
+  })
+
+  await t.test("at nought nothing is sent from a hidden page or during a dictation", async () => {
+    await clear()
+    await countdown("Hidden at the end")
+    await page.evaluate(() => window.visible(false, {quietly: true}))
+    await run(4_000)
+    let now = await state()
+    assert.equal(now.submits, 0)
+    assert.equal(now.countdown, null)
+    assert.ok(kept(now.said))
+    await page.evaluate(() => window.visible(true, {quietly: true}))
+
+    await countdown("Talking at the end")
+    await page.evaluate(() => (window.hook.state = "listening"))
+    await run(4_000)
+    now = await state()
+    assert.equal(now.submits, 0)
+    await page.evaluate(() => (window.hook.state = "idle"))
+  })
+
+  await t.test("files attached during the countdown keep the words back", async () => {
+    await clear()
+    await countdown("With a file")
+    await page.evaluate(() => window.attached(true))
+    await run(4_000)
+    const now = await state()
+    assert.equal(now.submits, 0)
+    assert.ok(kept(now.said))
+    await page.evaluate(() => window.attached(false))
+  })
+
+  await t.test("words are a draft when the box held more by the end, or files wait", async () => {
+    await clear()
+    await page.evaluate(() => window.finishedWith("Shared meanwhile Book a table", "Book a table", true))
+    assert.deepEqual((await state()).said, [{type: "assist-state", state: "draft"}])
+    await clear()
+    await page.evaluate(() => window.attached(true))
+    await page.evaluate(() => window.finished("Send the photo", true))
+    assert.deepEqual((await state()).said, [{type: "assist-state", state: "draft"}])
+    await page.evaluate(() => window.attached(false))
+    await fromApp({type: "unlocked", was: "locked"})
+    assert.equal((await state()).submits, 0)
+  })
+
+  await t.test("words of a dictation that ran to its longest are kept", async () => {
+    await clear()
+    await page.evaluate(() => window.finished("Talk nearby", true, true))
+    let now = await state()
+    assert.deepEqual(now.said, [{type: "assist-state", state: "long"}])
+    assert.deepEqual(now.calls, ["hint:Stopped after 30 seconds, and not sent"])
+    await fromApp({type: "unlocked", was: "locked"})
+    await run(4_000)
+    now = await state()
+    assert.equal(now.submits, 0)
+    assert.equal(now.box, "Talk nearby")
+  })
+
+  await t.test("the screen going off stops it", async () => {
+    await clear()
+    await countdown("Screen off")
+    await fromApp({type: "screen-off"})
+    await run(4_000)
+    const now = await state()
+    assert.equal(now.countdown, null)
+    assert.equal(now.submits, 0)
+    assert.ok(kept(now.said))
+  })
+
+  await t.test("a new gesture forgets an unlock that was waited for", async () => {
+    await clear()
+    await page.evaluate(() => window.finished("Never unlocked", true))
+    await fromApp({type: "unlock-failed"})
+    await fromApp({type: "assist"})
+    // The new dictation's words go into the box beside the kept ones: a draft.
+    await page.evaluate(() => window.finishedWith("Never unlocked and more", "and more", false))
+    // The draft's cover offers to unlock, to see it.
+    await fromApp({type: "unlocked", was: "locked"})
+    await run(4_000)
+    assert.equal((await state()).submits, 0)
+  })
+})
+
+test("a gesture the page cannot take at once", {skip}, async t => {
+  await t.test("is dropped once it is older than the app waits", async t => {
+    const page = await open(t, {app: true, clock: true, query: "late"})
+    await page.evaluate(() => window.fromApp({type: "assist"}))
+    await page.clock.runFor(16_000)
+    await page.evaluate(() => window.mountLate())
+    assert.deepEqual((await page.evaluate(() => window.state())).calls, [])
+  })
+
+  await t.test("starts when the box is drawn soon after", async t => {
+    const page = await open(t, {app: true, clock: true, query: "late"})
+    await page.evaluate(() => window.fromApp({type: "assist"}))
+    await page.clock.runFor(5_000)
+    await page.evaluate(() => window.mountLate())
+    assert.deepEqual((await page.evaluate(() => window.state())).calls, ["assist"])
+  })
+
+  await t.test("on the login page, tells the app's cover so", async t => {
+    const page = await open(t, {app: true, path: "/login", query: "late"})
+    await page.evaluate(() => window.fromApp({type: "assist"}))
+    const said = (await page.evaluate(() => window.state())).said
+    assert.ok(said.some(m => m.type === "assist-state" && m.state === "login"))
   })
 })

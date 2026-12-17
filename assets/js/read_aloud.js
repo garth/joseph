@@ -25,8 +25,9 @@
 // number is above every one the list had when the page was drawn, so
 // messages the list shows again (a change of topic, the earlier ones
 // loaded, a reconnection that draws the list again) are not read, and a
-// change of view (data-filter) reads nothing of what it brings. Once
-// three are waiting only the newest three are kept.
+// change of view (data-filter) reads nothing of what it brings and stops
+// what was being read, with what waited after it. Once three are waiting
+// only the newest three are kept.
 //
 // What stops it: the "Stop reading" button the hook shows while it reads,
 // Escape, the microphone opening (a dictation, a push-to-talk press or the
@@ -317,7 +318,9 @@ export const ReadAloud = {
 
   seen(records) {
     // A change of view brings older messages back: none of them is read.
+    // What was being read, and what waited, belonged to the view before.
     const viewChanged = records.some(record => record.type === "attributes")
+    if (viewChanged) speaker.stop()
     const items = this.list.children
     if (!viewChanged && readAloudOn()) {
       for (const {el} of newMessages(items, this.highest)) speaker.add(speechOf(el))

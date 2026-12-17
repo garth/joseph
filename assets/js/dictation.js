@@ -690,6 +690,10 @@ export const Dictation = {
         const heard = this.pause.feed(value, (samples.length / RATE) * 1000)
         if (heard === "pause") this.stop("pause")
         else if (heard === "nothing") this.cancel("Nothing was heard")
+        else if (heard === "limit") {
+          this.assisting.limited = true
+          this.stop("assist_limit")
+        }
       }
     }
     // The length is counted in samples, which a slow or hidden tab cannot
@@ -810,7 +814,7 @@ export const Dictation = {
     this.pause = null
     this.abandon()
     this.setState("idle")
-    if (assisting) assistFinished(this, {text, wasEmpty: assisting.wasEmpty})
+    if (assisting) assistFinished(this, {text, wasEmpty: assisting.wasEmpty, limited: assisting.limited})
   },
 
   corrected(dictation, {text, changes, fallback}) {

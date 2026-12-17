@@ -52,3 +52,15 @@ test("frames of any length are counted by their length", () => {
   assert.equal(watch.feed(0.0, 1499), null)
   assert.equal(watch.feed(0.0, 1), "pause")
 })
+
+test("noise that never stops ends the dictation at longestMs", () => {
+  const said = run(loud(PAUSE.longestMs / 100 + 20))
+  assert.equal(said.indexOf("limit"), PAUSE.longestMs / 100 - 1)
+  assert.equal(said.filter(Boolean).length, 1)
+})
+
+test("speech broken by short gaps ends at longestMs too", () => {
+  const levels = []
+  while (levels.length < PAUSE.longestMs / 100 + 20) levels.push(...loud(8), ...quiet(5))
+  assert.ok(run(levels).includes("limit"))
+})
