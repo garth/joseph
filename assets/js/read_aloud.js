@@ -15,6 +15,11 @@
 //     (pickVoice).
 //   * A browser with neither says so in the settings.
 //
+// Each of those is a voice in `voices`, behind one small interface, and
+// the speaker knows nothing else about them. Speech made on the server
+// would be a third voice there; docs/architecture/dictation.md says where
+// it plugs in.
+//
 // What starts it: the ReadAloud hook, on #read-aloud by the dashboard's
 // message box, watches #messages. A message counts as new when its
 // number is above every one the list had when the page was drawn, so
@@ -131,7 +136,41 @@ export function highestOf(items, start = 0) {
   return highest
 }
 
-// The voice, and what it is reading.
+// The voices that can read. Each has:
+//
+//   kind          its name, as engine() gives it
+//   speak(item)   read item.chunks, in order, in place of anything it was
+//                 reading, and call speaker.ended(item.id) once all of it
+//                 has been read or it has failed
+//   stop()        stop at once and forget the rest
+export const voices = {
+  app: {
+    kind: "app",
+    speak(item) {
+      tellApp({type: "speak", id: item.id, chunks: item.chunks})
+    },
+    stop() {
+      tellApp({type: "speak-stop"})
+    },
+  },
+  browser: {
+    kind: "browser",
+    speak(item) {
+      browserSpeak(item)
+    },
+    stop() {
+      if (typeof window !== "undefined" && window.speechSynthesis) window.speechSynthesis.cancel()
+    },
+  },
+}
+
+// The voice that reads on this device, or null.
+export function voiceFor(agent) {
+  const kind = engine(agent)
+  return kind ? voices[kind] : null
+}
+
+// What reads, and what it is reading.
 let lastId = 0
 const listeners = new Set()
 
@@ -156,15 +195,14 @@ export const speaker = {
 
   next() {
     if (this.current || this.held || this.queue.length === 0) return
-    const kind = engine()
-    if (!kind) {
+    const voice = voiceFor()
+    if (!voice) {
       this.queue = []
       return
     }
-    this.current = this.queue.shift()
+    this.current = {...this.queue.shift(), voice}
     changed()
-    if (kind === "app") tellApp({type: "speak", id: this.current.id, chunks: this.current.chunks})
-    else browserSpeak(this.current)
+    voice.speak(this.current)
   },
 
   // One message has been read, or failed: on to the next.
@@ -177,11 +215,15 @@ export const speaker = {
 
   stop() {
     this.queue = []
+    this.silence()
+  },
+
+  // Stops what is being read, if anything.
+  silence() {
     const was = this.current
     this.current = null
     if (was) {
-      if (engine() === "app") tellApp({type: "speak-stop"})
-      else if (typeof window !== "undefined" && window.speechSynthesis) window.speechSynthesis.cancel()
+      was.voice.stop()
       changed()
     }
   },
@@ -191,13 +233,7 @@ export const speaker = {
   hold(on) {
     this.held = on
     if (on) {
-      const was = this.current
-      if (was) {
-        this.current = null
-        if (engine() === "app") tellApp({type: "speak-stop"})
-        else if (window.speechSynthesis) window.speechSynthesis.cancel()
-        changed()
-      }
+      this.silence()
     } else {
       this.next()
     }

@@ -1,6 +1,6 @@
 import {test} from "node:test"
 import assert from "node:assert/strict"
-import {pickVoice, newMessages, highestOf, describe, engine} from "../js/read_aloud.js"
+import {pickVoice, newMessages, highestOf, describe, engine, voices, voiceFor, speaker} from "../js/read_aloud.js"
 
 const voice = (name, lang, extra = {}) => ({name, lang, localService: false, default: false, ...extra})
 
@@ -70,4 +70,44 @@ test("the app speaks for the page from 0.4.0 on", () => {
   // node has none.
   assert.equal(engine(agent("0.3.0")), null)
   assert.equal(engine("Mozilla/5.0 Chrome/140"), null)
+})
+
+test("each voice is used only through kind, speak and stop", () => {
+  for (const voice of Object.values(voices)) {
+    assert.deepEqual(Object.keys(voice).sort(), ["kind", "speak", "stop"])
+    assert.equal(voices[voice.kind], voice)
+  }
+  assert.equal(voiceFor("Mozilla/5.0 Chrome/140"), null)
+})
+
+test("the speaker drives whichever voice reads, through that interface", () => {
+  // A stand-in for the browser's voice, as a voice made on the server
+  // would stand in later.
+  const calls = []
+  const browser = voices.browser
+  globalThis.window = {speechSynthesis: {}, SpeechSynthesisUtterance: function () {}}
+  voices.browser = {
+    kind: "browser",
+    speak: item => calls.push(["speak", item.chunks]),
+    stop: () => calls.push(["stop"]),
+  }
+  try {
+    speaker.add(["One."])
+    speaker.add(["Two."])
+    assert.deepEqual(calls, [["speak", ["One."]]])
+    speaker.ended(speaker.current.id)
+    assert.deepEqual(calls.at(-1), ["speak", ["Two."]])
+    // The microphone opening stops it, and closing it reads what waits.
+    speaker.add(["Three."])
+    speaker.hold(true)
+    assert.deepEqual(calls.at(-1), ["stop"])
+    speaker.hold(false)
+    assert.deepEqual(calls.at(-1), ["speak", ["Three."]])
+    speaker.stop()
+    assert.deepEqual(calls.at(-1), ["stop"])
+    assert.equal(speaker.speaking(), false)
+  } finally {
+    voices.browser = browser
+    delete globalThis.window
+  }
 })
