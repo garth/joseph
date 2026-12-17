@@ -4,6 +4,11 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 17 December 2026: push-to-talk keys a MacBook has, and pages that reload after an update
+
+- Push-to-talk's default key is now Right Option on a Mac, Right Control on other computers and Volume down in the Android app. F13, which no MacBook has, is still in the list. A key chosen before is kept.
+- A page left open across an update now reloads itself when it reconnects, so it runs the new JavaScript (`JosephWeb.StalePage`). Before, such a page drew the new settings with the old script, and the push-to-talk list stayed empty. What you typed in the message box is kept.
+
 ## 17 December 2026: push-to-talk from a key
 
 - With dictation on, holding F13 dictates into the message box and letting go stops it, on every device. To use another key, or to turn it off on a device, see "Push-to-talk on this device" in the settings and [Push-to-talk from a key or a button](dictation.md#push-to-talk-from-a-key-or-a-button). Nothing needs doing on the server.

@@ -4,12 +4,72 @@
 // Run with: node --test assets/test/
 import {test} from "node:test"
 import assert from "node:assert/strict"
-import {APP_KEYS, DEFAULT_KEY, KEYS, appCatchesKeys, appSource, chosenKey, holdEdge, keyEvent, usableKey} from "../js/ptt.js"
+import {
+  APP_KEYS,
+  KEYS,
+  appCatchesKeys,
+  appSource,
+  chosenKey,
+  defaultKey,
+  holdEdge,
+  keyEvent,
+  keyName,
+  keysFor,
+  onMac,
+  usableKey,
+} from "../js/ptt.js"
 
-test("with nothing stored the default key, F13, is in use", () => {
-  assert.equal(DEFAULT_KEY, "F13")
-  assert.equal(chosenKey(null), "F13")
-  assert.equal(chosenKey(undefined), "F13")
+test("with nothing stored the device's default key is in use", () => {
+  assert.equal(chosenKey(null), "ControlRight")
+  assert.equal(chosenKey(undefined), "ControlRight")
+  assert.equal(chosenKey(null, {mac: true}), "AltRight")
+  assert.equal(chosenKey(null, {app: true}), "VolumeDown")
+  assert.equal(defaultKey({app: true, mac: true}), "VolumeDown")
+})
+
+test("each device's default is one it offers, and marked as the default", () => {
+  for (const device of [{}, {mac: true}, {app: true}]) {
+    const offered = keysFor(device)
+    const fallback = offered.find(k => k.key === defaultKey(device))
+    assert.ok(fallback, JSON.stringify(device))
+    assert.match(fallback.label, /\(the default\)$/)
+    assert.equal(offered.filter(k => k.label.includes("(the default)")).length, 1)
+  }
+})
+
+test("a Mac is offered its own keys by their Mac names, and no right Control", () => {
+  const mac = keysFor({mac: true})
+  assert.ok(mac.some(k => k.key === "AltRight" && k.label === "Right Option (the default)"))
+  assert.ok(mac.some(k => k.key === "MetaRight" && k.label === "Right Command"))
+  assert.ok(!mac.some(k => k.key === "ControlRight"))
+  const other = keysFor({})
+  assert.ok(other.some(k => k.key === "AltRight" && k.label === "Right Alt"))
+  assert.ok(!other.some(k => k.key === "MetaRight"))
+  assert.ok(!other.some(k => k.app))
+  // F1 to F12 mean something to a browser, and a Mac sends them only with Fn.
+  for (const device of [{}, {mac: true}, {app: true}]) {
+    assert.ok(!keysFor(device).some(k => /^F([1-9]|1[0-2])$/.test(k.key)))
+  }
+})
+
+test("a Mac (or an iPad) is told by its platform", () => {
+  assert.equal(onMac("MacIntel"), true)
+  assert.equal(onMac("Linux x86_64"), false)
+  assert.equal(onMac("Win32"), false)
+  assert.equal(onMac(""), false)
+})
+
+test("a right-hand modifier goes by its code, the left-hand one and other keys by their name", () => {
+  assert.equal(keyName({key: "Alt", code: "AltRight"}), "AltRight")
+  assert.equal(keyName({key: "AltGraph", code: "AltRight"}), "AltRight")
+  assert.equal(keyName({key: "Meta", code: "MetaRight"}), "MetaRight")
+  assert.equal(keyName({key: "Control", code: "ControlRight"}), "ControlRight")
+  assert.equal(keyName({key: "Alt", code: "AltLeft"}), "Alt")
+  assert.equal(keyName({key: "Control", code: "ControlLeft"}), "Control")
+  assert.equal(keyName({key: "a", code: "KeyA"}), "a")
+  assert.equal(keyName({key: "F13", code: "F13"}), "F13")
+  // So the left-hand ones can never be chosen.
+  assert.equal(usableKey(keyName({key: "Alt", code: "AltLeft"})), false)
 })
 
 test("off is no key at all", () => {

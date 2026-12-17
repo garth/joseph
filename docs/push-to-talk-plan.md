@@ -66,4 +66,4 @@ Task #114's brief allowed a Flic dependency behind a flag if that was simple. It
 - Whether the library's contact with Flic's servers for firmware is acceptable.
 - JitPack with a pinned checksum, or the library's source vendored into the repository.
 - Whether the app should hold a `MediaSession`, so that a Bluetooth headset's play/pause button can be held to dictate, at the cost of the media keys while the app is open.
-- F13 as the default key, and whether a press should go on taking over a dictation that a tap started.
+- The default keys (Right Option on a Mac, Right Control elsewhere, Volume down in the app; F13 was the first, but no MacBook has it), and whether a press should go on taking over a dictation that a tap started.

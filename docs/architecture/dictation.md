@@ -44,7 +44,7 @@ Whisper's text is checked too (`Joseph.Dictation.Whisper.garbled/2`): what looks
 
 ### Push-to-talk from a key or an app button (#114)
 
-`assets/js/ptt.js` holds one window listener in the capture phase for the key chosen in the settings (`joseph:ptt-key` in localStorage, F13 by default), so nothing else on the page, the terminal included, sees it.
+`assets/js/ptt.js` holds one window listener in the capture phase for the key chosen in the settings (`joseph:ptt-key` in localStorage; when there is none, `defaultKey`: Right Option on a Mac, Right Control elsewhere, Volume down in the app). Keys go by `keyName`, the key name, except the right-hand modifiers, which go by their `code` (`AltRight`, `MetaRight`, `ControlRight`) so that the left-hand ones stay free for shortcuts. `keysFor` gives the list a device is offered, so nothing else on the page, the terminal included, sees it.
 Its pure parts are tested in node (`assets/test/ptt.test.mjs`): `chosenKey`, `usableKey`, `keyEvent` (press, release, swallow or pass, with the keyboard's repeats swallowed) and `holdEdge` (start, take, stop or `stopWhenListening`, given the hook's state and which source holds it).
 Each `Dictation` hook registers with `holdMounted` and leaves with `holdDestroyed`; a press goes to the hook whose box has the focus, or else the first one on screen, and its release to the same hook whatever has the focus by then.
 The hook's `holdDown(source)` and `holdUp(source)` run `holdEdge` and use the same `start()`, `stop()` and `stopWhenListening` as a held microphone, with `mode` set to `hold`; `this.holder` is the source holding it and is cleared at `idle` and `error`.
