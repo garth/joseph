@@ -1,7 +1,9 @@
 package io.github.garth.joseph
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SpeechTest {
@@ -36,5 +38,40 @@ class SpeechTest {
         assertEquals("speech", told.getString("type"))
         assertEquals("r1", told.getString("id"))
         assertEquals("done", told.getString("state"))
+    }
+
+    @Test
+    fun aStopWhileTheEngineStartsForgetsTheReading() {
+        val waiting = Speech.Waiting()
+        assertNull(waiting.speak("r1", listOf("One.")))
+        assertEquals("r1", waiting.stop())
+        val (reading, info) = waiting.take()
+        assertNull(reading)
+        assertFalse(info)
+    }
+
+    @Test
+    fun aReadingAskedForMeanwhileReplacesTheOneBefore() {
+        val waiting = Speech.Waiting()
+        waiting.speak("r1", listOf("One."))
+        assertEquals("r1", waiting.speak("r2", listOf("Two.")))
+        // The settings asking about the voice does not drop the reading.
+        waiting.info()
+        val (reading, info) = waiting.take()
+        assertEquals("r2" to listOf("Two."), reading)
+        assertTrue(info)
+        assertNull(waiting.take().first)
+    }
+
+    @Test
+    fun aPieceTheEngineRefusesStopsTheRest() {
+        val queued = mutableListOf<String>()
+        val ok = Speech.queue(listOf("a", "b", "c")) { chunk, _ ->
+            queued += chunk
+            if (chunk == "b") Speech.ERROR else 0
+        }
+        assertFalse(ok)
+        assertEquals(listOf("a", "b"), queued)
+        assertTrue(Speech.queue(listOf("a")) { _, _ -> 0 })
     }
 }

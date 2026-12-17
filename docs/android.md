@@ -120,13 +120,15 @@ From version 0.4.0 the app can be the phone's digital assistant, the app that ho
 
 The names are those of a Pixel and can differ a little on other phones. Server-side [dictation](dictation.md) has to be on, since the words are turned into text on the server.
 
-Hold the power button until the app opens, then let go. The app opens on the conversation and starts a dictation in the message box; speak, and stop. Android does not tell an app when the button is let go, so the dictation ends when you have been quiet for a second and a half after speaking, or when you tap the panel above the box. If nothing is said within eight seconds, it ends with nothing. The words go into the box, and then:
+Hold the power button until the app opens, then let go. The app opens on the conversation and starts a dictation in the message box; speak, and stop. Android does not tell an app when the button is let go, so the dictation ends when you have been quiet for a second and a half after speaking, or when you tap the panel above the box. If nothing is said within eight seconds, it ends with nothing, and after thirty seconds it ends whatever it hears, keeping the words in the box unsent, so talk nearby cannot keep it going. The words go into the box, and then:
 
-- If the box was empty and the phone is unlocked, a countdown of three seconds shows above the box before the words are sent. **Don't send**, a touch on the box or a key stops it and leaves the words to edit, and **Send now** sends at once.
+- If the box was empty and the phone is unlocked, a countdown of three seconds shows above the box before the words are sent. **Don't send**, a touch on the box or a key stops it and leaves the words to edit, and **Send now** sends at once. Locking the phone, leaving the app or starting another dictation stops it too.
 - If the box was empty and the phone is locked, the app covers the conversation with a screen of its own and asks Android to show the unlock. Once you have unlocked, the words are sent at once. If you do not, the screen keeps them and offers **Unlock and send** or **Don't send**.
-- If the box already held a draft, the words are added to it and nothing is sent. Over the lock screen the draft is never shown.
+- If the box already held a draft, or files are attached, or something was shared into the box while you spoke, the words are added to it and nothing is sent. Over the lock screen the draft is never shown.
 
-The conversation is never shown over the lock screen: only the words you have just said, and the state of the dictation.
+The conversation is never shown over the lock screen: only the words you have just said, and the state of the dictation. If the app has to log in, or cannot reach the server, the screen says so and offers **Done**; Back goes back to the lock screen.
+
+Only Android itself can start this. The app takes the gesture only while it is the phone's digital assistant and when part of the system sent it, so another app cannot start a dictation by opening Joseph, and opening Joseph from the recent apps does not start one either.
 
 ## When the page cannot connect
 

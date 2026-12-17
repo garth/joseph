@@ -38,6 +38,10 @@
     <string name="assist_draft">Added to the draft in the message box. Unlock to see it.</string>
     <string name="assist_nothing">Nothing was heard</string>
     <string name="assist_failed">Dictation did not work</string>
+    <string name="assist_no_answer">Joseph did not answer in time. Unlock the phone to see why.</string>
+    <string name="assist_unreachable">Joseph could not be reached.</string>
+    <string name="assist_login">Joseph needs you to log in. Unlock the phone to do it.</string>
+    <string name="assist_long">Stopped after 30 seconds, and not sent. Unlock to see the words in the message box.</string>
     <string name="assist_stop">Stop</string>
     <string name="assist_unlock_send">Unlock and send</string>
     <string name="assist_unlock">Unlock</string>

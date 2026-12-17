@@ -2,6 +2,7 @@ package io.github.garth.joseph
 
 import io.github.garth.joseph.Assist.Button
 import io.github.garth.joseph.Assist.Cover
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -72,7 +73,59 @@ class AssistTest {
 
     @Test
     fun theGesturesIntents() {
-        assertTrue("android.intent.action.ASSIST" in Assist.ACTIONS)
-        assertFalse("android.intent.action.MAIN" in Assist.ACTIONS)
+        assertTrue(Assist.gesture("android.intent.action.ASSIST", 0))
+        assertFalse(Assist.gesture("android.intent.action.MAIN", 0))
+        assertFalse(Assist.gesture(null, 0))
+        // No filter takes it, so only an app naming Joseph could send it.
+        assertFalse(Assist.gesture("android.intent.action.VOICE_COMMAND", 0))
+        // Recents starting the app again with the intent it first had.
+        assertFalse(Assist.gesture("android.intent.action.ASSIST", Assist.LAUNCHED_FROM_HISTORY or 0x10000000))
+    }
+
+    @Test
+    fun onlyTheSystemMayStartADictation() {
+        assertEquals("com.android.systemui", Assist.launcherOf("android-app://com.android.systemui"))
+        assertEquals("com.example", Assist.launcherOf("android-app://com.example/https/x"))
+        assertNull(Assist.launcherOf("https://example.com"))
+        assertNull(Assist.launcherOf(null))
+        assertNull(Assist.launcherOf("android-app://"))
+
+        assertTrue(Assist.trusted(roleHeld = true, launcherIsSystem = true))
+        // Another app sending the intent to Joseph by name.
+        assertFalse(Assist.trusted(roleHeld = true, launcherIsSystem = false))
+        // Joseph is not the assistant: the gesture did not come to it.
+        assertFalse(Assist.trusted(roleHeld = false, launcherIsSystem = true))
+    }
+
+    @Test
+    fun theCoverHasAWayOutFromTheStart() {
+        assertEquals(listOf(Button.DONE), Cover.STARTING.buttons)
+        assertEquals(Cover.LOGIN, Assist.coverOf("login"))
+        assertEquals(listOf(Button.DONE, Button.UNLOCK), Cover.LOGIN.buttons)
+        assertEquals(Cover.LONG, Assist.coverOf("long"))
+        assertEquals(listOf(Button.DONE, Button.UNLOCK), Cover.LONG.buttons)
+        // Every cover but the last has a button.
+        for (cover in Cover.entries - Cover.CLOSE - Cover.WRITING) assertTrue(cover.name, cover.buttons.isNotEmpty())
+    }
+
+    @Test
+    fun theCoverGivesUpOnAPageThatNeverAnswers() {
+        assist.requested()
+        assertFalse(assist.unanswered())
+        now += Assist.WAIT_MS + 1
+        assertTrue(assist.unanswered())
+        // A page that has said how the dictation stands has answered.
+        assist.requested()
+        assist.cover("listening", null)
+        now += Assist.WAIT_MS + 1
+        assertFalse(assist.unanswered())
+    }
+
+    @Test
+    fun aMissingOrNullTextIsNone() {
+        assertNull(Assist.textOf(JSONObject("""{"state":"error","text":null}""")))
+        assertNull(Assist.textOf(JSONObject("""{"state":"error"}""")))
+        assertNull(Assist.textOf(JSONObject("""{"state":"error","text":""}""")))
+        assertEquals("No microphone", Assist.textOf(JSONObject("""{"state":"error","text":"No microphone"}""")))
     }
 }

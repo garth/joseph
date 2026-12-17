@@ -34,6 +34,14 @@
         <intent>
             <action android:name="android.media.action.IMAGE_CAPTURE" />
         </intent>
+        <!-- The assistant gesture counts only when part of the system sent
+             it (Assist.trusted): SystemUI on a Pixel, or the home screen.
+             These let the app see whether they are. -->
+        <package android:name="com.android.systemui" />
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.HOME" />
+        </intent>
     </queries>
 
     <!-- The app holds a login, so nothing of it is backed up or copied to
