@@ -4,9 +4,13 @@
 //
 // The key is chosen on each device, in the settings ("Push-to-talk on
 // this device", the PushToTalkSetting hook below), and kept in this
-// browser's localStorage. F13 is the default: no laptop has it, so it
-// types nothing, and a foot pedal or a macro pad can be set to send it.
-// Enter, Space and the keys that type a character can never be chosen.
+// browser's localStorage. The default depends on the device (defaultKey):
+// Right Option on a Mac, Right Control on other computers, and Volume down
+// in the Android app. None of those types anything or does anything in the
+// page or the browser when it is pressed alone. Enter, Space and the keys
+// that type a character can never be chosen, and of the modifier keys only
+// the right-hand ones can, by their KeyboardEvent.code (keyName), so that
+// the left-hand ones are left for shortcuts.
 //
 // While the key is held:
 //   - the first keydown starts a dictation, or takes over one that a tap
@@ -40,13 +44,30 @@ import {onApp, tellApp} from "./android.js"
 
 // Where the choice is kept, in this browser.
 export const KEY_SETTING = "joseph:ptt-key"
-export const DEFAULT_KEY = "F13"
 export const OFF = "off"
 
-// The keys the settings offer, by their KeyboardEvent.key name. Those
-// marked `app` are the Android app's to catch, and are offered only there.
+// The right-hand modifier keys, which are named by their KeyboardEvent.code
+// (a modifier's key name, "Alt", is the same for both sides). Held alone
+// none of them does anything in a browser, and the right-hand ones are
+// seldom used in shortcuts.
+export const RIGHT_MODIFIERS = ["AltRight", "MetaRight", "ControlRight"]
+
+// The name a key event goes by here: the code for a right-hand modifier,
+// and the key name for anything else.
+export const keyName = ({key, code}) => (RIGHT_MODIFIERS.includes(code) ? code : key)
+
+// The keys the settings offer, by keyName. Those marked `app` are the
+// Android app's to catch, and are offered only there; `mac` ones only on a
+// Mac, and `notMac` ones only elsewhere. `macLabel` is the name a Mac's
+// keyboard gives the key. Right Command is not offered elsewhere, because
+// Windows opens the Start menu when the Windows key is let go, and a
+// MacBook has no right Control. F1 to F12 are not offered: a browser gives
+// most of them a meaning (F5 reloads), and a Mac sends them only with Fn.
 export const KEYS = [
-  {key: "F13", label: "F13 (the default)"},
+  {key: "AltRight", label: "Right Alt", macLabel: "Right Option"},
+  {key: "MetaRight", label: "Right Command", mac: true},
+  {key: "ControlRight", label: "Right Control", notMac: true},
+  {key: "F13", label: "F13"},
   {key: "F14", label: "F14"},
   {key: "F15", label: "F15"},
   {key: "ScrollLock", label: "Scroll Lock"},
@@ -61,6 +82,23 @@ export const KEYS = [
 
 // The names the app catches. The app keeps the same list (PushToTalk.kt).
 export const APP_KEYS = KEYS.filter(k => k.app).map(k => k.key)
+
+// Whether this is a Mac (or an iPad, which says it is one and has the same
+// keys on its keyboards).
+export const onMac = (platform = globalThis.navigator?.platform || "") => /^Mac/.test(platform)
+
+// The key in use when none was chosen on this device.
+export const defaultKey = ({app = false, mac = false} = {}) =>
+  app ? "VolumeDown" : mac ? "AltRight" : "ControlRight"
+
+// The keys the settings offer on this device, with their labels there.
+export function keysFor({app = false, mac = false} = {}) {
+  const fallback = defaultKey({app, mac})
+  return KEYS.filter(k => (app || !k.app) && (mac || !k.mac) && (!mac || !k.notMac)).map(k => {
+    const label = (mac && k.macLabel) || k.label
+    return {key: k.key, label: k.key === fallback ? `${label} (the default)` : label}
+  })
+}
 
 // The first version of the Android app that catches them
 // (android/app/build.gradle.kts has its versionName).
@@ -112,11 +150,11 @@ const NEVER = new Set([
 export const usableKey = key =>
   typeof key === "string" && key.length > 1 && key.length <= 32 && /^[A-Za-z0-9]+$/.test(key) && !NEVER.has(key)
 
-// The key in use: what was stored, or the default when nothing was. Off
-// is null, and so is anything that may not be chosen (a stored value
-// someone edited) and a key only the app catches, outside the app.
-export function chosenKey(stored, {app = false} = {}) {
-  if (stored === null || stored === undefined) return DEFAULT_KEY
+// The key in use: what was stored, or the device's default when nothing
+// was. Off is null, and so is anything that may not be chosen (a stored
+// value someone edited) and a key only the app catches, outside the app.
+export function chosenKey(stored, {app = false, mac = false} = {}) {
+  if (stored === null || stored === undefined) return defaultKey({app, mac})
   if (stored === OFF || !usableKey(stored)) return null
   if (APP_KEYS.includes(stored) && !app) return null
   return stored
@@ -181,7 +219,10 @@ const stored = () => {
 }
 
 // The key in use on this device, as the settings show it ("off" for none).
-export const currentKey = () => chosenKey(stored(), {app: appCatchesKeys()}) || OFF
+export const currentKey = () => chosenKey(stored(), device()) || OFF
+
+// What the choice of keys depends on, on this device.
+const device = () => ({app: appCatchesKeys(), mac: onMac()})
 
 export function saveKey(key) {
   const value = key === OFF || usableKey(key) ? key : OFF
@@ -235,7 +276,7 @@ function tellAppKey() {
 }
 
 function refresh() {
-  const next = chosenKey(stored(), {app: appCatchesKeys()})
+  const next = chosenKey(stored(), device())
   if (next !== chosen && down) {
     down = false
     release("key")
@@ -247,12 +288,13 @@ function refresh() {
 function onKey(event) {
   if (capture && event.type === "keydown") {
     const take = capture
+    const name = keyName(event)
     if (event.key === "Escape") {
       capture = null
       take(null)
-    } else if (usableKey(event.key) && !event.repeat) {
+    } else if (usableKey(name) && !event.repeat) {
       capture = null
-      take(event.key)
+      take(name)
     } else {
       return
     }
@@ -264,7 +306,7 @@ function onKey(event) {
   // there was one: its keyup is ours, or the next press would be taken
   // for a repeat.
   if (hooks.size === 0 && !down) return
-  const {action, down: now} = keyEvent({type: event.type, key: event.key, repeat: event.repeat, chosen, down})
+  const {action, down: now} = keyEvent({type: event.type, key: keyName(event), repeat: event.repeat, chosen, down})
   down = now
   if (action === "pass") return
   event.preventDefault()
@@ -303,7 +345,7 @@ function install() {
     if (message.down === true) press(source)
     else if (message.down === false) release(source)
   })
-  chosen = chosenKey(stored(), {app: appCatchesKeys()})
+  chosen = chosenKey(stored(), device())
 }
 
 // A Dictation hook was mounted, or destroyed.
@@ -367,9 +409,8 @@ export const PushToTalkSetting = {
   },
 
   show() {
-    const app = appCatchesKeys()
     const key = currentKey()
-    const options = [{key: OFF, label: "Off"}, ...KEYS.filter(k => app || !k.app)]
+    const options = [{key: OFF, label: "Off"}, ...keysFor(device())]
     if (key !== OFF && !options.some(o => o.key === key)) options.push({key, label: key})
     this.select.replaceChildren(
       ...options.map(({key: value, label}) => {

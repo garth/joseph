@@ -85,6 +85,7 @@ defmodule JosephWeb.Router do
     live_session :device,
       on_mount: [
         {JosephWeb.Auth, :require_device},
+        JosephWeb.StalePage,
         JosephWeb.UsageComponent,
         JosephWeb.DictationHook,
         JosephWeb.WidgetsComponent,
