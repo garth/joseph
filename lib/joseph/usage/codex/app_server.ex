@@ -47,8 +47,9 @@ defmodule Joseph.Usage.Codex.AppServer do
   @doc """
   Options: `:name`, `:command` (the Codex command; by default the
   harness's), `:env` (extra environment), `:timeout` for an answer,
-  `:max_line`, the longest line taken, in bytes, and `:idle`, how long the
-  app server is kept with no request.
+  `:max_line`, the longest line taken, in bytes, `:idle`, how long the
+  app server is kept with no request, and `:folder`, the folder Codex runs
+  in (by default `usage-codex` in the runtime location; a test's own).
   """
   def start_link(opts) do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
@@ -80,6 +81,7 @@ defmodule Joseph.Usage.Codex.AppServer do
        command: Keyword.get(opts, :command) || Keyword.get(config, :command, "codex"),
        # Without the server's own variables, as an agent is started.
        env: Joseph.ServerEnv.port(env ++ Keyword.get(opts, :env, [])),
+       folder: Keyword.get(opts, :folder),
        timeout: Keyword.get(opts, :timeout, @timeout),
        max_line: Keyword.get(opts, :max_line, @max_line),
        idle: Keyword.get_lazy(opts, :idle, fn -> Joseph.Usage.setting(:app_server_idle) end),
@@ -197,14 +199,15 @@ defmodule Joseph.Usage.Codex.AppServer do
   defp open(state) do
     with codex when is_binary(codex) <-
            System.find_executable(state.command) || {:error, :codex_not_found},
-         sh when is_binary(sh) <- System.find_executable("sh") || {:error, :sh_not_found} do
+         sh when is_binary(sh) <- System.find_executable("sh") || {:error, :sh_not_found},
+         {:ok, home} <- home(state.folder) do
       port =
         Port.open({:spawn_executable, sh}, [
           :binary,
           :exit_status,
           :hide,
           args: ["-c", @script, codex],
-          cd: home(),
+          cd: home,
           env: state.env
         ])
 
@@ -221,12 +224,21 @@ defmodule Joseph.Usage.Codex.AppServer do
 
   # Codex starts in a folder of the server's own (0700) under the runtime
   # location, not in the shared temporary directory, where another user
-  # could have put files for it to find.
-  defp home do
-    dir = Path.join(Joseph.Paths.get(:runtime), "usage-codex")
-    File.mkdir_p!(dir)
-    File.chmod!(dir, 0o700)
-    dir
+  # could have put files for it to find. Codex reads the configuration of
+  # the folder it runs in, so `Joseph.Paths.private_dir/1` checks the
+  # folder and those above it. When the check fails Codex is not run, the
+  # poll is skipped and the reason is logged.
+  defp home(folder) do
+    folder = folder || Path.join(Joseph.Paths.get(:runtime), "usage-codex")
+
+    case Joseph.Paths.private_dir(folder) do
+      {:ok, dir} ->
+        {:ok, dir}
+
+      {:error, reason} ->
+        Logger.error("Codex's usage is not polled: #{reason}")
+        {:error, {:unsafe_folder, reason}}
+    end
   end
 
   # The first line is the wrapper's, and only the first: a `joseph-pid`

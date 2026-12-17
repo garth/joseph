@@ -124,6 +124,25 @@ defmodule Joseph.Harness.Copilot.HeadlessTest do
              Headless.call([{"ping", %{}}], command: Path.join(dir, "missing"), cd: dir)
   end
 
+  test "does not run in a default folder that fails the check", %{dir: dir, command: command} do
+    runtime = Path.join(dir, "runtime")
+    elsewhere = Path.join(dir, "elsewhere")
+    File.mkdir_p!(runtime)
+    File.mkdir_p!(elsewhere)
+    File.ln_s!(elsewhere, Path.join(runtime, "copilot-rpc"))
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:error, {:dir, message}} =
+                 Headless.call([{"ping", %{}}], command: command, runtime: runtime)
+
+        assert message =~ "symbolic link"
+      end)
+
+    assert log =~ "Copilot's headless server is not run"
+    refute File.exists?(Path.join(dir, "args"))
+  end
+
   test "reads messages split across chunks" do
     [one, two] =
       Enum.map(
