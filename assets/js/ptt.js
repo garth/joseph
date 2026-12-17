@@ -15,7 +15,11 @@
 //   - the key goes no further than this page: it types nothing in the
 //     box, and on a session page the terminal never sees it;
 //   - the window losing focus, or the page being hidden, counts as letting
-//     go, since no keyup will come.
+//     go, since no keyup will come. That goes for a key the app caught as
+//     well: the notification shade can take the focus without the app
+//     pausing, and the key's release then goes to the shade;
+//   - a keyup is still ours when the message box went while the key was
+//     held, so that the next press is a press.
 // Escape still throws a dictation away, and nothing is sent unless the
 // user sends it.
 //
@@ -25,11 +29,14 @@
 // `ptt` with down true or false. The app's other buttons (a Flic, later)
 // use the same message, each with a source of its own, so they all drive
 // the dictation in the same way (assets/js/android.js lists the messages).
+// Versions of the app before 0.3.0 have the same name in the browser's
+// name for itself but catch nothing, so the app's keys are offered only
+// from 0.3.0 on (appCatchesKeys).
 //
 // The pure parts (chosenKey, keyEvent, holdEdge) are tested in node, in
 // assets/test/ptt.test.mjs. The rest listens on the page.
 
-import {inApp, onApp, tellApp} from "./android.js"
+import {onApp, tellApp} from "./android.js"
 
 // Where the choice is kept, in this browser.
 export const KEY_SETTING = "joseph:ptt-key"
@@ -54,6 +61,22 @@ export const KEYS = [
 
 // The names the app catches. The app keeps the same list (PushToTalk.kt).
 export const APP_KEYS = KEYS.filter(k => k.app).map(k => k.key)
+
+// The first version of the Android app that catches them
+// (android/app/build.gradle.kts has its versionName).
+const APP_KEYS_SINCE = [0, 3, 0]
+
+// Whether the page is shown by an app that catches APP_KEYS, by the
+// version the app adds to the browser's name for itself.
+export function appCatchesKeys(agent = navigator.userAgent) {
+  const found = /\bJosephAndroid\/(\d+)\.(\d+)\.(\d+)\b/.exec(agent)
+  if (!found) return false
+  const version = found.slice(1).map(Number)
+  for (let i = 0; i < version.length; i++) {
+    if (version[i] !== APP_KEYS_SINCE[i]) return version[i] > APP_KEYS_SINCE[i]
+  }
+  return true
+}
 
 // Keys that may never be chosen: they type, move the focus, end or undo
 // something, or are only held with another key.
@@ -158,7 +181,7 @@ const stored = () => {
 }
 
 // The key in use on this device, as the settings show it ("off" for none).
-export const currentKey = () => chosenKey(stored(), {app: inApp()}) || OFF
+export const currentKey = () => chosenKey(stored(), {app: appCatchesKeys()}) || OFF
 
 export function saveKey(key) {
   const value = key === OFF || usableKey(key) ? key : OFF
@@ -206,13 +229,13 @@ function release(source) {
 // The app catches only a key it was told about, and only while a message
 // box is on the page.
 function tellAppKey() {
-  if (!inApp()) return
+  if (!appCatchesKeys()) return
   const key = hooks.size > 0 && APP_KEYS.includes(chosen) ? chosen : null
   tellApp({type: "ptt-key", key})
 }
 
 function refresh() {
-  const next = chosenKey(stored(), {app: inApp()})
+  const next = chosenKey(stored(), {app: appCatchesKeys()})
   if (next !== chosen && down) {
     down = false
     release("key")
@@ -237,7 +260,10 @@ function onKey(event) {
     event.stopImmediatePropagation()
     return
   }
-  if (hooks.size === 0) return
+  // With no message box the key is the page's, unless it went down while
+  // there was one: its keyup is ours, or the next press would be taken
+  // for a repeat.
+  if (hooks.size === 0 && !down) return
   const {action, down: now} = keyEvent({type: event.type, key: event.key, repeat: event.repeat, chosen, down})
   down = now
   if (action === "pass") return
@@ -251,6 +277,10 @@ function lost() {
   const {action} = keyEvent({type: "blur", down})
   down = false
   if (action === "release") release("key")
+  // A key the app caught is let go too. The app does the same when its
+  // window loses the focus (MainActivity.onWindowFocusChanged), so the
+  // release it may send after this changes nothing.
+  release(appSource("key"))
 }
 
 function install() {
@@ -273,7 +303,7 @@ function install() {
     if (message.down === true) press(source)
     else if (message.down === false) release(source)
   })
-  chosen = chosenKey(stored(), {app: inApp()})
+  chosen = chosenKey(stored(), {app: appCatchesKeys()})
 }
 
 // A Dictation hook was mounted, or destroyed.
@@ -337,7 +367,7 @@ export const PushToTalkSetting = {
   },
 
   show() {
-    const app = inApp()
+    const app = appCatchesKeys()
     const key = currentKey()
     const options = [{key: OFF, label: "Off"}, ...KEYS.filter(k => app || !k.app)]
     if (key !== OFF && !options.some(o => o.key === key)) options.push({key, label: key})

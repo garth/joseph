@@ -280,6 +280,13 @@ class MainActivity : ComponentActivity() {
         CookieManager.getInstance().flush()
     }
 
+    // The notification shade, or a dialog, can take the focus without the
+    // app pausing, and the push-to-talk key's release then goes to it.
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus && pushToTalk.lostFocus()) tellPushToTalk(PushToTalk.KEY_SOURCE, false)
+    }
+
     override fun onDestroy() {
         // A page waiting on Android's microphone dialog is answered, or its
         // getUserMedia would never settle after a rotation.

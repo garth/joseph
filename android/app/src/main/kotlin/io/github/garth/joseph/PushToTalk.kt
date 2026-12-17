@@ -14,7 +14,10 @@ package io.github.garth.joseph
  * The page hears one press and one release for each hold: repeats are
  * eaten, a second press of a held source is not passed on, and [releaseAll]
  * lets go of everything held when the app goes to the background, since no
- * release would come then.
+ * release would come then. [lostFocus] lets go of the key alone when the
+ * window loses the focus without the app pausing (the notification shade,
+ * a dialog): the key's release then goes to that window, while a Flic
+ * button is heard over Bluetooth whatever has the focus.
  *
  * [stale] is the rule for a Flic button's queued events, kept here so that
  * it is tested before the button arrives.
@@ -74,6 +77,9 @@ class PushToTalk {
         held.clear()
         return all
     }
+
+    /** The window lost the focus. Answers whether the key was held, which the page must then be told is up. */
+    fun lostFocus(): Boolean = held.remove(KEY_SOURCE)
 
     /** A new page: it has chosen nothing yet, and holds nothing. */
     fun reset() {

@@ -65,6 +65,21 @@ class PushToTalkTest {
     }
 
     @Test
+    fun `losing the window's focus lets go of the key but not a Flic button`() {
+        // The notification shade takes the focus and the key's up goes to it.
+        val ptt = PushToTalk()
+        ptt.choose("VolumeDown")
+        assertEquals(PushToTalk.Key.DOWN, ptt.key(volumeDown, true, 0))
+        assertTrue(ptt.press("flic", true))
+        assertTrue(ptt.lostFocus())
+        assertFalse(ptt.lostFocus())
+        // The next press is a press, not taken for the key still held.
+        assertEquals(PushToTalk.Key.DOWN, ptt.key(volumeDown, true, 0))
+        assertEquals(PushToTalk.Key.UP, ptt.key(volumeDown, false, 0))
+        assertEquals(listOf("flic"), ptt.releaseAll())
+    }
+
+    @Test
     fun `changing the key while it is held lets it go`() {
         val ptt = PushToTalk()
         ptt.choose("VolumeDown")

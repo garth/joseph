@@ -240,6 +240,24 @@ test("push-to-talk from a key in a browser", {skip}, async t => {
     assert.deepEqual(now.calls, [])
     assert.deepEqual(now.seen, ["down:F13", "up:F13"])
   })
+
+  await t.test("a key let go while no message box is there can press again", async () => {
+    await page.evaluate(() => window.mount())
+    await page.focus("#message-body")
+    await clear()
+    await keyboard.down("F13")
+    // The box goes (LiveView draws another page) and the key comes up
+    // before the next box is there.
+    await page.evaluate(() => window.unmount())
+    await keyboard.up("F13")
+    await page.evaluate(() => window.mount())
+    await keyboard.down("F13")
+    await keyboard.up("F13")
+    const now = await state()
+    assert.deepEqual(now.calls, ["down:key", "down:key", "up:key"])
+    // The keyup was still ours, though no box was there to hear it.
+    assert.deepEqual(now.seen, [])
+  })
 })
 
 test("push-to-talk in the Android app", {skip}, async t => {
@@ -247,7 +265,7 @@ test("push-to-talk in the Android app", {skip}, async t => {
   const {chromium} = await import(pathToFileURL(driver).href)
   const browser = await chromium.launch({executablePath: chrome})
   t.after(() => browser.close())
-  const context = await browser.newContext({userAgent: "Mozilla/5.0 (Linux; Android 17; wv) Chrome/140 JosephAndroid/0.2.0"})
+  const context = await browser.newContext({userAgent: "Mozilla/5.0 (Linux; Android 17; wv) Chrome/140 JosephAndroid/0.3.0"})
   const page = await context.newPage()
   page.setDefaultTimeout(5_000)
   await page.route(`${ORIGIN}/**`, route => {
@@ -291,6 +309,22 @@ test("push-to-talk in the Android app", {skip}, async t => {
     assert.deepEqual((await state()).calls, ["down:app-flic", "up:app-flic", "down:app-other"])
   })
 
+  await t.test("the page losing the focus lets go of a key the app caught", async () => {
+    // The notification shade can take the focus without the app pausing,
+    // and the key's release then goes to the shade.
+    await clear()
+    await page.evaluate(() => {
+      window.fromApp({type: "ptt", down: true, source: "key"})
+      window.fromApp({type: "ptt", down: true, source: "flic"})
+      window.dispatchEvent(new Event("blur"))
+    })
+    // A Flic button is heard over Bluetooth, whatever has the focus, so
+    // its own release still comes.
+    assert.deepEqual((await state()).calls, ["down:app-key", "down:app-flic", "up:app-key"])
+    await page.evaluate(() => window.fromApp({type: "ptt", down: false, source: "flic"}))
+    assert.deepEqual((await state()).calls, ["down:app-key", "down:app-flic", "up:app-key", "up:app-flic"])
+  })
+
   await t.test("with no message box left the app is told to catch nothing", async () => {
     await clear()
     await page.evaluate(() => window.unmount())
@@ -299,4 +333,32 @@ test("push-to-talk in the Android app", {skip}, async t => {
     await page.evaluate(() => window.mount())
     assert.deepEqual((await state()).said, [{type: "ptt-key", key: "VolumeDown"}])
   })
+})
+
+test("an app too old to catch keys is offered none of them", {skip}, async t => {
+  // Versions before 0.3.0 have the same name, but no push-to-talk.
+  const {chromium} = await import(pathToFileURL(driver).href)
+  const browser = await chromium.launch({executablePath: chrome})
+  t.after(() => browser.close())
+  const context = await browser.newContext({userAgent: "Mozilla/5.0 (Linux; Android 17; wv) Chrome/140 JosephAndroid/0.2.0"})
+  await context.addInitScript(() => localStorage.setItem("joseph:ptt-key", "VolumeDown"))
+  const page = await context.newPage()
+  page.setDefaultTimeout(5_000)
+  await page.route(`${ORIGIN}/**`, route => {
+    const {pathname} = new URL(route.request().url())
+    if (pathname === "/") return route.fulfill({contentType: "text/html", body: PAGE})
+    const file = join(js, pathname.slice(4))
+    if (pathname.startsWith("/js/") && existsSync(file)) {
+      return route.fulfill({contentType: "text/javascript", body: readFileSync(file, "utf8")})
+    }
+    return route.fulfill({status: 404, body: ""})
+  })
+  await page.goto(`${ORIGIN}/?app`)
+  await page.waitForFunction(() => window.ready)
+  const now = await page.evaluate(() => window.state())
+  assert.ok(!now.options.includes("VolumeDown"))
+  assert.ok(!now.options.includes("HeadsetHook"))
+  // A volume key chosen before is not in use, and the settings say so.
+  assert.equal(now.chosen, "off")
+  assert.match(now.text, /off/)
 })

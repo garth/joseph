@@ -4,7 +4,7 @@
 // Run with: node --test assets/test/
 import {test} from "node:test"
 import assert from "node:assert/strict"
-import {APP_KEYS, DEFAULT_KEY, KEYS, appSource, chosenKey, holdEdge, keyEvent, usableKey} from "../js/ptt.js"
+import {APP_KEYS, DEFAULT_KEY, KEYS, appCatchesKeys, appSource, chosenKey, holdEdge, keyEvent, usableKey} from "../js/ptt.js"
 
 test("with nothing stored the default key, F13, is in use", () => {
   assert.equal(DEFAULT_KEY, "F13")
@@ -40,6 +40,18 @@ test("a key only the Android app can catch is used only in the app", () => {
   assert.equal(chosenKey("VolumeDown"), null)
   assert.equal(chosenKey("VolumeDown", {app: true}), "VolumeDown")
   assert.equal(chosenKey("F13", {app: true}), "F13")
+})
+
+test("only an app from 0.3.0 on catches keys for the page", () => {
+  const agent = version => `Mozilla/5.0 (Linux; Android 17; wv) Chrome/140 JosephAndroid/${version}`
+  assert.equal(appCatchesKeys("Mozilla/5.0 (X11; Linux x86_64) Chrome/140"), false)
+  assert.equal(appCatchesKeys(agent("0.1.0")), false)
+  assert.equal(appCatchesKeys(agent("0.2.0")), false)
+  assert.equal(appCatchesKeys(agent("0.2.9")), false)
+  assert.equal(appCatchesKeys(agent("0.3.0")), true)
+  assert.equal(appCatchesKeys(agent("0.10.0")), true)
+  assert.equal(appCatchesKeys(agent("1.0.0")), true)
+  assert.equal(appCatchesKeys(agent("junk")), false)
 })
 
 const key = {key: "F13", chosen: "F13"}

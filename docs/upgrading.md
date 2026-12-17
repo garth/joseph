@@ -7,7 +7,7 @@ The notes are kept as they were written, so an older one can name a page that ha
 ## 17 December 2026: push-to-talk from a key
 
 - With dictation on, holding F13 dictates into the message box and letting go stops it, on every device. To use another key, or to turn it off on a device, see "Push-to-talk on this device" in the settings and [Push-to-talk from a key or a button](dictation.md#push-to-talk-from-a-key-or-a-button). Nothing needs doing on the server.
-- The volume keys and a wired headset's button need the Android app built and installed again. An older app shows the page's keys only.
+- The volume keys and a wired headset's button need the Android app built and installed again, at version 0.3.0 or later. An older app shows the page's keys only.
 
 ## 16 December 2026: OpenCode
 
