@@ -4,7 +4,7 @@ How to install Joseph, start it for the first time, keep it running, back it up 
 
 - [using.md](using.md): logging in, the dashboard, tasks, schedules and everything else you do in the web app.
 - [configuration.md](configuration.md): the NixOS options, the environment variables, the delegation policy in `AGENTS.md`, git modes and the addresses of the pages.
-- [harnesses.md](harnesses.md): what to know about running tasks in Codex, GitHub Copilot and OpenCode, and where the usage figures come from.
+- [harnesses.md](harnesses.md): what to know about running tasks in Codex, GitHub Copilot and OpenCode, running them on [local models](harnesses.md#local-models), and where the usage figures come from.
 - [android.md](android.md): building and installing the Android app.
 - [upgrading.md](upgrading.md): what each update changes and what it needs from you.
 - [dictation.md](dictation.md): speech to text in the message box.
@@ -24,7 +24,7 @@ The words these guides use:
 - Claude Code, installed and logged in for the user the server runs as. Workers run as that user, with that user's tools, files and logins.
 - Optionally, OpenAI's Codex CLI, installed and logged in (`codex login`) for the same user. The server offers it as the harness `codex` when it finds `codex` on its `PATH`. See [Codex](harnesses.md#codex).
 - Optionally, GitHub Copilot CLI, installed and signed in for the same user (`copilot login`, or a `gh` sign-in, which Copilot uses). The server offers it as the harness `copilot` when it finds `copilot` on its `PATH`. See [GitHub Copilot](harnesses.md#github-copilot).
-- Optionally, OpenCode, installed for the same user. The server offers it as the harness `opencode` when it finds `opencode` on its `PATH`. Signing in to a model provider (`opencode auth login`) is optional: any provider OpenCode supports will do, and without one OpenCode has only its own free models. See [OpenCode](harnesses.md#opencode).
+- Optionally, OpenCode, installed for the same user. The server offers it as the harness `opencode` when it finds `opencode` on its `PATH`. Signing in to a model provider (`opencode auth login`) is optional: any provider OpenCode supports will do, and without one OpenCode has only its own free models. A model on your own hardware needs no sign-in. See [OpenCode](harnesses.md#opencode) and [Local models](harnesses.md#local-models).
 - A browser. Notifications also need the app to be reached over HTTPS, or from `localhost`.
 - For dictation, which is optional: a GPU with a Vulkan driver, or a CPU that can wait a few seconds longer. See [Dictation](dictation.md#hardware-requirements).
 

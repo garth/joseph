@@ -52,6 +52,87 @@ How an OpenCode worker differs from a Claude Code one:
 
 Joseph on OpenCode has rules that refuse every tool but the server's, which takes the others out of its list. OpenCode 2.3.0 still lists its `skill` tool, but refuses every call to it. Joseph's agent is started with `OPENCODE_DISABLE_CLAUDE_CODE=1`, so it reads no `CLAUDE.md` and no Claude Code skills.
 
+## Local models
+
+Tasks can run on models you host yourself, with no provider account and no subscription. OpenCode is the harness for it. Joseph's other harnesses can reach a local model only with more effort, as below.
+
+**Guidance, not a benchmark.** A worker needs a model that calls tools reliably and keeps a long conversation in view. In practice that means a coding model of roughly 30B parameters or more, such as Qwen3-Coder, Devstral or GPT-OSS, and the GPU memory (or unified memory) to hold it with a context window of 64k tokens or more. OpenCode's own Ollama notes ask for 64k. Small models tend to mangle tool calls, lose the thread and loop. Try one on a task you can afford to lose before you rely on it, and expect slower turns than a hosted model gives.
+
+### OpenCode (recommended)
+
+OpenCode treats any OpenAI-compatible server as a provider: Ollama, llama.cpp's `llama-server`, LM Studio and vLLM all qualify. Declare the provider in `opencode.json` (`~/.config/opencode/opencode.json` for the user the server runs as, or one in a project). Joseph never needs to know about it: the harness takes its model list from OpenCode, so a model OpenCode lists is a model a task can ask for.
+
+An Ollama example (`ollama serve` running, and `ollama pull qwen3-coder:30b` done):
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "ollama": {
+      "name": "Ollama",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": { "baseURL": "http://127.0.0.1:11434/v1" },
+      "models": {
+        "qwen3-coder:30b": {
+          "name": "Qwen3 Coder 30B",
+          "limit": { "context": 65536, "output": 8192 }
+        }
+      }
+    }
+  }
+}
+```
+
+A `llama-server` example (started with something like `llama-server -m model.gguf --jinja -c 65536 --port 8080`; `--jinja` is what lets it use the model's tool-calling template):
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "llama-server": {
+      "name": "llama.cpp",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": { "baseURL": "http://127.0.0.1:8080/v1" },
+      "models": {
+        "qwen3-coder-30b": {
+          "name": "Qwen3 Coder 30B",
+          "limit": { "context": 65536, "output": 8192 }
+        }
+      }
+    }
+  }
+}
+```
+
+LM Studio (`http://127.0.0.1:1234/v1`) and vLLM take the same shape with their own address. OpenCode can also discover the models of some of these servers itself, so its providers page is worth reading for them.
+
+- The key is `providers` with `package` and `settings`. Many guides, Ollama's own page among them, still show the older `provider` with `npm` and `options`; the schema at `https://opencode.ai/config.json` marks `provider` as deprecated.
+- The key under `models` must be the id the server uses. Set `limit.context` to the context the server was started with, so that OpenCode knows how much it can send. Ollama's default context is small, so raise it (see Ollama's [context length](https://docs.ollama.com/context-length) page).
+- No `opencode auth login` and no key are needed for a server on your own machine. `settings.apiKey` is optional, for a server behind one.
+- Put the file where the server's user reads it. The server passes its own configuration over yours and leaves the rest, so your providers still apply.
+
+Check it as the server's user. `opencode models` lists `ollama/qwen3-coder:30b` or `llama-server/qwen3-coder-30b` beside the others. Models are named `<provider key>/<model key>`, so those are the ids to give. Ask Joseph for "a task in opencode on `llama-server/qwen3-coder-30b`", or choose them under **Settings**.
+
+The server reads OpenCode's list (`opencode api GET /api/model`) and keeps it for six hours. After you change `opencode.json`, restart the service to see the model at once. To skip OpenCode's list, set `opencode.models` and `opencode.efforts` (`JOSEPH_OPENCODE_MODELS`, `JOSEPH_OPENCODE_EFFORTS`). The names are then taken as given, whether or not OpenCode lists them. A local model has no variants, so it has no effort levels to choose.
+
+### Codex
+
+Codex can use a local model: `codex --oss` with `--local-provider ollama` or `lmstudio`, `oss_provider` in `~/.codex/config.toml`, or a `[model_providers.<id>]` table with a `base_url`. See [Codex's advanced configuration](https://developers.openai.com/codex/config-advanced). Codex is tuned for OpenAI's models, so expect it to cope less well with a small local one than OpenCode does.
+
+Joseph's model check is the part to know. Without further settings it accepts the models in Codex's catalogue and names beginning `gpt-` or `codex-`, so a local model's name is refused. List it in `codex.models` (`JOSEPH_CODEX_MODELS`, separated by commas) and a session can ask for it. Whether a `model_provider` you set in `config.toml` carries through to a session the server starts has not been tried, and the server does not pass `--oss`. Treat Codex on a local model as unverified.
+
+### Claude Code
+
+Claude Code reads `ANTHROPIC_BASE_URL`, so a proxy that speaks Anthropic's Messages API and sits in front of a local model (LiteLLM, say) can serve it. Anthropic says it does not support routing Claude Code to non-Claude models through a gateway ([LLM gateway](https://code.claude.com/docs/en/llm-gateway)). Ollama now offers an Anthropic-compatible API for this ([Claude Code with Ollama](https://docs.ollama.com/integrations/claude-code)). The server accepts only `claude-` model names for Claude Code and the server has no setting for the variable, so the proxy and the environment are yours to arrange. It is unsupported and fragile: use OpenCode instead.
+
+### GitHub Copilot
+
+Copilot CLI is not supported with local models in Joseph. Its adapter takes the models Copilot lists for the account, and nothing here sets up a local one. Whether Copilot CLI has a bring-your-own-model mode in December 2026 could not be confirmed.
+
+### Usage
+
+Local models have no allowance, so the usage panel has no row for them, and OpenCode has none in any case.
+
 ## Where the usage figures come from
 
 [Plan usage](using.md#plan-usage) describes the panel, and [agent-usage-sources.md](agent-usage-sources.md) is the research into where each harness's figures can be read. Each row comes from one source, and nothing is blended:
