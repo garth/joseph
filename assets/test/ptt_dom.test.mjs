@@ -1,0 +1,302 @@
+// Push-to-talk (assets/js/ptt.js) in a real browser, with real key
+// events: the held key presses and releases once whatever the keyboard
+// repeats, never reaches the box or anything else on the page, follows the
+// key chosen in the settings section, and counts as let go when the page
+// is hidden. A stand-in for the Dictation hook records what it is told,
+// and a stand-in for the Android app checks the `ptt` messages and which
+// key the page asks the app to catch.
+//
+// It needs playwright-core in dev/screenshots/node_modules (run.sh there
+// installs it, or `npm install --prefix dev/screenshots`) and a Chromium:
+// CHROMIUM_PATH, or the newest in ~/.cache/ms-playwright. Without either
+// it is skipped, saying why.
+import {test} from "node:test"
+import assert from "node:assert/strict"
+import {existsSync, readdirSync, readFileSync} from "node:fs"
+import {homedir} from "node:os"
+import {join} from "node:path"
+import {fileURLToPath, pathToFileURL} from "node:url"
+
+const root = fileURLToPath(new URL("../..", import.meta.url))
+const js = join(root, "assets", "js")
+const driver = join(root, "dev", "screenshots", "node_modules", "playwright-core", "index.mjs")
+
+function chromiumPath() {
+  if (process.env.CHROMIUM_PATH) return process.env.CHROMIUM_PATH
+  const cache = join(homedir(), ".cache", "ms-playwright")
+  if (!existsSync(cache)) return null
+  return (
+    readdirSync(cache)
+      .filter(name => /^chromium-\d+$/.test(name))
+      .sort((a, b) => Number(b.split("-")[1]) - Number(a.split("-")[1]))
+      .map(name => join(cache, name, "chrome-linux64", "chrome"))
+      .find(existsSync) || null
+  )
+}
+
+const chrome = chromiumPath()
+const skip = !existsSync(driver)
+  ? "playwright-core is not installed in dev/screenshots"
+  : !chrome
+    ? "no Chromium found; set CHROMIUM_PATH"
+    : false
+
+const ORIGIN = "http://joseph.test"
+
+// A message box with its microphone's hook stood in for, a terminal that
+// records every key it hears, and the settings section as
+// JosephWeb.SettingsComponent draws it.
+const PAGE = `<!doctype html>
+<html><head></head><body>
+<form><textarea id="message-body"></textarea></form>
+<div id="message-dictation"></div>
+<div id="terminal" tabindex="0"></div>
+<section id="push-to-talk">
+  <select id="push-to-talk-key" data-ptt-key></select>
+  <button type="button" id="push-to-talk-other" data-ptt-other>Use another key</button>
+  <p id="push-to-talk-state" data-ptt-state></p>
+</section>
+<script type="module">
+  window.seen = []
+  window.said = []
+  window.calls = []
+  // The app's end of the bridge, when a test asks for one.
+  if (location.search.includes("app")) {
+    window.JosephAndroid = {postMessage: text => said.push(JSON.parse(text))}
+  }
+  document.addEventListener("keydown", e => seen.push("down:" + e.key))
+  document.addEventListener("keyup", e => seen.push("up:" + e.key))
+  document.getElementById("message-body").addEventListener("input", e => seen.push("input"))
+
+  const {holdMounted, holdDestroyed, PushToTalkSetting} = await import("/js/ptt.js")
+  const {watchAndroid} = await import("/js/android.js")
+  watchAndroid()
+  const hook = {
+    el: document.getElementById("message-dictation"),
+    box: () => document.getElementById("message-body"),
+    holdDown: source => calls.push("down:" + source),
+    holdUp: source => calls.push("up:" + source),
+  }
+  window.mount = () => holdMounted(hook)
+  window.unmount = () => holdDestroyed(hook)
+  window.fromApp = message => window.JosephAndroid.onmessage({data: JSON.stringify(message)})
+  window.mount()
+  const setting = Object.create(PushToTalkSetting)
+  setting.el = document.getElementById("push-to-talk")
+  setting.mounted()
+  window.setting = setting
+  window.state = () => ({
+    seen: seen.slice(),
+    calls: calls.slice(),
+    said: said.slice(),
+    box: document.getElementById("message-body").value,
+    options: [...document.querySelectorAll("#push-to-talk-key option")].map(o => o.value),
+    chosen: document.getElementById("push-to-talk-key").value,
+    text: document.getElementById("push-to-talk-state").textContent,
+    stored: localStorage.getItem("joseph:ptt-key"),
+  })
+  window.clear = () => { seen.length = 0; calls.length = 0; said.length = 0 }
+  window.ready = true
+</script>
+</body></html>`
+
+async function open(t, query = "") {
+  const {chromium} = await import(pathToFileURL(driver).href)
+  const browser = await chromium.launch({executablePath: chrome})
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  page.setDefaultTimeout(5_000)
+  await page.route(`${ORIGIN}/**`, route => {
+    const {pathname} = new URL(route.request().url())
+    if (pathname === "/") return route.fulfill({contentType: "text/html", body: PAGE})
+    if (pathname.startsWith("/js/")) {
+      const file = join(js, pathname.slice(4))
+      if (existsSync(file)) return route.fulfill({contentType: "text/javascript", body: readFileSync(file, "utf8")})
+    }
+    return route.fulfill({status: 404, body: ""})
+  })
+  await page.goto(`${ORIGIN}/${query}`)
+  await page.waitForFunction(() => window.ready)
+  return page
+}
+
+// Playwright's keyboard has no F13, so it is sent through the DevTools
+// protocol, as a real key's events, repeats marked as the keyboard marks
+// them.
+const VK = {F13: 124, PageDown: 34}
+async function keys(page) {
+  const cdp = await page.context().newCDPSession(page)
+  const send = (type, key, autoRepeat = false) =>
+    cdp.send("Input.dispatchKeyEvent", {type, key, code: key, windowsVirtualKeyCode: VK[key], autoRepeat})
+  return {
+    down: (key, repeat = false) => send("rawKeyDown", key, repeat),
+    up: key => send("keyUp", key),
+  }
+}
+
+test("push-to-talk from a key in a browser", {skip}, async t => {
+  const page = await open(t)
+  const state = () => page.evaluate(() => window.state())
+  const clear = () => page.evaluate(() => window.clear())
+  const keyboard = await keys(page)
+
+  await t.test("the settings offer the keys a browser hears, with F13 chosen", async () => {
+    const now = await state()
+    assert.equal(now.chosen, "F13")
+    assert.equal(now.stored, null)
+    assert.ok(now.options.includes("off"))
+    assert.ok(now.options.includes("PageDown"))
+    // The volume keys never reach a browser's page.
+    assert.ok(!now.options.includes("VolumeDown"))
+    assert.match(now.text, /Hold F13 to dictate/)
+  })
+
+  await t.test("holding F13 presses once and letting go releases once", async () => {
+    await page.focus("#message-body")
+    await clear()
+    await keyboard.down("F13")
+    await keyboard.down("F13", true)
+    await keyboard.down("F13", true)
+    await keyboard.up("F13")
+    const now = await state()
+    assert.deepEqual(now.calls, ["down:key", "up:key"])
+    // Not even the page's own listeners heard it, so the terminal would not.
+    assert.deepEqual(now.seen, [])
+  })
+
+  await t.test("other keys still type", async () => {
+    await clear()
+    await page.keyboard.type("hi")
+    const now = await state()
+    assert.equal(now.box, "hi")
+    assert.deepEqual(now.calls, [])
+    assert.ok(now.seen.includes("down:h"))
+  })
+
+  await t.test("the key chosen in the settings is the one that holds", async () => {
+    await page.selectOption("#push-to-talk-key", "PageDown")
+    await page.focus("#message-body")
+    await clear()
+    await keyboard.down("F13")
+    await keyboard.up("F13")
+    await page.keyboard.down("PageDown")
+    await page.keyboard.up("PageDown")
+    const now = await state()
+    assert.equal(now.stored, "PageDown")
+    assert.deepEqual(now.calls, ["down:key", "up:key"])
+    assert.deepEqual(now.seen, ["down:F13", "up:F13"])
+  })
+
+  await t.test("another key can be chosen by pressing it, but never Enter or Space", async () => {
+    await page.click("#push-to-talk-other")
+    assert.match((await state()).text, /Press the key/)
+    await clear()
+    await page.keyboard.press("Enter")
+    await page.keyboard.press(" ")
+    await page.keyboard.press("x")
+    assert.match((await state()).text, /Press the key/)
+    await page.keyboard.press("F9")
+    const now = await state()
+    assert.equal(now.stored, "F9")
+    assert.equal(now.chosen, "F9")
+    assert.ok(now.options.includes("F9"))
+    // The key that was taken went no further.
+    assert.ok(!now.seen.includes("down:F9"))
+  })
+
+  await t.test("off turns it off", async () => {
+    await page.selectOption("#push-to-talk-key", "off")
+    await clear()
+    await page.keyboard.press("F9")
+    const now = await state()
+    assert.deepEqual(now.calls, [])
+    assert.match(now.text, /off/)
+  })
+
+  await t.test("the page going out of sight while the key is held lets go", async () => {
+    await page.selectOption("#push-to-talk-key", "F13")
+    await page.focus("#message-body")
+    await clear()
+    await keyboard.down("F13")
+    await page.evaluate(() => {
+      Object.defineProperty(document, "visibilityState", {value: "hidden", configurable: true})
+      document.dispatchEvent(new Event("visibilitychange"))
+    })
+    assert.deepEqual((await state()).calls, ["down:key", "up:key"])
+    // The keyup that may still come does not release a second time.
+    await keyboard.up("F13")
+    assert.deepEqual((await state()).calls, ["down:key", "up:key"])
+  })
+
+  await t.test("with no message box on the page the key passes", async () => {
+    await page.evaluate(() => {
+      Object.defineProperty(document, "visibilityState", {value: "visible", configurable: true})
+      window.unmount()
+    })
+    await clear()
+    await keyboard.down("F13")
+    await keyboard.up("F13")
+    const now = await state()
+    assert.deepEqual(now.calls, [])
+    assert.deepEqual(now.seen, ["down:F13", "up:F13"])
+  })
+})
+
+test("push-to-talk in the Android app", {skip}, async t => {
+  // The app adds JosephAndroid/<version> to the browser's name.
+  const {chromium} = await import(pathToFileURL(driver).href)
+  const browser = await chromium.launch({executablePath: chrome})
+  t.after(() => browser.close())
+  const context = await browser.newContext({userAgent: "Mozilla/5.0 (Linux; Android 17; wv) Chrome/140 JosephAndroid/0.2.0"})
+  const page = await context.newPage()
+  page.setDefaultTimeout(5_000)
+  await page.route(`${ORIGIN}/**`, route => {
+    const {pathname} = new URL(route.request().url())
+    if (pathname === "/") return route.fulfill({contentType: "text/html", body: PAGE})
+    const file = join(js, pathname.slice(4))
+    if (pathname.startsWith("/js/") && existsSync(file)) {
+      return route.fulfill({contentType: "text/javascript", body: readFileSync(file, "utf8")})
+    }
+    return route.fulfill({status: 404, body: ""})
+  })
+  await page.goto(`${ORIGIN}/?app`)
+  await page.waitForFunction(() => window.ready)
+  const state = () => page.evaluate(() => window.state())
+  const clear = () => page.evaluate(() => window.clear())
+
+  await t.test("the app's own keys are offered, and the app is told none while F13 is chosen", async () => {
+    const now = await state()
+    assert.ok(now.options.includes("VolumeDown"))
+    assert.ok(now.options.includes("HeadsetHook"))
+    assert.deepEqual(
+      now.said.filter(m => m.type === "ptt-key"),
+      [{type: "ptt-key", key: null}]
+    )
+  })
+
+  await t.test("choosing volume down asks the app to catch it", async () => {
+    await clear()
+    await page.selectOption("#push-to-talk-key", "VolumeDown")
+    assert.deepEqual((await state()).said, [{type: "ptt-key", key: "VolumeDown"}])
+  })
+
+  await t.test("the app's press and release drive the dictation as a key does", async () => {
+    await clear()
+    await page.evaluate(() => {
+      window.fromApp({type: "ptt", down: true, source: "flic"})
+      window.fromApp({type: "ptt", down: false, source: "flic"})
+      window.fromApp({type: "ptt", down: true, source: "nonsense"})
+      window.fromApp({type: "ptt", down: "yes"})
+    })
+    assert.deepEqual((await state()).calls, ["down:app-flic", "up:app-flic", "down:app-other"])
+  })
+
+  await t.test("with no message box left the app is told to catch nothing", async () => {
+    await clear()
+    await page.evaluate(() => window.unmount())
+    assert.deepEqual((await state()).said, [{type: "ptt-key", key: null}])
+    await clear()
+    await page.evaluate(() => window.mount())
+    assert.deepEqual((await state()).said, [{type: "ptt-key", key: "VolumeDown"}])
+  })
+})

@@ -15,7 +15,7 @@ It is built with Gradle in that folder and is not a flake output; `android/shell
 An app is built for one server: `joseph.url` and `joseph.ca` (`-P` or `android/local.properties`) are turned by the `serverResources` task in `android/app/build.gradle.kts` into the network security configuration, which trusts that CA alone for that host and allows `http` only for that host.
 The launcher icon is an adaptive icon whose foreground is `priv/static/icons/icon-512.png`, copied at build time and inset 22% so that the coat takes about two thirds of what a launcher's mask shows; its monochrome layer (`ic_launcher_monochrome.xml`) repeats the coat's outline from `icon.svg` at the same size, so change the two together.
 `Server.kt` holds what needs no Android and is unit-tested (`gradle test`): which links stay in the app, and the addresses of shared files.
-`MainActivity.kt` is the WebView, the file chooser with the camera, the share target and the unreachable screen; `Share.kt` reads a share from its intent and takes only `content:` addresses that are not the app's own; `PageView.kt` is the WebView, which holds back a loss of window focus while a finger is down and reports the end of a touch the page lost (`TouchFocus.kt`, unit-tested); `Downloads.kt` saves downloads itself.
+`MainActivity.kt` is the WebView, the file chooser with the camera, the share target and the unreachable screen; `Share.kt` reads a share from its intent and takes only `content:` addresses that are not the app's own; `PageView.kt` is the WebView, which holds back a loss of window focus while a finger is down and reports the end of a touch the page lost (`TouchFocus.kt`, unit-tested); `Downloads.kt` saves downloads itself; `PushToTalk.kt` (unit-tested) decides what `MainActivity.dispatchKeyEvent` does with the key the page chose for push-to-talk.
 The app is edge to edge: `enableEdgeToEdge()` with no contrast band behind three-button navigation, and the root view padded for the keyboard alone, so the WebView passes the bars and the cutout to the page as `env(safe-area-inset-*)` (Android System WebView 136 and later; `SafeArea.kt` decides, and pads for the bars as well with an older one).
 The app adds `JosephAndroid/<version>` to the User-Agent, which `JosephWeb.Auth.device_name/1` and `inApp/1` in `assets/js/android.js` look for.
 
@@ -28,6 +28,9 @@ An origin the server's sockets refuse (`JosephWeb.Origins`) shows `#origin-warni
 The app's notifications are Android's own (#51), sent over the connection it keeps to the server in the background (`Joseph.Phone` and `Joseph.Phone.Outbox`, below): `obstacle()` in `assets/js/notifications.js` still answers `"app"` there, which now means the settings draw the app's own switch.
 `joseph.debug.suffix` gives a debug build another application ID, so one for a development server can sit beside the one in use.
 It compiles against API 37 and targets 36.
+Push-to-talk (#114): the page says `ptt-key` with the key the app is to catch (`VolumeDown`, `VolumeUp`, `HeadsetHook` or null), the app catches it in `dispatchKeyEvent`, so the volume does not change, and says `ptt` with `down` and `source` once on the press and once on the release; it forgets the key at each page start and releases what is held in `onPause`.
+A Flic button is to send the same `ptt` message with `source: "flic"`, with `PushToTalk.stale` for its queued events ([push-to-talk-plan.md](../push-to-talk-plan.md)).
+The WebView's `mediaPlaybackRequiresUserGesture` is off, so that a dictation a button starts can open its audio with no touch on the page.
 Issues #51 to #56 hold what is planned.
 Checked by hand on the Pixel on 2026-12-09 against a development server; nothing runs the app's tests from `mix test`.
 

@@ -57,6 +57,7 @@ Records of how a feature was planned, kept as they were written. Each begins wit
 | [widgets-plan.md](widgets-plan.md) | Phases 1 to 4 built, with pictures, bars and tabs; phases 5 to 7 (hand edits and input) not built |
 | [topic-filter-plan.md](topic-filter-plan.md) | Phases 1, 2 and 4 built; phase 3 built and then removed on 13 December 2026 |
 | [history-masking-plan.md](history-masking-plan.md) | Built and merged, with the security review that followed |
+| [push-to-talk-plan.md](push-to-talk-plan.md) | Phase 1 (a key in the page) and the app's bridge built; the Flic Duo planned, waiting for the button |
 | [android-phone-plan.md](android-phone-plan.md) | The connection, notifications, the adb address and "where am I now" are built; the location track is deferred |
 | [agent-usage-sources.md](agent-usage-sources.md) | Research of 11 December 2026 into where each harness's usage figures can be read; phase 1 of plan usage is built on it |
 

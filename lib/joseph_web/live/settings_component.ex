@@ -96,6 +96,7 @@ defmodule JosephWeb.SettingsComponent do
        app_push: nil,
        phone: nil,
        phones: %{},
+       dictation: false,
        form: password_form()
      )}
   end
@@ -537,6 +538,35 @@ defmodule JosephWeb.SettingsComponent do
               Disconnect
             </.action>
           </div>
+        </section>
+
+        <%!-- The key is kept in this browser, so the PushToTalkSetting hook
+             (assets/js/ptt.js) fills the list and keeps the choice, and the
+             server never draws its inside again. --%>
+        <section
+          :if={@dictation}
+          id="push-to-talk"
+          phx-hook="PushToTalkSetting"
+          phx-update="ignore"
+          class="glass-solid settings-card p-5"
+        >
+          <h2 class="text-sm font-bold">Push-to-talk on this device</h2>
+          <p class="mt-1 text-sm text-ink-muted">
+            Hold a key to dictate into the message box, and let go to stop. The words go into the box
+            and are not sent until you send them. A foot pedal or a Bluetooth button that acts as a
+            keyboard can be set to send the key.
+          </p>
+          <div class="mt-3 flex flex-wrap items-end gap-3">
+            <div>
+              <label for="push-to-talk-key" class="block text-sm font-medium">Key</label>
+              <select id="push-to-talk-key" data-ptt-key class={field_class()}></select>
+            </div>
+            <.action id="push-to-talk-other" type="button" data-ptt-other>
+              Use another key
+            </.action>
+          </div>
+          <p id="push-to-talk-state" data-ptt-state role="status" class="mt-2 text-sm text-ink-muted">
+          </p>
         </section>
 
         <section id="devices" class="glass-solid settings-card p-5">
@@ -1045,6 +1075,7 @@ defmodule JosephWeb.SettingsComponent do
     |> assign(:password_error, nil)
     |> assign(:needs_current?, password? and socket.assigns.current_device.method == "password")
     |> assign(:devices, Auth.list_devices())
+    |> assign(:dictation, Joseph.Dictation.enabled?())
     |> load_phones()
   end
 

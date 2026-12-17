@@ -10,6 +10,7 @@
 - When the server cannot be reached, the app says so and offers to try again.
 - Back closes whatever is open over the page before it goes back a page: a picture or document on show, an overlay from the header (workspaces, history, memory, schedules, settings, widgets, plan usage), the menu or the list of topics, the one opened last first.
 - The microphone button in the message box works, once the server has [dictation](dictation.md) turned on. Android asks the first time whether Joseph may record audio, and the app lets only the server's own pages use the microphone.
+- Volume down, volume up or a wired headset's button can be held to dictate, when chosen under "Push-to-talk on this device" in the settings (see [Push-to-talk from a key or a button](dictation.md#push-to-talk-from-a-key-or-a-button)). A Flic button is planned in [push-to-talk-plan.md](push-to-talk-plan.md).
 - The page fills the whole screen. The conversation and the task list scroll under the clear status bar and navigation bar, and the header and the message box stay clear of them. This needs Android System WebView 136 or later, which an up-to-date phone has; with an older one the app keeps the page below the status bar and above the navigation bar. An app built before 11 December 2026 keeps the page clear of the bars, so build and install it again to get this.
 - It keeps a connection of its own to the server open while it is closed, once you have turned that on (see [Connecting the phone](#connecting-the-phone) below), and notifications arrive over it.
 

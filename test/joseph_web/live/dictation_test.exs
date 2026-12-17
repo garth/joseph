@@ -5,6 +5,7 @@ defmodule JosephWeb.DictationLiveTest do
 
   import Phoenix.LiveViewTest
   import Joseph.DictationHelpers
+  import JosephWeb.OverlayHelpers, only: [found?: 3]
 
   alias Joseph.{Coordinator, Tasks}
 
@@ -128,5 +129,33 @@ defmodule JosephWeb.DictationLiveTest do
 
     assert has_element?(view, "#input-mic[aria-label=Dictate]")
     assert has_element?(view, "#input-form > #input-dictation-panel[hidden]")
+  end
+
+  describe "push-to-talk in the settings" do
+    # The key is kept in the browser, so the PushToTalkSetting hook fills
+    # the section (assets/js/ptt.js, tested in assets/test/ptt.test.mjs).
+    test "the section is there while dictation is set up", %{conn: conn} do
+      enable_dictation()
+      {:ok, view, _html} = live(conn, ~p"/?settings=1")
+      render(view)
+
+      assert found?(
+               view,
+               "settings",
+               "#push-to-talk[phx-hook=PushToTalkSetting][phx-update=ignore]"
+             )
+
+      assert found?(view, "settings", "#push-to-talk select#push-to-talk-key[data-ptt-key]")
+      assert found?(view, "settings", "#push-to-talk-other[type=button][data-ptt-other]")
+      assert found?(view, "settings", "#push-to-talk-state[data-ptt-state][role=status]")
+    end
+
+    test "and not otherwise", %{conn: conn} do
+      {:ok, view, _html} = live(conn, ~p"/?settings=1")
+      render(view)
+
+      assert found?(view, "settings", "#settings-panel")
+      refute found?(view, "settings", "#push-to-talk")
+    end
   end
 end
