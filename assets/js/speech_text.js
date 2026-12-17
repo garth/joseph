@@ -3,9 +3,15 @@
 // its Markdown.
 //
 //   * Code blocks are left out: a voice reading code helps nobody.
-//   * Inline code is read, unless it is an address.
+//   * Inline code is read, unless it is an address or a key.
 //   * A link is read by its words, never its address, and a link whose
-//     words are an address is left out. An address in the text is left out.
+//     words are an address is left out. An address in the text is left out,
+//     written out (https://…, www.…) or bare: a domain or a machine with a
+//     path or a query (example.com/reset?token=…, localhost:4000/dev). A
+//     domain alone, a file name and a file with a line number
+//     (assist.js:93) are words, and are read.
+//   * A long run of letters and digits with several digits among them,
+//     such as a key, a token or a commit's hash, is left out.
 //   * Pictures and the boxes of a task list are left out.
 //   * Each paragraph, heading, list item and table row is a sentence of its
 //     own, so the voice pauses between them, and a table's cells are read
@@ -26,9 +32,16 @@ const BLOCKS = new Set(["P", "LI", "H1", "H2", "H3", "H4", "H5", "H6", "BLOCKQUO
 const SKIPPED = new Set(["PRE", "IMG", "INPUT", "SCRIPT", "STYLE", "BUTTON", "SVG", "svg"])
 const CELLS = new Set(["TD", "TH"])
 
-// An address, written out or as a bare domain with a path.
+// An address written out.
 const ADDRESS = /\b(?:https?:\/\/|mailto:|www\.)[^\s<>()]*[^\s<>().,;:!?'"]/gi
 const isAddress = text => /^\s*(?:https?:\/\/|mailto:|www\.)\S+\s*$/i.test(text)
+// A bare address: a domain, localhost or an IP address, perhaps with a
+// port, then a path or a query.
+const BARE =
+  /\b(?:localhost|\d{1,3}(?:\.\d{1,3}){3}|(?:[a-z0-9-]+\.)+[a-z]{2,})(?::\d+)?[/?][^\s<>()]*[^\s<>().,;:!?'"]?/gi
+// A key, a token or a hash: sixteen or more letters and digits, at least
+// four of them digits and one a letter.
+const KEY = /\b(?=(?:[a-z]*\d){4})(?=\d*[a-z])[a-z0-9]{16,}\b/gi
 
 const ELEMENT = 1
 const TEXT = 3
@@ -87,7 +100,7 @@ function textOf(node) {
 // full stop at its end if it has nothing like one, so the voice stops
 // there.
 export function tidy(text) {
-  const plain = text.replace(ADDRESS, "").replace(/\s+/g, " ").replace(/\s+([,.;:!?])/g, "$1").trim()
+  const plain = text.replace(ADDRESS, "").replace(BARE, "").replace(KEY, "").replace(/\s+/g, " ").replace(/\s+([,.;:!?])/g, "$1").trim()
   // A piece left with nothing to say, such as the comma of an empty cell.
   if (!/[\p{L}\p{N}]/u.test(plain)) return ""
   const clean = plain.replace(/^[,;:\s]+|[,;\s]+$/g, "")

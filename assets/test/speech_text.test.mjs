@@ -73,3 +73,24 @@ test("speechOf gives the chunks of a message", () => {
   assert.deepEqual(speechOf(el("div", el("p", "Hello"), el("pre", "x"), el("p", "Bye"))), ["Hello. Bye."])
   assert.deepEqual(speechOf(el("div", el("pre", "only code"))), [])
 })
+
+test("a bare domain with a path or a query is left out, in text or in inline code", () => {
+  assert.deepEqual(sentences(el("p", "Reset it at example.com/reset?token=abc123 today")), ["Reset it at today."])
+  assert.deepEqual(sentences(el("p", "Open ", el("code", "joseph.tail.llia.ms/files/x"), " now")), ["Open now."])
+  assert.deepEqual(sentences(el("p", "It runs on localhost:4000/dev and api.example.org:8443/v1?key=1")), ["It runs on and."])
+  assert.deepEqual(sentences(el("p", "Ask 10.0.0.7:8080/status")), ["Ask."])
+  assert.deepEqual(sentences(el("p", el("a", "example.com/a/b"), " is gone")), ["is gone."])
+  // A domain alone, a file name, a line in a file and a version are words.
+  assert.deepEqual(sentences(el("p", "See example.com, read_aloud.js, assist.js:93 and 0.4.0")), [
+    "See example.com, read_aloud.js, assist.js:93 and 0.4.0.",
+  ])
+})
+
+test("a long run of letters and digits, such as a key or a hash, is left out", () => {
+  assert.deepEqual(sentences(el("p", "The key is ", el("code", "sk3f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5"), ".")), ["The key is."])
+  assert.deepEqual(sentences(el("p", "Commit 6a13ef8c2d4b5a6978f0e1d2c3b4a5968778695a is on master")), ["Commit is on master."])
+  // Names with a few digits are read.
+  assert.deepEqual(sentences(el("p", "On ", el("code", "52-Joseph-as-default-assistant-with-read-aloud"))), [
+    "On 52-Joseph-as-default-assistant-with-read-aloud.",
+  ])
+})
