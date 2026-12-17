@@ -21,6 +21,11 @@
 // button the Android app hears (assets/js/ptt.js, which calls holdDown and
 // holdUp here).
 //
+// The phone's assistant gesture starts one in the conversation's box
+// (assets/js/assist.js, which calls assist here). Nothing says when that
+// gesture ends, so a pause ends such a dictation (assets/js/pause.js), as
+// does a tap, and its words are then sent if the box held nothing else.
+//
 // On a touch screen a panel over the box says which of the two it is
 // ("Tap to stop", "Release to stop"), with the time and the level, and is
 // a stop button itself while a tap would stop (assets/js/dictation_panel.js).
@@ -56,6 +61,8 @@ import {pressEnd} from "./press.js"
 import {accept, render as renderLive, clear as clearLive} from "./live_text.js"
 import {createHold} from "./mic_hold.js"
 import {holdEdge, holdMounted, holdDestroyed} from "./ptt.js"
+import {pauseWatch} from "./pause.js"
+import {assistMounted, assistDestroyed, assistFinished, report} from "./assist.js"
 
 const HOLD_MS = 300
 const TOKEN_MS = 5000
@@ -325,10 +332,15 @@ export const Dictation = {
     // Push-to-talk from a key or the app (assets/js/ptt.js).
     this.holder = null
     holdMounted(this)
+
+    // The assistant gesture, in the box of Joseph's conversation only.
+    this.assisting = null
+    if (this.el.dataset.assist) assistMounted(this)
   },
 
   destroyed() {
     holdDestroyed(this)
+    assistDestroyed(this)
     document.removeEventListener("keydown", this.escape, true)
     const box = this.box()
     if (box && this.onInput) box.removeEventListener("input", this.onInput)
@@ -379,6 +391,30 @@ export const Dictation = {
     }
   },
 
+  // The phone's assistant gesture (assist.js): a dictation that a pause
+  // ends. One already going on is left as it is.
+  assist() {
+    if (this.state !== "idle" && this.state !== "error") return
+    const box = this.box()
+    this.assisting = {wasEmpty: !box || box.value.trim() === ""}
+    this.pause = pauseWatch()
+    this.forgetLift()
+    this.pressedAt = null
+    this.startedByPress = false
+    this.liftPending = false
+    this.mode = "assist"
+    this.start()
+    this.note("assist")
+  },
+
+  // The assistant's dictation is over without words to send.
+  unassist(state, text) {
+    if (!this.assisting) return
+    this.assisting = null
+    this.pause = null
+    report(this, state, text)
+  },
+
   // Asks the Android app to say when the finger of a cancelled press
   // leaves the screen.
   watchLift() {
@@ -396,6 +432,9 @@ export const Dictation = {
     this.state = state
     // A dictation that has ended is held by nothing.
     if (state === "idle" || state === "error") this.holder = null
+    // Reading aloud (read_aloud.js) stops while the microphone is open.
+    window.dispatchEvent(new CustomEvent("joseph:dictation", {detail: {state}}))
+    if (this.assisting && (state === "listening" || state === "transcribing")) report(this, state)
     this.button.dataset.state = state
     const label =
       state === "listening" || state === "starting"
@@ -454,6 +493,7 @@ export const Dictation = {
   // time to follow the instructions in it.
   showError(reason) {
     const text = MESSAGES[reason] || reason
+    this.unassist("error", text)
     this.setState("error")
     this.say(text)
     if (this.message) {
@@ -508,7 +548,7 @@ export const Dictation = {
     const current = () => this.attempt === attempt
     this.setState("starting")
     this.frames = []
-    this.sent = 0
+    this.framesSent = 0
     this.samples = 0
     this.joined = false
     this.stopSent = false
@@ -610,7 +650,7 @@ export const Dictation = {
         this.joined = true
         this.note("joined")
         this.maxSeconds = max_seconds
-        this.frames.slice(this.sent).forEach(f => this.send(f))
+        this.frames.slice(this.framesSent).forEach(f => this.send(f))
       })
       .receive("error", ({reason}) => current() && this.failed(reason))
       .receive("timeout", () => current() && this.failed("connection"))
@@ -645,6 +685,12 @@ export const Dictation = {
       this.frames.push(f)
       this.samples += samples.length
       if (this.joined) this.send(f)
+      // The assistant's dictation ends at a pause.
+      if (this.pause && this.state === "listening") {
+        const heard = this.pause.feed(value, (samples.length / RATE) * 1000)
+        if (heard === "pause") this.stop("pause")
+        else if (heard === "nothing") this.cancel("Nothing was heard")
+      }
     }
     // The length is counted in samples, which a slow or hidden tab cannot
     // make late.
@@ -662,7 +708,7 @@ export const Dictation = {
 
   send(buffer) {
     this.channel.push("audio", buffer)
-    this.sent++
+    this.framesSent++
   },
 
   // What ended the recording, and what the button and the page saw
@@ -759,8 +805,12 @@ export const Dictation = {
       window.clearTimeout(this.correctionsTimer)
       this.correctionsTimer = window.setTimeout(() => this.corrected(dictation, {}), CORRECTIONS_MS)
     }
+    const assisting = this.assisting
+    this.assisting = null
+    this.pause = null
     this.abandon()
     this.setState("idle")
+    if (assisting) assistFinished(this, {text, wasEmpty: assisting.wasEmpty})
   },
 
   corrected(dictation, {text, changes, fallback}) {
@@ -934,6 +984,7 @@ export const Dictation = {
 
   cancel(said) {
     if (this.channel && this.joined) this.channel.push("cancel", {})
+    this.unassist(said === "Nothing was heard" ? "nothing" : "idle")
     this.abandon()
     this.setState("idle")
     if (said) this.say(said)

@@ -187,7 +187,17 @@ The agent has a folder for this, apart from the folder it works in, so nothing i
 
 With dictation turned on, the message box on the dashboard and on a task's page has a microphone beside the paperclip. Tap it, speak and tap again, or hold it while you speak and let go. On a phone a panel above the box shows while it records, says which of the two will stop it, and stops it when tapped. The words go into the box where the caret was, for you to read and send; nothing is sent by itself. While you speak, a row above the box shows what a small, quick model hears, in faint ink, until the final text takes its place. Escape throws a dictation away. A key can be held to dictate too: Right Option on a Mac, Right Control on other computers and Volume down in the Android app, unless you choose another for the device under "Push-to-talk on this device" in the settings (see [Push-to-talk from a key or a button](dictation.md#push-to-talk-from-a-key-or-a-button)). The audio is turned into text on the server and is never kept. Misheard names are then put right, and a strip of chips above the box shows each change: press one to put the words back. Dictation learns from that, and from words you retype.
 
+In the Android app, holding the phone's power button can start a dictation in the conversation and send it, once Joseph is chosen as the phone's digital assistant: see [Joseph as the phone's assistant](android.md#joseph-as-the-phones-assistant).
+
 It is off until `services.joseph.dictation.enable = true;` is set (without the module, until `JOSEPH_WHISPER_URL` is), and it needs a GPU to be quick. [Dictation](dictation.md) has how it works, the options, the hardware it needs and what to do without a GPU. Words it should know go in `dictation/glossary.md` in the vault, one list item each; what it learns is in `learned.md` and `rejected.md` beside it.
+
+### Reading replies aloud
+
+Each device can have Joseph's replies read aloud: turn on **Read replies aloud on this device** in the settings. It is off until you do, and the choice is kept by that browser or app alone. **Hear the voice** plays a sentence, and the line under it says which voice reads.
+
+While it is on, each new reply from Joseph is read when it arrives in the conversation on the dashboard. Replies already there when the page opened, and those shown again when you change topic or load earlier ones, are not read. Code blocks, pictures and web addresses are left out, and a link is read by its words. A **Stop reading** button shows above the message box while it reads, and Escape stops it too. Starting a dictation stops it, and what arrives while you speak is read once you have finished.
+
+The Android app, from version 0.4.0, uses the phone's own text-to-speech, the engine and voice chosen in Android's settings (**Settings**, **System**, **Languages**, **Text-to-speech output**), and goes on reading with the screen off. A browser uses its own speech, with a voice for the page's language that is on the device where there is one, and otherwise one from the browser maker's speech service, which then gets the text. A browser with no speech says so in the settings.
 
 ### Attaching files
 

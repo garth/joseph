@@ -57,6 +57,13 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- The assistant gesture (holding the power button), once the
+                 user has chosen Joseph as the phone's digital assistant
+                 app. Android lists an app there that takes this intent. -->
+            <intent-filter>
+                <action android:name="android.intent.action.ASSIST" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
             <!-- Other apps share files and text to Joseph. -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

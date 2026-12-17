@@ -10,6 +10,8 @@
 - When the server cannot be reached, the app says so and offers to try again.
 - Back closes whatever is open over the page before it goes back a page: a picture or document on show, an overlay from the header (workspaces, history, memory, schedules, settings, widgets, plan usage), the menu or the list of topics, the one opened last first.
 - The microphone button in the message box works, once the server has [dictation](dictation.md) turned on. Android asks the first time whether Joseph may record audio, and the app lets only the server's own pages use the microphone.
+- Joseph can be the phone's digital assistant. Holding the power button then opens the conversation with a dictation already running, over the lock screen too (see [Joseph as the phone's assistant](#joseph-as-the-phones-assistant) below). From version 0.4.0.
+- Joseph's replies can be read aloud by the phone's own voice, when "Read replies aloud on this device" is on in the settings (see [Reading replies aloud](using.md#reading-replies-aloud)). From version 0.4.0.
 - Volume down, volume up or a wired headset's button can be held to dictate, when chosen under "Push-to-talk on this device" in the settings (see [Push-to-talk from a key or a button](dictation.md#push-to-talk-from-a-key-or-a-button)). A Flic button is planned in [push-to-talk-plan.md](push-to-talk-plan.md).
 - The page fills the whole screen. The conversation and the task list scroll under the clear status bar and navigation bar, and the header and the message box stay clear of them. This needs Android System WebView 136 or later, which an up-to-date phone has; with an older one the app keeps the page below the status bar and above the navigation bar. An app built before 11 December 2026 keeps the page clear of the bars, so build and install it again to get this.
 - It keeps a connection of its own to the server open while it is closed, once you have turned that on (see [Connecting the phone](#connecting-the-phone) below), and notifications arrive over it.
@@ -108,6 +110,23 @@ What makes this safe to leave on: the app proves who it is with a key that is ma
 The app has to reach the server at an address the server knows as its own: `url`, or one listed in `origins`. The app signs that address when it connects, and a server that does not know it refuses the connection.
 
 A proxy in front of the server has to pass the websocket at `/app/socket`, as it does the web app's own. The server sends something every 45 seconds, so nginx's default limit of 60 seconds on an idle connection (`proxy_read_timeout`) is enough.
+
+## Joseph as the phone's assistant
+
+From version 0.4.0 the app can be the phone's digital assistant, the app that holding the power button opens. An app cannot choose itself, so you choose it once on the phone:
+
+1. Open **Settings**, **Apps**, **Default apps**, **Digital assistant app**, and choose Joseph under **Default digital assistant app**. The settings page inside the app has a button, **Open Android's settings**, that goes there, and says whether Joseph is chosen.
+2. Open **Settings**, **System**, **Gestures**, **Press and hold power button**, and choose **Digital assistant** (on some phones the setting is under **Power button**). Otherwise holding the button shows the power menu.
+
+The names are those of a Pixel and can differ a little on other phones. Server-side [dictation](dictation.md) has to be on, since the words are turned into text on the server.
+
+Hold the power button until the app opens, then let go. The app opens on the conversation and starts a dictation in the message box; speak, and stop. Android does not tell an app when the button is let go, so the dictation ends when you have been quiet for a second and a half after speaking, or when you tap the panel above the box. If nothing is said within eight seconds, it ends with nothing. The words go into the box, and then:
+
+- If the box was empty and the phone is unlocked, a countdown of three seconds shows above the box before the words are sent. **Don't send**, a touch on the box or a key stops it and leaves the words to edit, and **Send now** sends at once.
+- If the box was empty and the phone is locked, the app covers the conversation with a screen of its own and asks Android to show the unlock. Once you have unlocked, the words are sent at once. If you do not, the screen keeps them and offers **Unlock and send** or **Don't send**.
+- If the box already held a draft, the words are added to it and nothing is sent. Over the lock screen the draft is never shown.
+
+The conversation is never shown over the lock screen: only the words you have just said, and the state of the dictation.
 
 ## When the page cannot connect
 

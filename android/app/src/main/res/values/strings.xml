@@ -30,4 +30,18 @@
     <string name="location_allow">Let Joseph ask this phone where it is? Joseph asks only when it needs to, and the phone shows a notification each time. Nothing is tracked. A place Joseph is given goes to the model it runs on and stays in what Joseph has read and said.</string>
     <string name="location_allow_yes">Let Joseph ask</string>
     <string name="connection_purpose">Keeps one connection to the user\'s own Joseph server open, to deliver its notifications and answer its requests while the app is closed</string>
+    <string name="assist_starting">Opening Joseph…</string>
+    <string name="assist_listening">Listening…</string>
+    <string name="assist_listening_detail">Pause when you have finished, or tap to stop.</string>
+    <string name="assist_writing">Writing it down…</string>
+    <string name="assist_unlock_to_send">Unlock to send</string>
+    <string name="assist_not_sent">Not sent</string>
+    <string name="assist_draft">Added to the draft in the message box. Unlock to see it.</string>
+    <string name="assist_nothing">Nothing was heard</string>
+    <string name="assist_failed">Dictation did not work</string>
+    <string name="assist_stop">Stop</string>
+    <string name="assist_unlock_send">Unlock and send</string>
+    <string name="assist_unlock">Unlock</string>
+    <string name="assist_discard">Don\'t send</string>
+    <string name="assist_done">Done</string>
 </resources>

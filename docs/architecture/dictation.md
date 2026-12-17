@@ -57,6 +57,31 @@ In the Android app the page tells the app which of `APP_KEYS` to catch (`ptt-key
 `assets/test/ptt_dom.test.mjs` checks it in Chromium with real key events sent through the DevTools protocol, since Playwright's keyboard has no F13, and with a stand-in for the app's end of `window.JosephAndroid`; it needs playwright-core in `dev/screenshots/node_modules` and is skipped without it.
 Not checked on a device: a keyboard-only button on a phone, and whether a press relayed from the app starts the `AudioContext` with no touch on the page ([push-to-talk-plan.md](../push-to-talk-plan.md)).
 
+### The phone's assistant gesture (#52)
+
+`assets/js/assist.js` takes the Android app's `assist` message (its header lists the messages) and calls `assist()` on the `Dictation` hook of the box that has `data-assist`, which only the dashboard's composer has (the `joseph` attr of `JosephWeb.ComposerComponents.composer/1`).
+It listens from the moment the module loads, since the app sends `assist` after the page's first hello, before any box may be drawn; `assistStep` waits on `/` and the login pages and goes to `/` from any other page.
+`assist()` starts a dictation with `mode` set to `assist` and a `pauseWatch()` from `assets/js/pause.js`, which `captured` feeds each frame's level and length: 300 ms of speech and then 1.5 s of quiet stop it with the reason `pause`, and 8 s with no speech cancels it as "Nothing was heard" (`PAUSE`).
+The time is counted in audio, not on the clock, so a late frame makes no pause.
+At the final text `assistFinished` decides (`afterText`): the words are sent if the box was empty when the gesture came, added to the draft otherwise, and nothing happens with no words.
+To send, the page asks the app to `unlock`: `unlocked` with `was: "locked"` sends at once (the unlock is the confirmation), and `was: "open"` runs the countdown in `<id>-assist` (`assist_countdown/1`, `SEND_AFTER` seconds), which `#message-assist-cancel`, a pointer on the box, a key or the user's own typing stops.
+In a browser there is no app, so the countdown runs at once; nothing but the app sends `assist`, though.
+The hook says how it stands with `assist-state`, which the app's screen over the lock screen shows ([android.md](android.md)); a draft's text is never put in one.
+`setState` also sends the window event `joseph:dictation`, which `assets/js/read_aloud.js` listens to.
+`assets/test/assist.test.mjs` and `pause.test.mjs` test the pure parts in node, and `read_aloud_dom.test.mjs` the countdown in Chromium with a stand-in for the app.
+The settings section `#settings-assistant` (drawn only when dictation is on, shown only in the app from 0.4.0) is filled by the `AssistantSetting` hook.
+
+### Reading replies aloud (#52)
+
+`assets/js/read_aloud.js` reads Joseph's new replies when the device's setting is on (`joseph:read-aloud` in localStorage, off when absent); its header has the rules and the app's messages.
+The `ReadAloud` hook is on `#read-aloud`, which `JosephWeb.ComposerComponents.read_aloud/1` draws above the dashboard's box, and watches `#messages` with a `MutationObserver`.
+A message counts as new when its `messages-<seq>` number is above every one seen so far (`newMessages`, `highestOf`), so a stream reset, a change of topic and the earlier messages loaded read nothing; a change of `data-filter` only raises the mark.
+Only Joseph's messages (`:not([data-own])`) are read, from their `.markdown`, through `speechOf` in `assets/js/speech_text.js`, which leaves out `pre`, pictures and addresses and cuts the text into pieces of at most `CHUNK` characters at sentence ends.
+`engine/1` answers `app` from JosephAndroid 0.4.0 (`APP_SPEECH_SINCE`), which reads through `speak` messages, `browser` where `speechSynthesis` exists, with a voice from `pickVoice`, and null otherwise.
+The `speaker` queue keeps at most `QUEUE` messages, holds while the microphone is open (the `joseph:dictation` event's `starting` and `listening`) and stops on `#read-aloud-stop`, Escape and the hook's `destroyed`.
+The settings section `#settings-read-aloud` is filled by the `ReadAloudSetting` hook: `#settings-read-aloud-on`, `#settings-read-aloud-try` and `#settings-read-aloud-state`, which names the engine and voice.
+`assets/test/read_aloud.test.mjs` and `speech_text.test.mjs` test the pure parts in node, `read_aloud_dom.test.mjs` the hooks in Chromium with a fake `speechSynthesis` and a stand-in for the app, and `test/joseph_web/live/read_aloud_test.exs` the markup.
+
 ### Live text (phase C, part one)
 
 Live text (phase C, part one): with `:interim_url` (`JOSEPH_WHISPER_INTERIM_URL`, `joseph-whisper-interim.service` with base.en), the channel runs a live pass each `:interim_every` ms of new audio (`JOSEPH_DICTATION_INTERIM_EVERY`, 1000 by default; `JOSEPH_DICTATION_INTERIM=0` turns live text off) (`Joseph.Dictation.interim/2`, `:interim` in the GPU queue, dropped while it is busy) and pushes `interim` (`seq`, `stable`, `tentative`) from `Joseph.Dictation.Interim`, which settles words by LocalAgreement-2, aligning them by text and using Whisper's times only to cut the window.

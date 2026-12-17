@@ -60,6 +60,9 @@
 //                                       is "key" for a key the app caught,
 //                                       "flic" for a Flic button
 //
+// The phone's assistant gesture has messages of its own, listed in
+// assist.js, and so does reading replies aloud, in read_aloud.js.
+//
 // A file's url is an address on this server that the app answers itself,
 // so the bytes come straight from the phone and are then uploaded like
 // any other attachment.
@@ -72,6 +75,20 @@ const APP = /\bJosephAndroid\//
 
 // Whether this page is shown by the Android app.
 export const inApp = (agent = navigator.userAgent) => APP.test(agent)
+
+// Whether this page is shown by the Android app at version `since` (a list
+// such as [0, 4, 0]) or later, by the version the app adds to the
+// browser's name for itself (android/app/build.gradle.kts has its
+// versionName). An older app has the same name but not the feature.
+export function appAtLeast(since, agent = navigator.userAgent) {
+  const found = /\bJosephAndroid\/(\d+)\.(\d+)\.(\d+)\b/.exec(agent)
+  if (!found) return false
+  const version = found.slice(1).map(Number)
+  for (let i = 0; i < version.length; i++) {
+    if (version[i] !== since[i]) return version[i] > since[i]
+  }
+  return true
+}
 
 // What to do with a share on this page. With a message box here, its
 // files go to that box. On any other page that needs a login (settings,
