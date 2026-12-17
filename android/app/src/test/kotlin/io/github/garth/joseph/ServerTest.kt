@@ -69,7 +69,36 @@ class ServerTest {
     fun `the server's own pages stay in the app`() {
         assertEquals(Destination.APP, server.destination("https://joseph.example/"))
         assertEquals(Destination.APP, server.destination("https://joseph.example/sessions/1?page=2#log"))
-        assertEquals(Destination.APP, server.destination("https://JOSEPH.example:443/files/1/report.html"))
+        assertEquals(Destination.APP, server.destination("https://JOSEPH.example:443/history/3"))
+        assertEquals(Destination.APP, server.destination("https://joseph.example/vscode/?folder=/x"))
+        assertEquals(Destination.APP, server.destination("https://joseph.example/documents/1/notes.md"))
+        // Only the path's beginning makes a task's file.
+        assertEquals(Destination.APP, server.destination("https://joseph.example/sessions/1?next=/files/1/a.html"))
+        assertEquals(Destination.APP, server.destination("https://joseph.example/filesx/1"))
+    }
+
+    @Test
+    fun `a task's files open in the browser`() {
+        assertEquals(Destination.OUTSIDE, server.destination("https://joseph.example/files/1/report.html"))
+        assertEquals(Destination.OUTSIDE, server.destination("https://JOSEPH.example:443/files/1/report.pdf#page=2"))
+        assertEquals(Destination.OUTSIDE, server.destination("https://joseph.example/files/1/a.html?x=download=1"))
+        assertEquals(Destination.OUTSIDE, server.destination("https://joseph.example/sessions/../files/1/a.html"))
+    }
+
+    @Test
+    fun `a task's file asked for as a download stays, for the app to save`() {
+        assertEquals(Destination.APP, server.destination("https://joseph.example/files/1/data.zip?download=1"))
+        assertEquals(Destination.APP, server.destination("https://joseph.example/files/1/data.zip?a=b&download=1"))
+    }
+
+    @Test
+    fun `the server's addresses are the server's own, files and all`() {
+        assertTrue(server.own("https://joseph.example/"))
+        assertTrue(server.own("https://Joseph.Example:443/files/1/data.zip?download=1"))
+        assertFalse(server.own("https://example.org/files/1/data.zip"))
+        assertFalse(server.own("http://joseph.example/"))
+        assertFalse(server.own("mailto:someone@joseph.example"))
+        assertFalse(server.own("not a link"))
     }
 
     @Test
@@ -88,13 +117,27 @@ class ServerTest {
     fun `links for other apps are handed over`() {
         assertEquals(Destination.OUTSIDE, server.destination("mailto:someone@example.org"))
         assertEquals(Destination.OUTSIDE, server.destination("tel:+441234567890"))
+        assertEquals(Destination.OUTSIDE, server.destination("MAILTO:someone@example.org"))
+        assertEquals(Destination.OUTSIDE, server.destination("sms:+441234567890"))
+        assertEquals(Destination.OUTSIDE, server.destination("geo:51.5,-0.1"))
+    }
+
+    @Test
+    fun `intent links go to the system, never into the app`() {
+        assertEquals(Destination.INTENT, server.destination("intent://scan/#Intent;scheme=zxing;end"))
+        assertEquals(
+            Destination.INTENT,
+            server.destination("intent://joseph.example/#Intent;scheme=https;S.browser_fallback_url=https%3A%2F%2Fexample.org;end"),
+        )
     }
 
     @Test
     fun `everything else is dropped`() {
         assertEquals(Destination.NOWHERE, server.destination("javascript:alert(1)"))
         assertEquals(Destination.NOWHERE, server.destination("file:///data/data/app/cookies"))
-        assertEquals(Destination.NOWHERE, server.destination("intent://scan/#Intent;scheme=zxing;end"))
+        assertEquals(Destination.NOWHERE, server.destination("data:text/html,<b>hi</b>"))
+        assertEquals(Destination.NOWHERE, server.destination("blob:https://joseph.example/1"))
+        assertEquals(Destination.NOWHERE, server.destination("about:blank"))
         assertEquals(Destination.NOWHERE, server.destination("content://media/external/file/1"))
         assertEquals(Destination.NOWHERE, server.destination("not a link"))
         assertEquals(Destination.NOWHERE, server.destination(""))

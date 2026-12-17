@@ -2,7 +2,7 @@
 
 `android/` in the repository is an Android app that shows Joseph's web app and adds what a browser tab does not give it on a phone. It needs Android 14 or later. So far it does this:
 
-- It opens the server it was built for and nothing else. A link to any other site opens in the phone's browser.
+- It opens the server it was built for and nothing else. A link to any other site opens in the phone's browser, and so does a link to a task's files (`/files/...`): a page, PDF or video an agent made opens in the browser, which needs its own login to Joseph (see [Log in](using.md#log-in)). The browser keeps that login for 60 days. A file's download link stays in the app and saves the file to Downloads. A `mailto:`, `tel:`, `sms:` or `geo:` link opens in the app that takes it, and an `intent:` link opens the app it names, as it would from Chrome.
 - For the server's host it trusts the certificate authority it was built with and no other, so a server behind a private CA works without adding that CA to the phone.
 - The attach button offers the camera beside the phone's files. The camera takes one photo for each press, and several files can be chosen at once.
 - Other apps can share files and text to Joseph. They land in the message box of the conversation, or of the session page if that is the page showing, and are sent when you send the message.

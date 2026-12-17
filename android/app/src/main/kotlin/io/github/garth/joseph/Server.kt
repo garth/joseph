@@ -11,6 +11,13 @@ enum class Destination {
     /** In whichever other app takes it: the browser, the mail app, the dialler. */
     OUTSIDE,
 
+    /**
+     * An `intent:` link, which names the app that is to take it. It is
+     * handed to the system as a link a browser would hand over, never
+     * loaded in the app.
+     */
+    INTENT,
+
     /** Nowhere. */
     NOWHERE,
 }
@@ -33,8 +40,15 @@ class Server(address: String) {
     /**
      * Only the server's own pages are shown in the app. Any other web
      * page, and links that belong to another app, are handed over, and
-     * what is left (`javascript:`, `file:`, `intent:` and so on) is
+     * what is left (`javascript:`, `file:`, `content:` and so on) is
      * dropped.
+     *
+     * A task's files ([FILES_PATH]) are the server's but not the app's
+     * pages: a page, a PDF or a video an agent made opens in the phone's
+     * browser, which shows it with its own controls and needs its own
+     * login to Joseph. A file asked for as a download
+     * (`?download=1`) stays, and [Downloads] saves it with the app's
+     * login.
      */
     fun destination(link: String): Destination {
         val target = try {
@@ -43,11 +57,30 @@ class Server(address: String) {
             return Destination.NOWHERE
         }
         return when (target.scheme?.lowercase()) {
-            "http", "https" -> if (originOf(target) == origin) Destination.APP else Destination.OUTSIDE
+            "http", "https" -> when {
+                originOf(target) != origin -> Destination.OUTSIDE
+                taskFile(target) && !download(target) -> Destination.OUTSIDE
+                else -> Destination.APP
+            }
             "mailto", "tel", "sms", "geo" -> Destination.OUTSIDE
+            "intent" -> Destination.INTENT
             else -> Destination.NOWHERE
         }
     }
+
+    /** Whether [link] is on the server, whether or not the app shows it. */
+    fun own(link: String): Boolean =
+        try {
+            originOf(URI(link)) == origin
+        } catch (_: URISyntaxException) {
+            false
+        }
+
+    private fun taskFile(target: URI): Boolean =
+        target.normalize().rawPath?.startsWith(FILES_PATH) == true
+
+    private fun download(target: URI): Boolean =
+        target.rawQuery?.split('&')?.contains("download=1") == true
 
     /**
      * Whether an answer that says something is down (502 to 504) is the
@@ -122,6 +155,9 @@ class Server(address: String) {
 
         /** A session's page: its ID is letters, digits and hyphens. */
         private val SESSION_PAGE = Regex("/sessions/[0-9A-Za-z-]{1,64}")
+
+        /** A task's files area: `JosephWeb.FilesController`. */
+        const val FILES_PATH = "/files/"
 
         /** No page of the server's begins like this. */
         const val SHARE_PATH = "/.joseph-app/share/"

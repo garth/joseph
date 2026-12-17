@@ -55,8 +55,8 @@ import java.util.Base64
  * The whole app: Joseph's web app in a WebView, and what a browser tab
  * would not give it.
  *
- *   * Only the server's own pages open here. Other links go to the app
- *     that takes them.
+ *   * Only the server's own pages open here, not a task's files. Other
+ *     links go to the app that takes them (see [Links]).
  *   * The attach button offers the camera beside the phone's files.
  *   * Other apps can share files and text to Joseph (see [Share]).
  *   * Downloads are saved by the app itself (see [Downloads]).
@@ -651,14 +651,10 @@ class MainActivity : ComponentActivity() {
     private inner class Pages : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             if (!request.isForMainFrame) return false
-            return when (server.destination(request.url.toString())) {
-                Destination.APP -> false
-                Destination.OUTSIDE -> {
-                    outside(request.url)
-                    true
-                }
-                Destination.NOWHERE -> true
-            }
+            val destination = server.destination(request.url.toString())
+            if (destination == Destination.APP) return false
+            Links.open(this@MainActivity, request.url, destination)
+            return true
         }
 
         override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
@@ -708,14 +704,6 @@ class MainActivity : ComponentActivity() {
         failed = true
         unreachableDetail.text = getString(R.string.unreachable_detail, server.origin)
         unreachable.visibility = View.VISIBLE
-    }
-
-    private fun outside(link: Uri) {
-        try {
-            startActivity(Intent(Intent.ACTION_VIEW, link))
-        } catch (_: ActivityNotFoundException) {
-            toast(getString(R.string.link_no_app))
-        }
     }
 
     private inner class Chrome : WebChromeClient() {

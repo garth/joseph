@@ -29,7 +29,7 @@ class Downloads(private val activity: Activity, private val server: Server, priv
         type: String?,
         length: Long,
     ) {
-        if (server.destination(url) != Destination.APP) return
+        if (!server.own(url)) return
         // The name is the server's. Given the type as well, Android renames
         // a file the server sends as plain bytes to end in .bin.
         val name = URLUtil.guessFileName(url, disposition, null)
