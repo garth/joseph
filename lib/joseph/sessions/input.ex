@@ -46,6 +46,6 @@ defmodule Joseph.Sessions.Input do
     %__MODULE__{session_id: session_id, seq: seq}
     |> cast(attrs, [:sender, :device, :idempotency_key, :body])
     |> validate_required([:sender, :body])
-    |> unique_constraint([:session_id, :idempotency_key])
+    |> unique_constraint([:session_id, :sender, :idempotency_key])
   end
 end

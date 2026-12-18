@@ -457,7 +457,13 @@ defmodule Joseph.Sessions.Server do
     session = state.session
     changeset = Input.changeset(session.id, state.next_input_seq, attrs)
     key = Ecto.Changeset.get_field(changeset, :idempotency_key)
-    existing = key && Repo.get_by(Input, session_id: session.id, idempotency_key: key)
+    sender = Ecto.Changeset.get_field(changeset, :sender)
+
+    # A key is the sender's own, so another sender's input with the same
+    # key is not this one (review of #227).
+    existing =
+      key && sender &&
+        Repo.get_by(Input, session_id: session.id, sender: sender, idempotency_key: key)
 
     cond do
       existing ->
@@ -2296,11 +2302,17 @@ defmodule Joseph.Sessions.Server do
 
   # A question asked again counts as the same when only its spacing and
   # line breaks differ. Rewording makes it a new question, which is passed
-  # on as replacing the open one.
+  # on as replacing the open one. `String.split/1` keeps a non-breaking
+  # space inside a word, so the split is on every Unicode space separator
+  # (`\p{Z}`) and the zero-width ones as well as on `\s`.
+  @spacing ~r/[\s\p{Z}\x{200B}\x{2060}\x{FEFF}]+/u
+
   defp same_question?(open, question) when is_binary(open) and is_binary(question),
-    do: String.split(open) == String.split(question)
+    do: words(open) == words(question)
 
   defp same_question?(open, question), do: open == question
+
+  defp words(text), do: String.split(text, @spacing, trim: true)
 
   # Whether the session waits for an answer to a question it asked
   # (`request_input`): it asked one after it last went to `running`.

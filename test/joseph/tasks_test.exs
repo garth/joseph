@@ -378,6 +378,117 @@ defmodule Joseph.TasksTest do
       assert [_] = question_reports(coordinator.id)
     end
 
+    # Round 2, finding 1: a question whose report reached nobody waited for
+    # good, since the task is told not to ask again.
+    test "a new conversation of Joseph's is told of every question still open",
+         %{coordinator: coordinator} do
+      task = start_running_task(coordinator)
+      answered = start_running_task(coordinator)
+      {:ok, _} = Tasks.request_input(answered, "Which tag?")
+      {:ok, _} = Tasks.send_to_task(coordinator, answered.id, "v1")
+
+      # A task's own child reports to it, not to Joseph.
+      child = running_session(%{kind: "worker", name: "logs", parent_id: task.id})
+
+      {:ok, _} = Tasks.request_input(child, "Which day?")
+
+      {:ok, _} = Tasks.request_input(task, "Which branch?")
+      {:ok, _} = Tasks.request_input(task, "Which branch, and may I force push?")
+      {:ok, _} = Sessions.cancel(coordinator.id)
+
+      {:ok, fresh} = Joseph.Coordinator.ensure_started()
+      refute fresh.id == coordinator.id
+
+      # Asked before the conversation began, so it replaces nothing there.
+      assert [%{"question" => "Which branch, and may I force push?"} = report] =
+               question_reports(fresh.id)
+
+      refute Map.has_key?(report, "replaces_open_question")
+
+      # The task asking again, as it should not, adds nothing.
+      {:ok, _} = Tasks.request_input(task, "Which branch, and may I force push?")
+      assert [_] = question_reports(fresh.id)
+    end
+
+    # Round 2, finding 3: two questions at once were recorded in one order
+    # and could be reported in the other.
+    test "a question and its report are one step, so reports keep the questions' order",
+         %{coordinator: coordinator} do
+      task = start_running_task(coordinator)
+      joseph = GenServer.whereis(Joseph.Sessions.Server.via(coordinator.id))
+
+      # Hold the first report on its way to Joseph.
+      :ok = :sys.suspend(joseph)
+      first = Task.async(fn -> Tasks.request_input(task, "First?") end)
+      wait_for(fn -> questions(task.id) != [] end)
+
+      second = Task.async(fn -> Tasks.request_input(task, "Second?") end)
+      Process.sleep(100)
+
+      # The second question waits until the first is reported.
+      assert [%{"question" => "First?"}] = questions(task.id)
+
+      :ok = :sys.resume(joseph)
+      assert {:ok, _} = Task.await(first)
+      assert {:ok, _} = Task.await(second)
+
+      assert [%{"question" => "First?"}, %{"question" => "Second?"}] = questions(task.id)
+
+      assert [
+               %{"question" => "First?"},
+               %{"question" => "Second?", "replaces_open_question" => true}
+             ] = question_reports(coordinator.id)
+    end
+
+    # Round 2, finding 5: a key another sender chose stood in for a report.
+    test "a report's key is the task's own, apart from other senders' keys",
+         %{coordinator: coordinator} do
+      task = start_running_task(coordinator)
+      {:ok, _} = Tasks.request_input(task, "Which branch?")
+      [%{seq: seq}] = for %{type: "input_requested"} = e <- Sessions.list_events(task.id), do: e
+      key = "input_requested:#{task.id}:#{seq}"
+      report = last_input(coordinator.id)
+      assert report.idempotency_key == key
+
+      {:ok, mine} =
+        Sessions.send_input(coordinator.id, %{body: "Hello", sender: "user", idempotency_key: key})
+
+      refute mine.seq == report.seq
+      assert mine.body == "Hello"
+
+      # The same sender's repeat is still the input it sent first.
+      {:ok, again} =
+        Sessions.send_input(coordinator.id, %{body: "Hello", sender: "user", idempotency_key: key})
+
+      assert again.seq == mine.seq
+    end
+
+    # Round 2, finding 6: a non-breaking space made the same question new.
+    test "Unicode spacing alone does not make a question new", %{coordinator: coordinator} do
+      task = start_running_task(coordinator)
+      {:ok, _} = Tasks.request_input(task, "Which branch?")
+      {:ok, _} = Tasks.request_input(task, "Which branch?")
+      {:ok, _} = Tasks.request_input(task, "Which branch?​")
+
+      assert [_] = questions(task.id)
+      assert [_] = question_reports(coordinator.id)
+    end
+
+    # Round 2, finding 4: a question with no sender crashed the session's
+    # process when its event was written.
+    test "Sessions.ask needs a sender", %{coordinator: coordinator} do
+      task = start_running_task(coordinator)
+      pid = GenServer.whereis(Joseph.Sessions.Server.via(task.id))
+
+      assert {:error, :sender_required} = Sessions.ask(task.id, "Which branch?", %{})
+      assert {:error, :sender_required} = Sessions.ask(task.id, "Which branch?", %{sender: nil})
+      assert {:error, :invalid_question} = Sessions.ask(task.id, nil, %{sender: "server"})
+
+      assert GenServer.whereis(Joseph.Sessions.Server.via(task.id)) == pid
+      assert Sessions.get_session(task.id).status == "running"
+      assert questions(task.id) == []
+    end
+
     test "complete_task finishes the task and reports the summary once",
          %{coordinator: coordinator} do
       task = start_running_task(coordinator)

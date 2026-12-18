@@ -209,18 +209,18 @@ defmodule Joseph.MCP.NoRawTextTest do
 
     assert text =~ "Deploys run from the CI."
 
-    # A message sent again with the key of one from the conversation before
-    # is given that one back, masked.
-    assert {:ok, %{input: input}} =
+    # A key belongs to its sender, so a message sent with the key of one
+    # from the conversation before is a new message, not that one given
+    # back: the task has completed and takes it no more.
+    assert {:error, refusal} =
              Tools.call(second, "send_to_task", %{
                "task_id" => task.id,
                "body" => "Thanks",
                "idempotency_key" => "deploy-secret"
              })
 
-    # The body is not given back at all, and what is given is masked.
-    refute Map.has_key?(input, :body)
-    assert input.state == "delivered"
+    refute refusal =~ @password
+    refute refusal =~ @token
   end
 
   test "react_to_user gives back the quote of the user's message masked", %{session: session} do

@@ -151,6 +151,9 @@ config :joseph, Joseph.Sessions.CrashBudget, backoff: [10, 20], retries: [10, 10
 # A conversation of Joseph's that cannot be ended is tried again at once.
 config :joseph, Joseph.Coordinator, end_retry_ms: 1
 
+# A task's report of its question is tried again after this, not 100 ms.
+config :joseph, Joseph.Tasks, report_retry_ms: 1
+
 # Dictation is off unless a test turns it on, and its requests to the
 # engines go to Req.Test stubs.
 config :joseph, :dictation,

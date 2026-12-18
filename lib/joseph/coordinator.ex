@@ -19,6 +19,7 @@ defmodule Joseph.Coordinator do
   alias Joseph.Replies
   alias Joseph.Sessions
   alias Joseph.Sessions.Session
+  alias Joseph.Tasks
 
   require Logger
 
@@ -115,12 +116,31 @@ defmodule Joseph.Coordinator do
       }
       |> Sessions.create_session()
       |> case do
-        {:ok, session} -> Sessions.start(session.id)
+        {:ok, session} ->
+          with {:ok, started} <- Sessions.start(session.id) do
+            report_open_questions(started)
+            {:ok, started}
+          end
+
         # Another caller created one since this one looked: that one is used.
-        {:error, {:coordinator_in_use, _session}} -> ensure_started()
-        {:error, reason} -> {:error, reason}
+        {:error, {:coordinator_in_use, _session}} ->
+          ensure_started()
+
+        {:error, reason} ->
+          {:error, reason}
       end
     end
+  end
+
+  # A new conversation has none of the questions tasks asked the last
+  # one, or asked while there was none: each still open is reported to it
+  # (review of #227). A failure here must not stop the conversation.
+  defp report_open_questions(session) do
+    Tasks.report_open_questions(session)
+  rescue
+    error -> Logger.warning("Open questions not reported: #{Exception.message(error)}")
+  catch
+    :exit, reason -> Logger.warning("Open questions not reported: #{inspect(reason)}")
   end
 
   @doc """
@@ -129,7 +149,9 @@ defmodule Joseph.Coordinator do
   said before in its context, but the old conversation is kept
   (`Joseph.History`): the new one's instructions name it, with when and
   how it ended, and Joseph reads what was said in it with its history
-  tools. Tasks carry on, and report to it.
+  tools. Tasks carry on, and report to it. A task that waits for an
+  answer to a question is reported to it again as it starts
+  (`Joseph.Tasks.report_open_questions/1`).
 
   A session that cannot be ended (`Joseph.Sessions.cancel/2` refuses, as
   it does while the crash budget gives the session up) stops the reset:

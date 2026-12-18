@@ -589,10 +589,20 @@ defmodule Joseph.Sessions do
       has `replaces_open_question: true` when another question was open.
 
   A session that cannot go to `waiting_input`, as a closed one cannot, is
-  `{:error, {:invalid_transition, from, "waiting_input"}}`.
+  `{:error, {:invalid_transition, from, "waiting_input"}}`. A question
+  that is not a string, or a `meta` with no `:sender` string, is
+  `{:error, :invalid_question}` or `{:error, :sender_required}`, and the
+  session's process is not called.
   """
-  def ask(session_id, question, meta \\ %{}),
+  def ask(session_id, question, meta)
+
+  def ask(_session_id, question, _meta) when not is_binary(question),
+    do: {:error, :invalid_question}
+
+  def ask(session_id, question, %{sender: sender} = meta) when is_binary(sender),
     do: call(session_id, {:ask, question, meta})
+
+  def ask(_session_id, _question, _meta), do: {:error, :sender_required}
 
   @doc """
   Runs `fun` in the session's process while the session is open, and
@@ -820,6 +830,9 @@ defmodule Joseph.Sessions do
   Queues input for a session. `attrs` takes `:body`, `:sender`, `:device`,
   `:idempotency_key`, `:chain_id` and `:hop`, and `:attachments`, the
   files that go with it (`Joseph.Attachments.Attachment` structs).
+  An idempotency key belongs to its sender: a repeat from the same sender
+  with the same key queues nothing and returns the first input, and
+  another sender's input with that key is not taken for it.
 
   The body the agent is given is the one `Joseph.Attachments.prepare/1`
   makes: the text, with anything in it that imitates a list of attachments
