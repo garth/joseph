@@ -58,6 +58,7 @@ import {inApp, watchRelease, unwatchRelease} from "./android.js"
 import {follow, intact, replace, undo, retyped} from "./segment.js"
 import {panelText} from "./dictation_panel.js"
 import {pressEnd} from "./press.js"
+import {requestToken} from "./token_request.js"
 import {accept, render as renderLive, clear as clearLive} from "./live_text.js"
 import {createHold} from "./mic_hold.js"
 import {holdEdge, holdMounted, holdDestroyed} from "./ptt.js"
@@ -517,15 +518,23 @@ export const Dictation = {
     window.clearInterval(this.tick)
   },
 
+  // The token for the dictation's channel, asked for over the LiveView
+  // and asked for again if the LiveView reconnects meanwhile
+  // (token_request.js).
   token() {
-    return new Promise((resolve, reject) => {
-      const timer = window.setTimeout(() => reject(new Error("connection")), TOKEN_MS)
-      this.pushEvent("dictation_token", {}, reply => {
-        window.clearTimeout(timer)
-        if (reply && reply.token) resolve(reply.token)
-        else reject(new Error((reply && reply.error) || "unauthorised"))
-      })
+    if (this.tokenRequest) this.tokenRequest.drop()
+    const request = requestToken(reply => this.pushEvent("dictation_token", {}, reply), {timeoutMs: TOKEN_MS})
+    this.tokenRequest = request
+    return request.promise.finally(() => {
+      if (this.tokenRequest === request) this.tokenRequest = null
     })
+  },
+
+  reconnected() {
+    if (this.tokenRequest) {
+      this.note("token-again")
+      this.tokenRequest.again()
+    }
   },
 
   resumeAudio() {
@@ -551,6 +560,7 @@ export const Dictation = {
     this.framesSent = 0
     this.samples = 0
     this.joined = false
+    this.afterJoin = []
     this.stopSent = false
     this.selection = this.selectionOf(this.box())
     this.liveSeq = 0
@@ -598,13 +608,13 @@ export const Dictation = {
       return stream
     })
 
-    let token
-    try {
-      ;[token] = await Promise.all([this.token(), media])
-      if (!current()) return
-      this.resumeAudio()
-      await this.context.audioWorklet.addModule(worklet())
-    } catch (error) {
+    // The token is asked for while the microphone opens, and the
+    // recording starts without it: the frames wait in this.frames until
+    // the channel has joined, so the first words are kept however long the
+    // token takes. A token that does not come fails the dictation.
+    const token = this.token()
+    const giveUp = error => {
+      if (current() && this.state !== "starting") return this.failed(error.message || "connection")
       // Whichever came first, the other is let go too.
       media.then(stopTracks, () => {})
       if (!current()) return
@@ -612,7 +622,16 @@ export const Dictation = {
       if (error.name === "NotAllowedError" || error.name === "SecurityError") this.showError(deniedMessage())
       else if (error.name === "NotFoundError" || error.name === "OverconstrainedError") this.showError("no_microphone")
       else this.showError(error.message || "connection")
-      return
+    }
+    token.catch(giveUp)
+    try {
+      await media
+      if (!current()) return
+      this.resumeAudio()
+      await this.context.audioWorklet.addModule(worklet())
+    } catch (error) {
+      if (this.tokenRequest) this.tokenRequest.drop()
+      return giveUp(error)
     }
     if (!current()) return
 
@@ -626,35 +645,6 @@ export const Dictation = {
     // A node that leads nowhere may not be run; this one writes silence.
     this.node.connect(this.context.destination)
 
-    const channel = userSocket().channel(`dictation:${newId()}`, () => ({
-      token,
-      session: this.el.dataset.session || null,
-    }))
-    this.channel = channel
-    const dictation = {channel}
-    channel.on("final", payload => current() && this.finished(dictation, payload))
-    channel.on("corrections", payload => this.corrected(dictation, payload))
-    channel.on("error", ({reason}) => current() && this.failed(reason))
-    channel.on("interim", payload => current() && this.interim(payload))
-    // The server took all a dictation may hold and is transcribing it.
-    channel.on("limit", () => current() && this.atLimit())
-    // A dropped connection loses what the server held: the channel would
-    // come back as a new dictation that has none of it.
-    channel.onError(() => {
-      if (current() && this.state !== "starting") this.failed("connection")
-    })
-    channel
-      .join()
-      .receive("ok", ({max_seconds}) => {
-        if (!current()) return
-        this.joined = true
-        this.note("joined")
-        this.maxSeconds = max_seconds
-        this.frames.slice(this.framesSent).forEach(f => this.send(f))
-      })
-      .receive("error", ({reason}) => current() && this.failed(reason))
-      .receive("timeout", () => current() && this.failed("connection"))
-
     this.startedAt = performance.now()
     this.note("listening")
     this.setState("listening")
@@ -667,6 +657,43 @@ export const Dictation = {
     }
     showTime()
     this.tick = window.setInterval(showTime, 250)
+
+    token.then(key => {
+      if (!current()) return
+      const channel = userSocket().channel(`dictation:${newId()}`, () => ({
+        token: key,
+        session: this.el.dataset.session || null,
+      }))
+      this.channel = channel
+      const dictation = {channel}
+      channel.on("final", payload => current() && this.finished(dictation, payload))
+      channel.on("corrections", payload => this.corrected(dictation, payload))
+      channel.on("error", ({reason}) => current() && this.failed(reason))
+      channel.on("interim", payload => current() && this.interim(payload))
+      // The server took all a dictation may hold and is transcribing it.
+      channel.on("limit", () => current() && this.atLimit())
+      // A dropped connection loses what the server held: the channel would
+      // come back as a new dictation that has none of it.
+      // Before the join there is nothing to lose, and the join's own
+      // timeout covers a connection that does not come.
+      channel.onError(() => {
+        if (current() && this.joined) this.failed("connection")
+      })
+      channel
+        .join()
+        .receive("ok", ({max_seconds}) => {
+          if (!current()) return
+          this.joined = true
+          this.note("joined")
+          this.maxSeconds = max_seconds
+          this.frames.slice(this.framesSent).forEach(f => this.send(f))
+          const waiting = this.afterJoin
+          this.afterJoin = []
+          waiting.forEach(fn => fn())
+        })
+        .receive("error", ({reason}) => current() && this.failed(reason))
+        .receive("timeout", () => current() && this.failed("connection"))
+    }, () => {})
     if (this.stopWhenListening) {
       this.stopWhenListening = false
       this.stop("early_release")
@@ -725,6 +752,13 @@ export const Dictation = {
     if (this.trace.length > TRACE_MAX) this.trace.shift()
   },
 
+  // Runs fn once the channel has joined, which it may not have yet: the
+  // recording starts before the token comes.
+  whenJoined(fn) {
+    if (this.joined) fn()
+    else this.afterJoin.push(fn)
+  },
+
   stop(why) {
     if (this.state !== "listening") return
     this.note(`stop-${why}`)
@@ -737,7 +771,7 @@ export const Dictation = {
     this.say("Transcribing")
     // The server starts no more live passes, so none holds up the final
     // one while the last of the audio comes.
-    if (this.channel && this.joined) this.channel.push("stopping", {why, trace: this.trace})
+    this.whenJoined(() => this.channel.push("stopping", {why, trace: this.trace}))
     this.later("tail", TAIL_MS, () => {
       if (this.node) {
         this.node.port.postMessage("flush")
@@ -776,8 +810,7 @@ export const Dictation = {
         .push("stop", {last: this.frames.length - 1})
         .receive("error", ({reason}) => this.failed(reason || "frames_missing"))
         .receive("timeout", () => this.failed("connection"))
-    if (this.joined) push()
-    else this.channel.joinPush.receive("ok", push)
+    this.whenJoined(push)
     this.waitForText()
   },
 
@@ -997,6 +1030,9 @@ export const Dictation = {
   // Everything of this dictation goes, its audio first.
   abandon() {
     this.attempt = null
+    if (this.tokenRequest) this.tokenRequest.drop()
+    this.tokenRequest = null
+    this.afterJoin = []
     this.forgetLift()
     this.clearTimers()
     clearLive(this.live)
