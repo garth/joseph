@@ -298,6 +298,49 @@ defmodule Joseph.Sessions.Server do
     end
   end
 
+  # A question from the session's agent (`Joseph.Sessions.ask/3`). The look
+  # at the open question, the move to `waiting_input` and the question's
+  # event are one step here, so that no input delivered and no second call
+  # can come between them (issue #226): an answer delivered as
+  # the task starts to wait comes after its question in the log.
+  def handle_call({:ask, question, meta}, _from, state) do
+    from = state.session.status
+    open = Sessions.open_question(state.session)
+
+    cond do
+      open && same_question?(open.payload["question"], question) ->
+        reply({:ok, state.session, open, :open}, state)
+
+      from != "waiting_input" and not Session.transition_allowed?(from, "waiting_input") ->
+        reply({:error, {:invalid_transition, from, "waiting_input"}}, state)
+
+      true ->
+        payload =
+          if open,
+            do: %{question: question, replaces_open_question: true},
+            else: %{question: question}
+
+        {{session, event}, state} =
+          transact(state, fn state ->
+            {session, state} =
+              if from == "waiting_input",
+                do: {state.session, state},
+                else: change_status!(state, "waiting_input", meta)
+
+            {event, state} =
+              insert_event!(state, %{
+                type: "input_requested",
+                sender: meta[:sender],
+                payload: payload
+              })
+
+            {{session, event}, state}
+          end)
+
+        reply({:ok, session, event, :asked}, maybe_deliver(state))
+    end
+  end
+
   def handle_call({:set_status, to, meta}, from, state),
     do: handle_call({:set_status, to, meta, nil}, from, state)
 
@@ -2250,6 +2293,14 @@ defmodule Joseph.Sessions.Server do
         :gone
     end
   end
+
+  # A question asked again counts as the same when only its spacing and
+  # line breaks differ. Rewording makes it a new question, which is passed
+  # on as replacing the open one.
+  defp same_question?(open, question) when is_binary(open) and is_binary(question),
+    do: String.split(open) == String.split(question)
+
+  defp same_question?(open, question), do: open == question
 
   # Whether the session waits for an answer to a question it asked
   # (`request_input`): it asked one after it last went to `running`.

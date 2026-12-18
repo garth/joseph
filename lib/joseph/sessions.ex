@@ -577,6 +577,24 @@ defmodule Joseph.Sessions do
   def append_event(session_id, attrs), do: call(session_id, {:append_event, attrs})
 
   @doc """
+  Records a question from the session's agent (`request_input`) in the
+  session's process, in one step with the look at the question it has
+  open (`open_question/1`), so that neither an input delivered nor a
+  second call can come between them. `meta` takes `:sender`.
+
+    * `{:ok, session, event, :open}`: the same text is the open question,
+      whose event this is, and nothing was written.
+    * `{:ok, session, event, :asked}`: the session went to `waiting_input`
+      and the question's `input_requested` event was written. Its payload
+      has `replaces_open_question: true` when another question was open.
+
+  A session that cannot go to `waiting_input`, as a closed one cannot, is
+  `{:error, {:invalid_transition, from, "waiting_input"}}`.
+  """
+  def ask(session_id, question, meta \\ %{}),
+    do: call(session_id, {:ask, question, meta})
+
+  @doc """
   Runs `fun` in the session's process while the session is open, and
   appends the event it returns, so that the session cannot close between
   what `fun` does and its record in the log. `fun` returns `{:ok, result,

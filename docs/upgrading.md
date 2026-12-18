@@ -6,7 +6,7 @@ The notes are kept as they were written, so an older one can name a page that ha
 
 ## 18 December 2026: a task's question is reported once
 
-- A task that asks the same question again before anyone has answered it no longer sends Joseph a second report, so you see the question once. A different question asked while one is open is passed on as replacing the earlier one. Workers started after the update are also told that a question stays open while they do other work.
+- A task that asks the same question again before anyone has answered it no longer sends Joseph a second report, so you see the question once. If the first report never reached Joseph, as when the conversation was reset in between, the repeat is passed on to the new conversation. A different question asked while one is open is passed on as replacing the earlier one. Workers started after the update are also told that a question stays open while they do other work.
 - Press **Reset conversation** once the server is back, so that Joseph's instructions say what a replacing question means.
 
 ## 17 December 2026: links from the Android app open in the browser

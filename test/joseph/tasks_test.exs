@@ -35,6 +35,17 @@ defmodule Joseph.TasksTest do
         do: payload
   end
 
+  defp wait_for(fun, attempts \\ 500) do
+    case fun.() do
+      empty when empty in [nil, false, []] and attempts > 0 ->
+        Process.sleep(10)
+        wait_for(fun, attempts - 1)
+
+      result ->
+        result
+    end
+  end
+
   describe "start_task/2" do
     test "creates a worker and starts its agent with the brief", %{coordinator: coordinator} do
       Joseph.Harness.Fake.observe()
@@ -266,6 +277,9 @@ defmodule Joseph.TasksTest do
       assert {:ok, %Session{status: "waiting_input"}} =
                Tasks.request_input(task, "Which branch?")
 
+      # Spacing alone does not make it another question.
+      {:ok, _} = Tasks.request_input(task, " Which\n branch? \n")
+
       assert [%{"question" => "Which branch?"}] = questions(task.id)
       assert [%{"question" => "Which branch?"} = only] = question_reports(coordinator.id)
       refute Map.has_key?(only, "replaces_open_question")
@@ -298,6 +312,70 @@ defmodule Joseph.TasksTest do
                  "replaces_open_question" => true
                }
              ] = question_reports(coordinator.id)
+    end
+
+    # Review of #227, finding 1: the wait and its question were two calls,
+    # so a message delivered between them put the question after the
+    # answer in the log, and a later permission prompt made it look open.
+    test "a message delivered as the question is asked ends that question",
+         %{coordinator: coordinator} do
+      task = start_running_task(coordinator)
+
+      # Queued in the middle of the turn, delivered when the task waits.
+      {:ok, _} = Tasks.send_to_task(coordinator, task.id, "Also update the changelog")
+      {:ok, _} = Tasks.request_input(task, "Which branch?")
+      assert Sessions.get_session(task.id).status == "running"
+
+      types =
+        for %{type: type} = event <- Sessions.list_events(task.id),
+            type in ["input_requested", "status_changed"],
+            do: if(type == "status_changed", do: event.payload["to"], else: type)
+
+      assert ["waiting_input", "input_requested", "running"] = Enum.take(types, -3)
+
+      request =
+        Task.async(fn -> Sessions.request_permission(task.id, %{"tool_name" => "Bash"}) end)
+
+      [%{seq: seq}] = wait_for(fn -> Sessions.pending_permissions(task.id) end)
+      assert Sessions.get_session(task.id).status == "waiting_input"
+
+      {:ok, _} = Tasks.request_input(task, "Which branch?")
+      assert [_, second] = question_reports(coordinator.id)
+      assert second == %{"question" => "Which branch?"}
+
+      :ok = Sessions.answer_permission(task.id, seq, :allow)
+      Task.await(request)
+    end
+
+    # Finding 2: a question that reached nobody, because Joseph's
+    # conversation had ended, was never passed on when the task asked again.
+    test "a repeat reaches a conversation that did not have the question",
+         %{coordinator: coordinator} do
+      task = start_running_task(coordinator)
+      {:ok, _} = Sessions.cancel(coordinator.id)
+
+      {:ok, _} = Tasks.request_input(task, "Which branch?")
+      assert question_reports(coordinator.id) == []
+
+      fresh = running_session(%{kind: "coordinator", name: "coordinator"})
+      {:ok, _} = Tasks.request_input(task, "Which branch?")
+      {:ok, _} = Tasks.request_input(task, "Which branch?")
+
+      assert [%{"question" => "Which branch?"}] = questions(task.id)
+      assert [%{"question" => "Which branch?"}] = question_reports(fresh.id)
+    end
+
+    # Finding 3: two calls at once both found no open question.
+    test "the same question asked at once from several calls is reported once",
+         %{coordinator: coordinator} do
+      task = start_running_task(coordinator)
+
+      1..8
+      |> Enum.map(fn _ -> Task.async(fn -> Tasks.request_input(task, "Which branch?") end) end)
+      |> Enum.each(&assert({:ok, _} = Task.await(&1)))
+
+      assert [_] = questions(task.id)
+      assert [_] = question_reports(coordinator.id)
     end
 
     test "complete_task finishes the task and reports the summary once",

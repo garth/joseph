@@ -390,6 +390,35 @@ defmodule Joseph.UnreportedStopTest do
       assert tool.description =~ "only way a question reaches anyone"
     end
 
+    # Issue #226: "end with" read as "make it the last call", so agents
+    # asked their question again after more work in the same turn.
+    test "every harness says a turn calls one of the three, and a question stays open",
+         %{task: task} do
+      alias Joseph.Harness.{ClaudeCode, Codex, Copilot, OpenCode}
+
+      session = Sessions.get_session(task.id)
+      shared = Joseph.Harness.context(session).instructions
+
+      for adapter <- [ClaudeCode, Codex, Copilot, OpenCode] do
+        Code.ensure_loaded!(adapter)
+
+        instructions =
+          if function_exported?(adapter, :worker_instructions, 2),
+            do: adapter.worker_instructions(session, shared),
+            else: shared
+
+        footer = if function_exported?(adapter, :brief, 1), do: adapter.brief("Fix it"), else: ""
+
+        for text <- [instructions, footer] do
+          refute text =~ ~r/turn of yours (must|has to) end with/, inspect(adapter)
+          refute text =~ ~r/end your turn by/i, inspect(adapter)
+        end
+
+        assert instructions =~ ~r/stays\s+open/, inspect(adapter)
+        if footer != "", do: assert(footer =~ ~r/stays\s+open/, inspect(adapter))
+      end
+    end
+
     test "Joseph is told what the reports mean" do
       instructions = Joseph.Coordinator.instructions()
 

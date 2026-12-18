@@ -123,7 +123,7 @@ defmodule Joseph.Harness.OpenCode do
   Nobody reads this terminal: not the user and not Joseph. A reply you write here is seen \
   by nobody. What you find or do reaches someone only through a call to a joseph tool. In \
   this terminal the joseph tools are named joseph_complete_task, joseph_request_input, \
-  joseph_fail_task and joseph_report_progress, and every turn of yours must end with one of \
+  joseph_fail_task and joseph_report_progress, and every turn of yours must call one of \
   the first three.
   """
 
@@ -138,10 +138,10 @@ defmodule Joseph.Harness.OpenCode do
 
   @brief_footer """
   ---
-  From the Joseph server: nobody reads this terminal. End your turn by calling \
+  From the Joseph server: nobody reads this terminal. When the work is done, call \
   joseph_complete_task with the result itself (the answer, figures, findings, links) in \
-  outcome. If you need an answer first, call joseph_request_input; if you cannot finish, call \
-  joseph_fail_task.\
+  outcome. If you need an answer first, call joseph_request_input once: the question stays \
+  open while you do anything else in that turn. If you cannot finish, call joseph_fail_task.\
   """
 
   @impl true

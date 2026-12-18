@@ -644,41 +644,28 @@ defmodule Joseph.Tasks do
 
   A question stays open until something answers it and the task goes
   back to `running` (`Sessions.open_question/1`). Asked again while it is
-  open, the same question writes nothing and sends no second report: an
-  agent that did more work after asking sometimes repeats it before its
-  turn ends (issue #226). A different question asked while one is open
-  is recorded with `replaces_open_question: true`, and the report carries
-  the same mark, so that Joseph can tell the user it replaces the earlier
-  one.
+  open, the same question writes nothing: an agent that did more work
+  after asking sometimes repeats it before its turn ends (issue #226). A
+  different question asked while one is open is recorded with
+  `replaces_open_question: true`, and the report carries the same mark,
+  so that Joseph can tell the user it replaces the earlier one.
+  `Sessions.ask/3` makes the check and the record in one step in the
+  session's process.
+
+  The report has an idempotency key made from the question's event, and
+  a repeat sends it again with that key to whoever is upstream now. The
+  session that has it already takes nothing new, and one that never got
+  it, because the report failed or Joseph's conversation was reset since,
+  gets it then.
   """
   def request_input(%Session{} = caller, question) do
-    open = caller.id |> Sessions.get_session() |> open_question()
-
-    cond do
-      open && open.payload["question"] == question ->
-        {:ok, Sessions.get_session(caller.id)}
-
-      true ->
-        payload =
-          if open,
-            do: %{question: question, replaces_open_question: true},
-            else: %{question: question}
-
-        with {:ok, session} <- Sessions.set_status(caller.id, "waiting_input", meta(caller)),
-             {:ok, _event} <-
-               Sessions.append_event(caller.id, %{
-                 type: "input_requested",
-                 sender: sender(caller),
-                 payload: payload
-               }) do
-          notify_upstream(session, "input_requested", payload, nil)
-          {:ok, session}
-        end
+    with {:ok, session, event, _asked_or_open} <-
+           Sessions.ask(caller.id, question, meta(caller)) do
+      key = "input_requested:#{caller.id}:#{event.seq}"
+      notify_upstream(session, "input_requested", event.payload, key)
+      {:ok, session}
     end
   end
-
-  defp open_question(%Session{} = session), do: Sessions.open_question(session)
-  defp open_question(nil), do: nil
 
   @doc """
   Finishes the calling session with a summary of the same shape for every
