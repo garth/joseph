@@ -8,6 +8,9 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
+    <!-- A buzz when the assistant gesture's dictation starts listening. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+
     <!-- The app's own connection to the server, which a foreground
          service keeps open while the app is closed (ConnectionService). It
          is started again after a restart of the phone, shows a permanent
@@ -34,14 +37,10 @@
         <intent>
             <action android:name="android.media.action.IMAGE_CAPTURE" />
         </intent>
-        <!-- The assistant gesture counts only when part of the system sent
-             it (Assist.trusted): SystemUI on a Pixel, or the home screen.
-             These let the app see whether they are. -->
+        <!-- The assistant gesture counts only when SystemUI, as part of the
+             system, sent it (Assist.trusted). This lets the app see that it
+             is. -->
         <package android:name="com.android.systemui" />
-        <intent>
-            <action android:name="android.intent.action.MAIN" />
-            <category android:name="android.intent.category.HOME" />
-        </intent>
     </queries>
 
     <!-- The app holds a login, so nothing of it is backed up or copied to

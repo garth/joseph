@@ -24,9 +24,14 @@ package io.github.garth.joseph
  * name and start a dictation, over the lock screen too. Only one the
  * system sent counts ([trusted]): Joseph must hold the assistant role, and
  * the app that started the activity (its referrer, with the intent's own
- * referrer extras ignored) must be part of the system, which on a Pixel is
- * SystemUI. Recents starting the app again with the intent it was first
- * given is not a gesture either ([gesture]).
+ * referrer extras ignored) must be SystemUI, installed as part of the
+ * system. Being part of the system is not enough: the shell is too, so
+ * `adb shell am start -a android.intent.action.ASSIST` would count. Recents
+ * starting the app again with the intent it was first given is not a
+ * gesture either ([gesture]).
+ *
+ * The phone buzzes once when the gesture's dictation starts listening
+ * ([buzz]), since nothing else says so over the lock screen.
  *
  * Nothing here needs Android, so it is tested on its own.
  */
@@ -40,11 +45,26 @@ class Assist(private val clock: () -> Long = System::currentTimeMillis) {
     var words: String? = null
         private set
 
+    /** Whether the gesture's buzz is still to come. */
+    private var buzzOwed = false
+
     /** The gesture came. */
     fun requested() {
         since = clock()
         unansweredSince = since
         words = null
+        buzzOwed = true
+    }
+
+    /**
+     * Whether to buzz for the page's `assist-state`: once a gesture, when
+     * its dictation starts listening. Any page of the server's origin can
+     * send the state, so without a gesture nothing buzzes.
+     */
+    fun buzz(state: String): Boolean {
+        if (state != "listening" || !buzzOwed) return false
+        buzzOwed = false
+        return true
     }
 
     /**
@@ -72,7 +92,7 @@ class Assist(private val clock: () -> Long = System::currentTimeMillis) {
     /** What the cover shows for the page's `assist-state`, which also keeps the words for it. */
     fun cover(state: String, text: String?): Cover {
         unansweredSince = null
-        if (state == "sending" && !text.isNullOrBlank()) words = text
+        if ((state == "sending" || state == "unsure") && !text.isNullOrBlank()) words = text
         val cover = coverOf(state)
         if (!cover.words) words = null
         return cover
@@ -95,6 +115,12 @@ class Assist(private val clock: () -> Long = System::currentTimeMillis) {
 
         /** The dictation ran to its longest, and its words were kept unsent. */
         LONG(false, listOf(Button.DONE, Button.UNLOCK)),
+
+        /**
+         * The words were heard faintly, or are a phrase Whisper makes up
+         * from noise, so they were kept unsent for the user to check.
+         */
+        UNSURE(true, listOf(Button.DISCARD, Button.UNLOCK)),
 
         /** Nothing more to show: the app goes back to the lock screen. */
         CLOSE(false, emptyList()),
@@ -121,6 +147,21 @@ class Assist(private val clock: () -> Long = System::currentTimeMillis) {
         /** The intent that means the assistant gesture. */
         const val ACTION = "android.intent.action.ASSIST"
 
+        /** Intent.ACTION_VOICE_COMMAND, which some headsets and older phones send for the assistant. */
+        const val VOICE_COMMAND = "android.intent.action.VOICE_COMMAND"
+
+        /**
+         * The apps that send the gesture. In AOSP, holding the power button
+         * (PhoneWindowManager.launchAssistAction), the assistant's corner
+         * swipe and the navigation bar's long press all go through
+         * StatusBarManagerInternal.startAssist to SystemUI's AssistManager,
+         * whose startAssistActivity starts the assistant's activity itself
+         * (frameworks/base, PhoneWindowManager.java, SearchManagerService.java
+         * and packages/SystemUI/.../assist/AssistManager.java). The Pixel's
+         * log says `from com.android.systemui` for the power button.
+         */
+        val GESTURE_SENDERS = setOf("com.android.systemui")
+
         /** Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY: Recents started the app with its old intent. */
         const val LAUNCHED_FROM_HISTORY = 0x00100000
 
@@ -134,8 +175,16 @@ class Assist(private val clock: () -> Long = System::currentTimeMillis) {
             return rest.substringBefore('/').takeIf { it.isNotEmpty() }
         }
 
-        /** Whether a gesture is the system's: Joseph is the assistant, and a system app sent it. */
-        fun trusted(roleHeld: Boolean, launcherIsSystem: Boolean): Boolean = roleHeld && launcherIsSystem
+        /**
+         * Whether a gesture is the system's: Joseph is the assistant, and
+         * SystemUI sent it, as an app of the system image (a package of that
+         * name installed some other way is not).
+         */
+        fun trusted(roleHeld: Boolean, launcher: String?, launcherIsSystem: Boolean): Boolean =
+            roleHeld && launcher in GESTURE_SENDERS && launcherIsSystem
+
+        /** Whether an intent asks for the assistant, so that the app logs it whether it is taken or not. */
+        fun asksForAssistant(action: String?): Boolean = action == ACTION || action == VOICE_COMMAND
 
         /** The page's `text`, with JSON's null and an empty string as none. */
         fun textOf(message: org.json.JSONObject): String? =
@@ -151,6 +200,7 @@ class Assist(private val clock: () -> Long = System::currentTimeMillis) {
             "error" -> Cover.FAILED
             "login" -> Cover.LOGIN
             "long" -> Cover.LONG
+            "unsure" -> Cover.UNSURE
             // "sent" comes only once the phone is unlocked, and "idle" when
             // the words were thrown away or the dictation was cancelled.
             else -> Cover.CLOSE

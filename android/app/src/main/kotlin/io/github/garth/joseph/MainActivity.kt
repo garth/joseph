@@ -13,9 +13,12 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
 import android.os.PowerManager
+import android.os.VibrationEffect
+import android.os.VibratorManager
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
@@ -484,6 +487,7 @@ class MainActivity : ComponentActivity() {
                 val state = message.optString("state")
                 val text = Assist.textOf(message)
                 if (state == "sent") lockedReading.assistSent()
+                if (assist.buzz(state)) buzz()
                 showCover(assist.cover(state, text), text)
             }
             "unlock" -> {
@@ -996,10 +1000,13 @@ class MainActivity : ComponentActivity() {
     // after its next hello otherwise. Over the lock screen the app shows
     // itself there, covered, and turns the screen on if it is off.
     private fun assistFrom(intent: Intent?) {
-        if (intent == null || !Assist.gesture(intent.action, intent.flags)) return
+        if (intent == null || !Assist.asksForAssistant(intent.action)) return
         val launcher = Assist.launcherOf(launchedBy()?.toString())
         val roleHeld = getSystemService(RoleManager::class.java).isRoleHeld(RoleManager.ROLE_ASSISTANT)
-        val trusted = Assist.trusted(roleHeld, systemApp(launcher))
+        // Every ask is logged, the refused ones too, so that one that came
+        // and was not taken can be seen with adb logcat -s JosephAssist.
+        val trusted = Assist.gesture(intent.action, intent.flags) &&
+            Assist.trusted(roleHeld, launcher, systemApp(launcher))
         Log.i(ASSIST_LOG, "assist ${intent.action} from $launcher, assistant $roleHeld: ${if (trusted) "taken" else "refused"}")
         if (!trusted) return
         assist.requested()
@@ -1114,6 +1121,7 @@ class MainActivity : ComponentActivity() {
                 Assist.Cover.FAILED -> R.string.assist_failed
                 Assist.Cover.LOGIN -> R.string.assist_login
                 Assist.Cover.LONG -> R.string.assist_long
+                Assist.Cover.UNSURE -> R.string.assist_unsure
                 Assist.Cover.CLOSE -> R.string.assist_failed
             }
         )
@@ -1132,7 +1140,8 @@ class MainActivity : ComponentActivity() {
                         when (button) {
                             Assist.Button.STOP -> R.string.assist_stop
                             Assist.Button.UNLOCK -> when (state) {
-                                Assist.Cover.UNLOCK_TO_SEND, Assist.Cover.NOT_SENT -> R.string.assist_unlock_send
+                                Assist.Cover.UNLOCK_TO_SEND, Assist.Cover.NOT_SENT, Assist.Cover.UNSURE ->
+                                    R.string.assist_unlock_send
                                 else -> R.string.assist_unlock
                             }
                             Assist.Button.DISCARD -> R.string.assist_discard
@@ -1183,13 +1192,18 @@ class MainActivity : ComponentActivity() {
     // anywhere on it stops the listening, as a tap on the page's panel does.
     private fun coverView(): View {
         val padding = (24 * resources.displayMetrics.density).toInt()
+        // The theme's text colours are faint on the cover's colour, so the
+        // words have an ink of their own (CoverContrastTest checks it).
         coverTitle = TextView(this).apply {
-            textSize = 24f
+            textSize = 30f
             gravity = Gravity.CENTER
+            setTextColor(getColor(R.color.cover_ink))
+            setTypeface(typeface, Typeface.BOLD)
         }
         coverWords = TextView(this).apply {
-            textSize = 18f
+            textSize = 20f
             gravity = Gravity.CENTER
+            setTextColor(getColor(R.color.cover_ink))
             setPadding(0, padding / 2, 0, padding)
         }
         coverButtons = LinearLayout(this).apply {
@@ -1223,6 +1237,15 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun toast(text: String) = Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+
+    // A short double tick when the gesture's dictation starts listening, so
+    // the user knows to speak without looking. It is a buzz, not a tone,
+    // which the microphone would hear as speech.
+    private fun buzz() {
+        val vibrator = getSystemService(VibratorManager::class.java)?.defaultVibrator ?: return
+        if (!vibrator.hasVibrator()) return
+        vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_DOUBLE_CLICK))
+    }
 
     private companion object {
         const val CAPTURES = "captures"

@@ -90,11 +90,53 @@ class AssistTest {
         assertNull(Assist.launcherOf(null))
         assertNull(Assist.launcherOf("android-app://"))
 
-        assertTrue(Assist.trusted(roleHeld = true, launcherIsSystem = true))
+        assertTrue(Assist.trusted(roleHeld = true, launcher = "com.android.systemui", launcherIsSystem = true))
         // Another app sending the intent to Joseph by name.
-        assertFalse(Assist.trusted(roleHeld = true, launcherIsSystem = false))
+        assertFalse(Assist.trusted(roleHeld = true, launcher = "com.example", launcherIsSystem = false))
         // Joseph is not the assistant: the gesture did not come to it.
-        assertFalse(Assist.trusted(roleHeld = false, launcherIsSystem = true))
+        assertFalse(Assist.trusted(roleHeld = false, launcher = "com.android.systemui", launcherIsSystem = true))
+        assertFalse(Assist.trusted(roleHeld = true, launcher = null, launcherIsSystem = false))
+    }
+
+    @Test
+    fun aSystemAppThatIsNotSystemUiIsRefused() {
+        // `adb shell am start -a android.intent.action.ASSIST` comes from the
+        // shell, which is part of the system image as SystemUI is.
+        assertFalse(Assist.trusted(roleHeld = true, launcher = "com.android.shell", launcherIsSystem = true))
+        assertFalse(Assist.trusted(roleHeld = true, launcher = "android", launcherIsSystem = true))
+        assertFalse(Assist.trusted(roleHeld = true, launcher = "com.google.android.apps.nexuslauncher", launcherIsSystem = true))
+        // A package of another name that is not the system's is refused too.
+        assertFalse(Assist.trusted(roleHeld = true, launcher = "com.android.systemui", launcherIsSystem = false))
+    }
+
+    @Test
+    fun theIntentsThatAskForTheAssistantAreLoggedWhetherTakenOrNot() {
+        assertTrue(Assist.asksForAssistant("android.intent.action.ASSIST"))
+        assertTrue(Assist.asksForAssistant("android.intent.action.VOICE_COMMAND"))
+        assertFalse(Assist.asksForAssistant("android.intent.action.MAIN"))
+        assertFalse(Assist.asksForAssistant("android.intent.action.SEND"))
+        assertFalse(Assist.asksForAssistant(null))
+    }
+
+    @Test
+    fun thePhoneBuzzesOnceWhenTheGesturesListeningBegins() {
+        // Nothing buzzes without a gesture: any page of the server's origin
+        // can send "assist-state".
+        assertFalse(assist.buzz("listening"))
+        assist.requested()
+        assertFalse(assist.buzz("transcribing"))
+        assertTrue(assist.buzz("listening"))
+        assertFalse(assist.buzz("listening"))
+        assist.requested()
+        assertTrue(assist.buzz("listening"))
+    }
+
+    @Test
+    fun wordsThatMayNotBeTheUsersAreShownAndNotSent() {
+        assertEquals(Cover.UNSURE, assist.cover("unsure", "I have a question."))
+        assertEquals("I have a question.", assist.words)
+        assertTrue(Cover.UNSURE.words)
+        assertEquals(listOf(Button.DISCARD, Button.UNLOCK), Cover.UNSURE.buttons)
     }
 
     @Test
