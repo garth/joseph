@@ -657,7 +657,10 @@ defmodule Joseph.MCP.Tools do
         "Ask a question you cannot answer yourself, or ask for a decision. This is the " <>
           "only way a question reaches anyone: one written as plain text at the end of " <>
           "a turn is read by nobody. Put the whole question in it, with what the reader " <>
-          "needs to answer. Your task waits until a reply is queued for it.",
+          "needs to answer. Your task waits until a reply is queued for it. The question " <>
+          "stays open until it is answered, even if you do more work in the same turn " <>
+          "after asking, so do not ask it again: the same question repeated is ignored, " <>
+          "and a different one replaces the open one.",
       inputSchema: %{
         type: "object",
         properties: %{question: @string},

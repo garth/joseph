@@ -147,7 +147,9 @@ defmodule Joseph.Harness.Codex do
   @worker_closing """
   Before a turn of yours ends, check that you called complete_task, request_input or \
   fail_task in it, and if you did not, call one now: a reply left in the terminal is never \
-  seen. In complete_task, put the result itself in outcome, not an account of the work.
+  seen. In complete_task, put the result itself in outcome, not an account of the work. \
+  A question asked with request_input stays open until it is answered, even if \
+  you do more work in the same turn after asking, so do not ask it again.
   """
 
   @brief_footer """

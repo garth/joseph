@@ -131,7 +131,9 @@ defmodule Joseph.Harness.OpenCode do
   Before a turn of yours ends, check that you called joseph_complete_task, \
   joseph_request_input or joseph_fail_task in it, and if you did not, call one now: a reply \
   left in the terminal is never seen. In complete_task, put the result itself in outcome, not \
-  an account of the work.
+  an account of the work. \
+  A question asked with joseph_request_input stays open until it is answered, even if \
+  you do more work in the same turn after asking, so do not ask it again.
   """
 
   @brief_footer """

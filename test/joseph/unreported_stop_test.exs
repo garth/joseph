@@ -384,7 +384,7 @@ defmodule Joseph.UnreportedStopTest do
       instructions = Joseph.Harness.context(Sessions.get_session(task.id)).instructions
 
       assert instructions =~ "Nobody reads your terminal."
-      assert instructions =~ "Every turn of yours has to end with"
+      assert instructions =~ "Every turn of yours has to call"
 
       [tool] = for tool <- Tools.list(task), tool.name == "request_input", do: tool
       assert tool.description =~ "only way a question reaches anyone"

@@ -4,6 +4,11 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 18 December 2026: a task's question is reported once
+
+- A task that asks the same question again before anyone has answered it no longer sends Joseph a second report, so you see the question once. A different question asked while one is open is passed on as replacing the earlier one. Workers started after the update are also told that a question stays open while they do other work.
+- Press **Reset conversation** once the server is back, so that Joseph's instructions say what a replacing question means.
+
 ## 17 December 2026: links from the Android app open in the browser
 
 - In the Android app, a link to a task's files (a page, PDF or video an agent made, under `/files/`) now opens in the phone's browser, as links to other sites already did, and an `intent:` link opens the app it names. The browser needs its own login to Joseph the first time: log in there, then press the link again. Download links still save the file in the app. Build and install the app again to get this.

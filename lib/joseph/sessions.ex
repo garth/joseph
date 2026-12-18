@@ -100,6 +100,36 @@ defmodule Joseph.Sessions do
   def get_session(id), do: Repo.get(Session, id)
 
   @doc """
+  The question the session asked (`request_input`) and is still waiting
+  to have answered: its last `input_requested` event, when the session is
+  `waiting_input` and has not gone back to `running` since. `nil` when
+  there is none, such as for a session that waits only for a permission
+  request.
+  """
+  def open_question(%Session{id: id, status: "waiting_input"}) do
+    asked =
+      Repo.one(
+        from e in Event,
+          where: e.session_id == ^id and e.type == "input_requested",
+          order_by: [desc: e.seq],
+          limit: 1
+      )
+
+    resumed =
+      Repo.one(
+        from e in Event,
+          where:
+            e.session_id == ^id and e.type == "status_changed" and
+              fragment("json_extract(?, '$.to')", e.payload) == "running",
+          select: max(e.seq)
+      )
+
+    if asked && (is_nil(resumed) or asked.seq > resumed), do: asked
+  end
+
+  def open_question(%Session{}), do: nil
+
+  @doc """
   Lists sessions, oldest first. Archived sessions are left out unless
   `include_archived: true` is given.
 

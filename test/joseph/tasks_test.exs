@@ -22,6 +22,19 @@ defmodule Joseph.TasksTest do
 
   defp last_input(session_id), do: session_id |> Sessions.list_inputs() |> List.last()
 
+  # The payloads of the task's input_requested events, oldest first.
+  defp questions(task_id) do
+    for %{type: "input_requested", payload: payload} <- Sessions.list_events(task_id),
+        do: payload
+  end
+
+  # The payloads of the input_requested reports Joseph was sent, oldest first.
+  defp question_reports(coordinator_id) do
+    for input <- Sessions.list_inputs(coordinator_id),
+        %{"type" => "input_requested", "payload" => payload} <- [Jason.decode!(input.body)],
+        do: payload
+  end
+
   describe "start_task/2" do
     test "creates a worker and starts its agent with the brief", %{coordinator: coordinator} do
       Joseph.Harness.Fake.observe()
@@ -238,6 +251,53 @@ defmodule Joseph.TasksTest do
       # The answer is delivered at once, because the task is waiting for it.
       {:ok, _} = Tasks.send_to_task(coordinator, task.id, "main")
       assert Sessions.get_session(task.id).status == "running"
+    end
+
+    test "request_input repeated while the question is open is reported once",
+         %{coordinator: coordinator} do
+      task = start_running_task(coordinator)
+
+      assert {:ok, %Session{status: "waiting_input"}} =
+               Tasks.request_input(task, "Which branch?")
+
+      # The task does more work in the same turn, then asks again.
+      {:ok, _} = Tasks.report_progress(task, "Started the build meanwhile")
+
+      assert {:ok, %Session{status: "waiting_input"}} =
+               Tasks.request_input(task, "Which branch?")
+
+      assert [%{"question" => "Which branch?"}] = questions(task.id)
+      assert [%{"question" => "Which branch?"} = only] = question_reports(coordinator.id)
+      refute Map.has_key?(only, "replaces_open_question")
+
+      # Once answered, the same question is a new one and is reported again.
+      {:ok, _} = Tasks.send_to_task(coordinator, task.id, "main")
+      assert Sessions.get_session(task.id).status == "running"
+
+      assert {:ok, %Session{status: "waiting_input"}} =
+               Tasks.request_input(task, "Which branch?")
+
+      assert length(questions(task.id)) == 2
+      assert [_, second] = question_reports(coordinator.id)
+      assert second == %{"question" => "Which branch?"}
+    end
+
+    test "a different question while one is open replaces it",
+         %{coordinator: coordinator} do
+      task = start_running_task(coordinator)
+
+      {:ok, _} = Tasks.request_input(task, "Which branch?")
+      {:ok, _} = Tasks.request_input(task, "Which branch, and may I force push?")
+
+      assert [_, %{"replaces_open_question" => true}] = questions(task.id)
+
+      assert [
+               %{"question" => "Which branch?"},
+               %{
+                 "question" => "Which branch, and may I force push?",
+                 "replaces_open_question" => true
+               }
+             ] = question_reports(coordinator.id)
     end
 
     test "complete_task finishes the task and reports the summary once",

@@ -2254,27 +2254,7 @@ defmodule Joseph.Sessions.Server do
   # Whether the session waits for an answer to a question it asked
   # (`request_input`): it asked one after it last went to `running`.
   # Closing a permission request, or a restart, must not end that wait.
-  defp question_open?(%{session: %Session{id: id, status: "waiting_input"}}) do
-    asked =
-      Repo.one(
-        from e in Event,
-          where: e.session_id == ^id and e.type == "input_requested",
-          select: max(e.seq)
-      )
-
-    resumed =
-      Repo.one(
-        from e in Event,
-          where:
-            e.session_id == ^id and e.type == "status_changed" and
-              fragment("json_extract(?, '$.to')", e.payload) == "running",
-          select: max(e.seq)
-      )
-
-    is_integer(asked) and (is_nil(resumed) or asked > resumed)
-  end
-
-  defp question_open?(_state), do: false
+  defp question_open?(%{session: session}), do: Sessions.open_question(session) != nil
 
   # Opens again, after a restart, a request for the screen that was open
   # when the server stopped, for the time it had left. Nobody waits for

@@ -641,19 +641,44 @@ defmodule Joseph.Tasks do
   Puts the calling session into `waiting_input` and passes the question
   upstream. Only Joseph contacts the user, so the question goes to
   the session that started the task, or to Joseph if there is none.
+
+  A question stays open until something answers it and the task goes
+  back to `running` (`Sessions.open_question/1`). Asked again while it is
+  open, the same question writes nothing and sends no second report: an
+  agent that did more work after asking sometimes repeats it before its
+  turn ends (issue #226). A different question asked while one is open
+  is recorded with `replaces_open_question: true`, and the report carries
+  the same mark, so that Joseph can tell the user it replaces the earlier
+  one.
   """
   def request_input(%Session{} = caller, question) do
-    with {:ok, session} <- Sessions.set_status(caller.id, "waiting_input", meta(caller)),
-         {:ok, _event} <-
-           Sessions.append_event(caller.id, %{
-             type: "input_requested",
-             sender: sender(caller),
-             payload: %{question: question}
-           }) do
-      notify_upstream(session, "input_requested", %{question: question}, nil)
-      {:ok, session}
+    open = caller.id |> Sessions.get_session() |> open_question()
+
+    cond do
+      open && open.payload["question"] == question ->
+        {:ok, Sessions.get_session(caller.id)}
+
+      true ->
+        payload =
+          if open,
+            do: %{question: question, replaces_open_question: true},
+            else: %{question: question}
+
+        with {:ok, session} <- Sessions.set_status(caller.id, "waiting_input", meta(caller)),
+             {:ok, _event} <-
+               Sessions.append_event(caller.id, %{
+                 type: "input_requested",
+                 sender: sender(caller),
+                 payload: payload
+               }) do
+          notify_upstream(session, "input_requested", payload, nil)
+          {:ok, session}
+        end
     end
   end
+
+  defp open_question(%Session{} = session), do: Sessions.open_question(session)
+  defp open_question(nil), do: nil
 
   @doc """
   Finishes the calling session with a summary of the same shape for every

@@ -714,7 +714,7 @@ defmodule Joseph.Harness do
     usually Joseph.
 
     Nobody reads your terminal. Text you write there reaches nobody, the user included, unless \
-    you also send it through one of the joseph MCP tools. Every turn of yours has to end with \
+    you also send it through one of the joseph MCP tools. Every turn of yours has to call \
     request_input, complete_task or fail_task. A turn that ends with only text, such as a \
     question, a summary or "let me know how to proceed", leaves the task sitting with nobody \
     told. A question dialog or a plan put up for approval in the terminal is answered by \
@@ -734,7 +734,11 @@ defmodule Joseph.Harness do
     while you work: write the note and carry on, as it does not end your task.
     - request_input when you need an answer or a decision you cannot work out yourself. It is \
     the only way to ask: put the whole question in the call, with what the reader needs to \
-    answer it. Then stop and wait; the reply arrives as your next message.
+    answer it. Then stop and wait; the reply arrives as your next message. The question \
+    stays open until it is answered, even if you do more work in the same turn after asking, \
+    such as starting a job or writing a progress note: that turn may end with the question \
+    still open, so do not ask it again. Call request_input again only for a different \
+    question, which replaces the open one.
     - complete_task when the work is done, with the outcome, what changed, any artefacts and \
     anything that needs attention. The outcome is what whoever gave you the task reads, so \
     put the result itself in it: the answer, the figures, the findings and the links the \

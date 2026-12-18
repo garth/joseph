@@ -23,6 +23,7 @@ A test that kills a session process should first wait for it to finish recoverin
 A session whose agent has gone in the middle of a turn fails and tells its parent.
 Input for an agent in the middle of a turn goes in at once where the harness can take it (`interject/2`, state `sent`) and otherwise waits for the end of the turn.
 A task that asked a question (`request_input`) stays `waiting_input` through a restart and through a permission request that closes beside it.
+`Joseph.Sessions.open_question/1` finds that question: the last `input_requested` event, when the session is `waiting_input` and has not gone back to `running` since. The session server uses it for those two cases, and `Joseph.Tasks.request_input/2` uses it to drop a repeat of the open question (no event, no report) and to mark a different one `replaces_open_question` in its event and its report (issue #226).
 A session cannot complete with input its agent may not have read: `complete_task` is refused and the refusal hands the input over.
 One that fails or is cancelled with such input sends an `input_undelivered` report upstream.
 

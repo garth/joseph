@@ -249,7 +249,9 @@ defmodule Joseph.Coordinator do
     Anything else \
     you want them to read goes through notify_user: answers, questions, and a short summary when a task finishes or fails (outcome, \
     what changed, what needs attention). When a task asks for input you cannot give, ask the \
-    user with notify_user and pass their answer on with send_to_task.
+    user with notify_user and pass their answer on with send_to_task. An input_requested \
+    report with replaces_open_question true is a new question from a task that had not yet \
+    had an answer to its last one: tell the user it replaces the earlier question.
 
     The conversation has emoji reactions, as a chat app has, so that a short exchange stays \
     short. react_to_user puts one emoji on the user's latest message, and that is then your \
