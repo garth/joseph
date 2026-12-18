@@ -5,7 +5,6 @@ import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
-import java.net.URISyntaxException
 
 /**
  * Hands a link the page followed to another app, as [Server.destination]
@@ -30,11 +29,7 @@ object Links {
      * page.
      */
     private fun intent(activity: Activity, link: String) {
-        val intent = try {
-            Intent.parseUri(link, Intent.URI_INTENT_SCHEME)
-        } catch (_: URISyntaxException) {
-            return
-        }
+        val intent = parse(link) ?: return
         val fallback = intent.getStringExtra(FALLBACK)
         intent.apply {
             component = null
@@ -51,15 +46,35 @@ object Links {
             } else {
                 none(activity)
             }
-        } catch (_: SecurityException) {
+        } catch (_: RuntimeException) {
+            // A SecurityException, or a FileUriExposedException for a
+            // `file:` address in the link.
             none(activity)
         }
     }
+
+    /**
+     * The intent an `intent:` link names, or null when Android cannot read
+     * it. `Intent.parseUri` throws more than `URISyntaxException`: a typed
+     * extra that is not a number (`i.n=abc`) or a bad `flags=` throws
+     * `NumberFormatException`, and an uncaught one would end the app.
+     */
+    internal fun parse(
+        link: String,
+        parser: (String) -> Intent = { Intent.parseUri(it, Intent.URI_INTENT_SCHEME) },
+    ): Intent? =
+        try {
+            parser(link)
+        } catch (_: Exception) {
+            null
+        }
 
     private fun view(activity: Activity, intent: Intent) {
         try {
             activity.startActivity(intent.addCategory(Intent.CATEGORY_BROWSABLE))
         } catch (_: ActivityNotFoundException) {
+            none(activity)
+        } catch (_: RuntimeException) {
             none(activity)
         }
     }

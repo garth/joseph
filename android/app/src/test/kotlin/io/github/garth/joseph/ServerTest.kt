@@ -86,9 +86,48 @@ class ServerTest {
     }
 
     @Test
+    fun `a task's files are found by the path the server routes, not the path as written`() {
+        // The server decodes each segment and skips empty ones before routing.
+        for (link in listOf(
+            "https://joseph.example/%66iles/1/report.html",
+            "https://joseph.example/%66%69%6C%65%73/1/report.html",
+            "https://joseph.example//files/1/report.html",
+            "https://joseph.example/./files/1/report.html",
+            "https://joseph.example/x/%2e%2e/files/1/report.html",
+            "https://joseph.example/x/.%2E/files/1/report.html",
+            "https://joseph.example/files",
+        )) {
+            assertEquals(link, Destination.OUTSIDE, server.destination(link))
+        }
+        // A slash written as %2F stays inside its segment there.
+        assertEquals(Destination.APP, server.destination("https://joseph.example/%66iles%2F1/report.html"))
+        assertEquals(Destination.APP, server.destination("https://joseph.example/FILES/1/report.html"))
+    }
+
+    @Test
     fun `a task's file asked for as a download stays, for the app to save`() {
         assertEquals(Destination.APP, server.destination("https://joseph.example/files/1/data.zip?download=1"))
         assertEquals(Destination.APP, server.destination("https://joseph.example/files/1/data.zip?a=b&download=1"))
+    }
+
+    @Test
+    fun `a download is any query the server reads a download value from`() {
+        // FilesController makes a download of any `download` parameter,
+        // whatever its value, once Plug has decoded the query.
+        for (query in listOf(
+            "download=%31",
+            "%64ownload=1",
+            "download",
+            "download=",
+            "download=0",
+            "download%5B%5D=1",
+            "a=1&download=1&download=0",
+        )) {
+            assertEquals(query, Destination.APP, server.destination("https://joseph.example/files/1/data.zip?$query"))
+        }
+        for (query in listOf("xdownload=1", "download+=1", "a=1;download=1", "downloads=1", "dl=1")) {
+            assertEquals(query, Destination.OUTSIDE, server.destination("https://joseph.example/files/1/a.html?$query"))
+        }
     }
 
     @Test
