@@ -197,7 +197,7 @@ defmodule Joseph.Harness.Copilot do
   Nobody reads this terminal: not the user and not Joseph. A reply you write here is seen \
   by nobody. What you find or do reaches someone only through a call to a joseph tool. In \
   this terminal the joseph tools are named joseph-complete_task, joseph-request_input, \
-  joseph-fail_task and joseph-report_progress, and every turn of yours must end with one of \
+  joseph-fail_task and joseph-report_progress, and every turn of yours must call one of \
   the first three.
   """
 
@@ -205,15 +205,17 @@ defmodule Joseph.Harness.Copilot do
   Before a turn of yours ends, check that you called joseph-complete_task, \
   joseph-request_input or joseph-fail_task in it, and if you did not, call one now: a reply \
   left in the terminal is never seen. In complete_task, put the result itself in outcome, not \
-  an account of the work.
+  an account of the work. \
+  A question asked with joseph-request_input stays open until it is answered, even if \
+  you do more work in the same turn after asking, so do not ask it again.
   """
 
   @brief_footer """
   ---
-  From the Joseph server: nobody reads this terminal. End your turn by calling \
+  From the Joseph server: nobody reads this terminal. When the work is done, call \
   joseph-complete_task with the result itself (the answer, figures, findings, links) in \
-  outcome. If you need an answer first, call joseph-request_input; if you cannot finish, call \
-  joseph-fail_task.\
+  outcome. If you need an answer first, call joseph-request_input once: the question stays \
+  open while you do anything else in that turn. If you cannot finish, call joseph-fail_task.\
   """
 
   @impl true

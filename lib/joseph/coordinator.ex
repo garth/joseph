@@ -19,6 +19,7 @@ defmodule Joseph.Coordinator do
   alias Joseph.Replies
   alias Joseph.Sessions
   alias Joseph.Sessions.Session
+  alias Joseph.Tasks
 
   require Logger
 
@@ -115,12 +116,31 @@ defmodule Joseph.Coordinator do
       }
       |> Sessions.create_session()
       |> case do
-        {:ok, session} -> Sessions.start(session.id)
+        {:ok, session} ->
+          with {:ok, started} <- Sessions.start(session.id) do
+            report_open_questions(started)
+            {:ok, started}
+          end
+
         # Another caller created one since this one looked: that one is used.
-        {:error, {:coordinator_in_use, _session}} -> ensure_started()
-        {:error, reason} -> {:error, reason}
+        {:error, {:coordinator_in_use, _session}} ->
+          ensure_started()
+
+        {:error, reason} ->
+          {:error, reason}
       end
     end
+  end
+
+  # A new conversation has none of the questions tasks asked the last
+  # one, or asked while there was none: each still open is reported to it
+  # (review of #227). A failure here must not stop the conversation.
+  defp report_open_questions(session) do
+    Tasks.report_open_questions(session)
+  rescue
+    error -> Logger.warning("Open questions not reported: #{Exception.message(error)}")
+  catch
+    :exit, reason -> Logger.warning("Open questions not reported: #{inspect(reason)}")
   end
 
   @doc """
@@ -129,7 +149,9 @@ defmodule Joseph.Coordinator do
   said before in its context, but the old conversation is kept
   (`Joseph.History`): the new one's instructions name it, with when and
   how it ended, and Joseph reads what was said in it with its history
-  tools. Tasks carry on, and report to it.
+  tools. Tasks carry on, and report to it. A task that waits for an
+  answer to a question is reported to it again as it starts
+  (`Joseph.Tasks.report_open_questions/1`).
 
   A session that cannot be ended (`Joseph.Sessions.cancel/2` refuses, as
   it does while the crash budget gives the session up) stops the reset:
@@ -249,7 +271,9 @@ defmodule Joseph.Coordinator do
     Anything else \
     you want them to read goes through notify_user: answers, questions, and a short summary when a task finishes or fails (outcome, \
     what changed, what needs attention). When a task asks for input you cannot give, ask the \
-    user with notify_user and pass their answer on with send_to_task.
+    user with notify_user and pass their answer on with send_to_task. An input_requested \
+    report with replaces_open_question true is a new question from a task that had not yet \
+    had an answer to its last one: tell the user it replaces the earlier question.
 
     The conversation has emoji reactions, as a chat app has, so that a short exchange stays \
     short. react_to_user puts one emoji on the user's latest message, and that is then your \

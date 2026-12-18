@@ -4,6 +4,14 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 18 December 2026: a task's question is reported once
+
+- A task that asks the same question again before anyone has answered it no longer sends Joseph a second report, so you see the question once. If the first report never reached Joseph, as when the conversation was reset in between, the repeat is passed on to the new conversation. A different question asked while one is open is passed on as replacing the earlier one. Workers started after the update are also told that a question stays open while they do other work.
+- Each new conversation of Joseph's is told of every question a task is still waiting to have answered, so a question whose report went nowhere is not lost and the task need not ask again.
+- Press **Reset conversation** once the server is back, so that Joseph's instructions say what a replacing question means. The new conversation is then told of each open question once.
+- One question can reach Joseph twice, once only: a question a task had open when you updated, which the task asks again before you reset the conversation. The report sent before the update had no key to match the new one against.
+- The update changes an index on the inputs table, which the server does when it starts. An idempotency key now belongs to its sender, so a new conversation of Joseph's sending with a key an earlier conversation used sends a new message.
+
 ## 17 December 2026: links from the Android app open in the browser
 
 - In the Android app, a link to a task's files (a page, PDF or video an agent made, under `/files/`) now opens in the phone's browser, as links to other sites already did, and an `intent:` link opens the app it names. The browser needs its own login to Joseph the first time: log in there, then press the link again. Download links still save the file in the app. Build and install the app again to get this.

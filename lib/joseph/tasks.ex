@@ -641,19 +641,115 @@ defmodule Joseph.Tasks do
   Puts the calling session into `waiting_input` and passes the question
   upstream. Only Joseph contacts the user, so the question goes to
   the session that started the task, or to Joseph if there is none.
+
+  A question stays open until something answers it and the task goes
+  back to `running` (`Sessions.open_question/1`). Asked again while it is
+  open, the same question writes nothing: an agent that did more work
+  after asking sometimes repeats it before its turn ends (issue #226). A
+  different question asked while one is open is recorded with
+  `replaces_open_question: true`, and the report carries the same mark,
+  so that Joseph can tell the user it replaces the earlier one.
+  `Sessions.ask/3` makes the check and the record in one step in the
+  session's process.
+
+  The report has an idempotency key made from the question's event, and
+  a repeat sends it again with that key to whoever is upstream now. The
+  session that has it already takes nothing new, and one that never got
+  it, because the report failed or Joseph's conversation was reset since,
+  gets it then. A report that cannot be queued is tried again a few
+  times, upstream looked up afresh each time, and then logged: a new
+  conversation of Joseph's is told of every question still open
+  (`report_open_questions/1`), so the task need not ask again.
+
+  The question and its report are made under a lock of the task's own,
+  so that the reports of two questions asked at once go upstream in the
+  order the questions were recorded: Joseph never has a replaced question
+  after the one that replaced it.
+
+  The call succeeds once the question is recorded, whether or not a
+  report could be queued.
   """
   def request_input(%Session{} = caller, question) do
-    with {:ok, session} <- Sessions.set_status(caller.id, "waiting_input", meta(caller)),
-         {:ok, _event} <-
-           Sessions.append_event(caller.id, %{
-             type: "input_requested",
-             sender: sender(caller),
-             payload: %{question: question}
-           }) do
-      notify_upstream(session, "input_requested", %{question: question}, nil)
-      {:ok, session}
-    end
+    with_question_lock(caller.id, fn ->
+      with {:ok, session, event, _asked_or_open} <-
+             Sessions.ask(caller.id, question, meta(caller)) do
+        report_question(session, event, event.payload)
+        {:ok, session}
+      end
+    end)
   end
+
+  @doc """
+  Tells `coordinator`, a conversation of Joseph's that has just started,
+  of every task that waits for an answer to a question (`request_input`)
+  and reports to it: an `input_requested` report for each, with the key
+  the task's own report had, so that the conversation is told once
+  however the report and a repeat of the question fall. The question was
+  asked before the conversation began, so the report does not say it
+  replaces an earlier one. A task whose upstream is another task still
+  open is left to that task.
+
+  `Joseph.Coordinator` calls it when it creates a conversation. Returns
+  the number of reports queued.
+  """
+  def report_open_questions(%Session{kind: "coordinator", id: coordinator_id}) do
+    [kinds: @task_kinds, status: "waiting_input"]
+    |> Sessions.list_sessions()
+    |> Enum.count(fn task ->
+      with_question_lock(task.id, fn ->
+        with %Session{} = task <- Sessions.get_session(task.id),
+             %{} = event <- Sessions.open_question(task),
+             %Session{id: ^coordinator_id} <- upstream(task) do
+          payload = Map.drop(event.payload, ["replaces_open_question", :replaces_open_question])
+          match?({:ok, _input}, report_question(task, event, payload))
+        else
+          _ -> false
+        end
+      end)
+    end)
+  end
+
+  # The key of the report of the question in `event`, the same whichever
+  # way the report goes.
+  defp question_key(session, event), do: "input_requested:#{session.id}:#{event.seq}"
+
+  @report_tries 3
+
+  defp report_question(session, event, payload, tries \\ @report_tries) do
+    case notify_upstream(session, "input_requested", payload, question_key(session, event)) do
+      {:error, reason} when tries > 1 ->
+        Logger.info(
+          "The question of #{session.id} was not queued, trying again: #{inspect(reason)}"
+        )
+
+        Process.sleep(report_retry_ms())
+        report_question(session, event, payload, tries - 1)
+
+      {:error, reason} = error ->
+        Logger.warning(
+          "The question of #{session.id} was not queued: #{inspect(reason)}. " <>
+            "Joseph's next conversation is told of it."
+        )
+
+        error
+
+      other ->
+        other
+    end
+  catch
+    :exit, reason ->
+      Logger.warning("The question of #{session.id} was not queued: #{inspect(reason)}")
+      {:error, {:exit, reason}}
+  end
+
+  defp report_retry_ms,
+    do: Application.get_env(:joseph, __MODULE__, [])[:report_retry_ms] || 100
+
+  # Serialises the questions of one task and their reports. The lock is a
+  # `:global` one on this node only, taken by the calling process, never
+  # by a session's process, and nothing that holds it takes it again.
+  defp with_question_lock(task_id, fun),
+    do: :global.trans({{__MODULE__, :question, task_id}, self()}, fun, [node()], :infinity)
 
   @doc """
   Finishes the calling session with a summary of the same shape for every

@@ -298,6 +298,49 @@ defmodule Joseph.Sessions.Server do
     end
   end
 
+  # A question from the session's agent (`Joseph.Sessions.ask/3`). The look
+  # at the open question, the move to `waiting_input` and the question's
+  # event are one step here, so that no input delivered and no second call
+  # can come between them (issue #226): an answer delivered as
+  # the task starts to wait comes after its question in the log.
+  def handle_call({:ask, question, meta}, _from, state) do
+    from = state.session.status
+    open = Sessions.open_question(state.session)
+
+    cond do
+      open && same_question?(open.payload["question"], question) ->
+        reply({:ok, state.session, open, :open}, state)
+
+      from != "waiting_input" and not Session.transition_allowed?(from, "waiting_input") ->
+        reply({:error, {:invalid_transition, from, "waiting_input"}}, state)
+
+      true ->
+        payload =
+          if open,
+            do: %{question: question, replaces_open_question: true},
+            else: %{question: question}
+
+        {{session, event}, state} =
+          transact(state, fn state ->
+            {session, state} =
+              if from == "waiting_input",
+                do: {state.session, state},
+                else: change_status!(state, "waiting_input", meta)
+
+            {event, state} =
+              insert_event!(state, %{
+                type: "input_requested",
+                sender: meta[:sender],
+                payload: payload
+              })
+
+            {{session, event}, state}
+          end)
+
+        reply({:ok, session, event, :asked}, maybe_deliver(state))
+    end
+  end
+
   def handle_call({:set_status, to, meta}, from, state),
     do: handle_call({:set_status, to, meta, nil}, from, state)
 
@@ -414,7 +457,13 @@ defmodule Joseph.Sessions.Server do
     session = state.session
     changeset = Input.changeset(session.id, state.next_input_seq, attrs)
     key = Ecto.Changeset.get_field(changeset, :idempotency_key)
-    existing = key && Repo.get_by(Input, session_id: session.id, idempotency_key: key)
+    sender = Ecto.Changeset.get_field(changeset, :sender)
+
+    # A key is the sender's own, so another sender's input with the same
+    # key is not this one (review of #227).
+    existing =
+      key && sender &&
+        Repo.get_by(Input, session_id: session.id, sender: sender, idempotency_key: key)
 
     cond do
       existing ->
@@ -2251,30 +2300,24 @@ defmodule Joseph.Sessions.Server do
     end
   end
 
+  # A question asked again counts as the same when only its spacing and
+  # line breaks differ. Rewording makes it a new question, which is passed
+  # on as replacing the open one. `String.split/1` keeps a non-breaking
+  # space inside a word, so the split is on every Unicode space separator
+  # (`\p{Z}`) and the zero-width ones as well as on `\s`.
+  @spacing ~r/[\s\p{Z}\x{200B}\x{2060}\x{FEFF}]+/u
+
+  defp same_question?(open, question) when is_binary(open) and is_binary(question),
+    do: words(open) == words(question)
+
+  defp same_question?(open, question), do: open == question
+
+  defp words(text), do: String.split(text, @spacing, trim: true)
+
   # Whether the session waits for an answer to a question it asked
   # (`request_input`): it asked one after it last went to `running`.
   # Closing a permission request, or a restart, must not end that wait.
-  defp question_open?(%{session: %Session{id: id, status: "waiting_input"}}) do
-    asked =
-      Repo.one(
-        from e in Event,
-          where: e.session_id == ^id and e.type == "input_requested",
-          select: max(e.seq)
-      )
-
-    resumed =
-      Repo.one(
-        from e in Event,
-          where:
-            e.session_id == ^id and e.type == "status_changed" and
-              fragment("json_extract(?, '$.to')", e.payload) == "running",
-          select: max(e.seq)
-      )
-
-    is_integer(asked) and (is_nil(resumed) or asked > resumed)
-  end
-
-  defp question_open?(_state), do: false
+  defp question_open?(%{session: session}), do: Sessions.open_question(session) != nil
 
   # Opens again, after a restart, a request for the screen that was open
   # when the server stopped, for the time it had left. Nobody waits for

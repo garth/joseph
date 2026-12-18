@@ -100,6 +100,36 @@ defmodule Joseph.Sessions do
   def get_session(id), do: Repo.get(Session, id)
 
   @doc """
+  The question the session asked (`request_input`) and is still waiting
+  to have answered: its last `input_requested` event, when the session is
+  `waiting_input` and has not gone back to `running` since. `nil` when
+  there is none, such as for a session that waits only for a permission
+  request.
+  """
+  def open_question(%Session{id: id, status: "waiting_input"}) do
+    asked =
+      Repo.one(
+        from e in Event,
+          where: e.session_id == ^id and e.type == "input_requested",
+          order_by: [desc: e.seq],
+          limit: 1
+      )
+
+    resumed =
+      Repo.one(
+        from e in Event,
+          where:
+            e.session_id == ^id and e.type == "status_changed" and
+              fragment("json_extract(?, '$.to')", e.payload) == "running",
+          select: max(e.seq)
+      )
+
+    if asked && (is_nil(resumed) or asked.seq > resumed), do: asked
+  end
+
+  def open_question(%Session{}), do: nil
+
+  @doc """
   Lists sessions, oldest first. Archived sessions are left out unless
   `include_archived: true` is given.
 
@@ -547,6 +577,34 @@ defmodule Joseph.Sessions do
   def append_event(session_id, attrs), do: call(session_id, {:append_event, attrs})
 
   @doc """
+  Records a question from the session's agent (`request_input`) in the
+  session's process, in one step with the look at the question it has
+  open (`open_question/1`), so that neither an input delivered nor a
+  second call can come between them. `meta` takes `:sender`.
+
+    * `{:ok, session, event, :open}`: the same text is the open question,
+      whose event this is, and nothing was written.
+    * `{:ok, session, event, :asked}`: the session went to `waiting_input`
+      and the question's `input_requested` event was written. Its payload
+      has `replaces_open_question: true` when another question was open.
+
+  A session that cannot go to `waiting_input`, as a closed one cannot, is
+  `{:error, {:invalid_transition, from, "waiting_input"}}`. A question
+  that is not a string, or a `meta` with no `:sender` string, is
+  `{:error, :invalid_question}` or `{:error, :sender_required}`, and the
+  session's process is not called.
+  """
+  def ask(session_id, question, meta)
+
+  def ask(_session_id, question, _meta) when not is_binary(question),
+    do: {:error, :invalid_question}
+
+  def ask(session_id, question, %{sender: sender} = meta) when is_binary(sender),
+    do: call(session_id, {:ask, question, meta})
+
+  def ask(_session_id, _question, _meta), do: {:error, :sender_required}
+
+  @doc """
   Runs `fun` in the session's process while the session is open, and
   appends the event it returns, so that the session cannot close between
   what `fun` does and its record in the log. `fun` returns `{:ok, result,
@@ -772,6 +830,9 @@ defmodule Joseph.Sessions do
   Queues input for a session. `attrs` takes `:body`, `:sender`, `:device`,
   `:idempotency_key`, `:chain_id` and `:hop`, and `:attachments`, the
   files that go with it (`Joseph.Attachments.Attachment` structs).
+  An idempotency key belongs to its sender: a repeat from the same sender
+  with the same key queues nothing and returns the first input, and
+  another sender's input with that key is not taken for it.
 
   The body the agent is given is the one `Joseph.Attachments.prepare/1`
   makes: the text, with anything in it that imitates a list of attachments
