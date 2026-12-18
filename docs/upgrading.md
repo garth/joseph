@@ -4,6 +4,10 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 17 December 2026: links from the Android app open in the browser
+
+- In the Android app, a link to a task's files (a page, PDF or video an agent made, under `/files/`) now opens in the phone's browser, as links to other sites already did, and an `intent:` link opens the app it names. The browser needs its own login to Joseph the first time: log in there, then press the link again. Download links still save the file in the app. Build and install the app again to get this.
+
 ## 17 December 2026: push-to-talk keys a MacBook has, and pages that reload after an update
 
 - Push-to-talk's default key is now Right Option on a Mac, Right Control on other computers and Volume down in the Android app. F13, which no MacBook has, is still in the list. A key chosen before is kept.

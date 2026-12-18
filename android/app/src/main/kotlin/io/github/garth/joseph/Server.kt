@@ -2,6 +2,7 @@ package io.github.garth.joseph
 
 import java.net.URI
 import java.net.URISyntaxException
+import java.net.URLDecoder
 
 /** Where a link the page asks for is opened. */
 enum class Destination {
@@ -10,6 +11,13 @@ enum class Destination {
 
     /** In whichever other app takes it: the browser, the mail app, the dialler. */
     OUTSIDE,
+
+    /**
+     * An `intent:` link, which names the app that is to take it. It is
+     * handed to the system as a link a browser would hand over, never
+     * loaded in the app.
+     */
+    INTENT,
 
     /** Nowhere. */
     NOWHERE,
@@ -33,8 +41,16 @@ class Server(address: String) {
     /**
      * Only the server's own pages are shown in the app. Any other web
      * page, and links that belong to another app, are handed over, and
-     * what is left (`javascript:`, `file:`, `intent:` and so on) is
+     * what is left (`javascript:`, `file:`, `content:` and so on) is
      * dropped.
+     *
+     * A task's files (`/files/`) are the server's but not the app's
+     * pages: a page, a PDF or a video an agent made opens in the phone's
+     * browser, which shows it with its own controls and needs its own
+     * login to Joseph. A file asked for as a download
+     * (`?download=1`) stays, and [Downloads] saves it with the app's
+     * login. Both are decided on the path and query as the server will
+     * read them, not as the link spells them.
      */
     fun destination(link: String): Destination {
         val target = try {
@@ -43,11 +59,62 @@ class Server(address: String) {
             return Destination.NOWHERE
         }
         return when (target.scheme?.lowercase()) {
-            "http", "https" -> if (originOf(target) == origin) Destination.APP else Destination.OUTSIDE
+            "http", "https" -> when {
+                originOf(target) != origin -> Destination.OUTSIDE
+                taskFile(target) && !download(target) -> Destination.OUTSIDE
+                else -> Destination.APP
+            }
             "mailto", "tel", "sms", "geo" -> Destination.OUTSIDE
+            "intent" -> Destination.INTENT
             else -> Destination.NOWHERE
         }
     }
+
+    /** Whether [link] is on the server, whether or not the app shows it. */
+    fun own(link: String): Boolean =
+        try {
+            originOf(URI(link)) == origin
+        } catch (_: URISyntaxException) {
+            false
+        }
+
+    /**
+     * Whether the server would route [target] to a task's files. The path
+     * is read as Plug reads it: split at each `/`, empty segments dropped,
+     * each segment percent-decoded, so `/%66iles/` and `//files/` count.
+     * The `.` and `..` segments, which the WebView resolves before it
+     * asks, are resolved too, written plainly or encoded.
+     */
+    private fun taskFile(target: URI): Boolean {
+        val segments = ArrayDeque<String>()
+        for (raw in target.rawPath.orEmpty().split('/')) {
+            when (val segment = decode(raw, plusIsSpace = false)) {
+                "", "." -> Unit
+                ".." -> segments.removeLastOrNull()
+                else -> segments.addLast(segment)
+            }
+        }
+        return segments.firstOrNull() == FILES_SEGMENT
+    }
+
+    /**
+     * Whether the query asks for a download as `JosephWeb.FilesController`
+     * reads it: a `download` parameter with any value, after Plug has
+     * decoded the names (`%64ownload`, `download[]` and a repeat all
+     * count, `xdownload` does not).
+     */
+    private fun download(target: URI): Boolean =
+        target.rawQuery.orEmpty().split('&').any { pair ->
+            decode(pair.substringBefore('='), plusIsSpace = true).substringBefore('[') == DOWNLOAD
+        }
+
+    /** Percent-decoding, or the text as it is when an escape is broken. */
+    private fun decode(text: String, plusIsSpace: Boolean): String =
+        try {
+            URLDecoder.decode(if (plusIsSpace) text else text.replace("+", "%2B"), Charsets.UTF_8)
+        } catch (_: IllegalArgumentException) {
+            text
+        }
 
     /**
      * Whether an answer that says something is down (502 to 504) is the
@@ -122,6 +189,12 @@ class Server(address: String) {
 
         /** A session's page: its ID is letters, digits and hyphens. */
         private val SESSION_PAGE = Regex("/sessions/[0-9A-Za-z-]{1,64}")
+
+        /** A task's files area, `/files/`: `JosephWeb.FilesController`. */
+        private const val FILES_SEGMENT = "files"
+
+        /** The query parameter that makes a task's file a download. */
+        private const val DOWNLOAD = "download"
 
         /** No page of the server's begins like this. */
         const val SHARE_PATH = "/.joseph-app/share/"
