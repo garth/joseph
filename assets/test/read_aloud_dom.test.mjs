@@ -117,7 +117,7 @@ const PAGE = `<!doctype html>
     write(target, value) { this.ours = true; target.value = value; target.dispatchEvent(new Event("input", {bubbles: true})); this.ours = false },
   }
   window.hook = hook
-  window.finished = (text, wasEmpty, limited) => { box.value = text; assistFinished(hook, {text, wasEmpty, limited}) }
+  window.finished = (text, wasEmpty, limited, faint) => { box.value = text; assistFinished(hook, {text, wasEmpty, limited, faint}) }
   // The box holds value once the dictation has put text in it.
   window.finishedWith = (value, text, wasEmpty) => { box.value = value; assistFinished(hook, {text, wasEmpty}) }
   window.attached = on => document.getElementById("message-form").toggleAttribute("data-has-attachments", on)
@@ -505,6 +505,28 @@ test("the assistant's send is held back when it should be", {skip}, async t => {
     now = await state()
     assert.equal(now.submits, 0)
     assert.equal(now.box, "Talk nearby")
+  })
+
+  await t.test("words that may not be the user's are shown, and sent only on an unlock for them", async () => {
+    for (const [text, faint] of [["Thank you.", false], ["Book a table", true]]) {
+      await clear()
+      await page.evaluate(([t, f]) => window.finished(t, true, false, f), [text, faint])
+      let now = await state()
+      assert.deepEqual(now.said, [{type: "assist-state", state: "unsure", text}])
+      assert.deepEqual(now.calls, ["hint:Not sent: check that these are your words"])
+      assert.equal(now.countdown, null)
+      await run(4_000)
+      assert.equal((await state()).submits, 0)
+    }
+    // The cover's "Unlock and send".
+    await fromApp({type: "unlocked", was: "locked"})
+    assert.equal((await state()).submits, 1)
+
+    await page.evaluate(() => window.finished("I have a question.", true))
+    await fromApp({type: "assist-discard"})
+    const now = await state()
+    assert.equal(now.box, "")
+    assert.equal(now.submits, 1)
   })
 
   await t.test("the screen going off stops it", async () => {

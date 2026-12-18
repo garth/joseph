@@ -649,7 +649,9 @@ export const Dictation = {
     this.note("listening")
     this.setState("listening")
     this.say("Listening")
-    buzz(15)
+    // The Android app buzzes for the assistant's dictation itself, when it
+    // hears "listening" (assist.js), as a page cannot over the lock screen.
+    if (!(this.assisting && inApp())) buzz(15)
     const showTime = () => {
       const text = clock((performance.now() - this.startedAt) / 1000)
       if (this.time) this.time.textContent = text
@@ -716,7 +718,10 @@ export const Dictation = {
       if (this.pause && this.state === "listening") {
         const heard = this.pause.feed(value, (samples.length / RATE) * 1000)
         if (heard === "pause") this.stop("pause")
-        else if (heard === "nothing") this.cancel("Nothing was heard")
+        else if (heard === "nothing") {
+          this.noteHeard()
+          this.cancel("Nothing was heard")
+        }
         else if (heard === "limit") {
           this.assisting.limited = true
           this.stop("assist_limit")
@@ -759,8 +764,20 @@ export const Dictation = {
     else this.afterJoin.push(fn)
   },
 
+  // What the pause watch heard, for the trace: the speech and how much of
+  // it was clear, in milliseconds, and the room's level and the loudest
+  // frame's, in thousandths. It is how its levels can be checked against
+  // a real phone's.
+  noteHeard() {
+    if (!this.pause) return
+    const {speechMs, clearMs, floor, peak} = this.pause.heard()
+    const milli = level => Math.round(level * 1000)
+    this.note(`heard-s${Math.round(speechMs)}-c${Math.round(clearMs)}-f${milli(floor)}-p${milli(peak)}`)
+  },
+
   stop(why) {
     if (this.state !== "listening") return
+    this.noteHeard()
     this.note(`stop-${why}`)
     this.forgetLift()
     window.clearInterval(this.tick)
@@ -843,11 +860,12 @@ export const Dictation = {
       this.correctionsTimer = window.setTimeout(() => this.corrected(dictation, {}), CORRECTIONS_MS)
     }
     const assisting = this.assisting
+    const faint = this.pause ? this.pause.heard().faint : false
     this.assisting = null
     this.pause = null
     this.abandon()
     this.setState("idle")
-    if (assisting) assistFinished(this, {text, wasEmpty: assisting.wasEmpty, limited: assisting.limited})
+    if (assisting) assistFinished(this, {text, wasEmpty: assisting.wasEmpty, limited: assisting.limited, faint})
   },
 
   corrected(dictation, {text, changes, fallback}) {

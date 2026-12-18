@@ -34,7 +34,7 @@ A key can be held to dictate, as the microphone button can, and letting go stops
 - Pulling down the notification shade while the key is held counts as letting go, as does the page losing the focus in any other way.
 - The key types nothing and the terminal on a session page never sees it. Holding it while a tap's dictation is running takes that dictation over, and letting go stops it. Switching away from the page counts as letting go. Escape still throws a dictation away, and nothing is sent unless you send it.
 
-In the Android app, from version 0.4.0, holding the phone's power button can start a dictation in the conversation, once Joseph is chosen as the phone's digital assistant ([issue #52](https://github.com/garth/joseph/issues/52)). Android does not tell an app when that button is let go, so this dictation ends on a pause of a second and a half after speech, or a tap, and its words are sent when the box was empty. [Joseph as the phone's assistant](android.md#joseph-as-the-phones-assistant) has the details.
+In the Android app, from version 0.4.0, holding the phone's power button can start a dictation in the conversation, once Joseph is chosen as the phone's digital assistant ([issue #52](https://github.com/garth/joseph/issues/52)). Android does not tell an app when that button is let go, so this dictation ends on a pause of a second and a half after speech, or a tap, and its words are sent when the box was empty and they were heard clearly. [Joseph as the phone's assistant](android.md#joseph-as-the-phones-assistant) has the details.
 
 A Flic button in the Android app is planned and will drive dictation the same way; [push-to-talk-plan.md](push-to-talk-plan.md) has the plan.
 
@@ -56,7 +56,7 @@ The model was asked about 13 of the 34. What neither fixes are mishearings that 
 - The audio is kept in memory, in the page and in the channel's process, and is dropped when the text arrives or the dictation ends. Nothing writes it to disk, and the words are never logged.
 - Neither engine logs the words: `whisper-server` logs the length of each recording, and `llama-server`, which runs with `--no-slots` so that no local process can read a request back, logs request numbers and token counts.
 - With the default settings nothing leaves the machine: `whisper-server` and `llama-server` listen on 127.0.0.1 only and are refused any other address by systemd.
-- Joining the channel takes a token that names the device and lasts five minutes, which the page asks its LiveView for when the microphone opens. A revoked device cannot start a dictation, and one revoked while it speaks gets no text.
+- Joining the channel takes a token that names the device and lasts five minutes, which the page asks its LiveView for when the microphone opens, and asks for again if the LiveView reconnects meanwhile. The recording starts while the token is on its way, so the first words are kept. A revoked device cannot start a dictation, and one revoked while it speaks gets no text.
 - A device has one dictation at a time. A dictation is at most two minutes long (`maxSeconds`), and audio that arrives more than ten seconds ahead of real time ends it.
 
 ### Live text

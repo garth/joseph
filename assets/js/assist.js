@@ -19,6 +19,13 @@
 //     the words go at once. If they do not unlock, the words stay in the
 //     box and the app's screen offers to unlock or to throw them away.
 //
+// Nor are words that may not be the user's: Whisper makes words up from
+// noise ("Thank you.", "I have a question."), so words heard with little
+// clear speech (pause.js's heard().faint), or that are only one of the
+// phrases it is known to make up (madeUp), stay in the box unsent, with a
+// hint to check them. Over the lock screen the app shows them and offers
+// to unlock and send them, or to throw them away.
+//
 // A draft already in the box is never sent this way: the words are added
 // to it and the user sends it themselves. The box counts as a draft if it
 // held anything when the dictation started or holds more than its words
@@ -46,6 +53,8 @@
 //                                       heard), "error" (text says what),
 //                                       "long" (the dictation ran to its
 //                                       longest and its words were kept),
+//                                       "unsure" (the words, in text, may
+//                                       not be the user's and were kept),
 //                                       "login" (the page wants a login
 //                                       first), "sent" or "idle"
 //   app -> page   {type: "assist-stop"} the app's screen was tapped: stop
@@ -103,13 +112,60 @@ export function assistStep({joseph, path}) {
 // box held, from start to end, with no files waiting, added to a draft
 // otherwise, and with no words nothing is. `box` is what the box holds
 // now, with the words in it; left out, only `wasEmpty` counts. Words of a
-// dictation that ran to its longest (pause.js) are kept ("long").
-export function afterText({text, wasEmpty, box, attached = false, limited = false}) {
+// dictation that ran to its longest (pause.js) are kept ("long"), and so
+// are words heard faintly or made up ("unsure").
+export function afterText({text, wasEmpty, box, attached = false, limited = false, faint = false}) {
   if (!text || !text.trim()) return "nothing"
   if (limited) return "long"
   if (!wasEmpty || attached) return "draft"
   if (box !== undefined && box.trim() !== text.trim()) return "draft"
+  if (faint || madeUp(text)) return "unsure"
   return "send"
+}
+
+// What Whisper writes from silence or noise, learnt from the subtitles it
+// was trained on, as the words are once case, punctuation and spaces are
+// gone. Only the whole of a dictation counts: "Thank you, that's all" is
+// the user's.
+const MADE_UP = new Set([
+  "",
+  "you",
+  "thank you",
+  "thank you very much",
+  "thank you so much",
+  "thanks",
+  "thanks for watching",
+  "thank you for watching",
+  "thanks for listening",
+  "thank you for listening",
+  "please subscribe",
+  "subscribe",
+  "like and subscribe",
+  "bye",
+  "bye bye",
+  "goodbye",
+  "okay",
+  "ok",
+  "oh",
+  "so",
+  "hmm",
+  "um",
+  "uh",
+  "i have a question",
+  "im sorry",
+  "subtitles by the amaraorg community",
+  "music",
+  "applause",
+  "silence",
+])
+
+export function madeUp(text) {
+  const words = String(text)
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, "")
+    .replace(/\s+/g, " ")
+    .trim()
+  return MADE_UP.has(words)
 }
 
 // Whether files are waiting to be sent with the box's message: the form
@@ -203,9 +259,9 @@ export function report(_hook, state, text) {
 
 // The dictation the gesture started has its final text, which the hook
 // has put in the box.
-export function assistFinished(hook, {text, wasEmpty, limited = false}) {
+export function assistFinished(hook, {text, wasEmpty, limited = false, faint = false}) {
   const box = hook.box()
-  const next = afterText({text, wasEmpty, box: box ? box.value : undefined, attached: attached(box), limited})
+  const next = afterText({text, wasEmpty, box: box ? box.value : undefined, attached: attached(box), limited, faint})
   hook.waiting = null
   if (next === "nothing") return report(hook, "nothing")
   if (next === "long") {
@@ -214,6 +270,13 @@ export function assistFinished(hook, {text, wasEmpty, limited = false}) {
   }
   // What else the box holds is not shown over the lock screen.
   if (next === "draft") return report(hook, "draft")
+  if (next === "unsure") {
+    // Kept as words the user did not unlock for are: the app's screen
+    // shows them and its unlock sends them, and a discard clears them.
+    hook.waiting = "unlock-again"
+    report(hook, "unsure", text)
+    return hook.hint("Not sent: check that these are your words")
+  }
   report(hook, "sending", text)
   hook.waiting = "unlock"
   // In a browser there is no lock screen to ask about.
