@@ -139,8 +139,10 @@ test("the keyboard's repeats are swallowed and change nothing", () => {
   assert.deepEqual(keyEvent({...key, type: "keydown", repeat: true, down: false}), {action: "swallow", down: true})
 })
 
-test("a keyup with no keydown before it is swallowed, not a release", () => {
-  assert.deepEqual(keyEvent({...key, type: "keyup", down: false}), {action: "swallow", down: false})
+test("a keyup with no keydown before it is the page's, not a release", () => {
+  // Its keydown went to the page: something was open over it, or no
+  // message box was there.
+  assert.deepEqual(keyEvent({...key, type: "keyup", down: false}), {action: "pass", down: false})
 })
 
 test("other keys, and every key while push-to-talk is off, pass", () => {

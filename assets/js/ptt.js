@@ -42,6 +42,7 @@
 // assets/test/ptt.test.mjs. The rest listens on the page.
 
 import {onApp, tellApp} from "./android.js"
+import {viewers} from "./viewers.js"
 
 // Where the choice is kept, in this browser.
 export const KEY_SETTING = "joseph:ptt-key"
@@ -181,7 +182,7 @@ export function keyEvent({type, key, repeat = false, chosen, down}) {
     if (repeat || down) return {action: "swallow", down: true}
     return {action: "press", down: true}
   }
-  if (type === "keyup") return down ? {action: "release", down: false} : {action: "swallow", down: false}
+  if (type === "keyup") return down ? {action: "release", down: false} : {action: "pass", down: false}
   return {action: "pass", down}
 }
 
@@ -268,22 +269,38 @@ let installed = false
 // While the settings wait for a key to be pressed, it goes to them.
 let capture = null
 
+// Whether something is open over the page: a modal dialog (a viewer, the
+// confirm dialog), or a layer on the viewers stack (a header overlay, the
+// phone's menu, the topic list). The message boxes are behind it then.
+function covered() {
+  if (viewers.anyOpen()) return true
+  try {
+    return document.querySelector("dialog:modal") !== null
+  } catch (_error) {
+    // A browser that does not know :modal.
+    return document.querySelector("dialog[open]") !== null
+  }
+}
+
 // The box a press goes to: the one with the focus, or else the first one
-// on screen.
+// on screen. None while something is open over the page.
 function target() {
+  if (covered()) return null
   const all = [...hooks].filter(hook => hook.el.isConnected)
   const focused = all.find(hook => {
     const box = hook.box()
     return box && (box === document.activeElement || box.contains(document.activeElement))
   })
-  return focused || all.find(hook => hook.el.getClientRects().length > 0) || all[0] || null
+  return focused || all.find(hook => hook.el.getClientRects().length > 0) || null
 }
 
+// Answers whether a box took the press.
 function press(source) {
   const hook = target()
-  if (!hook) return
+  if (!hook) return false
   holders.set(source, hook)
   hook.holdDown(source)
+  return true
 }
 
 function release(source) {
@@ -311,6 +328,8 @@ function refresh() {
 }
 
 function onKey(event) {
+  // A key event a script made up is not the user's press.
+  if (!event.isTrusted) return
   if (capture && event.type === "keydown") {
     const take = capture
     const name = keyName(event)
@@ -332,11 +351,12 @@ function onKey(event) {
   // for a repeat.
   if (hooks.size === 0 && !down) return
   const {action, down: now} = keyEvent({type: event.type, key: keyName(event), repeat: event.repeat, chosen, down})
+  // A press no box can take (one is open over the page, or none is on
+  // screen) is left to the page.
+  if (action === "pass" || (action === "press" && !press("key"))) return
   down = now
-  if (action === "pass") return
   event.preventDefault()
   event.stopImmediatePropagation()
-  if (action === "press") press("key")
   if (action === "release") release("key")
 }
 

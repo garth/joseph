@@ -51,6 +51,7 @@ const PAGE = `<!doctype html>
 <form><textarea id="message-body"></textarea></form>
 <div id="message-dictation"></div>
 <div id="terminal" tabindex="0"></div>
+<dialog id="modal"><button id="modal-button">OK</button></dialog>
 <section id="push-to-talk">
   <select id="push-to-talk-key" data-ptt-key></select>
   <button type="button" id="push-to-talk-other" data-ptt-other>Use another key</button>
@@ -70,6 +71,7 @@ const PAGE = `<!doctype html>
 
   const {holdMounted, holdDestroyed, PushToTalkSetting} = await import("/js/ptt.js")
   const {watchAndroid} = await import("/js/android.js")
+  window.viewers = (await import("/js/viewers.js")).viewers
   watchAndroid()
   const hook = {
     el: document.getElementById("message-dictation"),
@@ -299,6 +301,60 @@ test("push-to-talk from a key in a browser", {skip}, async t => {
     // The keyup was still ours, though no box was there to hear it.
     assert.deepEqual(now.seen, [])
   })
+
+  await t.test("a modal dialog open over the page lets the key through", async () => {
+    await page.evaluate(() => document.getElementById("modal").showModal())
+    await clear()
+    await keyboard.down("F13")
+    await keyboard.up("F13")
+    const now = await state()
+    assert.deepEqual(now.calls, [])
+    assert.deepEqual(now.seen, ["down:F13", "up:F13"])
+    await page.evaluate(() => document.getElementById("modal").close())
+  })
+
+  await t.test("an overlay or a viewer open over the page lets the key through", async () => {
+    // The header's overlays, the viewers and the phone's menu say on the
+    // viewers stack (viewers.js) when they open.
+    await page.evaluate(() => {
+      window.layer = {close() {}}
+      window.viewers.opened(window.layer)
+    })
+    await page.focus("#message-body")
+    await clear()
+    await keyboard.down("F13")
+    await keyboard.up("F13")
+    assert.deepEqual((await state()).calls, [])
+    await page.evaluate(() => window.viewers.closed(window.layer))
+    await clear()
+    await keyboard.down("F13")
+    await keyboard.up("F13")
+    assert.deepEqual((await state()).calls, ["down:key", "up:key"])
+  })
+
+  await t.test("a key event a script made up is not a press", async () => {
+    await clear()
+    await page.evaluate(() => {
+      for (const type of ["keydown", "keyup"]) {
+        window.dispatchEvent(new KeyboardEvent(type, {key: "F13", code: "F13", bubbles: true}))
+      }
+    })
+    assert.deepEqual((await state()).calls, [])
+  })
+
+  await t.test("a message box out of sight is not dictated into", async () => {
+    await page.evaluate(() => {
+      document.getElementById("message-dictation").hidden = true
+      document.getElementById("message-body").blur()
+    })
+    await clear()
+    await keyboard.down("F13")
+    await keyboard.up("F13")
+    const now = await state()
+    assert.deepEqual(now.calls, [])
+    assert.deepEqual(now.seen, ["down:F13", "up:F13"])
+    await page.evaluate(() => (document.getElementById("message-dictation").hidden = false))
+  })
 })
 
 test("on a Mac the keys are named as a Mac names them, and Right Option is the default", {skip}, async t => {
@@ -398,6 +454,20 @@ test("push-to-talk in the Android app", {skip}, async t => {
     })
     assert.deepEqual((await state()).calls, [])
     await page.selectOption("#push-to-talk-key", "VolumeDown")
+  })
+
+  await t.test("the app's press is not acted on while something is open over the page", async () => {
+    await page.evaluate(() => {
+      window.layer = {close() {}}
+      window.viewers.opened(window.layer)
+    })
+    await clear()
+    await page.evaluate(() => window.fromApp({type: "ptt", down: true, source: "key"}))
+    assert.deepEqual((await state()).calls, [])
+    await page.evaluate(() => {
+      window.fromApp({type: "ptt", down: false, source: "key"})
+      window.viewers.closed(window.layer)
+    })
   })
 
   await t.test("the page losing the focus lets go of a key the app caught", async () => {
