@@ -104,14 +104,23 @@ test("a key only the Android app can catch is used only in the app", () => {
 
 test("only an app from 0.3.0 on catches keys for the page", () => {
   const agent = version => `Mozilla/5.0 (Linux; Android 17; wv) Chrome/140 JosephAndroid/${version}`
-  assert.equal(appCatchesKeys("Mozilla/5.0 (X11; Linux x86_64) Chrome/140"), false)
-  assert.equal(appCatchesKeys(agent("0.1.0")), false)
-  assert.equal(appCatchesKeys(agent("0.2.0")), false)
-  assert.equal(appCatchesKeys(agent("0.2.9")), false)
-  assert.equal(appCatchesKeys(agent("0.3.0")), true)
-  assert.equal(appCatchesKeys(agent("0.10.0")), true)
-  assert.equal(appCatchesKeys(agent("1.0.0")), true)
-  assert.equal(appCatchesKeys(agent("junk")), false)
+  const bridge = {postMessage() {}}
+  assert.equal(appCatchesKeys("Mozilla/5.0 (X11; Linux x86_64) Chrome/140", bridge), false)
+  assert.equal(appCatchesKeys(agent("0.1.0"), bridge), false)
+  assert.equal(appCatchesKeys(agent("0.2.0"), bridge), false)
+  assert.equal(appCatchesKeys(agent("0.2.9"), bridge), false)
+  assert.equal(appCatchesKeys(agent("0.3.0"), bridge), true)
+  assert.equal(appCatchesKeys(agent("0.10.0"), bridge), true)
+  assert.equal(appCatchesKeys(agent("1.0.0"), bridge), true)
+  assert.equal(appCatchesKeys(agent("junk"), bridge), false)
+})
+
+test("an app whose WebView has no bridge to the page catches no keys", () => {
+  // MainActivity sets up window.JosephAndroid only where the WebView
+  // supports WEB_MESSAGE_LISTENER, so a new enough app can still lack it.
+  const agent = "Mozilla/5.0 (Linux; Android 17; wv) Chrome/140 JosephAndroid/0.3.0"
+  assert.equal(appCatchesKeys(agent, undefined), false)
+  assert.equal(appCatchesKeys(agent, null), false)
 })
 
 const key = {key: "F13", chosen: "F13"}

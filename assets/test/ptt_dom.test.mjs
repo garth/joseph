@@ -427,3 +427,13 @@ test("off wins on the page even when it cannot be stored", {skip}, async t => {
   assert.equal(now.chosen, "off")
   assert.match(now.text, /off/)
 })
+
+test("an app with no bridge to the page is offered none of its keys", {skip}, async t => {
+  // The app gives the page window.JosephAndroid only where its WebView
+  // supports WEB_MESSAGE_LISTENER. Without it the app cannot be told
+  // which key to catch, whatever its version.
+  const page = await open(t, "", {agent: APP, init: () => localStorage.setItem("joseph:ptt-key", "VolumeDown")})
+  const now = await page.evaluate(() => window.state())
+  assert.ok(!now.options.includes("VolumeDown"))
+  assert.equal(now.chosen, "off")
+})

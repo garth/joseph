@@ -35,7 +35,8 @@
 // the dictation in the same way (assets/js/android.js lists the messages).
 // Versions of the app before 0.3.0 have the same name in the browser's
 // name for itself but catch nothing, so the app's keys are offered only
-// from 0.3.0 on (appCatchesKeys).
+// from 0.3.0 on, and only when the app gave the page its bridge
+// (appCatchesKeys).
 //
 // The pure parts (chosenKey, keyEvent, holdEdge) are tested in node, in
 // assets/test/ptt.test.mjs. The rest listens on the page.
@@ -105,8 +106,13 @@ export function keysFor({app = false, mac = false} = {}) {
 const APP_KEYS_SINCE = [0, 3, 0]
 
 // Whether the page is shown by an app that catches APP_KEYS, by the
-// version the app adds to the browser's name for itself.
-export function appCatchesKeys(agent = navigator.userAgent) {
+// version the app adds to the browser's name for itself, and by the
+// bridge it gives the page (`bridge`, window.JosephAndroid): the app sets
+// that up only where its WebView supports WEB_MESSAGE_LISTENER
+// (MainActivity.configure), and without it the app cannot be told which
+// key to catch.
+export function appCatchesKeys(agent = navigator.userAgent, bridge = globalThis.window?.JosephAndroid) {
+  if (!bridge) return false
   const found = /\bJosephAndroid\/(\d+)\.(\d+)\.(\d+)\b/.exec(agent)
   if (!found) return false
   const version = found.slice(1).map(Number)
