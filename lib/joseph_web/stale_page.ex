@@ -60,7 +60,8 @@ defmodule JosephWeb.StalePage do
           {:cont, push_event(socket, "joseph:reload", %{version: version})}
 
         :redirect ->
-          {:cont, attach_hook(socket, :stale_page, :handle_params, &redirect_to(&1, &2, &3, version))}
+          {:cont,
+           attach_hook(socket, :stale_page, :handle_params, &redirect_to(&1, &2, &3, version))}
 
         :wait ->
           {:cont, socket}
