@@ -1,9 +1,11 @@
 defmodule JosephWeb.PermissionView do
   @moduledoc """
   What a permission request says, worked out from the tool's name and
-  input so that a person can read it. It is pure: the dialog
+  input so that a person can read it. The dialog
   (`JosephWeb.PermissionComponents`), the task's log and the push
-  notification all take their words from here.
+  notification all take their words from here. All of it is pure but
+  `summary/3`, the notification's line, which masks secrets
+  (`Joseph.Secrets`) because that line leaves the server.
 
   `build/2` gives the tool's display name and a list of rows. A row is one of
 
@@ -29,6 +31,7 @@ defmodule JosephWeb.PermissionView do
   @max_items 10
   @max_diff_lines 400
   @context 2
+  @marker "[redacted]"
 
   @shell_tools ~w(Bash bash shell local_shell exec_command container.exec shell_command)
   @patch_tools ~w(apply_patch ApplyPatch)
@@ -60,25 +63,103 @@ defmodule JosephWeb.PermissionView do
     }
   end
 
-  @doc "One line for a notification: the tool and its main argument."
-  def summary(tool_name, input) do
-    %{tool: tool, rows: rows} = build(tool_name, input)
+  @doc """
+  One line for a notification, which leaves the server and shows on a
+  locked screen: the tool and its main argument, as `{:ok, line}`, or
+  `{:error, reason}` when the input could not be checked for secrets
+  (`Joseph.Secrets.mask/2`'s reasons). Options: `:timeout`, for each scan.
 
-    main =
-      Enum.find_value(rows, fn
-        {kind, _label, value} when kind in [:code, :text, :path, :link] and is_binary(value) ->
-          value |> String.split("\n", trim: true) |> List.first()
+  The line is made here and nowhere else, so that the order holds. The
+  whole input is masked first, as one JSON document
+  (`Joseph.Secrets.mask_data/2`), so that a value under a secret's name
+  goes and a token is seen whole. A field whose name only hints at a
+  secret (`key`, `pin`, `auth` and the like) then loses its value
+  too, which a notification can spare. Only then is the main argument
+  picked, with its label unless it is a command, a file, an address or
+  the like (`@plain_labels`), cut to its first line and 100 characters,
+  never through a `[redacted]`, and masked again as a line.
+  """
+  def summary(tool_name, input, opts \\ []) do
+    with {:ok, masked} <- mask_input(input, opts) do
+      %{tool: tool, rows: rows} = build(tool_name, masked |> normalise() |> hide())
 
-        {:diff, _label, _lines} ->
-          nil
+      main =
+        Enum.find_value(rows, fn
+          {kind, label, value} when kind in [:code, :text, :path, :link] and is_binary(value) ->
+            case value |> String.split("\n", trim: true) |> List.first() do
+              nil -> nil
+              line -> {label, line}
+            end
 
-        _other ->
-          nil
-      end)
+          _other ->
+            nil
+        end)
 
-    case main do
-      nil -> tool
-      line -> "#{tool}: #{String.slice(line, 0, 100)}"
+      case main do
+        nil -> {:ok, tool}
+        {label, line} -> Joseph.Secrets.mask("#{tool}: #{labelled(label, cut(line, 100))}", opts)
+      end
+    end
+  end
+
+  # Labels that say nothing a reader would miss before the value.
+  @plain_labels ~w(Command Cmd File Url Path Query Pattern Message Description Prompt Patch
+                   Input Target) ++ ["File path", "Notebook path"]
+
+  defp labelled(label, line) when label in @plain_labels, do: line
+  defp labelled(label, line), do: "#{label}: #{line}"
+
+  defp mask_input(nil, _opts), do: {:ok, nil}
+  defp mask_input(text, opts) when is_binary(text), do: Joseph.Secrets.mask(text, opts)
+
+  defp mask_input(data, opts) when is_map(data) or is_list(data),
+    do: Joseph.Secrets.mask_data(data, opts)
+
+  defp mask_input(other, _opts), do: {:ok, other}
+
+  # Names whose value a notification leaves out, whatever it holds: more
+  # than the scanner's secret names, since a preview loses little by it.
+  defp hidden_name?(key) do
+    Regex.match?(
+      ~r/pass(?!age)|pwd|secret|token|key|auth(?!or)|credential|cookie|private|signature|jwt|bearer|otp|pin\z|salt\z/i,
+      key
+    )
+  end
+
+  defp hide(%{} = map) do
+    Map.new(map, fn {key, value} ->
+      key = to_string(key)
+
+      if value != nil and hidden_name?(key),
+        do: {key, @marker},
+        else: {key, hide(value)}
+    end)
+  end
+
+  defp hide(list) when is_list(list), do: Enum.map(list, &hide/1)
+
+  # A string that is itself JSON is read as the rows will read it.
+  defp hide(text) when is_binary(text) do
+    case decode(text) do
+      decoded when is_map(decoded) or is_list(decoded) -> hide(decoded)
+      _plain -> text
+    end
+  end
+
+  defp hide(other), do: other
+
+  @doc """
+  `text` cut to `max` characters, with `…` where it was cut. A cut never
+  leaves part of a `[redacted]`, which would read as a value.
+  """
+  def cut(text, max) do
+    if String.length(text) <= max do
+      text
+    else
+      text
+      |> String.slice(0, max - 1)
+      |> String.replace(~r/\[(?:r(?:e(?:d(?:a(?:c(?:t(?:e(?:d)?)?)?)?)?)?)?)?\z/, "")
+      |> Kernel.<>("…")
     end
   end
 

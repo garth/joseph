@@ -186,13 +186,46 @@ defmodule JosephWeb.PermissionViewTest do
 
   describe "text for a log and a notification" do
     test "summary is the tool and its main argument" do
-      assert "Bash: git push" =
+      assert {:ok, "Bash: git push"} =
                PermissionView.summary("Bash", %{"command" => "git push", "timeout" => 5000})
 
-      assert "get_ticket" = PermissionView.summary("mcp__a__get_ticket", %{})
+      assert {:ok, "get_ticket"} = PermissionView.summary("mcp__a__get_ticket", %{})
 
-      assert "WebFetch: https://example.com" =
+      assert {:ok, "WebFetch: https://example.com"} =
                PermissionView.summary("WebFetch", %{"url" => "https://example.com"})
+
+      # Any other field keeps its label.
+      assert {:ok, "get_ticket: Ticket: A-1"} =
+               PermissionView.summary("mcp__a__get_ticket", %{"ticket" => "A-1"})
+    end
+
+    test "summary masks the whole input before it picks a field or cuts it" do
+      # Under a secret's name, and under a name that only hints at one.
+      assert {:ok, "connect: Password: [redacted]"} =
+               PermissionView.summary("mcp__db__connect", %{"password" => "x", "user" => "a"})
+
+      assert {:ok, "put: Key: [redacted]"} =
+               PermissionView.summary("mcp__vault__put", %{key: "Xq9hunter2tR7"})
+
+      assert {:ok, "put: Value › pin: [redacted]"} =
+               PermissionView.summary("mcp__vault__put", %{"value" => ~s({"pin": 1234})})
+
+      # A token across the cut is masked whole first.
+      token = "ghp_R7xK2mQ9vL4pZ8wN3jH6tY1cF5bD0sA2gE7u"
+      command = String.duplicate("a", 90) <> " " <> token
+
+      assert {:ok, "Bash: " <> line} = PermissionView.summary("Bash", %{"command" => command})
+      refute line =~ "ghp_"
+      assert line == String.duplicate("a", 90) <> " …"
+
+      assert {:error, :too_large} =
+               PermissionView.summary("Bash", %{"command" => String.duplicate("x ", 600_000)})
+    end
+
+    test "a cut never leaves part of a marker" do
+      assert PermissionView.cut("short", 10) == "short"
+      assert PermissionView.cut("abcdef [redacted] more", 12) == "abcdef …"
+      assert PermissionView.cut("abcdef [redacted] more", 18) == "abcdef [redacted]…"
     end
 
     test "text has a line for each field" do

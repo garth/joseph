@@ -436,17 +436,20 @@ defmodule Joseph.Push.Notifier do
   defp capitalise(<<first::utf8, rest::binary>>), do: String.upcase(<<first::utf8>>) <> rest
 
   # What the tool is asked to do, in a line: the command, file or address.
-  # Masked and cut like a message, and the plain words when that fails.
+  # The input is masked whole before anything is picked from it or cut
+  # (`JosephWeb.PermissionView.summary/3`), and the plain words go when
+  # that fails.
   defp permission_body(event, tool) do
     name = get(event, "tool_name")
-    summary = JosephWeb.PermissionView.summary(name, get(event, "tool_input"))
     lead = if JosephWeb.PermissionView.build(name, nil).title?, do: "", else: "It wants to use "
 
-    stop = if summary == elem(JosephWeb.PermissionView.names(name), 0), do: ".", else: ""
+    case JosephWeb.PermissionView.summary(name, get(event, "tool_input"), timeout: @mask_timeout) do
+      {:ok, summary} ->
+        stop = if summary == elem(JosephWeb.PermissionView.names(name), 0), do: ".", else: ""
+        JosephWeb.PermissionView.cut(lead <> summary <> stop, @body_chars)
 
-    case Secrets.mask(lead <> summary <> stop, timeout: @mask_timeout) do
-      {:ok, masked} -> String.slice(masked, 0, @body_chars)
-      {:error, _reason} -> "It wants to use #{masked(tool)}."
+      {:error, _reason} ->
+        "It wants to use #{masked(tool)}."
     end
   rescue
     _ -> "It wants to use #{masked(tool)}."

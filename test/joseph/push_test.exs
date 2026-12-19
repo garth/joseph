@@ -557,8 +557,8 @@ defmodule Joseph.PushTest do
 
       assert %{body: "It wants to use Bash: git push"} = Notifier.notification(event)
 
-      mcp = %{event | payload: %{tool_name: "mcp__alba__get_ticket", tool_input: %{key: "A-1"}}}
-      assert %{body: "It wants to use get_ticket: A-1"} = Notifier.notification(mcp)
+      mcp = %{event | payload: %{tool_name: "mcp__alba__get_ticket", tool_input: %{id: "A-1"}}}
+      assert %{body: "It wants to use get_ticket: Id: A-1"} = Notifier.notification(mcp)
 
       secret = %{
         event
@@ -566,6 +566,56 @@ defmodule Joseph.PushTest do
       }
 
       refute Notifier.notification(secret).body =~ "hunter2"
+    end
+
+    test "a permission request's secret never reaches the notification, by its name or its shape" do
+      {:ok, session} = Joseph.Sessions.create_session(%{kind: "worker", name: "builder"})
+
+      request = fn tool_name, input ->
+        %Joseph.Sessions.Event{
+          session_id: session.id,
+          seq: 9,
+          type: "permission_requested",
+          payload: %{"tool_name" => tool_name, "tool_input" => input}
+        }
+        |> Notifier.notification()
+        |> Map.fetch!(:body)
+      end
+
+      # A value under a secret's name: the name says what is withheld.
+      body = request.("mcp__db__connect", %{"password" => "Xq9hunter2tR7", "user" => "admin"})
+      refute body =~ "hunter2"
+      assert body =~ "connect"
+      assert body =~ "Password"
+
+      # A lower-case `key`, which the scanner leaves alone in text.
+      body = request.("mcp__vault__put", %{"key" => "Xq9hunter2tR7"})
+      refute body =~ "hunter2"
+
+      # Nested, and encoded as a string.
+      body = request.("mcp__db__connect", %{"auth" => %{"api_token" => "Xq9hunter2tR7"}})
+      refute body =~ "hunter2"
+      body = request.("mcp__db__connect", Jason.encode!(%{"passphrase" => "Xq9hunter2tR7"}))
+      refute body =~ "hunter2"
+
+      # A token that runs across the 100th character of the command,
+      # where the line used to be cut before it was masked.
+      token = "ghp_R7xK2mQ9vL4pZ8wN3jH6tY1cF5bD0sA2gE7u"
+      command = "echo " <> String.duplicate("a", 85) <> " " <> token <> " | gh auth login"
+      body = request.("Bash", %{"command" => command})
+      refute body =~ "ghp_"
+      refute body =~ "R7xK2m"
+      assert body =~ "It wants to use Bash: echo aaa"
+
+      # A key that is a whole line on its own, longer than the cut.
+      key = "sk-ant-api03-" <> String.duplicate("aB3x", 23) <> "aAA"
+      body = request.("mcp__llm__call", %{"input" => key})
+      refute body =~ "sk-ant"
+      refute body =~ "aB3x"
+
+      # Text that cannot be checked is not sent.
+      big = %{"command" => String.duplicate("password: x ", 100_000)}
+      assert request.("Bash", big) == "It wants to use Bash."
     end
 
     test "other events are not" do

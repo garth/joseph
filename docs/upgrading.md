@@ -4,6 +4,10 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 19 December 2026: permission notifications no longer show credentials
+
+- The notification for a permission request, on the phone and in the browser, could show a password or a token in full: the field's name was dropped and the line was cut before it was checked for secrets. The whole request is now checked first, a field whose name suggests a secret shows as `Password: [redacted]`, and other fields keep their names (`get_ticket: Id: A-1`). A notification sent before the update stays on the phone until it is cleared, and the server keeps its words for the app for up to a day: if a task asked with a credential, clear that notification on the phone. Nothing needs doing on the server.
+
 ## 18 December 2026: a task's question is reported once
 
 - A task that asks the same question again before anyone has answered it no longer sends Joseph a second report, so you see the question once. If the first report never reached Joseph, as when the conversation was reset in between, the repeat is passed on to the new conversation. A different question asked while one is open is passed on as replacing the earlier one. Workers started after the update are also told that a question stays open while they do other work.
