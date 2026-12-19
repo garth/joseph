@@ -75,7 +75,7 @@ defmodule Joseph.Subscriptions.Subscription do
         paused: boolean(data, "paused", false)
       ]
 
-      unknown = for key <- Map.keys(data), to_string(key) not in @keys, do: unknown(key)
+      unknown = for key <- Map.keys(data), key not in @keys, do: unknown(key)
 
       case unknown ++ for({_field, {:error, problem}} <- fields, do: problem) do
         [] ->
@@ -116,8 +116,14 @@ defmodule Joseph.Subscriptions.Subscription do
     end
   end
 
-  defp unknown(key) do
+  # YAML allows a key that is a number, a list or a mapping (`? [a, b]`),
+  # which has no text of its own to name.
+  defp unknown(key) when is_binary(key) do
     "#{key} is not a key a subscription has (the keys are #{Enum.join(@keys, ", ")})"
+  end
+
+  defp unknown(_key) do
+    "every key must be a word (the keys are #{Enum.join(@keys, ", ")})"
   end
 
   defp same_id(data, id) do

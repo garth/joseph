@@ -83,4 +83,12 @@ defmodule Joseph.Subscriptions.SubscriptionTest do
     assert {:error, _} = Subscription.parse("ups", "---\ntopic: [a/b, \"$SYS/x\"]\n---\n")
     assert {:error, _} = Subscription.parse("ups", "---\ntopic: []\naction: notify\n---\n")
   end
+
+  test "a key that is not a word is a problem, not a crash" do
+    text =
+      "---\ntopic: home/storage/alerts/ups\naction: notify\nformat: nut\n? [a, {b: c}]\n: 1\n---\n"
+
+    assert {:error, [problem]} = Subscription.parse("ups", text)
+    assert problem =~ "every key must be a word"
+  end
 end
