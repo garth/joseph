@@ -8,6 +8,7 @@ import {
   APP_KEYS,
   KEYS,
   appCatchesKeys,
+  appPress,
   appSource,
   chosenKey,
   defaultKey,
@@ -191,9 +192,23 @@ test("a release after the dictation ended some other way does nothing", () => {
   assert.deepEqual(holdEdge({edge: "up", source: "key", state: "transcribing", owner: "key"}), {action: "none", owner: null})
 })
 
-test("the app names its sources from a known list", () => {
+test("the app names its sources from a known list, and others are not acted on", () => {
   assert.equal(appSource("flic"), "app-flic")
   assert.equal(appSource("key"), "app-key")
-  assert.equal(appSource("<script>"), "app-other")
-  assert.equal(appSource(undefined), "app-other")
+  assert.equal(appSource("<script>"), null)
+  assert.equal(appSource(undefined), null)
+})
+
+test("an app's press counts only while push-to-talk is on and no key is being chosen", () => {
+  assert.equal(appPress({source: "key", chosen: "VolumeDown", capturing: false}), true)
+  assert.equal(appPress({source: "flic", chosen: "VolumeDown", capturing: false}), true)
+  assert.equal(appPress({source: "flic", chosen: "F13", capturing: false}), true)
+  // The app may send a press of the key it caught before it hears that
+  // the choice moved to a key it does not catch, or to none.
+  assert.equal(appPress({source: "key", chosen: "F13", capturing: false}), false)
+  assert.equal(appPress({source: "key", chosen: null, capturing: false}), false)
+  assert.equal(appPress({source: "flic", chosen: null, capturing: false}), false)
+  assert.equal(appPress({source: "key", chosen: "VolumeDown", capturing: true}), false)
+  assert.equal(appPress({source: "flic", chosen: "VolumeDown", capturing: true}), false)
+  assert.equal(appPress({source: "nonsense", chosen: "VolumeDown", capturing: false}), false)
 })

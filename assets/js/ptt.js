@@ -209,9 +209,19 @@ export function holdEdge({edge, source, state, owner}) {
   return {action: "none", owner: null}
 }
 
-// The sources the app may name in a `ptt` message.
+// The sources the app may name in a `ptt` message. Any other is not
+// acted on (null).
 const APP_SOURCES = new Set(["key", "flic", "headset", "media"])
-export const appSource = source => `app-${APP_SOURCES.has(source) ? source : "other"}`
+export const appSource = source => (APP_SOURCES.has(source) ? `app-${source}` : null)
+
+// Whether a press the app sent counts: only while push-to-talk is on
+// (`chosen`) and the settings are not waiting for a key (`capturing`). A
+// key the app caught ("key") counts only while one of the app's keys is
+// the one chosen, because the app hears a new choice a moment after the
+// page makes it and can send a press of the old key in between. A release
+// always goes through, so that nothing stays held.
+export const appPress = ({source, chosen, capturing}) =>
+  APP_SOURCES.has(source) && !!chosen && !capturing && (source !== "key" || APP_KEYS.includes(chosen))
 
 // The rest is the page's side: one listener for the whole page, whichever
 // message boxes are on it.
@@ -359,8 +369,12 @@ function install() {
   })
   onApp("ptt", message => {
     const source = appSource(message.source)
-    if (message.down === true) press(source)
-    else if (message.down === false) release(source)
+    if (!source) return
+    if (message.down === true) {
+      if (appPress({source: message.source, chosen, capturing: capture !== null})) press(source)
+    } else if (message.down === false) {
+      release(source)
+    }
   })
   chosen = chosenKey(stored(), device())
 }

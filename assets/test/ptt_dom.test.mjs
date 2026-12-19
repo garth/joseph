@@ -359,9 +359,45 @@ test("push-to-talk in the Android app", {skip}, async t => {
       window.fromApp({type: "ptt", down: true, source: "flic"})
       window.fromApp({type: "ptt", down: false, source: "flic"})
       window.fromApp({type: "ptt", down: true, source: "nonsense"})
+      window.fromApp({type: "ptt", down: true})
       window.fromApp({type: "ptt", down: "yes"})
     })
-    assert.deepEqual((await state()).calls, ["down:app-flic", "up:app-flic", "down:app-other"])
+    // A source the page does not know is not acted on.
+    assert.deepEqual((await state()).calls, ["down:app-flic", "up:app-flic"])
+  })
+
+  await t.test("the app's presses wait while the settings wait for a key", async () => {
+    await page.click("#push-to-talk-other")
+    await clear()
+    await page.evaluate(() => {
+      window.fromApp({type: "ptt", down: true, source: "key"})
+      window.fromApp({type: "ptt", down: false, source: "key"})
+      window.fromApp({type: "ptt", down: true, source: "flic"})
+      window.fromApp({type: "ptt", down: false, source: "flic"})
+    })
+    assert.deepEqual((await state()).calls, [])
+    await page.keyboard.press("Escape")
+    assert.match((await state()).text, /Hold Volume down/)
+  })
+
+  await t.test("a key the app caught after the choice moved off it is not acted on", async () => {
+    // The app hears the new choice a moment after the page makes it, and
+    // can send a press of the old key in between.
+    await page.selectOption("#push-to-talk-key", "F13")
+    await clear()
+    await page.evaluate(() => {
+      window.fromApp({type: "ptt", down: true, source: "key"})
+      window.fromApp({type: "ptt", down: false, source: "key"})
+    })
+    assert.deepEqual((await state()).calls, [])
+    await page.selectOption("#push-to-talk-key", "off")
+    await clear()
+    await page.evaluate(() => {
+      window.fromApp({type: "ptt", down: true, source: "key"})
+      window.fromApp({type: "ptt", down: true, source: "flic"})
+    })
+    assert.deepEqual((await state()).calls, [])
+    await page.selectOption("#push-to-talk-key", "VolumeDown")
   })
 
   await t.test("the page losing the focus lets go of a key the app caught", async () => {
