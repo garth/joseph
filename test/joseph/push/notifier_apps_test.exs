@@ -137,6 +137,41 @@ defmodule Joseph.Push.NotifierAppsTest do
     refute body =~ "ghp_"
   end
 
+  test "a permission request is kept for the app with its fields' names and no value", %{
+    phone: phone
+  } do
+    session = session()
+    token = "ghp_R7xK2mQ9vL4pZ8wN3jH6tY1cF5bD0sA2gE7u"
+
+    for input <- [
+          %{"password" => "Xq9hunter2tR7", "user" => "admin"},
+          %{"value" => "Xq9hunter2tR7", "command" => "echo " <> token}
+        ] do
+      {:ok, _event} =
+        Sessions.append_event(session.id, %{
+          type: "permission_requested",
+          payload: %{"tool_name" => "mcp__db__connect", "tool_input" => input}
+        })
+    end
+
+    settled()
+
+    assert [%Notice{payload: first}, %Notice{payload: second}] = rows(phone)
+
+    for stored <- [inspect(first), inspect(second)] do
+      refute stored =~ "hunter2"
+      refute stored =~ "ghp_"
+      refute stored =~ "R7xK2m"
+    end
+
+    assert [%{body: one}, %{body: two}] = Outbox.take(key(phone), [])
+
+    assert Enum.sort([one, two]) == [
+             "It wants to use connect (command, value).",
+             "It wants to use connect (password, user)."
+           ]
+  end
+
   test "a catch-up that is only about requests goes when the last of them is decided", %{
     conn: conn,
     phone: phone
