@@ -320,7 +320,7 @@ versions, run the tests, and open a PR if they pass.
 
 Add, edit or delete a file at any time. The server reads the folder again every five seconds, so there is nothing to restart and nothing to rebuild; schedules are never part of the NixOS configuration. The files may equally arrive through whatever syncs the vault.
 
-A file that cannot be read as a schedule is left out, and the server's log says why, with every problem found in the file (`journalctl -u joseph` on NixOS). The schedules overlay lists such files too, with what is wrong in each. The other schedules are not affected, and the file is taken up again once it is mended. Any other key in the front matter counts as a problem, so a misspelt one is caught. Every `.md` file in the folder is taken for a schedule; files of other kinds, and names that begin with a dot, are ignored.
+A file that cannot be read as a schedule is left out, and the server's log says why, with every problem found in the file (`journalctl -u joseph` on NixOS). The schedules overlay lists such files too, with what is wrong in each. The other schedules are not affected, and the file is taken up again once it is mended. Any other key in the front matter counts as a problem, so a misspelt one is caught. Every `.md` file in the folder is taken for a schedule; files of other kinds, and names that begin with a dot, are ignored. A symbolic or hard link is refused. A file the server has no permission to read keeps working as it was last read, and the overlay lists the problem.
 
 You do not have to write the files yourself. Ask Joseph: "run the dependency check every weekday at 07:30", "remind me at nine tonight to call the vet", "in two hours, look at the build again". Joseph makes the schedule with its `create_schedule` tool and tells you when it will next run. It can also list, pause, resume and delete schedules. The clock in the header (Schedules in the menu on a phone) opens the schedules overlay, which lists them all with when each runs in words, such as "Every Monday at 07:30" or "Every 6 hours", its next and last run, and a button to pause or resume it. One it cannot put in words is shown as the expression. Tap a schedule to see everything in its file: the expression, the workspace and lane, the harness, model and effort, how it reports, what happens to a run that overlaps or is missed, any problem, and the whole brief. From there you can pause, resume or delete it; delete asks first. To change anything else, such as when it runs, its zone or its lane, ask Joseph, or edit the file. `/schedules` opens the overlay, and `/?schedules=1&schedule=<id>` opens one schedule.
 
@@ -382,6 +382,40 @@ Only one session works on a repository's direct lane at a time, so a run can fin
 - By any other session. The delegation policy decides, as for any busy workspace. With the default `when_busy: queue` the brief goes to the session already there as a message, and that session does the work when its turn ends (`joined`). With `reuse: new` or `when_busy: new-session` the run becomes a session of its own that waits and starts when the lane is free (`queued`). With `when_busy: ask` nothing starts (`skipped_busy`), and Joseph is told which task is in the way and asks you what to do.
 
 In each case the run is in the log and in the schedules overlay, and the next run comes at its usual time.
+
+## Notifications from MQTT
+
+A subscription tells your devices when a message arrives on an MQTT topic. So far it can only send a notification, and it reads only the messages NUT's `upsmon` sends about a UPS. The server must be connected to a broker first; see [Connecting to an MQTT broker](setup.md#connecting-to-an-mqtt-broker).
+
+A subscription is a file in the vault's `subscriptions/` folder, such as `subscriptions/ups.md`:
+
+```markdown
+---
+topic: home/storage/alerts/ups
+action: notify
+format: nut
+---
+```
+
+The file name, less `.md`, is the subscription's ID. `topic` is one MQTT filter or a list of them, with `+` and `#` as wildcards, and each must be within the topics the server's configuration allows (`subscriptions.topics`). `rate` limits it to a number of notifications an hour, `12/h` by default. It cannot go above the server's ceiling, `subscriptions.maxRate`, and all the subscriptions together send at most `subscriptions.totalRate` an hour. When a limit is reached, the latest news of each kind waits and is sent when the hour allows, after a restart of the server too, unless by then it says what you were last told. The count of the hour survives a restart. A filter with a wildcard that matches several topics, such as `home/+/alerts/ups` for two UPSes, keeps the news of each topic apart, for up to 16 topics. `paused: true` turns a subscription off. The server reads the folder every five seconds, so a new or changed file takes effect without a restart. A file it cannot use is logged with the reason. Joseph has no tool for subscriptions yet, so write the file yourself, or ask Joseph to have a task write it.
+
+A NUT message such as `onbatt status=OB charge=100 runtime=13800` becomes "UPS on battery" with "About 3 h 50 min left, battery at 100%.", and `online` becomes "UPS back on mains". A low battery, a forced shutdown, the server shutting down, the UPS not answering and a battery that needs replacing each have a notification too. A newer notification about the power replaces the older one on a device.
+
+You are told each change once. The same event again, whether the broker resends it after a reconnect or the server restarts, sends nothing, however long after. NUT repeats some events while they last, such as a battery that needs replacing, and these are told once too, until the state changes. The server keeps what it last told you in its database, and writes each notification there before any device is sent it, so one interrupted by a restart is sent after it. These notifications go to every device whether or not you are using Joseph at the time.
+
+To try it without pulling the plug, publish NUT's messages yourself as a broker user that may write the topic. Put the user and password in an options file, so that the password is not on the command line, where every user can see it in the process list:
+
+```sh
+umask 077
+printf -- '-u %s\n-P %s\n' <user> "$(cat <password file>)" > ~/.config/mqtt-test.conf
+mosquitto_pub -o ~/.config/mqtt-test.conf -h 127.0.0.1 \
+  -t home/storage/alerts/ups -m 'onbatt status=OB charge=100 runtime=13800'
+mosquitto_pub -o ~/.config/mqtt-test.conf -h 127.0.0.1 \
+  -t home/storage/alerts/ups -m 'online status=OL charge=100'
+rm ~/.config/mqtt-test.conf
+```
+
+The first sends "UPS on battery" and the second "UPS back on mains". The same message twice in a row sends nothing the second time.
 
 ## Workspace icons
 

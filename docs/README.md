@@ -43,6 +43,7 @@ Build notes for people and agents changing the code, one file for each area in [
 | [operations.md](architecture/operations.md) | Login, notifications, health and metrics, screenshots, Nix |
 | [widgets.md](architecture/widgets.md) | Widgets |
 | [schedules.md](architecture/schedules.md) | Schedules and time zones |
+| [subscriptions.md](architecture/subscriptions.md) | MQTT subscriptions and the notifications they send |
 | [editor.md](architecture/editor.md) | The editor's proxy and guard |
 | [dictation.md](architecture/dictation.md) | Dictation |
 | [android.md](architecture/android.md) | The Android app and the connection it keeps to the server |
@@ -59,6 +60,7 @@ Records of how a feature was planned, kept as they were written. Each begins wit
 | [history-masking-plan.md](history-masking-plan.md) | Built and merged, with the security review that followed |
 | [push-to-talk-plan.md](push-to-talk-plan.md) | Phase 1 (a key in the page) and the app's bridge built; the Flic Duo planned, waiting for the button |
 | [android-phone-plan.md](android-phone-plan.md) | The connection, notifications, the adb address and "where am I now" are built; the location track is deferred |
+| [subscriptions-plan.md](subscriptions-plan.md) | Proposal of 16 December 2026 for subscriptions: an MQTT topic filter plus an action, so a message can start a task or wake Joseph. Only notifications are built (19 December 2026) |
 | [agent-usage-sources.md](agent-usage-sources.md) | Research of 11 December 2026 into where each harness's usage figures can be read; phase 1 of plan usage is built on it |
 
 ## Elsewhere in the repository

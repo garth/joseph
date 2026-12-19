@@ -239,6 +239,12 @@ let
     RELEASE_COOKIE="$(secret release_cookie)"
     export SECRET_KEY_BASE RELEASE_COOKIE
 
+    # The MQTT broker's password, which systemd hands over as a credential
+    # (services.joseph.subscriptions.mqtt.passwordFile).
+    if [ -n "''${CREDENTIALS_DIRECTORY:-}" ] && [ -e "$CREDENTIALS_DIRECTORY/mqtt-password" ]; then
+      export JOSEPH_MQTT_PASSWORD_FILE="$CREDENTIALS_DIRECTORY/mqtt-password"
+    fi
+
     # Agents get what the user would have in a login shell.
     export PATH="$PATH:$HOME/.nix-profile/bin:/etc/profiles/per-user/$USER/bin:/run/wrappers/bin:/run/current-system/sw/bin"
 
@@ -993,6 +999,88 @@ in
       };
     };
 
+    subscriptions = {
+      topics = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        example = [ "home/storage/alerts/ups" ];
+        description = ''
+          The MQTT topic filters a subscription in the vault's
+          `subscriptions/` folder may listen to. Every filter a
+          subscription names has to be within one of these, `+` and `#`
+          included, or the subscription is not used. With none, no
+          subscription is used (docs/configuration.md).
+        '';
+      };
+
+      maxRate = mkOption {
+        type = types.ints.positive;
+        default = 12;
+        description = ''
+          The most notifications one subscription may send in an hour.
+          A subscription's file can ask for fewer with `rate`, never
+          more, so that a task writing to the vault cannot lift the
+          limit.
+        '';
+      };
+
+      totalRate = mkOption {
+        type = types.ints.positive;
+        default = 30;
+        description = ''
+          The most notifications all subscriptions together may send in
+          an hour, so that many files on one topic cannot flood the
+          devices.
+        '';
+      };
+
+      mqtt = {
+        url = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          example = "unix:///run/mosquitto/joseph.sock";
+          description = ''
+            The MQTT broker, as `unix:///path` for a Unix socket or
+            `mqtt://host:port`. It has to be on this machine (a Unix
+            socket, a loopback address or `localhost`), since the
+            connection is not encrypted. A Unix socket in a folder only
+            the broker can write to is the safer choice: while the broker
+            is down, any local user can listen on a loopback port and be
+            sent the password. When unset, the server does not connect to
+            a broker.
+          '';
+        };
+
+        username = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          example = "joseph";
+          description = "The user the server logs in to the broker as.";
+        };
+
+        passwordFile = mkOption {
+          type = types.nullOr (types.strMatching "/.*");
+          default = null;
+          example = "/run/secrets/mqtt-joseph-password";
+          description = ''
+            The absolute path, as a string, of a file holding that user's
+            password, outside the Nix store, which everyone can read. A
+            path in the store is refused. systemd reads the file and
+            hands the server a copy as a credential.
+          '';
+        };
+
+        clientId = mkOption {
+          type = types.str;
+          default = "joseph";
+          description = ''
+            The client ID the server connects with. Two clients with the
+            same ID push each other off the broker.
+          '';
+        };
+      };
+    };
+
     environment = mkOption {
       type = types.attrsOf types.str;
       default = { };
@@ -1188,6 +1276,70 @@ in
           };
         };
       }
+
+      (mkIf (cfg.subscriptions.topics != [ ] || cfg.subscriptions.mqtt.url != null) {
+        assertions = [
+          {
+            assertion =
+              cfg.subscriptions.mqtt.passwordFile == null
+              || !(lib.hasPrefix builtins.storeDir cfg.subscriptions.mqtt.passwordFile);
+            message = ''
+              services.joseph.subscriptions.mqtt.passwordFile is in the Nix store, where every
+              user can read it. Give the path of a file outside the store, as a string.
+            '';
+          }
+          {
+            # The URL goes into the service's environment and the unit file, which
+            # every user can read, so it must not carry a login. The message does
+            # not repeat it.
+            assertion =
+              cfg.subscriptions.mqtt.url == null || !(lib.hasInfix "@" cfg.subscriptions.mqtt.url);
+            message = ''
+              services.joseph.subscriptions.mqtt.url has a user or password in it ("user:password@").
+              Give the user as mqtt.username and the password as mqtt.passwordFile.
+            '';
+          }
+          {
+            assertion =
+              cfg.subscriptions.mqtt.passwordFile == null || cfg.subscriptions.mqtt.username != null;
+            message = ''
+              services.joseph.subscriptions.mqtt.passwordFile is set without mqtt.username.
+              The broker is sent the password only with a user name.
+            '';
+          }
+          {
+            # The topics are joined with commas into one variable.
+            assertion = lib.all (
+              t: t != "" && builtins.match ".*[, \t\n].*" t == null
+            ) cfg.subscriptions.topics;
+            message = ''
+              services.joseph.subscriptions.topics has an empty filter, or one with a comma or
+              a space in it. Give each filter as one item of the list.
+            '';
+          }
+        ];
+
+        systemd.services.joseph = {
+          environment = {
+            JOSEPH_SUBSCRIPTION_MAX_RATE = toString cfg.subscriptions.maxRate;
+            JOSEPH_SUBSCRIPTION_TOTAL_RATE = toString cfg.subscriptions.totalRate;
+          }
+          // lib.optionalAttrs (cfg.subscriptions.topics != [ ]) {
+            JOSEPH_SUBSCRIPTION_TOPICS = lib.concatStringsSep "," cfg.subscriptions.topics;
+          }
+          // lib.optionalAttrs (cfg.subscriptions.mqtt.url != null) {
+            JOSEPH_MQTT_URL = cfg.subscriptions.mqtt.url;
+            JOSEPH_MQTT_CLIENT_ID = cfg.subscriptions.mqtt.clientId;
+          }
+          // lib.optionalAttrs (cfg.subscriptions.mqtt.username != null) {
+            JOSEPH_MQTT_USERNAME = cfg.subscriptions.mqtt.username;
+          };
+
+          serviceConfig.LoadCredential = lib.optional (
+            cfg.subscriptions.mqtt.passwordFile != null
+          ) "mqtt-password:${cfg.subscriptions.mqtt.passwordFile}";
+        };
+      })
 
       (mkIf cfg.editor.enable {
         systemd.services.joseph.environment = {

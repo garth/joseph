@@ -163,4 +163,93 @@ defmodule Joseph.Schedules.StoreTest do
     assert %{"linked.md" => [problem]} = Store.problems(store)
     assert problem =~ "link"
   end
+
+  # A parser that raises on everything, standing for one that meets YAML
+  # it did not expect.
+  defmodule Raising do
+    def parse(_id, _text), do: raise(ArgumentError, "cannot convert the given list to a string")
+  end
+
+  test "a parser that raises makes a problem of that file alone", %{dir: dir, opts: opts} do
+    put(dir, "odd.md", @good)
+    {store, _log} = with_log(fn -> start(Keyword.put(opts, :parser, Raising)) end)
+
+    assert Store.list(store) == []
+    assert %{"odd.md" => [problem]} = Store.problems(store)
+    assert problem =~ "ArgumentError"
+    refute problem =~ "convert"
+  end
+
+  test "a key that is not a word is a problem, not a crash", %{dir: dir, opts: opts} do
+    put(dir, "nightly.md", @good)
+    put(dir, "odd.md", "---\nevery: 6h\n? [a, {b: c}]\n: 1\n---\nDo it.\n")
+    {store, _log} = with_log(fn -> start(opts) end)
+
+    assert [%{id: "nightly"}] = Store.list(store)
+    assert %{"odd.md" => [problem]} = Store.problems(store)
+    assert problem =~ "every key must be a word"
+  end
+
+  defp unreadable?(path), do: match?({:error, :eacces}, File.read(path))
+
+  test "a file that cannot be read keeps the version read before", %{dir: dir, opts: opts} do
+    path = Path.join(dir, "nightly.md")
+    put(dir, "nightly.md", @good)
+    store = start(opts)
+    version = hd(Store.list(store)).version
+
+    File.chmod!(path, 0o000)
+    on_exit(fn -> File.chmod(path, 0o600) end)
+
+    if unreadable?(path) do
+      {_changes, log} = with_log(fn -> Store.reload(store) end)
+      assert [%{id: "nightly", version: ^version}] = Store.list(store)
+      assert %{"nightly.md" => [problem]} = Store.problems(store)
+      assert problem =~ "cannot"
+      assert log =~ "nightly.md"
+
+      # One that was never read has no version to keep.
+      put(dir, "weekly.md", @good)
+      File.chmod!(Path.join(dir, "weekly.md"), 0o000)
+      with_log(fn -> Store.reload(store) end)
+      assert [%{id: "nightly"}] = Store.list(store)
+
+      File.chmod!(path, 0o600)
+      Store.reload(store)
+      assert [%{id: "nightly"}] = Store.list(store)
+      assert Map.keys(Store.problems(store)) == ["weekly.md"]
+    end
+  end
+
+  test "a folder that cannot be read keeps every schedule", %{dir: dir, opts: opts} do
+    put(dir, "nightly.md", @good)
+    put(dir, "weekly.md", @good)
+    store = start(opts)
+
+    File.chmod!(dir, 0o000)
+    on_exit(fn -> File.chmod(dir, 0o700) end)
+
+    if match?({:error, :eacces}, File.ls(dir)) do
+      {changes, _log} = with_log(fn -> Store.reload(store) end)
+      assert changes.removed == []
+      assert [%{id: "nightly"}, %{id: "weekly"}] = Store.list(store)
+      assert [_] = Map.values(Store.problems(store))
+    end
+
+    File.chmod!(dir, 0o700)
+  end
+
+  test "does not read a hard link or wait on a FIFO", %{dir: dir, opts: opts} do
+    target = Path.join(dir, "target.txt")
+    File.write!(target, @good)
+    File.ln!(target, Path.join(dir, "linked.md"))
+    {_, 0} = System.cmd("mkfifo", [Path.join(dir, "fifo.md")])
+    put(dir, "nightly.md", @good)
+
+    {store, _log} = with_log(fn -> start(opts) end)
+
+    assert [%{id: "nightly"}] = Store.list(store)
+    assert %{"linked.md" => [problem]} = Store.problems(store)
+    assert problem =~ "hard link"
+  end
 end
