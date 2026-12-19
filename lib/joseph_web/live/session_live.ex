@@ -324,6 +324,7 @@ defmodule JosephWeb.SessionLive do
                 upload={@uploads.attachments}
                 notice={@attachment_notice}
                 session={@session.id}
+                data-keep={"joseph:input:#{@session.id}"}
                 aria-describedby="input-help"
                 placeholder="Message the agent: logged, and delivered when it is ready"
               />

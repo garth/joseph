@@ -51,6 +51,7 @@ import {TaskMotion} from "./task_motion"
 import {ReplyLine, followReply} from "./reply"
 import {checkOrigin} from "./origin_check"
 import {installConfirmDialog} from "./confirm_dialog"
+import {onReload, takeReloaded} from "./stale_page"
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 // An old link to one schedule (/schedules#schedule-<id>) opens it in the
@@ -58,11 +59,18 @@ const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute
 // made, because it reads the address then.
 const scheduleAddress = scheduleLink(window.location.href)
 if (scheduleAddress) window.history.replaceState(window.history.state, "", scheduleAddress)
+// A page JosephWeb.StalePage reloaded after an update says so in its
+// address. The mark goes back to the server as a connect param, so that the
+// page is not reloaded again if it still has the old files.
+const {reloaded, address: unmarked} = takeReloaded(window.location.href)
+if (unmarked) window.history.replaceState(window.history.state, "", unmarked)
+// The server says when this page's files are out of date.
+window.addEventListener("phx:joseph:reload", onReload(reloaded))
 
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   // A function, so that the time zone is read again at each connection.
-  params: () => ({_csrf_token: csrfToken, time_zone: timeZone()}),
+  params: () => ({_csrf_token: csrfToken, time_zone: timeZone(), reloaded}),
   hooks: {...colocatedHooks, AppMenu, ScrollBottom, ScrollTarget, Composer, ImageViewer, MarkdownViewer, LocalTime, Elapsed, NoteAge, Visibility, Notifications, PushClaim, Phone, Activity, TaskSearch, Attach, GlassRefract, Underlay, Dictation, PushToTalkSetting, UsagePanel, TopicPicker, WidgetsArrange, WidgetsPanel, OverlayPanel, OverlayBack, WidgetTabs, WidgetTime, TaskMotion, ReplyLine, Terminal: TerminalHook},
 })
 

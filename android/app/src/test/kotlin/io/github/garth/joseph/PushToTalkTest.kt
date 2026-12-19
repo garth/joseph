@@ -102,12 +102,34 @@ class PushToTalkTest {
     }
 
     @Test
+    fun `a press of the key names it, so the page can tell an old key's press`() {
+        // Review of #229, finding 8: a press of Volume down that reached
+        // the page after it chose Volume up started a dictation.
+        val ptt = PushToTalk()
+        ptt.choose("VolumeDown")
+        assertEquals("VolumeDown", ptt.keyName)
+        assertEquals(
+            mapOf("type" to "ptt", "down" to true, "source" to "key", "key" to "VolumeDown"),
+            ptt.message(PushToTalk.KEY_SOURCE, true),
+        )
+        assertEquals(mapOf("type" to "ptt", "down" to false, "source" to "key"), ptt.message(PushToTalk.KEY_SOURCE, false))
+        // Other sources name no key.
+        assertEquals(mapOf("type" to "ptt", "down" to true, "source" to "flic"), ptt.message("flic", true))
+        ptt.choose("VolumeUp")
+        assertEquals("VolumeUp", ptt.message(PushToTalk.KEY_SOURCE, true)["key"])
+        ptt.choose("F13")
+        assertNull(ptt.keyName)
+        assertNull(ptt.message(PushToTalk.KEY_SOURCE, true)["key"])
+    }
+
+    @Test
     fun `a new page has chosen nothing and holds nothing`() {
         val ptt = PushToTalk()
         ptt.choose("HeadsetHook")
         ptt.press("flic", true)
         ptt.reset()
         assertNull(ptt.keyCode)
+        assertNull(ptt.keyName)
         assertEquals(listOf<String>(), ptt.releaseAll())
     }
 
