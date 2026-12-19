@@ -382,6 +382,15 @@ function refresh() {
   tellAppKey()
 }
 
+// The KeyboardEvent flag that push-to-talk's own key sets on every other
+// key while it is held ("ctrlKey" for Right Control), or null. The message
+// box reads it, so that Enter pressed while dictating with Right Control
+// is not Ctrl+Enter, which sends.
+const FLAGS = {ControlRight: "ctrlKey", AltRight: "altKey", MetaRight: "metaKey"}
+export function heldFlag() {
+  return hold === "held" ? FLAGS[chosen] || null : null
+}
+
 // Acts on what keyEvent answered for anything but a key event (those are
 // onKey's), and answers it.
 function step(type) {

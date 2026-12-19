@@ -4,6 +4,7 @@ import {withAsk} from "./widget_arrange"
 import {viewers} from "./viewers"
 import {ListMotion} from "./list_motion.js"
 import {reveal} from "./reply.js"
+import {heldFlag} from "./ptt.js"
 
 // Keeps a scrolling list at its end as items arrive, unless the reader
 // has scrolled back to look at something. It also stays at its end when
@@ -563,6 +564,14 @@ export const Visibility = {
 // joseph:take-draft event, sent by the list) only into an empty box.
 const touch = window.matchMedia("(pointer: coarse)")
 
+// Types a new line at the caret, as Shift+Enter would, so that it can be
+// undone and the box hears an input event.
+function newLine(box) {
+  if (document.execCommand("insertText", false, "\n")) return
+  box.setRangeText("\n", box.selectionStart, box.selectionEnd, "end")
+  box.dispatchEvent(new Event("input", {bubbles: true}))
+}
+
 // Ctrl+S, or Cmd+S on a Mac, and nothing else held.
 const isStashChord = event =>
   (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "s"
@@ -580,8 +589,21 @@ export const Composer = {
       }
       // Enter that ends an input method's composition is not a send.
       if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return
-      const chord = event.ctrlKey || event.metaKey
-      if (!chord && (event.shiftKey || event.altKey || touch.matches)) return
+      // A modifier held for push-to-talk (assets/js/ptt.js) is not part of
+      // the chord: Shift+Enter while dictating with Right Control held is a
+      // new line, not Ctrl+Enter.
+      const ptt = heldFlag()
+      const has = flag => event[flag] && flag !== ptt
+      const chord = has("ctrlKey") || has("metaKey")
+      if (!chord && (event.shiftKey || has("altKey") || touch.matches)) {
+        // The browser types no new line while Control, Alt or Command is
+        // down, so it is typed here.
+        if (ptt && event[ptt]) {
+          event.preventDefault()
+          newLine(this.el)
+        }
+        return
+      }
       event.preventDefault()
       form.requestSubmit()
     })

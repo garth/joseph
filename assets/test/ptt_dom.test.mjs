@@ -48,7 +48,7 @@ const ORIGIN = "http://joseph.test"
 // JosephWeb.SettingsComponent draws it.
 const PAGE = `<!doctype html>
 <html><head></head><body>
-<form><textarea id="message-body"></textarea></form>
+<form id="message-form"><textarea id="message-body"></textarea></form>
 <div id="message-dictation"></div>
 <div id="terminal" tabindex="0"></div>
 <dialog id="modal"><button id="modal-button">OK</button></dialog>
@@ -83,6 +83,20 @@ const PAGE = `<!doctype html>
   window.unmount = () => holdDestroyed(hook)
   window.fromApp = message => window.JosephAndroid.onmessage({data: JSON.stringify(message)})
   window.mount()
+  // The message box's own hook, when a test asks for it: it sends on
+  // Ctrl+Enter.
+  if (location.search.includes("composer")) {
+    const {Composer} = await import("/js/hooks.js")
+    const composer = Object.create(Composer)
+    composer.el = document.getElementById("message-body")
+    composer.handleEvent = () => {}
+    composer.pushEvent = () => {}
+    composer.mounted()
+    document.getElementById("message-form").addEventListener("submit", e => {
+      e.preventDefault()
+      seen.push("submit")
+    })
+  }
   const setting = Object.create(PushToTalkSetting)
   setting.el = document.getElementById("push-to-talk")
   setting.mounted()
@@ -120,8 +134,9 @@ async function open(t, query = "", {mac = false, agent, init, arg, key} = {}) {
     const {pathname} = new URL(route.request().url())
     if (pathname === "/") return route.fulfill({contentType: "text/html", body: PAGE})
     if (pathname.startsWith("/js/")) {
-      const file = join(js, pathname.slice(4))
-      if (existsSync(file)) return route.fulfill({contentType: "text/javascript", body: readFileSync(file, "utf8")})
+      // hooks.js names some of its imports without .js.
+      const file = [join(js, pathname.slice(4)), join(js, pathname.slice(4) + ".js")].find(existsSync)
+      if (file) return route.fulfill({contentType: "text/javascript", body: readFileSync(file, "utf8")})
     }
     return route.fulfill({status: 404, body: ""})
   })
@@ -141,9 +156,11 @@ const KEY = {
   ControlLeft: {key: "Control", windowsVirtualKeyCode: 17, location: 1},
   AltRight: {key: "Alt", windowsVirtualKeyCode: 18, location: 2},
   KeyC: {key: "c", windowsVirtualKeyCode: 67},
+  Enter: {key: "Enter", windowsVirtualKeyCode: 13},
 }
 // The DevTools protocol's bits for the modifiers held with a key.
 const CTRL = 2
+const SHIFT = 8
 async function keys(page) {
   const cdp = await page.context().newCDPSession(page)
   const send = (type, code, autoRepeat = false, modifiers = 0) =>
@@ -603,4 +620,33 @@ test("an app with no bridge to the page is offered none of its keys", {skip}, as
   const now = await page.evaluate(() => window.state())
   assert.ok(!now.options.includes("VolumeDown"))
   assert.equal(now.chosen, "off")
+})
+
+test("Shift+Enter while Right Control is held for push-to-talk is a new line, not a send", {skip}, async t => {
+  const page = await open(t, "?composer", {key: "ControlRight"})
+  const state = () => page.evaluate(() => window.state())
+  const keyboard = await keys(page)
+  await page.focus("#message-body")
+  await page.keyboard.type("hello")
+  await page.evaluate(() => window.clear())
+  await keyboard.down("ControlRight")
+  await page.waitForTimeout(HELD)
+  // Enter carries ctrlKey while Right Control is down.
+  await keyboard.down("Enter", false, CTRL | SHIFT)
+  await keyboard.up("Enter", CTRL | SHIFT)
+  await keyboard.up("ControlRight")
+  let now = await state()
+  assert.deepEqual(now.calls, ["down:key", "up:key"])
+  assert.ok(!now.seen.includes("submit"), JSON.stringify(now.seen))
+  assert.equal(now.box, "hello\n")
+
+  // Right Control pressed with Enter at once is Ctrl+Enter, and sends.
+  await page.evaluate(() => window.clear())
+  await keyboard.down("ControlRight")
+  await keyboard.down("Enter", false, CTRL)
+  await keyboard.up("Enter", CTRL)
+  await keyboard.up("ControlRight")
+  now = await state()
+  assert.deepEqual(now.calls, [])
+  assert.ok(now.seen.includes("submit"), JSON.stringify(now.seen))
 })
