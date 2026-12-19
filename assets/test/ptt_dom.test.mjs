@@ -101,12 +101,16 @@ const PAGE = `<!doctype html>
 </script>
 </body></html>`
 
-async function open(t, query = "", {mac = false} = {}) {
+// `agent` is the browser's name for itself, `init` a script run before
+// the page's own, with `arg`.
+async function open(t, query = "", {mac = false, agent, init, arg} = {}) {
   const {chromium} = await import(pathToFileURL(driver).href)
   const browser = await chromium.launch({executablePath: chrome})
   t.after(() => browser.close())
-  const page = await browser.newPage()
+  const context = await browser.newContext(agent ? {userAgent: agent} : {})
+  const page = await context.newPage()
   if (mac) await page.addInitScript(() => Object.defineProperty(Navigator.prototype, "platform", {get: () => "MacIntel"}))
+  if (init) await page.addInitScript(init, arg)
   page.setDefaultTimeout(5_000)
   await page.route(`${ORIGIN}/**`, route => {
     const {pathname} = new URL(route.request().url())
@@ -317,25 +321,11 @@ test("on a Mac the keys are named as a Mac names them, and Right Option is the d
   assert.deepEqual((await state()).seen, [])
 })
 
+const APP = "Mozilla/5.0 (Linux; Android 17; wv) Chrome/140 JosephAndroid/0.3.0"
+
 test("push-to-talk in the Android app", {skip}, async t => {
   // The app adds JosephAndroid/<version> to the browser's name.
-  const {chromium} = await import(pathToFileURL(driver).href)
-  const browser = await chromium.launch({executablePath: chrome})
-  t.after(() => browser.close())
-  const context = await browser.newContext({userAgent: "Mozilla/5.0 (Linux; Android 17; wv) Chrome/140 JosephAndroid/0.3.0"})
-  const page = await context.newPage()
-  page.setDefaultTimeout(5_000)
-  await page.route(`${ORIGIN}/**`, route => {
-    const {pathname} = new URL(route.request().url())
-    if (pathname === "/") return route.fulfill({contentType: "text/html", body: PAGE})
-    const file = join(js, pathname.slice(4))
-    if (pathname.startsWith("/js/") && existsSync(file)) {
-      return route.fulfill({contentType: "text/javascript", body: readFileSync(file, "utf8")})
-    }
-    return route.fulfill({status: 404, body: ""})
-  })
-  await page.goto(`${ORIGIN}/?app`)
-  await page.waitForFunction(() => window.ready)
+  const page = await open(t, "?app", {agent: APP})
   const state = () => page.evaluate(() => window.state())
   const clear = () => page.evaluate(() => window.clear())
 
@@ -402,28 +392,38 @@ test("push-to-talk in the Android app", {skip}, async t => {
 
 test("an app too old to catch keys is offered none of them", {skip}, async t => {
   // Versions before 0.3.0 have the same name, but no push-to-talk.
-  const {chromium} = await import(pathToFileURL(driver).href)
-  const browser = await chromium.launch({executablePath: chrome})
-  t.after(() => browser.close())
-  const context = await browser.newContext({userAgent: "Mozilla/5.0 (Linux; Android 17; wv) Chrome/140 JosephAndroid/0.2.0"})
-  await context.addInitScript(() => localStorage.setItem("joseph:ptt-key", "VolumeDown"))
-  const page = await context.newPage()
-  page.setDefaultTimeout(5_000)
-  await page.route(`${ORIGIN}/**`, route => {
-    const {pathname} = new URL(route.request().url())
-    if (pathname === "/") return route.fulfill({contentType: "text/html", body: PAGE})
-    const file = join(js, pathname.slice(4))
-    if (pathname.startsWith("/js/") && existsSync(file)) {
-      return route.fulfill({contentType: "text/javascript", body: readFileSync(file, "utf8")})
-    }
-    return route.fulfill({status: 404, body: ""})
+  const page = await open(t, "?app", {
+    agent: "Mozilla/5.0 (Linux; Android 17; wv) Chrome/140 JosephAndroid/0.2.0",
+    init: () => localStorage.setItem("joseph:ptt-key", "VolumeDown"),
   })
-  await page.goto(`${ORIGIN}/?app`)
-  await page.waitForFunction(() => window.ready)
   const now = await page.evaluate(() => window.state())
   assert.ok(!now.options.includes("VolumeDown"))
   assert.ok(!now.options.includes("HeadsetHook"))
   // A volume key chosen before is not in use, and the settings say so.
+  assert.equal(now.chosen, "off")
+  assert.match(now.text, /off/)
+})
+
+test("off wins on the page even when it cannot be stored", {skip}, async t => {
+  // Local storage can be full, or refuse writes in a private window.
+  const page = await open(t, "", {
+    init: () => {
+      localStorage.setItem("joseph:ptt-key", "F13")
+      Storage.prototype.setItem = () => {
+        throw new DOMException("full", "QuotaExceededError")
+      }
+    },
+  })
+  const keyboard = await keys(page)
+  assert.equal((await page.evaluate(() => window.state())).chosen, "F13")
+  await page.selectOption("#push-to-talk-key", "off")
+  await page.focus("#message-body")
+  await page.evaluate(() => window.clear())
+  await keyboard.down("F13")
+  await keyboard.up("F13")
+  const now = await page.evaluate(() => window.state())
+  assert.deepEqual(now.calls, [])
+  assert.deepEqual(now.seen, ["down:F13", "up:F13"])
   assert.equal(now.chosen, "off")
   assert.match(now.text, /off/)
 })

@@ -210,7 +210,13 @@ export const appSource = source => `app-${APP_SOURCES.has(source) ? source : "ot
 // The rest is the page's side: one listener for the whole page, whichever
 // message boxes are on it.
 
+// A choice that could not be stored (local storage full, or refused) is
+// kept here instead, so that it still holds on this page: Off must turn
+// the key off even then. Another tab's change to the stored one wins.
+let unstored
+
 const stored = () => {
+  if (unstored !== undefined) return unstored
   try {
     return window.localStorage.getItem(KEY_SETTING)
   } catch (_error) {
@@ -228,7 +234,10 @@ export function saveKey(key) {
   const value = key === OFF || usableKey(key) ? key : OFF
   try {
     window.localStorage.setItem(KEY_SETTING, value)
-  } catch (_error) {}
+    unstored = undefined
+  } catch (_error) {
+    unstored = value
+  }
   refresh()
 }
 
@@ -338,7 +347,9 @@ function install() {
   })
   // Another tab of this browser changed the key.
   window.addEventListener("storage", event => {
-    if (event.key === KEY_SETTING) refresh()
+    if (event.key !== KEY_SETTING) return
+    unstored = undefined
+    refresh()
   })
   onApp("ptt", message => {
     const source = appSource(message.source)
