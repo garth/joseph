@@ -11,36 +11,43 @@ import {
   appPress,
   appSource,
   chosenKey,
-  defaultKey,
   holdEdge,
   keyEvent,
   keyName,
   keysFor,
   onMac,
+  suggestedKey,
   usableKey,
+  waits,
 } from "../js/ptt.js"
 
-test("with nothing stored the device's default key is in use", () => {
-  assert.equal(chosenKey(null), "ControlRight")
-  assert.equal(chosenKey(undefined), "ControlRight")
-  assert.equal(chosenKey(null, {mac: true}), "AltRight")
-  assert.equal(chosenKey(null, {app: true}), "VolumeDown")
-  assert.equal(defaultKey({app: true, mac: true}), "VolumeDown")
+test("with nothing stored push-to-talk is off", () => {
+  // A key held for push-to-talk would otherwise take presses meant for
+  // something else (Volume down, Right Control in a shortcut) before the
+  // user ever chose it.
+  assert.equal(chosenKey(null), null)
+  assert.equal(chosenKey(undefined), null)
+  assert.equal(chosenKey(null, {mac: true}), null)
+  assert.equal(chosenKey(null, {app: true}), null)
 })
 
-test("each device's default is one it offers, and marked as the default", () => {
+test("each device suggests a key it offers, and marks it", () => {
+  assert.equal(suggestedKey({}), "ControlRight")
+  assert.equal(suggestedKey({mac: true}), "AltRight")
+  assert.equal(suggestedKey({app: true}), "VolumeDown")
+  assert.equal(suggestedKey({app: true, mac: true}), "VolumeDown")
   for (const device of [{}, {mac: true}, {app: true}]) {
     const offered = keysFor(device)
-    const fallback = offered.find(k => k.key === defaultKey(device))
-    assert.ok(fallback, JSON.stringify(device))
-    assert.match(fallback.label, /\(the default\)$/)
-    assert.equal(offered.filter(k => k.label.includes("(the default)")).length, 1)
+    const suggested = offered.find(k => k.key === suggestedKey(device))
+    assert.ok(suggested, JSON.stringify(device))
+    assert.match(suggested.label, /\(suggested\)$/)
+    assert.equal(offered.filter(k => k.label.includes("(suggested)")).length, 1)
   }
 })
 
 test("a Mac is offered its own keys by their Mac names, and no right Control", () => {
   const mac = keysFor({mac: true})
-  assert.ok(mac.some(k => k.key === "AltRight" && k.label === "Right Option (the default)"))
+  assert.ok(mac.some(k => k.key === "AltRight" && k.label === "Right Option (suggested)"))
   assert.ok(mac.some(k => k.key === "MetaRight" && k.label === "Right Command"))
   assert.ok(!mac.some(k => k.key === "ControlRight"))
   const other = keysFor({})
@@ -127,33 +134,90 @@ test("an app whose WebView has no bridge to the page catches no keys", () => {
 const key = {key: "F13", chosen: "F13"}
 
 test("the first keydown presses and the keyup releases", () => {
-  assert.deepEqual(keyEvent({...key, type: "keydown", down: false}), {action: "press", down: true})
-  assert.deepEqual(keyEvent({...key, type: "keyup", down: true}), {action: "release", down: false})
+  assert.deepEqual(keyEvent({...key, type: "keydown", hold: null}), {action: "press", hold: "held"})
+  assert.deepEqual(keyEvent({...key, type: "keyup", hold: "held"}), {action: "release", hold: null})
 })
 
 test("the keyboard's repeats are swallowed and change nothing", () => {
-  assert.deepEqual(keyEvent({...key, type: "keydown", repeat: true, down: true}), {action: "swallow", down: true})
+  assert.deepEqual(keyEvent({...key, type: "keydown", repeat: true, hold: "held"}), {action: "swallow", hold: "held"})
   // A second keydown with no repeat flag (some keyboards) is a repeat too.
-  assert.deepEqual(keyEvent({...key, type: "keydown", down: true}), {action: "swallow", down: true})
+  assert.deepEqual(keyEvent({...key, type: "keydown", hold: "held"}), {action: "swallow", hold: "held"})
   // A repeat after the page lost the key does not press it again.
-  assert.deepEqual(keyEvent({...key, type: "keydown", repeat: true, down: false}), {action: "swallow", down: true})
+  assert.deepEqual(keyEvent({...key, type: "keydown", repeat: true, hold: null}), {action: "swallow", hold: "held"})
 })
 
 test("a keyup with no keydown before it is the page's, not a release", () => {
   // Its keydown went to the page: something was open over it, or no
   // message box was there.
-  assert.deepEqual(keyEvent({...key, type: "keyup", down: false}), {action: "pass", down: false})
+  assert.deepEqual(keyEvent({...key, type: "keyup", hold: null}), {action: "pass", hold: null})
 })
 
 test("other keys, and every key while push-to-talk is off, pass", () => {
-  assert.deepEqual(keyEvent({type: "keydown", key: "Enter", chosen: "F13", down: false}), {action: "pass", down: false})
-  assert.deepEqual(keyEvent({type: "keydown", key: "a", chosen: "F13", down: true}), {action: "pass", down: true})
-  assert.deepEqual(keyEvent({type: "keydown", key: "F13", chosen: null, down: false}), {action: "pass", down: false})
+  assert.deepEqual(keyEvent({type: "keydown", key: "Enter", chosen: "F13", hold: null}), {action: "pass", hold: null})
+  assert.deepEqual(keyEvent({type: "keydown", key: "a", chosen: "F13", hold: "held"}), {action: "pass", hold: "held"})
+  assert.deepEqual(keyEvent({type: "keydown", key: "F13", chosen: null, hold: null}), {action: "pass", hold: null})
 })
 
 test("losing the window or the page while the key is held is a release", () => {
-  assert.deepEqual(keyEvent({type: "blur", down: true}), {action: "release", down: false})
-  assert.deepEqual(keyEvent({type: "blur", down: false}), {action: "pass", down: false})
+  assert.deepEqual(keyEvent({type: "blur", hold: "held"}), {action: "release", hold: null})
+  assert.deepEqual(keyEvent({type: "blur", hold: null}), {action: "pass", hold: null})
+  assert.deepEqual(keyEvent({type: "blur", hold: "waiting"}), {action: "cancel", hold: null})
+  assert.deepEqual(keyEvent({type: "blur", hold: "chord"}), {action: "pass", hold: null})
+})
+
+const control = {key: "ControlRight", chosen: "ControlRight"}
+
+test("a right-hand modifier presses only once it has been held alone a while", () => {
+  assert.deepEqual(keyEvent({...control, type: "keydown", hold: null}), {action: "wait", hold: "waiting"})
+  assert.deepEqual(keyEvent({...control, type: "keydown", repeat: true, hold: "waiting"}), {
+    action: "swallow",
+    hold: "waiting",
+  })
+  assert.deepEqual(keyEvent({type: "timer", chosen: "ControlRight", hold: "waiting"}), {action: "press", hold: "held"})
+  assert.deepEqual(keyEvent({...control, type: "keyup", hold: "held"}), {action: "release", hold: null})
+  // A timer left over after the hold ended does nothing.
+  assert.deepEqual(keyEvent({type: "timer", chosen: "ControlRight", hold: null}), {action: "pass", hold: null})
+})
+
+test("a right-hand modifier let go before then is nothing", () => {
+  assert.deepEqual(keyEvent({...control, type: "keyup", hold: "waiting"}), {action: "cancel", hold: null})
+})
+
+test("a right-hand modifier with another key is a shortcut, not push-to-talk", () => {
+  // Right Control+C in the terminal, or a Right Option chord on a Mac.
+  assert.deepEqual(keyEvent({type: "keydown", key: "c", chosen: "ControlRight", hold: "waiting"}), {
+    action: "chord",
+    hold: "chord",
+  })
+  assert.deepEqual(keyEvent({type: "keyup", key: "c", chosen: "ControlRight", hold: "chord"}), {
+    action: "pass",
+    hold: "chord",
+  })
+  // Its own repeats and its keyup stay out of the page, as its keydown did.
+  assert.deepEqual(keyEvent({...control, type: "keydown", repeat: true, hold: "chord"}), {action: "swallow", hold: "chord"})
+  assert.deepEqual(keyEvent({type: "timer", chosen: "ControlRight", hold: "chord"}), {action: "pass", hold: "chord"})
+  assert.deepEqual(keyEvent({...control, type: "keyup", hold: "chord"}), {action: "swallow", hold: null})
+})
+
+test("a click or a wheel turn while a right-hand modifier waits is a shortcut too", () => {
+  assert.deepEqual(keyEvent({type: "pointer", chosen: "ControlRight", hold: "waiting"}), {action: "chord", hold: "chord"})
+  assert.deepEqual(keyEvent({type: "pointer", chosen: "ControlRight", hold: "held"}), {action: "pass", hold: "held"})
+})
+
+test("keys pressed once push-to-talk is held go to the page", () => {
+  // Shift+Enter for a new line while dictating, say.
+  assert.deepEqual(keyEvent({type: "keydown", key: "Enter", chosen: "ControlRight", hold: "held"}), {
+    action: "pass",
+    hold: "held",
+  })
+})
+
+test("only a right-hand modifier waits", () => {
+  assert.equal(waits("ControlRight"), true)
+  assert.equal(waits("AltRight"), true)
+  assert.equal(waits("MetaRight"), true)
+  assert.equal(waits("F13"), false)
+  assert.equal(waits("VolumeDown"), false)
 })
 
 test("a press with no dictation running starts one, held by its source", () => {

@@ -4,17 +4,21 @@
 //
 // The key is chosen on each device, in the settings ("Push-to-talk on
 // this device", the PushToTalkSetting hook below), and kept in this
-// browser's localStorage. The default depends on the device (defaultKey):
-// Right Option on a Mac, Right Control on other computers, and Volume down
-// in the Android app. None of those types anything or does anything in the
-// page or the browser when it is pressed alone. Enter, Space and the keys
+// browser's localStorage. It is off until one is chosen. The settings
+// suggest one that depends on the device (suggestedKey): Right Option on a
+// Mac, Right Control on other computers, and Volume down in the Android
+// app. None of those types anything or does anything in the page or the
+// browser when it is pressed alone, and a right-hand modifier counts only
+// once it has been held alone for MODIFIER_HOLD_MS, so that the same key
+// with another is still a shortcut. Enter, Space and the keys
 // that type a character can never be chosen, and of the modifier keys only
 // the right-hand ones can, by their KeyboardEvent.code (keyName), so that
 // the left-hand ones are left for shortcuts.
 //
 // While the key is held:
-//   - the first keydown starts a dictation, or takes over one that a tap
-//     on the microphone started, and the keyup stops it;
+//   - the first keydown (for a right-hand modifier, MODIFIER_HOLD_MS
+//     after it) starts a dictation, or takes over one that a tap on the
+//     microphone started, and the keyup stops it;
 //   - the keyboard's own repeats change nothing;
 //   - the key goes no further than this page: it types nothing in the
 //     box, and on a session page the terminal never sees it;
@@ -24,8 +28,10 @@
 //     pausing, and the key's release then goes to the shade;
 //   - a keyup is still ours when the message box went while the key was
 //     held, so that the next press is a press.
-// Escape still throws a dictation away, and nothing is sent unless the
-// user sends it.
+// A press does nothing while something is open over the page (a modal
+// dialog, an overlay, the phone's menu), and a key event a script made up
+// is never a press. Escape still throws a dictation away, and nothing is
+// sent unless the user sends it.
 //
 // Some keys never reach a page in Android's WebView: the volume keys and
 // a wired headset's button. In the app those can be chosen too, and the
@@ -89,16 +95,20 @@ export const APP_KEYS = KEYS.filter(k => k.app).map(k => k.key)
 // keys on its keyboards).
 export const onMac = (platform = globalThis.navigator?.platform || "") => /^Mac/.test(platform)
 
-// The key in use when none was chosen on this device.
-export const defaultKey = ({app = false, mac = false} = {}) =>
+// The key the settings suggest on this device. None is in use until the
+// user chooses one: Volume down and the right-hand modifiers all have
+// other uses (the volume, shortcuts), and a press meant for one of those
+// must not open the microphone on a device where nobody asked for
+// push-to-talk.
+export const suggestedKey = ({app = false, mac = false} = {}) =>
   app ? "VolumeDown" : mac ? "AltRight" : "ControlRight"
 
 // The keys the settings offer on this device, with their labels there.
 export function keysFor({app = false, mac = false} = {}) {
-  const fallback = defaultKey({app, mac})
+  const suggested = suggestedKey({app, mac})
   return KEYS.filter(k => (app || !k.app) && (mac || !k.mac) && (!mac || !k.notMac)).map(k => {
     const label = (mac && k.macLabel) || k.label
-    return {key: k.key, label: k.key === fallback ? `${label} (the default)` : label}
+    return {key: k.key, label: k.key === suggested ? `${label} (suggested)` : label}
   })
 }
 
@@ -157,33 +167,69 @@ const NEVER = new Set([
 export const usableKey = key =>
   typeof key === "string" && key.length > 1 && key.length <= 32 && /^[A-Za-z0-9]+$/.test(key) && !NEVER.has(key)
 
-// The key in use: what was stored, or the device's default when nothing
-// was. Off is null, and so is anything that may not be chosen (a stored
-// value someone edited) and a key only the app catches, outside the app.
-export function chosenKey(stored, {app = false, mac = false} = {}) {
-  if (stored === null || stored === undefined) return defaultKey({app, mac})
+// The key in use: what was stored. Off is null, and so are nothing stored,
+// anything that may not be chosen (a stored value someone edited) and a
+// key only the app catches, outside the app.
+export function chosenKey(stored, {app = false} = {}) {
+  if (stored === null || stored === undefined) return null
   if (stored === OFF || !usableKey(stored)) return null
   if (APP_KEYS.includes(stored) && !app) return null
   return stored
 }
 
-// What to do with a key event. `chosen` is the key in use (or null) and
-// `down` whether it is held now. Answers an action and whether it is held
-// after:
-//   "press"    the key went down: push-to-talk starts
+// How long a right-hand modifier must be held alone before it counts as
+// push-to-talk. A key pressed with it before then (Right Control+C in the
+// terminal, a Right Option chord on a Mac), a click or a turn of the
+// wheel makes it a shortcut instead, and it does nothing more until it is
+// let go. Other keys press at once.
+export const MODIFIER_HOLD_MS = 250
+
+// Whether the chosen key waits MODIFIER_HOLD_MS before it presses.
+export const waits = key => RIGHT_MODIFIERS.includes(key)
+
+// What to do with an event. `type` is a key event's type, "blur" when the
+// page lost the key, "timer" when MODIFIER_HOLD_MS has passed, or
+// "pointer" for a click or a wheel turn. `chosen` is the key in use (or
+// null), and `hold` where its hold stands:
+//   null       not held
+//   "waiting"  a right-hand modifier is down, not yet for long enough
+//   "held"     push-to-talk is held
+//   "chord"    the modifier went with another key: a shortcut
+// Answers an action and the hold after:
+//   "press"    push-to-talk starts
 //   "release"  it came up, or the page lost it: push-to-talk stops
+//   "wait"     a right-hand modifier went down: wait MODIFIER_HOLD_MS
+//   "cancel"   it came up, or the page lost it, before then: forget it
+//   "chord"    another key, a click or a wheel turn while it waited: forget
+//              it, and let the other one be
 //   "swallow"  the key is ours but changes nothing (a repeat): the page
 //              must not see it
 //   "pass"     not ours: let it be
-export function keyEvent({type, key, repeat = false, chosen, down}) {
-  if (type === "blur") return down ? {action: "release", down: false} : {action: "pass", down: false}
-  if (!chosen || key !== chosen) return {action: "pass", down}
-  if (type === "keydown") {
-    if (repeat || down) return {action: "swallow", down: true}
-    return {action: "press", down: true}
+// The page sees nothing of the chosen key from its keydown to its keyup,
+// shortcut or not, so that it never sees half of a press.
+export function keyEvent({type, key, repeat = false, chosen, hold = null}) {
+  if (type === "blur") {
+    if (hold === "held") return {action: "release", hold: null}
+    if (hold === "waiting") return {action: "cancel", hold: null}
+    return {action: "pass", hold: null}
   }
-  if (type === "keyup") return down ? {action: "release", down: false} : {action: "pass", down: false}
-  return {action: "pass", down}
+  if (type === "timer") return hold === "waiting" ? {action: "press", hold: "held"} : {action: "pass", hold}
+  const ours = chosen && key === chosen
+  if (type === "pointer" || (type === "keydown" && !ours)) {
+    return hold === "waiting" ? {action: "chord", hold: "chord"} : {action: "pass", hold}
+  }
+  if (!ours) return {action: "pass", hold}
+  if (type === "keydown") {
+    if (hold || repeat) return {action: "swallow", hold: hold || "held"}
+    return waits(key) ? {action: "wait", hold: "waiting"} : {action: "press", hold: "held"}
+  }
+  if (type === "keyup") {
+    if (hold === "held") return {action: "release", hold: null}
+    if (hold === "waiting") return {action: "cancel", hold: null}
+    if (hold === "chord") return {action: "swallow", hold: null}
+    return {action: "pass", hold: null}
+  }
+  return {action: "pass", hold}
 }
 
 // What a press or a release from `source` does to the dictation, given its
@@ -261,7 +307,10 @@ export function saveKey(key) {
 // The Dictation hooks on the page (the message boxes' microphones).
 const hooks = new Set()
 let chosen = null
-let down = false
+// Where the chosen key's hold stands (keyEvent), and the timer of a
+// right-hand modifier that waits.
+let hold = null
+let timer = null
 // The hook the held key (or an app button) started or took, which its
 // release goes to, whichever box has the focus by then.
 const holders = new Map()
@@ -317,14 +366,33 @@ function tellAppKey() {
   tellApp({type: "ptt-key", key})
 }
 
+function stopTimer() {
+  window.clearTimeout(timer)
+  timer = null
+}
+
 function refresh() {
   const next = chosenKey(stored(), device())
-  if (next !== chosen && down) {
-    down = false
-    release("key")
+  if (next !== chosen && hold) {
+    if (hold === "held") release("key")
+    stopTimer()
+    hold = null
   }
   chosen = next
   tellAppKey()
+}
+
+// Acts on what keyEvent answered for anything but a key event (those are
+// onKey's), and answers it.
+function step(type) {
+  const {action, hold: next} = keyEvent({type, chosen, hold})
+  hold = next
+  // A box gone, or something opened over the page, while the modifier
+  // waited: it is nothing now, until it is let go.
+  if (action === "press" && !press("key")) hold = "chord"
+  if (action === "release") release("key")
+  if (action === "cancel" || action === "chord") stopTimer()
+  return action
 }
 
 function onKey(event) {
@@ -349,25 +417,37 @@ function onKey(event) {
   // With no message box the key is the page's, unless it went down while
   // there was one: its keyup is ours, or the next press would be taken
   // for a repeat.
-  if (hooks.size === 0 && !down) return
-  const {action, down: now} = keyEvent({type: event.type, key: keyName(event), repeat: event.repeat, chosen, down})
-  // A press no box can take (one is open over the page, or none is on
-  // screen) is left to the page.
-  if (action === "pass" || (action === "press" && !press("key"))) return
-  down = now
+  if (hooks.size === 0 && !hold) return
+  const {action, hold: next} = keyEvent({type: event.type, key: keyName(event), repeat: event.repeat, chosen, hold})
+  // A press no box can take (something is open over the page, or no box
+  // is on screen) is left to the page.
+  if (action === "press" && !press("key")) return
+  if (action === "wait" && !target()) return
+  hold = next
+  if (action === "pass") return
+  if (action === "chord") {
+    stopTimer()
+    return
+  }
   event.preventDefault()
   event.stopImmediatePropagation()
+  if (action === "wait") timer = window.setTimeout(() => step("timer"), MODIFIER_HOLD_MS)
+  if (action === "cancel") stopTimer()
   if (action === "release") release("key")
 }
 
 function lost() {
-  const {action} = keyEvent({type: "blur", down})
-  down = false
-  if (action === "release") release("key")
+  step("blur")
   // A key the app caught is let go too. The app does the same when its
   // window loses the focus (MainActivity.onWindowFocusChanged), so the
   // release it may send after this changes nothing.
   release(appSource("key"))
+}
+
+// A click or a turn of the wheel while a right-hand modifier waits makes
+// it a shortcut (Ctrl+click, Ctrl+wheel).
+function pointer() {
+  if (hold === "waiting") step("pointer")
 }
 
 function install() {
@@ -378,6 +458,8 @@ function install() {
   window.addEventListener("keydown", onKey, true)
   window.addEventListener("keyup", onKey, true)
   window.addEventListener("blur", lost)
+  window.addEventListener("pointerdown", pointer, true)
+  window.addEventListener("wheel", pointer, {capture: true, passive: true})
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") lost()
   })
@@ -475,6 +557,6 @@ export const PushToTalkSetting = {
     this.state.textContent =
       key === OFF
         ? "Push-to-talk is off on this device."
-        : `Hold ${options.find(o => o.key === key).label.replace(" (the default)", "")} to dictate, and let go to stop.`
+        : `Hold ${options.find(o => o.key === key).label.replace(" (suggested)", "")} to dictate, and let go to stop.`
   },
 }

@@ -4,6 +4,11 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 19 December 2026: push-to-talk off until you choose a key, and fixes to the reload after an update
+
+- Push-to-talk is off on a device until you choose its key under "Push-to-talk on this device" in the settings. A device that used the old default (Right Option on a Mac, Right Control elsewhere, Volume down in the app) without choosing it has push-to-talk off after the update: choose the key once to have it back. The list marks that key "(suggested)". A key you chose before is kept.
+- A right-hand modifier chosen for push-to-talk counts only once it has been held alone for a quarter of a second, so Right Control+C and other shortcuts with it work as before.
+
 ## 18 December 2026: a task's question is reported once
 
 - A task that asks the same question again before anyone has answered it no longer sends Joseph a second report, so you see the question once. If the first report never reached Joseph, as when the conversation was reset in between, the repeat is passed on to the new conversation. A different question asked while one is open is passed on as replacing the earlier one. Workers started after the update are also told that a question stays open while they do other work.
