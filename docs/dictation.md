@@ -33,6 +33,7 @@ A key can be held to dictate, as the microphone button can, and letting go stops
 - Android has no F13 key, so a pedal sending F13 probably reaches no page on a phone; choose Page Down or Scroll Lock there.
 - In the Android app, from version 0.3.0, the list also has Volume down, Volume up and a wired headset's button, which a page in the phone's browser never sees. Volume down is suggested there. While one of them is chosen and a message box is on the page, that key no longer changes the volume; choose a keyboard key or Off to have it back. An older app does not offer them, and a volume key chosen before counts as off until the app is updated.
 - Pulling down the notification shade while the key is held counts as letting go, as does the page losing the focus in any other way.
+- The key does nothing while a dialog, an overlay or the phone's menu is open over the page; it is then the page's, as any other key is.
 - The key types nothing and the terminal on a session page never sees it. Holding it while a tap's dictation is running takes that dictation over, and letting go stops it. Switching away from the page counts as letting go. Escape still throws a dictation away, and nothing is sent unless you send it.
 
 A Flic button in the Android app is planned and will drive dictation the same way; [push-to-talk-plan.md](push-to-talk-plan.md) has the plan.
