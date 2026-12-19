@@ -1,6 +1,11 @@
 # Subscriptions: a design proposal
 
-*Status, 16 December 2026: a proposal. Nothing in it is built, and it waits on Garth's answers to the questions in section 11.*
+*Status, 19 December 2026: the first slice is built, and the rest is a proposal that waits on Garth's answers to the questions in section 11.*
+
+*Built: a subscription with `action: notify` and `format: nut`, which sends a notification for each change in a UPS that NUT's `upsmon` reports on `home/storage/alerts/ups`. It has the connection with `tortoise311`, the folder and its store, the allow-list, the size limit, `rate` and `paused`, and the module options of section 7 less `enable`, `caFile` and `allowPlaintext`. [architecture/subscriptions.md](architecture/subscriptions.md) has the build notes. Two things differ from this proposal:*
+
+- *There is no `retained` key. `tortoise311` does not tell its handler whether a message was retained, so the server keeps what it last told for each subscription in the database, and a message that says the same again sends nothing, whether it is a retained copy, a replay after a reconnect, or one after a restart of the server. Garth chose this on 19 December 2026 over writing an MQTT client of our own.*
+- *The connection is clean and at QoS 0, with no persistent session, since a notification is about the state now. Messages published while the server is not connected are missed.*
 
 Garth asked: "Is there a way that we can have MQTT trigger you when some value arrives?", and then: "If we subscribe to an MQTT channel, then we can integrate anything we want into to send events." He named the feature: "I guess it should probably be called subscriptions."
 

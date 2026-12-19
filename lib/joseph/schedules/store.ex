@@ -24,6 +24,13 @@ defmodule Joseph.Schedules.Store do
   Options: `:name`; `:dir`, a folder to read in place of the vault's;
   `:poll_interval`, where `nil` leaves reading to `reload/1`; and
   `:topic`.
+
+  The same store holds the subscriptions (`Joseph.Subscriptions`), with
+  `:folder` (the vault folder, default `:schedules`), `:parser` (a module
+  with `parse/2`, default `Joseph.Schedules.Schedule`), `:event` (the
+  message broadcast, default `:schedules_changed`) and `:label` (the word
+  the log uses for a file, default `"Schedule"`). Only the schedules
+  broadcast on `<topic>:runs`.
   """
 
   use GenServer
@@ -57,6 +64,10 @@ defmodule Joseph.Schedules.Store do
       dir: opts[:dir],
       interval: opts[:poll_interval],
       topic: Keyword.get(opts, :topic, "schedules"),
+      folder: Keyword.get(opts, :folder, :schedules),
+      parser: Keyword.get(opts, :parser, Schedule),
+      event: Keyword.get(opts, :event, :schedules_changed),
+      label: Keyword.get(opts, :label, "Schedule"),
       schedules: %{},
       problems: %{}
     }
@@ -92,7 +103,7 @@ defmodule Joseph.Schedules.Store do
   end
 
   defp read(state) do
-    {schedules, problems} = scan(state.dir || Vault.location(:schedules))
+    {schedules, problems} = scan(state.dir || Vault.location(state.folder), state.parser)
 
     changes = %{
       added: ids(schedules) -- ids(state.schedules),
@@ -102,17 +113,17 @@ defmodule Joseph.Schedules.Store do
     }
 
     for {file, reasons} <- problems, state.problems[file] != reasons do
-      Logger.warning("Schedule file #{file} is not in use: #{Enum.join(reasons, "; ")}")
+      Logger.warning("#{state.label} file #{file} is not in use: #{Enum.join(reasons, "; ")}")
     end
 
     if changes.added != [] or changes.removed != [] or changes.changed != [] or
          problems != state.problems do
-      Phoenix.PubSub.broadcast(Joseph.PubSub, state.topic, {:schedules_changed, changes})
+      Phoenix.PubSub.broadcast(Joseph.PubSub, state.topic, {state.event, changes})
     end
 
     # The scheduler writes nothing for a schedule that is gone, so the
     # next firing it had is taken back here (`Joseph.Schedules.subscribe_runs/0`).
-    if changes.removed != [] do
+    if changes.removed != [] and state.event == :schedules_changed do
       Phoenix.PubSub.broadcast(Joseph.PubSub, state.topic <> ":runs", :schedule_runs_changed)
     end
 
@@ -132,13 +143,13 @@ defmodule Joseph.Schedules.Store do
 
   # Reads every schedule file in `dir`. A folder that does not exist yet
   # holds no schedules.
-  defp scan(dir) do
+  defp scan(dir, parser) do
     case File.ls(dir) do
       {:ok, names} ->
         names
         |> Enum.filter(&(Path.extname(&1) == ".md" and not String.starts_with?(&1, ".")))
         |> Enum.reduce({%{}, %{}}, fn name, {schedules, problems} ->
-          case read_file(dir, name) do
+          case read_file(dir, name, parser) do
             {:ok, schedule} -> {Map.put(schedules, schedule.id, schedule), problems}
             {:error, reasons} -> {schedules, Map.put(problems, name, reasons)}
             :skip -> {schedules, problems}
@@ -155,7 +166,7 @@ defmodule Joseph.Schedules.Store do
 
   # A link is refused, as everywhere in the vault: it could lead to any
   # file the server's user can read.
-  defp read_file(dir, name) do
+  defp read_file(dir, name, parser) do
     path = Path.join(dir, name)
 
     case File.lstat(path) do
@@ -164,7 +175,7 @@ defmodule Joseph.Schedules.Store do
 
       {:ok, %File.Stat{type: :regular}} ->
         case File.read(path) do
-          {:ok, text} -> parse(name, text)
+          {:ok, text} -> parse(parser, name, text)
           {:error, :enoent} -> :skip
           {:error, reason} -> {:error, ["the file cannot be read: #{format(reason)}"]}
         end
@@ -178,9 +189,9 @@ defmodule Joseph.Schedules.Store do
     end
   end
 
-  defp parse(name, text) do
+  defp parse(parser, name, text) do
     if String.valid?(text),
-      do: Schedule.parse(Path.rootname(name), text),
+      do: parser.parse(Path.rootname(name), text),
       else: {:error, ["the file is not UTF-8 text"]}
   end
 

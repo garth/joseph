@@ -1,0 +1,78 @@
+# Evaluation check for services.joseph.subscriptions: the topics and the
+# broker reach the service's environment, the password file becomes a
+# credential and never a variable, and nothing is set when they are unset.
+# Run with `nix build .#checks.<system>.subscriptions`.
+{ nixpkgs, pkgs }:
+let
+  evaluate =
+    extra:
+    (nixpkgs.lib.nixosSystem {
+      inherit (pkgs.stdenv.hostPlatform) system;
+      modules = [
+        ../module.nix
+        {
+          services.joseph = {
+            enable = true;
+            package = pkgs.hello;
+          };
+          boot.loader.grub.enable = false;
+          fileSystems."/" = {
+            device = "none";
+            fsType = "tmpfs";
+          };
+          system.stateVersion = "25.05";
+        }
+        extra
+      ];
+    }).config.systemd.services.joseph;
+
+  set = {
+    services.joseph.subscriptions = {
+      topics = [
+        "home/storage/alerts/ups"
+        "home/+/alerts/#"
+      ];
+      mqtt = {
+        url = "mqtt://127.0.0.1:1883";
+        username = "joseph";
+        passwordFile = "/run/secrets/mqtt-joseph-password";
+      };
+    };
+  };
+
+  unset = evaluate { };
+  given = evaluate set;
+
+  failures = nixpkgs.lib.filter (c: !c.ok) [
+    {
+      name = "unset sets nothing";
+      ok =
+        !(unset.environment ? JOSEPH_MQTT_URL)
+        && !(unset.environment ? JOSEPH_SUBSCRIPTION_TOPICS)
+        && (unset.serviceConfig.LoadCredential or [ ]) == [ ];
+    }
+    {
+      name = "topics are joined with commas";
+      ok = given.environment.JOSEPH_SUBSCRIPTION_TOPICS == "home/storage/alerts/ups,home/+/alerts/#";
+    }
+    {
+      name = "the broker is passed on";
+      ok =
+        given.environment.JOSEPH_MQTT_URL == "mqtt://127.0.0.1:1883"
+        && given.environment.JOSEPH_MQTT_USERNAME == "joseph"
+        && given.environment.JOSEPH_MQTT_CLIENT_ID == "joseph";
+    }
+    {
+      name = "the password file is a credential";
+      ok =
+        given.serviceConfig.LoadCredential == [ "mqtt-password:/run/secrets/mqtt-joseph-password" ]
+        && !(given.environment ? JOSEPH_MQTT_PASSWORD_FILE);
+    }
+  ];
+in
+pkgs.runCommand "joseph-subscriptions-check" { } (
+  if failures == [ ] then
+    "touch $out"
+  else
+    "echo ${nixpkgs.lib.escapeShellArg (nixpkgs.lib.concatMapStringsSep ", " (c: c.name) failures)} >&2; exit 1"
+)

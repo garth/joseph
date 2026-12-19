@@ -63,7 +63,8 @@ defmodule Joseph.Phone.Outbox do
   those of `opts[:except]` (a device or a list of them), and offers it
   to their connections. It has a `:title`, a `:tag`, and optionally a
   `:body`, the `:url` to open when it is pressed and a `:category`
-  (`"message"`, `"permission"`, `"login"` or `"test"`), which says what
+  (`"message"`, `"permission"`, `"login"`, `"test"` or `"alert"`, the
+  last for a subscription's, `Joseph.Subscriptions.Dispatcher`), which says what
   a withdrawal of a category takes back. An earlier one with the same
   tag that has not left yet is replaced.
 

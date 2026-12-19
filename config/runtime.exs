@@ -424,6 +424,27 @@ if config_env() != :test do
     |> Enum.reject(fn {_key, value} -> value in [nil, ""] end)
 
   config :joseph, :dictation, dictation
+
+  # Subscriptions (Joseph.Subscriptions): the topics a subscription may
+  # listen to, separated by commas, and the MQTT broker. The broker must
+  # be on this machine; the password is read from a file.
+  # services.joseph.subscriptions in the NixOS module sets all of these.
+  subscription_topics =
+    (System.get_env("JOSEPH_SUBSCRIPTION_TOPICS") || "")
+    |> String.split(",", trim: true)
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == ""))
+
+  mqtt =
+    [
+      url: System.get_env("JOSEPH_MQTT_URL"),
+      username: System.get_env("JOSEPH_MQTT_USERNAME"),
+      password_file: System.get_env("JOSEPH_MQTT_PASSWORD_FILE"),
+      client_id: System.get_env("JOSEPH_MQTT_CLIENT_ID")
+    ]
+    |> Enum.reject(fn {_key, value} -> value in [nil, ""] end)
+
+  config :joseph, :subscriptions, topics: subscription_topics, mqtt: mqtt
 end
 
 # `joseph mcp`, `joseph signal` and `joseph permission` run from the release

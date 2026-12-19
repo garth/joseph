@@ -50,6 +50,11 @@ The options of `services.joseph`. [Install on NixOS](setup.md#install-on-nixos) 
 | `editor.dataDir` | `/var/lib/joseph/editor` | Where the editor keeps its settings and the extensions you install. |
 | `editor.reconnectionGraceTime` | `900` | Seconds the editor keeps a window's extension processes for a browser that went away without closing it. It does not end a terminal. |
 | `editor.extraArgs` | `[ ]` | Further arguments for openvscode-server. |
+| `subscriptions.topics` | `[ ]` | The MQTT topic filters a subscription may listen to. Each filter a subscription names must be within one of these. With none, no subscription is used. See [Notifications from MQTT](using.md#notifications-from-mqtt). |
+| `subscriptions.mqtt.url` | `null` | The MQTT broker, as `mqtt://host:port`. It must be on the same machine (a loopback address or `localhost`), because the connection is not encrypted. Unset, the server connects to no broker. |
+| `subscriptions.mqtt.username` | `null` | The user the server logs in to the broker as. |
+| `subscriptions.mqtt.passwordFile` | `null` | A file holding that user's password. systemd reads it and gives the server a copy as a credential, so the server's user need not be able to read the original. |
+| `subscriptions.mqtt.clientId` | `joseph` | The client ID the server connects with. A second client with the same ID pushes the first off the broker. |
 | `environment` | `{ }` | Further environment variables, for the server and for agents. One whose name is the server's own does not reach agents: see [What agents get of the environment](#what-agents-get-of-the-environment). |
 
 The service's `PATH` also takes in the user's own profile, so agents find what the user has installed. Stopping the service leaves agents running in tmux, and the server finds them again when it starts; see [Restarting and updating the service](setup.md#restarting-and-updating-the-service).
@@ -107,6 +112,10 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_DICTATION_CORRECTION` | `off`, `matcher` or `local` (the default): how a dictation is corrected. `local` with no `JOSEPH_LLM_URL` is `off`. |
 | `JOSEPH_DICTATION_CLAUDE` | `true` turns on the pass through Claude, which is not built yet. Off by default. |
 | `JOSEPH_DICTATION_MAX_SECONDS` | The longest dictation, in seconds. `120` by default. |
+| `JOSEPH_SUBSCRIPTION_TOPICS` | The MQTT topic filters a subscription may listen to, separated by commas. |
+| `JOSEPH_MQTT_URL` | The MQTT broker, `mqtt://host:port`, on a loopback address or `localhost`. Without it the server connects to no broker. |
+| `JOSEPH_MQTT_USERNAME`, `JOSEPH_MQTT_PASSWORD_FILE` | The broker user, and a file holding its password. The password is never logged. |
+| `JOSEPH_MQTT_CLIENT_ID` | The client ID the server connects with. `joseph` by default. |
 | `JOSEPH_COORDINATOR` | `0` stops Joseph's agent from starting with the server. The variable keeps an earlier name for Joseph. |
 | `JOSEPH_CODEX` | `0` or `false` never offers Codex as a harness. Otherwise it is offered when `codex` is on the `PATH` or `JOSEPH_CODEX_COMMAND` names it. |
 | `JOSEPH_CODEX_COMMAND` | The Codex command. |

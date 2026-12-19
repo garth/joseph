@@ -383,6 +383,37 @@ Only one session works on a repository's direct lane at a time, so a run can fin
 
 In each case the run is in the log and in the schedules overlay, and the next run comes at its usual time.
 
+## Notifications from MQTT
+
+A subscription tells your devices when a message arrives on an MQTT topic. So far it can only send a notification, and it reads only the messages NUT's `upsmon` sends about a UPS. The server must be connected to a broker first; see [Connecting to an MQTT broker](setup.md#connecting-to-an-mqtt-broker).
+
+A subscription is a file in the vault's `subscriptions/` folder, such as `subscriptions/ups.md`:
+
+```markdown
+---
+topic: home/storage/alerts/ups
+action: notify
+format: nut
+---
+```
+
+The file name, less `.md`, is the subscription's ID. `topic` is one MQTT filter or a list of them, with `+` and `#` as wildcards, and each must be within the topics the server's configuration allows (`subscriptions.topics`). `rate` limits it to a number of notifications an hour, `12/h` by default, and `paused: true` turns it off. The server reads the folder every five seconds, so a new or changed file takes effect without a restart. A file it cannot use is logged with the reason. Joseph has no tool for subscriptions yet, so write the file yourself, or ask Joseph to have a task write it.
+
+A NUT message such as `onbatt status=OB charge=100 runtime=13800` becomes "UPS on battery" with "About 3 h 50 min left, battery at 100%.", and `online` becomes "UPS back on mains". A low battery, a forced shutdown, the server shutting down, the UPS not answering and a battery that needs replacing each have a notification too. A newer notification about the power replaces the older one on a device.
+
+You are told each change once. The same event again, whether the broker resends it after a reconnect or the server restarts, sends nothing. The server keeps what it last told you in its database. A state that lasts, such as a battery that needs replacing, is told again after a week. These notifications go to every device whether or not you are using Joseph at the time.
+
+To try it without pulling the plug, publish NUT's messages yourself as a broker user that may write the topic:
+
+```sh
+mosquitto_pub -h 127.0.0.1 -u <user> -P <password> \
+  -t home/storage/alerts/ups -m 'onbatt status=OB charge=100 runtime=13800'
+mosquitto_pub -h 127.0.0.1 -u <user> -P <password> \
+  -t home/storage/alerts/ups -m 'online status=OL charge=100'
+```
+
+The first sends "UPS on battery" and the second "UPS back on mains". The same message twice in a row sends nothing the second time.
+
 ## Workspace icons
 
 A repository or a named workspace can have an icon of its own. Each task there shows it at the top left of its card in the task list and beside its name on its page, and the workspaces overlay shows it on the project's row. Every worktree of a repository shows the repository's icon. Without one, the generic icons stay: speech bubbles on a card, a folder on a task's page and the kind's icon in the overlay.

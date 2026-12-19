@@ -239,6 +239,12 @@ let
     RELEASE_COOKIE="$(secret release_cookie)"
     export SECRET_KEY_BASE RELEASE_COOKIE
 
+    # The MQTT broker's password, which systemd hands over as a credential
+    # (services.joseph.subscriptions.mqtt.passwordFile).
+    if [ -n "''${CREDENTIALS_DIRECTORY:-}" ] && [ -e "$CREDENTIALS_DIRECTORY/mqtt-password" ]; then
+      export JOSEPH_MQTT_PASSWORD_FILE="$CREDENTIALS_DIRECTORY/mqtt-password"
+    fi
+
     # Agents get what the user would have in a login shell.
     export PATH="$PATH:$HOME/.nix-profile/bin:/etc/profiles/per-user/$USER/bin:/run/wrappers/bin:/run/current-system/sw/bin"
 
@@ -993,6 +999,61 @@ in
       };
     };
 
+    subscriptions = {
+      topics = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        example = [ "home/storage/alerts/ups" ];
+        description = ''
+          The MQTT topic filters a subscription in the vault's
+          `subscriptions/` folder may listen to. Every filter a
+          subscription names has to be within one of these, `+` and `#`
+          included, or the subscription is not used. With none, no
+          subscription is used (docs/configuration.md).
+        '';
+      };
+
+      mqtt = {
+        url = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          example = "mqtt://127.0.0.1:1883";
+          description = ''
+            The MQTT broker, as `mqtt://host:port`. It has to be on this
+            machine (a loopback address or `localhost`), since the
+            connection is not encrypted. When unset, the server does not
+            connect to a broker.
+          '';
+        };
+
+        username = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          example = "joseph";
+          description = "The user the server logs in to the broker as.";
+        };
+
+        passwordFile = mkOption {
+          type = types.nullOr types.path;
+          default = null;
+          example = "/run/secrets/mqtt-joseph-password";
+          description = ''
+            A file holding that user's password, outside the Nix store.
+            systemd reads it and hands the server a copy as a credential.
+          '';
+        };
+
+        clientId = mkOption {
+          type = types.str;
+          default = "joseph";
+          description = ''
+            The client ID the server connects with. Two clients with the
+            same ID push each other off the broker.
+          '';
+        };
+      };
+    };
+
     environment = mkOption {
       type = types.attrsOf types.str;
       default = { };
@@ -1188,6 +1249,26 @@ in
           };
         };
       }
+
+      (mkIf (cfg.subscriptions.topics != [ ] || cfg.subscriptions.mqtt.url != null) {
+        systemd.services.joseph = {
+          environment =
+            lib.optionalAttrs (cfg.subscriptions.topics != [ ]) {
+              JOSEPH_SUBSCRIPTION_TOPICS = lib.concatStringsSep "," cfg.subscriptions.topics;
+            }
+            // lib.optionalAttrs (cfg.subscriptions.mqtt.url != null) {
+              JOSEPH_MQTT_URL = cfg.subscriptions.mqtt.url;
+              JOSEPH_MQTT_CLIENT_ID = cfg.subscriptions.mqtt.clientId;
+            }
+            // lib.optionalAttrs (cfg.subscriptions.mqtt.username != null) {
+              JOSEPH_MQTT_USERNAME = cfg.subscriptions.mqtt.username;
+            };
+
+          serviceConfig.LoadCredential = lib.optional (
+            cfg.subscriptions.mqtt.passwordFile != null
+          ) "mqtt-password:${toString cfg.subscriptions.mqtt.passwordFile}";
+        };
+      })
 
       (mkIf cfg.editor.enable {
         systemd.services.joseph.environment = {

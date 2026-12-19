@@ -1,0 +1,67 @@
+defmodule Joseph.FakeMqttBroker do
+  @moduledoc """
+  A broker for tests of `Joseph.Subscriptions.Connection`: it listens on
+  a free loopback port, accepts one connection at a time, and lets the
+  test read the packets the client sends and write what it should get.
+  Packets are read and written with `tortoise311`'s own code.
+  """
+
+  alias Tortoise311.Package
+
+  def start do
+    {:ok, listen} =
+      :gen_tcp.listen(0, [
+        :binary,
+        active: false,
+        packet: :raw,
+        reuseaddr: true,
+        ip: {127, 0, 0, 1}
+      ])
+
+    {:ok, port} = :inet.port(listen)
+    {listen, port}
+  end
+
+  def accept(listen, timeout \\ 5_000), do: :gen_tcp.accept(listen, timeout)
+
+  @doc "The next packet the client sent, decoded."
+  def read(socket) do
+    {:ok, <<header>>} = :gen_tcp.recv(socket, 1, 5_000)
+    {len, len_bytes} = read_length(socket, 0, 0, <<>>)
+    {:ok, body} = if len == 0, do: {:ok, <<>>}, else: :gen_tcp.recv(socket, len, 5_000)
+    Package.decode(<<header, len_bytes::binary, body::binary>>)
+  end
+
+  defp read_length(socket, value, shift, acc) do
+    {:ok, <<more::1, digit::7>> = byte} = :gen_tcp.recv(socket, 1, 5_000)
+    value = value + Bitwise.bsl(digit, shift)
+
+    if more == 1,
+      do: read_length(socket, value, shift + 7, acc <> byte),
+      else: {value, acc <> byte}
+  end
+
+  def write(socket, package), do: :ok = :gen_tcp.send(socket, Package.encode(package))
+
+  @doc """
+  Takes a CONNECT and answers it with `status`; when it accepts, takes
+  the SUBSCRIBE that follows and grants it. Returns the CONNECT and the
+  filters subscribed.
+  """
+  def handshake(socket, status \\ :accepted) do
+    %Package.Connect{} = connect = read(socket)
+    write(socket, %Package.Connack{status: status, session_present: false})
+
+    if status == :accepted do
+      %Package.Subscribe{identifier: id, topics: topics} = read(socket)
+      write(socket, %Package.Suback{identifier: id, acks: Enum.map(topics, fn _ -> {:ok, 0} end)})
+      {connect, Enum.map(topics, &elem(&1, 0))}
+    else
+      {connect, nil}
+    end
+  end
+
+  def publish(socket, topic, payload, retain \\ false) do
+    write(socket, %Package.Publish{topic: topic, payload: payload, qos: 0, retain: retain})
+  end
+end

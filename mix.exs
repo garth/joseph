@@ -74,6 +74,7 @@ defmodule Joseph.MixProject do
       {:yaml_elixir, "~> 2.11"},
       {:eqrcode, "~> 0.2"},
       {:req, "~> 0.5"},
+      {:tortoise311, "~> 0.12"},
       {:earmark_parser, "~> 1.4"},
       {:tz, "~> 0.28"}
     ]
