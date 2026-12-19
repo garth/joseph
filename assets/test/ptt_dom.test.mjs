@@ -156,6 +156,7 @@ const KEY = {
   ControlLeft: {key: "Control", windowsVirtualKeyCode: 17, location: 1},
   AltRight: {key: "Alt", windowsVirtualKeyCode: 18, location: 2},
   KeyC: {key: "c", windowsVirtualKeyCode: 67},
+  ShiftLeft: {key: "Shift", windowsVirtualKeyCode: 16, location: 1},
   Enter: {key: "Enter", windowsVirtualKeyCode: 13},
 }
 // The DevTools protocol's bits for the modifiers held with a key.
@@ -258,6 +259,39 @@ test("push-to-talk from a key in a browser", {skip}, async t => {
     await page.waitForTimeout(HELD)
     await keyboard.up("ControlRight")
     assert.deepEqual((await state()).calls, [])
+  })
+
+  await t.test("Right Control pressed while another modifier is held is a shortcut", async () => {
+    // Review of #229, finding 6: Shift held first, then Right Control,
+    // started a dictation, since only keys pressed after it counted.
+    await page.focus("#message-body")
+    await clear()
+    await keyboard.down("ShiftLeft", false, SHIFT)
+    await keyboard.down("ControlRight", false, SHIFT | CTRL)
+    await page.waitForTimeout(HELD)
+    await keyboard.up("ControlRight", SHIFT)
+    await keyboard.up("ShiftLeft")
+    let now = await state()
+    assert.deepEqual(now.calls, [])
+    assert.deepEqual(now.seen, ["down:Shift", "up:Shift"])
+
+    // Left Control sets the same flag as Right Control, so the page
+    // remembers which side went down.
+    await clear()
+    await keyboard.down("ControlLeft", false, CTRL)
+    await keyboard.down("ControlRight", false, CTRL)
+    await page.waitForTimeout(HELD)
+    await keyboard.up("ControlRight", CTRL)
+    await keyboard.up("ControlLeft")
+    now = await state()
+    assert.deepEqual(now.calls, [])
+
+    // Held alone afterwards, it presses again.
+    await clear()
+    await keyboard.down("ControlRight")
+    await page.waitForTimeout(HELD)
+    await keyboard.up("ControlRight")
+    assert.deepEqual((await state()).calls, ["down:key", "up:key"])
   })
 
   await t.test("Left Control is left for shortcuts", async () => {
@@ -382,10 +416,14 @@ test("push-to-talk from a key in a browser", {skip}, async t => {
     await page.evaluate(() => document.getElementById("modal").showModal())
     await clear()
     await keyboard.down("F13")
+    // Review of #229, finding 10: the repeats after the first, and the
+    // keyup, were swallowed.
+    await keyboard.down("F13", true)
+    await keyboard.down("F13", true)
     await keyboard.up("F13")
     const now = await state()
     assert.deepEqual(now.calls, [])
-    assert.deepEqual(now.seen, ["down:F13", "up:F13"])
+    assert.deepEqual(now.seen, ["down:F13", "down:F13", "down:F13", "up:F13"])
     await page.evaluate(() => document.getElementById("modal").close())
   })
 
@@ -534,6 +572,25 @@ test("push-to-talk in the Android app", {skip}, async t => {
     await page.selectOption("#push-to-talk-key", "VolumeDown")
   })
 
+  await t.test("a press of a key the app names counts only while that key is chosen", async () => {
+    // Review of #229, finding 8: a press of Volume down that reached the
+    // page after Volume up was chosen started a dictation, because the
+    // app named only its source.
+    await page.selectOption("#push-to-talk-key", "VolumeUp")
+    await clear()
+    await page.evaluate(() => {
+      window.fromApp({type: "ptt", down: true, source: "key", key: "VolumeDown"})
+      window.fromApp({type: "ptt", down: false, source: "key"})
+    })
+    assert.deepEqual((await state()).calls, [])
+    await page.evaluate(() => {
+      window.fromApp({type: "ptt", down: true, source: "key", key: "VolumeUp"})
+      window.fromApp({type: "ptt", down: false, source: "key"})
+    })
+    assert.deepEqual((await state()).calls, ["down:app-key", "up:app-key"])
+    await page.selectOption("#push-to-talk-key", "VolumeDown")
+  })
+
   await t.test("the app's press is not acted on while something is open over the page", async () => {
     await page.evaluate(() => {
       window.layer = {close() {}}
@@ -592,7 +649,11 @@ test("off wins on the page even when it cannot be stored", {skip}, async t => {
   // Local storage can be full, or refuse writes in a private window.
   const page = await open(t, "", {
     init: () => {
-      localStorage.setItem("joseph:ptt-key", "F13")
+      const setItem = Storage.prototype.setItem
+      if (!sessionStorage.getItem("seeded")) {
+        setItem.call(sessionStorage, "seeded", "1")
+        setItem.call(localStorage, "joseph:ptt-key", "F13")
+      }
       Storage.prototype.setItem = () => {
         throw new DOMException("full", "QuotaExceededError")
       }
@@ -610,6 +671,16 @@ test("off wins on the page even when it cannot be stored", {skip}, async t => {
   assert.deepEqual(now.seen, ["down:F13", "up:F13"])
   assert.equal(now.chosen, "off")
   assert.match(now.text, /off/)
+
+  // Review of #229, finding 7: after a reload the key stored before came
+  // back.
+  await page.reload()
+  await page.waitForFunction(() => window.ready)
+  assert.equal((await page.evaluate(() => window.state())).chosen, "off")
+  await page.focus("#message-body")
+  await keyboard.down("F13")
+  await keyboard.up("F13")
+  assert.deepEqual((await page.evaluate(() => window.state())).calls, [])
 })
 
 test("an app with no bridge to the page is offered none of its keys", {skip}, async t => {

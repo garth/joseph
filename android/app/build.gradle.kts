@@ -35,11 +35,11 @@ android {
         // Android 14, the first with Health Connect built in.
         minSdk = 34
         targetSdk = 36
-        versionCode = 3
+        versionCode = 4
         // From 0.3.0 the app catches push-to-talk keys for the page, which
         // offers them only from that version on (appCatchesKeys in
-        // assets/js/ptt.js).
-        versionName = "0.3.0"
+        // assets/js/ptt.js). From 0.3.1 a press names the key (appPress).
+        versionName = "0.3.1"
 
         buildConfigField("String", "SERVER_URL", "\"${serverUrl.orEmpty()}\"")
     }

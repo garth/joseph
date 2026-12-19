@@ -606,7 +606,7 @@ class MainActivity : ComponentActivity() {
     // A push-to-talk button went down or up. A Flic button will say the
     // same, with "flic" as its source.
     private fun tellPushToTalk(source: String, down: Boolean) {
-        page?.postMessage(JSONObject().put("type", "ptt").put("down", down).put("source", source).toString())
+        page?.postMessage(JSONObject(pushToTalk.message(source, down)).toString())
     }
 
     // A share from another app waits until a page takes it. The page may

@@ -180,8 +180,9 @@ export function chosenKey(stored, {app = false} = {}) {
 // How long a right-hand modifier must be held alone before it counts as
 // push-to-talk. A key pressed with it before then (Right Control+C in the
 // terminal, a Right Option chord on a Mac), a click or a turn of the
-// wheel makes it a shortcut instead, and it does nothing more until it is
-// let go. Other keys press at once.
+// wheel makes it a shortcut instead, and so does another modifier held
+// when it went down (Shift, then Right Control). It then does nothing
+// more until it is let go. Other keys press at once.
 export const MODIFIER_HOLD_MS = 250
 
 // Whether the chosen key waits MODIFIER_HOLD_MS before it presses.
@@ -190,7 +191,9 @@ export const waits = key => RIGHT_MODIFIERS.includes(key)
 // What to do with an event. `type` is a key event's type, "blur" when the
 // page lost the key, "timer" when MODIFIER_HOLD_MS has passed, or
 // "pointer" for a click or a wheel turn. `chosen` is the key in use (or
-// null), and `hold` where its hold stands:
+// null), and `hold` where its hold stands. `alone` is false for a keydown
+// of a right-hand modifier while another modifier is already held, which
+// makes it a shortcut at once (Shift, then Right Control):
 //   null       not held
 //   "waiting"  a right-hand modifier is down, not yet for long enough
 //   "held"     push-to-talk is held
@@ -207,7 +210,10 @@ export const waits = key => RIGHT_MODIFIERS.includes(key)
 //   "pass"     not ours: let it be
 // The page sees nothing of the chosen key from its keydown to its keyup,
 // shortcut or not, so that it never sees half of a press.
-export function keyEvent({type, key, repeat = false, chosen, hold = null}) {
+// A repeat with nothing held is the page's: its keydown went to the page
+// (something was open over it, or no box could take it), and so do its
+// other repeats and its keyup.
+export function keyEvent({type, key, repeat = false, chosen, hold = null, alone = true}) {
   if (type === "blur") {
     if (hold === "held") return {action: "release", hold: null}
     if (hold === "waiting") return {action: "cancel", hold: null}
@@ -220,8 +226,10 @@ export function keyEvent({type, key, repeat = false, chosen, hold = null}) {
   }
   if (!ours) return {action: "pass", hold}
   if (type === "keydown") {
-    if (hold || repeat) return {action: "swallow", hold: hold || "held"}
-    return waits(key) ? {action: "wait", hold: "waiting"} : {action: "press", hold: "held"}
+    if (hold) return {action: "swallow", hold}
+    if (repeat) return {action: "pass", hold: null}
+    if (!waits(key)) return {action: "press", hold: "held"}
+    return alone ? {action: "wait", hold: "waiting"} : {action: "swallow", hold: "chord"}
   }
   if (type === "keyup") {
     if (hold === "held") return {action: "release", hold: null}
@@ -263,19 +271,26 @@ export const appSource = source => (APP_SOURCES.has(source) ? `app-${source}` : 
 
 // Whether a press the app sent counts: only while push-to-talk is on
 // (`chosen`) and the settings are not waiting for a key (`capturing`). A
-// key the app caught ("key") counts only while one of the app's keys is
-// the one chosen, because the app hears a new choice a moment after the
-// page makes it and can send a press of the old key in between. A release
-// always goes through, so that nothing stays held.
-export const appPress = ({source, chosen, capturing}) =>
-  APP_SOURCES.has(source) && !!chosen && !capturing && (source !== "key" || APP_KEYS.includes(chosen))
+// key the app caught ("key") counts only while it is the one chosen,
+// because the app hears a new choice a moment after the page makes it and
+// can send a press of the old key in between. The app names the key it
+// caught (`key`) from 0.3.1 on; an older app names none, and its press
+// then counts while any of the app's keys is chosen. A release always
+// goes through, so that nothing stays held.
+export const appPress = ({source, key, chosen, capturing}) =>
+  APP_SOURCES.has(source) &&
+  !!chosen &&
+  !capturing &&
+  (source !== "key" || (APP_KEYS.includes(chosen) && (typeof key !== "string" || key === chosen)))
 
 // The rest is the page's side: one listener for the whole page, whichever
 // message boxes are on it.
 
 // A choice that could not be stored (local storage full, or refused) is
 // kept here instead, so that it still holds on this page: Off must turn
-// the key off even then. Another tab's change to the stored one wins.
+// the key off even then. The choice stored before is taken away, so that
+// after a reload the key is off rather than back to the old one. Another
+// tab's change to the stored one wins.
 let unstored
 
 const stored = () => {
@@ -300,6 +315,9 @@ export function saveKey(key) {
     unstored = undefined
   } catch (_error) {
     unstored = value
+    try {
+      window.localStorage.removeItem(KEY_SETTING)
+    } catch (_error) {}
   }
   refresh()
 }
@@ -391,6 +409,29 @@ export function heldFlag() {
   return hold === "held" ? FLAGS[chosen] || null : null
 }
 
+// The left-hand modifiers held now, as this page heard them: a key
+// event's flags cannot tell Left Control from Right Control.
+const lefts = new Set()
+const LEFT_OF = {ControlRight: "ControlLeft", AltRight: "AltLeft", MetaRight: "MetaLeft"}
+const MODIFIER_FLAGS = ["shiftKey", "ctrlKey", "altKey", "metaKey"]
+
+// Whether a keydown of a right-hand modifier came with no other modifier
+// held. Windows sends AltGr (Right Alt on many layouts) with the Control
+// flag set, which is not another key.
+function alone(event) {
+  const name = keyName(event)
+  if (lefts.has(LEFT_OF[name])) return false
+  return !MODIFIER_FLAGS.some(
+    flag => flag !== FLAGS[name] && event[flag] && !(flag === "ctrlKey" && event.key === "AltGraph")
+  )
+}
+
+function heard(event) {
+  if (!Object.values(LEFT_OF).includes(event.code)) return
+  if (event.type === "keydown") lefts.add(event.code)
+  else lefts.delete(event.code)
+}
+
 // Acts on what keyEvent answered for anything but a key event (those are
 // onKey's), and answers it.
 function step(type) {
@@ -407,6 +448,7 @@ function step(type) {
 function onKey(event) {
   // A key event a script made up is not the user's press.
   if (!event.isTrusted) return
+  heard(event)
   if (capture && event.type === "keydown") {
     const take = capture
     const name = keyName(event)
@@ -427,7 +469,14 @@ function onKey(event) {
   // there was one: its keyup is ours, or the next press would be taken
   // for a repeat.
   if (hooks.size === 0 && !hold) return
-  const {action, hold: next} = keyEvent({type: event.type, key: keyName(event), repeat: event.repeat, chosen, hold})
+  const {action, hold: next} = keyEvent({
+    type: event.type,
+    key: keyName(event),
+    repeat: event.repeat,
+    chosen,
+    hold,
+    alone: event.type !== "keydown" || alone(event),
+  })
   // A press no box can take (something is open over the page, or no box
   // is on screen) is left to the page.
   if (action === "press" && !press("key")) return
@@ -446,6 +495,7 @@ function onKey(event) {
 }
 
 function lost() {
+  lefts.clear()
   step("blur")
   // A key the app caught is let go too. The app does the same when its
   // window loses the focus (MainActivity.onWindowFocusChanged), so the
@@ -482,7 +532,7 @@ function install() {
     const source = appSource(message.source)
     if (!source) return
     if (message.down === true) {
-      if (appPress({source: message.source, chosen, capturing: capture !== null})) press(source)
+      if (appPress({source: message.source, key: message.key, chosen, capturing: capture !== null})) press(source)
     } else if (message.down === false) {
       release(source)
     }

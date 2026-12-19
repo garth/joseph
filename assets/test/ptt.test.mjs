@@ -142,8 +142,18 @@ test("the keyboard's repeats are swallowed and change nothing", () => {
   assert.deepEqual(keyEvent({...key, type: "keydown", repeat: true, hold: "held"}), {action: "swallow", hold: "held"})
   // A second keydown with no repeat flag (some keyboards) is a repeat too.
   assert.deepEqual(keyEvent({...key, type: "keydown", hold: "held"}), {action: "swallow", hold: "held"})
-  // A repeat after the page lost the key does not press it again.
-  assert.deepEqual(keyEvent({...key, type: "keydown", repeat: true, hold: null}), {action: "swallow", hold: "held"})
+})
+
+test("a repeat with nothing held is the page's, and so is its keyup", () => {
+  // Review of #229, finding 10: with a dialog open the first keydown went
+  // to the page, and the repeats after it and the keyup were swallowed.
+  // The same goes for a key the page lost and hears again.
+  assert.deepEqual(keyEvent({...key, type: "keydown", repeat: true, hold: null}), {action: "pass", hold: null})
+  assert.deepEqual(keyEvent({...key, type: "keyup", hold: null}), {action: "pass", hold: null})
+  assert.deepEqual(keyEvent({type: "keydown", key: "ControlRight", chosen: "ControlRight", repeat: true}), {
+    action: "pass",
+    hold: null,
+  })
 })
 
 test("a keyup with no keydown before it is the page's, not a release", () => {
@@ -197,6 +207,16 @@ test("a right-hand modifier with another key is a shortcut, not push-to-talk", (
   assert.deepEqual(keyEvent({...control, type: "keydown", repeat: true, hold: "chord"}), {action: "swallow", hold: "chord"})
   assert.deepEqual(keyEvent({type: "timer", chosen: "ControlRight", hold: "chord"}), {action: "pass", hold: "chord"})
   assert.deepEqual(keyEvent({...control, type: "keyup", hold: "chord"}), {action: "swallow", hold: null})
+})
+
+test("a right-hand modifier pressed while another modifier is held is a shortcut at once", () => {
+  // Review of #229, finding 6: Shift held, then Right Control. Only keys
+  // pressed after it made it a shortcut.
+  assert.deepEqual(keyEvent({...control, type: "keydown", hold: null, alone: false}), {action: "swallow", hold: "chord"})
+  assert.deepEqual(keyEvent({type: "timer", chosen: "ControlRight", hold: "chord"}), {action: "pass", hold: "chord"})
+  assert.deepEqual(keyEvent({...control, type: "keyup", hold: "chord"}), {action: "swallow", hold: null})
+  // A key that does not wait is pressed whatever is held with it.
+  assert.deepEqual(keyEvent({...key, type: "keydown", hold: null, alone: false}), {action: "press", hold: "held"})
 })
 
 test("a click or a wheel turn while a right-hand modifier waits is a shortcut too", () => {
@@ -277,4 +297,14 @@ test("an app's press counts only while push-to-talk is on and no key is being ch
   assert.equal(appPress({source: "key", chosen: "VolumeDown", capturing: true}), false)
   assert.equal(appPress({source: "flic", chosen: "VolumeDown", capturing: true}), false)
   assert.equal(appPress({source: "nonsense", chosen: "VolumeDown", capturing: false}), false)
+})
+
+test("a key the app names counts only while it is the key chosen", () => {
+  // Review of #229, finding 8: a press of Volume down that reached the
+  // page after Volume up was chosen started a dictation.
+  assert.equal(appPress({source: "key", key: "VolumeDown", chosen: "VolumeDown", capturing: false}), true)
+  assert.equal(appPress({source: "key", key: "VolumeDown", chosen: "VolumeUp", capturing: false}), false)
+  assert.equal(appPress({source: "key", key: "VolumeUp", chosen: "F13", capturing: false}), false)
+  // An app before 0.3.1 names no key.
+  assert.equal(appPress({source: "key", chosen: "VolumeUp", capturing: false}), true)
 })
