@@ -288,4 +288,101 @@ defmodule Joseph.Subscriptions.ConnectionTest do
     refute log =~ "hunter2"
     refute log =~ "hunter3"
   end
+
+  # tortoise311 reads a publish with no payload as nil. Before the fix the
+  # dispatcher called byte_size(nil), crashed, and took the connection
+  # down with it (rest_for_one), over and over while the message stayed.
+  test "an empty message crashes nothing, and what follows is told",
+       %{listen: listen} = context do
+    connection = start_server(context)
+    {socket, _, _} = connected(listen)
+    dispatcher = :sys.get_state(connection).dispatcher
+    Process.monitor(dispatcher)
+    Process.monitor(connection)
+
+    log =
+      capture_log(fn ->
+        Broker.publish(socket, @ups, "")
+        Broker.publish(socket, @ups, "onbatt status=OB")
+        assert_receive {:notified, %{title: "UPS on battery"}}
+      end)
+
+    assert log =~ "could not be read as nut"
+
+    refute_received {:DOWN, _, :process, _, _}
+    assert Connection.status(connection) == :connected
+    # Still the first connection: nothing made it connect again.
+    assert {:error, :timeout} = Broker.accept(listen, 100)
+  end
+
+  test "a message over the size limit is dropped before the dispatcher",
+       %{listen: listen} = context do
+    start_server(context)
+    {socket, _, _} = connected(listen)
+
+    log =
+      capture_log(fn ->
+        Broker.publish(socket, @ups, "onbatt " <> String.duplicate("x", 70_000))
+        Broker.publish(socket, @ups, "online status=OL")
+        assert_receive {:notified, %{title: "UPS back on mains"}}
+      end)
+
+    assert log =~ "larger than 64 KB"
+    refute_received {:notified, _}
+  end
+
+  test "connects to a broker on IPv6's loopback", context do
+    case :gen_tcp.listen(0, [:inet6, ip: {0, 0, 0, 0, 0, 0, 0, 1}]) do
+      {:ok, probe} ->
+        :gen_tcp.close(probe)
+        {listen, port} = Broker.start({0, 0, 0, 0, 0, 0, 0, 1})
+        start_server(put_in(context.opts[:url], "mqtt://[::1]:#{port}"))
+        {socket, _, [@ups]} = connected(listen)
+        Broker.publish(socket, @ups, "onbatt status=OB")
+        assert_receive {:notified, %{title: "UPS on battery"}}
+
+      {:error, _} ->
+        IO.puts("Skipped: this machine has no IPv6 loopback")
+    end
+  end
+
+  test "a password file without a username is refused", context do
+    log =
+      capture_log(fn ->
+        connection = start_server(put_in(context.opts[:username], nil))
+        assert Connection.status(connection) == {:error, :bad_login}
+      end)
+
+    assert log =~ "without a username"
+    refute_password(log)
+  end
+
+  test "only one line ending is taken off the password",
+       %{listen: listen, opts: opts} = context do
+    File.write!(opts[:password_file], "  pass word \t\r\n")
+    start_server(context)
+    {_socket, connect, _} = connected(listen)
+    assert connect.password == "  pass word \t"
+  end
+
+  test "the log filter keeps no copy of the password, and goes when nothing is subscribed",
+       %{listen: listen, dir: dir, store: store} = context do
+    context = put_in(context.opts[:forget_after], 20)
+    start_server(context)
+    connected(listen)
+
+    %{filters: filters} = :logger.get_primary_config()
+    {_id, {_fun, config}} = Enum.find(filters, &(elem(&1, 0) == :joseph_mqtt_password))
+    assert Map.keys(config) == [:pattern]
+    refute inspect(config, limit: :infinity, printable_limit: :infinity) =~ "pa#"
+
+    File.rm!(Path.join(dir, "ups.md"))
+    Store.reload(store)
+    Process.sleep(100)
+
+    refute Enum.any?(
+             :logger.get_primary_config().filters,
+             &(elem(&1, 0) == :joseph_mqtt_password)
+           )
+  end
 end

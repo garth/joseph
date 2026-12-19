@@ -198,40 +198,42 @@ In development the editor works only at the address the server is configured wit
 
 The server can listen to an MQTT broker on the same machine and notify your devices when a message arrives, such as one from NUT when the UPS goes on battery. [Notifications from MQTT](using.md#notifications-from-mqtt) covers the subscription files.
 
-1. Give the server a broker user of its own that can read the topics it needs and write nothing. With NixOS's Mosquitto, on the loopback listener:
+1. Give the server a way into the broker that can read the topics it needs and write nothing. The server's agents run as the server's user, so any password the server can read, they can read too, a systemd credential included. The safer way has no password: a Unix socket listener that takes anonymous clients, lets them read only the topics the server needs, and only the server's user may open. With NixOS's Mosquitto:
 
    ```nix
-   services.mosquitto.listeners = [{
-     address = "127.0.0.1";
-     port = 1883;
-     users.joseph = {
-       passwordFile = "/home/garth/.secrets/mqtt-joseph-password";
-       acl = [ "read home/storage/alerts/ups" ];
-     };
-     # ...the listener's other users
-   }];
+   services.mosquitto.listeners = [
+     # ...the other listeners
+     {
+       address = "/run/mosquitto/joseph.sock";
+       port = 0;
+       omitPasswordAuth = true;
+       settings.allow_anonymous = true;
+       acl = [ "topic read home/storage/alerts/ups" ];
+     }
+   ];
+   # Mosquitto makes the socket mosquitto:mosquitto 0770; let the server's
+   # user (garth here) open it too. "-" leaves the broker running if this fails.
+   systemd.services.mosquitto.serviceConfig.ExecStartPost = [
+     "-+${pkgs.acl}/bin/setfacl -m u:garth:rw /run/mosquitto/joseph.sock"
+   ];
    ```
+
+   Only root and the broker can write in `/run/mosquitto`, so nothing else can take the socket's place while the broker is down. Setting the broker's `max_packet_size` (such as `services.mosquitto.settings.max_packet_size = 262144;`) also keeps a large message from reaching the server, which reads each packet whole before it drops one over 64 KB.
 
 2. Tell the server where the broker is and which topics a subscription may use:
 
    ```nix
    services.joseph.subscriptions = {
      topics = [ "home/storage/alerts/ups" ];
-     mqtt = {
-       url = "mqtt://127.0.0.1:1883";
-       username = "joseph";
-       passwordFile = "/home/garth/.secrets/mqtt-joseph-password";
-     };
+     mqtt.url = "unix:///run/mosquitto/joseph.sock";
    };
    ```
 
-   `passwordFile` is a string. Do not write it as a Nix path (`./mqtt-password`) or point it into the Nix store: anything in the store can be read by every user, and the server refuses both.
+   A broker user with a password works too, on the socket or on a loopback port: set `mqtt.username` and `mqtt.passwordFile` (`mqtt.url = "mqtt://127.0.0.1:1883";` for the port). `passwordFile` is a string. Do not write it as a Nix path (`./mqtt-password`) or point it into the Nix store: anything in the store can be read by every user, and the server refuses both. On a loopback port, while the broker is down, any program on the machine can take the port, and the server would send it the password at its next try.
 
 3. Rebuild. The server starts without the broker and connects when the broker is up. It connects again by itself after the broker restarts, waiting up to a minute between tries. It connects only while at least one subscription is in use.
 
-The connection is plain MQTT 3.1.1 with no TLS, so the server refuses a broker that is not on the same machine. The password is kept out of the server's log.
-
-On a loopback port, while the broker is down, any program on the machine can take the port, and the server would send it the password at its next try. If the broker can listen on a Unix socket in a directory that only the broker's user can write to, use that instead, with `url = "unix:///run/mosquitto/joseph.sock";` or wherever the socket is, and make sure the server's user may connect to it.
+The connection is plain MQTT 3.1.1 with no TLS, so the server refuses a broker that is not on the same machine. A password is kept out of the server's log.
 
 `subscriptions.maxRate` (12) is the most notifications one subscription may send in an hour, and `subscriptions.totalRate` (30) the most for all of them together. A subscription file can ask for fewer, never more.
 

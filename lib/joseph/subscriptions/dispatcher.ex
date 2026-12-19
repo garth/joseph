@@ -13,13 +13,16 @@ defmodule Joseph.Subscriptions.Dispatcher do
 
   For each message:
 
-    * one larger than #{div(64 * 1024, 1024)} KB is dropped;
+    * one that is not text, or larger than #{div(64 * 1024, 1024)} KB, is
+      dropped;
     * it is read by the subscription's `format` into a notification with
-      a group and a state (`Joseph.Subscriptions.NUT`). A state the user
-      was last told for that group is dropped, so a repeated event is
-      told once. A state marked `lasting`, such as a battery to replace,
-      is told again when it was last told a week ago or more; no other
-      state ever is;
+      a group and a state (`Joseph.Subscriptions.NUT`). Each topic a
+      subscription matches has groups of its own, so that two UPSes on
+      one filter never hide each other's news; a subscription follows at
+      most #{16} topics, and drops (and logs) a message on any other. A
+      state the user was last told for that topic and group is dropped,
+      however long ago it was told, so a repeated event, or one the
+      broker sends again, is told once;
     * a subscription may send at most its `rate` an hour, and never more
       than the server's ceiling (`:subscriptions`, `:max_rate`), which a
       file cannot raise. All of them together may send at most
@@ -36,21 +39,32 @@ defmodule Joseph.Subscriptions.Dispatcher do
   says what the user already knows. The client cannot tell a retained
   message from a new one (`tortoise311` does not say), and does not
   need to. What waits for the rate is kept there too
-  (`Joseph.Subscriptions.Held`) and sent after a restart. The count of
-  what was sent in the hour is kept in memory only, so a restart of the
-  server lets the hour start again.
+  (`Joseph.Subscriptions.Held`) and sent after a restart, and so is what
+  was sent (`Joseph.Subscriptions.Sent`), whose times are the hour's
+  count after a restart.
 
-  The notification goes to `Joseph.Push.notify/2` in a task of its own,
-  with the tag `subscription/<id>/<group>`, so that a newer state
-  replaces an older one on a device, and the category `alert`. No part
-  of a message reaches an agent, and the payload is never logged.
+  A notification is written to the database with what the user is told,
+  in one transaction, before any device is given it; then the Android
+  apps' outbox is written at once, here, and the browsers are given it
+  by `Joseph.Subscriptions.Courier`. Both go in the order the
+  notifications were written, and what a restart interrupted is given
+  out after it. When the database cannot answer, nothing is sent: the
+  notification waits in memory and is tried again after `:retry_after`.
+
+  The tag is `subscription/<id>/<topic>/<group>`, the topic as a short
+  hash, so that a newer state replaces an older one on a device, and
+  the category is `alert`. No part of a message reaches an agent, and
+  the payload is never logged.
 
   Options: `:name`; `:store`, the subscriptions' store; `:topic`, the
   store's PubSub topic; `:allowed`, the allowed filters; `:max_rate` and
-  `:total_rate` (from the configuration by default); `:notify`, a
-  function given each notification (tests); `:release`, `false` to leave
-  sending what waited to `release/2` (tests); `:window`, the length of
-  the rate's hour in milliseconds (tests).
+  `:total_rate` (from the configuration by default); `:notify`, the
+  function that writes a notification to the apps' outbox, which raises
+  when it cannot (tests give their own); `:courier`, the
+  `Joseph.Subscriptions.Courier` to wake, or `nil`; `:release`, `false`
+  to leave sending what waited, and trying again, to `release/2`
+  (tests); `:window`, the length of the rate's hour in milliseconds
+  (tests); `:retry_after`, in milliseconds (30 s).
   """
 
   use GenServer
@@ -59,14 +73,17 @@ defmodule Joseph.Subscriptions.Dispatcher do
 
   alias Joseph.Schedules.Store
   alias Joseph.Subscriptions
-  alias Joseph.Subscriptions.{Held, NUT, Told, Topic}
+  alias Joseph.Subscriptions.{Courier, Held, NUT, Sent, Told, Topic}
 
   @max_payload 64 * 1024
-  @remind_after 7 * 24 * 3600
+  @max_topics 16
 
   def start_link(opts) do
     GenServer.start_link(__MODULE__, opts, name: Keyword.get(opts, :name, __MODULE__))
   end
+
+  @doc "The largest payload read, in bytes."
+  def max_payload, do: @max_payload
 
   @doc """
   Hands over a message: `%{topic:, payload:}`. `at` is when it
@@ -85,8 +102,18 @@ defmodule Joseph.Subscriptions.Dispatcher do
   """
   def watch(server \\ __MODULE__), do: GenServer.call(server, {:watch, self()})
 
-  @doc "Sends what waited for the rate, as it stands at `at`, for every subscription."
+  @doc """
+  Does now, as it stands at `at`, what the timers do: reads again what
+  could not be read, gives the apps what they were not given, and sends
+  what waited for the rate, for every subscription.
+  """
   def release(server \\ __MODULE__, at), do: GenServer.call(server, {:release, at})
+
+  @doc "The tag of the notifications of `subscription_id` from `topic` in `group`."
+  def tag(subscription_id, topic, group) do
+    hash = :crypto.hash(:sha256, topic) |> Base.encode16(case: :lower) |> binary_part(0, 8)
+    "subscription/#{subscription_id}/#{hash}/#{group}"
+  end
 
   @impl true
   def init(opts) do
@@ -100,25 +127,39 @@ defmodule Joseph.Subscriptions.Dispatcher do
         allowed: Keyword.get_lazy(opts, :allowed, &Subscriptions.allowed/0),
         max_rate: Keyword.get_lazy(opts, :max_rate, &Subscriptions.max_rate/0),
         total_rate: Keyword.get_lazy(opts, :total_rate, &Subscriptions.total_rate/0),
-        notify: Keyword.get(opts, :notify, &push/1),
+        notify: Keyword.get(opts, :notify, &Joseph.Phone.Outbox.notify/1),
+        courier: Keyword.get(opts, :courier, Courier),
         release: Keyword.get(opts, :release, true),
         window: Keyword.get(opts, :window, :timer.hours(1)),
+        retry_after: Keyword.get(opts, :retry_after, 30_000),
         subscriptions: [],
         filters: [],
         refused: MapSet.new(),
         capped: MapSet.new(),
+        # IDs whose files the store could not read or found wrong: what
+        # waits for them is kept until the file is mended or goes.
+        broken: MapSet.new(),
         watchers: %{},
         # id => [at]: when each notification was sent, newest first.
         sent: %{},
         # [at]: the same for all of them together.
         all_sent: [],
-        # id => %{group => {note, at}}: waiting for the rate.
+        # id => %{{topic, group} => {note, at}}: waiting for the rate.
         held: %{},
+        # id => MapSet of topics it has told or holds something for.
+        topics: %{},
+        # {id, topic}: topics over the limit, logged once.
+        dropped: MapSet.new(),
         # id => timer: when to look at what waits again.
-        timers: %{}
+        timers: %{},
+        # What could not be read at start and is to be read again.
+        unread: MapSet.new([:held, :sent, :topics]),
+        # Whether the apps may have rows not yet given to them.
+        apps: true,
+        retry: nil
       }
       |> refresh()
-      |> load_held()
+      |> retry(DateTime.utc_now(), :schedule)
 
     {:ok, state}
   end
@@ -131,10 +172,7 @@ defmodule Joseph.Subscriptions.Dispatcher do
     {:reply, :ok, put_in(state.watchers[ref], pid)}
   end
 
-  def handle_call({:release, at}, _from, state) do
-    state = Enum.reduce(state.subscriptions, state, &release_held(&2, &1, at))
-    {:reply, :ok, state}
-  end
+  def handle_call({:release, at}, _from, state), do: {:reply, :ok, retry(state, at, :release)}
 
   @impl true
   def handle_cast({:deliver, message, at}, state), do: {:noreply, handle(state, message, at)}
@@ -151,15 +189,131 @@ defmodule Joseph.Subscriptions.Dispatcher do
     end
   end
 
+  def handle_info(:retry, state),
+    do: {:noreply, retry(%{state | retry: nil}, DateTime.utc_now(), :release)}
+
   def handle_info({:DOWN, ref, :process, _pid, _reason}, state) do
     {:noreply, %{state | watchers: Map.delete(state.watchers, ref)}}
   end
 
   def handle_info(_message, state), do: {:noreply, state}
 
+  # Reads what could not be read, gives the apps what they were not
+  # given, and sends what waits wherever the hour has room (`:release`),
+  # or sets the timers for it (`:schedule`, at start).
+  defp retry(state, at, how) do
+    state =
+      state
+      |> load(:sent)
+      |> load(:topics)
+      |> load(:held)
+      |> forget_unused()
+      |> give_apps()
+
+    state =
+      state.subscriptions
+      |> Enum.filter(&Map.has_key?(state.held, &1.id))
+      |> Enum.reduce(state, fn sub, state ->
+        if how == :release, do: release_held(state, sub, at), else: schedule(state, sub, at)
+      end)
+
+    if state.unread == MapSet.new() and not state.apps, do: state, else: try_later(state)
+  end
+
+  defp try_later(%{release: false} = state), do: state
+  defp try_later(%{retry: timer} = state) when timer != nil, do: state
+
+  defp try_later(state) do
+    %{state | retry: Process.send_after(self(), :retry, state.retry_after)}
+  end
+
+  # The hour's count, from what was sent before a restart.
+  defp load(state, :sent) do
+    if MapSet.member?(state.unread, :sent) do
+      case attempt("read what was sent", &Sent.times/0) do
+        {:ok, times} ->
+          all = times |> Map.values() |> List.flatten() |> Enum.sort({:desc, DateTime})
+          sent = Map.merge(times, state.sent, fn _id, old, new -> new ++ old end)
+
+          %{
+            state
+            | sent: sent,
+              all_sent: Enum.sort(state.all_sent ++ all, {:desc, DateTime}),
+              unread: MapSet.delete(state.unread, :sent)
+          }
+
+        :error ->
+          state
+      end
+    else
+      state
+    end
+  end
+
+  defp load(state, :topics) do
+    if MapSet.member?(state.unread, :topics) do
+      case attempt("read the topics told", &Told.topics/0) do
+        {:ok, pairs} ->
+          topics =
+            Enum.reduce(pairs, state.topics, fn {id, topic}, topics ->
+              Map.update(topics, id, MapSet.new([topic]), &MapSet.put(&1, topic))
+            end)
+
+          %{state | topics: topics, unread: MapSet.delete(state.unread, :topics)}
+
+        :error ->
+          state
+      end
+    else
+      state
+    end
+  end
+
+  # What waited when the server stopped, for the subscriptions in use.
+  # What came in since, in memory, takes the place of a stored copy.
+  defp load(state, :held) do
+    if MapSet.member?(state.unread, :held) do
+      case attempt("read what waits for the rate", &Held.list/0) do
+        {:ok, rows} ->
+          merge_held(%{state | unread: MapSet.delete(state.unread, :held)}, rows)
+
+        :error ->
+          state
+      end
+    else
+      state
+    end
+  end
+
+  defp merge_held(state, rows) do
+    ids = in_use(state)
+
+    Enum.reduce(rows, state, fn {id, topic, note, at}, state ->
+      if MapSet.member?(ids, id) and covers?(state, id, topic) do
+        groups = Map.get(state.held, id, %{})
+        groups = Map.put_new(groups, {topic, note.group}, {note, at})
+
+        %{state | held: Map.put(state.held, id, groups)}
+        |> track(id, topic)
+      else
+        state
+      end
+    end)
+  end
+
+  defp in_use(state), do: MapSet.new(state.subscriptions, & &1.id)
+
+  defp covers?(state, id, topic) do
+    case Enum.find(state.subscriptions, &(&1.id == id)) do
+      nil -> false
+      sub -> Enum.any?(sub.topics, &Topic.match?(&1, topic))
+    end
+  end
+
   # The subscriptions in use, and the filters they need.
   defp refresh(state) do
     all = Store.list(state.store)
+    broken = broken(state.store)
 
     {in_use, refused} =
       all
@@ -186,122 +340,223 @@ defmodule Joseph.Subscriptions.Dispatcher do
 
     refused = MapSet.new(refused, &sub_key/1)
     filters = in_use |> Enum.flat_map(& &1.topics) |> Enum.uniq() |> Enum.sort()
+    before = in_use(state)
     ids = MapSet.new(in_use, & &1.id)
 
     if filters != state.filters do
       for {_ref, pid} <- state.watchers, do: send(pid, {:subscription_filters, filters})
     end
 
-    {kept, gone} = Map.split_with(state.held, fn {id, _} -> MapSet.member?(ids, id) end)
-
-    for {id, _groups} <- gone,
-        do: safely("forget what waits for #{id}", fn -> Held.delete_all(id) end)
-
     {timers, stale} = Map.split_with(state.timers, fn {id, _} -> MapSet.member?(ids, id) end)
     for {_id, timer} <- stale, do: Process.cancel_timer(timer)
 
-    %{
+    state = %{
       state
       | subscriptions: in_use,
         filters: filters,
         refused: refused,
         capped: capped,
-        held: kept,
+        broken: broken,
+        held: Map.take(state.held, MapSet.to_list(ids)),
         timers: timers
     }
+
+    # A subscription back in use (its file mended, say) has what waited
+    # for it read again.
+    if MapSet.subset?(ids, before) or MapSet.member?(state.unread, :held) do
+      state |> drop_moved() |> forget_unused()
+    else
+      state = %{state | unread: MapSet.put(state.unread, :held)}
+      state |> drop_moved() |> load(:held) |> forget_unused() |> schedule_held()
+    end
+  end
+
+  defp schedule_held(state) do
+    now = DateTime.utc_now()
+
+    state.subscriptions
+    |> Enum.filter(&(Map.has_key?(state.held, &1.id) and not Map.has_key?(state.timers, &1.id)))
+    |> Enum.reduce(state, &schedule(&2, &1, now))
+  end
+
+  defp broken(store) do
+    store
+    |> Store.problems()
+    |> Map.keys()
+    |> MapSet.new(&Path.rootname/1)
+  end
+
+  # What waits from a topic a subscription's filters no longer match,
+  # its file having changed, is dropped (`forget_unused/1` deletes the
+  # rows).
+  defp drop_moved(state) do
+    Enum.reduce(state.held, state, fn {id, groups}, state ->
+      kept = Map.filter(groups, fn {{topic, _}, _} -> covers?(state, id, topic) end)
+      hold(state, id, kept)
+    end)
+  end
+
+  # The stored rows of a subscription no longer in use go, unless its
+  # file is only unreadable or wrong for now, and so do those of a topic
+  # its filters no longer match. Nothing goes while what is stored could
+  # not be read: there is no knowing what it holds.
+  defp forget_unused(state) do
+    if MapSet.member?(state.unread, :held) do
+      state
+    else
+      case attempt("read what waits for the rate", &Held.list/0) do
+        {:ok, rows} ->
+          ids = in_use(state)
+
+          for {id, rows} <- Enum.group_by(rows, &elem(&1, 0)) do
+            cond do
+              MapSet.member?(ids, id) ->
+                for {_id, topic, note, _at} <- rows,
+                    not covers?(state, id, topic),
+                    do:
+                      attempt("forget what waits for #{id}", fn ->
+                        Held.delete(id, topic, note.group)
+                      end)
+
+              MapSet.member?(state.broken, id) ->
+                :kept
+
+              true ->
+                attempt("forget what waits for #{id}", fn -> Held.delete_all(id) end)
+            end
+          end
+
+          state
+
+        :error ->
+          state
+      end
+    end
   end
 
   defp sub_key(sub), do: {sub.id, sub.version}
 
-  # What waited when the server stopped. What belongs to a subscription
-  # no longer in use is forgotten.
-  defp load_held(state) do
-    ids = MapSet.new(state.subscriptions, & &1.id)
-    rows = safely("read what waits for the rate", &Held.list/0) || []
-
-    {rows, gone} = Enum.split_with(rows, fn {id, _note, _at} -> MapSet.member?(ids, id) end)
-
-    for id <- gone |> Enum.map(&elem(&1, 0)) |> Enum.uniq(),
-        do: safely("forget what waits for #{id}", fn -> Held.delete_all(id) end)
-
-    held =
-      Enum.reduce(rows, %{}, fn {id, note, at}, held ->
-        Map.update(held, id, %{note.group => {note, at}}, &Map.put(&1, note.group, {note, at}))
-      end)
-
-    state = %{state | held: held}
-    now = DateTime.utc_now()
-
-    state.subscriptions
-    |> Enum.filter(&Map.has_key?(held, &1.id))
-    |> Enum.reduce(state, &schedule(&2, &1, now))
-  end
-
   defp handle(state, %{topic: topic, payload: payload}, at) do
-    if byte_size(payload) > @max_payload do
-      Logger.warning("Dropped a message on #{topic}: it is larger than 64 KB")
-      state
-    else
-      state.subscriptions
-      |> Enum.filter(fn sub -> Enum.any?(sub.topics, &Topic.match?(&1, topic)) end)
-      |> Enum.reduce(state, &notify(&2, &1, payload, at))
+    cond do
+      not is_binary(payload) ->
+        state
+
+      byte_size(payload) > @max_payload ->
+        Logger.warning("Dropped a message on #{topic}: it is larger than 64 KB")
+        state
+
+      true ->
+        state.subscriptions
+        |> Enum.filter(fn sub -> Enum.any?(sub.topics, &Topic.match?(&1, topic)) end)
+        |> Enum.reduce(state, &notify(&2, &1, topic, payload, at))
     end
   end
 
-  defp notify(state, %{action: "notify"} = sub, payload, at) do
-    case read(sub.format, payload) do
-      {:ok, note} ->
-        groups = Map.get(state.held, sub.id, %{})
+  defp notify(state, %{action: "notify"} = sub, topic, payload, at) do
+    with {:ok, note} <- read(sub.format, payload),
+         {:ok, state} <- follow(state, sub, topic) do
+      groups = Map.get(state.held, sub.id, %{})
+      key = {topic, note.group}
 
-        cond do
-          # The newest state takes the place of the one waiting, which
-          # keeps its place in the queue.
-          Map.has_key?(groups, note.group) ->
-            {older, held_at} = groups[note.group]
-            if older.state != note.state, do: persist_held(sub, note, held_at)
-            hold(state, sub, Map.put(groups, note.group, {note, held_at}))
+      cond do
+        # The newest state takes the place of the one waiting, which
+        # keeps its place in the queue.
+        Map.has_key?(groups, key) ->
+          {older, held_at} = groups[key]
+          if older.state != note.state, do: persist_held(sub, topic, note, held_at)
+          hold(state, sub.id, Map.put(groups, key, {note, held_at}))
 
-          told?(sub, note, at) ->
-            state
+        true ->
+          case told?(sub, topic, note) do
+            true ->
+              state
 
-          room?(state, sub, at) ->
-            send_note(state, sub, note, at)
+            false ->
+              if room?(state, sub, at) do
+                case send_note(state, sub, topic, note, at) do
+                  {:ok, state} -> state
+                  :error -> wait(state, sub, topic, note, at, false)
+                end
+              else
+                wait(state, sub, topic, note, at, true)
+              end
 
-          true ->
-            persist_held(sub, note, at)
-
-            state
-            |> hold(sub, Map.put(groups, note.group, {note, at}))
-            |> schedule(sub, at)
-        end
-
+            :error ->
+              wait(state, sub, topic, note, at, false)
+          end
+      end
+    else
       :error ->
         Logger.warning("Subscription #{sub.id}: a message could not be read as #{sub.format}")
+        state
+
+      {:dropped, state} ->
         state
     end
   end
 
-  defp hold(state, sub, groups) when groups == %{},
-    do: %{state | held: Map.delete(state.held, sub.id)}
+  # Holds `note`: for the rate (`for_rate`), or because the database
+  # could not answer, when it is tried again with what else waits.
+  defp wait(state, sub, topic, note, at, for_rate) do
+    persist_held(sub, topic, note, at)
+    groups = state.held |> Map.get(sub.id, %{}) |> Map.put({topic, note.group}, {note, at})
+    state = hold(state, sub.id, groups)
+    if for_rate, do: schedule(state, sub, at), else: try_later(state)
+  end
 
-  defp hold(state, sub, groups), do: %{state | held: Map.put(state.held, sub.id, groups)}
+  # The topics a subscription follows are counted, so that a publisher on
+  # a filter with wildcards cannot make it keep an unbounded number of
+  # them, in memory and in the database.
+  defp follow(state, sub, topic) do
+    known = Map.get(state.topics, sub.id, MapSet.new())
 
-  defp persist_held(sub, note, at) do
-    safely("record what waits for #{sub.id}", fn -> Held.put(sub.id, note, at) end)
+    cond do
+      MapSet.member?(known, topic) ->
+        {:ok, state}
+
+      Enum.count(known, &covers?(state, sub.id, &1)) < @max_topics ->
+        {:ok, track(state, sub.id, topic)}
+
+      # Each is logged once, and only the first few: the topics are the
+      # publisher's to choose.
+      MapSet.member?(state.dropped, {sub.id, topic}) or MapSet.size(state.dropped) >= 64 ->
+        {:dropped, state}
+
+      true ->
+        Logger.warning(
+          "Subscription #{sub.id} already follows #{@max_topics} topics; " <>
+            "messages on another, #{topic}, are dropped"
+        )
+
+        {:dropped, %{state | dropped: MapSet.put(state.dropped, {sub.id, topic})}}
+    end
+  end
+
+  defp track(state, id, topic) do
+    topics = Map.update(state.topics, id, MapSet.new([topic]), &MapSet.put(&1, topic))
+    %{state | topics: topics}
+  end
+
+  defp hold(state, id, groups) when groups == %{},
+    do: %{state | held: Map.delete(state.held, id)}
+
+  defp hold(state, id, groups), do: %{state | held: Map.put(state.held, id, groups)}
+
+  defp persist_held(sub, topic, note, at) do
+    attempt("record what waits for #{sub.id}", fn -> Held.put(sub.id, topic, note, at) end)
   end
 
   defp read("nut", payload), do: NUT.notification(payload)
 
-  # Whether the user was last told this state. Only a lasting state is
-  # told again, a week on. When the database cannot answer, the state
-  # counts as not told: a notification twice is better than none.
-  defp told?(sub, note, at) do
-    case safely("read what was told for #{sub.id}", fn -> Told.get(sub.id, note.group) end) do
-      %Told{state: state, told_at: told_at} when state == note.state ->
-        not note.lasting or DateTime.diff(at, told_at) < @remind_after
-
-      _ ->
-        false
+  # Whether the user was last told this state, for this topic: `true`,
+  # `false`, or `:error` when the database cannot answer.
+  defp told?(sub, topic, note) do
+    case attempt("read what was told for #{sub.id}", fn ->
+           Told.get(sub.id, topic, note.group)
+         end) do
+      {:ok, %Told{state: state}} -> state == note.state
+      {:ok, nil} -> false
+      :error -> :error
     end
   end
 
@@ -318,27 +573,53 @@ defmodule Joseph.Subscriptions.Dispatcher do
       length(recent(state, state.all_sent, at)) < state.total_rate
   end
 
-  # What the user is told is stored first, so that a crash in between
-  # loses a notification rather than sending one twice. When it cannot
-  # be stored, the notification is sent all the same.
-  defp send_note(state, sub, note, at) do
-    safely("record what was told for #{sub.id}", fn ->
-      Told.put(sub.id, note.group, note.state, at)
-    end)
+  # What the user is told and the notification are written in one
+  # transaction, before any device is given it; when they cannot be,
+  # nothing is sent. Then the apps are given it, and the courier is
+  # woken for the browsers.
+  defp send_note(state, sub, topic, note, at) do
+    case Sent.record(sub.id, topic, note, tag(sub.id, topic, note.group), at) do
+      {:ok, _sent} ->
+        state = %{
+          state
+          | sent: Map.put(state.sent, sub.id, [at | sub_recent(state, sub, at)]),
+            all_sent: [at | recent(state, state.all_sent, at)],
+            apps: true
+        }
 
-    state.notify.(%{
-      title: note.title,
-      body: note.body,
-      url: "/",
-      tag: "subscription/#{sub.id}/#{note.group}",
-      category: "alert"
-    })
+        if state.courier, do: Courier.wake(state.courier)
+        {:ok, give_apps(state)}
 
-    %{
-      state
-      | sent: Map.put(state.sent, sub.id, [at | sub_recent(state, sub, at)]),
-        all_sent: [at | recent(state, state.all_sent, at)]
-    }
+      {:error, error} ->
+        log_error("record a notification for #{sub.id}", error)
+        :error
+    end
+  end
+
+  # Writes to the apps' outbox every notification not yet in it, oldest
+  # first, and stops at the first that cannot be written, so that an
+  # older state is never written after a newer one with its tag.
+  defp give_apps(%{apps: false} = state), do: state
+
+  defp give_apps(state) do
+    case attempt("read the notifications for the apps", &Sent.for_apps/0) do
+      {:ok, rows} ->
+        done =
+          Enum.reduce_while(rows, true, fn sent, true ->
+            case attempt("give the apps a notification", fn ->
+                   state.notify.(Sent.notification(sent))
+                   Sent.mark(sent, :apps_at)
+                 end) do
+              {:ok, _} -> {:cont, true}
+              :error -> {:halt, false}
+            end
+          end)
+
+        if done, do: %{state | apps: false}, else: try_later(state)
+
+      :error ->
+        try_later(state)
+    end
   end
 
   defp release_held(state, sub, at) do
@@ -346,31 +627,38 @@ defmodule Joseph.Subscriptions.Dispatcher do
 
     {state, left} =
       groups
-      |> Enum.sort_by(fn {_group, {_note, held_at}} ->
-        DateTime.to_unix(held_at, :microsecond)
-      end)
-      |> Enum.reduce({state, %{}}, fn {group, {note, held_at}}, {state, left} ->
-        cond do
-          told?(sub, note, at) ->
-            unhold(sub, group)
-            {state, left}
-
-          room?(state, sub, at) ->
-            state = send_note(state, sub, note, at)
-            unhold(sub, group)
-            {state, left}
-
+      |> Enum.sort_by(fn {_key, {_note, held_at}} -> DateTime.to_unix(held_at, :microsecond) end)
+      |> Enum.reduce({state, %{}}, fn {{topic, group} = key, {note, held_at}}, {state, left} ->
+        case told?(sub, topic, note) do
           true ->
-            {state, Map.put(left, group, {note, held_at})}
+            unhold(sub, topic, group)
+            {state, left}
+
+          false ->
+            if room?(state, sub, at) do
+              case send_note(state, sub, topic, note, at) do
+                {:ok, state} ->
+                  unhold(sub, topic, group)
+                  {state, left}
+
+                :error ->
+                  {try_later(state), Map.put(left, key, {note, held_at})}
+              end
+            else
+              {state, Map.put(left, key, {note, held_at})}
+            end
+
+          :error ->
+            {try_later(state), Map.put(left, key, {note, held_at})}
         end
       end)
 
-    state = hold(state, sub, left)
+    state = hold(state, sub.id, left)
     if left == %{}, do: state, else: schedule(state, sub, at)
   end
 
-  defp unhold(sub, group) do
-    safely("forget what waited for #{sub.id}", fn -> Held.delete(sub.id, group) end)
+  defp unhold(sub, topic, group) do
+    attempt("forget what waited for #{sub.id}", fn -> Held.delete(sub.id, topic, group) end)
   end
 
   # Wakes, for this subscription alone, when both its own count and the
@@ -406,16 +694,17 @@ defmodule Joseph.Subscriptions.Dispatcher do
     end
   end
 
-  defp safely(what, fun) do
-    fun.()
+  defp attempt(what, fun) do
+    {:ok, fun.()}
   rescue
-    # Only the error's kind: its message could hold what was written.
     error ->
-      Logger.warning("Subscriptions could not #{what} (#{inspect(error.__struct__)})")
-      nil
+      log_error(what, error)
+      :error
   end
 
-  defp push(notification) do
-    Task.start(fn -> Joseph.Push.notify(notification) end)
-  end
+  # Only the error's kind: its message could hold what was written.
+  defp log_error(what, error) when is_exception(error),
+    do: Logger.warning("Subscriptions could not #{what} (#{inspect(error.__struct__)})")
+
+  defp log_error(what, _error), do: Logger.warning("Subscriptions could not #{what}")
 end

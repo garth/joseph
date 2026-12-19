@@ -1,7 +1,7 @@
 defmodule Joseph.FakeMqttBroker do
   @moduledoc """
   A broker for tests of `Joseph.Subscriptions.Connection`: it listens on
-  a free loopback port (`start/0`) or a Unix socket (`start_unix/1`),
+  a free loopback port (`start/1`) or a Unix socket (`start_unix/1`),
   accepts one connection at a time, and lets the
   test read the packets the client sends and write what it should get.
   Packets are read and written with `tortoise311`'s own code.
@@ -9,15 +9,15 @@ defmodule Joseph.FakeMqttBroker do
 
   alias Tortoise311.Package
 
-  def start do
+  @doc "Listens on a free port of `ip`, IPv4's loopback by default."
+  def start(ip \\ {127, 0, 0, 1}) do
+    family = if tuple_size(ip) == 8, do: [:inet6], else: []
+
     {:ok, listen} =
-      :gen_tcp.listen(0, [
-        :binary,
-        active: false,
-        packet: :raw,
-        reuseaddr: true,
-        ip: {127, 0, 0, 1}
-      ])
+      :gen_tcp.listen(
+        0,
+        family ++ [:binary, active: false, packet: :raw, reuseaddr: true, ip: ip]
+      )
 
     {:ok, port} = :inet.port(listen)
     {listen, port}

@@ -1288,6 +1288,35 @@ in
               user can read it. Give the path of a file outside the store, as a string.
             '';
           }
+          {
+            # The URL goes into the service's environment and the unit file, which
+            # every user can read, so it must not carry a login. The message does
+            # not repeat it.
+            assertion =
+              cfg.subscriptions.mqtt.url == null || !(lib.hasInfix "@" cfg.subscriptions.mqtt.url);
+            message = ''
+              services.joseph.subscriptions.mqtt.url has a user or password in it ("user:password@").
+              Give the user as mqtt.username and the password as mqtt.passwordFile.
+            '';
+          }
+          {
+            assertion =
+              cfg.subscriptions.mqtt.passwordFile == null || cfg.subscriptions.mqtt.username != null;
+            message = ''
+              services.joseph.subscriptions.mqtt.passwordFile is set without mqtt.username.
+              The broker is sent the password only with a user name.
+            '';
+          }
+          {
+            # The topics are joined with commas into one variable.
+            assertion = lib.all (
+              t: t != "" && builtins.match ".*[, \t\n].*" t == null
+            ) cfg.subscriptions.topics;
+            message = ''
+              services.joseph.subscriptions.topics has an empty filter, or one with a comma or
+              a space in it. Give each filter as one item of the list.
+            '';
+          }
         ];
 
         systemd.services.joseph = {

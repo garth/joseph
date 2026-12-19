@@ -88,14 +88,6 @@ defmodule Joseph.Subscriptions.NUTTest do
     assert Enum.uniq(groups) == ["unknown"]
   end
 
-  test "only a state that lasts is marked to be told again" do
-    for event <- ~w(replbatt commbad nocomm),
-        do: assert({:ok, %{lasting: true}} = NUT.notification(event))
-
-    for event <- ~w(online onbatt lowbatt commok over),
-        do: assert({:ok, %{lasting: false}} = NUT.notification(event))
-  end
-
   test "values that are not numbers are left out" do
     assert {:ok, %{body: "Mains power is off."}} =
              NUT.notification("onbatt status=OB charge=lots runtime=-5")

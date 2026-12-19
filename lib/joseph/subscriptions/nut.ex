@@ -22,9 +22,10 @@ defmodule Joseph.Subscriptions.NUT do
   Every other event is in the group `unknown`, so that the groups, and
   what waits in them, stay few whatever is published.
 
-  A state that lasts until someone acts, a battery to replace or a UPS
-  that cannot be reached, is `lasting`: the dispatcher tells it again
-  after a week. Any other state is told once.
+  Each state is told once, until the group's state changes: NUT
+  repeats some events while they last (`replbatt`, `nocomm`), and a
+  repeat looks the same as a message the broker sends again, so it
+  tells nothing.
 
   Whoever can publish to the topic writes the payload, so nothing of it
   is shown as written: the event is shown only when it is a short word
@@ -36,11 +37,10 @@ defmodule Joseph.Subscriptions.NUT do
   @comms ~w(commbad commok nocomm)
   @battery ~w(replbatt)
   @paired ~w(over bypass off alarm trim boost cal eco other)
-  @lasting ~w(replbatt commbad nocomm)
 
   @doc """
   The notification for one message: `{:ok, %{title:, body:, group:,
-  state:, lasting:}}`, or `:error` for a payload that is not text.
+  state:}}`, or `:error` for a payload that is not text.
   """
   def notification(payload) when is_binary(payload) do
     with true <- String.valid?(payload),
@@ -118,8 +118,7 @@ defmodule Joseph.Subscriptions.NUT do
       title: title,
       body: body || "",
       group: group(state),
-      state: state,
-      lasting: state in @lasting
+      state: state
     }
   end
 

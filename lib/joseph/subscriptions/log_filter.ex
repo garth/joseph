@@ -39,8 +39,9 @@ defmodule Joseph.Subscriptions.LogFilter do
 
   @doc "Starts hiding `password`. A second call replaces the first."
   def hide(password) when is_binary(password) and password != "" do
-    forms = forms(password)
-    config = %{forms: forms, pattern: :binary.compile_pattern(forms)}
+    # Only the compiled pattern is kept, which prints as a reference: the
+    # filter's configuration can be read by anyone who asks `:logger`.
+    config = %{pattern: :binary.compile_pattern(forms(password))}
     :logger.remove_primary_filter(@id)
     :ok = :logger.add_primary_filter(@id, {&__MODULE__.filter/2, config})
   end

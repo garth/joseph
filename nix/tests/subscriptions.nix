@@ -1,7 +1,9 @@
 # Evaluation check for services.joseph.subscriptions: the topics, the
 # rate ceilings and the broker reach the service's environment, the
 # password file becomes a credential and never a variable, a password
-# file in the Nix store is refused, and nothing is set when they are unset.
+# file in the Nix store is refused, as are a login in the URL, a password
+# file without a user and a topic with a comma or space in it, and nothing
+# is set when they are unset.
 # Run with `nix build .#checks.<system>.subscriptions`.
 { nixpkgs, pkgs }:
 let
@@ -36,6 +38,7 @@ let
   withPassword = passwordFile: {
     services.joseph.subscriptions.mqtt = {
       url = "unix:///run/mosquitto/joseph.sock";
+      username = "joseph";
       inherit passwordFile;
     };
   };
@@ -93,6 +96,30 @@ let
       ok =
         !(builtins.tryEval (evaluate (withPassword ./subscriptions.nix)).serviceConfig.LoadCredential)
         .success;
+    }
+    {
+      name = "a login in the URL is refused";
+      ok =
+        failing { services.joseph.subscriptions.mqtt.url = "mqtt://joseph:secret@127.0.0.1:1883"; } != [ ]
+        && failing { services.joseph.subscriptions.mqtt.url = "mqtt://127.0.0.1:1883"; } == [ ];
+    }
+    {
+      name = "a password file needs a user";
+      ok =
+        failing {
+          services.joseph.subscriptions.mqtt = {
+            url = "unix:///run/mosquitto/joseph.sock";
+            passwordFile = "/run/secrets/mqtt-joseph-password";
+          };
+        } != [ ];
+    }
+    {
+      name = "a topic with a comma or space, or an empty one, is refused";
+      ok =
+        failing { services.joseph.subscriptions.topics = [ "home/a,home/b" ]; } != [ ]
+        && failing { services.joseph.subscriptions.topics = [ "home/a b" ]; } != [ ]
+        && failing { services.joseph.subscriptions.topics = [ "" ]; } != [ ]
+        && failing { services.joseph.subscriptions.topics = [ "home/+/alerts/#" ]; } == [ ];
     }
     {
       name = "the password file is a credential";

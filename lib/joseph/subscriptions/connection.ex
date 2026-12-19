@@ -76,6 +76,7 @@ defmodule Joseph.Subscriptions.Connection do
       # How long the next try waits, and the one pending: {timer, token}.
       retry_in: Keyword.get(opts, :restart_after, 5_000),
       retry: nil,
+      forget_after: Keyword.get(opts, :forget_after, 5_000),
       status: :idle,
       address: nil,
       filters: [],
@@ -83,7 +84,7 @@ defmodule Joseph.Subscriptions.Connection do
       ever_up: false
     }
 
-    case address(opts[:url]) do
+    case check(opts) do
       {:ok, address} ->
         Dispatcher.watch(state.dispatcher)
         filters = Dispatcher.filters(state.dispatcher)
@@ -93,6 +94,15 @@ defmodule Joseph.Subscriptions.Connection do
         Logger.error("Not connecting to the MQTT broker: #{message}")
         {:ok, %{state | status: {:error, reason}}}
     end
+  end
+
+  # A password needs a user to log in as: one without is refused, as the
+  # NixOS module refuses it, so that it is never sent to the broker with
+  # no user.
+  defp check(opts) do
+    if opts[:password_file] not in [nil, ""] and opts[:username] in [nil, ""],
+      do: {:error, :bad_login, "a password file is given without a username"},
+      else: address(opts[:url])
   end
 
   defp address(url) when is_binary(url) do
@@ -106,7 +116,7 @@ defmodule Joseph.Subscriptions.Connection do
 
       %URI{scheme: "mqtt", host: host, port: port} when is_binary(host) and host != "" ->
         if local?(host),
-          do: {:ok, {host, port || 1883}},
+          do: {:ok, {host(host), port || 1883}},
           else:
             {:error, :not_local,
              "#{host} is not this machine, and the connection is not encrypted"}
@@ -123,15 +133,28 @@ defmodule Joseph.Subscriptions.Connection do
   defp local?("localhost"), do: true
 
   defp local?(host) do
-    case host
-         |> String.trim_leading("[")
-         |> String.trim_trailing("]")
-         |> String.to_charlist()
-         |> :inet.parse_address() do
+    case ip(host) do
       {:ok, {127, _, _, _}} -> true
       {:ok, {0, 0, 0, 0, 0, 0, 0, 1}} -> true
       _ -> false
     end
+  end
+
+  # The host as `:gen_tcp` takes it: an address as a tuple, so that `::1`
+  # is not looked up as a name, and `localhost` as a list of characters.
+  defp host(host) do
+    case ip(host) do
+      {:ok, ip} -> ip
+      _ -> String.to_charlist(host)
+    end
+  end
+
+  defp ip(host) do
+    host
+    |> String.trim_leading("[")
+    |> String.trim_trailing("]")
+    |> String.to_charlist()
+    |> :inet.parse_address()
   end
 
   @impl true
@@ -174,12 +197,23 @@ defmodule Joseph.Subscriptions.Connection do
   def handle_info({:restart, token}, %{retry: {_timer, token}, pid: nil} = state),
     do: {:noreply, start(%{state | retry: nil})}
 
+  def handle_info(:forget_password, %{pid: nil, filters: []} = state) do
+    LogFilter.forget()
+    {:noreply, state}
+  end
+
   def handle_info(_message, state), do: {:noreply, state}
 
   @impl true
   def terminate(_reason, state), do: stop(state)
 
-  defp start(%{filters: []} = state), do: %{cancel_retry(state) | status: :idle}
+  # With nothing to subscribe to, the log filter stops looking for the
+  # password a little later, once whatever the old connection's
+  # processes log as they stop has gone through it.
+  defp start(%{filters: []} = state) do
+    Process.send_after(self(), :forget_password, state.forget_after)
+    %{cancel_retry(state) | status: :idle}
+  end
 
   defp start(state) do
     state = cancel_retry(state)
@@ -235,6 +269,7 @@ defmodule Joseph.Subscriptions.Connection do
   defp server({host, port}), do: {Tortoise311.Transport.Tcp, host: host, port: port}
 
   defp where({:unix, path}), do: path
+  defp where({host, port}) when is_tuple(host), do: "#{:inet.ntoa(host)}:#{port}"
   defp where({host, port}), do: "#{host}:#{port}"
 
   defp seconds(ms) when ms < 1000, do: "#{ms} ms"
@@ -245,10 +280,20 @@ defmodule Joseph.Subscriptions.Connection do
   defp password(%{password_file: path}) do
     case File.read(path) do
       {:ok, text} ->
-        {:ok, String.trim_trailing(text)}
+        {:ok, chomp(text)}
 
       {:error, reason} ->
         {:error, "the password file #{path} cannot be read: #{:file.format_error(reason)}"}
+    end
+  end
+
+  # One line ending, as `echo` or an editor leaves it, is not part of the
+  # password; any other white space is.
+  defp chomp(text) do
+    cond do
+      String.ends_with?(text, "\r\n") -> binary_part(text, 0, byte_size(text) - 2)
+      String.ends_with?(text, "\n") -> binary_part(text, 0, byte_size(text) - 1)
+      true -> text
     end
   end
 

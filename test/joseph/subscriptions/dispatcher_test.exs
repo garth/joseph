@@ -5,7 +5,8 @@ defmodule Joseph.Subscriptions.DispatcherTest do
   import ExUnit.CaptureLog
 
   alias Joseph.Schedules.Store
-  alias Joseph.Subscriptions.{Dispatcher, Held, Subscription}
+  alias Joseph.Repo
+  alias Joseph.Subscriptions.{Dispatcher, Held, Sent, Subscription, Told}
 
   @ups "home/storage/alerts/ups"
   @t0 ~U[2026-12-19 12:00:00Z]
@@ -82,7 +83,8 @@ defmodule Joseph.Subscriptions.DispatcherTest do
     assert_received {:notified, note}
     assert note.title == "UPS on battery"
     assert note.body == "About 3 h 50 min left, battery at 100%."
-    assert note.tag == "subscription/ups/power"
+    assert note.tag == Dispatcher.tag("ups", @ups, "power")
+    assert note.tag =~ ~r"\Asubscription/ups/[0-9a-f]{8}/power\z"
     assert note.category == "alert"
     assert note.url == "/"
   end
@@ -126,19 +128,10 @@ defmodule Joseph.Subscriptions.DispatcherTest do
 
     # Losing contact is another group: it does not change the power state.
     deliver(d, "commbad status=", DateTime.add(@t0, 180))
-    assert_received {:notified, %{title: "UPS not answering", tag: "subscription/ups/comms"}}
+    comms = Dispatcher.tag("ups", @ups, "comms")
+    assert_received {:notified, %{title: "UPS not answering", tag: ^comms}}
     deliver(d, "online status=OL charge=99", DateTime.add(@t0, 240))
     refute_received {:notified, _}
-  end
-
-  test "a state that stays is told again after a week", %{dispatcher: d} do
-    deliver(d, "replbatt status=OL RB", @t0)
-    deliver(d, "replbatt status=OL RB", DateTime.add(@t0, 6 * 24 * 3600))
-    assert_received {:notified, %{title: "UPS battery needs replacing"}}
-    refute_received {:notified, _}
-
-    deliver(d, "replbatt status=OL RB", DateTime.add(@t0, 7 * 24 * 3600))
-    assert_received {:notified, %{title: "UPS battery needs replacing"}}
   end
 
   @tag subscription:
@@ -234,15 +227,22 @@ defmodule Joseph.Subscriptions.DispatcherTest do
 
     Store.reload(store)
     deliver(d, "onbatt status=OB", @t0)
-    assert_received {:notified, %{tag: "subscription/ups/power"}}
-    assert_received {:notified, %{tag: "subscription/ups-too/power"}}
+    power = Dispatcher.tag("ups", @ups, "power")
+    too = Dispatcher.tag("ups-too", @ups, "power")
+    assert_received {:notified, %{tag: ^power}}
+    assert_received {:notified, %{tag: ^too}}
     assert Dispatcher.filters(d) == ["home/+/alerts/ups", @ups]
   end
 
-  test "a state that does not last is never told again, however long ago it was",
-       %{dispatcher: d} do
+  test "a state is never told again, however long ago it was", %{dispatcher: d} do
     deliver(d, "online status=OL charge=100", @t0)
     assert_received {:notified, %{title: "UPS back on mains"}}
+
+    # NUT repeats some events while they last; a repeat a week on, or the
+    # retained copy at a reconnect, tells nothing.
+    deliver(d, "replbatt status=OL RB", @t0)
+    assert_received {:notified, %{title: "UPS battery needs replacing"}}
+    deliver(d, "replbatt status=OL RB", DateTime.add(@t0, 8 * 24 * 3600))
 
     # The retained copy, sent again at a reconnect eight days on.
     deliver(d, "online status=OL charge=100", DateTime.add(@t0, 8 * 24 * 3600))
@@ -286,8 +286,10 @@ defmodule Joseph.Subscriptions.DispatcherTest do
 
     deliver(d, "onbatt status=OB", @t0)
     deliver(d, "online status=OL", DateTime.add(@t0, 60))
-    assert_received {:notified, %{tag: "subscription/ups/power"}}
-    assert_received {:notified, %{tag: "subscription/ups-too/power"}}
+    power = Dispatcher.tag("ups", @ups, "power")
+    too = Dispatcher.tag("ups-too", @ups, "power")
+    assert_received {:notified, %{tag: ^power}}
+    assert_received {:notified, %{tag: ^too}}
     assert_received {:notified, _third}
     refute_received {:notified, _}
   end
@@ -300,9 +302,9 @@ defmodule Joseph.Subscriptions.DispatcherTest do
 
     for n <- 1..20, do: deliver(d, "#{String.duplicate("x", n)} status=OL", DateTime.add(@t0, n))
 
-    assert Map.keys(:sys.get_state(d).held["ups"]) == ["unknown"]
+    assert Map.keys(:sys.get_state(d).held["ups"]) == [{@ups, "unknown"}]
     last = String.duplicate("x", 20)
-    assert [{"ups", %{group: "unknown", state: ^last}, _at}] = Held.list()
+    assert [{"ups", @ups, %{group: "unknown", state: ^last}, _at}] = Held.list()
   end
 
   @tag subscription:
@@ -353,8 +355,267 @@ defmodule Joseph.Subscriptions.DispatcherTest do
     for _ <- 1..3, do: assert_received({:notified, _})
     refute_received {:notified, _}
 
-    assert_receive {:notified, %{tag: "subscription/b/comms"}}, 500
+    b_comms = Dispatcher.tag("b", "home/b", "comms")
+    a_power = Dispatcher.tag("ups", "home/a", "power")
+    assert_receive {:notified, %{tag: ^b_comms}}, 500
     refute_received {:notified, _}
-    assert_receive {:notified, %{tag: "subscription/ups/power", title: "UPS back on mains"}}, 1000
+    assert_receive {:notified, %{tag: ^a_power, title: "UPS back on mains"}}, 1000
+  end
+
+  @wild "---\ntopic: home/+/alerts/ups\naction: notify\nformat: nut\n---\n"
+  @hourly "---\ntopic: home/storage/alerts/ups\naction: notify\nformat: nut\nrate: 1/h\n---\n"
+
+  test "a payload that is empty or not text is dropped, and the next is told", %{dispatcher: d} do
+    capture_log(fn ->
+      deliver(d, nil, @t0)
+      deliver(d, "", @t0)
+      deliver(d, 42, @t0)
+    end)
+
+    deliver(d, "onbatt status=OB", @t0)
+    assert_received {:notified, %{title: "UPS on battery"}}
+  end
+
+  test "what is told and the notification are written before the apps are given it",
+       %{store: store, topic: topic} do
+    stop_supervised!(:dispatcher)
+    test = self()
+
+    d =
+      start_dispatcher(store, topic, [@ups],
+        notify: fn note ->
+          send(test, {:notified, note, Repo.all(Told), Repo.all(Sent)})
+        end
+      )
+
+    deliver(d, "onbatt status=OB", @t0)
+    assert_received {:notified, note, [told], [sent]}
+    assert {told.topic, told.group, told.state} == {@ups, "power", "onbatt"}
+    assert sent.tag == note.tag
+    assert sent.apps_at == nil
+
+    # Marked as given once the outbox has it; the courier does the browsers.
+    assert [%Sent{apps_at: %DateTime{}, browsers_at: nil}] = Repo.all(Sent)
+  end
+
+  defp failing_notify(test) do
+    {:ok, flag} = Agent.start_link(fn -> :fail end)
+
+    notify = fn note ->
+      if Agent.get(flag, & &1) == :fail, do: raise("the outbox cannot be written")
+      send(test, {:notified, note})
+    end
+
+    {flag, notify}
+  end
+
+  test "what the apps could not be given is given later, in order, and after a restart",
+       %{store: store, topic: topic} do
+    stop_supervised!(:dispatcher)
+    {flag, notify} = failing_notify(self())
+    d = start_dispatcher(store, topic, [@ups], notify: notify)
+
+    log =
+      capture_log(fn ->
+        deliver(d, "onbatt status=OB", @t0)
+        deliver(d, "online status=OL", DateTime.add(@t0, 60))
+      end)
+
+    assert log =~ "could not give the apps a notification"
+    refute_received {:notified, _}
+    # Both are recorded as told, so a replay tells nothing new...
+    assert [%{state: "online"}] = Repo.all(Told)
+    # ...and both are still to be given to the apps.
+    assert [nil, nil] = Repo.all(from s in Sent, order_by: s.id, select: s.apps_at)
+
+    # The server restarts while the outbox still fails, then it works.
+    stop_supervised!(:dispatcher)
+    {d, _log} = with_log(fn -> start_dispatcher(store, topic, [@ups], notify: notify) end)
+    refute_received {:notified, _}
+    Agent.update(flag, fn _ -> :ok end)
+    Dispatcher.release(d, DateTime.add(@t0, 120))
+
+    # Oldest first, so the outbox ends with the newer state of the tag.
+    assert_received {:notified, %{title: "UPS on battery"}}
+    assert_received {:notified, %{title: "UPS back on mains"}}
+    refute_received {:notified, _}
+    assert Repo.all(from s in Sent, where: is_nil(s.apps_at)) == []
+  end
+
+  @tag subscription: @hourly
+  test "the hour's count survives a restart", %{dispatcher: d, store: store, topic: topic} do
+    deliver(d, "onbatt status=OB", @t0)
+    assert_received {:notified, %{title: "UPS on battery"}}
+
+    stop_supervised!(:dispatcher)
+    d = start_dispatcher(store, topic, [@ups])
+    deliver(d, "online status=OL", DateTime.add(@t0, 60))
+    refute_received {:notified, _}
+
+    Dispatcher.release(d, DateTime.add(@t0, 3599))
+    refute_received {:notified, _}
+    Dispatcher.release(d, DateTime.add(@t0, 3600))
+    assert_received {:notified, %{title: "UPS back on mains"}}
+  end
+
+  @tag allowed: ["home/#"]
+  @tag dispatcher: [total_rate: 1]
+  test "the total's count survives a restart too",
+       %{dispatcher: d, dir: dir, store: store, topic: topic} do
+    deliver(d, "onbatt status=OB", @t0)
+    assert_received {:notified, %{title: "UPS on battery"}}
+
+    add_subscription(
+      dir,
+      store,
+      "other",
+      "---\ntopic: home/other\naction: notify\nformat: nut\n---\n"
+    )
+
+    stop_supervised!(:dispatcher)
+    d = start_dispatcher(store, topic, ["home/#"], total_rate: 1)
+    deliver(d, "onbatt status=OB", DateTime.add(@t0, 60), topic: "home/other")
+    refute_received {:notified, _}
+  end
+
+  @tag allowed: ["home/#"]
+  @tag subscription: @wild
+  test "each topic has states of its own, after a restart too",
+       %{dispatcher: d, store: store, topic: topic} do
+    a = "home/a/alerts/ups"
+    b = "home/b/alerts/ups"
+    deliver(d, "onbatt status=OB", @t0, topic: a)
+    deliver(d, "onbatt status=OB", @t0, topic: b)
+
+    tag_a = Dispatcher.tag("ups", a, "power")
+    tag_b = Dispatcher.tag("ups", b, "power")
+    assert tag_a != tag_b
+    assert_received {:notified, %{tag: ^tag_a}}
+    assert_received {:notified, %{tag: ^tag_b}}
+
+    # A goes back on mains: B's state is not touched by it.
+    deliver(d, "online status=OL", DateTime.add(@t0, 60), topic: a)
+    assert_received {:notified, %{tag: ^tag_a, title: "UPS back on mains"}}
+
+    stop_supervised!(:dispatcher)
+    d = start_dispatcher(store, topic, ["home/#"])
+    deliver(d, "online status=OL", DateTime.add(@t0, 120), topic: a)
+    deliver(d, "onbatt status=OB", DateTime.add(@t0, 120), topic: b)
+    refute_received {:notified, _}
+
+    deliver(d, "online status=OL", DateTime.add(@t0, 180), topic: b)
+    assert_received {:notified, %{tag: ^tag_b, title: "UPS back on mains"}}
+  end
+
+  @tag allowed: ["home/#"]
+  @tag subscription:
+         "---\ntopic: home/+/alerts/ups\naction: notify\nformat: nut\nrate: 100/h\n---\n"
+  @tag dispatcher: [max_rate: 100, total_rate: 100]
+  test "a subscription follows a limited number of topics", %{dispatcher: d} do
+    log =
+      capture_log(fn ->
+        for n <- 1..18, do: deliver(d, "onbatt", @t0, topic: "home/#{n}/alerts/ups")
+      end)
+
+    for _ <- 1..16, do: assert_received({:notified, _})
+    refute_received {:notified, _}
+    assert log =~ "already follows 16 topics"
+  end
+
+  @tag allowed: ["home/#"]
+  @tag subscription:
+         "---\ntopic: home/+/alerts/ups\naction: notify\nformat: nut\nrate: 1/h\n---\n"
+  test "what waits from a topic the file no longer has is dropped",
+       %{dispatcher: d, dir: dir, store: store} do
+    a = "home/a/alerts/ups"
+    deliver(d, "onbatt status=OB", @t0, topic: a)
+    deliver(d, "online status=OL", DateTime.add(@t0, 60), topic: a)
+    assert_received {:notified, _}
+    assert [{"ups", ^a, _note, _at}] = Held.list()
+
+    add_subscription(
+      dir,
+      store,
+      "ups",
+      "---\ntopic: home/b/alerts/ups\naction: notify\nformat: nut\nrate: 1/h\n---\n"
+    )
+
+    Dispatcher.filters(d)
+    assert Held.list() == []
+    assert :sys.get_state(d).held == %{}
+
+    Dispatcher.release(d, DateTime.add(@t0, 3600))
+    refute_received {:notified, _}
+  end
+
+  defp away(table), do: Repo.query!("ALTER TABLE #{table} RENAME TO #{table}_away")
+  defp back(table), do: Repo.query!("ALTER TABLE #{table}_away RENAME TO #{table}")
+
+  for table <- ~w(subscription_states subscription_sent) do
+    test "nothing is sent while #{table} cannot be written, and it is sent once it can",
+         %{dispatcher: d} do
+      away(unquote(table))
+
+      log = capture_log(fn -> deliver(d, "onbatt status=OB", @t0) end)
+      assert log =~ "Subscriptions could not"
+      refute_received {:notified, _}
+      assert Map.has_key?(:sys.get_state(d).held, "ups")
+
+      back(unquote(table))
+      Dispatcher.release(d, DateTime.add(@t0, 30))
+      assert_received {:notified, %{title: "UPS on battery"}}
+      Dispatcher.release(d, DateTime.add(@t0, 60))
+      refute_received {:notified, _}
+      assert [%{state: "onbatt"}] = Repo.all(Told)
+    end
+  end
+
+  test "what waits cannot be read at start: it is read later, and nothing is forgotten",
+       %{store: store, topic: topic} do
+    Held.put(
+      "ups",
+      @ups,
+      %{group: "power", state: "onbatt", title: "UPS on battery", body: ""},
+      @t0
+    )
+
+    stop_supervised!(:dispatcher)
+    away("subscription_held")
+    {d, log} = with_log(fn -> start_dispatcher(store, topic, [@ups]) end)
+    assert log =~ "could not read what waits"
+    refute_received {:notified, _}
+
+    back("subscription_held")
+    Dispatcher.release(d, DateTime.add(@t0, 60))
+    assert_received {:notified, %{title: "UPS on battery"}}
+  end
+
+  @tag subscription: @hourly
+  test "what waits is kept while the file is wrong, and sent once it is mended",
+       %{dispatcher: d, dir: dir, store: store} do
+    deliver(d, "onbatt status=OB", @t0)
+    deliver(d, "online status=OL", DateTime.add(@t0, 60))
+    assert_received {:notified, _}
+    assert [_] = Held.list()
+
+    capture_log(fn ->
+      add_subscription(
+        dir,
+        store,
+        "ups",
+        "---\ntopic: #{@ups}\naction: notify\nformat: nut\nrate: lots\n---\n"
+      )
+
+      Dispatcher.filters(d)
+    end)
+
+    assert Dispatcher.filters(d) == []
+    assert [_] = Held.list()
+
+    add_subscription(dir, store, "ups", @hourly)
+    Dispatcher.filters(d)
+    Dispatcher.release(d, DateTime.add(@t0, 3600))
+    assert_received {:notified, %{title: "UPS back on mains"}}
+    assert Held.list() == []
   end
 end

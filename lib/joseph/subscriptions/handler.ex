@@ -4,6 +4,10 @@ defmodule Joseph.Subscriptions.Handler do
   (`Joseph.Subscriptions.Connection`): hands each message to
   `Joseph.Subscriptions.Dispatcher`, and tells the connection when the
   broker is reached or lost.
+
+  `tortoise311` reads a whole packet into memory before it calls the
+  handler, and has no limit of its own on a packet's size, so the limit
+  that matters is the broker's (`max_packet_size` in mosquitto).
   """
 
   use Tortoise311.Handler
@@ -29,9 +33,20 @@ defmodule Joseph.Subscriptions.Handler do
 
   def subscription(_status, _filter, state), do: {:ok, state}
 
+  # `tortoise311` gives an empty payload as `nil`. A payload over the
+  # dispatcher's limit is dropped here, so that it is never copied into
+  # the dispatcher's mailbox.
   @impl true
   def handle_message(levels, payload, state) do
-    Dispatcher.deliver(state.dispatcher, %{topic: Enum.join(levels, "/"), payload: payload})
+    topic = Enum.join(levels, "/")
+    payload = payload || ""
+
+    if byte_size(payload) > Dispatcher.max_payload() do
+      Logger.warning("Dropped a message on #{topic}: it is larger than 64 KB")
+    else
+      Dispatcher.deliver(state.dispatcher, %{topic: topic, payload: payload})
+    end
+
     {:ok, state}
   end
 
