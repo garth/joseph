@@ -15,7 +15,16 @@ defmodule Joseph.Subscriptions.NUT do
   state a group is already in can be dropped
   (`Joseph.Subscriptions.Dispatcher`): `power` (`onbatt`, `online`,
   `lowbatt`, `fsd`, `shutdown`), `comms` (`commbad`, `commok`, `nocomm`)
-  and `battery` (`replbatt`). An event not listed is a group of its own.
+  and `battery` (`replbatt`). NUT's paired events share a group named
+  after the first of the pair, so `notover` follows `over` in `over`:
+  `over`, `bypass`, `off`, `alarm`, `trim`, `boost`, `cal`, `eco` and
+  `other`.
+  Every other event is in the group `unknown`, so that the groups, and
+  what waits in them, stay few whatever is published.
+
+  A state that lasts until someone acts, a battery to replace or a UPS
+  that cannot be reached, is `lasting`: the dispatcher tells it again
+  after a week. Any other state is told once.
 
   Whoever can publish to the topic writes the payload, so nothing of it
   is shown as written: the event is shown only when it is a short word
@@ -26,10 +35,12 @@ defmodule Joseph.Subscriptions.NUT do
   @power ~w(onbatt online lowbatt fsd shutdown)
   @comms ~w(commbad commok nocomm)
   @battery ~w(replbatt)
+  @paired ~w(over bypass off alarm trim boost cal eco other)
+  @lasting ~w(replbatt commbad nocomm)
 
   @doc """
   The notification for one message: `{:ok, %{title:, body:, group:,
-  state:}}`, or `:error` for a payload that is not text.
+  state:, lasting:}}`, or `:error` for a payload that is not text.
   """
   def notification(payload) when is_binary(payload) do
     with true <- String.valid?(payload),
@@ -103,13 +114,22 @@ defmodule Joseph.Subscriptions.NUT do
   end
 
   defp note(title, body, state) do
-    %{title: title, body: body || "", group: group(state), state: state}
+    %{
+      title: title,
+      body: body || "",
+      group: group(state),
+      state: state,
+      lasting: state in @lasting
+    }
   end
 
-  defp group(state) when state in @power, do: "power"
-  defp group(state) when state in @comms, do: "comms"
-  defp group(state) when state in @battery, do: "battery"
-  defp group(state), do: state
+  @doc "The group a state is in."
+  def group(state) when state in @power, do: "power"
+  def group(state) when state in @comms, do: "comms"
+  def group(state) when state in @battery, do: "battery"
+  def group(state) when state in @paired, do: state
+  def group("not" <> state) when state in @paired, do: state
+  def group(_state), do: "unknown"
 
   defp status(values), do: values |> Map.get("status", "") |> String.split()
 

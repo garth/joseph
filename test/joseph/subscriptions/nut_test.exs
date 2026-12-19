@@ -75,6 +75,27 @@ defmodule Joseph.Subscriptions.NUTTest do
     refute note.body =~ "ignore"
   end
 
+  test "a paired event shares its group, and any other word is in one group" do
+    assert {:ok, %{group: "over", state: "over"}} = NUT.notification("over status=OL OVER")
+    assert {:ok, %{group: "over", state: "notover"}} = NUT.notification("notover status=OL")
+    assert {:ok, %{group: "bypass", state: "notbypass"}} = NUT.notification("notbypass")
+
+    # However many words are published, they make one group between them.
+    groups =
+      for word <- ~w(foo bar baz noparent nothing),
+          do: elem(NUT.notification(word), 1).group
+
+    assert Enum.uniq(groups) == ["unknown"]
+  end
+
+  test "only a state that lasts is marked to be told again" do
+    for event <- ~w(replbatt commbad nocomm),
+        do: assert({:ok, %{lasting: true}} = NUT.notification(event))
+
+    for event <- ~w(online onbatt lowbatt commok over),
+        do: assert({:ok, %{lasting: false}} = NUT.notification(event))
+  end
+
   test "values that are not numbers are left out" do
     assert {:ok, %{body: "Mains power is off."}} =
              NUT.notification("onbatt status=OB charge=lots runtime=-5")

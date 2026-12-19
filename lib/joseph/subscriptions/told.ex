@@ -3,7 +3,7 @@ defmodule Joseph.Subscriptions.Told do
   What the user was last told for one subscription and one group of
   states (`Joseph.Subscriptions.NUT`'s `power`, `comms` and `battery`),
   and when. `Joseph.Subscriptions.Dispatcher` reads it before notifying
-  and writes it after, so that what it knows survives a reconnect and a
+  and writes it just before sending, so that what it knows survives a reconnect and a
   restart of the server: a message the broker sends again, retained or
   replayed, that says what the user already knows tells nothing.
 

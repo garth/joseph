@@ -17,21 +17,30 @@ defmodule Joseph.Subscriptions.Connection do
   With no filter to subscribe to, it does not connect. When the filters
   change, the `tortoise311` connection is stopped and started again with
   the new ones; filters change only when a subscription's file does. If
-  the connection stops for any other reason it is started again after
-  `:restart_after`.
+  the connection stops for any other reason, or cannot be started, it is
+  started again after `:restart_after`, twice as long after each failure
+  in a row up to `:max_restart_after`. Only one try is ever pending: a
+  change of filters while one waits starts at once and replaces it.
 
-  The broker must be on this machine (a loopback address or
-  `localhost`): the connection is not encrypted, and the password would
+  The broker must be on this machine: a Unix socket
+  (`unix:///run/mosquitto/joseph.sock`), a loopback address or
+  `localhost`. The connection is not encrypted, so the password would
   cross the network as written. A broker elsewhere is logged, and the
-  server does not connect. The password is read from `:password_file`
-  each time the connection starts, and `Joseph.Subscriptions.LogFilter`
-  keeps it out of the log.
+  server does not connect. A loopback port is not proof of who answers:
+  while the broker is down, any local user can listen on its port and
+  be sent the password. A Unix socket in a folder only the broker can
+  write to closes that gap.
 
-  Options: `:name`; `:dispatcher`; `:url` (`mqtt://host:port`);
-  `:username`; `:password_file`; `:client_id` (default `joseph`);
-  `:keep_alive`, in seconds (default 60); `:backoff`, `tortoise311`'s
-  `min_interval` and `max_interval` in milliseconds; `:restart_after`,
-  in milliseconds (default 5 s).
+  The password is read from `:password_file` each time the connection
+  starts, and never kept in this process's state.
+  `Joseph.Subscriptions.LogFilter` looks for it in what is logged.
+
+  Options: `:name`; `:dispatcher`; `:url` (`mqtt://host:port` or
+  `unix:///path`); `:username`; `:password_file`; `:client_id` (default
+  `joseph`); `:keep_alive`, in seconds (default 60); `:backoff`,
+  `tortoise311`'s `min_interval` and `max_interval` in milliseconds;
+  `:restart_after` and `:max_restart_after`, in milliseconds (default
+  5 s and 60 s).
   """
 
   use GenServer
@@ -63,6 +72,10 @@ defmodule Joseph.Subscriptions.Connection do
       keep_alive: Keyword.get(opts, :keep_alive, 60),
       backoff: Keyword.get(opts, :backoff, min_interval: 1_000, max_interval: 60_000),
       restart_after: Keyword.get(opts, :restart_after, 5_000),
+      max_restart_after: Keyword.get(opts, :max_restart_after, 60_000),
+      # How long the next try waits, and the one pending: {timer, token}.
+      retry_in: Keyword.get(opts, :restart_after, 5_000),
+      retry: nil,
       status: :idle,
       address: nil,
       filters: [],
@@ -84,6 +97,13 @@ defmodule Joseph.Subscriptions.Connection do
 
   defp address(url) when is_binary(url) do
     case URI.parse(url) do
+      %URI{userinfo: info} when info not in [nil, ""] ->
+        {:error, :bad_url,
+         "the address holds a user or password; give them as the username and password file"}
+
+      %URI{scheme: "unix", host: host, path: "/" <> _ = path} when host in [nil, ""] ->
+        {:ok, {:unix, path}}
+
       %URI{scheme: "mqtt", host: host, port: port} when is_binary(host) and host != "" ->
         if local?(host),
           do: {:ok, {host, port || 1883}},
@@ -91,12 +111,14 @@ defmodule Joseph.Subscriptions.Connection do
             {:error, :not_local,
              "#{host} is not this machine, and the connection is not encrypted"}
 
-      _ ->
-        {:error, :bad_url, "#{inspect(url)} is not an address of the form mqtt://host:port"}
+      %URI{scheme: scheme} ->
+        {:error, :bad_url,
+         "the address (scheme #{inspect(scheme)}) is not of the form mqtt://host:port " <>
+           "or unix:///path"}
     end
   end
 
-  defp address(url), do: {:error, :bad_url, "#{inspect(url)} is not an address"}
+  defp address(_url), do: {:error, :bad_url, "no address was given"}
 
   defp local?("localhost"), do: true
 
@@ -117,16 +139,15 @@ defmodule Joseph.Subscriptions.Connection do
 
   @impl true
   def handle_info({:mqtt_status, :up}, state) do
-    {host, port} = state.address
     again = if state.ever_up, do: " again", else: ""
-    Logger.info("Connected#{again} to the MQTT broker at #{host}:#{port}")
-    {:noreply, %{state | status: :connected, ever_up: true}}
+    Logger.info("Connected#{again} to the MQTT broker at #{where(state.address)}")
+
+    {:noreply, %{state | status: :connected, ever_up: true, retry_in: state.restart_after}}
   end
 
   def handle_info({:mqtt_status, :down}, state) do
     if state.status == :connected do
-      {host, port} = state.address
-      Logger.warning("Lost the MQTT broker at #{host}:#{port}; trying again")
+      Logger.warning("Lost the MQTT broker at #{where(state.address)}; trying again")
     end
 
     {:noreply, %{state | status: :connecting}}
@@ -144,32 +165,31 @@ defmodule Joseph.Subscriptions.Connection do
   def handle_info({:EXIT, pid, reason}, %{pid: pid} = state) do
     Logger.warning(
       "The MQTT connection stopped (#{short(reason)}); starting it again in " <>
-        "#{div(state.restart_after, 1000)} s"
+        seconds(state.retry_in)
     )
 
-    Process.send_after(self(), :restart, state.restart_after)
-    {:noreply, %{state | pid: nil, status: :connecting}}
+    {:noreply, retry(%{state | pid: nil, status: :connecting})}
   end
 
-  def handle_info(:restart, %{pid: nil, status: :connecting} = state),
-    do: {:noreply, start(state)}
+  def handle_info({:restart, token}, %{retry: {_timer, token}, pid: nil} = state),
+    do: {:noreply, start(%{state | retry: nil})}
 
   def handle_info(_message, state), do: {:noreply, state}
 
   @impl true
   def terminate(_reason, state), do: stop(state)
 
-  defp start(%{filters: []} = state), do: %{state | status: :idle}
+  defp start(%{filters: []} = state), do: %{cancel_retry(state) | status: :idle}
 
   defp start(state) do
-    {host, port} = state.address
+    state = cancel_retry(state)
 
     with {:ok, password} <- password(state),
          :ok <- LogFilter.hide(password),
          {:ok, pid} <-
            Tortoise311.Connection.start_link(
              client_id: state.client_id,
-             server: {Tortoise311.Transport.Tcp, host: host, port: port},
+             server: server(state.address),
              user_name: state.username,
              password: password,
              keep_alive: state.keep_alive,
@@ -182,13 +202,43 @@ defmodule Joseph.Subscriptions.Connection do
       {:error, reason} ->
         Logger.warning(
           "Could not start the MQTT connection (#{short(reason)}); trying again in " <>
-            "#{div(state.restart_after, 1000)} s"
+            seconds(state.retry_in)
         )
 
-        Process.send_after(self(), :restart, state.restart_after)
-        %{state | pid: nil, status: :connecting}
+        retry(%{state | pid: nil, status: :connecting})
     end
   end
+
+  # The one pending try, and the wait for the one after it.
+  defp retry(state) do
+    state = cancel_retry(state)
+    token = make_ref()
+    timer = Process.send_after(self(), {:restart, token}, state.retry_in)
+
+    %{
+      state
+      | retry: {timer, token},
+        retry_in: min(state.retry_in * 2, max(state.max_restart_after, state.restart_after))
+    }
+  end
+
+  defp cancel_retry(%{retry: nil} = state), do: state
+
+  defp cancel_retry(%{retry: {timer, _token}} = state) do
+    Process.cancel_timer(timer)
+    %{state | retry: nil}
+  end
+
+  defp server({:unix, path}),
+    do: {Tortoise311.Transport.Tcp, host: {:local, String.to_charlist(path)}, port: 0}
+
+  defp server({host, port}), do: {Tortoise311.Transport.Tcp, host: host, port: port}
+
+  defp where({:unix, path}), do: path
+  defp where({host, port}), do: "#{host}:#{port}"
+
+  defp seconds(ms) when ms < 1000, do: "#{ms} ms"
+  defp seconds(ms), do: "#{div(ms, 1000)} s"
 
   defp password(%{password_file: nil}), do: {:ok, nil}
 

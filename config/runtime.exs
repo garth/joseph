@@ -444,7 +444,23 @@ if config_env() != :test do
     ]
     |> Enum.reject(fn {_key, value} -> value in [nil, ""] end)
 
-  config :joseph, :subscriptions, topics: subscription_topics, mqtt: mqtt
+  # The ceilings on notifications an hour, which a subscription's file
+  # cannot raise: for each subscription, and for all of them together.
+  subscription_rates =
+    [
+      max_rate: System.get_env("JOSEPH_SUBSCRIPTION_MAX_RATE"),
+      total_rate: System.get_env("JOSEPH_SUBSCRIPTION_TOTAL_RATE")
+    ]
+    |> Enum.flat_map(fn {key, value} ->
+      case Integer.parse(value || "") do
+        {count, ""} when count > 0 -> [{key, count}]
+        _ -> []
+      end
+    end)
+
+  config :joseph,
+         :subscriptions,
+         [topics: subscription_topics, mqtt: mqtt] ++ subscription_rates
 end
 
 # `joseph mcp`, `joseph signal` and `joseph permission` run from the release

@@ -1013,16 +1013,41 @@ in
         '';
       };
 
+      maxRate = mkOption {
+        type = types.ints.positive;
+        default = 12;
+        description = ''
+          The most notifications one subscription may send in an hour.
+          A subscription's file can ask for fewer with `rate`, never
+          more, so that a task writing to the vault cannot lift the
+          limit.
+        '';
+      };
+
+      totalRate = mkOption {
+        type = types.ints.positive;
+        default = 30;
+        description = ''
+          The most notifications all subscriptions together may send in
+          an hour, so that many files on one topic cannot flood the
+          devices.
+        '';
+      };
+
       mqtt = {
         url = mkOption {
           type = types.nullOr types.str;
           default = null;
-          example = "mqtt://127.0.0.1:1883";
+          example = "unix:///run/mosquitto/joseph.sock";
           description = ''
-            The MQTT broker, as `mqtt://host:port`. It has to be on this
-            machine (a loopback address or `localhost`), since the
-            connection is not encrypted. When unset, the server does not
-            connect to a broker.
+            The MQTT broker, as `unix:///path` for a Unix socket or
+            `mqtt://host:port`. It has to be on this machine (a Unix
+            socket, a loopback address or `localhost`), since the
+            connection is not encrypted. A Unix socket in a folder only
+            the broker can write to is the safer choice: while the broker
+            is down, any local user can listen on a loopback port and be
+            sent the password. When unset, the server does not connect to
+            a broker.
           '';
         };
 
@@ -1034,12 +1059,14 @@ in
         };
 
         passwordFile = mkOption {
-          type = types.nullOr types.path;
+          type = types.nullOr (types.strMatching "/.*");
           default = null;
           example = "/run/secrets/mqtt-joseph-password";
           description = ''
-            A file holding that user's password, outside the Nix store.
-            systemd reads it and hands the server a copy as a credential.
+            The absolute path, as a string, of a file holding that user's
+            password, outside the Nix store, which everyone can read. A
+            path in the store is refused. systemd reads the file and
+            hands the server a copy as a credential.
           '';
         };
 
@@ -1251,22 +1278,37 @@ in
       }
 
       (mkIf (cfg.subscriptions.topics != [ ] || cfg.subscriptions.mqtt.url != null) {
+        assertions = [
+          {
+            assertion =
+              cfg.subscriptions.mqtt.passwordFile == null
+              || !(lib.hasPrefix builtins.storeDir cfg.subscriptions.mqtt.passwordFile);
+            message = ''
+              services.joseph.subscriptions.mqtt.passwordFile is in the Nix store, where every
+              user can read it. Give the path of a file outside the store, as a string.
+            '';
+          }
+        ];
+
         systemd.services.joseph = {
-          environment =
-            lib.optionalAttrs (cfg.subscriptions.topics != [ ]) {
-              JOSEPH_SUBSCRIPTION_TOPICS = lib.concatStringsSep "," cfg.subscriptions.topics;
-            }
-            // lib.optionalAttrs (cfg.subscriptions.mqtt.url != null) {
-              JOSEPH_MQTT_URL = cfg.subscriptions.mqtt.url;
-              JOSEPH_MQTT_CLIENT_ID = cfg.subscriptions.mqtt.clientId;
-            }
-            // lib.optionalAttrs (cfg.subscriptions.mqtt.username != null) {
-              JOSEPH_MQTT_USERNAME = cfg.subscriptions.mqtt.username;
-            };
+          environment = {
+            JOSEPH_SUBSCRIPTION_MAX_RATE = toString cfg.subscriptions.maxRate;
+            JOSEPH_SUBSCRIPTION_TOTAL_RATE = toString cfg.subscriptions.totalRate;
+          }
+          // lib.optionalAttrs (cfg.subscriptions.topics != [ ]) {
+            JOSEPH_SUBSCRIPTION_TOPICS = lib.concatStringsSep "," cfg.subscriptions.topics;
+          }
+          // lib.optionalAttrs (cfg.subscriptions.mqtt.url != null) {
+            JOSEPH_MQTT_URL = cfg.subscriptions.mqtt.url;
+            JOSEPH_MQTT_CLIENT_ID = cfg.subscriptions.mqtt.clientId;
+          }
+          // lib.optionalAttrs (cfg.subscriptions.mqtt.username != null) {
+            JOSEPH_MQTT_USERNAME = cfg.subscriptions.mqtt.username;
+          };
 
           serviceConfig.LoadCredential = lib.optional (
             cfg.subscriptions.mqtt.passwordFile != null
-          ) "mqtt-password:${toString cfg.subscriptions.mqtt.passwordFile}";
+          ) "mqtt-password:${cfg.subscriptions.mqtt.passwordFile}";
         };
       })
 

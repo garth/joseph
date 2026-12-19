@@ -1,7 +1,8 @@
 defmodule Joseph.FakeMqttBroker do
   @moduledoc """
   A broker for tests of `Joseph.Subscriptions.Connection`: it listens on
-  a free loopback port, accepts one connection at a time, and lets the
+  a free loopback port (`start/0`) or a Unix socket (`start_unix/1`),
+  accepts one connection at a time, and lets the
   test read the packets the client sends and write what it should get.
   Packets are read and written with `tortoise311`'s own code.
   """
@@ -20,6 +21,19 @@ defmodule Joseph.FakeMqttBroker do
 
     {:ok, port} = :inet.port(listen)
     {listen, port}
+  end
+
+  @doc "Listens on a Unix socket at `path`, which must be short (about 100 bytes)."
+  def start_unix(path) do
+    {:ok, listen} =
+      :gen_tcp.listen(0, [
+        :binary,
+        active: false,
+        packet: :raw,
+        ifaddr: {:local, String.to_charlist(path)}
+      ])
+
+    listen
   end
 
   def accept(listen, timeout \\ 5_000), do: :gen_tcp.accept(listen, timeout)
@@ -59,6 +73,12 @@ defmodule Joseph.FakeMqttBroker do
     else
       {connect, nil}
     end
+  end
+
+  @doc "Answers a CONNECT with a packet that is not a CONNACK, which crashes `tortoise311`."
+  def answer_wrongly(socket) do
+    %Package.Connect{} = read(socket)
+    write(socket, %Package.Puback{identifier: 1})
   end
 
   def publish(socket, topic, payload, retain \\ false) do

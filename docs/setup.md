@@ -225,9 +225,15 @@ The server can listen to an MQTT broker on the same machine and notify your devi
    };
    ```
 
+   `passwordFile` is a string. Do not write it as a Nix path (`./mqtt-password`) or point it into the Nix store: anything in the store can be read by every user, and the server refuses both.
+
 3. Rebuild. The server starts without the broker and connects when the broker is up. It connects again by itself after the broker restarts, waiting up to a minute between tries. It connects only while at least one subscription is in use.
 
-The connection is plain MQTT 3.1.1 with no TLS, so the server refuses a broker that is not on a loopback address. The password is kept out of the server's log.
+The connection is plain MQTT 3.1.1 with no TLS, so the server refuses a broker that is not on the same machine. The password is kept out of the server's log.
+
+On a loopback port, while the broker is down, any program on the machine can take the port, and the server would send it the password at its next try. If the broker can listen on a Unix socket in a directory that only the broker's user can write to, use that instead, with `url = "unix:///run/mosquitto/joseph.sock";` or wherever the socket is, and make sure the server's user may connect to it.
+
+`subscriptions.maxRate` (12) is the most notifications one subscription may send in an hour, and `subscriptions.totalRate` (30) the most for all of them together. A subscription file can ask for fewer, never more.
 
 ## Health check
 

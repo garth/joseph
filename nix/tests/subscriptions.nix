@@ -1,10 +1,11 @@
-# Evaluation check for services.joseph.subscriptions: the topics and the
-# broker reach the service's environment, the password file becomes a
-# credential and never a variable, and nothing is set when they are unset.
+# Evaluation check for services.joseph.subscriptions: the topics, the
+# rate ceilings and the broker reach the service's environment, the
+# password file becomes a credential and never a variable, a password
+# file in the Nix store is refused, and nothing is set when they are unset.
 # Run with `nix build .#checks.<system>.subscriptions`.
 { nixpkgs, pkgs }:
 let
-  evaluate =
+  system =
     extra:
     (nixpkgs.lib.nixosSystem {
       inherit (pkgs.stdenv.hostPlatform) system;
@@ -24,7 +25,20 @@ let
         }
         extra
       ];
-    }).config.systemd.services.joseph;
+    }).config;
+
+  evaluate = extra: (system extra).systemd.services.joseph;
+
+  # The messages of the assertions that fail.
+  failing =
+    extra: map (a: a.message) (nixpkgs.lib.filter (a: !a.assertion) (system extra).assertions);
+
+  withPassword = passwordFile: {
+    services.joseph.subscriptions.mqtt = {
+      url = "unix:///run/mosquitto/joseph.sock";
+      inherit passwordFile;
+    };
+  };
 
   set = {
     services.joseph.subscriptions = {
@@ -63,6 +77,24 @@ let
         && given.environment.JOSEPH_MQTT_CLIENT_ID == "joseph";
     }
     {
+      name = "the rate ceilings are passed on";
+      ok =
+        given.environment.JOSEPH_SUBSCRIPTION_MAX_RATE == "12"
+        && given.environment.JOSEPH_SUBSCRIPTION_TOTAL_RATE == "30";
+    }
+    {
+      name = "a password file in the Nix store is refused";
+      ok =
+        failing (withPassword "${builtins.storeDir}/abc-mqtt-password") != [ ]
+        && failing (withPassword "/run/secrets/mqtt-joseph-password") == [ ];
+    }
+    {
+      name = "a Nix path for the password file is refused";
+      ok =
+        !(builtins.tryEval (evaluate (withPassword ./subscriptions.nix)).serviceConfig.LoadCredential)
+        .success;
+    }
+    {
       name = "the password file is a credential";
       ok =
         given.serviceConfig.LoadCredential == [ "mqtt-password:/run/secrets/mqtt-joseph-password" ]
@@ -74,5 +106,7 @@ pkgs.runCommand "joseph-subscriptions-check" { } (
   if failures == [ ] then
     "touch $out"
   else
-    "echo ${nixpkgs.lib.escapeShellArg (nixpkgs.lib.concatMapStringsSep ", " (c: c.name) failures)} >&2; exit 1"
+    "echo ${
+      nixpkgs.lib.escapeShellArg (nixpkgs.lib.concatMapStringsSep ", " (c: c.name) failures)
+    } >&2; exit 1"
 )

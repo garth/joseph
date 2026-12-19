@@ -7,7 +7,7 @@ The notes are kept as they were written, so an older one can name a page that ha
 ## 19 December 2026: notifications from MQTT
 
 - The server can connect to an MQTT broker on the same machine and send a notification when NUT reports a change in the UPS. Nothing changes until you set `services.joseph.subscriptions` and write a subscription file: see [Connecting to an MQTT broker](setup.md#connecting-to-an-mqtt-broker) and [Notifications from MQTT](using.md#notifications-from-mqtt).
-- The vault has a new folder, `subscriptions/`, and the database a new table, `subscription_states`, which the server makes when it starts.
+- The vault has a new folder, `subscriptions/`, and the database two new tables, `subscription_states` and `subscription_held`, which the server makes when it starts.
 - The Nix build has a new dependency, `tortoise311`, so a host that pins the flake builds the release's dependencies again.
 
 ## 18 December 2026: a task's question is reported once

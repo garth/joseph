@@ -2,8 +2,10 @@ defmodule Joseph.Subscriptions.DispatcherTest do
   # The dispatcher keeps what the user was told in the database.
   use Joseph.DataCase
 
+  import ExUnit.CaptureLog
+
   alias Joseph.Schedules.Store
-  alias Joseph.Subscriptions.{Dispatcher, Subscription}
+  alias Joseph.Subscriptions.{Dispatcher, Held, Subscription}
 
   @ups "home/storage/alerts/ups"
   @t0 ~U[2026-12-19 12:00:00Z]
@@ -33,24 +35,35 @@ defmodule Joseph.Subscriptions.DispatcherTest do
         id: :store
       )
 
-    dispatcher = start_dispatcher(store, topic, Map.get(context, :allowed, [@ups]))
+    opts = Map.get(context, :dispatcher, [])
+    dispatcher = start_dispatcher(store, topic, Map.get(context, :allowed, [@ups]), opts)
 
     %{dir: dir, store: store, dispatcher: dispatcher, topic: topic}
   end
 
-  defp start_dispatcher(store, topic, allowed) do
+  defp start_dispatcher(store, topic, allowed, opts \\ []) do
     test = self()
 
     start_supervised!(
       {Dispatcher,
-       name: nil,
-       store: store,
-       topic: topic,
-       allowed: allowed,
-       notify: &send(test, {:notified, &1}),
-       release: false},
+       Keyword.merge(
+         [
+           name: nil,
+           store: store,
+           topic: topic,
+           allowed: allowed,
+           notify: &send(test, {:notified, &1}),
+           release: false
+         ],
+         opts
+       )},
       id: :dispatcher
     )
+  end
+
+  defp add_subscription(dir, store, name, file) do
+    File.write!(Path.join(dir, name <> ".md"), file)
+    Store.reload(store)
   end
 
   defp message(payload, opts) do
@@ -224,5 +237,124 @@ defmodule Joseph.Subscriptions.DispatcherTest do
     assert_received {:notified, %{tag: "subscription/ups/power"}}
     assert_received {:notified, %{tag: "subscription/ups-too/power"}}
     assert Dispatcher.filters(d) == ["home/+/alerts/ups", @ups]
+  end
+
+  test "a state that does not last is never told again, however long ago it was",
+       %{dispatcher: d} do
+    deliver(d, "online status=OL charge=100", @t0)
+    assert_received {:notified, %{title: "UPS back on mains"}}
+
+    # The retained copy, sent again at a reconnect eight days on.
+    deliver(d, "online status=OL charge=100", DateTime.add(@t0, 8 * 24 * 3600))
+    deliver(d, "onbatt status=OB", DateTime.add(@t0, 9 * 24 * 3600))
+    deliver(d, "onbatt status=OB", DateTime.add(@t0, 17 * 24 * 3600))
+    assert_received {:notified, %{title: "UPS on battery"}}
+    refute_received {:notified, _}
+  end
+
+  @tag subscription:
+         "---\ntopic: home/storage/alerts/ups\naction: notify\nformat: nut\nrate: 100/h\n---\n"
+  @tag dispatcher: [max_rate: 2]
+  test "a file cannot raise its rate above the server's ceiling", %{store: store, topic: topic} do
+    # Started again inside the capture, so that its warning is seen.
+    stop_supervised!(:dispatcher)
+
+    log =
+      capture_log(fn ->
+        d = start_dispatcher(store, topic, [@ups], max_rate: 2)
+        deliver(d, "onbatt status=OB", @t0)
+        deliver(d, "online status=OL", DateTime.add(@t0, 60))
+        deliver(d, "commbad status=", DateTime.add(@t0, 120))
+      end)
+
+    assert_received {:notified, %{title: "UPS on battery"}}
+    assert_received {:notified, %{title: "UPS back on mains"}}
+    refute_received {:notified, _}
+    assert log =~ "asks for 100/h; the server allows at most 2/h"
+  end
+
+  @tag allowed: ["home/#"]
+  @tag dispatcher: [total_rate: 3]
+  test "all the subscriptions together stay within the total rate",
+       %{dispatcher: d, dir: dir, store: store} do
+    add_subscription(
+      dir,
+      store,
+      "ups-too",
+      "---\ntopic: home/+/alerts/ups\naction: notify\nformat: nut\n---\n"
+    )
+
+    deliver(d, "onbatt status=OB", @t0)
+    deliver(d, "online status=OL", DateTime.add(@t0, 60))
+    assert_received {:notified, %{tag: "subscription/ups/power"}}
+    assert_received {:notified, %{tag: "subscription/ups-too/power"}}
+    assert_received {:notified, _third}
+    refute_received {:notified, _}
+  end
+
+  @tag subscription:
+         "---\ntopic: home/storage/alerts/ups\naction: notify\nformat: nut\nrate: 1/h\n---\n"
+  test "words it does not know wait as one group, however many there are", %{dispatcher: d} do
+    deliver(d, "onbatt status=OB", @t0)
+    assert_received {:notified, _}
+
+    for n <- 1..20, do: deliver(d, "#{String.duplicate("x", n)} status=OL", DateTime.add(@t0, n))
+
+    assert Map.keys(:sys.get_state(d).held["ups"]) == ["unknown"]
+    last = String.duplicate("x", 20)
+    assert [{"ups", %{group: "unknown", state: ^last}, _at}] = Held.list()
+  end
+
+  @tag subscription:
+         "---\ntopic: home/storage/alerts/ups\naction: notify\nformat: nut\nrate: 1/h\n---\n"
+  test "what waits for the rate is sent after a restart, and forgotten with its file",
+       %{dispatcher: d, dir: dir, store: store, topic: topic} do
+    deliver(d, "onbatt status=OB", @t0)
+    deliver(d, "online status=OL", DateTime.add(@t0, 60))
+    assert_received {:notified, %{title: "UPS on battery"}}
+    refute_received {:notified, _}
+
+    stop_supervised!(:dispatcher)
+    d = start_dispatcher(store, topic, [@ups])
+    Dispatcher.release(d, DateTime.add(@t0, 3600))
+    assert_received {:notified, %{title: "UPS back on mains"}}
+    assert Held.list() == []
+
+    deliver(d, "onbatt status=OB", DateTime.add(@t0, 3700))
+    assert [_] = Held.list()
+    File.rm!(Path.join(dir, "ups.md"))
+    Store.reload(store)
+    Dispatcher.filters(d)
+    assert Held.list() == []
+  end
+
+  @tag allowed: ["home/#"]
+  @tag subscription: "---\ntopic: home/a\naction: notify\nformat: nut\nrate: 1/h\n---\n"
+  @tag dispatcher: [release: true, window: 600]
+  test "each subscription is released when its own hour allows",
+       %{dispatcher: d, dir: dir, store: store} do
+    add_subscription(
+      dir,
+      store,
+      "b",
+      "---\ntopic: home/b\naction: notify\nformat: nut\nrate: 2/h\n---\n"
+    )
+
+    # The hour is 600 ms here. B sends twice at once, and A once 300 ms
+    # later; then each has one more waiting. B's hour frees first.
+    now = fn -> DateTime.utc_now() end
+    deliver(d, "onbatt", now.(), topic: "home/b")
+    deliver(d, "online", now.(), topic: "home/b")
+    Process.sleep(300)
+    deliver(d, "onbatt", now.(), topic: "home/a")
+    deliver(d, "online", now.(), topic: "home/a")
+    deliver(d, "commbad", now.(), topic: "home/b")
+
+    for _ <- 1..3, do: assert_received({:notified, _})
+    refute_received {:notified, _}
+
+    assert_receive {:notified, %{tag: "subscription/b/comms"}}, 500
+    refute_received {:notified, _}
+    assert_receive {:notified, %{tag: "subscription/ups/power", title: "UPS back on mains"}}, 1000
   end
 end

@@ -4,17 +4,23 @@ defmodule Joseph.Subscriptions.ConnectionTest do
 
   import ExUnit.CaptureLog
 
+  require Logger
+
   alias Joseph.FakeMqttBroker, as: Broker
   alias Joseph.Schedules.Store
   alias Joseph.Subscriptions.{Connection, Dispatcher, LogFilter, Subscription}
 
   @ups "home/storage/alerts/ups"
-  @password "s3cr-etpa-sswo-rd42"
+  # inspect/1 escapes the quote, the backslash and the #{, so the log
+  # filter has to know those forms too.
+  @password ~S|s3cr"et\pa#{ss}-rd42|
 
   setup do
     dir = Path.join(System.tmp_dir!(), "subs-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
     on_exit(fn -> File.rm_rf!(dir) end)
+    # The connection installs the log filter; leave none for other tests.
+    on_exit(&LogFilter.forget/0)
     write_subscription(dir, @ups)
 
     password_file = Path.join(dir, ".password")
@@ -141,7 +147,9 @@ defmodule Joseph.Subscriptions.ConnectionTest do
     refute log =~ @password
   end
 
-  test "a refused login is tried again, and the password is never logged",
+  # tortoise311 handles a refused login itself, without a crash, so this
+  # checks its own log line; the crash test below checks the filter.
+  test "a refused login is tried again, and its log line holds no password",
        %{listen: listen} = context do
     log =
       capture_log(fn ->
@@ -154,7 +162,7 @@ defmodule Joseph.Subscriptions.ConnectionTest do
       end)
 
     assert log =~ "not_authorized"
-    refute log =~ @password
+    refute_password(log)
   end
 
   test "starts again with the new filters when a subscription changes",
@@ -195,18 +203,89 @@ defmodule Joseph.Subscriptions.ConnectionTest do
     assert log =~ "192.0.2.1 is not this machine"
   end
 
-  test "the log filter hides the password in errors and plain messages" do
-    LogFilter.hide(@password)
+  defp refute_password(log) do
+    for form <- LogFilter.forms(@password), do: refute(log =~ form)
+  end
+
+  test "when tortoise311 crashes, its report leaves the password out and it starts again",
+       %{listen: listen} = context do
+    # Elixir's translator prints a crashed process's state only at debug.
+    level = Logger.level()
+    Logger.configure(level: :debug)
+    on_exit(fn -> Logger.configure(level: level) end)
 
     log =
       capture_log(fn ->
-        require Logger
-        Logger.error("crashed with state %{password: #{inspect(@password)}}")
-        Logger.warning("plain " <> @password)
-        :logger.error(%{state: %{password: @password}})
+        start_server(context)
+        {:ok, socket} = Broker.accept(listen)
+        Broker.answer_wrongly(socket)
+
+        {socket, connect, _} = connected(listen)
+        assert connect.password == @password
+        Broker.publish(socket, @ups, "onbatt status=OB")
+        assert_receive {:notified, %{title: "UPS on battery"}}
       end)
 
-    refute log =~ @password
+    assert log =~ "The MQTT connection stopped"
+    # The crash report held the password, and it was hidden.
     assert log =~ "[MQTT password]"
+    refute_password(log)
+  end
+
+  test "a connection that cannot start keeps one try pending, and waits longer each time",
+       %{opts: opts} = context do
+    File.rm!(opts[:password_file])
+    opts = Keyword.merge(opts, restart_after: 20, max_restart_after: 160)
+
+    log =
+      capture_log(fn ->
+        connection = start_server(%{context | opts: opts})
+
+        # Every change of filters starts it again at once. Before the fix
+        # each failure left a timer of its own behind, and they multiplied.
+        for _ <- 1..20, do: send(connection, {:subscription_filters, [@ups]})
+        :sys.get_state(connection)
+        assert %{retry: {_timer, _token}, retry_in: 160} = :sys.get_state(connection)
+
+        Logger.warning("WINDOW")
+        Process.sleep(500)
+        Logger.warning("END")
+      end)
+
+    window = log |> String.split("WINDOW") |> List.last() |> String.split("END") |> hd()
+    tries = window |> String.split("Could not start the MQTT connection") |> length()
+    # 500 ms at 160 ms a try is three or four tries.
+    assert tries - 1 <= 5
+    assert log =~ "the password file"
+  end
+
+  test "connects to a broker on a Unix socket", context do
+    path = Path.join(System.tmp_dir!(), "mq-#{System.unique_integer([:positive])}.sock")
+    on_exit(fn -> File.rm(path) end)
+    listen = Broker.start_unix(path)
+
+    start_server(put_in(context.opts[:url], "unix://" <> path))
+    {socket, connect, [@ups]} = connected(listen)
+    assert connect.password == @password
+    Broker.publish(socket, @ups, "onbatt status=OB")
+    assert_receive {:notified, %{title: "UPS on battery"}}
+  end
+
+  test "refuses an address that holds a password, and does not log it", context do
+    log =
+      capture_log(fn ->
+        context = put_in(context.opts[:url], "mqtt://joseph:hunter2@127.0.0.1:1883")
+        connection = start_server(context)
+        assert Connection.status(connection) == {:error, :bad_url}
+
+        context = put_in(context.opts[:url], "mqtts://joseph:hunter3@127.0.0.1:8883")
+        stop_server()
+        connection = start_server(context)
+        assert Connection.status(connection) == {:error, :bad_url}
+      end)
+
+    assert log =~ "holds a user or password"
+    refute log =~ "hunter2"
+    refute log =~ "hunter3"
   end
 end

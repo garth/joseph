@@ -19,6 +19,10 @@ defmodule Joseph.Subscriptions do
       `:password_file`, `:client_id` (default `joseph`), and
       `:keep_alive` in seconds (default 60). With no `:url` the server
       does not connect.
+    * `:max_rate`, the most notifications one subscription may send in
+      an hour, whatever its file's `rate` says (default 12);
+    * `:total_rate`, the most all subscriptions together may send in an
+      hour (default 30);
     * `:poll_interval`, how often the folder is read (default 5 s,
       `nil` in tests).
   """
@@ -28,6 +32,19 @@ defmodule Joseph.Subscriptions do
 
   @doc "The topic filters a subscription may use."
   def allowed, do: config() |> Keyword.get(:topics, []) |> List.wrap()
+
+  @doc "The most notifications one subscription may send in an hour."
+  def max_rate, do: positive(:max_rate, 12)
+
+  @doc "The most notifications all subscriptions together may send in an hour."
+  def total_rate, do: positive(:total_rate, 30)
+
+  defp positive(key, default) do
+    case Keyword.get(config(), key) do
+      value when is_integer(value) and value > 0 -> value
+      _ -> default
+    end
+  end
 
   @doc "The broker's settings, or `nil` when there is no broker to connect to."
   def mqtt do
