@@ -37,7 +37,7 @@ The user sees one stash button at most, inside the box's outline.
 The server draws two in one place (`#draft-stash`, and `#drafts-open` when there are drafts), both with the count.
 The hook keeps the class `has-text` on the box while it holds more than white space, and a rule in `assets/css/app.css` shows the one that fits: stash while there is text, restore (which opens the list) while the box is empty.
 A draft is only handed back to an empty box, so there is no swap: `take_draft` without `empty: true` is refused and the draft stays in the list.
-The same hook keeps the box's text in local storage (`data-keep`), so a reload does not lose it.
+The same hook keeps the box's text (`data-keep`: `joseph:message` on the dashboard, `joseph:input:<session id>` on a task's page), so a reload, such as `JosephWeb.StalePage`'s after an update, does not lose it. Each tab keeps its own in session storage, so a reload brings back that tab's text and never another's; a copy in local storage, marked with the tab that wrote it, is for a tab with none of its own (a new tab, the Android app started again), and a box that empties takes the copy away only if its tab wrote it. `assets/test/composer_keep_dom.test.mjs` checks this with two tabs in Chromium. Files chosen and not yet sent are lost at a reload: a page cannot give a file input its files back, and LiveView's uploads start only from one.
 
 ## Attachments: `Joseph.Attachments`
 

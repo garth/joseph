@@ -550,9 +550,15 @@ export const Visibility = {
 // cursor and the height alone. The server asks for the box to be cleared
 // once it has taken the message.
 //
-// A box with data-keep remembers its text in the browser's local storage
-// under that name, so a reload or a visit to another page does not lose
-// what was being typed.
+// A box with data-keep remembers its text under that name, so a reload or
+// a visit to another page does not lose what was being typed. Each tab
+// keeps its own in session storage, so a reload brings back the text of
+// that tab and not of another one. A copy also goes to local storage, for a
+// tab that has none of its own (a new tab, or the Android app started
+// again), which then starts with the text last typed in any tab. When a
+// tab's box empties (the message was sent) it takes that copy away only if
+// it wrote it. Files chosen but not yet sent are not kept: a page cannot
+// set a file input's files, and LiveView's upload starts only from one.
 //
 // A box whose form has a [data-stash] button can put its text aside as a
 // stashed draft, with the button or with Ctrl+S (Cmd+S on a Mac). The
@@ -563,6 +569,28 @@ export const Visibility = {
 // the one that opens the list of drafts. A draft is taken back (the
 // joseph:take-draft event, sent by the list) only into an empty box.
 const touch = window.matchMedia("(pointer: coarse)")
+
+// This tab's name, kept for as long as the tab is open, to tell which tab
+// wrote a draft's copy in local storage.
+function tabId() {
+  let id = sessionStorage.getItem("joseph:tab")
+  if (!id) {
+    id = Math.random().toString(36).slice(2)
+    sessionStorage.setItem("joseph:tab", id)
+  }
+  return id
+}
+
+// A draft's copy in local storage: {tab, text}, or, as written before
+// 19 December 2026, the text alone, which any tab may take away.
+function sharedDraft(stored) {
+  if (stored === null) return null
+  try {
+    const draft = JSON.parse(stored)
+    if (draft && typeof draft.text === "string") return draft
+  } catch (_error) {}
+  return {tab: undefined, text: stored}
+}
 
 // Types a new line at the caret, as Shift+Enter would, so that it can be
 // undone and the box hears an input event.
@@ -709,19 +737,36 @@ export const Composer = {
     this.el.value = text
     this.changed()
   },
-  // Local storage may be full or switched off, and the box works without.
+  // Storage may be full or switched off, and the box works without.
   kept() {
+    const name = this.el.dataset.keep
+    if (!name) return null
     try {
-      return this.el.dataset.keep ? localStorage.getItem(this.el.dataset.keep) : null
+      const own = sessionStorage.getItem(name)
+      if (own !== null) return own
+    } catch (_error) {}
+    try {
+      return sharedDraft(localStorage.getItem(name))?.text ?? null
     } catch (_error) {
       return null
     }
   },
   keep() {
-    if (!this.el.dataset.keep) return
+    const name = this.el.dataset.keep
+    if (!name) return
+    const text = this.el.value
+    // An empty box is kept too, so that a reload does not take another
+    // tab's text from local storage.
     try {
-      if (this.el.value === "") localStorage.removeItem(this.el.dataset.keep)
-      else localStorage.setItem(this.el.dataset.keep, this.el.value)
+      sessionStorage.setItem(name, text)
+    } catch (_error) {}
+    try {
+      const tab = tabId()
+      if (text !== "") localStorage.setItem(name, JSON.stringify({tab, text}))
+      else {
+        const shared = sharedDraft(localStorage.getItem(name))
+        if (shared && (shared.tab === undefined || shared.tab === tab)) localStorage.removeItem(name)
+      }
     } catch (_error) {}
   },
   stash() {
