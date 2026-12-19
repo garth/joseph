@@ -553,12 +553,15 @@ export const Visibility = {
 // A box with data-keep remembers its text under that name, so a reload or
 // a visit to another page does not lose what was being typed. Each tab
 // keeps its own in session storage, so a reload brings back the text of
-// that tab and not of another one. A copy also goes to local storage, for a
-// tab that has none of its own (a new tab, or the Android app started
-// again), which then starts with the text last typed in any tab. When a
-// tab's box empties (the message was sent) it takes that copy away only if
-// it wrote it. Files chosen but not yet sent are not kept: a page cannot
-// set a file input's files, and LiveView's upload starts only from one.
+// that tab and not of another one. A copy also goes to local storage, under
+// the name with ":shared" after it, for a tab that has none of its own (a
+// new tab, or the Android app started again), which then starts with the
+// text last typed in any tab. Only a change typed or made in a tab writes
+// that copy: a tab that starts with it, or reconnects, leaves it as it is.
+// When a tab's box empties (the message was sent) it takes the copy away
+// only if it wrote it. Files chosen but not yet sent are not kept: a page
+// cannot set a file input's files, and LiveView's upload starts only from
+// one.
 //
 // A box whose form has a [data-stash] button can put its text aside as a
 // stashed draft, with the button or with Ctrl+S (Cmd+S on a Mac). The
@@ -571,25 +574,36 @@ export const Visibility = {
 const touch = window.matchMedia("(pointer: coarse)")
 
 // This tab's name, kept for as long as the tab is open, to tell which tab
-// wrote a draft's copy in local storage.
+// wrote a draft's copy in local storage. A tab whose session storage
+// refuses it has a name for as long as the page is open.
+let pageTab
 function tabId() {
-  let id = sessionStorage.getItem("joseph:tab")
-  if (!id) {
-    id = Math.random().toString(36).slice(2)
-    sessionStorage.setItem("joseph:tab", id)
+  try {
+    let id = sessionStorage.getItem("joseph:tab")
+    if (!id) {
+      id = Math.random().toString(36).slice(2)
+      sessionStorage.setItem("joseph:tab", id)
+    }
+    return id
+  } catch (_error) {
+    pageTab = pageTab || Math.random().toString(36).slice(2)
+    return pageTab
   }
-  return id
 }
 
-// A draft's copy in local storage: {tab, text}, or, as written before
-// 19 December 2026, the text alone, which any tab may take away.
+// Where a draft's copy for other tabs is kept in local storage, as
+// {tab, text}. Before 19 December 2026 the script kept the text alone,
+// under the name itself, and a page loaded before then may still write it
+// there; Composer.kept takes it when there is no copy of the new kind.
+const sharedName = name => `${name}:shared`
+
 function sharedDraft(stored) {
   if (stored === null) return null
   try {
     const draft = JSON.parse(stored)
-    if (draft && typeof draft.text === "string") return draft
+    if (draft && typeof draft.tab === "string" && typeof draft.text === "string") return draft
   } catch (_error) {}
-  return {tab: undefined, text: stored}
+  return null
 }
 
 // Types a new line at the caret, as Shift+Enter would, so that it can be
@@ -699,6 +713,8 @@ export const Composer = {
     })
 
     const kept = this.el.value === "" ? this.kept() : null
+    // The text local storage need not hear of: this tab has not changed it.
+    this.stored = kept ?? this.el.value
     if (kept) this.set(kept)
     else this.changed()
   },
@@ -746,7 +762,12 @@ export const Composer = {
       if (own !== null) return own
     } catch (_error) {}
     try {
-      return sharedDraft(localStorage.getItem(name))?.text ?? null
+      const shared = sharedDraft(localStorage.getItem(sharedName(name)))
+      if (shared) return shared.text
+      // A draft an older script kept, which any tab may take over.
+      const legacy = localStorage.getItem(name)
+      if (legacy !== null) this.adopted = legacy
+      return legacy
     } catch (_error) {
       return null
     }
@@ -756,17 +777,27 @@ export const Composer = {
     if (!name) return
     const text = this.el.value
     // An empty box is kept too, so that a reload does not take another
-    // tab's text from local storage.
+    // tab's text from local storage. A copy that cannot be written is
+    // taken away, so that a reload takes the newer one in local storage
+    // and not the one before.
     try {
       sessionStorage.setItem(name, text)
-    } catch (_error) {}
+    } catch (_error) {
+      try {
+        sessionStorage.removeItem(name)
+      } catch (_error) {}
+    }
+    if (text === this.stored) return
+    this.stored = text
     try {
+      const key = sharedName(name)
       const tab = tabId()
-      if (text !== "") localStorage.setItem(name, JSON.stringify({tab, text}))
-      else {
-        const shared = sharedDraft(localStorage.getItem(name))
-        if (shared && (shared.tab === undefined || shared.tab === tab)) localStorage.removeItem(name)
-      }
+      if (text !== "") localStorage.setItem(key, JSON.stringify({tab, text}))
+      else if (sharedDraft(localStorage.getItem(key))?.tab === tab) localStorage.removeItem(key)
+      // An older script's draft that this tab started with is in this
+      // tab's own copy now, or was sent.
+      if (this.adopted !== undefined && localStorage.getItem(name) === this.adopted) localStorage.removeItem(name)
+      this.adopted = undefined
     } catch (_error) {}
   },
   stash() {

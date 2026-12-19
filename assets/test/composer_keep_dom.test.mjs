@@ -51,6 +51,7 @@ const PAGE = `<!doctype html>
   composer.mounted()
   // What the server says once it has taken the message.
   window.sent = () => composer.handlers["composer:clear"]()
+  window.reconnected = () => composer.reconnected()
   window.ready = true
 </script>
 </body></html>`
@@ -115,7 +116,7 @@ test("each tab keeps its own draft", {skip}, async t => {
 
   await t.test("a tab's sent message takes away only the copy it wrote", async () => {
     await a.fill("#message-body", "a again")
-    const shared = () => a.evaluate(() => JSON.parse(localStorage.getItem("joseph:message"))?.text ?? null)
+    const shared = () => a.evaluate(() => JSON.parse(localStorage.getItem("joseph:message:shared"))?.text ?? null)
     await b.evaluate(() => window.sent())
     // The copy was a's, so it stays for a new tab.
     assert.equal(await shared(), "a again")
@@ -123,6 +124,22 @@ test("each tab keeps its own draft", {skip}, async t => {
     assert.equal(await shared(), null)
     assert.equal(await box(await tab(context)), "")
   })
+})
+
+test("a tab that starts with another tab's text does not make it its own", {skip}, async t => {
+  // Review of #229, finding 3: a tab that only opened took the copy over,
+  // so the tab that wrote it could not take it away when it sent it, and
+  // a later tab started with a message already sent.
+  const context = await browser(t)
+  const a = await tab(context)
+  await a.fill("#message-body", "sent from a")
+  const b = await tab(context)
+  assert.equal(await box(b), "sent from a")
+  // A reconnection draws the box again and changes nothing either.
+  await b.evaluate(() => window.reconnected())
+  await a.evaluate(() => window.sent())
+  await b.close()
+  assert.equal(await box(await tab(context)), "")
 })
 
 test("a draft kept before each tab had its own is still brought back", {skip}, async t => {
@@ -137,4 +154,37 @@ test("a draft kept before each tab had its own is still brought back", {skip}, a
   assert.equal(await box(page), "written by the old script")
   await page.evaluate(() => window.sent())
   assert.equal(await page.evaluate(() => localStorage.getItem("joseph:message")), null)
+})
+
+test("an old draft that looks like the new kind is brought back whole", {skip}, async t => {
+  // Review of #229, finding 4: any JSON with a text field was read as the
+  // new kind of copy, and only its text came back.
+  const old = '{"text":"draft","example":true}'
+  const context = await browser(t)
+  await context.addInitScript(text => {
+    if (!sessionStorage.getItem("seeded")) {
+      sessionStorage.setItem("seeded", "1")
+      localStorage.setItem("joseph:message", text)
+    }
+  }, old)
+  assert.equal(await box(await tab(context)), old)
+})
+
+test("a tab whose own copy cannot be written gets the newer text back", {skip}, async t => {
+  // Review of #229, finding 5: the tab's own copy stayed at the text
+  // before, and a reload brought that back over the newer one in local
+  // storage.
+  const context = await browser(t)
+  const page = await tab(context)
+  await page.fill("#message-body", "first")
+  await page.evaluate(() => {
+    const setItem = Storage.prototype.setItem
+    Storage.prototype.setItem = function (key, value) {
+      if (this === sessionStorage && key === "joseph:message") throw new DOMException("full", "QuotaExceededError")
+      return setItem.call(this, key, value)
+    }
+  })
+  await page.fill("#message-body", "first and second")
+  await reload(page)
+  assert.equal(await box(page), "first and second")
 })
