@@ -291,6 +291,15 @@ defmodule Joseph.PushTest do
       refute body =~ "sk-ant"
       assert String.length(body) <= 300
 
+      # A [redacted] across the 300th character goes whole, not as `[re`.
+      crossing = String.duplicate("a", 285) <> " password: hunter2hunter2 and more words"
+
+      assert %{body: body} =
+               Notifier.notification(%{notification | payload: %{"message" => crossing}})
+
+      refute body =~ "hunter2"
+      assert String.ends_with?(body, "password: …")
+
       too_long = String.duplicate("password: x ", 100_000)
 
       assert %{body: "New message from Joseph"} =
@@ -542,7 +551,7 @@ defmodule Joseph.PushTest do
       assert notification.url == "/sessions/#{session.id}"
     end
 
-    test "a permission request says what the tool is asked to do, masked" do
+    test "a permission request names the tool and its fields, never a value" do
       {:ok, session} = Joseph.Sessions.create_session(%{kind: "worker", name: "builder"})
 
       event = %Joseph.Sessions.Event{
@@ -555,20 +564,34 @@ defmodule Joseph.PushTest do
         }
       }
 
-      assert %{body: "It wants to use Bash: git push"} = Notifier.notification(event)
+      assert %{body: "It wants to use Bash."} = Notifier.notification(event)
 
       mcp = %{event | payload: %{tool_name: "mcp__alba__get_ticket", tool_input: %{id: "A-1"}}}
-      assert %{body: "It wants to use get_ticket: Id: A-1"} = Notifier.notification(mcp)
+      assert %{body: "It wants to use get_ticket (id)."} = Notifier.notification(mcp)
 
-      secret = %{
+      connect = %{
         event
-        | payload: %{tool_name: "Bash", tool_input: %{command: "echo password=hunter2hunter2"}}
+        | payload: %{
+            tool_name: "mcp__db__connect",
+            tool_input: %{password: "Xq9hunter2tR7", user: "admin"}
+          }
       }
 
-      refute Notifier.notification(secret).body =~ "hunter2"
+      assert %{body: "It wants to use connect (password, user)."} =
+               Notifier.notification(connect)
+
+      copilot = %{
+        event
+        | payload: %{
+            tool_name: "Path permission needed",
+            tool_input: %{message: "Path permission needed: /etc/hostname"}
+          }
+      }
+
+      assert %{body: "Path permission needed."} = Notifier.notification(copilot)
     end
 
-    test "a permission request's secret never reaches the notification, by its name or its shape" do
+    test "no secret in a permission request reaches the notification, whatever its name or shape" do
       {:ok, session} = Joseph.Sessions.create_session(%{kind: "worker", name: "builder"})
 
       request = fn tool_name, input ->
@@ -582,40 +605,63 @@ defmodule Joseph.PushTest do
         |> Map.fetch!(:body)
       end
 
-      # A value under a secret's name: the name says what is withheld.
-      body = request.("mcp__db__connect", %{"password" => "Xq9hunter2tR7", "user" => "admin"})
-      refute body =~ "hunter2"
-      assert body =~ "connect"
-      assert body =~ "Password"
+      secret = "Xq9hunter2tR7"
+      token = "Rk7Qw2Lp9Xz4Vb6Nm3Tj8Hc5Gd1Fs0Ya"
 
-      # A lower-case `key`, which the scanner leaves alone in text.
-      body = request.("mcp__vault__put", %{"key" => "Xq9hunter2tR7"})
-      refute body =~ "hunter2"
+      # Each of these showed its secret before notifications gave names only.
+      named =
+        for name <-
+              ~w(cred pin_code code mfa_code recovery_codes login seed_phrase mnemonic cvv value data) do
+          {"mcp__vault__put", %{name => secret}, "It wants to use put (#{name}).", secret}
+        end
 
-      # Nested, and encoded as a string.
-      body = request.("mcp__db__connect", %{"auth" => %{"api_token" => "Xq9hunter2tR7"}})
-      refute body =~ "hunter2"
-      body = request.("mcp__db__connect", Jason.encode!(%{"passphrase" => "Xq9hunter2tR7"}))
-      refute body =~ "hunter2"
+      cases =
+        named ++
+          [
+            {"mcp__pay__charge", %{"card_number" => "4111111111111111"},
+             "It wants to use charge (card_number).", "4111111111111111"},
+            # Commands whose secret has no telling name.
+            {"Bash", %{"command" => "echo #{secret} | sudo -S apt-get install nginx"},
+             "It wants to use Bash.", secret},
+            {"Bash", %{"command" => "htpasswd -b /etc/nginx/.htpasswd admin #{secret}"},
+             "It wants to use Bash.", secret},
+            {"Bash", %{"command" => "gh secret set API_KEY --body #{secret}"},
+             "It wants to use Bash.", secret},
+            # A Bearer token split across Codex's arguments.
+            {"exec_command",
+             %{"cmd" => ["curl", "-H", "Authorization: Bearer", token, "https://x.test"]},
+             "It wants to use exec_command.", token},
+            # A plain string, a Copilot message and nested prose.
+            {"mcp__db__connect", "connect as admin with #{secret}", "It wants to use connect.",
+             secret},
+            {"Path permission needed", %{"message" => "Allow `echo #{secret} | sudo -S reboot`?"},
+             "Path permission needed.", secret},
+            {"mcp__db__query", %{"options" => %{"note" => "the password is #{secret}"}},
+             "It wants to use query (options).", secret}
+          ]
 
-      # A token that runs across the 100th character of the command,
-      # where the line used to be cut before it was masked.
-      token = "ghp_R7xK2mQ9vL4pZ8wN3jH6tY1cF5bD0sA2gE7u"
-      command = "echo " <> String.duplicate("a", 85) <> " " <> token <> " | gh auth login"
-      body = request.("Bash", %{"command" => command})
-      refute body =~ "ghp_"
-      refute body =~ "R7xK2m"
-      assert body =~ "It wants to use Bash: echo aaa"
+      for {tool, input, expected, leaked} <- cases do
+        body = request.(tool, input)
+        refute body =~ leaked, "#{tool} #{inspect(input)} gave #{inspect(body)}"
+        assert body == expected
+      end
 
-      # A key that is a whole line on its own, longer than the cut.
-      key = "sk-ant-api03-" <> String.duplicate("aB3x", 23) <> "aAA"
-      body = request.("mcp__llm__call", %{"input" => key})
-      refute body =~ "sk-ant"
-      refute body =~ "aB3x"
+      # A field name that is itself a secret is left out but counted.
+      assert request.("mcp__db__connect", %{"AKIAZ7QW3RTY5UIOPLKJ" => "x", "user" => "a"}) ==
+               "It wants to use connect (user and 1 more)."
 
-      # Text that cannot be checked is not sent.
-      big = %{"command" => String.duplicate("password: x ", 100_000)}
-      assert request.("Bash", big) == "It wants to use Bash."
+      # Names too long or with too many digits to be plain names.
+      assert request.("mcp__db__connect", %{"ghp_R7xK2mQ9vL4pZ8wN3jH6tY1cF5bD0sA2gE7u" => 1}) ==
+               "It wants to use connect."
+
+      assert request.("mcp__db__connect", %{"k9f83a27b" => 1, "user" => "a"}) ==
+               "It wants to use connect (user and 1 more)."
+
+      # At most five names.
+      many = Map.new(1..8, &{"field#{&1}", &1})
+
+      assert request.("mcp__db__connect", many) ==
+               "It wants to use connect (field1, field2, field3, field4, field5 and 3 more)."
     end
 
     test "other events are not" do

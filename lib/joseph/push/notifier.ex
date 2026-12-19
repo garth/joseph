@@ -61,9 +61,11 @@ defmodule Joseph.Push.Notifier do
   and shows on a locked screen, so its text is masked as an agent's copy
   of the history is (`Joseph.Secrets`): a message is masked whole and
   then cut to 300 characters, so that a cut never leaves part of a
-  secret the whole would have matched. A message that cannot be checked
-  within `@mask_timeout` goes out as "New message from Joseph", never as
-  written.
+  secret the whole would have matched, nor part of a `[redacted]`. A
+  message that cannot be checked within `@mask_timeout` goes out as "New
+  message from Joseph", never as written. A permission request's
+  notification names the tool and at most its fields, never a value
+  (`JosephWeb.PermissionView.summary/3`).
   """
 
   use GenServer
@@ -435,21 +437,16 @@ defmodule Joseph.Push.Notifier do
 
   defp capitalise(<<first::utf8, rest::binary>>), do: String.upcase(<<first::utf8>>) <> rest
 
-  # What the tool is asked to do, in a line: the command, file or address.
-  # The input is masked whole before anything is picked from it or cut
-  # (`JosephWeb.PermissionView.summary/3`), and the plain words go when
-  # that fails.
+  # Which tool, and for a tool with no layout of its own the names of its
+  # fields, never a value (`JosephWeb.PermissionView.summary/3`). Only the
+  # tool when a name cannot be checked.
   defp permission_body(event, tool) do
     name = get(event, "tool_name")
     lead = if JosephWeb.PermissionView.build(name, nil).title?, do: "", else: "It wants to use "
 
     case JosephWeb.PermissionView.summary(name, get(event, "tool_input"), timeout: @mask_timeout) do
-      {:ok, summary} ->
-        stop = if summary == elem(JosephWeb.PermissionView.names(name), 0), do: ".", else: ""
-        JosephWeb.PermissionView.cut(lead <> summary <> stop, @body_chars)
-
-      {:error, _reason} ->
-        "It wants to use #{masked(tool)}."
+      {:ok, summary} -> JosephWeb.PermissionView.cut(lead <> summary <> ".", @body_chars)
+      {:error, _reason} -> "It wants to use #{masked(tool)}."
     end
   rescue
     _ -> "It wants to use #{masked(tool)}."
@@ -459,7 +456,7 @@ defmodule Joseph.Push.Notifier do
   # be checked in time or is not text.
   defp body(message) when is_binary(message) do
     case Secrets.mask(message, timeout: @mask_timeout) do
-      {:ok, masked} -> String.slice(masked, 0, @body_chars)
+      {:ok, masked} -> JosephWeb.PermissionView.cut(masked, @body_chars)
       {:error, _reason} -> @generic_body
     end
   end

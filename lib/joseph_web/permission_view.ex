@@ -4,8 +4,9 @@ defmodule JosephWeb.PermissionView do
   input so that a person can read it. The dialog
   (`JosephWeb.PermissionComponents`), the task's log and the push
   notification all take their words from here. All of it is pure but
-  `summary/3`, the notification's line, which masks secrets
-  (`Joseph.Secrets`) because that line leaves the server.
+  `summary/3`, the notification's words, which name the tool and its
+  fields but never a value, and check the names for secrets
+  (`Joseph.Secrets`), because they leave the server.
 
   `build/2` gives the tool's display name and a list of rows. A row is one of
 
@@ -31,7 +32,6 @@ defmodule JosephWeb.PermissionView do
   @max_items 10
   @max_diff_lines 400
   @context 2
-  @marker "[redacted]"
 
   @shell_tools ~w(Bash bash shell local_shell exec_command container.exec shell_command)
   @patch_tools ~w(apply_patch ApplyPatch)
@@ -64,102 +64,125 @@ defmodule JosephWeb.PermissionView do
   end
 
   @doc """
-  One line for a notification, which leaves the server and shows on a
-  locked screen: the tool and its main argument, as `{:ok, line}`, or
-  `{:error, reason}` when the input could not be checked for secrets
+  The words for a notification, which leaves the server and shows on a
+  locked screen: the tool and, for a tool with no layout of its own, the
+  names of its top-level fields, as `{:ok, "connect (password, user)"}`,
+  or `{:error, reason}` when a name could not be checked for secrets
   (`Joseph.Secrets.mask/2`'s reasons). Options: `:timeout`, for each scan.
 
-  The line is made here and nowhere else, so that the order holds. The
-  whole input is masked first, as one JSON document
-  (`Joseph.Secrets.mask_data/2`), so that a value under a secret's name
-  goes and a token is seen whole. A field whose name only hints at a
-  secret (`key`, `pin`, `auth` and the like) then loses its value
-  too, which a notification can spare. Only then is the main argument
-  picked, with its label unless it is a command, a file, an address or
-  the like (`@plain_labels`), cut to its first line and 100 characters,
-  never through a `[redacted]`, and masked again as a line.
+  No value from the input is ever in it, whatever its name or shape:
+  a secret can hide under any name, split across arguments or in prose,
+  where no scanner sees it. The decision card and the task's log, on the
+  user's own pages, show the input in full. Of the names, only
+  `@max_names` are given, each a plain identifier of at most
+  `@max_name_chars` characters with few digits, and only when the scanner
+  leaves it as it is, since a key can be a secret too. The rest are
+  counted. A Copilot request, whose tool is a sentence, an input that is
+  not an object and a known tool, whose fields are always the same, give
+  no names.
   """
   def summary(tool_name, input, opts \\ []) do
-    with {:ok, masked} <- mask_input(input, opts) do
-      %{tool: tool, rows: rows} = build(tool_name, masked |> normalise() |> hide())
+    {tool, _via} = names(tool_name)
 
-      main =
-        Enum.find_value(rows, fn
-          {kind, label, value} when kind in [:code, :text, :path, :link] and is_binary(value) ->
-            case value |> String.split("\n", trim: true) |> List.first() do
-              nil -> nil
-              line -> {label, line}
-            end
+    with {:ok, tool} <- Joseph.Secrets.mask(tool, opts),
+         {:ok, fields} <- field_names(tool_name, input, opts) do
+      {:ok, tool <> fields}
+    end
+  end
 
-          _other ->
-            nil
-        end)
+  @max_names 5
+  @max_name_chars 32
+  @max_name_digits 4
 
-      case main do
-        nil -> {:ok, tool}
-        {label, line} -> Joseph.Secrets.mask("#{tool}: #{labelled(label, cut(line, 100))}", opts)
+  # Tools whose fields say nothing that the tool's name does not.
+  @no_names @shell_tools ++
+              @patch_tools ++
+              ~w(Edit MultiEdit Write Read NotebookEdit WebFetch WebSearch TodoWrite Glob Grep
+                 LS Task edit write read webfetch websearch todowrite glob grep list task)
+
+  defp field_names(tool_name, _input, _opts) when tool_name in @no_names, do: {:ok, ""}
+
+  defp field_names(tool_name, input, opts) when is_binary(tool_name) do
+    if String.contains?(String.trim(tool_name), " "),
+      do: {:ok, ""},
+      else: object_names(input, opts)
+  end
+
+  defp field_names(_tool_name, input, opts), do: object_names(input, opts)
+
+  defp object_names(input, opts) do
+    keys =
+      case input do
+        %{} = map ->
+          Map.keys(map)
+
+        text when is_binary(text) ->
+          text |> decode() |> then(&if(is_map(&1), do: Map.keys(&1), else: []))
+
+        _other ->
+          []
       end
+      |> Enum.map(&to_string/1)
+      |> Enum.sort_by(&{first_rank(&1), &1})
+
+    with {:ok, shown} <- plain_names(Enum.filter(keys, &name_shape?/1), [], opts) do
+      {:ok, name_list(shown, length(keys) - length(shown))}
     end
   end
 
-  # Labels that say nothing a reader would miss before the value.
-  @plain_labels ~w(Command Cmd File Url Path Query Pattern Message Description Prompt Patch
-                   Input Target) ++ ["File path", "Notebook path"]
+  # The first `@max_names` names that the scanner leaves as they are.
+  defp plain_names([], shown, _opts), do: {:ok, Enum.reverse(shown)}
 
-  defp labelled(label, line) when label in @plain_labels, do: line
-  defp labelled(label, line), do: "#{label}: #{line}"
+  defp plain_names(_keys, shown, _opts) when length(shown) == @max_names,
+    do: {:ok, Enum.reverse(shown)}
 
-  defp mask_input(nil, _opts), do: {:ok, nil}
-  defp mask_input(text, opts) when is_binary(text), do: Joseph.Secrets.mask(text, opts)
-
-  defp mask_input(data, opts) when is_map(data) or is_list(data),
-    do: Joseph.Secrets.mask_data(data, opts)
-
-  defp mask_input(other, _opts), do: {:ok, other}
-
-  # Names whose value a notification leaves out, whatever it holds: more
-  # than the scanner's secret names, since a preview loses little by it.
-  defp hidden_name?(key) do
-    Regex.match?(
-      ~r/pass(?!age)|pwd|secret|token|key|auth(?!or)|credential|cookie|private|signature|jwt|bearer|otp|pin\z|salt\z/i,
-      key
-    )
-  end
-
-  defp hide(%{} = map) do
-    Map.new(map, fn {key, value} ->
-      key = to_string(key)
-
-      if value != nil and hidden_name?(key),
-        do: {key, @marker},
-        else: {key, hide(value)}
-    end)
-  end
-
-  defp hide(list) when is_list(list), do: Enum.map(list, &hide/1)
-
-  # A string that is itself JSON is read as the rows will read it.
-  defp hide(text) when is_binary(text) do
-    case decode(text) do
-      decoded when is_map(decoded) or is_list(decoded) -> hide(decoded)
-      _plain -> text
+  defp plain_names([key | rest], shown, opts) do
+    case Joseph.Secrets.mask(key, opts) do
+      {:ok, ^key} -> plain_names(rest, [key | shown], opts)
+      {:ok, _masked} -> plain_names(rest, shown, opts)
+      {:error, reason} -> {:error, reason}
     end
   end
 
-  defp hide(other), do: other
+  defp name_shape?(key) do
+    String.length(key) <= @max_name_chars and
+      Regex.match?(~r/\A[A-Za-z][A-Za-z0-9]*(?:[_.-][A-Za-z0-9]+)*\z/, key) and
+      length(Regex.scan(~r/[0-9]/, key)) <= @max_name_digits
+  end
+
+  defp name_list([], _more), do: ""
+  defp name_list(shown, 0), do: " (" <> Enum.join(shown, ", ") <> ")"
+  defp name_list(shown, more), do: " (" <> Enum.join(shown, ", ") <> " and #{more} more)"
 
   @doc """
   `text` cut to `max` characters, with `…` where it was cut. A cut never
-  leaves part of a `[redacted]`, which would read as a value.
+  leaves part of one of the scanner's markers (`[redacted]`, `[private
+  key redacted]`), which would read as a value.
   """
   def cut(text, max) do
     if String.length(text) <= max do
       text
     else
-      text
-      |> String.slice(0, max - 1)
-      |> String.replace(~r/\[(?:r(?:e(?:d(?:a(?:c(?:t(?:e(?:d)?)?)?)?)?)?)?)?\z/, "")
-      |> Kernel.<>("…")
+      text |> String.slice(0, max - 1) |> drop_part_marker() |> Kernel.<>("…")
+    end
+  end
+
+  # A marker holds no `[` but its first, so a part of one at the end
+  # starts at the last `[`.
+  defp drop_part_marker(text) do
+    case :binary.matches(text, "[") |> List.last() do
+      nil ->
+        text
+
+      {at, _length} ->
+        tail = binary_part(text, at, byte_size(text) - at)
+
+        if Enum.any?(
+             Joseph.Secrets.Scanner.markers(),
+             &(&1 != tail and String.starts_with?(&1, tail))
+           ),
+           do: binary_part(text, 0, at),
+           else: text
     end
   end
 
@@ -387,6 +410,11 @@ defmodule JosephWeb.PermissionView do
 
   defp value_rows(label, _key, number, _depth) when is_number(number),
     do: [{:meta, label, to_string(number)}]
+
+  # A command, a file's content or other code is shown as written, even
+  # when it is valid JSON such as `[1,2]`.
+  defp value_rows(label, key, value, _depth) when is_binary(value) and key in @code_keys,
+    do: string_row(label, key, value)
 
   defp value_rows(label, key, value, depth) when is_binary(value) do
     case decode(value) do

@@ -137,7 +137,7 @@ defmodule Joseph.Push.NotifierAppsTest do
     refute body =~ "ghp_"
   end
 
-  test "a secret in a permission request is masked before it is kept for the app", %{
+  test "a permission request is kept for the app with its fields' names and no value", %{
     phone: phone
   } do
     session = session()
@@ -145,7 +145,7 @@ defmodule Joseph.Push.NotifierAppsTest do
 
     for input <- [
           %{"password" => "Xq9hunter2tR7", "user" => "admin"},
-          %{"command" => "echo " <> String.duplicate("a", 85) <> " " <> token}
+          %{"value" => "Xq9hunter2tR7", "command" => "echo " <> token}
         ] do
       {:ok, _event} =
         Sessions.append_event(session.id, %{
@@ -164,8 +164,12 @@ defmodule Joseph.Push.NotifierAppsTest do
       refute stored =~ "R7xK2m"
     end
 
-    assert [%{body: body}, %{body: _}] = Outbox.take(key(phone), [])
-    assert body =~ "Password: [redacted]"
+    assert [%{body: one}, %{body: two}] = Outbox.take(key(phone), [])
+
+    assert Enum.sort([one, two]) == [
+             "It wants to use connect (command, value).",
+             "It wants to use connect (password, user)."
+           ]
   end
 
   test "a catch-up that is only about requests goes when the last of them is decided", %{

@@ -185,47 +185,70 @@ defmodule JosephWeb.PermissionViewTest do
   end
 
   describe "text for a log and a notification" do
-    test "summary is the tool and its main argument" do
-      assert {:ok, "Bash: git push"} =
+    test "summary is the tool and, for a tool with no layout, its fields' names" do
+      assert {:ok, "Bash"} =
                PermissionView.summary("Bash", %{"command" => "git push", "timeout" => 5000})
 
       assert {:ok, "get_ticket"} = PermissionView.summary("mcp__a__get_ticket", %{})
+      assert {:ok, "WebFetch"} = PermissionView.summary("WebFetch", %{"url" => "https://x.test"})
 
-      assert {:ok, "WebFetch: https://example.com"} =
-               PermissionView.summary("WebFetch", %{"url" => "https://example.com"})
-
-      # Any other field keeps its label.
-      assert {:ok, "get_ticket: Ticket: A-1"} =
+      assert {:ok, "get_ticket (ticket)"} =
                PermissionView.summary("mcp__a__get_ticket", %{"ticket" => "A-1"})
+
+      # Names come in the generic layout's order, atoms as strings.
+      assert {:ok, "connect (password, user)"} =
+               PermissionView.summary("mcp__db__connect", %{user: "a", password: "x"})
+
+      assert {:ok, "put (value)"} =
+               PermissionView.summary("mcp__vault__put", Jason.encode!(%{"value" => "x"}))
     end
 
-    test "summary masks the whole input before it picks a field or cuts it" do
-      # Under a secret's name, and under a name that only hints at one.
-      assert {:ok, "connect: Password: [redacted]"} =
-               PermissionView.summary("mcp__db__connect", %{"password" => "x", "user" => "a"})
+    test "summary never gives a value, and a name only when it is plainly a name" do
+      secret = "Xq9hunter2tR7"
 
-      assert {:ok, "put: Key: [redacted]"} =
-               PermissionView.summary("mcp__vault__put", %{key: "Xq9hunter2tR7"})
+      for input <- [
+            secret,
+            "password=#{secret}",
+            ["--password", secret],
+            %{"value" => secret},
+            %{"options" => %{"note" => "the password is #{secret}"}}
+          ] do
+        assert {:ok, line} = PermissionView.summary("mcp__db__connect", input)
+        refute line =~ "hunter2"
+      end
 
-      assert {:ok, "put: Value › pin: [redacted]"} =
-               PermissionView.summary("mcp__vault__put", %{"value" => ~s({"pin": 1234})})
+      assert {:ok, "Path permission needed"} =
+               PermissionView.summary("Path permission needed", %{"message" => "cat #{secret}"})
 
-      # A token across the cut is masked whole first.
-      token = "ghp_R7xK2mQ9vL4pZ8wN3jH6tY1cF5bD0sA2gE7u"
-      command = String.duplicate("a", 90) <> " " <> token
-
-      assert {:ok, "Bash: " <> line} = PermissionView.summary("Bash", %{"command" => command})
-      refute line =~ "ghp_"
-      assert line == String.duplicate("a", 90) <> " …"
-
-      assert {:error, :too_large} =
-               PermissionView.summary("Bash", %{"command" => String.duplicate("x ", 600_000)})
+      # A key the scanner calls a secret, one too long, and one with too
+      # many digits are counted, not named.
+      assert {:ok, "connect (user and 3 more)"} =
+               PermissionView.summary("mcp__db__connect", %{
+                 "AKIAZ7QW3RTY5UIOPLKJ" => 1,
+                 String.duplicate("a", 33) => 1,
+                 "k9f83a27b" => 1,
+                 "user" => "a"
+               })
     end
 
     test "a cut never leaves part of a marker" do
       assert PermissionView.cut("short", 10) == "short"
       assert PermissionView.cut("abcdef [redacted] more", 12) == "abcdef …"
       assert PermissionView.cut("abcdef [redacted] more", 18) == "abcdef [redacted]…"
+      assert PermissionView.cut("abc [private key redacted] more", 20) == "abc …"
+
+      assert PermissionView.cut("abc [private key redacted] more", 27) ==
+               "abc [private key redacted]…"
+
+      # A bracket that is not a marker's stays.
+      assert PermissionView.cut("abc [1, 2, 3] more", 10) == "abc [1, 2…"
+    end
+
+    test "a command or a file's content that is valid JSON is shown as written" do
+      assert [{:code, "Command", "[1,2]"}] = rows("Bash", %{"command" => "[1,2]"})
+
+      assert [{:path, "File path", "a.json"}, {:code, "Content", ~s({"a": 1})}] =
+               rows("Write", %{"file_path" => "a.json", "content" => ~s({"a": 1})})
     end
 
     test "text has a line for each field" do
