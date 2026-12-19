@@ -8,6 +8,9 @@ The notes are kept as they were written, so an older one can name a page that ha
 
 - Push-to-talk is off on a device until you choose its key under "Push-to-talk on this device" in the settings. A device that used the old default (Right Option on a Mac, Right Control elsewhere, Volume down in the app) without choosing it has push-to-talk off after the update: choose the key once to have it back. The list marks that key "(suggested)". A key you chose before is kept.
 - A right-hand modifier chosen for push-to-talk counts only once it has been held alone for a quarter of a second, so Right Control+C and other shortcuts with it work as before.
+- While Right Control is held for push-to-talk, Shift+Enter in the message box is a new line again. It sent the message before.
+- Push-to-talk does nothing while a dialog, an overlay or the phone's menu is open over the page, and the Android app's presses are ignored while the settings wait for a key or once another key is chosen. The app's keys are offered only where the app could give the page its bridge.
+- The reload after an update now keeps what you typed on a task's page as well as on the dashboard, and each tab gets back its own text, where before a reload could bring back what another tab typed. Files chosen and not yet sent are still lost. The reload keeps the part of the address after `#`, and a page that still gets the old files after its reload is not reloaded again.
 
 ## 18 December 2026: a task's question is reported once
 
