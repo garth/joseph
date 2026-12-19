@@ -51,7 +51,7 @@ import {TaskMotion} from "./task_motion"
 import {ReplyLine, followReply} from "./reply"
 import {checkOrigin} from "./origin_check"
 import {installConfirmDialog} from "./confirm_dialog"
-import {takeReloaded} from "./stale_page"
+import {onReload, takeReloaded} from "./stale_page"
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 // An old link to one schedule (/schedules#schedule-<id>) opens it in the
@@ -64,6 +64,8 @@ if (scheduleAddress) window.history.replaceState(window.history.state, "", sched
 // page is not reloaded again if it still has the old files.
 const {reloaded, address: unmarked} = takeReloaded(window.location.href)
 if (unmarked) window.history.replaceState(window.history.state, "", unmarked)
+// The server says when this page's files are out of date.
+window.addEventListener("phx:joseph:reload", onReload(reloaded))
 
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,

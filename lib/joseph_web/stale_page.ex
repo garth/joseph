@@ -12,17 +12,33 @@ defmodule JosephWeb.StalePage do
 
   The root layout marks `app.js` and `app.css` with `phx-track-static`, and
   `Phoenix.LiveView.static_changed?/1` compares what the page loaded with the
-  server's cache manifest. When they differ, the page is sent to its own
-  address again, fragment included, which loads it in full. It happens once,
-  on the connected mount after the update. What was typed in the message
-  box is kept (the `Composer` hook's `data-keep`), so a reload loses only
-  files chosen and not yet sent. A development server has no cache
-  manifest, so it never reloads a page.
+  server's cache manifest. When they differ, the page is loaded again in
+  full, once, on the connected mount after the update. What was typed in
+  the message box is kept (the `Composer` hook's `data-keep`), so a reload
+  loses only files chosen and not yet sent. A development server has no
+  cache manifest, so it never reloads a page.
 
-  The address it is sent to has `_reloaded` in its query, set to the
-  server's version (`version/1`, from the manifest). `app.js` takes it out
-  of the address before it connects and hands it back as the connect
-  param `reloaded` (`assets/js/stale_page.js`). A page that comes back with
+  How it is reloaded depends on how old its script is (`action/2`):
+
+    * A script from 19 December 2026 on sends the connect param
+      `reloaded`, null on an ordinary load. Such a page is sent the event
+      `joseph:reload` with the server's version (`version/1`), and
+      `assets/js/stale_page.js` replaces the page with its own address as
+      it is then, fragment included, so the reload adds nothing to the
+      history and keeps a fragment set after the page was loaded.
+    * An older script sends no `reloaded`, and kept the message box's
+      text in a way the new one cannot sort out: one copy for all the
+      tabs, and none on a task's page. When it rejoins a page already on
+      screen (`_mounts` above 0, as after the server restarted for the
+      update), it is left as it is, with what was typed. It is reloaded
+      when it mounts a page of its own, after the user went to another
+      page and the box was gone anyway, by a redirect to that page's
+      address (`destination/2`). This is for the first update after
+      those scripts and can go once no page runs one.
+
+  The address it reloads to has `_reloaded` in its query, set to the
+  server's version. `app.js` takes it out of the address before it
+  connects and hands it back as `reloaded`. A page that comes back with
   that version and still does not match the manifest is left as it is: a
   proxy or a cache still serving the old files would otherwise reload it
   for ever. An older script leaves `_reloaded` in the address, so the
@@ -36,21 +52,45 @@ defmodule JosephWeb.StalePage do
   @param "_reloaded"
 
   def on_mount(:default, _params, _session, socket) do
-    cond do
-      not (connected?(socket) and static_changed?(socket)) ->
-        {:cont, socket}
+    if connected?(socket) and static_changed?(socket) do
+      version = version(socket)
 
-      get_connect_params(socket)["reloaded"] == version(socket) ->
-        stale_again()
-        {:cont, socket}
+      case action(get_connect_params(socket), version) do
+        :reload ->
+          {:cont, push_event(socket, "joseph:reload", %{version: version})}
 
-      true ->
-        version = version(socket)
-        {:cont, attach_hook(socket, :stale_page, :handle_params, &reload(&1, &2, &3, version))}
+        :redirect ->
+          {:cont, attach_hook(socket, :stale_page, :handle_params, &redirect_to(&1, &2, &3, version))}
+
+        :wait ->
+          {:cont, socket}
+
+        :stale_again ->
+          stale_again()
+          {:cont, socket}
+      end
+    else
+      {:cont, socket}
     end
   end
 
-  defp reload(_params, uri, socket, version) do
+  @doc """
+  What to do with a page whose files are older than the server's
+  `version`, by its connect params: `:reload` it (a script that takes the
+  `joseph:reload` event), `:redirect` it, `:wait` while an older script's
+  page is still the one it loaded, or leave it as `:stale_again` when it
+  was reloaded for this version already.
+  """
+  def action(params, version) do
+    cond do
+      params["reloaded"] == version -> :stale_again
+      Map.has_key?(params, "reloaded") -> :reload
+      params["_mounts"] == 0 -> :redirect
+      true -> :wait
+    end
+  end
+
+  defp redirect_to(_params, uri, socket, version) do
     case destination(uri, version) do
       nil ->
         stale_again()

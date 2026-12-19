@@ -43,16 +43,44 @@ defmodule JosephWeb.StalePageTest do
 
   defp version, do: StalePage.version(%{endpoint: JosephWeb.Endpoint})
 
-  test "a page with an older app.js is sent to its own address again, marked", %{conn: conn} do
-    to = "/?settings=1&_reloaded=#{version()}"
-    assert {:error, {:redirect, %{to: ^to}}} = live(old(conn), ~p"/?settings=1")
+  test "a page with an older app.js is told to reload itself", %{conn: conn} do
+    # app.js since 19 December 2026 always sends reloaded, null when the
+    # page was not reloaded, and replaces the page with its own address as
+    # it is then (assets/js/stale_page.js).
+    assert {:ok, view, _html} = live(old(conn, %{"reloaded" => nil}), ~p"/?settings=1")
+    version = version()
+    assert_push_event(view, "joseph:reload", %{version: ^version})
+
+    assert {:ok, view, _html} = live(old(conn, %{"reloaded" => "older"}), ~p"/")
+    assert_push_event(view, "joseph:reload", %{version: ^version})
   end
 
   test "a page that was reloaded for this version and is still old is left alone",
        %{conn: conn} do
     # A proxy or a cache that still serves the old app.js would otherwise
     # reload it for ever. app.js hands the mark back as a connect param.
-    assert {:ok, _view, _html} = live(old(conn, %{"reloaded" => version()}), ~p"/")
+    assert {:ok, view, _html} = live(old(conn, %{"reloaded" => version()}), ~p"/")
+    refute_push_event(view, "joseph:reload", _)
+  end
+
+  test "an older script is sent to the address of a page it mounts, marked", %{conn: conn} do
+    # Its script sends no reloaded. A page it mounts afresh (_mounts 0, as
+    # LiveViewTest sends) is one the user went to: the message box it had
+    # is gone already.
+    to = "/?settings=1&_reloaded=#{version()}"
+    assert {:error, {:redirect, %{to: ^to}}} = live(old(conn), ~p"/?settings=1")
+  end
+
+  test "an older script's page that rejoins after the update is left with what was typed" do
+    # Its script kept the message box's text in one copy for all tabs, and
+    # none on a task's page, so a reload then would lose it.
+    v = "v1"
+    assert StalePage.action(%{"_mounts" => 1}, v) == :wait
+    assert StalePage.action(%{"_mounts" => 3}, v) == :wait
+    assert StalePage.action(%{"_mounts" => 0}, v) == :redirect
+    assert StalePage.action(%{"_mounts" => 1, "reloaded" => nil}, v) == :reload
+    assert StalePage.action(%{"_mounts" => 0, "reloaded" => "v0"}, v) == :reload
+    assert StalePage.action(%{"_mounts" => 1, "reloaded" => v}, v) == :stale_again
   end
 
   test "an older script that left the mark in the address is not reloaded again",
@@ -62,10 +90,7 @@ defmodule JosephWeb.StalePageTest do
 
   test "a mark from an earlier version does not stop the reload", %{conn: conn} do
     to = "/?_reloaded=#{version()}"
-    assert {:error, {:redirect, %{to: ^to}}} = live(old(conn, %{"reloaded" => "older"}), "/")
-
-    assert {:error, {:redirect, %{to: ^to}}} =
-             live(old(conn), "/?_reloaded=older")
+    assert {:error, {:redirect, %{to: ^to}}} = live(old(conn), "/?_reloaded=older")
   end
 
   test "the address keeps its query and its fragment" do
