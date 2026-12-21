@@ -4,6 +4,12 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 21 December 2026: permission notifications say only what kind of tool
+
+- The notification for a permission request, on the phone and in the browser, could show a password or a token in full, in a value, a field's name, an MCP tool's name or a Copilot prompt's title. Its text is now the server's own words and nothing from the request: what the tool is for, as "It wants to run a shell command." or "It wants to edit a file.", "It wants to use Joseph's complete_task tool." for one of Joseph's tools, "It wants to use a tool." for any tool the server does not know, an MCP server's tools among them, and "It is waiting at a permission prompt." for Copilot. The title still names the task. The command, the file and the rest are on the request's card, as before.
+- When the server starts, it gives every permission notification that a phone has not yet acknowledged the words "It wants to use a tool.", so a phone that was away does not get the old text when it connects again. Nothing needs doing on the server.
+- Two copies of the old text can remain. A notification already on a phone or in a browser stays until it is cleared, and one sent to a browser through its push service before the update can still arrive for up to a day, since a push service keeps a message that long and the server cannot take it back. If a task asked with a credential in the day before the update, clear that notification on each device.
+
 ## 19 December 2026: notifications from MQTT
 
 - The server can connect to an MQTT broker on the same machine and send a notification when NUT reports a change in the UPS. Nothing changes until you set `services.joseph.subscriptions` and write a subscription file: see [Connecting to an MQTT broker](setup.md#connecting-to-an-mqtt-broker) and [Notifications from MQTT](using.md#notifications-from-mqtt).

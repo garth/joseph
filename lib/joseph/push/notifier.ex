@@ -61,9 +61,12 @@ defmodule Joseph.Push.Notifier do
   and shows on a locked screen, so its text is masked as an agent's copy
   of the history is (`Joseph.Secrets`): a message is masked whole and
   then cut to 300 characters, so that a cut never leaves part of a
-  secret the whole would have matched. A message that cannot be checked
-  within `@mask_timeout` goes out as "New message from Joseph", never as
-  written.
+  secret the whole would have matched, nor part of a `[redacted]`. A
+  message that cannot be checked within `@mask_timeout` goes out as "New
+  message from Joseph", never as written. The body of a permission
+  request's notification is the server's own words, a label for the tool
+  and nothing from the request (`JosephWeb.PermissionView.notice/2`); its
+  title names the task, masked.
   """
 
   use GenServer
@@ -381,11 +384,11 @@ defmodule Joseph.Push.Notifier do
   def notification(%{type: "permission_requested"} = event) do
     session = Sessions.get_session(event.session_id)
     name = (session && session.name) || "A task"
-    {tool, _via} = JosephWeb.PermissionView.names(get(event, "tool_name"))
 
     %{
       title: "#{masked(name)} needs your decision",
-      body: permission_body(event, tool),
+      body:
+        JosephWeb.PermissionView.notice(get(event, "tool_name"), get(event, "screen") == true),
       url: "/sessions/#{event.session_id}",
       tag: permission_tag(event.session_id, event.seq),
       category: "permission"
@@ -435,36 +438,18 @@ defmodule Joseph.Push.Notifier do
 
   defp capitalise(<<first::utf8, rest::binary>>), do: String.upcase(<<first::utf8>>) <> rest
 
-  # What the tool is asked to do, in a line: the command, file or address.
-  # Masked and cut like a message, and the plain words when that fails.
-  defp permission_body(event, tool) do
-    name = get(event, "tool_name")
-    summary = JosephWeb.PermissionView.summary(name, get(event, "tool_input"))
-    lead = if JosephWeb.PermissionView.build(name, nil).title?, do: "", else: "It wants to use "
-
-    stop = if summary == elem(JosephWeb.PermissionView.names(name), 0), do: ".", else: ""
-
-    case Secrets.mask(lead <> summary <> stop, timeout: @mask_timeout) do
-      {:ok, masked} -> String.slice(masked, 0, @body_chars)
-      {:error, _reason} -> "It wants to use #{masked(tool)}."
-    end
-  rescue
-    _ -> "It wants to use #{masked(tool)}."
-  end
-
   # A message, masked and then cut, or the generic words when it cannot
   # be checked in time or is not text.
   defp body(message) when is_binary(message) do
     case Secrets.mask(message, timeout: @mask_timeout) do
-      {:ok, masked} -> String.slice(masked, 0, @body_chars)
+      {:ok, masked} -> JosephWeb.PermissionView.cut(masked, @body_chars)
       {:error, _reason} -> @generic_body
     end
   end
 
   defp body(_message), do: @generic_body
 
-  defp masked(text) when is_binary(text), do: Secrets.masked(text, timeout: @mask_timeout)
-  defp masked(_other), do: "a tool"
+  defp masked(text), do: Secrets.masked(text, timeout: @mask_timeout)
 
   # The apps' part is a row in their outbox, written here and now, so
   # that what this process does next, a withdrawal among it, comes after
