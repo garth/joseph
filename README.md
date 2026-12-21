@@ -97,6 +97,10 @@ nix build .#joseph # build the release with Nix
 
 The development database is `joseph_dev.db` in the project root and is ignored by git. `mix phx.server` starts Joseph's agent, which is a real Claude Code session unless the settings or the policy choose Codex, Copilot or OpenCode; `JOSEPH_COORDINATOR=0` turns that off. After changing dependencies, update the `hash` in `nix/package.nix`.
 
+## Sponsors
+
+Joseph's primary sponsor is [NordStack](https://nordstack.co.uk).
+
 ## Licence and contributions
 
 Joseph is source-available under the [PolyForm Noncommercial 1.0.0](LICENSE.md) licence; see [NOTICE](NOTICE) for the copyright notice. Contributors sign a short [contributor licence agreement](CLA.md), checked on each pull request. [CONTRIBUTING.md](CONTRIBUTING.md) explains how.
