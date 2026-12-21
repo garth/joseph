@@ -321,6 +321,17 @@ in
       '';
     };
 
+    sshDestination = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "garth@joseph.example";
+      description = ''
+        Where the command copied by the workspaces overlay's terminal
+        button logs in over SSH, as `user@host`. The default is the
+        service's user at `host`.
+      '';
+    };
+
     origins = mkOption {
       type = types.listOf types.str;
       default = [ ];
@@ -1232,6 +1243,10 @@ in
           )
           // lib.optionalAttrs (cfg.pushContact != null) { JOSEPH_PUSH_CONTACT = cfg.pushContact; }
           // lib.optionalAttrs (cfg.url != null) { JOSEPH_URL = cfg.url; }
+          // {
+            JOSEPH_SSH_DESTINATION =
+              if cfg.sshDestination != null then cfg.sshDestination else "${cfg.user}@${cfg.host}";
+          }
           // lib.optionalAttrs (cfg.claude.autoCompactWindow != null) {
             CLAUDE_CODE_AUTO_COMPACT_WINDOW = toString cfg.claude.autoCompactWindow;
           }

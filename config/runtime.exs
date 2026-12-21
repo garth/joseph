@@ -66,6 +66,17 @@ if config_env() != :test do
   end
 end
 
+# JOSEPH_SSH_DESTINATION is where the workspaces overlay's terminal button
+# has SSH log in, as user@host (Joseph.Workspaces.SshCommand). The NixOS
+# module sets it to the service's user at its host. Without it, the
+# command names the web app's host alone.
+if config_env() != :test do
+  case System.get_env("JOSEPH_SSH_DESTINATION") do
+    dest when dest in [nil, ""] -> :ok
+    dest -> config :joseph, :ssh_destination, dest
+  end
+end
+
 # OpenAI's Codex CLI, GitHub Copilot CLI and OpenCode as harnesses beside
 # Claude Code, `codex`, `copilot` and `opencode`. Each is offered when its
 # command is named (JOSEPH_CODEX_COMMAND, JOSEPH_COPILOT_COMMAND,
