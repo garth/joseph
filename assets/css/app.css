@@ -1082,10 +1082,10 @@ html.keyboard-open #app:not(.app-fill) { padding-bottom: var(--keyboard-inset, 0
 }
 
 /* Somewhere files can be dropped to attach them to a message. LiveView puts
-   phx-drop-target-active on it while something is dragged over it, and it
+   attach-drop-over on it while files are dragged over it (drop_zone.js), and it
    then says what a drop does, in the words of its data-drop-label. */
 .attach-drop { position: relative; }
-.attach-drop.phx-drop-target-active::after {
+.attach-drop.attach-drop-over::after {
   content: attr(data-drop-label);
   position: absolute;
   inset: 0.5rem;

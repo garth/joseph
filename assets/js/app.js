@@ -46,6 +46,7 @@ import {OverlayBack, OverlayPanel} from "./overlay"
 import {WidgetTabs} from "./widget_tabs"
 import {inApp, watchAndroid} from "./android"
 import {keepAwake} from "./wake_lock"
+import {installDropZone} from "./drop_zone"
 import {cardFocusTarget} from "./card_focus"
 import {TaskMotion} from "./task_motion"
 import {ReplyLine, followReply} from "./reply"
@@ -135,6 +136,7 @@ watchAndroid()
 // Say so when the server will refuse this page's sockets.
 checkOrigin({app: inApp()})
 keepAwake()
+installDropZone()
 
 // The service worker shows notifications and makes Joseph installable.
 window.addEventListener("load", () => registerServiceWorker())
