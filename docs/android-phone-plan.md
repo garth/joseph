@@ -134,10 +134,36 @@ The app could switch Wireless debugging back on after a reboot with `WRITE_SECUR
 
 ## 6. Order of work
 
-1. The key, the socket and the service: enrol, connect, reconnect, revoke, and the "This phone" section. Built: `Joseph.Phone`, `JosephWeb.AppSocket`, and `Identity`, `ConnectionService` and `Protocol` in `android/`.
-2. Notifications (#51): delivery, the outbox, clearing, the channels and the press. Built: `Joseph.Phone.Outbox`, `Joseph.Push.withdraw/1`, `Notices` in `android/`, and `clearShown` for browsers. Checked on the Pixel before its review and again after it, when a number sent twice was shown once, turning notifications off cleared what was showing, and a notification Android would not show was acknowledged unshown. Still to check there: the phone locked, a press in the shade itself, and timing in Doze.
-3. The adb address (#55): the discovery and report in the app, the stored address, and the two `joseph phone` commands. Built: `Joseph.Phone.Adb`, and `AdbFinder`, `AdbProbe` and `Tailnet` in `android/`. Both checks of section 5 passed on the Pixel, before its review and again after it. Still to check there: a connect after Wireless debugging is switched off and on.
-4. "Where am I now" (#53). Built: `Joseph.Phone.Location`, Joseph's `get_phone_location`, and `Where` and `Locator` in `android/`. After its review: limits on how often the phone is asked on both sides, no fix without a notification, a notification for each read, a switch-off that stops a request in flight, and one pinned phone. Checked on the Pixel on 15 December 2026: the walk through the permissions, a fix with the app in front and in the background, the notification for each read, both limits, a switch-off during a request, and the refusals when a permission is taken away. Still to check there: a fix with the phone locked and in Doze.
+1. The key, the socket and the service: enrol, connect, reconnect, revoke, and the "This phone" section. Built: `Joseph.Phone`, `JosephWeb.AppSocket`, and `Identity`, `ConnectionService` and `Protocol` in `android/`. Checked on the Pixel on 17 December 2026 (below): Doze, a network change and a restart pass; battery restrictions and a restart without Tailscale's Always-on VPN fail; nginx not run.
+2. Notifications (#51): delivery, the outbox, clearing, the channels and the press. Built: `Joseph.Phone.Outbox`, `Joseph.Push.withdraw/1`, `Notices` in `android/`, and `clearShown` for browsers. Checked on the Pixel before its review and again after it, when a number sent twice was shown once, turning notifications off cleared what was showing, and a notification Android would not show was acknowledged unshown. Checked again on 17 December 2026 with the phone locked and in Doze (below); the press in the shade got as far as the unlock.
+3. The adb address (#55): the discovery and report in the app, the stored address, and the two `joseph phone` commands. Built: `Joseph.Phone.Adb`, and `AdbFinder`, `AdbProbe` and `Tailnet` in `android/`. Both checks of section 5 passed on the Pixel, before its review and again after it. A connect after Wireless debugging was switched off and on passed on 17 December 2026 (below).
+4. "Where am I now" (#53). Built: `Joseph.Phone.Location`, Joseph's `get_phone_location`, and `Where` and `Locator` in `android/`. After its review: limits on how often the phone is asked on both sides, no fix without a notification, a notification for each read, a switch-off that stops a request in flight, and one pinned phone. Checked on the Pixel on 15 December 2026: the walk through the permissions, a fix with the app in front and in the background, the notification for each read, both limits, a switch-off during a request, and the refusals when a permission is taken away. A fix with the phone locked and in Doze passed on 17 December 2026 (below).
+
+### Checks on the Pixel, 17 December 2026
+
+Run over adb on the Pixel 8 Pro (Android 17, no SIM) against the installed debug build of 15 December, with the live server. Evidence came from logcat, `dumpsys`, and `ss` on the server for the app's socket. The phone's clock was about 2.7 s ahead of the server's.
+
+The connection:
+
+- [x] Doze. Forced deep idle (`dumpsys deviceidle force-idle`), first with the screen on (11:28 to 11:31) and then locked with the screen off (12:51 to 12:55). The same TCP connection stayed up throughout, with traffic about every 45 seconds.
+- [x] A network change. The phone has no SIM, so Wi-Fi to mobile was not run. Wi-Fi was switched off for about 50 s and back on. The socket went quiet for 71 s and then carried on over the same TCP connection, because the tailnet address did not change, so the app did not need to reconnect.
+- [x] A restart, with Always-on VPN set for Tailscale. Unlocked at 13:21:03.8, Always-on VPN started Tailscale at 13:21:04.0, `BootReceiver` started the connection at 13:21:14.9, and the server had the new socket by 13:21:17, with neither app opened. On the restart before that, Tailscale was opened by hand 6 s after the unlock and the app reconnected by itself 2 s after the boot broadcast.
+- [ ] A restart without Always-on VPN: **fails**. Tailscale does not start by itself, so the app cannot reach the server until it is opened by hand. The first restart only came back once Garth opened Tailscale. The fix is a phone setting (Settings, Network and internet, VPN, Tailscale, Always-on VPN), now set; the app might say so in "This phone" when the server's name does not resolve.
+- [ ] Battery restrictions: **fails**. Setting the app to Restricted (`RUN_ANY_IN_BACKGROUND` ignore, off the Doze allow list) demoted the foreground service at once, cut its network (`UnknownHostException`), froze the process and stopped the service a minute later. After the restriction was lifted the service stayed down until the app was opened. Android does this to a restricted app, so the app cannot prevent it. What it lacks is a way to notice: nothing in "This phone" says the app is restricted (`ActivityManager.isBackgroundRestricted()`), and nothing starts the service again once the restriction is lifted (`ConnectionService`, `MainActivity`). The app's own exemption from battery optimisation was in place.
+- [ ] An nginx reload or restart: not run. It needs sudo on the server, and it was skipped.
+
+Notifications:
+
+- [x] The phone locked, in Doze. A message from Joseph, with the phone locked, the screen off and in forced deep idle since 12:51:20, was posted at 12:54:13.4 by the phone's clock, about 2 s after the location read before it, so within a few seconds of the server sending it. It woke the screen as a heads-up and showed with its text on the lock screen: the notification is `VISIBILITY_PRIVATE` and the phone's settings show private content.
+- [ ] A press in the shade: partly. Pressing the notification on the lock screen raised the fingerprint bouncer, as Android does for a locked phone. Nobody unlocked it, so whether the press then opened the conversation was not seen.
+
+The adb address:
+
+- [x] A connect after Wireless debugging is switched off and on. Switched by its setting (`adb_wifi_enabled`) from adb, not by hand. While it was off, `joseph phone adb-connect` said that no adb was listening. Once it was on, the command found the new port (44135) at the first try. The same happened when Android restarted Wireless debugging itself after the Wi-Fi change (port 42429 to 37349). On this phone Wireless debugging stays on across a restart, with a new port each time.
+
+"Where am I now":
+
+- [x] A fix with the phone locked and in Doze. Joseph's `get_phone_location` at 12:54 gave a fused fix with an accuracy of 27.4 m within a few seconds, and the phone showed "Joseph read this phone's location".
 
 The location track is deferred and has no pull request in this work. When it is taken up it is two more: capture, the buffer, the encrypted upload and removal on the server's answer; then the key's set-up, the export page and delete by date range.
 
