@@ -676,6 +676,45 @@ defmodule Joseph.PushTest do
       end
     end
 
+    test "a permission request reaches the browser as the fixed label, decrypted" do
+      browser = browser()
+      :ok = Push.subscribe(device(), subscription(browser))
+      {:ok, session} = Joseph.Sessions.create_session(%{kind: "worker", name: "builder"})
+      test = self()
+
+      Req.Test.stub(Push, fn conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        send(test, {:pushed, body})
+        Plug.Conn.send_resp(conn, 201, "")
+      end)
+
+      cases = [
+        {%{"tool_name" => "mcp__db__connect", "tool_input" => %{"hunter2" => "x"}},
+         "It wants to use a tool."},
+        {%{
+           "tool_name" => "connect (hunter2)",
+           "tool_input" => %{"message" => "cat hunter2"},
+           "screen" => true
+         }, "It is waiting at a permission prompt."}
+      ]
+
+      for {payload, expected} <- cases do
+        notification =
+          Notifier.notification(%Joseph.Sessions.Event{
+            session_id: session.id,
+            seq: 12,
+            type: "permission_requested",
+            payload: payload
+          })
+
+        assert Push.to_browsers(notification) == 1
+        assert_received {:pushed, body}
+        text = decrypt(body, browser)
+        refute text =~ "hunter2"
+        assert %{"body" => ^expected} = Jason.decode!(text)
+      end
+    end
+
     test "other events are not" do
       for type <- ~w(status_changed progress task_completed input_queued) do
         assert Notifier.notification(%Joseph.Sessions.Event{type: type, payload: %{}}) == nil

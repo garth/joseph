@@ -61,6 +61,13 @@ defmodule Joseph.Phone.PermissionBodiesMigrationTest do
         payload: %{title: "Joseph", body: "The build is done."}
       })
 
+    catch_up =
+      notice(phone, %{
+        tag: "catch-up",
+        category: "permission",
+        payload: %{title: "Joseph", body: "2 tasks need your decision."}
+      })
+
     acked =
       notice(phone, %{
         tag: "permission-a-4",
@@ -94,6 +101,7 @@ defmodule Joseph.Phone.PermissionBodiesMigrationTest do
              "body" => "The build is done."
            }
 
+    assert %{"body" => "2 tasks need your decision."} = Repo.reload!(catch_up).payload
     assert Repo.reload!(acked).payload == nil
     assert Repo.reload!(dismiss).payload == nil
 
@@ -105,6 +113,7 @@ defmodule Joseph.Phone.PermissionBodiesMigrationTest do
              %{tag: "permission-a-1", body: "It wants to use a tool."},
              %{tag: "permission-a-2", body: "It wants to use a tool."},
              %{tag: "message-a-3", body: "The build is done."},
+             %{tag: "catch-up", body: "2 tasks need your decision."},
              %{tag: "permission-a-5"}
            ] = taken
   end
