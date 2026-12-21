@@ -185,50 +185,47 @@ defmodule JosephWeb.PermissionViewTest do
   end
 
   describe "text for a log and a notification" do
-    test "summary is the tool and, for a tool with no layout, its fields' names" do
-      assert {:ok, "Bash"} =
-               PermissionView.summary("Bash", %{"command" => "git push", "timeout" => 5000})
+    test "notice gives the server's label for a tool it knows and \"a tool\" for any other" do
+      assert PermissionView.notice("Bash") == "It wants to run a shell command."
+      assert PermissionView.notice("container.exec") == "It wants to run a shell command."
+      assert PermissionView.notice("MultiEdit") == "It wants to edit a file."
+      assert PermissionView.notice("todowrite") == "It wants to update its to-do list."
 
-      assert {:ok, "get_ticket"} = PermissionView.summary("mcp__a__get_ticket", %{})
-      assert {:ok, "WebFetch"} = PermissionView.summary("WebFetch", %{"url" => "https://x.test"})
+      assert PermissionView.notice("mcp__joseph__start_task") ==
+               "It wants to use Joseph's start_task tool."
 
-      assert {:ok, "get_ticket (ticket)"} =
-               PermissionView.summary("mcp__a__get_ticket", %{"ticket" => "A-1"})
-
-      # Names come in the generic layout's order, atoms as strings.
-      assert {:ok, "connect (password, user)"} =
-               PermissionView.summary("mcp__db__connect", %{user: "a", password: "x"})
-
-      assert {:ok, "put (value)"} =
-               PermissionView.summary("mcp__vault__put", Jason.encode!(%{"value" => "x"}))
-    end
-
-    test "summary never gives a value, and a name only when it is plainly a name" do
-      secret = "Xq9hunter2tR7"
-
-      for input <- [
-            secret,
-            "password=#{secret}",
-            ["--password", secret],
-            %{"value" => secret},
-            %{"options" => %{"note" => "the password is #{secret}"}}
-          ] do
-        assert {:ok, line} = PermissionView.summary("mcp__db__connect", input)
-        refute line =~ "hunter2"
+      for name <- Joseph.MCP.Tools.names(:worker) do
+        assert PermissionView.tool_label("joseph_" <> name) == "use Joseph's #{name} tool"
       end
 
-      assert {:ok, "Path permission needed"} =
-               PermissionView.summary("Path permission needed", %{"message" => "cat #{secret}"})
+      for tool <- [
+            "mcp__a__get_ticket",
+            "mcp__joseph__",
+            "mcp__joseph__start_task__hunter2",
+            "Bash (hunter2)",
+            "Path permission needed",
+            "",
+            nil,
+            %{"name" => "Bash"}
+          ] do
+        assert PermissionView.notice(tool) == "It wants to use a tool."
+      end
 
-      # A key the scanner calls a secret, one too long, and one with too
-      # many digits are counted, not named.
-      assert {:ok, "connect (user and 3 more)"} =
-               PermissionView.summary("mcp__db__connect", %{
-                 "AKIAZ7QW3RTY5UIOPLKJ" => 1,
-                 String.duplicate("a", 33) => 1,
-                 "k9f83a27b" => 1,
-                 "user" => "a"
-               })
+      assert PermissionView.notice("Bash", true) == "It is waiting at a permission prompt."
+    end
+
+    test "every label is the server's own plain words" do
+      labels = [
+        PermissionView.tool_label(nil)
+        | for(
+            name <- ~w(Bash Edit edit WebFetch external_directory doom_loop Skill),
+            do: PermissionView.tool_label(name)
+          )
+      ]
+
+      for label <- labels do
+        assert label =~ ~r/\A[a-z][a-z' -]+\z/, label
+      end
     end
 
     test "a cut never leaves part of a marker" do
@@ -242,6 +239,13 @@ defmodule JosephWeb.PermissionViewTest do
 
       # A bracket that is not a marker's stays.
       assert PermissionView.cut("abc [1, 2, 3] more", 10) == "abc [1, 2…"
+
+      # No room at all gives nothing, and room for one character only the
+      # ellipsis.
+      assert PermissionView.cut("abc", 0) == ""
+      assert PermissionView.cut("abc", -3) == ""
+      assert PermissionView.cut("", 0) == ""
+      assert PermissionView.cut("abc", 1) == "…"
     end
 
     test "a command or a file's content that is valid JSON is shown as written" do

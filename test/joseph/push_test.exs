@@ -545,61 +545,72 @@ defmodule Joseph.PushTest do
         payload: %{tool_name: "Bash"}
       }
 
-      assert %{title: "builder needs your decision", body: "It wants to use Bash."} =
+      assert %{title: "builder needs your decision", body: "It wants to run a shell command."} =
                notification = Notifier.notification(event)
 
       assert notification.url == "/sessions/#{session.id}"
     end
 
-    test "a permission request names the tool and its fields, never a value" do
+    test "a permission request says what the tool is for in the server's own words" do
       {:ok, session} = Joseph.Sessions.create_session(%{kind: "worker", name: "builder"})
 
-      event = %Joseph.Sessions.Event{
-        session_id: session.id,
-        seq: 8,
-        type: "permission_requested",
-        payload: %{
-          tool_name: "Bash",
-          tool_input: %{command: "git push", description: "Push", timeout: 5000}
+      body = fn payload ->
+        %Joseph.Sessions.Event{
+          session_id: session.id,
+          seq: 8,
+          type: "permission_requested",
+          payload: payload
         }
-      }
+        |> Notifier.notification()
+        |> Map.fetch!(:body)
+      end
 
-      assert %{body: "It wants to use Bash."} = Notifier.notification(event)
+      known = [
+        {"Bash", "It wants to run a shell command."},
+        {"exec_command", "It wants to run a shell command."},
+        {"shell", "It wants to run a shell command."},
+        {"apply_patch", "It wants to apply a patch."},
+        {"Edit", "It wants to edit a file."},
+        {"edit", "It wants to edit a file."},
+        {"WebFetch", "It wants to fetch a web page."},
+        {"external_directory", "It wants to reach a folder outside its workspace."},
+        {"mcp__joseph__report_progress", "It wants to use Joseph's report_progress tool."},
+        {"joseph_complete_task", "It wants to use Joseph's complete_task tool."}
+      ]
 
-      mcp = %{event | payload: %{tool_name: "mcp__alba__get_ticket", tool_input: %{id: "A-1"}}}
-      assert %{body: "It wants to use get_ticket (id)."} = Notifier.notification(mcp)
+      for {tool, expected} <- known do
+        assert body.(%{tool_name: tool, tool_input: %{command: "git push"}}) == expected
+        assert body.(%{"tool_name" => tool}) == expected
+      end
 
-      connect = %{
-        event
-        | payload: %{
-            tool_name: "mcp__db__connect",
-            tool_input: %{password: "Xq9hunter2tR7", user: "admin"}
-          }
-      }
+      unknown = [
+        "mcp__alba__get_ticket",
+        "mcp__joseph__not_a_joseph_tool",
+        "joseph_",
+        "Path permission needed",
+        "bash ",
+        nil,
+        42
+      ]
 
-      assert %{body: "It wants to use connect (password, user)."} =
-               Notifier.notification(connect)
+      for tool <- unknown do
+        assert body.(%{"tool_name" => tool, "tool_input" => %{"id" => "A-1"}}) ==
+                 "It wants to use a tool."
+      end
 
-      copilot = %{
-        event
-        | payload: %{
-            tool_name: "Path permission needed",
-            tool_input: %{message: "Path permission needed: /etc/hostname"}
-          }
-      }
-
-      assert %{body: "Path permission needed."} = Notifier.notification(copilot)
+      assert body.(%{"tool_name" => "Path permission needed", "screen" => true}) ==
+               "It is waiting at a permission prompt."
     end
 
-    test "no secret in a permission request reaches the notification, whatever its name or shape" do
+    test "nothing of a permission request reaches the notification: no name, value or title" do
       {:ok, session} = Joseph.Sessions.create_session(%{kind: "worker", name: "builder"})
 
-      request = fn tool_name, input ->
+      request = fn tool_name, input, screen? ->
         %Joseph.Sessions.Event{
           session_id: session.id,
           seq: 9,
           type: "permission_requested",
-          payload: %{"tool_name" => tool_name, "tool_input" => input}
+          payload: %{"tool_name" => tool_name, "tool_input" => input, "screen" => screen?}
         }
         |> Notifier.notification()
         |> Map.fetch!(:body)
@@ -607,61 +618,62 @@ defmodule Joseph.PushTest do
 
       secret = "Xq9hunter2tR7"
       token = "Rk7Qw2Lp9Xz4Vb6Nm3Tj8Hc5Gd1Fs0Ya"
+      tool = "It wants to use a tool."
+      shell = "It wants to run a shell command."
 
-      # Each of these showed its secret before notifications gave names only.
+      # Each of these showed its secret, a field's name or a label from
+      # outside the server in an earlier round.
       named =
         for name <-
               ~w(cred pin_code code mfa_code recovery_codes login seed_phrase mnemonic cvv value data) do
-          {"mcp__vault__put", %{name => secret}, "It wants to use put (#{name}).", secret}
+          {"mcp__vault__put", %{name => secret}, false, tool, [secret, name]}
         end
 
       cases =
         named ++
           [
-            {"mcp__pay__charge", %{"card_number" => "4111111111111111"},
-             "It wants to use charge (card_number).", "4111111111111111"},
+            # A field's name that is the secret, in a map and in JSON.
+            {"mcp__db__connect", %{"hunter2" => "x"}, false, tool, ["hunter2", "connect"]},
+            {"mcp__db__connect", Jason.encode!(%{"hunter2" => "x"}), false, tool,
+             ["hunter2", "connect"]},
+            {"mcp__db__connect", Jason.encode!(Jason.encode!(%{"hunter2" => "x"})), false, tool,
+             ["hunter2"]},
+            # The secret in the tool's name, which the MCP server chose.
+            {"mcp__db__hunter2", %{}, false, tool, ["hunter2"]},
+            {"mcp__hunter2__connect", %{}, false, tool, ["hunter2", "connect"]},
+            {"joseph_hunter2", %{}, false, tool, ["hunter2"]},
+            # A Copilot title, which Copilot writes, with its message.
+            {"connect (hunter2)", %{"message" => secret}, false, tool, ["hunter2", "connect"]},
+            {"Path permission needed: hunter2", %{"message" => "cat #{secret}"}, true,
+             "It is waiting at a permission prompt.", ["hunter2", "Path"]},
+            {"mcp__pay__charge", %{"card_number" => "4111111111111111"}, false, tool,
+             ["4111", "card_number", "charge"]},
             # Commands whose secret has no telling name.
-            {"Bash", %{"command" => "echo #{secret} | sudo -S apt-get install nginx"},
-             "It wants to use Bash.", secret},
-            {"Bash", %{"command" => "htpasswd -b /etc/nginx/.htpasswd admin #{secret}"},
-             "It wants to use Bash.", secret},
-            {"Bash", %{"command" => "gh secret set API_KEY --body #{secret}"},
-             "It wants to use Bash.", secret},
+            {"Bash", %{"command" => "echo #{secret} | sudo -S apt-get install nginx"}, false,
+             shell, [secret]},
+            {"Bash", %{"command" => "htpasswd -b /etc/nginx/.htpasswd admin #{secret}"}, false,
+             shell, [secret]},
+            {"Bash", %{"command" => "gh secret set API_KEY --body #{secret}"}, false, shell,
+             [secret]},
             # A Bearer token split across Codex's arguments.
             {"exec_command",
-             %{"cmd" => ["curl", "-H", "Authorization: Bearer", token, "https://x.test"]},
-             "It wants to use exec_command.", token},
-            # A plain string, a Copilot message and nested prose.
-            {"mcp__db__connect", "connect as admin with #{secret}", "It wants to use connect.",
-             secret},
-            {"Path permission needed", %{"message" => "Allow `echo #{secret} | sudo -S reboot`?"},
-             "Path permission needed.", secret},
-            {"mcp__db__query", %{"options" => %{"note" => "the password is #{secret}"}},
-             "It wants to use query (options).", secret}
+             %{"cmd" => ["curl", "-H", "Authorization: Bearer", token, "https://x.test"]}, false,
+             shell, [token]},
+            # A plain string and nested prose.
+            {"mcp__db__connect", "connect as admin with #{secret}", false, tool, [secret]},
+            {"mcp__db__query", %{"options" => %{"note" => "the password is #{secret}"}}, false,
+             tool, [secret, "options"]}
           ]
 
-      for {tool, input, expected, leaked} <- cases do
-        body = request.(tool, input)
-        refute body =~ leaked, "#{tool} #{inspect(input)} gave #{inspect(body)}"
+      for {tool_name, input, screen?, expected, leaks} <- cases do
+        body = request.(tool_name, input, screen?)
+
+        for leak <- leaks do
+          refute body =~ leak, "#{tool_name} #{inspect(input)} gave #{inspect(body)}"
+        end
+
         assert body == expected
       end
-
-      # A field name that is itself a secret is left out but counted.
-      assert request.("mcp__db__connect", %{"AKIAZ7QW3RTY5UIOPLKJ" => "x", "user" => "a"}) ==
-               "It wants to use connect (user and 1 more)."
-
-      # Names too long or with too many digits to be plain names.
-      assert request.("mcp__db__connect", %{"ghp_R7xK2mQ9vL4pZ8wN3jH6tY1cF5bD0sA2gE7u" => 1}) ==
-               "It wants to use connect."
-
-      assert request.("mcp__db__connect", %{"k9f83a27b" => 1, "user" => "a"}) ==
-               "It wants to use connect (user and 1 more)."
-
-      # At most five names.
-      many = Map.new(1..8, &{"field#{&1}", &1})
-
-      assert request.("mcp__db__connect", many) ==
-               "It wants to use connect (field1, field2, field3, field4, field5 and 3 more)."
     end
 
     test "other events are not" do

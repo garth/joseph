@@ -3,10 +3,10 @@ defmodule JosephWeb.PermissionView do
   What a permission request says, worked out from the tool's name and
   input so that a person can read it. The dialog
   (`JosephWeb.PermissionComponents`), the task's log and the push
-  notification all take their words from here. All of it is pure but
-  `summary/3`, the notification's words, which name the tool and its
-  fields but never a value, and check the names for secrets
-  (`Joseph.Secrets`), because they leave the server.
+  notification all take their words from here, and all of it is pure. The
+  notification's words (`notice/2`), which leave the server, are the
+  server's own: a label Joseph chose for the tool, and nothing from the
+  request.
 
   `build/2` gives the tool's display name and a list of rows. A row is one of
 
@@ -64,108 +64,120 @@ defmodule JosephWeb.PermissionView do
   end
 
   @doc """
-  The words for a notification, which leaves the server and shows on a
-  locked screen: the tool and, for a tool with no layout of its own, the
-  names of its top-level fields, as `{:ok, "connect (password, user)"}`,
-  or `{:error, reason}` when a name could not be checked for secrets
-  (`Joseph.Secrets.mask/2`'s reasons). Options: `:timeout`, for each scan.
+  The body of a notification for a permission request, which leaves the
+  server and shows on a locked screen: a sentence such as "It wants to
+  run a shell command." Every word of it is the server's own. A tool or
+  action Joseph knows (Claude Code's, Codex's and OpenCode's built-in
+  ones, and Joseph's own MCP tools) has a label of its own in `@labels`;
+  anything else, an MCP server's tool among them, is "a tool". A request
+  for a prompt on the agent's screen (`screen?`, which is Copilot's) is
+  "It is waiting at a permission prompt.", since Copilot names it with a
+  title that it writes itself.
 
-  No value from the input is ever in it, whatever its name or shape:
-  a secret can hide under any name, split across arguments or in prose,
-  where no scanner sees it. The decision card and the task's log, on the
-  user's own pages, show the input in full. Of the names, only
-  `@max_names` are given, each a plain identifier of at most
-  `@max_name_chars` characters with few digits, and only when the scanner
-  leaves it as it is, since a key can be a secret too. The rest are
-  counted. A Copilot request, whose tool is a sentence, an input that is
-  not an object and a known tool, whose fields are always the same, give
-  no names.
+  Nothing of the request but its exact tool name is read, and that only
+  to look it up: no field name, no value, no part of an MCP tool's name
+  and no title, any of which can hold a secret. The decision card and the
+  task's log, on the user's own pages, show the request in full.
   """
-  def summary(tool_name, input, opts \\ []) do
-    {tool, _via} = names(tool_name)
+  def notice(tool_name, screen? \\ false)
 
-    with {:ok, tool} <- Joseph.Secrets.mask(tool, opts),
-         {:ok, fields} <- field_names(tool_name, input, opts) do
-      {:ok, tool <> fields}
-    end
-  end
+  def notice(_tool_name, true), do: "It is waiting at a permission prompt."
+  def notice(tool_name, _screen?), do: "It wants to " <> tool_label(tool_name) <> "."
 
-  @max_names 5
-  @max_name_chars 32
-  @max_name_digits 4
+  @shell_label "run a shell command"
 
-  # Tools whose fields say nothing that the tool's name does not.
-  @no_names @shell_tools ++
-              @patch_tools ++
-              ~w(Edit MultiEdit Write Read NotebookEdit WebFetch WebSearch TodoWrite Glob Grep
-                 LS Task edit write read webfetch websearch todowrite glob grep list task)
-
-  defp field_names(tool_name, _input, _opts) when tool_name in @no_names, do: {:ok, ""}
-
-  defp field_names(tool_name, input, opts) when is_binary(tool_name) do
-    if String.contains?(String.trim(tool_name), " "),
-      do: {:ok, ""},
-      else: object_names(input, opts)
-  end
-
-  defp field_names(_tool_name, input, opts), do: object_names(input, opts)
-
-  defp object_names(input, opts) do
-    keys =
-      case input do
-        %{} = map ->
-          Map.keys(map)
-
-        text when is_binary(text) ->
-          text |> decode() |> then(&if(is_map(&1), do: Map.keys(&1), else: []))
-
-        _other ->
-          []
-      end
-      |> Enum.map(&to_string/1)
-      |> Enum.sort_by(&{first_rank(&1), &1})
-
-    with {:ok, shown} <- plain_names(Enum.filter(keys, &name_shape?/1), [], opts) do
-      {:ok, name_list(shown, length(keys) - length(shown))}
-    end
-  end
-
-  # The first `@max_names` names that the scanner leaves as they are.
-  defp plain_names([], shown, _opts), do: {:ok, Enum.reverse(shown)}
-
-  defp plain_names(_keys, shown, _opts) when length(shown) == @max_names,
-    do: {:ok, Enum.reverse(shown)}
-
-  defp plain_names([key | rest], shown, opts) do
-    case Joseph.Secrets.mask(key, opts) do
-      {:ok, ^key} -> plain_names(rest, [key | shown], opts)
-      {:ok, _masked} -> plain_names(rest, shown, opts)
-      {:error, reason} -> {:error, reason}
-    end
-  end
-
-  defp name_shape?(key) do
-    String.length(key) <= @max_name_chars and
-      Regex.match?(~r/\A[A-Za-z][A-Za-z0-9]*(?:[_.-][A-Za-z0-9]+)*\z/, key) and
-      length(Regex.scan(~r/[0-9]/, key)) <= @max_name_digits
-  end
-
-  defp name_list([], _more), do: ""
-  defp name_list(shown, 0), do: " (" <> Enum.join(shown, ", ") <> ")"
-  defp name_list(shown, more), do: " (" <> Enum.join(shown, ", ") <> " and #{more} more)"
+  # What each built-in tool or action is for, completing "It wants to".
+  # Claude Code's names, Codex's, and OpenCode's permission actions.
+  @labels Map.new(@shell_tools, &{&1, @shell_label})
+          |> Map.merge(Map.new(@patch_tools ++ ~w(patch), &{&1, "apply a patch"}))
+          |> Map.merge(%{
+            "BashOutput" => "read a background command's output",
+            "KillShell" => "stop a background command",
+            "KillBash" => "stop a background command",
+            "Edit" => "edit a file",
+            "MultiEdit" => "edit a file",
+            "edit" => "edit a file",
+            "Write" => "write a file",
+            "write" => "write a file",
+            "Read" => "read a file",
+            "read" => "read a file",
+            "NotebookEdit" => "edit a notebook",
+            "NotebookRead" => "read a notebook",
+            "WebFetch" => "fetch a web page",
+            "webfetch" => "fetch a web page",
+            "WebSearch" => "search the web",
+            "websearch" => "search the web",
+            "codesearch" => "search for code",
+            "TodoWrite" => "update its to-do list",
+            "todowrite" => "update its to-do list",
+            "todoread" => "read its to-do list",
+            "Glob" => "find files",
+            "glob" => "find files",
+            "Grep" => "search in files",
+            "grep" => "search in files",
+            "LS" => "list a folder",
+            "list" => "list a folder",
+            "Task" => "start a subagent",
+            "Agent" => "start a subagent",
+            "task" => "start a subagent",
+            "Skill" => "use a skill",
+            "skill" => "use a skill",
+            "SlashCommand" => "run a slash command",
+            "ExitPlanMode" => "leave plan mode",
+            "lsp" => "use a language server",
+            "external_directory" => "reach a folder outside its workspace",
+            "doom_loop" => "repeat a tool call it has already made several times"
+          })
 
   @doc """
-  `text` cut to `max` characters, with `…` where it was cut. A cut never
+  What a tool or action is for, in the server's own words, completing "It
+  wants to": "run a shell command", "use Joseph's report_progress tool",
+  and "use a tool" for any name it does not know.
+  """
+  def tool_label(tool_name) when is_binary(tool_name) do
+    case @labels do
+      %{^tool_name => label} -> label
+      _ -> joseph_tool_label(tool_name)
+    end
+  end
+
+  def tool_label(_other), do: "use a tool"
+
+  # Joseph's own MCP tools, as Claude Code and Codex (`mcp__joseph__`) and
+  # OpenCode (`joseph_`) name them. The name shown is the one from Joseph's
+  # own list, matched whole.
+  defp joseph_tool_label(tool_name) do
+    tool =
+      case tool_name do
+        "mcp__joseph__" <> tool -> tool
+        "joseph_" <> tool -> tool
+        _ -> nil
+      end
+
+    if tool && tool in joseph_tools(),
+      do: "use Joseph's #{tool} tool",
+      else: "use a tool"
+  end
+
+  defp joseph_tools do
+    [:coordinator, :worker, :ops] |> Enum.flat_map(&Joseph.MCP.Tools.names/1) |> Enum.uniq()
+  end
+
+  @doc """
+  `text` cut to `max` characters, with `…` where it was cut, and `""`
+  for a `max` below 1. A cut never
   leaves part of one of the scanner's markers (`[redacted]`, `[private
   key redacted]`), which would read as a value.
   """
-  def cut(text, max) do
+  def cut(text, max) when is_integer(max) and max >= 1 do
     if String.length(text) <= max do
       text
     else
       text |> String.slice(0, max - 1) |> drop_part_marker() |> Kernel.<>("…")
     end
   end
+
+  def cut(_text, max) when is_integer(max), do: ""
 
   # A marker holds no `[` but its first, so a part of one at the end
   # starts at the last `[`.
