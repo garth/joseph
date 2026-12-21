@@ -10,6 +10,12 @@ The notes are kept as they were written, so an older one can name a page that ha
 - When the server starts, it gives every permission notification that a phone has not yet acknowledged the words "It wants to use a tool.", so a phone that was away does not get the old text when it connects again. Nothing needs doing on the server.
 - Two copies of the old text can remain. A notification already on a phone or in a browser stays until it is cleared, and one sent to a browser through its push service before the update can still arrive for up to a day, since a push service keeps a message that long and the server cannot take it back. If a task asked with a credential in the day before the update, clear that notification on each device.
 
+## 19 December 2026: notifications from MQTT
+
+- The server can connect to an MQTT broker on the same machine and send a notification when NUT reports a change in the UPS. Nothing changes until you set `services.joseph.subscriptions` and write a subscription file: see [Connecting to an MQTT broker](setup.md#connecting-to-an-mqtt-broker) and [Notifications from MQTT](using.md#notifications-from-mqtt).
+- The vault has a new folder, `subscriptions/`, and the database three new tables, `subscription_states`, `subscription_held` and `subscription_sent`, which the server makes when it starts.
+- The Nix build has a new dependency, `tortoise311`, so a host that pins the flake builds the release's dependencies again.
+
 ## 18 December 2026: a task's question is reported once
 
 - A task that asks the same question again before anyone has answered it no longer sends Joseph a second report, so you see the question once. If the first report never reached Joseph, as when the conversation was reset in between, the repeat is passed on to the new conversation. A different question asked while one is open is passed on as replacing the earlier one. Workers started after the update are also told that a question stays open while they do other work.

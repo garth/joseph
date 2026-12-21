@@ -185,6 +185,8 @@ None of it has a test on a real iPhone, so check there after changing it.
 
 ## The screen wake lock
 
+The drop zone's overlay (`.attach-drop` in `app.css`) shows while the zone has the class `attach-drop-over`, which `installDropZone` in `assets/js/drop_zone.js` (called once from `app.js`) sets from `dragover` events that carry files, over the zone or any child of it. LiveView's own `phx-drop-target-active` counts `dragenter` and `dragleave` and was left on when a drag left the window, so the overlay does not use it. The class comes off when a `dragleave` has no `relatedTarget`, on drop, dragend, Escape and window blur, and when no `dragover` has come for half a second. `assets/test/drop_zone_dom.test.mjs` tests it in Chromium and WebKit.
+
 The screen wake lock: `assets/js/wake_lock.js` (`keepAwake`, called once from `app.js`, so on every page) asks the browser to keep the screen awake while Joseph is open, with the Screen Wake Lock API, and asks again each time the page is shown, since the browser drops the lock when the page is hidden.
 Everything fails quietly.
 `assets/test/wake_lock.test.mjs` tests it.

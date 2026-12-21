@@ -9,6 +9,7 @@ These are build notes for people and agents changing the code: what each part do
 ### Files, the store and the scheduler
 
 `Joseph.Schedules`: a schedule is `<id>.md` in the vault's `schedules/` folder; `Joseph.Schedules.Schedule` checks a file and `Joseph.Schedules.Store` reads the folder again every five seconds (`config :joseph, :schedules, poll_interval:`), broadcasting `{:schedules_changed, changes}` on the `"schedules"` topic.
+The store reads each file through `Joseph.VerifiedFile`, and a file or folder it cannot read keeps the version read before; [subscriptions.md](subscriptions.md#reading-the-folder) has the details, since the subscriptions' folder is read by the same store.
 A bad file is listed in `problems/0` and logged, and the others stay in use.
 `Joseph.Schedules.Scheduler` fires them: it ticks once a second (`tick:` in the same config, `nil` in tests, which call `Scheduler.run/1` with a time of their choosing) and keeps each schedule's next and last firing in the `schedules` table (`Joseph.Schedules.State`).
 A firing delegates through the policy with the origin `schedule/<id>`, or sends the text to a session.
