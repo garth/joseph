@@ -95,6 +95,10 @@ config :joseph, :overlay_feed, flush_ms: 0
 # schedules themselves.
 config :joseph, :schedules, poll_interval: nil, tick: nil
 
+# The subscriptions' folder is read when a test asks, and there is no
+# broker: tests start their own connection.
+config :joseph, :subscriptions, poll_interval: nil
+
 # Tests look for workspace icons themselves (Joseph.Workspaces.Icons).
 config :joseph, :workspace_icons, backfill: nil, detect: false
 

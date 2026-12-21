@@ -194,6 +194,49 @@ The hold is kept in `JOSEPH_EDITOR_HOLD_FILE`, or `editor-hold` in the runtime l
 
 In development the editor works only at the address the server is configured with, `http://localhost:<PORT>`, since its websockets must come from that origin. `http://127.0.0.1:<PORT>` is another origin and gets no terminal.
 
+## Connecting to an MQTT broker
+
+The server can listen to an MQTT broker on the same machine and notify your devices when a message arrives, such as one from NUT when the UPS goes on battery. [Notifications from MQTT](using.md#notifications-from-mqtt) covers the subscription files.
+
+1. Give the server a way into the broker that can read the topics it needs and write nothing. The server's agents run as the server's user, so any password the server can read, they can read too, a systemd credential included. The safer way has no password: a Unix socket listener that takes anonymous clients, lets them read only the topics the server needs, and only the server's user may open. With NixOS's Mosquitto:
+
+   ```nix
+   services.mosquitto.listeners = [
+     # ...the other listeners
+     {
+       address = "/run/mosquitto/joseph.sock";
+       port = 0;
+       omitPasswordAuth = true;
+       settings.allow_anonymous = true;
+       acl = [ "topic read home/storage/alerts/ups" ];
+     }
+   ];
+   # Mosquitto makes the socket mosquitto:mosquitto 0770; let the server's
+   # user (garth here) open it too. "-" leaves the broker running if this fails.
+   systemd.services.mosquitto.serviceConfig.ExecStartPost = [
+     "-+${pkgs.acl}/bin/setfacl -m u:garth:rw /run/mosquitto/joseph.sock"
+   ];
+   ```
+
+   Only root and the broker can write in `/run/mosquitto`, so nothing else can take the socket's place while the broker is down. Setting the broker's `max_packet_size` (such as `services.mosquitto.settings.max_packet_size = 262144;`) also keeps a large message from reaching the server, which reads each packet whole before it drops one over 64 KB.
+
+2. Tell the server where the broker is and which topics a subscription may use:
+
+   ```nix
+   services.joseph.subscriptions = {
+     topics = [ "home/storage/alerts/ups" ];
+     mqtt.url = "unix:///run/mosquitto/joseph.sock";
+   };
+   ```
+
+   A broker user with a password works too, on the socket or on a loopback port: set `mqtt.username` and `mqtt.passwordFile` (`mqtt.url = "mqtt://127.0.0.1:1883";` for the port). `passwordFile` is a string. Do not write it as a Nix path (`./mqtt-password`) or point it into the Nix store: anything in the store can be read by every user, and the server refuses both. On a loopback port, while the broker is down, any program on the machine can take the port, and the server would send it the password at its next try.
+
+3. Rebuild. The server starts without the broker and connects when the broker is up. It connects again by itself after the broker restarts, waiting up to a minute between tries. It connects only while at least one subscription is in use.
+
+The connection is plain MQTT 3.1.1 with no TLS, so the server refuses a broker that is not on the same machine. A password is kept out of the server's log.
+
+`subscriptions.maxRate` (12) is the most notifications one subscription may send in an hour, and `subscriptions.totalRate` (30) the most for all of them together. A subscription file can ask for fewer, never more.
+
 ## Health check
 
 `GET /health` (or `HEAD`) answers `200` with `{"status":"ok"}` when the app is up and its database answers a query, and `503` with `{"status":"unavailable"}` when the database does not. It needs no login and says nothing about you, your sessions or the configuration, so a monitor or a script run after a deploy can call it:
@@ -234,7 +277,7 @@ Every log line from a session's process, or from the process that drives its ter
 
 - The database holds sessions, their logs, devices and push subscriptions, stashed drafts, a record of each attached file (the file itself is in the uploads location), what you chose under **Settings** (the harness, model, effort and progress level, how many days archived tasks' files are kept and the memory switch), when the widgets last changed and when you last looked at them, and each schedule's last and next run. Back it up with whatever you use.
 - Agents run in a tmux server kept for them. `tmux -L joseph attach` shows them from a terminal (`tmux -L joseph-dev attach` for a server started from a checkout).
-- The vault (`paths.vault`) holds what is worth keeping, each kind in a folder of its own. So far that is `workspaces/`, the named workspaces, `artefacts/`, what tasks handed over when they completed, `schedules/`, the schedule files, `coordinator/` and `repos/`, Joseph's memory (see [Memory](using.md#memory)), `widgets/`, the widgets and their arrangement (see [Widgets](using.md#widgets)), and `dictation/`, the dictation glossary and what dictation has learned. Sync it or back it up with whatever you use; see [Restoring a server](#restoring-a-server).
+- The vault (`paths.vault`) holds what is worth keeping, each kind in a folder of its own. So far that is `workspaces/`, the named workspaces, `artefacts/`, what tasks handed over when they completed, `schedules/`, the schedule files, `coordinator/` and `repos/`, Joseph's memory (see [Memory](using.md#memory)), `widgets/`, the widgets and their arrangement (see [Widgets](using.md#widgets)), `dictation/`, the dictation glossary and what dictation has learned, and `subscriptions/`, the MQTT subscriptions. Sync it or back it up with whatever you use; see [Restoring a server](#restoring-a-server).
 - The uploads location (`paths.uploads`) holds the files you attached to messages, one folder for each. Nothing removes them; see [Attaching files](using.md#attaching-files) for how to clear them. It is outside the vault, so back it up separately if you want the attachments kept.
 - Claude Code asks before working in a directory it has not seen. The server marks the scratch location, the vault's `workspaces/` folder and each listed repository as trusted in `~/.claude.json`, so workers do not wait at that question. Claude Code asks about the repository a worktree belongs to, so that covers the task worktrees, and the direct lane works in the listed checkout itself.
 - Codex is told on its command line that the session's working directory, and nothing else, is trusted, so nothing is written to `~/.codex/config.toml`. In a git worktree that is enough, though Codex's own question would trust the whole repository. Codex keeps its rollouts in `~/.codex/sessions/`.
