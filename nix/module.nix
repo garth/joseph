@@ -354,10 +354,18 @@ let
     # The release's start script puts the cookie on the command line of the
     # Erlang runtime, where any process on the host can read it. With
     # distribution off nothing checks it, so it need be no secret then. The
-    # value looked at is the one the release is about to read: an
+    # values looked at are the ones the release is about to read: an
     # EnvironmentFile on the unit can turn distribution on, and Nix does
-    # not see what is in one.
-    if [ "''${RELEASE_DISTRIBUTION-}" = none ]; then
+    # not see what is in one. Flags for the Erlang runtime can turn it on
+    # too, whatever RELEASE_DISTRIBUTION says. They are not read for which
+    # they are: with any at all, the cookie is the secret one.
+    erl_flags=
+    for name in "''${!ERL_@}" ELIXIR_ERL_OPTIONS RELEASE_VM_ARGS; do
+      case "$name" in
+        ERL_*FLAGS | ELIXIR_ERL_OPTIONS | RELEASE_VM_ARGS) erl_flags="$erl_flags''${!name-}" ;;
+      esac
+    done
+    if [ "''${RELEASE_DISTRIBUTION-}" = none ] && [ -z "$erl_flags" ]; then
       RELEASE_COOKIE=none
     else
       RELEASE_COOKIE="$(secret release_cookie)"

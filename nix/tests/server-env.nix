@@ -152,6 +152,19 @@ pkgs.runCommand "joseph-server-env-check" { nativeBuildInputs = [ pkgs.tmux ]; }
         [ "$(cat "$SEEN" | wc -c)" -ge 64 ] || fail "a short cookie with $on"
       done
 
+      # Flags for the Erlang runtime can turn distribution on whatever
+      # RELEASE_DISTRIBUTION says, and there are several ways to give them.
+      for flags in ERL_AFLAGS ERL_FLAGS ERL_ZFLAGS ERL_OTP29_FLAGS ELIXIR_ERL_OPTIONS; do
+        start RELEASE_DISTRIBUTION=none "$flags=-sname joseph"
+        [ "$(cat "$SEEN")" = "$(cat "$STATE_DIRECTORY/release_cookie")" ] || fail "the cookie is public with $flags"
+      done
+      start RELEASE_DISTRIBUTION=none RELEASE_VM_ARGS=/made/up/vm.args
+      [ "$(cat "$SEEN")" = "$(cat "$STATE_DIRECTORY/release_cookie")" ] || fail "the cookie is public with RELEASE_VM_ARGS"
+
+      # An empty one gives no flags, and the others are not flags.
+      start RELEASE_DISTRIBUTION=none ERL_AFLAGS= ERL_CRASH_DUMP=/made/up/dump
+      [ "$(cat "$SEEN")" = none ] || fail "the cookie is a secret without flags"
+
       # The tmux server gets the auto-compact window the unit has now, and
       # not one the operator has made the server's alone.
       window=CLAUDE_CODE_AUTO_COMPACT_WINDOW
