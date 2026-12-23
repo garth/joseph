@@ -168,7 +168,7 @@ defmodule Joseph.Messages do
       fresh = Enum.reject(ids, &(to_string(&1) in linked))
 
       if limit > 0 and length(linked) + length(fresh) > limit do
-        {:error, {:too_many_peers, task.name || task.id || "the new task", limit}}
+        {:error, {:too_many_peers, shown_name(task) || task.id || "the new task", limit}}
       else
         Enum.reduce_while(fresh, :ok, fn id, :ok ->
           with {:ok, peer} <- linkable(id),
@@ -258,7 +258,7 @@ defmodule Joseph.Messages do
 
       %{
         task_id: peer.id,
-        name: peer.name,
+        name: shown_name(peer),
         status: peer.status,
         workspace: compact(Link.workspace(link, peer.id)),
         purpose: link.purpose,
@@ -347,7 +347,7 @@ defmodule Joseph.Messages do
     limit = Policy.limit(policy, :peers_per_task)
 
     if limit > 0 and length(open_links(id)) >= limit,
-      do: {:error, {:too_many_peers, session.name || id, limit}},
+      do: {:error, {:too_many_peers, shown_name(session) || id, limit}},
       else: :ok
   end
 
@@ -412,7 +412,7 @@ defmodule Joseph.Messages do
     for {task, peer} <- [{a, b}, {b, a}] do
       append(task.id, "peer_linked", caller, %{
         link: link.id,
-        peer: %{id: peer.id, name: peer.name},
+        peer: %{id: peer.id, name: shown_name(peer)},
         purpose: link.purpose,
         workspace: compact(Link.workspace(link, peer.id)),
         rule: link.rule
@@ -421,7 +421,7 @@ defmodule Joseph.Messages do
 
     append(caller.id, "peer_linked", caller, %{
       link: link.id,
-      tasks: [%{id: a.id, name: a.name}, %{id: b.id, name: b.name}],
+      tasks: [%{id: a.id, name: shown_name(a)}, %{id: b.id, name: shown_name(b)}],
       purpose: link.purpose,
       rule: link.rule
     })
@@ -465,7 +465,7 @@ defmodule Joseph.Messages do
             "act on it.",
         else: ""
 
-    "- #{inspect(peer.name)} (task #{peer.id}), #{where}. Purpose: #{link.purpose}.#{warning}"
+    "- #{inspect(shown_name(peer))} (task #{peer.id}), #{where}. Purpose: #{link.purpose}.#{warning}"
   end
 
   # Ends a link: its chains end and their held messages are cancelled,
@@ -505,7 +505,7 @@ defmodule Joseph.Messages do
     for {task, peer} <- [{a, b}, {b, a}] do
       append(task.id, "peer_unlinked", caller, %{
         link: link.id,
-        peer: %{id: peer.id, name: peer.name},
+        peer: %{id: peer.id, name: shown_name(peer)},
         reason: reason,
         cancelled: Enum.map(for(m <- cancelled, m.from_id == task.id, do: m), &Message.ref/1)
       })
@@ -517,7 +517,7 @@ defmodule Joseph.Messages do
           task.id,
           "unlink:#{link.id}",
           @server_opening <>
-            " Your link to #{inspect(peer.name)} (task #{peer.id}) has ended: #{reason}. " <>
+            " Your link to #{inspect(shown_name(peer))} (task #{peer.id}) has ended: #{reason}. " <>
             "You can no longer send it messages." <>
             if(mine != [],
               do:
@@ -531,7 +531,7 @@ defmodule Joseph.Messages do
     if caller do
       append(caller.id, "peer_unlinked", caller, %{
         link: link.id,
-        tasks: [%{id: a.id, name: a.name}, %{id: b.id, name: b.name}],
+        tasks: [%{id: a.id, name: shown_name(a)}, %{id: b.id, name: shown_name(b)}],
         reason: reason
       })
     end
@@ -560,7 +560,7 @@ defmodule Joseph.Messages do
 
     for {link, a, b} <- links do
       gone = if Session.closed?(a), do: a, else: b
-      end_link(link, "#{inspect(gone.name)} #{gone.status}", nil)
+      end_link(link, "#{inspect(shown_name(gone))} #{gone.status}", nil)
     end
 
     length(links)
@@ -793,7 +793,7 @@ defmodule Joseph.Messages do
         open_peer(found)
 
       [] ->
-        case Enum.filter(peers, fn {_link, peer} -> peer.name == to end) do
+        case Enum.filter(peers, fn {_link, peer} -> to in [peer.name, shown_name(peer)] end) do
           [found] ->
             open_peer(found)
 
@@ -810,6 +810,12 @@ defmodule Joseph.Messages do
   end
 
   defp find_peer(_caller, _to), do: {:error, :not_a_peer}
+
+  # A task's name as an agent is given it, masked as `get_task` masks it:
+  # Joseph wrote it, perhaps in an earlier conversation, and nothing
+  # refuses a secret in one. `find_peer/2` takes this form too, since it is
+  # the one a peer knows. The web pages show the name as it is.
+  defp shown_name(%Session{name: name}), do: Secrets.masked_strings(name)
 
   defp open_peer({link, peer}) do
     if Session.closed?(peer),
@@ -1257,7 +1263,7 @@ defmodule Joseph.Messages do
   def envelope(%Message{} = message, %Chain{} = chain, %Link{} = link, %Session{} = sender) do
     attributes =
       [
-        from: sender.name || sender.id,
+        from: shown_name(sender) || sender.id,
         task: sender.id,
         workspace: Link.workspace(link, sender.id).type || "none",
         id: Message.ref(message),
@@ -1288,7 +1294,7 @@ defmodule Joseph.Messages do
       message: Message.ref(message),
       chain: Chain.ref(message.chain_id),
       hop: message.hop,
-      to: %{id: peer.id, name: peer.name},
+      to: %{id: peer.id, name: shown_name(peer)},
       reply_to: message.reply_to && Message.ref(message.reply_to),
       expects_reply: message.expects_reply,
       state: state,
@@ -1356,7 +1362,7 @@ defmodule Joseph.Messages do
 
     report =
       Map.merge(payload, %{
-        peer: %{id: peer.id, name: peer.name},
+        peer: %{id: peer.id, name: shown_name(peer)},
         held: held_count(chain.link_id),
         recent: recent(chain.link_id)
       })
@@ -1691,7 +1697,7 @@ defmodule Joseph.Messages do
                   "chain_ended:#{chain.id}",
                   @server_opening <>
                     " Joseph ended your chain #{Chain.ref(chain)} of messages with " <>
-                    "#{inspect(peer.name)}: #{chain.ended_reason}. Messages in that chain are " <>
+                    "#{inspect(shown_name(peer))}: #{chain.ended_reason}. Messages in that chain are " <>
                     "now refused. The link stays, so a message you send in a later turn, " <>
                     "without reply_to, starts a new chain." <>
                     if(mine != [],
@@ -1861,7 +1867,7 @@ defmodule Joseph.Messages do
 
               %{
                 id: peer.id,
-                name: peer.name,
+                name: shown_name(peer),
                 status: peer.status,
                 purpose: link.purpose,
                 workspace: compact(Link.workspace(link, peer.id))
@@ -2013,7 +2019,7 @@ defmodule Joseph.Messages do
     {message, chain, sender, peer, delivered_at} = List.last(questions)
 
     payload = %{
-      peer: %{id: peer.id, name: peer.name},
+      peer: %{id: peer.id, name: shown_name(peer)},
       message: Message.ref(message),
       messages: length(questions),
       chain: Chain.ref(chain),
@@ -2074,7 +2080,7 @@ defmodule Joseph.Messages do
       payload = %{
         chain: Chain.ref(chain),
         limit: chain.paused_reason,
-        peer: %{id: b.id, name: b.name},
+        peer: %{id: b.id, name: shown_name(b)},
         held: held_count(chain.link_id),
         paused_at: chain.paused_at,
         minutes: div(DateTime.diff(now, chain.paused_at), 60)
@@ -2192,7 +2198,7 @@ defmodule Joseph.Messages do
             "undelivered:#{receiver_id}:#{Enum.join(refs, ",")}",
             @server_opening <>
               " Your #{count(messages, "message")} #{Enum.join(refs, ", ")} to " <>
-              "#{inspect(receiver.name)} (task #{receiver_id}) were not delivered: that task " <>
+              "#{inspect(shown_name(receiver))} (task #{receiver_id}) were not delivered: that task " <>
               "#{status || receiver.status} before it read them, and it can no longer be " <>
               "messaged."
           )
@@ -2282,7 +2288,7 @@ defmodule Joseph.Messages do
           sender.id,
           "lost:#{message.id}",
           @server_opening <>
-            " Your message #{Message.ref(message)} to #{inspect(receiver.name)} (task " <>
+            " Your message #{Message.ref(message)} to #{inspect(shown_name(receiver))} (task " <>
             "#{receiver.id}) was not delivered: #{why} before it could be handed over."
         )
       else
@@ -2329,15 +2335,17 @@ defmodule Joseph.Messages do
 
   defp name(session_id) do
     case Sessions.get_session(session_id) do
-      %Session{name: name} -> name
+      %Session{} = session -> shown_name(session)
       nil -> nil
     end
   end
 
   defp compact(workspace), do: Map.reject(workspace, fn {_key, value} -> is_nil(value) end)
 
+  # Masked before it is cut: it is kept with the link, and `list_peers`
+  # gives it to both tasks for as long as the link is open.
   defp purpose(purpose) when is_binary(purpose) do
-    case purpose |> strip_controls() |> String.trim() do
+    case purpose |> strip_controls() |> Secrets.masked() |> String.trim() do
       "" -> {:error, :no_purpose}
       purpose -> {:ok, String.slice(purpose, 0, 300)}
     end

@@ -711,4 +711,45 @@ defmodule Joseph.MessagesTest do
       set: [inserted_at: past]
     )
   end
+
+  # Second review of PR #241: get_task masks a task's name, and everything
+  # this module gave an agent about its peer still had it as it was.
+  describe "a secret in a task's name" do
+    test "is masked wherever an agent is given the name", %{joseph: joseph} do
+      reviewer = task(joseph, "Rotate password: zebra9quartz")
+      author = task(joseph, "Router token=okapi7granite2lark")
+      raw = ["zebra9quartz", "okapi7granite2lark"]
+
+      {:ok, link} =
+        Messages.link(joseph, reviewer.id, author.id, "the login, password: heron4basalt")
+
+      refute link.purpose =~ "heron4basalt"
+      assert [%{name: name} = peer] = Messages.list_peers(Sessions.get_session(reviewer.id))
+      assert name =~ "Router token="
+      refute inspect(peer) =~ "okapi7granite2lark"
+
+      # A peer is found by the name list_peers gave as well.
+      reviewer = Sessions.get_session(reviewer.id)
+
+      assert {:ok, _} =
+               Messages.send_message(reviewer, %{to: name, body: "Is it done?", key: "a"})
+
+      assert {:ok, _} =
+               Messages.send_message(reviewer, %{to: author.name, body: "And this?", key: "b"})
+
+      refute inspect(Messages.summary(reviewer.id)) =~ "okapi7granite2lark"
+      assert {:ok, _} = Messages.unlink(joseph, reviewer.id, author.id)
+
+      for task <- [joseph, reviewer, author] do
+        # The task's own `session_created` event has its name, for the web page;
+        # get_task masks that one.
+        given =
+          for(e <- Sessions.list_events(task.id), e.type != "session_created", do: e.payload) ++
+            Enum.map(Sessions.list_inputs(task.id), & &1.body)
+
+        for text <- raw,
+            do: refute(inspect(given, limit: :infinity, printable_limit: :infinity) =~ text)
+      end
+    end
+  end
 end
