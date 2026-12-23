@@ -8,6 +8,12 @@ defmodule Joseph.DevicesAlertedMigrationTest do
   @before 20_270_110_090_000
   @migration 20_270_111_090_000
 
+  # The module of a migration that `mix test` has just run is defined again.
+  setup do
+    Code.put_compiler_option(:ignore_module_conflict, true)
+    on_exit(fn -> Code.put_compiler_option(:ignore_module_conflict, false) end)
+  end
+
   setup do
     path = Path.join(System.tmp_dir!(), "devices-#{System.unique_integer([:positive])}.db")
 
@@ -27,12 +33,6 @@ defmodule Joseph.DevicesAlertedMigrationTest do
 
     on_exit(fn -> Repo.put_dynamic_repo(before) end)
     {:ok, repo: repo}
-  end
-
-  # The module of a migration that `mix test` has just run is defined again.
-  setup do
-    Code.put_compiler_option(:ignore_module_conflict, true)
-    on_exit(fn -> Code.put_compiler_option(:ignore_module_conflict, false) end)
   end
 
   defp migrate(repo, direction, opts),

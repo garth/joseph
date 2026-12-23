@@ -19,7 +19,7 @@ The notes are kept as they were written, so an older one can name a page that ha
 - A login notice counts as seen only when a page of the device has had it on screen, so one that arrived while the page was in the background, or that another message replaced there, comes up again on the next page.
 - The server refuses a push subscription whose key cannot be used, and a browser's subscription moves to another device only when that device gives the same keys. One subscription that cannot be sent to no longer stops the others. When the server has refused a browser's subscription, **Settings** on that browser says so and offers to turn notifications on again.
 - The server posts notifications only to push services on the public internet, over HTTPS on the usual port, and follows no redirect. The browser makers' services are all of that kind. A push service of your own on a private address no longer works.
-- Build and install the Android app again (version 0.3.2) to have it show a notification of its own when another browser logs the phone out. An older app still works as before.
+- Build and install the Android app again (version 0.3.2) to have it show a notification of its own when another browser logs the phone out. Android then lists a new notification category for the app, "Logins", which this and the notices of new logins use. An older app still works as before.
 
 ## 23 December 2026: messages between tasks
 

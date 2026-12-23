@@ -19,12 +19,16 @@ defmodule Joseph.Repo.Migrations.DevicesAlertedAt do
   # that the release before this one can still run.
   #
   # `login_zone` is the zone a login's time is told in, set at the login.
+  #
+  # `revoked_by` is the device that logged this one out, itself or
+  # another, for the Android app to say which it was.
   def up do
     alter table(:devices) do
       add :alerted_at, :utc_datetime_usec
       add :login_seq, :integer
       add :logins_seen_seq, :integer
       add :login_zone, :string
+      add :revoked_by, :binary_id
     end
 
     flush()
@@ -66,6 +70,7 @@ defmodule Joseph.Repo.Migrations.DevicesAlertedAt do
       remove :login_seq
       remove :logins_seen_seq
       remove :login_zone
+      remove :revoked_by
     end
   end
 end

@@ -34,6 +34,12 @@ class Notices(private val context: Context) {
                 .apply { description = context.getString(R.string.notices_decisions_about) }
         )
         manager.createNotificationChannel(
+            // Apart from the messages, so that silencing those does not
+            // silence a warning.
+            NotificationChannel(LOGINS, context.getString(R.string.notices_logins), NotificationManager.IMPORTANCE_HIGH)
+                .apply { description = context.getString(R.string.notices_logins_about) }
+        )
+        manager.createNotificationChannel(
             // It sounds like any other notification, since it says that
             // something was read from the phone.
             NotificationChannel(ACCESS, context.getString(R.string.notices_access), NotificationManager.IMPORTANCE_DEFAULT)
@@ -86,7 +92,11 @@ class Notices(private val context: Context) {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val channel = if (notice.category == CATEGORY_PERMISSION) DECISIONS else MESSAGES
+        val channel = when (notice.category) {
+            CATEGORY_PERMISSION -> DECISIONS
+            CATEGORY_LOGIN -> LOGINS
+            else -> MESSAGES
+        }
         val notification = Notification.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_stat_joseph)
             .setContentTitle(notice.title)
@@ -146,15 +156,16 @@ class Notices(private val context: Context) {
     }
 
     /**
-     * Tells the user that the server has logged this phone out, which it
-     * does when another browser logs it out in Settings. It is the app's
-     * own word, shown after [clear], since a login warning the server had
-     * queued for this phone is deleted with the phone's device, and
-     * someone who logged in elsewhere may have logged the phone out
-     * before the warning reached it. Its press opens the app, at the
-     * login page.
+     * Tells the user that the server no longer takes this phone's key, so
+     * nothing arrives here any more. [elsewhere] is whether the server
+     * said that another device logged this one out in Settings, which is
+     * then the warning: only that is said to be someone's doing. It is
+     * the app's own word, shown after [clear], since a login warning the
+     * server had queued for this phone is deleted with the phone's
+     * device, and someone who logged in elsewhere may have logged the
+     * phone out before the warning reached it. Its press opens the app.
      */
-    fun loggedOut() {
+    fun ended(elsewhere: Boolean) {
         if (!allowed()) return
         val open = PendingIntent.getActivity(
             context,
@@ -163,10 +174,11 @@ class Notices(private val context: Context) {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val text = context.getString(R.string.notices_logged_out_body)
-        val notification = Notification.Builder(context, MESSAGES)
+        val title = if (elsewhere) R.string.notices_logged_out else R.string.notices_ended
+        val text = context.getString(if (elsewhere) R.string.notices_logged_out_body else R.string.notices_ended_body)
+        val notification = Notification.Builder(context, LOGINS)
             .setSmallIcon(R.drawable.ic_stat_joseph)
-            .setContentTitle(context.getString(R.string.notices_logged_out))
+            .setContentTitle(context.getString(title))
             .setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(text))
             .setContentIntent(open)
@@ -175,7 +187,7 @@ class Notices(private val context: Context) {
             .setCategory(Notification.CATEGORY_STATUS)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .build()
-        manager.notify(LOGGED_OUT, notification)
+        manager.notify(ENDED, notification)
     }
 
     /** Clears the notification with the tag, every one of the category, or all of them. */
@@ -203,8 +215,10 @@ class Notices(private val context: Context) {
         private const val RECENT = "recent"
         private const val MESSAGES = "messages"
         private const val DECISIONS = "decisions"
+        private const val LOGINS = "logins"
         private const val ACCESS = "access"
         private const val CATEGORY_PERMISSION = "permission"
+        private const val CATEGORY_LOGIN = "login"
         private const val EXTRA_CATEGORY = "joseph.category"
 
         /** Every notification from the server has this number and a tag of its own. The connection's own is 1. */
@@ -213,7 +227,7 @@ class Notices(private val context: Context) {
         /** The app's own word that the phone's location was read, each with a tag of its own. */
         private const val READ = 3
 
-        /** The app's own word that the server logged the phone out. */
-        private const val LOGGED_OUT = 4
+        /** The app's own word that the server no longer takes the phone's key. */
+        private const val ENDED = 4
     }
 }

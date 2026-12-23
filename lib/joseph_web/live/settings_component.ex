@@ -1090,7 +1090,8 @@ defmodule JosephWeb.SettingsComponent do
   end
 
   defp settings_event("revoke", %{"id" => id}, socket) do
-    if id != socket.assigns.current_device.id, do: Auth.revoke_device(id)
+    device = socket.assigns.current_device
+    if id != device.id, do: Auth.revoke_device(id, device)
     {:noreply, load(socket)}
   end
 

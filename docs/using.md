@@ -40,7 +40,7 @@ Each time a browser or the app logs in, by a link, a code or the password, your 
 - Every page that is open shows the same as a notice at the top. If another login comes while it is still showing, it is added to that notice. The Android app shows it there too, and gets the notification as well once it is [connected](android.md#connecting-the-phone) with its notifications on.
 - A page opened later, or one that lost its connection for a while, shows the logins of the last day that this device has not yet shown on screen. A notice that arrived while the page was in the background, or that a page lost its connection before showing, counts as unseen until a page of this device is on screen with it.
 - A device that logged in while the server restarted is still told of once the server is back.
-- If someone logs the Android app out from another browser, the app shows a notification of its own that it was logged out, since the login warnings meant for it are dropped with it.
+- If someone logs the Android app out from another browser, the app warns you with a notification of its own, since the login warnings meant for it are dropped with it. When the app's connection ends for another reason, such as logging out in the app itself, it says only that the phone is no longer connected.
 
 The device that logged in is not told. If the login was not yours, log that device out under **Logged-in browsers** in **Settings**, and change the password if it was used. The notice holds the way in, the time and the browser's name, and nothing of the link, the code or the password. A first login on a new server tells nobody, because there is no other device.
 

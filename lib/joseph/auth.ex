@@ -373,15 +373,18 @@ defmodule Joseph.Auth do
   between the two starts with the editor still shut and the restart still
   owed, where the other order would leave a revoked device's terminals
   running with nothing left to say so.
+
+  `by` is the device it is done from, which is kept with it
+  (`logged_out_elsewhere?/1`).
   """
-  def revoke_device(id) do
+  def revoke_device(id, by \\ nil) do
     if active_device?(id) do
       Joseph.Editor.Guard.restart()
 
       {count, _} =
         Repo.update_all(
           from(d in Device, where: d.id == ^id and is_nil(d.revoked_at)),
-          set: [revoked_at: DateTime.utc_now()]
+          set: [revoked_at: DateTime.utc_now(), revoked_by: by && by.id]
         )
 
       if count == 1 do
@@ -399,6 +402,13 @@ defmodule Joseph.Auth do
 
     :ok
   end
+
+  @doc """
+  Whether a device is known to have been logged out from another one.
+  `false` when it logged itself out, or it is not known who did.
+  """
+  def logged_out_elsewhere?(%Device{revoked_at: at, revoked_by: by, id: id}),
+    do: at != nil and by != nil and by != id
 
   @doc "The ID that names every live page of a device, for disconnecting them."
   def live_socket_id(device_id), do: "devices:" <> device_id

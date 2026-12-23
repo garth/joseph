@@ -13,6 +13,9 @@ defmodule Joseph.Auth.Device do
     field :method, :string
     field :last_seen_at, :utc_datetime_usec
     field :revoked_at, :utc_datetime_usec
+    # The device it was logged out from, which is its own id when it
+    # logged itself out. `nil` when that is not known.
+    field :revoked_by, :binary_id
     # The logins in the order they were recorded, from 1. Two logins can
     # have the same time, and one can be recorded after another with a
     # later time, but never with a higher number.

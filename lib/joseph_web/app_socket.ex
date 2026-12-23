@@ -78,6 +78,11 @@ defmodule JosephWeb.AppSocket do
     * 4001, refused: the key is not enrolled, its device is logged out,
       the origin is not this server's, or the signature was not the
       key's. The app's key is no use any more, and the app forgets it.
+      The reason is `logged out elsewhere` when another device logged this
+      one out, and the app then warns its user (`Notices.kt`). It is said
+      again to a later connection that proves it has the key, since the
+      phone may have been off at the time. With any other reason, which
+      are for a person to read, nobody else is known to have done it.
     * 4002, replaced: the same app opened a newer connection.
     * 1013, try again later: the server could not read the key, or too
       many connections are waiting to say who they are.
@@ -249,6 +254,9 @@ defmodule JosephWeb.AppSocket do
       unavailable when unavailable in [{:error, :unavailable}, :unknown] ->
         {:stop, :normal, {1013, "try again later"}, state}
 
+      {:error, :logged_out_elsewhere} ->
+        {:stop, :normal, {@refused, "logged out elsewhere"}, state}
+
       _ ->
         # Which of the reasons it was is not said, here or in the log.
         Logger.debug("App socket: a connection was refused")
@@ -270,7 +278,7 @@ defmodule JosephWeb.AppSocket do
 
   # The device was logged out.
   def handle_info(%Phoenix.Socket.Broadcast{event: "disconnect"}, state),
-    do: {:stop, :normal, {@refused, "logged out"}, state}
+    do: {:stop, :normal, {@refused, logged_out(state)}, state}
 
   # There is something new for the app in the outbox.
   def handle_info({:phone, :outbox}, %{phase: :ready} = state) do
@@ -294,7 +302,7 @@ defmodule JosephWeb.AppSocket do
   def handle_info({:phone, :key_changed}, %{phase: :ready} = state) do
     case current?(state.key) do
       true -> {:ok, state}
-      false -> {:stop, :normal, {@refused, "logged out"}, state}
+      false -> {:stop, :normal, {@refused, logged_out(state)}, state}
       :unknown -> {:stop, :normal, {1013, "try again later"}, state}
     end
   end
@@ -313,7 +321,7 @@ defmodule JosephWeb.AppSocket do
         {:ok, %{state | unknown: 0}}
 
       false ->
-        {:stop, :normal, {@refused, "logged out"}, state}
+        {:stop, :normal, {@refused, logged_out(state)}, state}
 
       :unknown ->
         if state.unknown + 1 >= setting(:unknown_limit, @unknown_limit),
@@ -323,6 +331,11 @@ defmodule JosephWeb.AppSocket do
   end
 
   def handle_info(_message, state), do: {:ok, state}
+
+  defp logged_out(%{key: %Phone.Key{} = key}),
+    do: if(Phone.logged_out_elsewhere?(key), do: "logged out elsewhere", else: "logged out")
+
+  defp logged_out(_state), do: "logged out"
 
   @impl true
   def terminate(_reason, %{phase: :ready, key: key}) do

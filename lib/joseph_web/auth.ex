@@ -74,7 +74,7 @@ defmodule JosephWeb.Auth do
 
   @doc "Revokes the browser's device and clears its session."
   def log_out(conn) do
-    if device = conn.assigns[:current_device], do: Auth.revoke_device(device.id)
+    if device = conn.assigns[:current_device], do: Auth.revoke_device(device.id, device)
 
     conn
     |> configure_session(renew: true)
