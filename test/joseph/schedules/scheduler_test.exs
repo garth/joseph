@@ -244,6 +244,21 @@ defmodule Joseph.Schedules.SchedulerTest do
              }
     end
 
+    # Reviews of PR #241, M2 and N3: the prompt went to Joseph as stored.
+    test "Joseph's report masks the prompt", %{coordinator: coordinator} do
+      write(
+        "login",
+        "every: 1h\naction: send-to-session\nsession: coordinator",
+        "Log in.\npassword: hunter2"
+      )
+
+      Scheduler.run(utc("2027-07-01T10:00:00Z"))
+      assert Scheduler.run(utc("2027-07-01T11:00:00Z")) == [{"login", "sent"}]
+
+      assert [%Input{body: body}] = Sessions.list_inputs(coordinator.id)
+      assert %{"payload" => %{"message" => "Log in.\npassword: [redacted]"}} = Jason.decode!(body)
+    end
+
     test "another session gets the text as it is" do
       worker = running_session(%{name: "ops"})
       write("poke", "every: 1h\naction: send-to-session\nsession: ops", "Look at the queue.")
@@ -272,6 +287,26 @@ defmodule Joseph.Schedules.SchedulerTest do
       assert [%{"type" => "schedule_failed"}, _, %{"payload" => last}] = reports
       assert %{"failures" => 3, "paused" => true, "error" => error} = last
       assert error =~ "nobody"
+    end
+
+    # Reviews of PR #241, M2 and N3: the error went to Joseph and to the
+    # log as it was built from the schedule's file.
+    test "is reported and logged with the error masked", %{coordinator: coordinator} do
+      write("poke", "every: 1h\naction: send-to-session\nsession: \"ops pwd: swordfish\"")
+      Scheduler.run(utc("2027-07-01T10:00:00Z"))
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert Scheduler.run(utc("2027-07-01T11:00:00Z")) == [{"poke", "failed"}]
+        end)
+
+      assert log =~ "could not fire"
+      refute log =~ "swordfish"
+
+      assert [%Input{body: body}] = Sessions.list_inputs(coordinator.id)
+      assert %{"payload" => %{"error" => error}} = Jason.decode!(body)
+      assert error =~ "no open session is called ops"
+      refute error =~ "swordfish"
     end
   end
 end

@@ -77,6 +77,7 @@ The screen and harness message in a `task_blocked` or `task_stalled` report, the
 Since the review of PR #172 an adapter's `screen_tail/1` gives the whole screen and `Joseph.Harness.screen_tail/1` masks it before it keeps the last 40 lines, so a private key whose first line is above the cut is still found.
 Since the review of PR #172, a report that carries text read back from a log is masked too (`Joseph.Tasks`): the open question `report_open_questions/1` tells a new conversation of, the last note in a `task_no_progress` report, the notes in a `task_progress_batch` and, in an `input_undelivered` report, each input's body, sender and key, unless the input goes back to the session that sent it.
 A live report (a question, a note marked important, a task's outcome) still reaches Joseph as written, by design.
+Since the reviews of PR #241 the task's name beside every report (`notify/5` in `Joseph.Tasks`, and the busy task in `schedule_skipped`) is masked as `get_task` masks it, and the scheduler masks the prompt in a `schedule_fired` report and the error in a `schedule_failed` one, and in its log line, because both come from the schedule's stored file. A schedule that sends to another session gives it the prompt as written.
 
 ## Reading a task's log
 

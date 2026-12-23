@@ -279,13 +279,19 @@ defmodule Joseph.Schedules.Scheduler do
   end
 
   # Joseph gets a report, as it does from a task, so that it can
-  # tell the schedule's text from the user's own words.
+  # tell the schedule's text from the user's own words. The prompt is
+  # masked, as `get_schedule` masks it: the file may have been written in
+  # an earlier conversation, or by hand. Another session gets the prompt
+  # as it is, as its instructions.
   defp body(schedule, %Session{kind: "coordinator"}, due) do
     Jason.encode!(
       %{
         type: "schedule_fired",
         schedule: %{id: schedule.id, report: schedule.report},
-        payload: %{message: schedule.prompt, due: Zone.describe(due, zone(schedule))}
+        payload: %{
+          message: Secrets.masked(schedule.prompt),
+          due: Zone.describe(due, zone(schedule))
+        }
       },
       pretty: true
     )
@@ -340,16 +346,17 @@ defmodule Joseph.Schedules.Scheduler do
   defp failed(schedule, state, now, from, reason) do
     failures = state.failure_count + 1
     pause? = failures >= @max_failures
-    error = error(reason)
+    # Masked whole before it is cut, for the error names what the
+    # schedule's file says, and a secret cut in two is found in neither
+    # half. The log line and the report to Joseph get it masked too.
+    error = reason |> error() |> Secrets.masked()
 
     state
     |> Ecto.Changeset.change(%{
       next_run_at: usec(Timing.next(schedule, from)),
       last_run_at: usec(now),
-      # Masked whole before it is cut, for the error names what the
-      # schedule's file says, and a secret cut in two is found in neither
-      # half. The tools mask it again when they give it.
-      last_outcome: "failed: " <> (error |> Secrets.masked() |> String.slice(0, 200)),
+      # The tools mask it again when they give it.
+      last_outcome: "failed: " <> String.slice(error, 0, 200),
       failure_count: failures
     })
     |> Repo.update!()
