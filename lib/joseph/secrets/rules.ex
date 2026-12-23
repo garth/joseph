@@ -579,10 +579,11 @@ defmodule Joseph.Secrets.Rules do
 
   @doc """
   A pattern that matches a whole name that is a short name of a password
-  (`pw`, `pwd`, `pass`, `DB_PASS`), whose value is a secret only when it
-  looks like one (`plain_value/0` says what does not).
+  (`pw`, `pwd`, `pass`, `DB_PASS`, PostgreSQL's `PGPASS`), whose value
+  is a secret only when it looks like one (`plain_value/0` says what
+  does not).
   """
-  def short_name_pattern, do: "(?:\\A|(?<=[_.-]))(?i:pwd|pw|pass)\\z"
+  def short_name_pattern, do: "(?:\\A|(?<=[_.-]))(?i:pgpass|pwd|pw|pass)\\z"
 
   @doc """
   A pattern for a value under a short name, a short option or a

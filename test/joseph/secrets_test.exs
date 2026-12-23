@@ -715,6 +715,41 @@ defmodule Joseph.SecretsTest do
 
   # Gaps the security reviews of PR #241 found.
   describe "after the reviews of PR #241" do
+    test "a JSON record's value is masked under the other names a record uses" do
+      for {text, kept} <- [
+            {~s({"key":"DB_PASS","val":"x7Qp9zLm"}), "x7Qp9zLm"},
+            {~s({"variable":"API_TOKEN","value":"tok-123abc"}), "tok-123abc"},
+            {~s({"label":"DB_PASSWORD","value":"hunter2"}), "hunter2"},
+            {~s({"name":"DB_PASSWORD","content":"hunter2"}), "hunter2"},
+            {~s([["DB_PASS","x7Qp9zLm"],["PORT","80"]]), "x7Qp9zLm"},
+            {~s({"name":"PGPASS","value":"x7Qp9zLm"}), "x7Qp9zLm"},
+            {~s({"name":"sessionid","value":"a8f3k2m9q1"}), "a8f3k2m9q1"},
+            {~s({"name":"Cookie","value":"sid=a8f3k2m9q1"}), "a8f3k2m9q1"},
+            {~s({"headers":[{"name":"Authorization","value":"Bearer a8f3k2m9q1"}]}),
+             "a8f3k2m9q1"},
+            {~s({"headers":[["Authorization","Bearer a8f3k2m9q1"]]}), "a8f3k2m9q1"}
+          ] do
+        masked = mask(text)
+        refute masked =~ kept, text
+        assert masked =~ "[redacted]", text
+      end
+
+      assert mask(~s([["DB_PASS","x7Qp9zLm"],["PORT","80"]])) ==
+               ~s([["DB_PASS","[redacted]"],["PORT","80"]])
+
+      # A pair of words, a count under a short name and a session that is
+      # a word stay.
+      for text <- [
+            ~s({"tags":["token","refresh"]}),
+            ~s({"key":"DB_PASS","val":"2314"}),
+            ~s({"name":"sessionid","value":"none"}),
+            ~s({"label":"Name","value":"Garth"}),
+            ~s({"items":[{"label":"API key","value":"expires 3 Jan"}]})
+          ] do
+        assert mask(text) == text
+      end
+    end
+
     test "the login code is masked in any wording the login page takes, and a range stays" do
       for text <- [
             "7K3M-QX9Z is the login code",
