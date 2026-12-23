@@ -1,6 +1,6 @@
 # Inter-session messaging: a design proposal
 
-*Status, 23 December 2026: accepted, ready to build. Nothing here changes the code yet. Garth answered D1, D3 and D7 earlier on 23 December 2026, and the rest (D2, D4 to D6 and D8 to D13) later the same day, so every decision in [section 13](#13-decisions-for-garth) is answered. D3 brought tasks in scratch, named and `none` workspaces into phase 1 (sections 3 and 9). Garth also saw no reason to treat a direct-lane workspace differently, so the plan has no rule about it.*
+*Status, 23 December 2026: accepted, and phase 1 is built; `docs/architecture/messages.md` describes the code and where it differs from this plan. Garth answered D1, D3 and D7 earlier on 23 December 2026, and the rest (D2, D4 to D6 and D8 to D13) later the same day, so every decision in [section 13](#13-decisions-for-garth) is answered. D3 brought tasks in scratch, named and `none` workspaces into phase 1 (sections 3 and 9). Garth also saw no reason to treat a direct-lane workspace differently, so the plan has no rule about it.*
 
 The roadmap's Phase 2 has "inter-session messaging with guardrails" ([MVP scope and roadmap](design-spec.md#mvp-scope-and-roadmap)), and the spec describes it in [Messaging and scheduling](design-spec.md#messaging-and-scheduling): `send_message(to, body)` through the server, logged with sender, chain ID and hop count, any session free to message any other, and limits that pause a chain and hand it to Joseph. Garth said "start this" on 23 December 2026, with a design first. A review that morning found gaps in the spec's version: who may message whom, how a worker finds a peer, what Garth and Joseph see, what delivery does in each state, whether the limits can be measured, and what a message between tasks means for prompt injection. This proposal settles each of them and ends with a small first phase.
 
@@ -91,33 +91,36 @@ What happens depends on the receiver's state:
 | `running` | Typed into the turn where the harness can (all four can), else queued until the turn ends | `sent` or `queued` |
 | `idle` | Delivered, which starts a turn | `delivered` |
 | `waiting_input` on its own question | **Held** (queued) until the question is answered, then delivered (decision D5) | `queued`, with `held: open_question` |
-| `waiting_input` on a permission request, or at a dialog | Queued, as for any input now | `queued` |
+| `waiting_input` on a permission request, or at a dialog | Queued, as for any input now | `queued`, with `held: permission_request` |
 | awaiting a reply of its own (below) | Delivered, which starts a turn | `delivered` |
 | `completed`, `failed`, `cancelled`, `archived` | Refused, and the link has ended anyway | an error, `peer_closed`, with the status |
 
 Holding a message while the receiver waits for an answer keeps the existing rule that any delivered input closes the question. Without it a peer's note would look like the answer to the question Garth has not answered yet. Joseph sees the held message in `get_task`.
 
-**Unread messages.** The receiver cannot complete while it has a peer message `queued` or `sent`, as now: the refusal hands it over. When the receiver fails or is cancelled with unread peer messages, the `input_undelivered` report goes to the **sender** as a server notice, since the sender is the one who can act, and also to Joseph as today. A sender that has closed by then leaves it with Joseph.
+**Unread messages.** The receiver cannot complete while it has a peer message `queued` or `sent`, as now: the refusal hands it over. When the receiver fails or is cancelled with unread peer messages, those messages become `undelivered`, and the `input_undelivered` report goes to the **sender** as a server notice, since the sender is the one who can act, and also to Joseph as today. A sender that has closed by then leaves it with Joseph. The watch sends any notice that a restart cut short, and hands over a message that was recorded but never queued.
 
-**Waiting for a reply.** A worker that has sent a question to its peer has nothing to do until the answer comes, and today it would have to end its turn with `request_input`, which goes to Joseph, or with plain text, which is reported as a stop. So a turn that ends with no reporting tool, after a `send_message` with `expects_reply: true` whose reply has not arrived, is not a stop without a report. The task goes `idle` with `attention: awaiting_peer`, gets no reminder and sends no report. The reply is delivered as usual and starts a turn. If no reply comes within `limits.peer_reply_wait` (30 minutes), Joseph gets one `peer_no_reply` report naming both tasks, and the task stays as it is. A reply is any message from that peer in the chain, so the peer does not need to set `reply_to` for the wait to end.
+**Waiting for a reply.** A worker that has sent a question to its peer has nothing to do until the answer comes, and today it would have to end its turn with `request_input`, which goes to Joseph, or with plain text, which is reported as a stop. So a turn that ends with no reporting tool, after a `send_message` with `expects_reply: true` whose reply has not arrived, is not a stop without a report. The task goes `idle` with `attention: awaiting_peer`, gets no reminder and sends no report. The reply is delivered as usual and starts a turn. If no reply comes within `limits.peer_reply_wait` (30 minutes), Joseph gets one `peer_no_reply` report naming both tasks, the wait ends, and the task's attention becomes `peer_no_reply`, which the dashboard counts as needing a look. A reply is any later message from that peer on the link, in whatever chain, so the peer does not need to set `reply_to` for the wait to end. The wait also ends when the task is given anything else that is not a server notice, such as Joseph telling it to carry on, when the peer closes, and when the chain is ended. A task that waits for its peer is still waiting after a server restart, and gets no stop reminder.
 
 **What is left out.** Broadcasting to several peers, and messages to sessions that have closed.
 
 ## 6. Chains and limits
 
-**A chain** is a thread of messages, each one an answer to the one before. A message with `reply_to` joins that message's chain at one hop more. A message without it continues the chain of the latest peer message the sender was given from that peer in its current turn, if there is one, and otherwise starts a new chain at hop 1. A task whose turn was started by a peer message is therefore in that chain unless it says otherwise, which is what catches two agents answering each other for ever. Messages from Joseph and the user are not in any chain, and a new message from Joseph does not reset one.
+**A chain** is a thread of messages, each one an answer to the one before. A message with `reply_to` joins that message's chain at one hop more. A message without it continues the chain of the latest peer message the sender was given from that peer in its current turn, if there is one. Failing that, it carries on the link's latest chain that has not been ended, if that chain began less than `limits.chain_join_window` (30 minutes) ago, and otherwise starts a new chain at hop 1. A task whose turn was started by a peer message is therefore in that chain unless it says otherwise, which is what catches two agents answering each other for ever, and a task cannot start a fresh chain for each message to get round the limits, for instance by answering in the turn after a stop reminder. Messages from Joseph and the user are not in any chain, and a new message from Joseph does not reset one.
+
+The limits on messages an hour and on identical messages count over the whole link as well as over each chain, from the link's start or from Joseph's last decision on one of its chains, so that a new chain does not reset them either. Whichever trips, the chain the message is in pauses.
 
 **The limits**, with what the server measures for each:
 
 | Limit | Default | Measured by | When it trips |
 | --- | --- | --- | --- |
 | Hops per chain | 12 | `hop` on the message | The chain pauses |
-| Messages per chain | 60 an hour | count of the chain's messages in the last hour | The chain pauses |
-| Identical messages | 3 in a row | the same sender's body, compared as `request_input` compares a question (words, every Unicode space) | The chain pauses, marked as a loop |
+| Messages per chain | 60 an hour | count of the chain's messages in the last hour, and of the link's | The chain pauses |
+| Identical messages | 3 in a row | the same sender's body, compared as `request_input` compares a question (words, every Unicode space), in the chain and over the link | The chain pauses, marked as a loop |
 | Wall time per chain | 4 h | from the chain's first message | The chain pauses |
 | Tokens per chain | not in phase 1 | see below | |
 | Messages per task | 200 a day | count of the task's sent messages | Its next send is refused, and Joseph is told |
 | Per task: wall time | 8 h | `started_at` | Joseph is told once (`task_long_running`); nothing pauses |
+| Chain join window | 30 min | from the chain's start | A message that is no reply starts a new chain after it |
 
 All are under `limits:` in the AGENTS.md front matter, and `0` turns one off, as the spec says now.
 
@@ -129,14 +132,14 @@ The limits stay the same whatever the workspace types. They bound how much is se
 
 ## 7. Pausing, resuming and ending a chain
 
-**Pausing.** When a send would break a limit, the message is recorded as `held` and not delivered. The chain becomes `paused`, the sender gets `held: chain_paused` with the limit that tripped, and any later message in the chain is held the same way. Nothing is dropped. Messages already delivered stand. Joseph gets one `chain_paused` report: the two tasks, the chain, the limit and the figures, how many messages are held, and the first 300 characters of the last three messages, masked.
+**Pausing.** When a send would break a limit, the message is recorded as `held` and not delivered. The chain becomes `paused`, the sender gets `held: chain_paused` with the limit that tripped, and every later message on that link, in that chain or any other, is held the same way until Joseph resumes or ends the chain. Nothing is dropped. Messages already delivered stand. Joseph gets one `chain_paused` report: the two tasks, the chain, the limit and the figures, how many messages are held, and the first 300 characters of the last three messages, masked.
 
 Meanwhile the tasks carry on with what they can do alone. A task awaiting a reply in a paused chain shows `attention: awaiting_peer` as before, and the page says why.
 
 **What Joseph does** (its instructions, which are judgement):
 
-- `resume_chain(chain, extend)` delivers the held messages in order and raises the limit that tripped by `extend` (12 more hops, an hour more, or another 60 messages, by default the same again). The extension is logged.
-- `end_chain(chain, reason)` turns the held messages into `cancelled` ones, tells both tasks with a server notice that the chain was ended and why, and refuses further messages in that chain. The link stays, so a new chain can begin.
+- `resume_chain(chain, extend)` delivers the link's held messages in order and raises the limit that tripped by `extend` (12 more hops, an hour more, or another 60 messages, by default the same again). The extension is logged.
+- `end_chain(chain, reason)` turns the chain's held messages into `cancelled` ones, tells both tasks with a server notice that the chain was ended and why, and refuses further messages in that chain. Messages held in the link's other chains are delivered. The link stays, so a new chain can begin.
 - `unlink_tasks` ends the link and every chain of it.
 - If Joseph cannot tell whether the exchange is useful, it asks Garth with `notify_user` and acts on the answer. A loop flag (identical messages) always goes to Garth, since a loop usually means one agent misread the other.
 
@@ -188,7 +191,7 @@ What is left is a message within the brief that is wrong on purpose: a research 
 
 **The terminal.** A body is typed into a terminal. The adapters already type a message only at an empty prompt and hold it at a dialog, so a body cannot answer a permission prompt. `Joseph.Harness.Tmux.submit/3` pastes a message with bracketed paste and removes nothing from it, so a body could carry an end-of-paste mark or other escape sequences. A peer message has its control characters and escape sequences removed, apart from newlines and tabs, before it is queued.
 
-**Flooding.** A peer could keep a task from completing by sending a message each time it tries. The per-chain and per-task limits bound this, and a task refused completion twice for peer messages in a row makes its next peer message in that chain a pause.
+**Flooding.** A peer could keep a task from completing by sending a message each time it tries. The per-chain, per-link and per-task limits bound this, and a task refused completion twice for peer messages in a row makes its next peer message on that link a pause, whatever chain it is in.
 
 ## 10. Harnesses
 
@@ -208,7 +211,7 @@ The rules for waiting matter most on Codex, whose first task on the service answ
 **Tables.**
 
 - `session_links`: id, `a_id`, `b_id`, purpose, each task's workspace type, repository, branch and lane at the grant, granted_by (Joseph's session), the rule that allowed it, inserted_at, ended_at, ended_reason.
-- `messages`: id, chain_id, hop, from_id, to_id, link_id, reply_to, body (masked), `expects_reply`, state (`queued`, `sent`, `delivered`, `held`, `cancelled`, `undelivered`, `refused`), the receiver's input seq, inserted_at.
+- `messages`: id, chain_id, hop, from_id, to_id, link_id, reply_to, body (masked), `expects_reply`, state (`queued`, `sent`, `delivered`, `held`, `cancelled`, `undelivered`), the receiver's input seq, when the sender was told it was undelivered, inserted_at. A refused send stores nothing.
 - `message_chains`: id, link_id, status (`active`, `paused`, `ended`), started_at, paused_reason, the limits in force after any extension, decided_by.
 - `inputs` gains nothing: the chain goes on the `input_queued` event, whose columns are there already.
 

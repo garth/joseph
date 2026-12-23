@@ -76,6 +76,16 @@ defmodule Joseph.Attachments do
   @name_length 255
   @stored_length 100
 
+  # The start of the block's tags and of a peer message's envelope, with
+  # any spacing, Unicode's and the invisible characters included, as in
+  # `Joseph.Messages.escape_tags/1`.
+  @tag Regex.compile!(
+         "<(?=[\\s\\p{Z}\\p{Cf}]*/?[\\s\\p{Z}\\p{Cf}]*" <>
+           Enum.map_join(String.graphemes("joseph-"), "\\p{Cf}*", &Regex.escape/1) <>
+           "\\p{Cf}*(?:attachments|message))",
+         "iu"
+       )
+
   ## Limits
 
   @doc """
@@ -526,6 +536,10 @@ defmodule Joseph.Attachments do
   `:text`, and `:attachments` becomes a list of plain maps, both of which
   the session's `input_queued` event records (`payload/2`).
   """
+  # A peer's message is the server's envelope, whose body
+  # `Joseph.Messages` has escaped already, so the envelope stays whole.
+  def prepare(%{message_id: id} = attrs) when is_integer(id), do: attrs
+
   def prepare(%{body: text} = attrs) when is_binary(text) do
     attachments = for %Attachment{} = attachment <- List.wrap(attrs[:attachments]), do: attachment
     body = compose(text, attachments)
@@ -571,10 +585,13 @@ defmodule Joseph.Attachments do
 
   @doc """
   `text` with every `<joseph-attachments` and `</joseph-attachments` in it
-  rewritten to begin `&lt;`, so that nothing in it opens or closes a block.
+  rewritten to begin `&lt;`, so that nothing in it opens or closes a block,
+  and the same for `<joseph-message`, the envelope of a peer's message
+  (`Joseph.Messages`), so that no input can pass for one. Unicode white
+  space and invisible characters such as U+200B count as spacing, as in
+  `Joseph.Messages.escape_tags/1`.
   """
-  def escape(text) when is_binary(text),
-    do: Regex.replace(~r/<(?=\/?\s*joseph-attachments)/i, text, "&lt;")
+  def escape(text) when is_binary(text), do: Regex.replace(@tag, text, "&lt;")
 
   @doc "The block that lists `attachments`, as the moduledoc shows it."
   def block(attachments) do

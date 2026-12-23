@@ -9,6 +9,7 @@ defmodule JosephWeb.SessionLive do
   import JosephWeb.AttachmentComponents
   import JosephWeb.ComposerComponents
 
+  alias Joseph.Messages
   alias Joseph.Sessions
   alias Joseph.Sessions.Session
   alias Joseph.Workspaces
@@ -39,6 +40,7 @@ defmodule JosephWeb.SessionLive do
         |> assign(:terminal_token, TerminalChannel.token(id))
         |> assign(:form, message_form())
         |> assign(:last_seq, events |> Enum.map(& &1.seq) |> Enum.max(fn -> 0 end))
+        |> assign(:names, Messages.sender_names(Enum.flat_map(events, &named/1)))
         |> stream_configure(:events, dom_id: &"event-#{&1.seq}")
         |> stream(:events, events)
         |> load(session)
@@ -217,7 +219,7 @@ defmodule JosephWeb.SessionLive do
         />
 
         <section
-          :if={@session.attention}
+          :if={@session.attention && @session.attention != "awaiting_peer"}
           id="attention"
           role="status"
           class="glass glass-card glass-warm p-3.5 text-sm"
@@ -232,6 +234,44 @@ defmodule JosephWeb.SessionLive do
             id="attention-message"
             class="mt-2 max-h-64 overflow-auto whitespace-pre-wrap rounded-xl bg-well p-2.5 text-xs text-ink inset-shadow-xs"
           >{@attention_message}</pre>
+        </section>
+
+        <%!-- The tasks Joseph linked this one to, which it can message. --%>
+        <section :if={@peers != []} id="peers" class="glass glass-card p-3.5 text-sm">
+          <h2 class="font-semibold">Peers</h2>
+          <p
+            :if={@session.attention == "awaiting_peer"}
+            id="awaiting-peer"
+            class="mt-1 text-ink-muted"
+          >
+            Waiting for a reply from a peer. The reply starts its next turn.
+          </p>
+          <ul class="mt-2 space-y-2.5">
+            <li :for={peer <- @peers} id={"peer-#{peer.id}"} data-ended={peer.ended}>
+              <p class="flex flex-wrap items-baseline gap-x-2">
+                <.link
+                  navigate={~p"/sessions/#{peer.peer.id}"}
+                  class="font-semibold underline decoration-ink-faint underline-offset-2"
+                >{peer.peer.name || "Unnamed task"}</.link>
+                <span class="text-ink-faint">{peer_where(peer.workspace)}</span>
+                <span class="text-ink-faint">{peer.peer.status}</span>
+              </p>
+              <p class="text-ink-muted">{peer.purpose}</p>
+              <p :if={peer.ended} class="text-ink-faint">Link ended: {peer.ended}</p>
+              <p :if={peer.chains != []} class="mt-0.5 flex flex-wrap gap-1.5 text-xs">
+                <span
+                  :for={chain <- peer.chains}
+                  id={"peer-#{peer.id}-#{chain.chain}"}
+                  data-status={chain.status}
+                  data-tone={chain.status == "paused" && "warning"}
+                  title={chain_title(chain)}
+                  class="glass-chip"
+                >
+                  {chain.chain} · {Joseph.Tasks.count(chain.hops, "hop")} · {chain.status}
+                </span>
+              </p>
+            </li>
+          </ul>
         </section>
 
         <section :if={@permissions != []} id="permissions" class="space-y-2">
@@ -436,7 +476,19 @@ defmodule JosephWeb.SessionLive do
                         name="hero-flag-mini"
                         class="size-3.5 shrink-0 self-center text-warning"
                       />
-                      <span class="font-semibold">{event_title(event)}</span>
+                      <span class="font-semibold">
+                        <%= case peer_title(event, @names) do %>
+                          <% {words, %{id: peer_id} = peer} -> %>
+                            {words}
+                            <.link
+                              navigate={~p"/sessions/#{peer_id}"}
+                              id={"#{id}-peer"}
+                              class="underline decoration-ink-faint underline-offset-2"
+                            >{peer.name}</.link>
+                          <% nil -> %>
+                            {event_title(event)}
+                        <% end %>
+                      </span>
                       <.clock
                         id={"#{id}-at"}
                         at={event.inserted_at}
@@ -553,6 +605,7 @@ defmodule JosephWeb.SessionLive do
       socket =
         socket
         |> assign(:last_seq, seq)
+        |> add_names(event)
         |> stream_insert(:events, event)
         |> load(Sessions.get_session(event.session_id))
 
@@ -607,6 +660,7 @@ defmodule JosephWeb.SessionLive do
     |> assign_code()
     |> assign_topics(session)
     |> assign(:permissions, Sessions.open_permissions(session.id))
+    |> assign(:peers, Messages.page_links(session.id))
     |> assign(:files, Joseph.Files.list(session.id))
   end
 
@@ -686,6 +740,7 @@ defmodule JosephWeb.SessionLive do
   defp attention_heading("stalled"), do: "Running, but gone quiet"
   defp attention_heading("turn_failed"), do: "Stopped on an error"
   defp attention_heading("blocked"), do: "Waiting at a prompt in its terminal"
+  defp attention_heading("peer_no_reply"), do: "No reply from its peer"
   defp attention_heading(_attention), do: "Needs a look"
 
   defp attention_advice("stopped_without_report"),
@@ -708,6 +763,12 @@ defmodule JosephWeb.SessionLive do
       "The task's agent put up a prompt that only someone at its terminal can answer. " <>
         "Joseph has been told. Answer it in the terminal. This note stays until the turn " <>
         "ends, even after the prompt has been answered."
+
+  defp attention_advice("peer_no_reply"),
+    do:
+      "The task sent another task a question and stopped to wait for the reply, which " <>
+        "did not come in time. Joseph has been told. The task does nothing until it gets " <>
+        "a message."
 
   defp attention_advice(_attention), do: nil
 
@@ -766,6 +827,11 @@ defmodule JosephWeb.SessionLive do
     end
   end
 
+  defp event_title(%{type: "message_sent"}), do: "Message to a peer"
+  defp event_title(%{type: "peer_linked"}), do: "Linked to a peer"
+  defp event_title(%{type: "peer_unlinked"}), do: "Link to a peer ended"
+  defp event_title(%{type: "peer_wait_over"}), do: "No reply from its peer in time"
+  defp event_title(%{type: "peer_link_refused"}), do: "A peer could not be linked"
   defp event_title(%{type: type}), do: type |> String.replace("_", " ") |> String.capitalize()
 
   defp event_detail(%{type: "status_changed"} = event), do: get(event, "reason")
@@ -874,10 +940,86 @@ defmodule JosephWeb.SessionLive do
       if(get(event, "reported"), do: " Reported upstream.", else: "")
   end
 
+  defp event_detail(%{type: "message_sent"} = event) do
+    held =
+      case get(event, "held") do
+        nil -> nil
+        "open_question" -> "Held: the peer waits for the answer to its own question."
+        reason -> "Held: #{reason}."
+      end
+
+    [held, get(event, "body")] |> Enum.reject(&is_nil/1) |> Enum.join("\n")
+  end
+
+  defp event_detail(%{type: "peer_linked"} = event) do
+    case get(event, "peer") do
+      %{"name" => name} -> "#{name}: #{get(event, "purpose")}"
+      _ -> get(event, "purpose")
+    end
+  end
+
+  defp event_detail(%{type: "peer_unlinked"} = event), do: get(event, "reason")
+
+  defp event_detail(%{type: "peer_link_refused"} = event),
+    do: "#{get(event, "peer")}: #{get(event, "reason")}"
+
+  defp event_detail(%{type: "chain_paused"} = event),
+    do:
+      "#{get(event, "chain")}: #{get(event, "limit")} (#{get(event, "value")}" <>
+        if(get(event, "scope") == "link", do: ", over the whole link)", else: ")")
+
+  defp event_detail(%{type: type} = event) when type in ~w(chain_resumed chain_ended),
+    do: [get(event, "chain"), get(event, "reason")] |> Enum.reject(&is_nil/1) |> Enum.join(": ")
+
   defp event_detail(_event), do: nil
 
   defp list(_label, items) when items in [nil, []], do: nil
   defp list(label, items), do: "#{label}: " <> Enum.join(items, "; ")
+
+  # Who sent an input or was sent a message, with a link to their task: a
+  # peer task, or Joseph.
+  defp peer_title(%{type: "input_queued", sender: "session/" <> _ = sender} = event, names) do
+    if get(event, "reaction"),
+      do: nil,
+      else: with(%{} = peer <- names[sender], do: {"Message from", peer})
+  end
+
+  defp peer_title(%{type: "message_sent"} = event, names) do
+    case get(event, "to") do
+      %{"id" => id} -> with(%{} = peer <- names["session/" <> id], do: {"Message to", peer})
+      _ -> nil
+    end
+  end
+
+  defp peer_title(_event, _names), do: nil
+
+  # The senders and receivers an event names, for `peer_title/2`.
+  defp named(%{type: "input_queued", sender: "session/" <> _ = sender}), do: [sender]
+
+  defp named(%{type: "message_sent"} = event) do
+    case get(event, "to") do
+      %{"id" => id} -> ["session/" <> id]
+      _ -> []
+    end
+  end
+
+  defp named(_event), do: []
+
+  defp add_names(socket, event) do
+    case Enum.reject(named(event), &Map.has_key?(socket.assigns.names, &1)) do
+      [] -> socket
+      new -> assign(socket, :names, Map.merge(socket.assigns.names, Messages.sender_names(new)))
+    end
+  end
+
+  defp peer_where(%{type: "repo", repo: repo}) when is_binary(repo), do: repo
+  defp peer_where(%{type: type}), do: "#{type} workspace"
+
+  defp chain_title(%{status: "paused", paused_reason: reason}),
+    do: "Paused by #{reason}. Joseph decides whether it goes on."
+
+  defp chain_title(%{status: "ended", ended_reason: reason}), do: "Ended: #{reason}"
+  defp chain_title(_chain), do: nil
 
   defp who("user"), do: "you"
   defp who("session/" <> id), do: "session " <> String.slice(id, 0, 8)

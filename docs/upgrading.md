@@ -4,6 +4,15 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 23 December 2026: messages between tasks
+
+- Tasks can now message each other once Joseph has linked them, as [Tasks that message each other](using.md#tasks-that-message-each-other) describes. This is phase 1 of [the messaging plan](inter-session-messaging-plan.md). Three tables are new, `session_links`, `message_chains` and `messages`, and the migration makes them at the next start.
+- Workers have two new tools, `send_message` and `list_peers`. Joseph has `link_tasks`, `unlink_tasks`, `resume_chain` and `end_chain`, and `start_task` takes `peers` and `peer_purpose`. Agents started before the update get the new tools and instructions at their next start; Joseph gets them in its next conversation.
+- `AGENTS.md` takes `limits:` and `links.across_repositories` ([Delegation policy](configuration.md#delegation-policy-agentsmd)). Left out, the defaults apply, and links between tasks on different repositories are off. Nothing needs doing.
+- Any text that imitates the server's `<joseph-message>` envelope is now escaped in every input, as `<joseph-attachments>` already was. In a peer's message, every tag that begins `joseph-` is escaped.
+- The limits count over each link as well as each chain, and a message that is no reply carries on the chain of the link's latest message while that message is less than 30 minutes old (`limits.chain_join_window`), so two tasks cannot get round the limits by starting new chains. While one chain is paused, every new message between the two tasks waits for Joseph, and when Joseph resumes or ends it the waiting messages go in order, each checked against the limits again, so a backlog that breaks one pauses its chain again.
+- A task that waited for its peer past `limits.peer_reply_wait`, counted from when its question reached the peer, is marked `peer_no_reply` and counts as needing a look, as does a task with a paused chain. With `peer_reply_wait: 0` a task does not wait for a reply at all.
+
 ## 23 December 2026: workspaces whose folders have gone
 
 - A task's scratch area or worktree whose folder was removed by something other than the server, such as an agent running `git worktree remove` to take its branch, used to stay listed until the task's archive grace period ended. The server now looks for such folders a minute after it starts and at every hourly sweep, marks the workspace removed, prunes git's record of a worktree and notes it in the task's log. The archived task's card then says its files have been removed. A workspace that a task still open is using is left alone, and so is one whose parent folder has gone too, since its disk may only be unmounted. Nothing needs doing: the first start after the update puts right the rows left over from before.

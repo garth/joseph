@@ -48,6 +48,7 @@ Build notes for people and agents changing the code, one file for each area in [
 | [dictation.md](architecture/dictation.md) | Dictation |
 | [android.md](architecture/android.md) | The Android app and the connection it keeps to the server |
 | [usage.md](architecture/usage.md) | Plan usage |
+| [messages.md](architecture/messages.md) | Messages between linked tasks: links, chains, limits, delivery |
 
 ## Plans and research
 
@@ -62,7 +63,7 @@ Records of how a feature was planned, kept as they were written. Each begins wit
 | [android-phone-plan.md](android-phone-plan.md) | The connection, notifications, the adb address and "where am I now" are built; the location track is deferred |
 | [subscriptions-plan.md](subscriptions-plan.md) | Proposal of 16 December 2026 for subscriptions: an MQTT topic filter plus an action, so a message can start a task or wake Joseph. Only notifications are built (19 December 2026) |
 | [agent-usage-sources.md](agent-usage-sources.md) | Research of 11 December 2026 into where each harness's usage figures can be read; phase 1 of plan usage is built on it |
-| [inter-session-messaging-plan.md](inter-session-messaging-plan.md) | Proposal of 23 December 2026 for messages between tasks: links that Joseph grants, chains with limits that pause them, and a first phase for an author and a reviewer on one repository. Accepted by Garth on 23 December 2026, ready to build; not built yet |
+| [inter-session-messaging-plan.md](inter-session-messaging-plan.md) | Proposal of 23 December 2026 for messages between tasks: links that Joseph grants, chains with limits that pause them, and a first phase for an author and a reviewer on one repository. Accepted by Garth on 23 December 2026. Phase 1 built on 23 December 2026 ([messages.md](architecture/messages.md)) |
 
 ## Elsewhere in the repository
 
