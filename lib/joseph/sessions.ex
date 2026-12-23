@@ -219,9 +219,15 @@ defmodule Joseph.Sessions do
   for the options `list_sessions/1` takes (the `:groups` option aside).
   """
   def group_counts(opts \\ []) do
+    # Grouped by whether an attention is set, as `group_rank_sql/0` ranks
+    # them, which is not quite whether they need looking at.
     opts
     |> Keyword.delete(:groups)
-    |> count_by_status()
+    |> filtered()
+    |> group_by([s], [s.status, is_nil(s.attention)])
+    |> select([s], {s.status, not is_nil(s.attention), count(s.id)})
+    |> Repo.all()
+    |> Enum.map(fn {status, attention, count} -> {status, attention in [true, 1], count} end)
     |> Enum.reduce(Map.new(@groups, &{&1, 0}), fn {status, attention?, count}, acc ->
       Map.update!(acc, Enum.at(@groups, group_rank(status, attention?)), &(&1 + count))
     end)
@@ -237,14 +243,19 @@ defmodule Joseph.Sessions do
   How many sessions `list_sessions/1` would list with the same options, by
   status and by whether they need looking at: a list of
   `{status, attention?, count}`. A task that waits for its peer's reply
-  (`attention: awaiting_peer`) does not need looking at.
+  (`attention: awaiting_peer`) does not need looking at; one with a chain
+  of messages paused on an open link (`Joseph.Messages`), which holds the
+  link's messages until Joseph decides, does.
   """
-  @needs_look "(? IS NOT NULL AND ? != 'awaiting_peer')"
+  @needs_look "((? IS NOT NULL AND ? != 'awaiting_peer') OR EXISTS (SELECT 1 FROM message_chains AS c JOIN session_links AS l ON l.id = c.link_id WHERE c.status = 'paused' AND l.ended_at IS NULL AND ? IN (l.a_id, l.b_id)))"
   def count_by_status(opts \\ []) do
     opts
     |> filtered()
-    |> group_by([s], [s.status, fragment(@needs_look, s.attention, s.attention)])
-    |> select([s], {s.status, fragment(@needs_look, s.attention, s.attention), count(s.id)})
+    |> group_by([s], [s.status, fragment(@needs_look, s.attention, s.attention, s.id)])
+    |> select(
+      [s],
+      {s.status, fragment(@needs_look, s.attention, s.attention, s.id), count(s.id)}
+    )
     |> Repo.all()
     |> Enum.map(fn {status, attention, count} -> {status, attention in [true, 1], count} end)
   end
@@ -305,7 +316,8 @@ defmodule Joseph.Sessions do
           where(
             query,
             [s],
-            s.status == "waiting_input" or fragment(@needs_look, s.attention, s.attention)
+            s.status == "waiting_input" or
+              fragment(@needs_look, s.attention, s.attention, s.id)
           ),
         else: query
 
@@ -622,6 +634,14 @@ defmodule Joseph.Sessions do
   """
   def while_open(session_id, fun) when is_function(fun, 0),
     do: call(session_id, {:while_open, fun}, 15_000)
+
+  @doc """
+  Moves a worker that is idle waiting for a peer's reply
+  (`attention: awaiting_peer`) to `attention: peer_no_reply` once it has
+  nothing left to wait for, because `Joseph.Messages.check/1` has told
+  Joseph that no reply came in time. Anything else is left as it is.
+  """
+  def peer_wait_over(session_id), do: call(session_id, :peer_wait_over)
 
   @doc """
   Lists a session's events in order. Options: `:after_seq` (default 0) and

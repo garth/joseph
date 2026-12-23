@@ -5,10 +5,11 @@ defmodule Joseph.Messages.Message do
 
   `state` is `queued` once the message is an input of the receiver's,
   whose own state then says how far it has got (`input_seq` names it), or
-  else one the message never left: `held` (its chain is paused),
-  `cancelled` (Joseph ended the chain), `undelivered` (the receiver had
-  closed when the chain was resumed) or `refused` (over the sender's
-  daily limit).
+  else one the message never left: `held` (a chain of its link is
+  paused), `cancelled` (Joseph ended the chain) or `undelivered` (the
+  receiver closed before it read the message, or had closed when the
+  chain was resumed; `undelivered_reported_at` says when the sender was
+  told). A message over the sender's daily limit is refused and not kept.
   """
 
   use Ecto.Schema
@@ -27,6 +28,7 @@ defmodule Joseph.Messages.Message do
     field :input_seq, :integer
     field :key, :string
     field :no_reply_reported_at, :utc_datetime_usec
+    field :undelivered_reported_at, :utc_datetime_usec
 
     timestamps(type: :utc_datetime_usec)
   end

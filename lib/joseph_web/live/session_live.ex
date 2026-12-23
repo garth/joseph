@@ -740,6 +740,7 @@ defmodule JosephWeb.SessionLive do
   defp attention_heading("stalled"), do: "Running, but gone quiet"
   defp attention_heading("turn_failed"), do: "Stopped on an error"
   defp attention_heading("blocked"), do: "Waiting at a prompt in its terminal"
+  defp attention_heading("peer_no_reply"), do: "No reply from its peer"
   defp attention_heading(_attention), do: "Needs a look"
 
   defp attention_advice("stopped_without_report"),
@@ -762,6 +763,12 @@ defmodule JosephWeb.SessionLive do
       "The task's agent put up a prompt that only someone at its terminal can answer. " <>
         "Joseph has been told. Answer it in the terminal. This note stays until the turn " <>
         "ends, even after the prompt has been answered."
+
+  defp attention_advice("peer_no_reply"),
+    do:
+      "The task sent another task a question and stopped to wait for the reply, which " <>
+        "did not come in time. Joseph has been told. The task does nothing until it gets " <>
+        "a message."
 
   defp attention_advice(_attention), do: nil
 
@@ -823,6 +830,8 @@ defmodule JosephWeb.SessionLive do
   defp event_title(%{type: "message_sent"}), do: "Message to a peer"
   defp event_title(%{type: "peer_linked"}), do: "Linked to a peer"
   defp event_title(%{type: "peer_unlinked"}), do: "Link to a peer ended"
+  defp event_title(%{type: "peer_wait_over"}), do: "No reply from its peer in time"
+  defp event_title(%{type: "peer_link_refused"}), do: "A peer could not be linked"
   defp event_title(%{type: type}), do: type |> String.replace("_", " ") |> String.capitalize()
 
   defp event_detail(%{type: "status_changed"} = event), do: get(event, "reason")
@@ -951,8 +960,13 @@ defmodule JosephWeb.SessionLive do
 
   defp event_detail(%{type: "peer_unlinked"} = event), do: get(event, "reason")
 
+  defp event_detail(%{type: "peer_link_refused"} = event),
+    do: "#{get(event, "peer")}: #{get(event, "reason")}"
+
   defp event_detail(%{type: "chain_paused"} = event),
-    do: "#{get(event, "chain")}: #{get(event, "limit")} (#{get(event, "value")})"
+    do:
+      "#{get(event, "chain")}: #{get(event, "limit")} (#{get(event, "value")}" <>
+        if(get(event, "scope") == "link", do: ", over the whole link)", else: ")")
 
   defp event_detail(%{type: type} = event) when type in ~w(chain_resumed chain_ended),
     do: [get(event, "chain"), get(event, "reason")] |> Enum.reject(&is_nil/1) |> Enum.join(": ")

@@ -44,8 +44,8 @@ defmodule Joseph.Policy do
       such as `4h`. `0` turns one off. `peers_per_task` (4),
       `chain_hops` (12), `chain_messages_per_hour` (60),
       `identical_messages` (3), `chain_wall_time` (4h),
-      `task_messages_per_day` (200), `task_wall_time` (8h) and
-      `peer_reply_wait` (30m).
+      `task_messages_per_day` (200), `task_wall_time` (8h),
+      `peer_reply_wait` (30m) and `chain_join_window` (30m).
     * `links.across_repositories`: whether Joseph may link two tasks on
       different repositories. Off unless it is `true`.
 
@@ -97,7 +97,8 @@ defmodule Joseph.Policy do
     chain_wall_time: {:duration, 4 * 60 * 60},
     task_messages_per_day: {:count, 200},
     task_wall_time: {:duration, 8 * 60 * 60},
-    peer_reply_wait: {:duration, 30 * 60}
+    peer_reply_wait: {:duration, 30 * 60},
+    chain_join_window: {:duration, 30 * 60}
   ]
 
   @doc "The default limits on messages, by name, with times in seconds."

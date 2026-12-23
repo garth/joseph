@@ -341,6 +341,29 @@ defmodule Joseph.Sessions.Server do
     end
   end
 
+  # The reply a worker waited for did not come in time, and Joseph has
+  # been told (`Joseph.Messages.check/1`): the worker is idle with nothing
+  # left to wait for, which needs looking at. The event tells the pages.
+  def handle_call(:peer_wait_over, _from, state) do
+    case state.session do
+      %Session{kind: "worker", status: "idle", attention: "awaiting_peer"} = session ->
+        if Joseph.Messages.awaiting_reply?(session.id) do
+          reply(:ok, state)
+        else
+          {_event, state} =
+            transact(state, fn state ->
+              state = set_attention!(state, "peer_no_reply")
+              insert_event!(state, %{type: "peer_wait_over", payload: %{}})
+            end)
+
+          reply(:ok, state)
+        end
+
+      _ ->
+        reply(:ok, state)
+    end
+  end
+
   def handle_call({:set_status, to, meta}, from, state),
     do: handle_call({:set_status, to, meta, nil}, from, state)
 
@@ -2187,7 +2210,9 @@ defmodule Joseph.Sessions.Server do
 
   # A worker whose turn ended just before the server stopped: the check on
   # a stop without a report was lost with the process, so it is made
-  # again. What the worker wrote last came with the signal and is gone.
+  # again. What the worker wrote last came with the signal and is gone. A
+  # worker that waits for a peer's reply has not stopped, after a restart
+  # as before it.
   defp recover_status(%{session: %Session{status: "idle", kind: "worker"}} = state) do
     last =
       Repo.one(
@@ -2199,7 +2224,9 @@ defmodule Joseph.Sessions.Server do
 
     case last do
       %Event{type: "status_changed", payload: %{"reason" => "turn_ended"}} ->
-        schedule_stop_check(state, nil)
+        if Joseph.Messages.awaiting_reply?(state.session.id),
+          do: set_attention!(state, "awaiting_peer"),
+          else: schedule_stop_check(state, nil)
 
       _ ->
         state

@@ -45,6 +45,8 @@ defmodule Joseph.Application do
       {Registry, keys: :duplicate, name: Joseph.Phone.Registry},
       {Registry, keys: :unique, name: Joseph.Dictation.Registry},
       {Task.Supervisor, name: Joseph.Dictation.TaskSupervisor},
+      # The notices to the senders of messages a closing task never read.
+      {Task.Supervisor, name: Joseph.Messages.TaskSupervisor},
       # The quick guesses at the topics of the user's messages.
       Joseph.Dictation.GPU,
       Joseph.ServerStatus,

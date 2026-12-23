@@ -281,7 +281,7 @@ defmodule Joseph.MessagesTest do
       a = task(joseph, "a", {"repo", "app"})
       count = length(Sessions.list_sessions())
 
-      assert {:error, {:across_repositories, _, _}} =
+      assert {:error, {:peers, {:across_repositories, _, _}}} =
                Tasks.start_task(joseph, %{
                  brief: "b",
                  peers: [a.id],
@@ -289,7 +289,9 @@ defmodule Joseph.MessagesTest do
                  workspace: %{type: "repo", repo: "site"}
                })
 
-      assert {:error, :no_purpose} = Tasks.start_task(joseph, %{brief: "b", peers: [a.id]})
+      assert {:error, {:peers, :no_purpose}} =
+               Tasks.start_task(joseph, %{brief: "b", peers: [a.id]})
+
       assert length(Sessions.list_sessions()) == count
     end
   end
@@ -509,17 +511,23 @@ defmodule Joseph.MessagesTest do
       assert second.chain == first.chain
       assert second.hop == 2
 
-      # A new turn begun by something else starts a new chain.
+      # A new turn begun by something else carries on the link's latest
+      # chain while it is younger than limits.chain_join_window, and
+      # starts a new chain after that.
       _ = take(a)
       {:ok, _} = Sessions.send_input(a.id, %{body: "Next.", sender: "user"})
       assert given(a) == "Next."
-      fresh = turn(a, fn -> send!(a, b, "Another question.") end)
+      joined = turn(a, fn -> send!(a, b, "Another question.") end)
+      assert joined.chain == first.chain
+      assert joined.hop == 3
+      age_chain(first.chain, 31 * 60)
+      fresh = send!(a, b, "And another.")
       assert fresh.chain != first.chain
       assert fresh.hop == 1
 
       third = send!(a, b, "Back to the cache.", %{reply_to: second.message})
       assert third.chain == first.chain
-      assert third.hop == 3
+      assert third.hop == 4
 
       assert {:error, {:unknown_message, "m_999"}} =
                Messages.send_message(a, %{to: b.id, body: "x", reply_to: "m_999"})
@@ -590,14 +598,19 @@ defmodule Joseph.MessagesTest do
       assert %{hop: 1} = send!(a, b, "Something new.")
     end
 
-    test "pauses at the messages an hour and wall time limits", %{a: a, b: b} do
+    test "pauses at the messages an hour and wall time limits",
+         %{joseph: joseph, a: a, b: b} do
       policy("limits:\n  chain_messages_per_hour: 2")
       first = send!(a, b, "1")
       second = send!(a, b, "2", %{reply_to: first.message})
       assert %{limit: "chain_messages_per_hour"} = send!(a, b, "3", %{reply_to: second.message})
 
+      # While the chain is paused, a message that is no reply waits too.
+      assert %{state: "held", held: "chain_paused"} = send!(a, b, "new")
+      assert {:ok, %{cancelled: 2}} = Messages.end_chain(joseph, first.chain, "enough")
+
       policy("limits:\n  chain_wall_time: 1h")
-      fresh = send!(a, b, "new")
+      fresh = send!(a, b, "newer")
       assert fresh.chain != first.chain
 
       Repo.update_all(from(c in Chain, where: c.id == ^chain_id(fresh.chain)),
@@ -635,7 +648,11 @@ defmodule Joseph.MessagesTest do
       assert %{held: "chain_paused", limit: "chain_hops"} =
                send!(a, b, "3", %{reply_to: second.message})
 
-      # a was given nothing from b, so this starts a new chain.
+      # Every message on the link waits while the chain is paused; once
+      # Joseph has ended it, a message that is no reply starts a new chain.
+      assert %{held: "chain_paused"} = send!(a, b, "same")
+      chain = Repo.get(Chain, chain_id(first.chain))
+      assert {:ok, _} = Messages.end_chain(joseph, Chain.ref(chain), "enough")
       fresh = send!(a, b, "same")
       assert fresh.hop == 1
 
@@ -684,4 +701,11 @@ defmodule Joseph.MessagesTest do
   end
 
   defp chain_id("c_" <> id), do: String.to_integer(id)
+
+  # Moves the chain's start `seconds` into the past.
+  defp age_chain(ref, seconds) do
+    Repo.update_all(from(c in Chain, where: c.id == ^chain_id(ref)),
+      set: [started_at: DateTime.add(DateTime.utc_now(), -seconds)]
+    )
+  end
 end

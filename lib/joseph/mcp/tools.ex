@@ -76,7 +76,9 @@ defmodule Joseph.MCP.Tools do
           "Give peers, with peer_purpose, to link the new task to tasks already open so " <>
           "that they can message each other (as link_tasks does), such as a reviewer to " <>
           "the task whose pull request it reviews; the new task's brief then ends with " <>
-          "who its peers are.",
+          "who its peers are. A peer that cannot be linked stops the start, and the " <>
+          "refusal says why; a link refused after the task was made is listed in " <>
+          "peers_refused.",
       inputSchema: %{
         type: "object",
         properties: %{
@@ -204,8 +206,9 @@ defmodule Joseph.MCP.Tools do
           "now waits for a message, turn_failed for a task whose turn ended in an error " <>
           "and that now waits for a message, blocked for a task whose agent was waiting " <>
           "at a prompt in its terminal when last heard from, stalled for a task in a " <>
-          "turn that has gone quiet, or awaiting_peer for a task that waits, idle, for " <>
-          "the reply to a message it sent a peer. For a task on a repository, workspace.lane is " <>
+          "turn that has gone quiet, awaiting_peer for a task that waits, idle, for " <>
+          "the reply to a message it sent a peer, or peer_no_reply for one whose reply " <>
+          "did not come in time and that now waits for a message. For a task on a repository, workspace.lane is " <>
           "branch (a branch of its own, in workspace.branch, and a pull request) or " <>
           "direct (the repository's default branch, with no pull request), and " <>
           "workspace.mode is the repository's git mode. started_at is when the task's " <>
@@ -1198,6 +1201,13 @@ defmodule Joseph.MCP.Tools do
 
     result = %{task: summary, decision: decision, rule: rule}
 
+    # Peers that start_task named and could not link all the same.
+    result =
+      case delegated do
+        %{peers_refused: refused} -> Map.put(result, :peers_refused, refused)
+        _ -> result
+      end
+
     case delegated do
       %{input: %Input{} = input} -> {:ok, Map.put(result, :input, echoed(input))}
       _ -> {:ok, result}
@@ -1661,5 +1671,11 @@ defmodule Joseph.MCP.Tools do
 
   # A refusal already written out for the agent to read.
   defp message(text) when is_binary(text), do: text
+
+  # A peer that start_task names and that cannot be linked: nothing was
+  # made.
+  defp message({:peers, reason}),
+    do: "No task was started: " <> Joseph.MCP.MessageTools.message(reason)
+
   defp message(other), do: Workspaces.explain(other) || inspect(other)
 end

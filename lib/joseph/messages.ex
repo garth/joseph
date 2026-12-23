@@ -33,27 +33,36 @@ defmodule Joseph.Messages do
 
   **Chains.** A message with `reply_to` joins that message's chain at the
   next hop. One without it continues the chain of the latest message from
-  that peer that the sender was given in its current turn, and otherwise
-  starts a chain at hop 1. A chain pauses when a send would break one of
-  its limits (`limits.chain_hops`, `limits.chain_messages_per_hour`,
-  `limits.identical_messages`, `limits.chain_wall_time`), or when the
-  receiver has been refused completion twice in a row for messages in it.
-  The message that tripped it, and every later one, is held, and Joseph
-  gets one `chain_paused` report. `resume_chain/3` delivers the held
-  messages in order and raises the limit that tripped; `end_chain/3`
-  cancels them and refuses further messages in that chain. A sender over
-  `limits.task_messages_per_day` is refused, and Joseph is told once a
+  that peer that the sender was given in its current turn, failing that
+  the link's latest chain while it is younger than
+  `limits.chain_join_window`, and otherwise starts a chain at hop 1. A
+  chain pauses when a send would break one of its limits
+  (`limits.chain_hops`, `limits.chain_messages_per_hour`,
+  `limits.identical_messages`, `limits.chain_wall_time`), counted for the
+  chain and, the hourly count and the identical messages, for the whole
+  link as well, or when the receiver has been refused completion twice in
+  a row for messages on the link. The message that tripped it, and every
+  later one on the link in any chain, is held, and Joseph gets one
+  `chain_paused` report. `resume_chain/3` raises the limit that tripped
+  and delivers the link's held messages in order; `end_chain/3` cancels
+  the chain's own and refuses further messages in it, and the link's other
+  held messages go on. A sender over `limits.task_messages_per_day` is
+  refused, with nothing kept of the message, and Joseph is told once a
   day (`message_limit`).
 
   **Waiting for a reply.** `awaiting_reply?/1` says whether a task has
-  sent a message with `expects_reply` that its peer has not answered in
-  that chain. A turn that ends with no report then leaves the task idle
-  with `attention: awaiting_peer` (`Joseph.Sessions.Server`).
-  `Joseph.Messages.Watch` reports a reply that has not come within
-  `limits.peer_reply_wait` (`peer_no_reply`), a chain paused for an hour
-  (`chain_still_paused`), a task open for longer than
-  `limits.task_wall_time` (`task_long_running`), and ends the links of
-  tasks that have closed.
+  sent a message with `expects_reply` that its peer has not answered, by
+  any later message on the link. A turn that ends with no report then
+  leaves the task idle with `attention: awaiting_peer`
+  (`Joseph.Sessions.Server`). The wait is over when the peer answers,
+  when the task is given an input from someone other than a peer (Joseph
+  telling it to carry on, say), or when `Joseph.Messages.Watch` reports
+  that no reply came within `limits.peer_reply_wait` (`peer_no_reply`),
+  which turns the task's attention to `peer_no_reply`. The watch also
+  reports a chain paused for an hour (`chain_still_paused`), a task open
+  for longer than `limits.task_wall_time` (`task_long_running`), ends the
+  links of tasks that have closed, and hands over messages that were
+  recorded but never became inputs.
   """
 
   import Ecto.Query
@@ -75,6 +84,10 @@ defmodule Joseph.Messages do
   @recent 3
   @paused_reminder 60 * 60
 
+  # How long a message may stay recorded and not handed over, or
+  # undelivered with its sender not told, before the watch sees to it.
+  @stranded_after 60
+
   @server_opening "This message is from the Joseph server, not from the user and not from " <>
                     "Joseph, the agent that gave you your task."
 
@@ -86,6 +99,9 @@ defmodule Joseph.Messages do
 
   # The limits that belong to a chain, in the order they are checked.
   @chain_limits ~w(chain_hops chain_messages_per_hour identical_messages chain_wall_time)a
+
+  # The ones also counted over the whole link, every chain of it together.
+  @link_limits ~w(chain_messages_per_hour identical_messages)a
 
   @doc "The most characters a message's body may have."
   def max_chars, do: @max_chars
@@ -122,31 +138,42 @@ defmodule Joseph.Messages do
   def link(%Session{}, _a_id, _b_id, _purpose, _opts), do: {:error, :not_joseph}
 
   @doc """
-  Checks that the tasks `ids` could be linked, for `purpose`, to a new
-  task in the workspace `spec` describes, before the task is made, so that
-  a start that would be refused makes nothing. Returns `:ok` or the
-  refusal `link/5` would give.
+  Checks that the tasks `ids` could be linked, for `purpose`, to a task
+  before anything is made, so that a start that would be refused makes
+  nothing. `target` is the workspace spec of a new task, or the task
+  (`%Session{}`) a start is joined to, whose links count. Returns `:ok`
+  or the refusal `link/5` would give.
   """
-  def check_peers(caller, ids, workspace, purpose)
+  def check_peers(caller, ids, target, purpose)
 
-  def check_peers(_caller, [], _workspace, _purpose), do: :ok
+  def check_peers(_caller, [], _target, _purpose), do: :ok
 
-  def check_peers(%Session{kind: "coordinator"}, ids, workspace, purpose) when is_list(ids) do
+  def check_peers(%Session{kind: "coordinator"}, ids, target, purpose) when is_list(ids) do
     ids = Enum.uniq(ids)
 
     with {:ok, _purpose} <- purpose(purpose),
          {:ok, policy} <- Preferences.policy() do
       limit = Policy.limit(policy, :peers_per_task)
 
-      if limit > 0 and length(ids) > limit do
-        {:error, {:too_many_peers, "the new task", limit}}
-      else
-        new = %Session{id: nil, kind: "worker", status: "queued", workspace_id: nil}
+      {task, workspace, linked} =
+        case target do
+          %Session{} = task ->
+            {task, workspace(task), Enum.map(open_links(task.id), &Link.peer_id(&1, task.id))}
 
-        Enum.reduce_while(ids, :ok, fn id, :ok ->
+          spec ->
+            new = %Session{id: nil, kind: "worker", status: "queued", workspace_id: nil}
+            {new, workspace(new, spec), []}
+        end
+
+      fresh = Enum.reject(ids, &(to_string(&1) in linked))
+
+      if limit > 0 and length(linked) + length(fresh) > limit do
+        {:error, {:too_many_peers, task.name || task.id || "the new task", limit}}
+      else
+        Enum.reduce_while(fresh, :ok, fn id, :ok ->
           with {:ok, peer} <- linkable(id),
-               {:ok, _rule} <-
-                 allowed_workspaces(workspace(new, workspace), workspace(peer), policy),
+               :ok <- if(peer.id == task.id, do: {:error, :same_task}, else: :ok),
+               {:ok, _rule} <- allowed_workspaces(workspace, workspace(peer), policy),
                :ok <- room(peer, policy) do
             {:cont, :ok}
           else
@@ -564,7 +591,7 @@ defmodule Joseph.Messages do
     key = blank(attrs[:key])
 
     case key && Repo.get_by(Message, from_id: caller.id, key: key) do
-      %Message{} = message -> {:ok, answer(message)}
+      %Message{} = message -> repeat(caller, message)
       nil -> do_send(caller, attrs, key)
     end
   end
@@ -591,6 +618,9 @@ defmodule Joseph.Messages do
           paused(caller, peer, chain, figures)
           {:ok, answer(message, chain)}
 
+        {:ok, {:repeat, message}} ->
+          repeat(caller, message)
+
         {:ok, {:refused, limit, sent}} ->
           report_limit(caller, limit, sent)
           {:error, {:message_limit, limit}}
@@ -598,6 +628,33 @@ defmodule Joseph.Messages do
         {:error, reason} ->
           {:error, reason}
       end
+    end
+  end
+
+  # A send repeated with the key of one already recorded gets that one's
+  # answer. A message that was recorded but never became an input of its
+  # receiver's (the server stopped between the two, or the receiver's
+  # process could not take it) is handed over now, which is what makes a
+  # repeat safe.
+  defp repeat(caller, %Message{state: "queued", input_seq: nil} = message) do
+    case handover(message) do
+      {:ok, link, peer, chain} -> after_send(caller, peer, link, message, chain)
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp repeat(_caller, message), do: {:ok, answer(message)}
+
+  # What a stranded message needs to be handed over: its link, still open,
+  # its receiver and its chain. One whose link has ended is undelivered.
+  defp handover(%Message{} = message) do
+    link = Repo.get!(Link, message.link_id)
+
+    if link.ended_at do
+      message |> Ecto.Changeset.change(state: "undelivered") |> Repo.update!()
+      {:error, :not_a_peer}
+    else
+      {:ok, link, Sessions.get_session(message.to_id), Repo.get!(Chain, message.chain_id)}
     end
   end
 
@@ -630,7 +687,7 @@ defmodule Joseph.Messages do
           {:error, :empty_body}
         else
           case Secrets.mask(text) do
-            {:ok, masked} -> {:ok, Joseph.Attachments.escape(masked)}
+            {:ok, masked} -> {:ok, escape_tags(masked)}
             {:error, reason} -> {:error, {:unmasked, reason}}
           end
         end
@@ -638,6 +695,14 @@ defmodule Joseph.Messages do
   end
 
   defp body(_other), do: {:error, :empty_body}
+
+  @doc """
+  Makes every tag of the server's in `text`, opening or closing, with
+  space before or after its slash or none (`<joseph-reply-to>`,
+  `<joseph-topic>`, `< /joseph-message>`), begin `&lt;`, so that a peer's
+  text can pass for none of them.
+  """
+  def escape_tags(text), do: Regex.replace(~r/<(?=\s*\/?\s*joseph-)/i, text, "&lt;")
 
   defp find_peer(caller, to) when is_binary(to) and to != "" do
     to = String.trim(to)
@@ -691,101 +756,129 @@ defmodule Joseph.Messages do
 
   defp reply_target(_ref, _link), do: {:ok, nil}
 
-  # The check of the link, the chain and the limits, and the record of the
-  # message, in one immediate transaction.
+  # The check of the key, the link, the chain and the limits, and the
+  # record of the message, in one immediate transaction, so that two sends
+  # with one key at once find each other. A send over the daily limit is
+  # refused and leaves nothing behind, its key included, so that a repeat
+  # once there is room again is sent.
   defp record(caller, peer, link, body, reply_to, expects_reply, key, policy) do
     now = DateTime.utc_now()
 
     Repo.transaction(fn ->
+      if existing = key && Repo.get_by(Message, from_id: caller.id, key: key),
+        do: Repo.rollback({:repeat, existing})
+
       unless Repo.one(from l in Link, where: l.id == ^link.id and is_nil(l.ended_at), select: 1),
         do: Repo.rollback(:not_a_peer)
+
+      day_limit = Policy.limit(policy, :task_messages_per_day)
+      sent_today = sent_since(caller.id, DateTime.add(now, -86_400))
+
+      if day_limit > 0 and sent_today >= day_limit,
+        do: Repo.rollback({:refused, day_limit, sent_today})
+
+      chain =
+        case reply_to do
+          %Message{chain_id: id} -> Repo.get!(Chain, id)
+          nil -> continued_chain(caller, peer, link) || latest_chain(link, policy, now)
+        end
+
+      if chain && chain.status == "ended",
+        do: Repo.rollback({:chain_ended, Chain.ref(chain), chain.ended_reason})
+
+      chain = chain || Repo.insert!(%Chain{link_id: link.id, status: "active", started_at: now})
+
+      hop =
+        (Repo.one(from m in Message, where: m.chain_id == ^chain.id, select: max(m.hop)) || 0) +
+          1
 
       attrs = %{
         from_id: caller.id,
         to_id: peer.id,
         link_id: link.id,
+        chain_id: chain.id,
+        hop: hop,
         reply_to: reply_to && reply_to.id,
         body: body,
         expects_reply: expects_reply,
         key: key
       }
 
-      day_limit = Policy.limit(policy, :task_messages_per_day)
-      sent_today = sent_since(caller.id, DateTime.add(now, -86_400))
-
-      chain =
-        case reply_to do
-          %Message{chain_id: id} -> Repo.get!(Chain, id)
-          nil -> continued_chain(caller, peer, link)
-        end
+      held = fn ->
+        Repo.insert!(
+          struct(Message, Map.merge(attrs, %{state: "held", held_reason: "chain_paused"}))
+        )
+      end
 
       cond do
-        day_limit > 0 and sent_today >= day_limit ->
-          Repo.insert!(
-            struct(
-              Message,
-              Map.merge(attrs, %{chain_id: (chain && chain.id) || 0, hop: 0, state: "refused"})
+        # While a chain of the link is paused, every new message on the
+        # link waits for Joseph's decision, whatever chain it is in.
+        paused = paused_chain(link.id) ->
+          {:held, held.(), paused}
+
+        figures = tripped(chain, link, attrs, peer, policy, now) ->
+          message = held.()
+
+          chain =
+            chain
+            |> Ecto.Changeset.change(
+              status: "paused",
+              paused_reason: figures.limit,
+              paused_at: now,
+              pauses: chain.pauses + 1,
+              reminded_at: nil
             )
-          )
+            |> Repo.update!()
 
-          {:refused, day_limit, sent_today}
-
-        chain && chain.status == "ended" ->
-          Repo.rollback({:chain_ended, Chain.ref(chain), chain.ended_reason})
+          {:paused, message, chain, figures}
 
         true ->
-          chain =
-            chain || Repo.insert!(%Chain{link_id: link.id, status: "active", started_at: now})
-
-          hop =
-            (Repo.one(
-               from m in Message,
-                 where: m.chain_id == ^chain.id and m.state != "refused",
-                 select: max(m.hop)
-             ) || 0) + 1
-
-          attrs = Map.merge(attrs, %{chain_id: chain.id, hop: hop})
-
-          cond do
-            chain.status == "paused" ->
-              message =
-                Repo.insert!(
-                  struct(Message, Map.merge(attrs, %{state: "held", held_reason: "chain_paused"}))
-                )
-
-              {:held, message, chain}
-
-            figures = tripped(chain, attrs, peer, policy, now) ->
-              message =
-                Repo.insert!(
-                  struct(Message, Map.merge(attrs, %{state: "held", held_reason: "chain_paused"}))
-                )
-
-              chain =
-                chain
-                |> Ecto.Changeset.change(
-                  status: "paused",
-                  paused_reason: figures.limit,
-                  paused_at: now,
-                  pauses: chain.pauses + 1,
-                  reminded_at: nil
-                )
-                |> Repo.update!()
-
-              {:paused, message, chain, figures}
-
-            true ->
-              message = Repo.insert!(struct(Message, Map.merge(attrs, %{state: "queued"})))
-              {:send, message, chain}
-          end
+          message = Repo.insert!(struct(Message, Map.merge(attrs, %{state: "queued"})))
+          {:send, message, chain}
       end
     end)
+    |> case do
+      {:error, {:repeat, message}} -> {:ok, {:repeat, message}}
+      {:error, {:refused, limit, sent}} -> {:ok, {:refused, limit, sent}}
+      other -> other
+    end
+  end
+
+  # The link's chain that is paused, if one is. Only one can be: while it
+  # is, nothing on the link is checked against a limit.
+  defp paused_chain(link_id) do
+    Repo.one(
+      from c in Chain,
+        where: c.link_id == ^link_id and c.status == "paused",
+        order_by: [desc: c.id],
+        limit: 1
+    )
+  end
+
+  # The link's latest chain that Joseph has not ended, while it is younger
+  # than `limits.chain_join_window`: a message that is no reply carries it
+  # on, so that a new chain is not a way round the limits.
+  defp latest_chain(link, policy, now) do
+    case Policy.limit(policy, :chain_join_window) do
+      0 ->
+        nil
+
+      window ->
+        since = DateTime.add(now, -window)
+
+        Repo.one(
+          from c in Chain,
+            where: c.link_id == ^link.id and c.status != "ended" and c.started_at > ^since,
+            order_by: [desc: c.id],
+            limit: 1
+        )
+    end
   end
 
   defp sent_since(session_id, since) do
     Repo.one(
       from m in Message,
-        where: m.from_id == ^session_id and m.state != "refused" and m.inserted_at > ^since,
+        where: m.from_id == ^session_id and m.inserted_at > ^since,
         select: count()
     )
   end
@@ -863,41 +956,60 @@ defmodule Joseph.Messages do
     end
   end
 
-  # The first limit of the chain that the new message (`attrs`) would
-  # break, with its figures, or nil.
-  defp tripped(chain, attrs, peer, policy, now) do
-    Enum.find_value(@chain_limits, &trips(&1, chain, attrs, policy, now)) ||
-      flooded(chain, peer)
+  # The first limit that the new message (`attrs`) would break, with its
+  # figures, or nil. The counts are kept for the chain and for the whole
+  # link, so that messages spread over several chains still add up.
+  defp tripped(chain, link, attrs, peer, policy, now) do
+    whole = whole_link(link)
+
+    Enum.find_value(@chain_limits, fn name ->
+      trips(name, {:chain, chain}, attrs, policy, now) ||
+        if(name in @link_limits, do: trips(name, whole, attrs, policy, now))
+    end) || flooded(whole, peer)
   end
 
-  defp trips(name, chain, attrs, policy, now) do
-    case in_force(chain, policy, name) do
+  # The link as a scope for the counts: what Joseph has raised each limit
+  # by on any of its chains, and when Joseph last decided one of them.
+  defp whole_link(%Link{} = link) do
+    chains =
+      Repo.all(from c in Chain, where: c.link_id == ^link.id, select: {c.extended, c.decided_at})
+
+    extended =
+      Enum.reduce(chains, %{}, fn {extended, _at}, acc ->
+        Map.merge(acc, extended || %{}, fn _name, a, b -> max(a, b) end)
+      end)
+
+    decided =
+      chains
+      |> Enum.map(&elem(&1, 1))
+      |> Enum.reject(&is_nil/1)
+      |> Enum.max(DateTime, fn -> nil end)
+
+    {:link, link, extended, decided || link.inserted_at}
+  end
+
+  defp trips(name, scope, attrs, policy, now) do
+    case in_force(scope, policy, name) do
       0 ->
         nil
 
       limit ->
         value =
-          case name do
-            :chain_hops ->
+          case {name, scope} do
+            {:chain_hops, _scope} ->
               attrs.hop
 
-            :chain_messages_per_hour ->
+            {:chain_messages_per_hour, scope} ->
               since = DateTime.add(now, -3600)
 
-              Repo.one(
-                from m in Message,
-                  where:
-                    m.chain_id == ^chain.id and m.state != "refused" and m.inserted_at > ^since,
-                  select: count()
-              ) + 1
+              Repo.one(from m in scoped(scope), where: m.inserted_at > ^since, select: count()) +
+                1
 
-            :identical_messages ->
+            {:identical_messages, scope} ->
               earlier =
                 Repo.all(
-                  from m in Message,
-                    where:
-                      m.chain_id == ^chain.id and m.from_id == ^attrs.from_id and
-                        m.state != "refused",
+                  from m in scoped(scope),
+                    where: m.from_id == ^attrs.from_id,
                     order_by: [desc: m.id],
                     limit: ^(limit - 1),
                     select: m.body
@@ -907,7 +1019,7 @@ defmodule Joseph.Messages do
               same = Enum.take_while(earlier, &(words(&1) == words))
               length(same) + 1
 
-            :chain_wall_time ->
+            {:chain_wall_time, {:chain, chain}} ->
               DateTime.diff(now, chain.started_at)
           end
 
@@ -919,6 +1031,7 @@ defmodule Joseph.Messages do
         if over?,
           do: %{
             limit: to_string(name),
+            scope: scope_name(scope),
             value: value,
             in_force: limit,
             loop: name == :identical_messages
@@ -926,11 +1039,18 @@ defmodule Joseph.Messages do
     end
   end
 
-  # A receiver refused completion twice in a row for messages of this
-  # chain, since Joseph last decided it, makes the next one a pause.
-  defp flooded(chain, peer) do
-    since = chain.decided_at || chain.started_at
+  defp scoped({:chain, chain}), do: from(m in Message, where: m.chain_id == ^chain.id)
 
+  defp scoped({:link, link, _extended, _decided}),
+    do: from(m in Message, where: m.link_id == ^link.id)
+
+  defp scope_name({:chain, _chain}), do: "chain"
+  defp scope_name({:link, _link, _extended, _decided}), do: "link"
+
+  # A receiver refused completion twice in a row for messages on this
+  # link, since Joseph last decided one of its chains, makes the next one
+  # a pause: a task told again and again that it has unread input.
+  defp flooded({:link, link, _extended, since}, peer) do
     refusals =
       Repo.all(
         from e in Event,
@@ -942,26 +1062,33 @@ defmodule Joseph.Messages do
           select: e.payload
       )
 
-    in_chain? = fn payload ->
+    on_link? = fn payload ->
       seqs = List.wrap(payload["inputs"])
 
       seqs != [] and
         Repo.exists?(
           from m in Message,
-            where: m.to_id == ^peer.id and m.chain_id == ^chain.id and m.input_seq in ^seqs
+            where: m.to_id == ^peer.id and m.link_id == ^link.id and m.input_seq in ^seqs
         )
     end
 
-    if length(refusals) == 2 and Enum.all?(refusals, in_chain?),
-      do: %{limit: "completion_refused", value: 2, in_force: 2, loop: false}
+    if length(refusals) == 2 and Enum.all?(refusals, on_link?),
+      do: %{limit: "completion_refused", scope: "link", value: 2, in_force: 2, loop: false}
   end
 
-  # A limit as it stands for `chain`: the policy's, with what Joseph added
-  # when it resumed the chain. 0 is off, whatever was added.
-  defp in_force(chain, policy, name) do
+  # A limit as it stands for a chain, or for the link: the policy's, with
+  # what Joseph added when it resumed the chain (for the link, the most it
+  # added to any of its chains). 0 is off, whatever was added.
+  defp in_force(scope, policy, name) do
+    extended =
+      case scope do
+        {:chain, chain} -> chain.extended || %{}
+        {:link, _link, extended, _decided} -> extended
+      end
+
     case Policy.limit(policy, name) do
       0 -> 0
-      limit -> limit + (Map.get(chain.extended || %{}, to_string(name)) || 0)
+      limit -> limit + (Map.get(extended, to_string(name)) || 0)
     end
   end
 
@@ -1065,7 +1192,11 @@ defmodule Joseph.Messages do
   end
 
   defp answer(%Message{} = message) do
-    chain = Repo.get(Chain, message.chain_id)
+    # A held message waits for the chain of its link that is paused, which
+    # need not be its own.
+    chain =
+      (message.state == "held" && paused_chain(message.link_id)) ||
+        Repo.get(Chain, message.chain_id)
 
     state =
       if message.state == "queued" and message.input_seq do
@@ -1092,6 +1223,10 @@ defmodule Joseph.Messages do
     }
     |> put_if(:held, held)
     |> put_if(:limit, held == "chain_paused" && chain && chain.paused_reason)
+    |> put_if(
+      :paused_chain,
+      held == "chain_paused" && chain && chain.id != message.chain_id && Chain.ref(chain)
+    )
   end
 
   defp put_if(map, _key, value) when value in [nil, false], do: map
@@ -1105,6 +1240,7 @@ defmodule Joseph.Messages do
     payload = %{
       chain: Chain.ref(chain),
       limit: figures.limit,
+      scope: figures.scope,
       value: figures.value,
       in_force: figures.in_force,
       loop: figures.loop
@@ -1115,24 +1251,25 @@ defmodule Joseph.Messages do
     report =
       Map.merge(payload, %{
         peer: %{id: peer.id, name: peer.name},
-        held: held_count(chain.id),
-        recent: recent(chain.id)
+        held: held_count(chain.link_id),
+        recent: recent(chain.link_id)
       })
 
     report(caller, "chain_paused", report, "chain_paused:#{chain.id}:#{chain.pauses}")
   end
 
-  defp held_count(chain_id),
+  # The messages held on the link while one of its chains is paused.
+  defp held_count(link_id),
     do:
       Repo.one(
-        from m in Message, where: m.chain_id == ^chain_id and m.state == "held", select: count()
+        from m in Message, where: m.link_id == ^link_id and m.state == "held", select: count()
       )
 
-  # The start of the chain's last messages, which are masked already.
-  defp recent(chain_id) do
+  # The start of the link's last messages, which are masked already.
+  defp recent(link_id) do
     Repo.all(
       from m in Message,
-        where: m.chain_id == ^chain_id and m.state != "refused",
+        where: m.link_id == ^link_id,
         order_by: [desc: m.id],
         limit: @recent
     )
@@ -1149,8 +1286,9 @@ defmodule Joseph.Messages do
   @doc """
   Resumes the paused chain `ref` on behalf of Joseph's session `caller`:
   the limit that tripped is raised by `extend` (in its own unit, minutes
-  for the wall time; by default the policy's figure again), and the held
-  messages are delivered in order. Returns `{:ok, result}` with the
+  for the wall time; by default the policy's figure again), and the
+  messages held on its link, in this chain or behind it in another, are
+  delivered in order. Returns `{:ok, result}` with the
   chain, the limit, how much was added and how many messages went.
   """
   def resume_chain(caller, ref, extend \\ nil)
@@ -1158,17 +1296,13 @@ defmodule Joseph.Messages do
   def resume_chain(%Session{kind: "coordinator"} = caller, ref, extend) do
     with {:ok, id} <- parse_ref(to_string(ref), "c_"),
          {:ok, policy} <- Preferences.policy(),
-         {:ok, chain, held, added} <- resume(caller, id, extend, policy) do
+         {:ok, chain, added} <- resume(caller, id, extend, policy) do
       link = Repo.get!(Link, chain.link_id)
-
-      delivered =
-        Enum.count(held, fn message ->
-          match?({:ok, _input}, deliver(message, chain, link, nil))
-        end)
+      delivered = release(link)
 
       payload = %{
         chain: Chain.ref(chain),
-        limit: chain_reason(held, chain),
+        limit: chain.paused_reason,
         extended_by: added,
         delivered: delivered
       }
@@ -1181,7 +1315,28 @@ defmodule Joseph.Messages do
 
   def resume_chain(%Session{}, _ref, _extend), do: {:error, :not_joseph}
 
-  defp chain_reason(_held, chain), do: chain.paused_reason
+  # Hands over, in the order they were sent, the messages held on `link`
+  # whose chains go on, once none of its chains is paused: those of the
+  # chain Joseph resumed and those that waited behind it in other chains.
+  # Returns how many became inputs. One that cannot yet is left held, for
+  # `check/1` to try again.
+  defp release(%Link{} = link) do
+    if paused_chain(link.id) do
+      0
+    else
+      Repo.all(
+        from m in Message,
+          join: c in Chain,
+          on: c.id == m.chain_id,
+          where: m.link_id == ^link.id and m.state == "held" and c.status == "active",
+          order_by: m.id,
+          select: {m, c}
+      )
+      |> Enum.count(fn {message, chain} ->
+        match?({:ok, _input}, deliver(message, chain, link, nil))
+      end)
+    end
+  end
 
   defp resume(caller, id, extend, policy) do
     Repo.transaction(fn ->
@@ -1210,19 +1365,14 @@ defmodule Joseph.Messages do
             )
             |> Repo.update!()
 
-          held =
-            Repo.all(
-              from m in Message, where: m.chain_id == ^id and m.state == "held", order_by: m.id
-            )
-
-          {chain, held, added}
+          {chain, added}
 
         %Chain{status: status} = chain ->
           Repo.rollback({:chain_not_paused, Chain.ref(chain), status})
       end
     end)
     |> case do
-      {:ok, {chain, held, added}} -> {:ok, chain, held, added}
+      {:ok, {chain, added}} -> {:ok, chain, added}
       error -> error
     end
   end
@@ -1249,7 +1399,8 @@ defmodule Joseph.Messages do
   @doc """
   Ends the chain `ref` on behalf of Joseph's session `caller`, with
   `reason`: its held messages are cancelled, both tasks are told, and
-  later messages in it are refused. The link stays. Returns
+  later messages in it are refused. The link stays, and the messages held
+  on it in other chains are delivered. Returns
   `{:ok, result}`; a chain already ended is left as it is.
   """
   def end_chain(%Session{kind: "coordinator"} = caller, ref, reason) do
@@ -1293,10 +1444,15 @@ defmodule Joseph.Messages do
         {:ok, {chain, held, changed?}} ->
           link = Repo.get!(Link, chain.link_id)
 
+          # Messages of the link's other chains that waited behind this
+          # one go now.
+          released = if changed?, do: release(link), else: 0
+
           payload = %{
             chain: Chain.ref(chain),
             reason: chain.ended_reason,
-            cancelled: length(held)
+            cancelled: length(held),
+            delivered: released
           }
 
           if changed? do
@@ -1337,32 +1493,53 @@ defmodule Joseph.Messages do
   ## Waiting for replies
 
   @doc """
-  Whether `session_id` has sent a message with `expects_reply` that its
-  peer has not answered in that chain, the peer being still open and the
-  chain not ended.
+  Whether `session_id` has sent a message with `expects_reply` that is
+  still waiting for its answer: the peer is open, has sent nothing on the
+  link since, and the chain has not ended; nobody else (Joseph, say) has
+  given the task an input since, which would set it going again; and
+  Joseph has not been told that the reply is late (`peer_no_reply`).
   """
-  def awaiting_reply?(session_id), do: Repo.exists?(awaiting(session_id))
+  def awaiting_reply?(session_id),
+    do: Repo.exists?(from [message: m] in unanswered(), where: m.from_id == ^session_id)
 
-  defp awaiting(session_id) do
+  # The questions sent to a peer that still wait for an answer, with the
+  # message as `:message`, its chain as `:chain` and the peer as `:peer`.
+  defp unanswered do
     closed = Session.closed_statuses()
 
     from m in Message,
       as: :message,
       join: c in Chain,
+      as: :chain,
       on: c.id == m.chain_id,
       join: peer in Session,
+      as: :peer,
       on: peer.id == m.to_id,
       where:
-        m.from_id == ^session_id and m.expects_reply and
-          m.state not in ["refused", "cancelled", "undelivered"] and c.status != "ended" and
+        m.expects_reply and is_nil(m.no_reply_reported_at) and
+          m.state not in ["cancelled", "undelivered"] and c.status != "ended" and
           peer.status not in ^closed,
+      # A reply is any later message from the peer on the link, in this
+      # chain or another.
       where:
         not exists(
           from r in Message,
             where:
-              r.chain_id == parent_as(:message).chain_id and
+              r.link_id == parent_as(:message).link_id and
                 r.from_id == parent_as(:message).to_id and r.id > parent_as(:message).id and
                 r.state in ["queued", "undelivered"],
+            select: 1
+        ),
+      # An input since from anyone but the server and the task's peers.
+      where:
+        not exists(
+          from i in Input,
+            left_join: p in Message,
+            on: p.to_id == i.session_id and p.input_seq == i.seq,
+            where:
+              i.session_id == parent_as(:message).from_id and
+                i.inserted_at > parent_as(:message).inserted_at and i.sender != "server" and
+                is_nil(p.id),
             select: 1
         )
   end
@@ -1409,7 +1586,7 @@ defmodule Joseph.Messages do
   defp count_messages(query) do
     Repo.one(
       from m in query,
-        where: m.state not in ["refused", "cancelled", "undelivered"],
+        where: m.state not in ["cancelled", "undelivered"],
         select: count()
     )
   end
@@ -1463,11 +1640,20 @@ defmodule Joseph.Messages do
                 chain: Chain.ref(m.chain_id),
                 from: m.from_id,
                 to: m.to_id,
-                held: m.held_reason || "open_question"
+                held: m.held_reason || waits_for(m.to_id)
               }
             end
         })
     end
+  end
+
+  # What an input of a task in `waiting_input` waits behind: the task's
+  # own open question, or else a permission request, which is the other
+  # thing that puts a task in that status.
+  defp waits_for(session_id) do
+    if Sessions.open_question(Sessions.get_session(session_id)),
+      do: "open_question",
+      else: "permission_request"
   end
 
   @doc """
@@ -1528,6 +1714,8 @@ defmodule Joseph.Messages do
   """
   def check(now \\ DateTime.utc_now()) do
     end_closed_links()
+    stranded(now)
+    undelivered(now)
 
     case Preferences.policy() do
       {:ok, policy} ->
@@ -1553,27 +1741,10 @@ defmodule Joseph.Messages do
 
         waiting =
           Repo.all(
-            from m in Message,
-              as: :message,
-              join: c in Chain,
-              on: c.id == m.chain_id,
+            from [message: m, chain: c, peer: peer] in unanswered(),
               join: s in Session,
               on: s.id == m.from_id,
-              join: peer in Session,
-              on: peer.id == m.to_id,
-              where:
-                m.expects_reply and is_nil(m.no_reply_reported_at) and m.inserted_at < ^cutoff and
-                  m.state not in ["refused", "cancelled", "undelivered"] and
-                  c.status != "ended" and s.status not in ^closed and peer.status not in ^closed,
-              where:
-                not exists(
-                  from r in Message,
-                    where:
-                      r.chain_id == parent_as(:message).chain_id and
-                        r.from_id == parent_as(:message).to_id and
-                        r.id > parent_as(:message).id and r.state in ["queued", "undelivered"],
-                    select: 1
-                ),
+              where: m.inserted_at < ^cutoff and s.status not in ^closed,
               select: {m, c, s, peer}
           )
 
@@ -1589,6 +1760,8 @@ defmodule Joseph.Messages do
           case report(sender, "peer_no_reply", payload, "peer_no_reply:#{message.id}") do
             :ok ->
               message |> Ecto.Changeset.change(no_reply_reported_at: now) |> Repo.update!()
+              # A sender idle for the reply has nothing to wait for now.
+              Sessions.peer_wait_over(sender.id)
 
             _ ->
               :ok
@@ -1619,7 +1792,7 @@ defmodule Joseph.Messages do
         chain: Chain.ref(chain),
         limit: chain.paused_reason,
         peer: %{id: b.id, name: b.name},
-        held: held_count(chain.id),
+        held: held_count(chain.link_id),
         paused_at: chain.paused_at,
         minutes: div(DateTime.diff(now, chain.paused_at), 60)
       }
@@ -1689,35 +1862,107 @@ defmodule Joseph.Messages do
   end
 
   @doc """
-  Tells the senders of peer messages among `inputs`, which `session`
-  lost when it closed with `status`, that they were not delivered, with
-  a notice from the server. A sender that has closed is left to Joseph,
-  who has the `input_undelivered` report.
+  Marks the peer messages among `inputs`, which `session` lost when it
+  closed, as undelivered. Their senders are told by
+  `report_undelivered/2`.
   """
-  def report_undelivered(%Session{} = session, inputs, status) do
+  def mark_undelivered(%Session{} = session, inputs) do
     seqs = Enum.map(inputs, & &1.seq)
+
+    Repo.update_all(
+      from(m in Message,
+        where: m.to_id == ^session.id and m.input_seq in ^seqs and m.state == "queued"
+      ),
+      set: [state: "undelivered", updated_at: DateTime.utc_now()]
+    )
+
+    :ok
+  end
+
+  @doc """
+  Tells each sender of messages to `receiver_id` that were never
+  delivered, because the receiver closed with `status` (by default the
+  status it has now) before reading them, with one notice from the
+  server, and records that it was told. A sender that has closed is left
+  to Joseph, who has the `input_undelivered` report.
+  """
+  def report_undelivered(receiver_id, status \\ nil) do
+    receiver = Sessions.get_session(receiver_id)
 
     Repo.all(
       from m in Message,
-        where: m.to_id == ^session.id and m.input_seq in ^seqs,
+        where:
+          m.to_id == ^receiver_id and m.state == "undelivered" and not is_nil(m.input_seq) and
+            is_nil(m.undelivered_reported_at),
         order_by: m.id
     )
     |> Enum.group_by(& &1.from_id)
     |> Enum.each(fn {sender_id, messages} ->
       sender = Sessions.get_session(sender_id)
+      refs = Enum.map(messages, &Message.ref/1)
+      ids = Enum.map(messages, & &1.id)
 
-      if sender && not Session.closed?(sender) do
-        refs = Enum.map(messages, &Message.ref/1)
+      told =
+        if sender && not Session.closed?(sender) do
+          notice(
+            sender_id,
+            "undelivered:#{receiver_id}:#{Enum.join(refs, ",")}",
+            @server_opening <>
+              " Your #{count(messages, "message")} #{Enum.join(refs, ", ")} to " <>
+              "#{inspect(receiver.name)} (task #{receiver_id}) were not delivered: that task " <>
+              "#{status || receiver.status} before it read them, and it can no longer be " <>
+              "messaged."
+          )
+        else
+          :ok
+        end
 
-        notice(
-          sender_id,
-          "undelivered:#{session.id}:#{Enum.join(refs, ",")}",
-          @server_opening <>
-            " Your #{count(messages, "message")} #{Enum.join(refs, ", ")} to " <>
-            "#{inspect(session.name)} (task #{session.id}) were not delivered: that task " <>
-            "#{status} before it read them, and it can no longer be messaged."
+      if told == :ok do
+        Repo.update_all(from(m in Message, where: m.id in ^ids),
+          set: [undelivered_reported_at: DateTime.utc_now()]
         )
       end
+    end)
+  end
+
+  # The senders of undelivered messages that no notice has reached yet,
+  # because the server stopped before it went.
+  defp undelivered(now) do
+    cutoff = DateTime.add(now, -@stranded_after)
+
+    Repo.all(
+      from m in Message,
+        where:
+          m.state == "undelivered" and not is_nil(m.input_seq) and
+            is_nil(m.undelivered_reported_at) and m.updated_at < ^cutoff,
+        distinct: true,
+        select: m.to_id
+    )
+    |> Enum.each(&report_undelivered/1)
+  end
+
+  # Messages recorded and never handed over: the server stopped between
+  # the two, or the receiver's process could not take the message then, or
+  # a chain was resumed and the hand-over failed. Each is tried again, as
+  # a repeated send with its key would be.
+  defp stranded(now) do
+    cutoff = DateTime.add(now, -@stranded_after)
+
+    Repo.all(
+      from m in Message,
+        join: c in Chain,
+        on: c.id == m.chain_id,
+        join: l in Link,
+        on: l.id == m.link_id,
+        where:
+          m.updated_at < ^cutoff and c.status == "active" and is_nil(l.ended_at) and
+            ((m.state == "queued" and is_nil(m.input_seq)) or m.state == "held"),
+        order_by: m.id,
+        select: {m, c, l}
+    )
+    |> Enum.each(fn {message, chain, link} ->
+      unless message.state == "held" and paused_chain(link.id),
+        do: deliver(message, chain, link, nil)
     end)
   end
 

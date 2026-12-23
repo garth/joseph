@@ -198,6 +198,20 @@ defmodule Joseph.Workspaces do
   def create(_spec, _opts), do: {:error, :invalid_workspace}
 
   @doc """
+  The workspace that `create/2` would give for `spec` and that exists
+  already, without making anything: the live named workspace of that
+  name, or `nil`. Every other kind of workspace is made new.
+  """
+  def existing(%{type: "named", name: name}) when is_binary(name) do
+    case named_path(name) do
+      {:ok, vault_path, _path} -> live_named(vault_path)
+      _invalid -> nil
+    end
+  end
+
+  def existing(_spec), do: nil
+
+  @doc """
   Turns a scratch area into the named workspace `name`: its directory
   moves into the vault, and the server no longer removes it.
 

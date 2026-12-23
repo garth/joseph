@@ -580,7 +580,7 @@ defmodule Joseph.Attachments do
   (`Joseph.Messages`), so that no input can pass for one.
   """
   def escape(text) when is_binary(text),
-    do: Regex.replace(~r/<(?=\/?\s*joseph-(?:attachments|message))/i, text, "&lt;")
+    do: Regex.replace(~r/<(?=\s*\/?\s*joseph-(?:attachments|message))/i, text, "&lt;")
 
   @doc "The block that lists `attachments`, as the moduledoc shows it."
   def block(attachments) do

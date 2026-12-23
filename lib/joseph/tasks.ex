@@ -98,7 +98,7 @@ defmodule Joseph.Tasks do
          :ok <- check_progress(attrs[:progress]),
          spec = attrs[:workspace] || %{type: policy.default_workspace},
          peers = List.wrap(attrs[:peers]),
-         :ok <- Messages.check_peers(caller, peers, spec, attrs[:peer_purpose]),
+         :ok <- check_peers(caller, peers, peer_target(spec), attrs[:peer_purpose]),
          {:ok, workspace} <-
            Workspaces.create(spec,
              name: attrs[:name],
@@ -109,16 +109,18 @@ defmodule Joseph.Tasks do
 
       case decide(policy, occupant, asked(attrs)) do
         {:join, rule} ->
-          brief = brief <> link_peers(caller, occupant, peers, attrs[:peer_purpose])
-
-          with {:ok, input} <-
+          # The peers are checked again against the task the start joins,
+          # whose own links count.
+          with :ok <- check_peers(caller, peers, occupant, attrs[:peer_purpose]),
+               {lines, refused} = link_peers(caller, occupant, peers, attrs[:peer_purpose]),
+               {:ok, input} <-
                  Sessions.send_input(occupant.id, %{
-                   body: brief,
+                   body: brief <> lines,
                    sender: sender(caller),
                    attachments: attachments
                  }),
                {:ok, result} <- decided(caller, occupant, policy, "joined", rule) do
-            {:ok, Map.put(result, :input, input)}
+            {:ok, result |> Map.put(:input, input) |> refused_peers(refused)}
           end
 
         {:ask, rule} ->
@@ -140,41 +142,76 @@ defmodule Joseph.Tasks do
           }
 
           with {:ok, task} <- create_in(workspace, session_attrs),
-               brief = brief <> link_peers(caller, task, peers, attrs[:peer_purpose]),
+               {lines, refused} = link_peers(caller, task, peers, attrs[:peer_purpose]),
                {:ok, _input} <-
                  Sessions.send_input(task.id, %{
-                   body: brief,
+                   body: brief <> lines,
                    sender: sender(caller),
                    attachments: attachments
                  }) do
             :ok = Dispatcher.dispatch()
-            started_or_queued(caller, Sessions.get_session(task.id), policy, rule)
+
+            with {:ok, result} <-
+                   started_or_queued(caller, Sessions.get_session(task.id), policy, rule),
+                 do: {:ok, refused_peers(result, refused)}
           end
       end
     end
   end
 
+  # What the peers are checked against before anything is made: the task
+  # in the named workspace the start would go to, whose own links count
+  # and which a peer may be linked to already, or else the new task.
+  defp peer_target(spec) do
+    with %Workspace{} = workspace <- Workspaces.existing(spec),
+         %Session{} = occupant <- Workspaces.active_session(workspace) do
+      occupant
+    else
+      _none -> spec
+    end
+  end
+
+  # A refusal of the peers `start_task` named says so, so that Joseph is
+  # told which peer and which rule, and that no task was started.
+  defp check_peers(caller, peers, target, purpose) do
+    case Messages.check_peers(caller, peers, target, purpose) do
+      :ok -> :ok
+      {:error, reason} -> {:error, {:peers, reason}}
+    end
+  end
+
   # Links a task to the peers `start_task` named, which were checked
-  # before the task was made, and gives the lines its brief ends with. A
-  # link refused all the same, by a grant made in between, is left out of
-  # them and written in Joseph's log.
-  defp link_peers(_caller, _task, [], _purpose), do: ""
+  # before the task was made, and gives the lines its brief ends with,
+  # with the peers that were refused all the same (by a link made in
+  # between). Each refusal is written in Joseph's log, and the result of
+  # `start_task` lists them.
+  defp link_peers(_caller, _task, [], _purpose), do: {"", []}
 
   defp link_peers(caller, task, peers, purpose) do
-    links =
-      Enum.flat_map(Enum.uniq(peers), fn peer ->
+    {links, refused} =
+      Enum.reduce(Enum.uniq(peers), {[], []}, fn peer, {links, refused} ->
         case Messages.link(caller, task.id, peer, purpose, brief: task.id) do
           {:ok, link} ->
-            [link]
+            {[link | links], refused}
 
           {:error, reason} ->
-            Logger.info("Task #{task.id} was not linked to #{peer}: #{inspect(reason)}")
-            []
+            why = Joseph.MCP.MessageTools.message(reason)
+
+            Sessions.append_event(caller.id, %{
+              type: "peer_link_refused",
+              sender: "server",
+              payload: %{task_id: task.id, peer: to_string(peer), reason: why}
+            })
+
+            {links, [%{peer: to_string(peer), reason: why} | refused]}
         end
       end)
 
-    Messages.brief_lines(task, links)
+    {Messages.brief_lines(task, Enum.reverse(links)), Enum.reverse(refused)}
   end
+
+  defp refused_peers(result, []), do: result
+  defp refused_peers(result, refused), do: Map.put(result, :peers_refused, refused)
 
   defp check_progress(nil), do: :ok
 
@@ -1222,11 +1259,16 @@ defmodule Joseph.Tasks do
       notify(target, session, "input_undelivered", payload, "undelivered:#{session.id}:#{seqs}")
     end
 
-    # The peers whose messages were among them are told as well. This
-    # often runs in the session's own process, and a peer closing at the
-    # same moment could be calling it, so the notices go from a process of
-    # their own.
-    Task.start(fn -> Joseph.Messages.report_undelivered(session, inputs, reason) end)
+    # The peers whose messages were among them are told as well. Their
+    # messages are marked undelivered here and now. This often runs in the
+    # session's own process, and a peer closing at the same moment could be
+    # calling it, so the notices go from a process of their own; the watch
+    # sends any that a restart lost (`Joseph.Messages.check/1`).
+    Joseph.Messages.mark_undelivered(session, inputs)
+
+    Task.Supervisor.start_child(Joseph.Messages.TaskSupervisor, fn ->
+      Joseph.Messages.report_undelivered(session.id, reason)
+    end)
 
     :ok
   end
