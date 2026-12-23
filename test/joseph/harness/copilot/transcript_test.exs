@@ -42,7 +42,13 @@ defmodule Joseph.Harness.Copilot.TranscriptTest do
              %{kind: "input", text: "Write the date to now.txt, then report."},
              %{kind: "tool_call", tool: "bash", text: "command: date > now.txt\n" <> _},
              %{kind: "tool_result", tool: "bash", text: "\n<shellId: 0 completed" <> _},
-             %{kind: "tool_call", tool: "joseph-complete_task", text: "outcome: Done."},
+             %{
+               kind: "tool_call",
+               tool: "joseph-complete_task",
+               text: "outcome: Done.",
+               # Kept for Joseph.Transcript.present/2, which masks them as data.
+               arguments: %{"outcome" => "Done."}
+             },
              %{
                kind: "tool_result",
                tool: "joseph-complete_task",

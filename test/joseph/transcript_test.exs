@@ -116,6 +116,41 @@ defmodule Joseph.TranscriptTest do
       assert String.valid?(short)
     end
 
+    # Review of PR #172, finding 8: only the text was masked, and a tool's
+    # name, which an MCP server chooses, came through as written.
+    test "masks every string in an entry, a tool's name included" do
+      name = "lookup_ghp_" <> String.duplicate("a1B2c3D4e5", 3) <> "f6G7h8"
+      token = String.replace_prefix(name, "lookup_", "")
+
+      assert [%{tool: tool, kind: "tool_call", n: 1, text: "x"}] =
+               Transcript.present([%{n: 1, kind: "tool_call", tool: name, text: "x"}])
+
+      refute tool =~ token
+    end
+
+    # Review of PR #172, finding 9: arguments were made into lines before
+    # they were masked, so a value known as a secret only by the record it
+    # is in, such as a cookie's or a name/value pair's, came through.
+    test "masks a call's arguments as data before it makes their lines" do
+      arguments = %{
+        "cookies" => [%{"name" => "sid", "value" => "plainword"}],
+        "env" => [%{"name" => "DB_PASS", "value" => "correcthorse"}],
+        "path" => "/tmp/a"
+      }
+
+      lines = Transcript.arguments(arguments)
+
+      assert [%{text: text} = entry] =
+               Transcript.present([%{n: 1, kind: "tool_call", text: lines, arguments: arguments}])
+
+      refute Map.has_key?(entry, :arguments)
+      refute text =~ "plainword"
+      refute text =~ "correcthorse"
+      assert text =~ "DB_PASS"
+      assert text =~ "path: /tmp/a"
+
+    end
+
     test "redacts before it shortens" do
       text = "GH_TOKEN=" <> String.duplicate("s", 5_000)
       assert [%{text: "GH_TOKEN=[redacted]"}] = Transcript.present([%{n: 1, text: text}])
