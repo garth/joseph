@@ -60,6 +60,10 @@ defmodule Joseph.Secrets.Rules do
            "(?:private|secret|signing|access|encryption|master|licen[cs]e)[_.-]?key|" <>
            "secret[_.-]?key[_.-]?base"
 
+  # One group of four of the login code's alphabet, Crockford's base 32
+  # in capitals (`Joseph.Auth`): no I, L, O or U.
+  @code_group "[0-9A-HJKMNP-TV-Z]{4}"
+
   # Short names. `pw` and `pwd` mark a password as a whole word or after
   # a separator (`pwd=`, `db_pw:`, `DB_PWD=`), never inside a word; `PWD`
   # in capitals and alone is the shell's working directory, and no name.
@@ -359,21 +363,51 @@ defmodule Joseph.Secrets.Rules do
         # The token of this server's own login link
         # (`/login/link/<token>`, `Joseph.Auth.create_login_link/1`),
         # which logs a browser in for five minutes: 43 characters of
-        # base64url.
-        regex: "/login/link/(?<t>[A-Za-z0-9_-]{43})(?![A-Za-z0-9_-])",
-        keywords: ["/login/link/"],
+        # base64url. The slashes may be percent-encoded (`%2F`), and a
+        # token cut short by the end of a line goes on at the start of
+        # the next, as a terminal wraps it.
+        regex:
+          "(?:/|%2[Ff])login(?:/|%2[Ff])link(?:/|%2[Ff])" <>
+            "(?<t>[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])" <>
+            "|[A-Za-z0-9_-]{4,42}\\\\*[ \\t]?\\r?\\n[ \\t]*[A-Za-z0-9_-]{1,39})",
+        keywords: ["login"],
         secret: ["t"]
       },
       %{
         id: "joseph-login-code",
         # The short code `joseph login` prints beside the link, which is
-        # the same login: two groups of four from the code's alphabet
-        # (`7K3M-QX9Z`) within four lines after the word "login".
+        # the same login, as it is printed: two groups of four from the
+        # code's alphabet in capitals (`7K3M-QX9Z`), wherever it is. It
+        # needs a digit, and a letter after the dash, so that a ticket's
+        # key (`TEST-1234`) and a range (`2025-2026`) stay.
+        regex: "(?<![0-9A-Za-z-])(?<c>#{@code_group}-#{@code_group})(?![0-9A-Za-z-])",
+        keywords: [],
+        secret: ["c"],
+        require: "\\A(?=[^0-9]*[0-9])[^-]*-.*[A-Z]"
+      },
+      %{
+        id: "joseph-login-code-typed",
+        # The code as a person may type it, which the login page takes
+        # too (`Joseph.Auth.redeem/2`): in any case, and without its dash
+        # when it follows the word "code" on its line (`the login code is
+        # 7k3mqx9z`), on the line of "login", "log in" or "sign in" or on
+        # one of the three lines after it that are not blank (a line of
+        # backslashes left by a break in JSON is blank too). It needs a
+        # digit and a letter, with the dash a letter after it, so that a
+        # range (`2025-2026`), a ticket's key (`TEST-1234`) and a word
+        # (`type-safe`) stay.
         regex:
-          "(?i:\\blogin)[^\\r\\n]{0,160}?(?:\\r?\\n[^\\r\\n]{0,160}?){0,3}?" <>
-            "(?<![0-9A-Za-z-])(?<c>[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4})(?![0-9A-Za-z-])",
-        keywords: ["login"],
-        secret: ["c"]
+          "(?i:\\blog[ -]?in|\\bsign[ -]?in)[^\\r\\n]{0,160}?" <>
+            "(?:(?:\\r?\\n[ \\t\\\\]*){1,12}[^\\r\\n]{0,160}?){0,3}?" <>
+            "(?:(?<![0-9A-Za-z-])(?<c>(?i:#{@code_group}-#{@code_group}))" <>
+            "|(?i:code)[^\\r\\n]{0,24}?(?<![0-9A-Za-z-])(?<d>(?i:#{@code_group}#{@code_group})))" <>
+            "(?![0-9A-Za-z-])",
+        keywords: ["login", "log in", "log-in", "sign in", "sign-in", "signin"],
+        secret: ["c", "d"],
+        require: %{
+          "c" => "\\A(?=[^0-9]*[0-9])[^-]*-.*[A-Za-z]",
+          "d" => "\\A(?=[^0-9]*[0-9])(?=.*[A-Za-z])"
+        }
       },
       %{
         id: "joseph-query-secret",
@@ -559,11 +593,14 @@ defmodule Joseph.Secrets.Rules do
 
   @doc """
   A pattern that matches a whole name whose value is a secret when it is
-  a string that looks like one: a session's (`{"session": "..."}`). An
-  object under such a name is walked as any other.
+  a string that looks like one: a session's (`{"session": "..."}`) or
+  this server's login code's (`{"login_code": "..."}`). An object under
+  such a name is walked as any other.
   """
   def string_name_pattern,
-    do: "\\A(?i:session|sessionid|session_id|sessid|sid|jsessionid|phpsessid)\\z"
+    do:
+      "\\A(?i:session|sessionid|session_id|sessid|sid|jsessionid|phpsessid|" <>
+        "login[_-]?code)\\z"
 
   @doc """
   A pattern that matches a whole name under which every string is a

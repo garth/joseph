@@ -715,6 +715,60 @@ defmodule Joseph.SecretsTest do
 
   # Gaps the security reviews of PR #241 found.
   describe "after the reviews of PR #241" do
+    test "the login code is masked in any wording the login page takes, and a range stays" do
+      for text <- [
+            "7K3M-QX9Z is the login code",
+            "Log in with the code 7K3M-QX9Z",
+            "Your code for Joseph is 7K3M-QX9Z",
+            "type 7K3M-QX9Z on the page",
+            "the login code is 7k3m-qx9z",
+            "the login code is 7K3MQX9Z",
+            "Sign in with code: 7k3mqx9z.",
+            "login\n\n\n\n\n\n7K3M-QX9Z",
+            "login\n\n\n\n\n\n7k3m-qx9z",
+            "login codes: 0A2B-HJ4K and 7K3M-QX9Z",
+            ~s({"code":"7K3M-QX9Z","url":"https://joseph.example/"}),
+            ~s({"login_code":"7K3MQX9Z"}),
+            ~s({"login_code":"7k3m-qx9z"})
+          ],
+          shape <- shapes(text) do
+        masked = mask(shape)
+        refute masked =~ ~r/7K3M-?QX9Z/i, shape
+        refute masked =~ "0A2B-HJ4K", shape
+      end
+
+      # L6: a range of years or ports, a ticket's key, a word and a
+      # commit near "login" stay.
+      for text <- [
+            "Login failed for the 2025-2026 plan",
+            "see the login page\nfor ports\nport range 8000-8999",
+            "login broke in TEST-1234",
+            "the login form is type-safe now",
+            "login fixed in 3f9a2c1d"
+          ] do
+        assert mask(text) == text
+      end
+    end
+
+    test "a login link percent-encoded or wrapped over two lines is masked" do
+      token = token("", 43, ~c"abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ0123456789_-")
+      {head, tail} = String.split_at(token, 30)
+
+      for text <- [
+            "https%3A%2F%2Fjoseph.example%2Flogin%2Flink%2F#{token}",
+            "next=%2flogin%2flink%2f#{token}&x=1",
+            "open https://joseph.example/login/link/#{head}\n#{tail}\nin a browser",
+            "  https://joseph.example/login/link/#{head}\n  #{tail}"
+          ],
+          shape <- shapes(text) do
+        masked = mask(shape)
+        refute masked =~ head, shape
+        refute masked =~ tail, shape
+      end
+
+      assert mask("/login/link/#{token}\nin a browser") == "/login/link/[redacted]\nin a browser"
+    end
+
     test "a Google API key that ends with an underscore goes whole in underscore emphasis" do
       key = "AIza" <> token("SyD", 31) <> "_"
 

@@ -166,14 +166,17 @@ defmodule Joseph.Secrets.Scanner do
   end
 
   # The text the rules read: each of JSON's escaped line breaks and tabs
-  # (`\\n`, `\\r`, `\\t`, after an even number of backslashes) written as a
+  # (`\\n`, `\\r`, `\\t`, after any number of backslashes) written as a
   # space and the character itself, which keeps every byte where it was.
   # So a value ends at an escaped line break as at a real one, and a token
-  # straight after `\\n` starts a word, as the patterns' `\\b` needs.
+  # straight after `\\n` starts a word, as the patterns' `\\b` needs. A
+  # break in JSON written into a JSON string (`\\\\n`) counts too, though
+  # it may be a backslash and an `n`: what follows starts a word either
+  # way, as it does after any backslash.
   defp unescape_breaks(text) do
     if String.contains?(text, ["\\n", "\\r", "\\t"]) do
-      Regex.replace(~r/(?<!\\)((?:\\\\)*)\\([nrt])/, text, fn _all, pairs, char ->
-        pairs <> " " <> break(char)
+      Regex.replace(~r/(?<!\\)(\\+)([nrt])/, text, fn _all, run, char ->
+        binary_part(run, 0, byte_size(run) - 1) <> " " <> break(char)
       end)
     else
       text
