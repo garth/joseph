@@ -122,6 +122,25 @@ defmodule Joseph.Harness.Copilot.TranscriptTest do
   defp event(type, data, at \\ "2026-12-12T10:00:00.000Z"),
     do: Jason.encode!(%{type: type, data: data, id: "x", timestamp: at})
 
+  # Second review of PR #241, N9: arguments given as a JSON string were
+  # kept as text, not as the object that is masked as data.
+  test "arguments given as a JSON string are read as their object",
+       %{home: home, session: session} do
+    write_log(home, [
+      event("tool.execution_start", %{
+        toolCallId: "call_1",
+        toolName: "bash",
+        arguments: Jason.encode!(%{command: "date", description: "Show it"})
+      })
+    ])
+
+    assert {:ok, %{entries: [%{kind: "tool_call", tool: "bash"} = call]}} =
+             Transcript.read(session)
+
+    assert call.arguments == %{"command" => "date", "description" => "Show it"}
+    assert call.text =~ "command: date"
+  end
+
   test "the last reply is found however much the turn wrote after it",
        %{home: home, session: session} do
     write_log(home, [

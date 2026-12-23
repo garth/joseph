@@ -534,15 +534,31 @@ defmodule Joseph.Harness.Copilot.Transcript do
   defp text(nil), do: ""
   defp text(other), do: Jason.encode!(other)
 
-  # A tool's arguments with one to a line.
+  # A tool's arguments with one to a line. Arguments given as a JSON
+  # string are read as the object they hold, as Codex gives them.
   defp input(%{} = input), do: Transcript.arguments(input)
 
   defp input(nil), do: ""
-  defp input(other) when is_binary(other), do: other
+
+  defp input(other) when is_binary(other) do
+    case Jason.decode(other) do
+      {:ok, %{} = arguments} -> input(arguments)
+      _ -> other
+    end
+  end
+
   defp input(other), do: Jason.encode!(other)
 
   # The arguments as an object, which `Joseph.Transcript.present/2` masks
   # as data before it makes their lines.
   defp arguments(%{} = arguments), do: arguments
+
+  defp arguments(text) when is_binary(text) do
+    case Jason.decode(text) do
+      {:ok, %{} = arguments} -> arguments
+      _ -> nil
+    end
+  end
+
   defp arguments(_other), do: nil
 end
