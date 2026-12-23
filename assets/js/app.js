@@ -52,6 +52,7 @@ import {TaskMotion} from "./task_motion"
 import {ReplyLine, followReply} from "./reply"
 import {checkOrigin} from "./origin_check"
 import {installConfirmDialog} from "./confirm_dialog"
+import {installCopyCommand} from "./copy_command"
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 // An old link to one schedule (/schedules#schedule-<id>) opens it in the
@@ -76,6 +77,11 @@ window.addEventListener("phx:page-loading-stop", _info => topbar.hide())
 // browser's confirm() box (confirm_dialog.js).
 const confirmDialog = document.getElementById("confirm-dialog")
 if (confirmDialog) installConfirmDialog(confirmDialog)
+
+// Buttons that copy a command, such as a workspace's "Open in terminal",
+// and the toast that says so (copy_command.js).
+const copyToast = document.getElementById("copy-toast")
+if (copyToast) installCopyCommand(copyToast)
 
 // The quote at the top of a reply goes to the message it answers.
 document.addEventListener("click", followReply)

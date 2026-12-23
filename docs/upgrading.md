@@ -4,6 +4,11 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 21 December 2026: open a workspace in a terminal
+
+- Each row of the workspaces overlay has a terminal button beside the VS Code one, **Open in terminal**. It copies an SSH command that opens a shell in that folder, for you to paste into your own terminal (see [Opening a workspace in a terminal](using.md#opening-a-workspace-in-a-terminal)).
+- The NixOS module sets `JOSEPH_SSH_DESTINATION` from the new option `services.joseph.sshDestination`. Left unset, the option's default is `${cfg.user}@${cfg.host}`, the service's user at `services.joseph.host`. A host that runs the service as the account you log in with, such as `user = "garth"` and `host = "joseph.tail.llia.ms"`, gets `garth@joseph.tail.llia.ms` and needs no change. With the default `joseph` user, the command logs in only if your SSH key is in that account's `authorized_keys`: set `services.joseph.sshDestination`, such as `"garth@joseph"`, to log in as yourself or under another host name.
+
 ## 21 December 2026: permission notifications say only what kind of tool
 
 - The notification for a permission request, on the phone and in the browser, could show a password or a token in full, in a value, a field's name, an MCP tool's name or a Copilot prompt's title. Its text is now the server's own words and nothing from the request: what the tool is for, as "It wants to run a shell command." or "It wants to edit a file.", "It wants to use Joseph's complete_task tool." for one of Joseph's tools, "It wants to use a tool." for any tool the server does not know, an MCP server's tools among them, and "It is waiting at a permission prompt." for Copilot. The title still names the task. The command, the file and the rest are on the request's card, as before.

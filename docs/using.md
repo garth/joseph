@@ -454,3 +454,13 @@ Known limits:
 It uses about 150 MB when idle and a few hundred with a window open. Without `editor.enable`, the links are not drawn and `/code` and `/vscode` answer 404.
 
 [Running the editor](setup.md#running-the-editor) says how it is run, how it is kept private and what that does not cover.
+
+### Opening a workspace in a terminal
+
+Each row of the workspaces overlay also has a terminal button, **Open in terminal**, beside the pencil when there is one. It does not need the editor. It copies a command to the clipboard and says so in a toast. Paste the command into a terminal on your own computer, such as Ghostty, and it logs in to the server over SSH with your own key and opens a shell in that folder:
+
+```sh
+ssh -t garth@joseph.example 'cd /var/lib/joseph/workspaces/web/worktrees/fix-login && exec "$SHELL" -l'
+```
+
+A folder name with spaces or quotes in it is quoted so that the command works as it is. The command needs SSH access to the server as the account it names, which is the service's user at `services.joseph.host` unless `services.joseph.sshDestination` says otherwise (see [configuration.md](configuration.md#nixos-module-options)). It is a command to copy and not a link because a link cannot open a terminal in a folder: macOS gives an `ssh://` link to Terminal.app, which logs in and ignores the folder, Ghostty does not take one, and Linux desktops have no handler for one by default.

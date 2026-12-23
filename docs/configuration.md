@@ -45,6 +45,7 @@ The options of `services.joseph`. [Install on NixOS](setup.md#install-on-nixos) 
 | `opencode.permissions` | `auto` | How OpenCode workers run: `auto` (OpenCode's `--auto`, which allows whatever OpenCode's own rules do not refuse; no sandbox) or `ask` (OpenCode's own rules, with each question sent to the web app as a permission request). |
 | `opencode.blockForcePush` | `true` | Refuse OpenCode workers a force push in either mode, with the same checks as `copilot.blockForcePush` except Copilot's `--deny-tool` rules. |
 | `dictation.enable` | `false` | Speech to text in the message box. It and the other `dictation` options are in [Dictation](dictation.md#turning-it-on). |
+| `sshDestination` | `null` | Where the command copied by a workspace's **Open in terminal** button logs in over SSH, as `user@host`. Unset, it is `user` at `host`. See [Opening a workspace in a terminal](using.md#opening-a-workspace-in-a-terminal). |
 | `editor.enable` | `false` | VS Code in the browser for the workspaces, as `joseph-editor.service`. See [The editor](setup.md#running-the-editor). |
 | `editor.package` | `pkgs.openvscode-server` | The openvscode-server package, from the host's nixpkgs. |
 | `editor.dataDir` | `/var/lib/joseph/editor` | Where the editor keeps its settings and the extensions you install. |
@@ -83,6 +84,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_EDITOR_RESTART_FILE` | A file the server writes when a device is logged out, for whatever runs the editor to watch and restart it. The editor stays shut from the logout until it has restarted. |
 | `JOSEPH_EDITOR_RUN_FILE` | A file whose contents differ for each run of the editor, written by whatever starts it, by which the server knows the editor has restarted. Unset, it goes by the socket file, which proves less. |
 | `JOSEPH_EDITOR_HOLD_FILE` | Where the server keeps the fact that the editor is shut, so that a restart of the server does not open it. Unset, `editor-hold` in the runtime location. |
+| `JOSEPH_SSH_DESTINATION` | Where the command copied by a workspace's **Open in terminal** button logs in over SSH, as `user@host` or a host alone. The NixOS module sets it from `sshDestination`. Unset, the command names the app's host (`PHX_HOST`, or the host of `JOSEPH_URL`) and SSH logs in as the user's own name. |
 | `JOSEPH_FILES_DIR` | Where each task's files area is made. Agents see their own folder under the same name. |
 | `JOSEPH_FILES_URL` | Not one you set: the server gives each agent the address of its own files area under this name, made from `JOSEPH_URL` (or `PHX_HOST` and `PORT`). Behind a proxy, a wrong `JOSEPH_URL` gives agents addresses that browsers cannot open. |
 | `JOSEPH_UPLOADS_DIR` | Where the files attached to messages are kept. It must be outside the workspaces, the scratch areas and every repository, or the server refuses to store an attachment. |

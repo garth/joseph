@@ -53,5 +53,9 @@
     <%!-- Asks before a button with data-confirm acts (confirm_dialog.js).
     Out here, LiveView never redraws it. --%>
     <.confirm_dialog />
+    <%!-- Says what a button with data-copy-command copied
+    (copy_command.js). --%>
+    <div id="copy-toast" role="status" aria-live="polite" class="copy-toast glass glass-thick">
+    </div>
   </body>
 </html>
