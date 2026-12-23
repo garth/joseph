@@ -177,6 +177,13 @@ defmodule Joseph.Secrets.Rules do
   # The names of long options that take a secret.
   @option_words "pass(?:word|wd|phrase)|secret|token|api[_-]?key|apikey|credentials?|cookie"
 
+  # An option that turns a secret off or asks for one, and so takes no
+  # value: `--no-password`, `--skip-password`, `--without-password`,
+  # `--disable-password`, `--ignore-password`, `--ask-password`,
+  # `--prompt-password`, with the word at the start of the option or
+  # after a `-` or `_` (`--mysql-skip-password`).
+  @option_off "(?!(?i:(?:[a-z0-9]+[_-])*(?:no|skip|without|disable|ignore|ask|prompt)[_-]))"
+
   # Short option names, whose value is masked only when it looks like a
   # secret (`--pass 2` is a count).
   @short_option_words "pass|pwd|pw"
@@ -236,9 +243,10 @@ defmodule Joseph.Secrets.Rules do
       %{
         id: "joseph-secret-option",
         # The value follows a space, or, in an argument list written as
-        # JSON (`"--token", "x"`), a quote, a comma and a quote. A
-        # negated option (`--no-token`) takes no value.
-        regex: option("(?i:--(?!no-)[a-z0-9_-]*(?:#{@option_words}))"),
+        # JSON (`"--token", "x"`), a quote, a comma and a quote. An
+        # option that turns the secret off (`--no-token`,
+        # `--skip-password`) takes no value (`@option_off`).
+        regex: option("(?i:--#{@option_off}[a-z0-9_-]*(?:#{@option_words}))"),
         keywords: ["--"],
         secret: ["q", "qt", "s", "w"],
         allow: :empty
@@ -343,17 +351,40 @@ defmodule Joseph.Secrets.Rules do
         require: "\\A(?=[^0-9]*[0-9])(?=[^A-Za-z]*[A-Za-z])"
       },
       %{
+        id: "joseph-login-link",
+        # The token of this server's own login link
+        # (`/login/link/<token>`, `Joseph.Auth.create_login_link/1`),
+        # which logs a browser in for five minutes: 43 characters of
+        # base64url.
+        regex: "/login/link/(?<t>[A-Za-z0-9_-]{43})(?![A-Za-z0-9_-])",
+        keywords: ["/login/link/"],
+        secret: ["t"]
+      },
+      %{
+        id: "joseph-login-code",
+        # The short code `joseph login` prints beside the link, which is
+        # the same login: two groups of four from the code's alphabet
+        # (`7K3M-QX9Z`) within four lines after the word "login".
+        regex:
+          "(?i:\\blogin)[^\\r\\n]{0,160}?(?:\\r?\\n[^\\r\\n]{0,160}?){0,3}?" <>
+            "(?<![0-9A-Za-z-])(?<c>[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4})(?![0-9A-Za-z-])",
+        keywords: ["login"],
+        secret: ["c"]
+      },
+      %{
         id: "joseph-query-secret",
         # A query or path parameter that carries a secret: a signature, a
         # token, a key, a password, a session or a code (`?sig=`,
         # `&X-Amz-Signature=`, `?key=`, `;jsessionid=`), whose value looks
-        # like one (`@query_value`).
+        # like one (`@query_value`). The value does not end with prose's
+        # punctuation, so the closing bracket of a Markdown link or a full
+        # stop after the address stays out of it.
         regex:
           "[?&;#](?i:sig|signature|x-amz-signature|x-amz-credential|x-amz-security-token|" <>
             "x-goog-signature|x-goog-credential|token|access_token|refresh_token|id_token|" <>
             "auth|key|api_key|apikey|api-key|secret|client_secret|password|passwd|pwd|pw|" <>
             "pass|code|session|sessionid|session_id|jsessionid|phpsessid|sid|jwt)" <>
-            "=(?<w>[^&#;\\s\"'<>`\\\\]+)",
+            "=(?<w>[^&#;\\s\"'<>`\\\\]*[^&#;\\s\"'<>`\\\\.,:!?)\\]}*])",
         keywords: ~w(sig= signature= credential= token= auth= key= secret= password= passwd=
                      pwd= pw= pass= code= session= sessionid= session_id= sessid= sid= jwt=),
         secret: ["w"],
@@ -548,10 +579,11 @@ defmodule Joseph.Secrets.Rules do
 
   @doc """
   A pattern that matches a whole argument that is a long option taking a
-  secret (`--token`, `--password`), whose value is the next argument. A
-  negated one (`--no-token`) and one with a single dash (`-token`) are not.
+  secret (`--token`, `--password`), whose value is the next argument. One
+  that turns the secret off (`--no-token`, `--skip-password`) and one with
+  a single dash (`-token`) are not.
   """
-  def option_pattern, do: "\\A--(?!no-)(?i:[a-z0-9_-]*(?:#{@option_words}))\\z"
+  def option_pattern, do: "\\A--#{@option_off}(?i:[a-z0-9_-]*(?:#{@option_words}))\\z"
 
   @doc """
   A pattern that matches a whole argument that is a short option for a

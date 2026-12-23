@@ -14,7 +14,9 @@ defmodule Joseph.Secrets.Json do
       looks like a secret, and not a number, a path or a sentence
       (`{"pass": 2314}`, `{"pwd": "/home/garth"}` stay);
     * in an object whose `name` or `key` is a secret's name, so is the
-      member `value` (`{"name": "DB_PASSWORD", "value": "..."}`);
+      member `value` (`{"name": "DB_PASSWORD", "value": "..."}`), and
+      when it is a short name of a password, the `value` that looks like
+      a secret (`{"name": "DB_PASS", "value": "..."}`);
     * a string under a session's name (`{"session": "..."}`,
       `Joseph.Secrets.Scanner.string_secret_name?/1`) is replaced when it
       looks like a token, and not a UUID or a word;
@@ -79,12 +81,14 @@ defmodule Joseph.Secrets.Json do
   defp pretty?(text), do: Regex.match?(~r/\A\s*[\[{][ \t]*\r?\n[ \t]+\S/, text)
 
   defp walk(%OrderedObject{values: members}, level) do
-    paired? = pairs_secret?(members)
+    paired = paired(members)
 
     {members, changed?} =
       Enum.map_reduce(members, false, fn {name, value}, changed? ->
         masked_name = cached({:scan, name, level}, fn -> Scanner.scan(name, level) end)
         kind = cached({:kind, name}, fn -> kind(name) end)
+        # A record's `value` is what its `name` or `key` names.
+        kind = if kind == :value and paired != nil, do: paired, else: kind
 
         {value, value_changed?} =
           cond do
@@ -94,7 +98,6 @@ defmodule Joseph.Secrets.Json do
             kind == :short and Scanner.secret_value?(value) -> {@marker, true}
             kind == :cookie -> cookies(value, level)
             kind == :session and Scanner.token_value?(value) -> {@marker, true}
-            paired? and kind == :value -> {@marker, true}
             true -> walk(value, level)
           end
 
@@ -226,12 +229,28 @@ defmodule Joseph.Secrets.Json do
 
   defp header(_value), do: @marker
 
-  # Whether an object names a secret in its `name` or `key` member.
-  defp pairs_secret?(members) do
-    Enum.any?(members, fn {name, value} ->
-      String.downcase(name) in ["name", "key"] and is_binary(value) and
-        cached({:secret_name, value}, fn -> Scanner.secret_name?(value) end)
-    end)
+  # What an object's `name` or `key` member names: a secret (`:secret`),
+  # a password by a short name (`:short`), or neither (nil).
+  defp paired(members) do
+    kinds =
+      for {name, value} <- members,
+          is_binary(value),
+          String.downcase(name) in ["name", "key"],
+          do: cached({:paired, value}, fn -> paired_kind(value) end)
+
+    cond do
+      :secret in kinds -> :secret
+      :short in kinds -> :short
+      true -> nil
+    end
+  end
+
+  defp paired_kind(name) do
+    cond do
+      Scanner.secret_name?(name) -> :secret
+      Scanner.short_name?(name) -> :short
+      true -> nil
+    end
   end
 
   defp kept?(value) when value in ["", nil, true, false, [], @marker], do: true

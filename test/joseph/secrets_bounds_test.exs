@@ -55,6 +55,27 @@ defmodule Joseph.SecretsBoundsTest do
       refute masked =~ "hunter2"
       assert micros < 2_000_000
     end
+
+    test "a line-wide allowlist runs once a line, however many findings the line holds" do
+      # The generic rule's allowlists that read the whole line ran again
+      # for every candidate on it: k candidates on a line of n bytes cost
+      # k × n. Padding the line now adds only the cost of reading it.
+      :rand.seed(:exsss, {1, 2, 3})
+      alphabet = ~c"abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+      candidates =
+        Enum.map_join(1..2_000, fn _ ->
+          "api_key=" <> for(_ <- 1..20, into: "", do: <<Enum.random(alphabet)>>) <> " "
+        end)
+
+      padded = candidates <> String.duplicate("word ", 180_000)
+
+      {short, {:ok, _}} = :timer.tc(fn -> Scanner.mask(candidates) end)
+      {long, {:ok, masked}} = :timer.tc(fn -> Scanner.mask(padded) end)
+
+      refute masked =~ ~r/api_key=[A-Za-z0-9]{20}/
+      assert long < 2 * short, "#{short} µs without the padding, #{long} µs with it"
+    end
   end
 
   describe "bounds" do
@@ -111,7 +132,12 @@ defmodule Joseph.SecretsBoundsTest do
             "password\uFF1A",
             "\u00A0=\u00A0",
             "--token\", \"",
-            "pass"
+            "pass",
+            "login ",
+            "login\n",
+            "/login/link/",
+            "?sid=a1b2c3d4)",
+            "--skip-password "
           ] do
         text = String.duplicate(unit, div(200_000, byte_size(unit)))
         {micros, result} = :timer.tc(fn -> Scanner.mask(text) end)

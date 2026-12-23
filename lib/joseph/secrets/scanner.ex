@@ -139,13 +139,27 @@ defmodule Joseph.Secrets.Scanner do
 
       indexes ->
         rules = Enum.map(indexes, &elem(set.rules, &1))
-        view = text |> unescape_breaks() |> unemphasise()
+        view = unescape_breaks(text)
         ctx = %{set: set, text: view, newlines: newlines(view, rules)}
 
-        spans = rules |> Enum.flat_map(&findings(&1, ctx)) |> merge()
+        spans =
+          ctx
+          |> views(unemphasise(view))
+          |> Enum.flat_map(fn ctx -> Enum.flat_map(rules, &findings(&1, ctx)) end)
+          |> merge()
+
         replace(text, spans)
     end
   end
+
+  # The views of the text the rules run over: the text as written and,
+  # when it has Markdown's underscores round a word, the text with them
+  # taken out. Both keep every byte where it was, so their findings are
+  # merged as they are. The rules read the text as written too because a
+  # token may itself end with an underscore (a Google API key's last
+  # character can be one), which the second view would cut off.
+  defp views(ctx, view) when view == ctx.text, do: [ctx]
+  defp views(ctx, view), do: [ctx, %{ctx | text: view}]
 
   # The text the rules read: each of JSON's escaped line breaks and tabs
   # (`\\n`, `\\r`, `\\t`, after an even number of backslashes) written as a
@@ -212,10 +226,13 @@ defmodule Joseph.Secrets.Scanner do
 
   ## Gitleaks rules
 
+  # A line-wide allowlist's patterns run once for each line and list,
+  # however many matches the line holds: what they said is kept in `memo`.
   defp findings(%Rule{source: :gitleaks} = rule, ctx) do
-    for match <- run(ctx.text, rule.regex, :all),
-        span <- gitleaks_finding(rule, match, ctx),
-        do: span
+    ctx.text
+    |> run(rule.regex, :all)
+    |> Enum.flat_map_reduce(%{}, &gitleaks_finding(rule, &1, ctx, &2))
+    |> elem(0)
   end
 
   defp findings(%Rule{source: :joseph} = rule, ctx) do
@@ -262,17 +279,26 @@ defmodule Joseph.Secrets.Scanner do
   # newlines at its ends; the secret is the rule's secret group, or the
   # first group that matched something, or the whole match; then the
   # entropy and the allowlists, global first.
-  defp gitleaks_finding(rule, [whole | groups], ctx) do
+  defp gitleaks_finding(rule, [whole | groups], ctx, memo) do
     match = trim_newlines(ctx.text, whole)
     {from, length} = secret_span(rule, match, groups)
     secret = binary_part(ctx.text, from, length)
 
     cond do
-      length == 0 -> []
-      is_number(rule.entropy) and entropy(secret) <= rule.entropy -> []
-      allowed?(ctx.set.global, rule, match, secret, ctx) -> []
-      allowed?(rule.allowlists, rule, match, secret, ctx) -> []
-      true -> [{from, from + length, rule.marker}]
+      length == 0 ->
+        {[], memo}
+
+      is_number(rule.entropy) and entropy(secret) <= rule.entropy ->
+        {[], memo}
+
+      true ->
+        finding = {rule, match, secret, ctx}
+        {global?, memo} = allowed?(ctx.set.global, :global, finding, memo)
+
+        {own?, memo} =
+          if global?, do: {true, memo}, else: allowed?(rule.allowlists, :rule, finding, memo)
+
+        if own?, do: {[], memo}, else: {[{from, from + length, rule.marker}], memo}
     end
   end
 
@@ -327,20 +353,48 @@ defmodule Joseph.Secrets.Scanner do
     end)
   end
 
-  defp allowed?(lists, rule, match, secret, ctx) do
-    Enum.any?(lists, fn list ->
-      regex? =
-        list.regexes != [] and
-          Enum.any?(list.regexes, &matches?(target(list, rule, match, secret, ctx), &1))
+  # Whether one of `lists` allows the finding, and the memo with what a
+  # line-wide list said of the finding's line. `tag` tells the global
+  # lists from the rule's own in the memo.
+  defp allowed?(lists, tag, {_rule, _match, secret, _ctx} = finding, memo) do
+    lists
+    |> Enum.with_index()
+    |> Enum.reduce_while({false, memo}, fn {list, index}, {false, memo} ->
+      {regex?, memo} = regex_allowed?(list, {tag, index}, finding, memo)
 
       stopword? =
         list.stopwords != [] and String.contains?(String.downcase(secret), list.stopwords)
 
-      case list.condition do
-        :or -> regex? or stopword?
-        :and -> (list.regexes == [] or regex?) and (list.stopwords == [] or stopword?)
-      end
+      allowed? =
+        case list.condition do
+          :or -> regex? or stopword?
+          :and -> (list.regexes == [] or regex?) and (list.stopwords == [] or stopword?)
+        end
+
+      if allowed?, do: {:halt, {true, memo}}, else: {:cont, {false, memo}}
     end)
+  end
+
+  defp regex_allowed?(%{regexes: []}, _key, _finding, memo), do: {false, memo}
+
+  defp regex_allowed?(%{target: :line} = list, key, {rule, match, secret, ctx}, memo) do
+    {from, length} = match
+    key = {key, line_start(ctx, from), line_end(ctx, from + length)}
+
+    case memo do
+      %{^key => regex?} ->
+        {regex?, memo}
+
+      _ ->
+        text = target(list, rule, match, secret, ctx)
+        regex? = Enum.any?(list.regexes, &matches?(text, &1))
+        {regex?, Map.put(memo, key, regex?)}
+    end
+  end
+
+  defp regex_allowed?(list, _key, {rule, match, secret, ctx}, memo) do
+    text = target(list, rule, match, secret, ctx)
+    {Enum.any?(list.regexes, &matches?(text, &1)), memo}
   end
 
   defp target(%{target: :secret}, _rule, _match, secret, _ctx), do: secret

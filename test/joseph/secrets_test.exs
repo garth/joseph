@@ -616,6 +616,104 @@ defmodule Joseph.SecretsTest do
     end
   end
 
+  # Gaps the security review after PR #172 found in the rules.
+  describe "after the review of PR #172" do
+    test "a Google API key that ends with an underscore goes whole" do
+      # The last of the key's 35 characters may be `_`. The scanner reads
+      # Markdown's underscores round a word as spaces, which took that
+      # one off and left a key too short for the rule.
+      key = "AIza" <> token("SyB", 31) <> "_"
+      assert byte_size(key) == 39
+
+      for text <- [key, "key #{key} here", "the key is #{key}", "`#{key}`", "(#{key})"],
+          text <- shapes(text) do
+        refute mask(text) =~ String.slice(key, 0, 20), text
+      end
+
+      assert mask("key #{key} here") == "key [redacted] here"
+    end
+
+    test "an option that turns a password off takes no value" do
+      for text <- [
+            "mysql --skip-password inventory",
+            "mysql --no-password inventory",
+            "tool --ask-password inventory",
+            "tool --without-password inventory",
+            "tool --db-skip-password inventory"
+          ],
+          text <- shapes(text) do
+        assert mask(text) =~ "inventory", text
+      end
+
+      assert mask(~s(["mysql", "--skip-password", "inventory"])) =~ "inventory"
+      assert mask("mysql --password x7Qp9zLm db") == "mysql --password [redacted] db"
+
+      assert mask(~s(["mysql", "--password", "x7Qp9zLm"])) ==
+               ~s(["mysql","--password","[redacted]"])
+    end
+
+    test "a query value before a bracket or a full stop is masked, and the punctuation stays" do
+      sid = token("", 24)
+
+      for {text, expected} <- [
+            {"see [link](https://ex.test/a?sid=#{sid})",
+             "see [link](https://ex.test/a?sid=[redacted])"},
+            {"open https://ex.test/a?x=1&sid=#{sid}.",
+             "open https://ex.test/a?x=1&sid=[redacted]."},
+            {"(https://ex.test/?key=#{sid}), then", "(https://ex.test/?key=[redacted]), then"},
+            {"**https://ex.test/?sid=#{sid}**", "**https://ex.test/?sid=[redacted]**"}
+          ] do
+        assert mask(text) == expected
+
+        for shape <- shapes(text), do: refute(mask(shape) =~ sid, shape)
+      end
+
+      assert mask("https://ex.test/?code=abc).") == "https://ex.test/?code=abc)."
+    end
+
+    test "a name/value record under a short password name loses its value" do
+      assert mask(~s({"env": [{"name": "DB_PASS", "value": "x7Qp9zLm"}]})) ==
+               ~s({"env":[{"name":"DB_PASS","value":"[redacted]"}]})
+
+      assert mask(~s([{"key": "pw", "value": "hunter2!"}])) ==
+               ~s([{"key":"pw","value":"[redacted]"}])
+
+      # As under the short name itself, a value that is no secret stays.
+      plain =
+        ~s({"env": [{"name": "DB_PASS", "value": "2314"}, {"name": "PASS", "value": "/home/x"}]})
+
+      assert mask(plain) == plain
+
+      assert mask(~s({"name": "DB_PASSWORD", "value": "2314"})) ==
+               ~s({"name":"DB_PASSWORD","value":"[redacted]"})
+    end
+
+    test "the server's own login link and code are masked" do
+      token = token("", 43, ~c"abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ0123456789_-")
+      url = "https://joseph.example/login/link/" <> token
+
+      cli =
+        "Scan the code with a phone, or open this address in a browser:\n\n  #{url}\n\n" <>
+          "Or type this code on the login page, which is how to log in the installed app:\n\n" <>
+          "  7K3M-QX9Z\n\nThe link and the code are one login. It works once, for five minutes.\n"
+
+      for text <- [url, "log in at #{url}.", cli, "login code: 0A2B-HJ4K"],
+          shape <- shapes(text) do
+        masked = mask(shape)
+        refute masked =~ token, shape
+        refute masked =~ "7K3M-QX9Z", shape
+        refute masked =~ "0A2B-HJ4K", shape
+      end
+
+      assert mask(cli) =~ "/login/link/[redacted]\n"
+      assert mask(cli) =~ "\n  [redacted]\n"
+
+      # A path that only looks like one, and words near "login", stay.
+      assert mask("see /login/link/short and login, user-name") ==
+               "see /login/link/short and login, user-name"
+    end
+  end
+
   defp changed(value) when is_binary(value), do: value <> "."
   defp changed(value) when is_list(value), do: tl(value)
   defp changed(value) when is_tuple(value), do: Tuple.insert_at(value, 0, 0)
