@@ -554,6 +554,27 @@ defmodule Joseph.Harness.ClaudeCodeTest do
       for line <- body, do: refute(tail =~ line)
       assert length(String.split(tail, "\n")) <= 40
     end
+
+    # Second review of PR #241, N7: the pane is 200 columns wide, and a
+    # token longer than that came out as two lines, its second half with
+    # nothing to say it was a secret.
+    test "gives a line the pane wrapped whole, for the masking", context do
+      token = for(_ <- 1..30, into: "", do: Base.encode16(:crypto.strong_rand_bytes(5)))
+      start_showing("$ env\nAPI_TOKEN=#{token}\n$ ", context)
+
+      assert wait_for(fn -> ClaudeCode.screen_tail(context.session) =~ "API_TOKEN" end)
+      assert ClaudeCode.screen_tail(context.session) =~ "API_TOKEN=#{token}"
+      assert {:ok, %{text: text}} = ClaudeCode.screen(context.session)
+      assert text =~ "API_TOKEN=#{token}"
+
+      harnesses = Application.get_env(:joseph, :harnesses)
+      Application.put_env(:joseph, :harnesses, Map.put(harnesses, "real-claude", ClaudeCode))
+      on_exit(fn -> Application.put_env(:joseph, :harnesses, harnesses) end)
+
+      tail = Joseph.Harness.screen_tail(%{context.session | harness: "real-claude"})
+      assert tail =~ "API_TOKEN="
+      refute tail =~ binary_part(token, 240, 60)
+    end
   end
 
   test "says that it takes input in the middle of a turn" do

@@ -178,19 +178,20 @@ defmodule Joseph.Harness.ClaudeCode do
   # has nothing.
   @impl true
   def screen(session) do
-    case Tmux.capture(session) do
-      {:ok, screen} ->
-        text =
-          screen
-          |> String.split("\n")
-          |> Enum.map(&String.trim_trailing/1)
-          |> Enum.join("\n")
-          |> String.trim("\n")
+    # The text is read with wrapped lines whole, for the masking, and the
+    # state from the rows as they show.
+    with {:ok, screen} <- Tmux.capture(session),
+         {:ok, joined} <- Tmux.capture(session, join: true) do
+      text =
+        joined
+        |> String.split("\n")
+        |> Enum.map(&String.trim_trailing/1)
+        |> Enum.join("\n")
+        |> String.trim("\n")
 
-        {:ok, %{text: text, state: Atom.to_string(Screen.state(screen))}}
-
-      {:error, _reason} ->
-        {:error, :gone}
+      {:ok, %{text: text, state: Atom.to_string(Screen.state(screen))}}
+    else
+      {:error, _reason} -> {:error, :gone}
     end
   end
 
@@ -272,7 +273,7 @@ defmodule Joseph.Harness.ClaudeCode do
 
   @impl true
   def screen_tail(session) do
-    case Tmux.capture(session) do
+    case Tmux.capture(session, join: true) do
       {:ok, screen} ->
         screen
         |> String.split("\n")
