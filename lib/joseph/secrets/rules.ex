@@ -155,8 +155,10 @@ defmodule Joseph.Secrets.Rules do
   @empty "(?<e>)(?=\\r?\\n|\\z)"
 
   # A value with no quotes after a bare `=`, as a shell or an address
-  # writes it: up to white space, a quote, `; , & )` or an escape.
-  @word "(?<w>(?:[^\\s\"'`;,&)\\\\#{@hs_chars}]|\\\\(?![nrt\"'`\\\\]))+)"
+  # writes it: up to white space, a quote, `; , )`, an escape or an `&`
+  # that begins the next parameter of a query (`&next=`); an `&` that
+  # does not is part of the value (`password=Tr0ub4dor&3x`).
+  @word "(?<w>(?:[^\\s\"'`;,&)\\\\#{@hs_chars}]|\\\\(?![nrt\"'`\\\\])|&(?![A-Za-z0-9_.\\[\\]-]{0,64}=))+)"
 
   # A marker this scanner wrote, standing alone as the value: left as it
   # is, so that masking twice changes nothing. A value that only begins

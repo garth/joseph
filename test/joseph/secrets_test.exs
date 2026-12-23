@@ -715,6 +715,18 @@ defmodule Joseph.SecretsTest do
 
   # Gaps the security reviews of PR #241 found.
   describe "after the reviews of PR #241" do
+    test "a password with an & in it is masked whole, and a query's next parameter stays" do
+      for text <- ["x --password=Tr0ub4dor&3xKq9Zv", "password=Tr0ub4dor&3xKq9Zv ok"],
+          shape <- shapes(text) do
+        masked = mask(shape)
+        refute masked =~ "3xKq9Zv", shape
+        assert masked =~ "[redacted]", shape
+      end
+
+      assert mask("https://a.example/?password=abc123x&next=y") ==
+               "https://a.example/?password=[redacted]&next=y"
+    end
+
     test "a query value is masked whatever punctuation follows it" do
       for after_value <- ~w(| ” … —then \)—see \)]\(y\) \)[b]\(x\) ） \)\( @x 🙂 \)-next ,then !),
           url = "https://example.com/a?sid=abc123def456#{after_value}",
