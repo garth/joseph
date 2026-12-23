@@ -78,6 +78,17 @@ defmodule Joseph.MCP.MemoryToolsTest do
     end
   end
 
+  # First review of PR #241, L4: a file written by hand, under older
+  # rules or restored from a backup, was read back raw.
+  test "a memory file with a secret in it is read masked", ctx do
+    File.mkdir_p!(Memory.dir(:joseph))
+    File.write!(Path.join(Memory.dir(:joseph), "deploys.md"), @memory <> "pwd: swordfish\n")
+
+    assert {:ok, text} = memory(ctx.coordinator, %{command: "view", path: "/memories/deploys.md"})
+    assert text =~ "The tests tagged tmux need tmux installed."
+    refute text =~ "swordfish"
+  end
+
   describe "who has it" do
     test "Joseph and a worker on a repository; not a worker elsewhere", ctx do
       assert "memory" in tool_names(ctx.coordinator)
