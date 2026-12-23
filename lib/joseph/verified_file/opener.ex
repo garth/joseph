@@ -289,7 +289,13 @@ defmodule Joseph.VerifiedFile.Opener do
         end
 
       port =
-        Port.open({:spawn_executable, program}, [:binary, :exit_status, :use_stdio, args: args])
+        Port.open({:spawn_executable, program}, [
+          :binary,
+          :exit_status,
+          :use_stdio,
+          args: args,
+          env: Joseph.ServerEnv.port()
+        ])
 
       case Port.info(port, :os_pid) do
         {:os_pid, os_pid} ->

@@ -44,6 +44,10 @@
           inherit nixpkgs;
           pkgs = import nixpkgs { inherit system; };
         };
+        server-env = import ./nix/tests/server-env.nix {
+          inherit nixpkgs;
+          pkgs = import nixpkgs { inherit system; };
+        };
         subscriptions = import ./nix/tests/subscriptions.nix {
           inherit nixpkgs;
           pkgs = import nixpkgs { inherit system; };

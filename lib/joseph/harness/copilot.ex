@@ -1130,11 +1130,20 @@ defmodule Joseph.Harness.Copilot do
   kept, ahead of it, and all of them are written out: the agent's tmux
   server may have been started with another environment, which would
   otherwise supply (or lack) the earlier ones.
+
+  A setting whose variable the operator has made the server's alone
+  (`Joseph.ServerEnv.server_only/0`), such as an `http.extraHeader` that
+  carries the server's credential, is not copied, and the ones after it
+  move up a place; with `GIT_CONFIG_COUNT` itself so made, none is.
   """
   def git_hooks_env(dir, env \\ System.get_env()) do
+    server_only = Joseph.ServerEnv.server_only()
+
     count =
-      case Integer.parse(env["GIT_CONFIG_COUNT"] || "") do
-        {n, ""} when n >= 0 -> n
+      with false <- Joseph.ServerEnv.own?("GIT_CONFIG_COUNT", server_only),
+           {n, ""} when n >= 0 <- Integer.parse(env["GIT_CONFIG_COUNT"] || "") do
+        n
+      else
         _ -> 0
       end
 
@@ -1146,6 +1155,11 @@ defmodule Joseph.Harness.Copilot do
       |> Stream.take(count)
       |> Stream.map(&{&1, env["GIT_CONFIG_KEY_#{&1}"], env["GIT_CONFIG_VALUE_#{&1}"]})
       |> Enum.take_while(fn {_n, key, value} -> is_binary(key) and is_binary(value) end)
+      |> Enum.reject(fn {i, _key, _value} ->
+        Joseph.ServerEnv.own?("GIT_CONFIG_KEY_#{i}", server_only) or
+          Joseph.ServerEnv.own?("GIT_CONFIG_VALUE_#{i}", server_only)
+      end)
+      |> Enum.with_index(fn {_n, key, value}, i -> {i, key, value} end)
 
     n = length(kept)
 

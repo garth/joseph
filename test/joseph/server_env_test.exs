@@ -178,6 +178,50 @@ defmodule Joseph.ServerEnvTest do
       refute Map.has_key?(env, "RELEASE_X.Y")
     end
 
+    # A credential the server's unit has under a name of no namespace of
+    # the server's, such as a library's, is kept from what it starts once
+    # the operator names it.
+    test "removes the names the operator made the server's alone" do
+      put_env(%{
+        "JOSEPH_SERVER_ONLY_ENV" => "SERVICE_API_TOKEN, OTHER_SECRET",
+        "SERVICE_API_TOKEN" => "made-up-token",
+        "OTHER_SECRET" => "made-up-other",
+        "DOCKER_HOST" => "unix:///made/up.sock"
+      })
+
+      env = ServerEnv.child()
+
+      assert {"SERVICE_API_TOKEN", nil} in env
+      assert {"OTHER_SECRET", nil} in env
+      assert {"JOSEPH_SERVER_ONLY_ENV", nil} in env
+      refute List.keymember?(env, "DOCKER_HOST", 0)
+      assert ServerEnv.own?("SERVICE_API_TOKEN")
+      refute ServerEnv.own?("DOCKER_HOST")
+    end
+
+    # A git setting that carries the server's credential, such as an
+    # http.extraHeader, is not copied into a Copilot or OpenCode worker's
+    # git environment once the operator makes its variables the server's.
+    test "the git settings of names the operator made the server's are not passed on" do
+      put_env(%{"JOSEPH_SERVER_ONLY_ENV" => "GIT_CONFIG_KEY_0,GIT_CONFIG_VALUE_0"})
+
+      server = %{
+        "GIT_CONFIG_COUNT" => "2",
+        "GIT_CONFIG_KEY_0" => "http.extraHeader",
+        "GIT_CONFIG_VALUE_0" => "Authorization: Bearer made-up",
+        "GIT_CONFIG_KEY_1" => "user.name",
+        "GIT_CONFIG_VALUE_1" => "Server"
+      }
+
+      assert Joseph.Harness.Copilot.git_hooks_env("/h", server) == %{
+               "GIT_CONFIG_COUNT" => "2",
+               "GIT_CONFIG_KEY_0" => "user.name",
+               "GIT_CONFIG_VALUE_0" => "Server",
+               "GIT_CONFIG_KEY_1" => "core.hooksPath",
+               "GIT_CONFIG_VALUE_1" => "/h"
+             }
+    end
+
     test "port/1 is the same for a port" do
       put_env(%{"SECRET_KEY_BASE" => "made-up"})
 
@@ -246,6 +290,44 @@ defmodule Joseph.ServerEnvTest do
       {rm, _} = :binary.match(script, "rm -f")
       {last_unset, _} = script |> :binary.matches("unset ") |> List.last()
       assert strip < rm and last_unset < rm
+    end
+
+    test "it unsets the names the operator made the server's alone", %{dir: dir} do
+      put_env(%{"JOSEPH_SERVER_ONLY_ENV" => "SERVICE_API_TOKEN"})
+      [sh, path] = Tmux.launcher(dir, ["env", "-0"], @agent)
+
+      assert {output, 0} =
+               System.cmd("env", [
+                 "-i",
+                 "PATH=#{System.get_env("PATH")}",
+                 "SERVICE_API_TOKEN=made-up-token",
+                 "DOCKER_HOST=unix:///made/up.sock",
+                 sh,
+                 path
+               ])
+
+      env = parse(output)
+      refute Map.has_key?(env, "SERVICE_API_TOKEN")
+      assert env["DOCKER_HOST"] == "unix:///made/up.sock"
+    end
+
+    # The token would stay on disk for the agent's life: the launcher
+    # runs nothing when it cannot remove itself.
+    test "it runs nothing when it cannot remove itself", %{dir: dir} do
+      runtime = Path.join(dir, "runtime")
+      File.mkdir_p!(runtime)
+      marker = Path.join(dir, "ran")
+      [sh, path] = Tmux.launcher(runtime, ["touch", marker], @agent)
+      File.chmod!(runtime, 0o500)
+      on_exit(fn -> File.chmod(runtime, 0o700) end)
+
+      assert {_, status} =
+               System.cmd("env", ["-i", "PATH=#{System.get_env("PATH")}", sh, path],
+                 stderr_to_stdout: true
+               )
+
+      assert status != 0
+      refute File.exists?(marker)
     end
 
     test "it removes itself when it runs", %{dir: dir} do
@@ -352,6 +434,41 @@ defmodule Joseph.ServerEnvTest do
       names = global_names(socket)
       for {name, _} <- @server, do: refute(name in names, name)
       for {name, _} <- @task, do: assert(name in names, name)
+    end
+
+    # What a scrub cannot reach, found so that the boot can say so: the
+    # tmux server's process and an agent from before keep the variables.
+    test "holders/1 names the processes that still hold them, and no clean agent",
+         %{socket: socket, session: session, cwd: cwd, dir: dir} do
+      tmux_holding(socket, Map.merge(@server, @task))
+      assert {:ok, _} = Tmux.scrub()
+
+      out = Path.join(dir, "started")
+      script = ~s(touch "$1"; exec sleep 600)
+      argv = Tmux.launcher(dir, ["sh", "-c", script, "sh", out], @agent)
+      :ok = Tmux.start(session, argv, cwd)
+      assert wait_for(fn -> File.exists?(out) end)
+
+      assert {:ok, holders} = Tmux.holders()
+      by_session = Map.new(holders, &{&1.session, &1})
+
+      assert %{names: server_names} = by_session[nil]
+      assert %{names: holder_names} = by_session["holder"]
+      refute Map.has_key?(by_session, Tmux.name(session))
+
+      for names <- [server_names, holder_names],
+          {name, _} <- @server,
+          name != "JOSEPH_MCP_SOCKET" do
+        assert name in names, name
+      end
+
+      for names <- [server_names, holder_names], {name, _} <- @task do
+        refute name in names, name
+      end
+    end
+
+    test "holders/1 finds nothing when tmux is not running" do
+      assert {:ok, []} = Tmux.holders()
     end
 
     test "an agent started in a tmux server that keeps them does not get them",
@@ -522,6 +639,19 @@ defmodule Joseph.ServerEnvTest do
       # path, which agents are meant to share.
       assert module =~ "export SECRET_KEY_BASE RELEASE_COOKIE"
       assert [] == Enum.reject(exported(module) -- ["PATH"], &ServerEnv.own?/1)
+    end
+
+    # The editor's unit is given the operator's variables less these.
+    test "the NixOS module's list of the server's own names matches this module's" do
+      module = File.read!("nix/module.nix")
+
+      list = fn name ->
+        [_, body] = Regex.run(~r/^  #{name} = \[\n(.*?)\n  \];/ms, module)
+        for [_, item] <- Regex.scan(~r/"([^"]+)"/, body), do: item
+      end
+
+      assert list.("serverOwnPrefixes") == ServerEnv.prefixes()
+      assert list.("serverOwnNames") == ServerEnv.secrets() ++ ServerEnv.settings()
     end
 
     test "every variable the release's scripts export is the server's own" do

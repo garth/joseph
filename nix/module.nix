@@ -25,6 +25,30 @@ let
     types
     ;
 
+  # The variables of the server's own that an operator could put in
+  # `environment`: Joseph.ServerEnv's prefixes, its secrets and settings
+  # with plain names (test/joseph/server_env_test.exs checks they match),
+  # and the operator's serverOnlyEnvironment. The editor's terminal is
+  # not given them.
+  serverOwnPrefixes = [
+    "JOSEPH_"
+    "PHX_"
+    "RELEASE_"
+  ];
+  serverOwnNames = [
+    "SECRET_KEY_BASE"
+    "RELEASE_COOKIE"
+    "DATABASE_PATH"
+    "PORT"
+    "POOL_SIZE"
+    "DNS_CLUSTER_QUERY"
+  ];
+  serverOwn =
+    name:
+    lib.any (prefix: lib.hasPrefix prefix name) serverOwnPrefixes
+    || lib.elem name serverOwnNames
+    || lib.elem name cfg.serverOnlyEnvironment;
+
   # The editor's Unix socket: in a runtime folder of joseph-editor.service
   # that only the server's user can enter.
   editorSocket = "/run/joseph-editor/editor.sock";
@@ -222,7 +246,7 @@ let
     umask 077
 
     # Made once and kept: the key that signs sessions and agents' tokens,
-    # and the cookie the release wants.
+    # and the cookie the release wants when distribution is on.
     secret() {
       if [ ! -s "$STATE_DIRECTORY/$1" ]; then
         head -c 48 /dev/urandom | base64 | tr -d '\n' > "$STATE_DIRECTORY/$1"
@@ -236,7 +260,15 @@ let
       else
         ''SECRET_KEY_BASE="$(cat ${lib.escapeShellArg cfg.secretKeyBaseFile})"''
     }
-    RELEASE_COOKIE="$(secret release_cookie)"
+    ${
+      # The release's start script puts the cookie on the command line of
+      # the Erlang runtime, where any process on the host can read it. With
+      # distribution off nothing checks it, so it is no secret then.
+      if (config.systemd.services.joseph.environment.RELEASE_DISTRIBUTION or null) == "none" then
+        ''RELEASE_COOKIE=none''
+      else
+        ''RELEASE_COOKIE="$(secret release_cookie)"''
+    }
     export SECRET_KEY_BASE RELEASE_COOKIE
 
     # The MQTT broker's password, which systemd hands over as a credential
@@ -1092,6 +1124,24 @@ in
       };
     };
 
+    serverOnlyEnvironment = mkOption {
+      type = types.listOf (types.strMatching "[A-Za-z_][A-Za-z0-9_]*");
+      default = [ ];
+      example = [ "SERVICE_API_TOKEN" ];
+      description = ''
+        Names of further variables in the server's environment that are
+        the server's alone: no agent, tmux server, editor terminal or
+        other program the server starts gets them, as with the names that
+        begin `JOSEPH_`, `PHX_` or `RELEASE_`. For a credential the server
+        or a library it uses reads under a name of its own. The values
+        come from `environment` or, for a secret that must stay out of the
+        Nix store, from an `EnvironmentFile` on the unit
+        (`systemd.services.joseph.serviceConfig.EnvironmentFile`). Sets
+        `JOSEPH_SERVER_ONLY_ENV`. Agents started before the name was
+        added keep what they had.
+      '';
+    };
+
     environment = mkOption {
       type = types.attrsOf types.str;
       default = { };
@@ -1100,9 +1150,10 @@ in
         Further environment variables for the server and its agents.
         Agents get them all except those whose names are the server's
         own, which begin `JOSEPH_`, `PHX_` or `RELEASE_` (the settings
-        below among them), so give a variable meant for tasks, such as
-        `DOCKER_HOST` or a toolchain's, another name
-        (`Joseph.ServerEnv`; docs/configuration.md).
+        below among them) or are listed in `serverOnlyEnvironment`, so
+        give a variable meant for tasks, such as `DOCKER_HOST` or a
+        toolchain's, another name (`Joseph.ServerEnv`;
+        docs/configuration.md). The editor's terminal gets the same.
         These have no option of their own: `JOSEPH_DEFAULT_TIME_ZONE`,
         the IANA zone a schedule is made in when no browser has reported
         one; `JOSEPH_IDLE_WINDOW`, the seconds a page of the app counts as
@@ -1250,7 +1301,10 @@ in
           // lib.optionalAttrs (cfg.claude.autoCompactWindow != null) {
             CLAUDE_CODE_AUTO_COMPACT_WINDOW = toString cfg.claude.autoCompactWindow;
           }
-          // cfg.environment;
+          // cfg.environment
+          // lib.optionalAttrs (cfg.serverOnlyEnvironment != [ ]) {
+            JOSEPH_SERVER_ONLY_ENV = lib.concatStringsSep "," cfg.serverOnlyEnvironment;
+          };
 
           serviceConfig = {
             ExecStart = start;
@@ -1381,8 +1435,9 @@ in
           ]
           ++ cfg.extraPackages;
 
-          # The editor's terminal gets what a task's shell gets.
-          environment = cfg.environment;
+          # The editor's terminal gets what a task's shell gets: the
+          # operator's variables, less the server's own.
+          environment = lib.filterAttrs (name: _value: !serverOwn name) cfg.environment;
 
           script = ''
             export PATH="$PATH:$HOME/.nix-profile/bin:/etc/profiles/per-user/$USER/bin:/run/wrappers/bin:/run/current-system/sw/bin"

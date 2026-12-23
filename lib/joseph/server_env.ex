@@ -38,6 +38,12 @@ defmodule Joseph.ServerEnv do
   way that is hard to trace. The names here are the ones the server
   knows, because it reads them.
 
+  A variable that something in the server reads under another name,
+  such as a library's credential, and that no task is to have, is the
+  operator's to name: `JOSEPH_SERVER_ONLY_ENV` lists such names
+  (`server_only/0`), and each is then the server's own like the rest.
+  The NixOS module sets it from `services.joseph.serverOnlyEnvironment`.
+
   ## Where
 
     * `forget_secrets/0`, at boot, deletes the secrets from the server's
@@ -106,8 +112,14 @@ defmodule Joseph.ServerEnv do
 
   @names @secrets ++ @settings ++ @runtime ++ @unit
 
+  # Where the operator lists further names of the server's own.
+  @server_only "JOSEPH_SERVER_ONLY_ENV"
+
   @doc "The variables that hold a secret of the server's."
   def secrets, do: @secrets
+
+  @doc "The server's settings with plain names, which begin with none of `prefixes/0`."
+  def settings, do: @settings
 
   @doc "The beginnings of the names that are the server's own."
   def prefixes, do: @prefixes
@@ -115,9 +127,27 @@ defmodule Joseph.ServerEnv do
   @doc "The names that are the server's own whatever they begin with, the secrets included."
   def names, do: @names
 
+  @doc """
+  The further names the operator has said are the server's alone, in
+  `JOSEPH_SERVER_ONLY_ENV`, a list separated by commas or spaces
+  (`services.joseph.serverOnlyEnvironment` in the NixOS module fills it).
+  They are for a credential or setting that something in the server
+  reads under a name of its own, such as a library's, and that no task
+  is to have.
+  """
+  def server_only do
+    case System.get_env(@server_only) do
+      nil -> []
+      list -> String.split(list, [",", " ", "\t", "\n"], trim: true)
+    end
+  end
+
   @doc "Whether the variable `name` is the server's own, and so kept from what it starts."
-  def own?(name) when is_binary(name) do
-    name in @names or String.starts_with?(name, @prefixes)
+  def own?(name) when is_binary(name), do: own?(name, server_only())
+
+  @doc "`own?/1` with the operator's names (`server_only/0`) given, for a check of many names."
+  def own?(name, server_only) when is_binary(name) do
+    name in @names or String.starts_with?(name, @prefixes) or name in server_only
   end
 
   @doc """
@@ -137,9 +167,13 @@ defmodule Joseph.ServerEnv do
   """
   def child(env \\ []) do
     given = MapSet.new(env, fn {name, _value} -> to_string(name) end)
+    server_only = server_only()
 
     removed =
-      for {name, _value} <- System.get_env(), own?(name), name not in given, do: {name, nil}
+      for {name, _value} <- System.get_env(),
+          own?(name, server_only),
+          name not in given,
+          do: {name, nil}
 
     removed ++ Enum.to_list(env)
   end
@@ -191,8 +225,10 @@ defmodule Joseph.ServerEnv do
       "for joseph_line in $joseph_own; do unset \"$joseph_line\"; done\n",
       "unset joseph_own joseph_line\n",
       "unset ",
-      Enum.join(@names, " "),
+      Enum.join(@names ++ Enum.filter(server_only(), &identifier?/1), " "),
       "\n"
     ]
   end
+
+  defp identifier?(name), do: name =~ ~r/\A[A-Za-z_][A-Za-z0-9_]*\z/
 end

@@ -8,6 +8,8 @@ defmodule Joseph.Harness.Tmux do
   (the tmux binary) and `:socket` (the tmux server's socket name).
   """
 
+  require Logger
+
   alias Joseph.Sessions.Session
 
   # Long enough for an agent's terminal UI to finish taking in a paste
@@ -33,12 +35,53 @@ defmodule Joseph.Harness.Tmux do
 
     case tmux(args) do
       {:ok, _} ->
-        :ok
+        with [_sh, path] <- argv, @launcher <- Path.basename(path) do
+          launched(session, path)
+        else
+          _ -> :ok
+        end
 
       error ->
         # A launcher that never ran still holds the environment.
         with [_sh, path] <- argv, @launcher <- Path.basename(path), do: File.rm(path)
         error
+    end
+  end
+
+  # How long a launcher has to remove itself once tmux has started it.
+  @launch_wait_ms 10_000
+  @launch_poll_ms 10
+
+  # The launcher removes itself as it starts. One still there after
+  # `@launch_wait_ms` never ran, or could not remove itself and ran
+  # nothing (`launcher/3`), and it holds the session's token: the
+  # session is ended and the file removed, and the start has failed.
+  defp launched(session, path) do
+    if within?(fn -> not File.exists?(path) end, @launch_wait_ms, @launch_poll_ms) do
+      :ok
+    else
+      kill_session(session, 2)
+      File.rm(path)
+
+      Logger.error(
+        "The launcher of #{name(session)} did not remove itself, so the agent was not started"
+      )
+
+      {:error, :launcher_left}
+    end
+  end
+
+  defp within?(done?, wait, poll) do
+    cond do
+      done?.() ->
+        true
+
+      wait <= 0 ->
+        false
+
+      true ->
+        Process.sleep(poll)
+        within?(done?, wait - poll, poll)
     end
   end
 
@@ -58,8 +101,9 @@ defmodule Joseph.Harness.Tmux do
   (`Joseph.PrivateFile`). The script removes itself once the server's
   variables are gone, so that the `rm` it runs does not get them either
   (the shell goes on reading the file it has open), and the token is not
-  left on disk for the agent's life or after it; `remove_launcher/1`
-  removes one that never ran.
+  left on disk for the agent's life or after it. If it cannot remove
+  itself it says so and runs nothing, and `start/3`, which waits for it
+  to go, then fails; `remove_launcher/1` removes one that never ran.
   """
   def launcher(runtime_dir, argv, env) do
     path = Path.join(runtime_dir, @launcher)
@@ -72,7 +116,8 @@ defmodule Joseph.Harness.Tmux do
 
     Joseph.PrivateFile.write!(path, [
       Joseph.ServerEnv.strip_script(),
-      ~s(rm -f -- "$0"\n),
+      ~s(rm -f -- "$0" && ! [ -e "$0" ] || ),
+      ~s({ echo "joseph: the launcher could not remove itself" >&2; exit 70; }\n),
       exports,
       "exec ",
       Enum.map_join(argv, " ", &shell_quote/1),
@@ -127,17 +172,76 @@ defmodule Joseph.Harness.Tmux do
     end
   end
 
+  # What an agent is given by name, which a clean agent has.
+  @agent_names ~w(JOSEPH_MCP_SOCKET JOSEPH_MCP_TOKEN JOSEPH_FILES_DIR JOSEPH_FILES_URL)
+
+  @doc """
+  The processes of the server's tmux that still hold variables of the
+  server's own in their environment, which `scrub/1` cannot reach: the
+  tmux server's process, which keeps the environment it was started
+  with until it exits, and each pane's agent that was started before
+  the server stopped handing them on, which keeps them for its life.
+
+  Gives `{:ok, holders}`, each `%{pid: pid, session: name | nil,
+  names: names}` (`session` is nil for tmux's own process), with only
+  the names, never the values, or `{:error, reason}`. A tmux server that
+  is not running holds nothing. A process whose environment cannot be
+  read is left out.
+  """
+  def holders(timeout \\ 5_000) do
+    case tmux_within(["list-panes", "-a", "-F", "\#{pid} \#{pane_pid} \#{session_name}"], timeout) do
+      {:ok, output} ->
+        server_only = Joseph.ServerEnv.server_only()
+
+        rows =
+          for line <- String.split(output, "\n", trim: true),
+              [server, pane, session] <- [String.split(line, " ", parts: 3)],
+              do: {server, pane, session}
+
+        servers = rows |> Enum.map(&elem(&1, 0)) |> Enum.uniq() |> Enum.map(&{&1, nil})
+        panes = Enum.map(rows, fn {_server, pane, session} -> {pane, session} end)
+
+        holders =
+          for {pid, session} <- servers ++ panes,
+              names = held(pid, server_only),
+              names != [],
+              do: %{pid: String.to_integer(pid), session: session, names: names}
+
+        {:ok, holders}
+
+      error ->
+        if probe_result(error) == :gone, do: {:ok, []}, else: error
+    end
+  end
+
+  defp held(pid, server_only) do
+    case File.read("/proc/#{pid}/environ") do
+      {:ok, environ} ->
+        for entry <- String.split(environ, <<0>>, trim: true),
+            [name | _] = String.split(entry, "=", parts: 2),
+            name not in @agent_names,
+            Joseph.ServerEnv.own?(name, server_only),
+            uniq: true,
+            do: name
+
+      {:error, _} ->
+        []
+    end
+  end
+
   # `show-environment` prints `NAME=value`, and `-NAME` for a variable
   # marked as removed. A line of a value that looks like one names a
   # variable tmux does not have, and unsetting that does nothing. Names
   # are taken whatever characters they have, since a shell cannot remove
   # the ones that are not identifiers and this can.
   defp own_names(output) do
+    server_only = Joseph.ServerEnv.server_only()
+
     for line <- String.split(output, "\n", trim: true),
         not String.starts_with?(line, "-"),
         [name, _value] <- [String.split(line, "=", parts: 2)],
         name != "",
-        Joseph.ServerEnv.own?(name),
+        Joseph.ServerEnv.own?(name, server_only),
         uniq: true,
         do: name
   end
@@ -356,6 +460,9 @@ defmodule Joseph.Harness.Tmux do
   def control_args(%Session{} = session) do
     ["-L", Keyword.get(config(), :socket, "joseph"), "-C", "attach", "-t", target(session)]
   end
+
+  @doc "The name of the server's tmux socket, as `tmux -L` takes it."
+  def socket, do: Keyword.get(config(), :socket, "joseph")
 
   defp config, do: Application.get_env(:joseph, __MODULE__, [])
 
