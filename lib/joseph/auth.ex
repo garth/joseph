@@ -522,13 +522,22 @@ defmodule Joseph.Auth do
     do: @token_bytes |> :crypto.strong_rand_bytes() |> Base.url_encode64(padding: false)
 
   # Eight characters from an alphabet of 32, which is 40 bits: enough for
-  # five minutes behind the throttle. I, L, O and U are left out.
+  # five minutes behind the throttle. I, L, O and U are left out. A code
+  # that could be taken for a ticket's key, a range, a time or a size
+  # (`TEST-1234`, `2025-2026`, `10AM-12PM`) is drawn again, which leaves
+  # 39 bits, so that the masking finds every code that is printed
+  # (`Joseph.Secrets.Rules.login_code_pattern/0`).
   @code_alphabet ~c"0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
   defp random_code do
-    for <<index::5 <- :crypto.strong_rand_bytes(5)>>, into: "" do
-      <<Enum.at(@code_alphabet, index)>>
-    end
+    code =
+      for <<index::5 <- :crypto.strong_rand_bytes(5)>>, into: "" do
+        <<Enum.at(@code_alphabet, index)>>
+      end
+
+    if Regex.match?(~r/#{Joseph.Secrets.Rules.login_code_pattern()}/, code),
+      do: code,
+      else: random_code()
   end
 
   defp hash(token), do: :sha256 |> :crypto.hash(token) |> Base.encode16(case: :lower)

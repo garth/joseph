@@ -90,6 +90,26 @@ defmodule Joseph.AuthTest do
       assert {:error, :invalid} = Auth.redeem_login_link(token(link), "Browser")
     end
 
+    # A code is drawn again until the masking cannot take it for a
+    # ticket's key, a range or a time, so none is printed that would be
+    # shown to an agent as it is.
+    test "every code is one the masking finds, in any case and without its dash" do
+      for _ <- 1..200 do
+        code = Auth.create_login_link().code
+        assert code =~ ~r/\A(?=.{0,3}[0-9])(?=.{0,3}[A-Z]).{4}-(?=.{0,3}[0-9])(?=.{0,3}[A-Z])/
+
+        for text <- [
+              "Log in with #{code}",
+              "#{code}",
+              "log in with #{String.downcase(code)}",
+              "the login code is #{String.replace(code, "-", "")}"
+            ] do
+          refute Joseph.Secrets.masked(text) =~ ~r/#{code}|#{String.replace(code, "-", "")}/i,
+                 text
+        end
+      end
+    end
+
     test "using the link spends the code too" do
       link = Auth.create_login_link()
       {:ok, _, _} = Auth.redeem_login_link(token(link), "Browser")

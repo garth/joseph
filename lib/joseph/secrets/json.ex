@@ -24,7 +24,8 @@ defmodule Joseph.Secrets.Json do
       names, as in such an object (`[["DB_PASS", "..."]]`);
     * a string under a session's name (`{"session": "..."}`,
       `Joseph.Secrets.Scanner.string_secret_name?/1`) is replaced when it
-      looks like a token, and not a UUID or a word;
+      looks like a token, and not a UUID or a word, and under
+      `login_code` when it is written as a login code too;
     * under a cookie's name (`cookie`, `cookies`, `set-cookie`) a string
       that holds `=` or looks like a token is replaced, and in objects
       there each `value` and every other string but a cookie's
@@ -159,8 +160,15 @@ defmodule Joseph.Secrets.Json do
       kind == :short and Scanner.secret_value?(value) -> {@marker, true}
       kind == :cookie -> cookies(value, level)
       kind == :session and Scanner.token_value?(value) -> {@marker, true}
+      kind == :login_code and login_code?(value) -> {@marker, true}
       true -> walk(value, level)
     end
+  end
+
+  # A login code is masked whatever its two groups hold, all letters too.
+  defp login_code?(value) do
+    is_binary(value) and
+      (Scanner.token_value?(value) or value =~ ~r/\A[0-9A-Z]{4}-[0-9A-Z]{4}\z/i)
   end
 
   # What a member's name says of its value.
@@ -170,6 +178,7 @@ defmodule Joseph.Secrets.Json do
       Scanner.secret_name?(name) -> :secret
       Scanner.short_name?(name) -> :short
       Scanner.cookie_name?(name) -> :cookie
+      name =~ ~r/\A\s*login[_-]?code\s*\z/i -> :login_code
       Scanner.string_secret_name?(name) -> :session
       String.downcase(name) in @value_names -> :value
       true -> nil
@@ -262,8 +271,8 @@ defmodule Joseph.Secrets.Json do
 
   # What an object's `name`, `key`, `variable` or `label` member names:
   # a secret (`:secret`), a header (`:header`), a password by a short
-  # name (`:short`), a cookie (`:cookie`), a session (`:session`), or
-  # none of them (nil).
+  # name (`:short`), a cookie (`:cookie`), a session (`:session`), a
+  # login code (`:login_code`), or none of them (nil).
   defp paired(members) do
     kinds =
       for {name, value} <- members,
@@ -272,7 +281,7 @@ defmodule Joseph.Secrets.Json do
           kind = cached({:paired, value}, fn -> paired_kind(value) end),
           do: kind
 
-    Enum.find([:secret, :header, :short, :cookie, :session], &(&1 in kinds))
+    Enum.find([:secret, :header, :short, :cookie, :session, :login_code], &(&1 in kinds))
   end
 
   # A label is often a person's words ("API key"), so only one with no

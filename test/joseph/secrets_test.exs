@@ -873,6 +873,63 @@ defmodule Joseph.SecretsTest do
       end
     end
 
+    # R2: the rules asked for a digit and for a letter after the dash,
+    # which about one printed code in seventeen does not have.
+    test "every code is masked where the text says it is one, whatever its groups hold" do
+      printed =
+        "Open the login link, or enter this login code:\n\n  KTBC-WXYZ\n\nIt works once."
+
+      cli =
+        "Or type this code on the login page, which is how to log in the installed app:\n\n" <>
+          "  KTBC-2947\n\nThe link and the code are one login.\n"
+
+      for text <- [
+            printed,
+            cli,
+            "Your login code: 7K3M-2947",
+            "Your login code: 7432-2947",
+            "The login code is **KTBC-WXYZ**.",
+            "log in with code 7k3mqx9z",
+            "Use 7K3M-QX9Z\n\nto log in within five minutes"
+          ],
+          shape <- shapes(text) do
+        refute mask(shape) =~ ~r/KTBC|7K3M|7432|2947|QX9Z|WXYZ/i, shape
+      end
+
+      assert mask(~s({"login_code":"KTBC-WXYZ"})) == ~s({"login_code":"[redacted]"})
+      # A person sends the code and nothing else.
+      assert mask("7K3M-QX9Z") == "[redacted]"
+      assert mask(Jason.encode!(%{answer: "7K3M-QX9Z"})) == ~s({"answer":"[redacted]"})
+    end
+
+    # R4: the rule for a printed code had no context.
+    test "a time, a range, a size and a model's name are no login code" do
+      for text <- [
+            "Meeting 10AM-12PM",
+            "10AM-12PM",
+            "10:00AM-12PM",
+            "an A100-80GB card",
+            "the login node has an A100-80GB card",
+            "Deploy 1Q24-4Q24 plan",
+            "PR for WEB2-12AB",
+            "unicode-range: U+0000-00FF",
+            "FY25-FY26",
+            "rooms B204-B206",
+            "A000-BFFF",
+            "GPT4-BASE",
+            "etag 6C44-30A8",
+            "TEST-1234",
+            "2025-2026",
+            "login: x509-cert, 2048-byte and 10am-12pm",
+            "Login fixed in\n  TEST-1234\n  TEST-1235",
+            "login fixed.\nExit code 1, abcd1234",
+            "login fixed.\nExit code 1 in 3f9a2c1d"
+          ],
+          shape <- [text, Jason.encode!(%{outcome: text})] do
+        assert mask(shape) == shape
+      end
+    end
+
     test "a login link percent-encoded or wrapped over two lines is masked" do
       token = token("", 43, ~c"abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ0123456789_-")
       {head, tail} = String.split_at(token, 30)

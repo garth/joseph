@@ -206,6 +206,7 @@ defmodule Joseph.Secrets.RuleSet do
       extend: definition[:extend],
       require: definition[:require] && compile_each(definition.require),
       reject: definition[:reject] && compile!(definition.reject),
+      near: definition[:near] && compile_near(definition.near),
       prose: definition[:prose] && compile!(definition.prose),
       query: definition[:query],
       allow: definition[:allow],
@@ -247,6 +248,16 @@ defmodule Joseph.Secrets.RuleSet do
 
   defp compile_each(%{} = by_group), do: Map.new(by_group, fn {k, v} -> {k, compile!(v)} end)
   defp compile_each(source), do: compile!(source)
+
+  defp compile_near(near) do
+    Map.new(near, fn {group, pairs} ->
+      {group,
+       for(
+         {value, around} <- pairs,
+         do: {compile!(value), around |> List.wrap() |> Enum.map(&compile!/1)}
+       )}
+    end)
+  end
 
   defp compile!(source) do
     case :re.compile(source, [:unicode]) do

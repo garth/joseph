@@ -16,6 +16,7 @@ defmodule Joseph.Secrets.Rule do
     :extend,
     :require,
     :reject,
+    :near,
     :prose,
     :query,
     :allow,

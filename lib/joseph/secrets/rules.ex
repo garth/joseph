@@ -26,6 +26,12 @@ defmodule Joseph.Secrets.Rules do
     * `:reject` (optional), a pattern a masked value must not match: a
       value that does is left alone (a count after `pass:`, a type in a
       table)
+    * `:near` (optional), a map from a group's name to pairs of patterns,
+      one for the value and one, or a list of which all must match, for
+      what stands near it; one pair must match. The second reads the
+      value's line and the three lines that are not blank on either side
+      of it, without their indentation and with a NUL where the value
+      stands, so what it costs is bounded
     * `:prose` (optional), a pattern for a value that runs to the end of
       the line and is left alone when the match began with an article
       (the group `art`): "Fix the token: refresh on expiry"
@@ -66,6 +72,36 @@ defmodule Joseph.Secrets.Rules do
   # One group of four of the login code's alphabet, Crockford's base 32
   # in capitals (`Joseph.Auth`): no I, L, O or U.
   @code_group "[0-9A-HJKMNP-TV-Z]{4}"
+
+  # What is no code though it is written as one: two times (`10AM-12PM`),
+  # sizes (`A100-80GB`), quarters (`1Q24-4Q24`), the ends of a range
+  # (`FY25-FY26`, `B204-B206`, `2025-2026`) or a ticket's key
+  # (`TEST-1234`).
+  @no_code "(?!(?i:[0-9]{2}[AP]M-?[0-9]{2}[AP]M|[0-9]{2}[GKMT]B-?.{4}|.{4}-?[0-9]{2}[GKMT]B|" <>
+             "[0-9][HQ][0-9]{2}-?[0-9][HQ][0-9]{2}|[0-9]{2}[HQ][0-9]-?[0-9]{2}[HQ][0-9]|" <>
+             "(?<px>[A-Z]{1,3})[0-9]+-?\\k<px>[0-9]+|(?:[A-Z]{4}|[0-9]{4})-?[0-9]{4})\\z)"
+
+  # The shape of the codes the server makes, in any case, with the dash or
+  # without: a digit and a letter in each group, and none of the above.
+  @code_shape "\\A" <>
+                @no_code <>
+                "(?=.{0,3}[0-9])(?=.{0,3}[A-Za-z]).{4}-?(?=.{0,3}[0-9])(?=.{0,3}[A-Za-z]).{4}\\z"
+
+  # Any other code, such as one of letters only.
+  @code_likely "\\A" <> @no_code
+
+  # What stands near a code, where the code itself is a NUL (`:near`): the
+  # words for a login; "is" or what stands for it, with quotes or Markdown;
+  # "code is"; "code:" at the end of the line above; and "is the code".
+  @near_login "(?i:log|sign)(?<![A-Za-z](?i:log))(?<![A-Za-z](?i:sign))(?i:g?ed|g?ing)?[ _-]?" <>
+                "(?i:in(?:s|to)?)(?![a-z])"
+  @code_quote "[\"'`*_\\\\ \\t]*"
+  @is "(?:[:=]|\\b(?i:is|was|are)\\b:?)" <> @code_quote
+  @code_is "(?i:codes?)" <> @code_quote <> @is
+  @code_above "(?i:codes?)\\b[^\\n]{0,120}:[^A-Za-z0-9\\n]{0,8}\\n[^A-Za-z0-9\\n]{0,8}"
+  @is_code "\\x00" <>
+             @code_quote <>
+             "(?i:is|was)[ \\t]+(?i:the|your|my|a|our)[ \\t]+[^\\n.;,]{0,24}?(?i:code)\\b"
 
   # Short names. `pw` and `pwd` mark a password as a whole word or after
   # a separator (`pwd=`, `db_pw:`, `DB_PWD=`), never inside a word; `PWD`
@@ -389,38 +425,69 @@ defmodule Joseph.Secrets.Rules do
         id: "joseph-login-code",
         # The short code `joseph login` prints beside the link, which is
         # the same login, as it is printed: two groups of four from the
-        # code's alphabet in capitals (`7K3M-QX9Z`), wherever it is. It
-        # needs a digit, and a letter after the dash, so that a ticket's
-        # key (`TEST-1234`) and a range (`2025-2026`) stay. It has no
+        # code's alphabet in capitals (`7K3M-QX9Z`). What stands near it
+        # says whether it is a code (`:near`), so that a time, a range
+        # and a model's name (`10AM-12PM`, `A100-80GB`) stay. It has no
         # keyword, so its gate keeps it from texts without such a code.
         regex: "(?<![0-9A-Za-z-])(?<c>#{@code_group}-#{@code_group})(?![0-9A-Za-z-])",
         keywords: [],
         gate: "#{@code_group}-#{@code_group}",
         secret: ["c"],
-        require: "\\A(?=[^0-9]*[0-9])[^-]*-.*[A-Z]"
+        near: %{
+          "c" => [
+            # A code of any shape that is said to be one: "login code: X",
+            # or on the line after "enter this code:".
+            {"", [@near_login, "(?:#{@code_is}|#{@code_above})\\x00"]},
+            # Any but a ticket's key or a range, alone on its line, as
+            # `joseph login` prints it, or on a line with "code".
+            {@code_likely, [@near_login, "(?m:^)[^A-Za-z0-9\\n]*\\x00[^A-Za-z0-9\\n]*(?m:$)"]},
+            {@code_likely, [@near_login, "(?i:code)s?\\b[^\\n]{0,40}\\x00"]},
+            # The shape of the codes the server makes, near "login", with
+            # nothing else in the text, after "the code is" or "type", or
+            # before "is the code".
+            {@code_shape, @near_login},
+            {@code_shape, "\\A[^A-Za-z0-9]*\\x00[^A-Za-z0-9]*\\z"},
+            {@code_shape, "(?i:code)s?\\b[^\\n.;,]{0,24}?#{@is}\\x00"},
+            {@code_shape, "(?i:\\b(?:type|enter))[ \\t]+\\x00"},
+            {@code_shape, @is_code}
+          ]
+        }
       },
       %{
         id: "joseph-login-code-typed",
-        # The code as a person may type it, which the login page takes
-        # too (`Joseph.Auth.redeem/2`): in any case, and without its dash
-        # when it follows the word "code" on its line (`the login code is
-        # 7k3mqx9z`), on the line of "login", "log in" or "sign in" or on
-        # one of the three lines after it that are not blank (a line of
-        # backslashes left by a break in JSON is blank too). It needs a
-        # digit and a letter, with the dash a letter after it, so that a
-        # range (`2025-2026`), a ticket's key (`TEST-1234`) and a word
-        # (`type-safe`) stay.
+        # The code as a person may type it near "login", "log in" or
+        # "sign in", which the login page takes too
+        # (`Joseph.Auth.redeem/2`): in any case, and without its dash when
+        # the text says it is a code (`the login code is 7k3mqx9z`). Only
+        # the shape of the codes the server makes counts, so a word
+        # (`type-safe`), a certificate (`x509-cert`) and a size
+        # (`2048-byte`) stay.
         regex:
-          "(?i:\\blog[ -]?in|\\bsign[ -]?in)[^\\r\\n]{0,160}?" <>
-            "(?:(?:\\r?\\n[ \\t\\\\]*){1,12}[^\\r\\n]{0,160}?){0,3}?" <>
-            "(?:(?<![0-9A-Za-z-])(?<c>(?i:#{@code_group}-#{@code_group}))" <>
-            "|(?i:code)[^\\r\\n]{0,24}?(?<![0-9A-Za-z-])(?<d>(?i:#{@code_group}#{@code_group})))" <>
+          "(?<![0-9A-Za-z-])(?i:(?<c>#{@code_group}-#{@code_group})|(?<d>#{@code_group}#{@code_group}))" <>
             "(?![0-9A-Za-z-])",
-        keywords: ["login", "log in", "log-in", "sign in", "sign-in", "signin"],
+        keywords: [
+          "login",
+          "log in",
+          "log-in",
+          "logged in",
+          "logging in",
+          "sign in",
+          "sign-in",
+          "signin"
+        ],
+        gate: "(?i:#{@code_group}-?#{@code_group})",
         secret: ["c", "d"],
-        require: %{
-          "c" => "\\A(?=[^0-9]*[0-9])[^-]*-.*[A-Za-z]",
-          "d" => "\\A(?=[^0-9]*[0-9])(?=.*[A-Za-z])"
+        near: %{
+          "c" => [{@code_shape, @near_login}],
+          "d" => [
+            {@code_shape, [@near_login, @code_is <> "\\x00"]},
+            # A commit's short id is eight characters of hexadecimal.
+            {"\\A(?=.*[G-Zg-z])" <> @code_shape,
+             [
+               @near_login,
+               "(?i:code)s?(?:\\b[^\\n.;,]{0,24}?#{@is}|[ \\t]+)\\x00|#{@is_code}"
+             ]}
+          ]
         }
       },
       %{
@@ -728,6 +795,14 @@ defmodule Joseph.Secrets.Rules do
   ended the line before it.
   """
   def names_own, do: "\\A[ \\t]*(?:-[ \\t]+)?[\\w.$@\"'-]+[ \\t]*(?::|=)"
+
+  @doc """
+  A pattern that matches a whole login code of the shape the server makes
+  (`Joseph.Auth`), in any case and with its dash or without: one that
+  cannot be taken for a ticket's key, a range, a time or a size, so the
+  rules find every code that is printed.
+  """
+  def login_code_pattern, do: @code_shape
 
   @doc "Values a rule with `allow: :empty` leaves alone, whole and in any case."
   def empty_values,

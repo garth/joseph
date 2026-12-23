@@ -465,6 +465,7 @@ defmodule Joseph.Secrets.Scanner do
         length > 0,
         value = binary_part(ctx.text, at, length),
         keep?(rule, name, value, ctx, groups),
+        near?(rule, name, value, {at, length}, ctx),
         do: {at, at + length, rule.marker}
   end
 
@@ -484,6 +485,82 @@ defmodule Joseph.Secrets.Scanner do
       true -> true
     end
   end
+
+  # Whether what stands near a value says it is the secret, for a rule
+  # that asks (`:near`): one of its pairs matches the value and the text
+  # around it. The text is put together once, and only for a value of a
+  # shape that counts.
+  defp near?(%Rule{near: nil}, _name, _value, _span, _ctx), do: true
+
+  defp near?(%Rule{near: near}, name, value, span, ctx) do
+    case for({shape, around} <- Map.get(near, name, []), near_match?(value, shape), do: around) do
+      [] ->
+        false
+
+      patterns ->
+        around = around(ctx.text, span)
+        Enum.any?(patterns, fn all -> Enum.all?(all, &near_match?(around, &1)) end)
+    end
+  end
+
+  defp near_match?(text, regex) do
+    case :re.run(text, regex, [{:capture, :none}, {:match_limit, @match_limit}, :report_errors]) do
+      :match -> true
+      :nomatch -> false
+      {:error, reason} -> throw({__MODULE__, reason})
+    end
+  end
+
+  # How many bytes on either side of a value are looked at, and how many
+  # lines that are not blank beside its own.
+  @near_bytes 600
+  @near_lines 3
+
+  # The lines round a value, trimmed and without the blank ones (a line of
+  # backslashes, which a break in JSON leaves, is blank too), with a NUL
+  # where the value stands.
+  defp around(text, {at, length}) do
+    from = max(at - @near_bytes, 0)
+    to = at + length
+
+    before =
+      text |> binary_part(from, at - from) |> valid_part() |> :binary.split("\n", [:global])
+
+    rest =
+      text
+      |> binary_part(to, min(@near_bytes, byte_size(text) - to))
+      |> valid_part()
+      |> :binary.split("\n", [:global])
+
+    {above, [own]} = Enum.split(before, -1)
+    [own_rest | below] = rest
+
+    lines =
+      (above |> not_blank() |> Enum.take(-@near_lines)) ++
+        [own <> <<0>> <> own_rest] ++ (below |> not_blank() |> Enum.take(@near_lines))
+
+    Enum.join(lines, "\n")
+  end
+
+  defp not_blank(lines) do
+    for line <- lines, line = trim_line(line), line != "", do: line
+  end
+
+  # A line without the white space and backslashes at its ends.
+  defp trim_line(line) do
+    from = skip_padding(line, 0)
+    binary_part(line, from, trim_trailing(line, from, byte_size(line) - from, ~c" \t\r\\"))
+  end
+
+  defp skip_padding(line, at) do
+    if at < byte_size(line) and :binary.at(line, at) in ~c" \t\r\\",
+      do: skip_padding(line, at + 1),
+      else: at
+  end
+
+  # A cut through a character leaves bytes at the ends that are no text.
+  defp valid_part(part),
+    do: if(String.valid?(part), do: part, else: String.replace_invalid(part, ""))
 
   defp required(%{} = by_group, name), do: Map.get(by_group, name)
   defp required(require, _name), do: require

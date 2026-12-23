@@ -135,6 +135,10 @@ defmodule Joseph.SecretsBoundsTest do
             "pass",
             "login ",
             "login\n",
+            "7K3M-QX9Z ",
+            "login 7K3M-QX9Z ",
+            "login code 7k3mqx9z ",
+            "login\n        \n",
             "/login/link/",
             "?sid=a1b2c3d4)",
             "--skip-password "
@@ -143,6 +147,31 @@ defmodule Joseph.SecretsBoundsTest do
         {micros, result} = :timer.tc(fn -> Scanner.mask(text) end)
         assert {:ok, _masked} = result, unit
         assert micros < 2_000_000, "#{inspect(unit)} took #{micros} µs"
+      end
+    end
+
+    # R1: the typed login code's rule could match a line's indentation in
+    # two ways, so three indented lines after "login" passed the match
+    # limit and the whole text was withheld.
+    test "indented and blank lines after a login's words are read, and left as they are" do
+      lines = fn count, width, text ->
+        String.duplicate(String.duplicate(" ", width) <> text, count)
+      end
+
+      for text <- [
+            "Login\n" <> lines.(3, 34, "some text here\n"),
+            "login\n" <> lines.(14, 8, "\n"),
+            "login\n" <> String.duplicate(String.duplicate("\\", 8) <> "\n", 30),
+            ~s(<a href="/login">\n) <> lines.(4, 33, "<li>one item</li>\n"),
+            "Sign in to continue\n" <> lines.(3, 56, "press a key\n"),
+            "fixes login\n" <> lines.(5, 40, "| 12 ++--\n"),
+            "login\n" <> lines.(200, 200, "\n") <> lines.(200, 200, "x\n"),
+            "login" <> String.duplicate(" \n \t", 5_000)
+          ],
+          text <- [text, Jason.encode!(%{outcome: text}), "log: " <> Jason.encode!(%{o: text})] do
+        {micros, result} = :timer.tc(fn -> Scanner.mask(text) end)
+        assert result == {:ok, text}
+        assert micros < 100_000, "#{inspect(String.slice(text, 0, 60))} took #{micros} µs"
       end
     end
 
