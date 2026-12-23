@@ -423,6 +423,27 @@ defmodule Joseph.TasksTest do
                question_reports(fresh.id)
     end
 
+    # Second review of PR #241, N8: each string of the payload was masked
+    # alone, so a value under a secret's name went whole.
+    test "a question told to a new conversation is masked as data", %{coordinator: coordinator} do
+      task = start_running_task(coordinator)
+      {:ok, _} = Tasks.request_input(task, "May I use this?")
+
+      %{} = event = Sessions.open_question(Sessions.get_session(task.id))
+
+      event
+      |> Ecto.Changeset.change(
+        payload: Map.put(event.payload, "details", %{"password" => "kq8zR2m1xx"})
+      )
+      |> Joseph.Repo.update!()
+
+      {:ok, _} = Sessions.cancel(coordinator.id)
+      {:ok, fresh} = Joseph.Coordinator.ensure_started()
+
+      assert [%{"question" => "May I use this?", "details" => %{"password" => "[redacted]"}}] =
+               question_reports(fresh.id)
+    end
+
     # Reviews of PR #241, M1 and N1: the payload was masked, but the task's
     # name beside it went as stored, in this report and every other.
     test "a report names its task masked", %{coordinator: coordinator} do

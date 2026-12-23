@@ -758,7 +758,7 @@ defmodule Joseph.Tasks do
   however the report and a repeat of the question fall. The question was
   asked before the conversation began, so the report does not say it
   replaces an earlier one, and it is stored text read back into a new
-  context, so every string in it is masked (`Joseph.Secrets`), as
+  context, so it is masked as data (`Joseph.Secrets.mask_data/2`), as
   `get_task` masks the event. A task whose upstream is another task still
   open is left to that task.
 
@@ -776,7 +776,7 @@ defmodule Joseph.Tasks do
           payload =
             event.payload
             |> Map.drop(["replaces_open_question", :replaces_open_question])
-            |> Secrets.masked_strings()
+            |> masked_payload()
 
           match?({:ok, _input}, report_question(task, event, payload))
         else
@@ -784,6 +784,17 @@ defmodule Joseph.Tasks do
         end
       end)
     end)
+  end
+
+  # A stored payload read back for a new context, masked as data, so
+  # that a member's name says what its value is (`{"password": ...}`);
+  # one that cannot be checked that way has each string masked alone,
+  # which withholds a string it cannot check.
+  defp masked_payload(payload) do
+    case Secrets.mask_data(payload) do
+      {:ok, masked} -> masked
+      _ -> Secrets.masked_strings(payload)
+    end
   end
 
   # The key of the report of the question in `event`, the same whichever
