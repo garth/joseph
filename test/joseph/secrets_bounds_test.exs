@@ -78,6 +78,51 @@ defmodule Joseph.SecretsBoundsTest do
     end
   end
 
+  describe "a large text" do
+    # Second review of PR #241: 0.8 MB of source took longer than the
+    # second a caller waits, so a tool answer that long was withheld.
+    test "1 MB of this project's source is masked within the time limit" do
+      text = source()
+      secret = "\ndb_password: zebra9quartz2\n"
+      assert {:ok, masked} = Secrets.mask(text <> secret)
+      assert masked =~ "\ndb_password: [redacted]\n"
+      assert byte_size(masked) > 900_000
+    end
+
+    test "gives the same whether its rules run one by one or side by side" do
+      lines = for n <- 1..40, do: "password: zebra#{n}quartz\n_token_: okapi#{n}lark\n"
+      short = Enum.join(lines)
+      padding = String.duplicate("nothing to see here\n", 6_000)
+
+      assert mask(short <> padding) == mask(short) <> padding
+    end
+
+    test "leaves no process behind when its time is over" do
+      before = Process.list()
+      assert Secrets.mask(source(), timeout: 100) == {:error, :timeout}
+
+      assert Enum.any?(1..100, fn _ ->
+               Process.sleep(10)
+               not Enum.any?(Process.list() -- before, &scanning?/1)
+             end)
+    end
+  end
+
+  defp source do
+    "lib/**/*.ex"
+    |> Path.wildcard()
+    |> Enum.map_join("\n", &File.read!/1)
+    |> binary_part(0, 1_000_000)
+    |> String.replace_invalid("")
+  end
+
+  defp scanning?(pid) do
+    case Process.info(pid, :current_stacktrace) do
+      {:current_stacktrace, stack} -> Enum.any?(stack, &(elem(&1, 0) == Scanner))
+      nil -> false
+    end
+  end
+
   describe "bounds" do
     test "a text over the size limit is not scanned" do
       text = String.duplicate("a", Secrets.max_bytes() + 1)

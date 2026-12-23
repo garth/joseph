@@ -30,6 +30,11 @@ defmodule Joseph.Secrets.Scanner do
   # worst inputs they hold pass with room to spare.
   @match_limit 5_000_000
 
+  # From how many bytes on the rules run side by side, and how many at a
+  # time.
+  @parallel_from 100_000
+  @parallel 4
+
   # A YAML block indicator, with its modifiers and an optional comment,
   # and what is left of the backslashes when JSON escaped its line break
   # twice.
@@ -200,9 +205,50 @@ defmodule Joseph.Secrets.Scanner do
           unemphasise(view, false),
           unemphasise(view, true)
         ])
-        |> Enum.flat_map(fn ctx -> Enum.flat_map(rules, &findings(&1, ctx)) end)
+        |> all_findings(indexes)
         |> merge()
     end
+  end
+
+  # What the rules at `indexes` find in the views of a text, one by one,
+  # or for a large text a few at a time, each in a process of its own.
+  # 1 MB of source takes one and a half seconds of work, and the callers
+  # wait one second for a text. The processes are linked to this one, so
+  # the end of its time ends them too, and one that passes its heap limit
+  # ends this one.
+  defp all_findings([%{text: text} | _] = views, indexes)
+       when byte_size(text) < @parallel_from do
+    for ctx <- views, index <- indexes, found <- findings(elem(ctx.set.rules, index), ctx) do
+      found
+    end
+  end
+
+  defp all_findings(views, indexes) do
+    max_heap = self() |> Process.info(:max_heap_size) |> elem(1)
+
+    # The rules are not copied to each process: it reads them itself.
+    views = Enum.map(views, &%{&1 | set: nil})
+
+    for(ctx <- views, index <- indexes, do: {ctx, index})
+    |> Task.async_stream(
+      fn {ctx, index} ->
+        Process.flag(:max_heap_size, max_heap)
+        set = RuleSet.get()
+
+        try do
+          {:found, findings(elem(set.rules, index), %{ctx | set: set})}
+        catch
+          {__MODULE__, _reason} = thrown -> thrown
+        end
+      end,
+      max_concurrency: @parallel,
+      ordered: false,
+      timeout: :infinity
+    )
+    |> Enum.flat_map(fn
+      {:ok, {:found, found}} -> found
+      {:ok, {__MODULE__, _reason} = thrown} -> throw(thrown)
+    end)
   end
 
   ## A screen's rows
@@ -742,7 +788,7 @@ defmodule Joseph.Secrets.Scanner do
       rule.allow == :empty and matches?(value, ctx.set.empty_values) -> false
       required != nil and not matches?(value, required) -> false
       rule.reject != nil and matches?(value, rule.reject) -> false
-      prose?(rule, name, value, groups) -> false
+      prose?(rule, name, value, groups, ctx) -> false
       true -> true
     end
   end
@@ -826,16 +872,21 @@ defmodule Joseph.Secrets.Scanner do
   defp required(%{} = by_group, name), do: Map.get(by_group, name)
   defp required(require, _name), do: require
 
-  defp prose?(%Rule{prose: nil}, _name, _value, _groups), do: false
+  # How far before a name an article is looked for: the word and the space
+  # after it.
+  @article_bytes 24
 
-  defp prose?(%Rule{prose: prose}, "l", value, groups) do
-    case Map.get(groups, "art", {-1, 0}) do
-      {at, length} when at >= 0 and length > 0 -> matches?(value, prose)
-      _ -> false
-    end
+  defp prose?(%Rule{prose: nil}, _name, _value, _groups, _ctx), do: false
+
+  defp prose?(%Rule{prose: prose}, "l", value, groups, ctx) do
+    {name_at, _length} = Map.fetch!(groups, "nm")
+    from = max(name_at - @article_bytes, 0)
+    before = ctx.text |> binary_part(from, name_at - from) |> valid_part()
+
+    matches?(value, prose) and matches?(before, ctx.set.article)
   end
 
-  defp prose?(_rule, _name, _value, _groups), do: false
+  defp prose?(_rule, _name, _value, _groups, _ctx), do: false
 
   # The lines a match takes after its own: for a name whose value is
   # empty or a YAML block indicator, the block indented under it, or for

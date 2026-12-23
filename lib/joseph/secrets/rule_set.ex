@@ -127,6 +127,7 @@ defmodule Joseph.Secrets.RuleSet do
       token_value: compile!(Joseph.Secrets.Rules.token_value()),
       label_value: compile!(Joseph.Secrets.Rules.label_value()),
       weak_name: compile!(Joseph.Secrets.Rules.weak_name()),
+      article: compile!(Joseph.Secrets.Rules.article_pattern()),
       word_value: compile!(Joseph.Secrets.Rules.word_value()),
       header_value: compile!(Joseph.Secrets.Rules.header_value()),
       option: compile!(Joseph.Secrets.Rules.option_pattern()),
@@ -274,14 +275,21 @@ defmodule Joseph.Secrets.RuleSet do
     end
   end
 
-  @doc "`text` casefolded, as keywords are matched."
-  def fold(text) do
-    if ascii?(text),
-      do: String.downcase(text, :ascii),
-      else: text |> :string.casefold() |> IO.chardata_to_string()
-  end
+  # The two characters outside ASCII that a pattern takes for an ASCII
+  # letter when it ignores case: the long s and the Kelvin sign.
+  @folds %{"\u017F" => "s", "\u212A" => "k"}
 
-  defp ascii?(text), do: not Regex.match?(~r/[^\x00-\x7F]/, text)
+  @doc """
+  `text` with its ASCII letters in lower case, as keywords, which are all
+  ASCII, are matched. What else a pattern that ignores case reads as an
+  ASCII letter is written as that letter; other characters stay, as
+  folding all of Unicode took a sixth of a second for 1 MB of source.
+  """
+  def fold(text) do
+    text
+    |> String.downcase(:ascii)
+    |> String.replace(Map.keys(@folds), &Map.fetch!(@folds, &1))
+  end
 
   # For each keyword, the other keywords inside it, which are in the text
   # whenever it is.

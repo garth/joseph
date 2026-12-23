@@ -36,8 +36,8 @@ defmodule Joseph.Secrets.Rules do
       of it, without their indentation and with a NUL where the value
       stands, so what it costs is bounded
     * `:prose` (optional), a pattern for a value that runs to the end of
-      the line and is left alone when the match began with an article
-      (the group `art`): "Fix the token: refresh on expiry"
+      the line and is left alone when an article stands before the name
+      (`article_pattern/0`): "Fix the token: refresh on expiry"
     * `:query` (optional), `:skip` to leave a name (the group `nm`) that
       is a parameter of an address's query (`?token=abc`) to the query
       rule, which wants a value that looks like a secret
@@ -115,10 +115,14 @@ defmodule Joseph.Secrets.Rules do
   # Go's test output (`--- PASS: TestName`). These words also name counts,
   # results and folders, so a value under one is masked only when it
   # looks like a secret (`@plain_value`).
-  @short "(?:(?<![A-Za-z0-9])(?:(?<=[_.-])(?i:pwd)|(?!PWD)(?i:pwd)|(?i:pw))|" <>
-           "(?<=[_.-])(?i:pass)|" <>
-           "(?<![A-Za-z0-9])(?i:pass)(?==)|(?<=[\"'`])(?i:pass)(?=\\\\*[\"'`])|" <>
-           "(?m:^)[ \\t]*(?:[-*][ \\t]+)?(?i:pass))"
+  # The form that begins a line (`@short_line`) has a rule of its own:
+  # beside the others it had PCRE try every space in the text as the start
+  # of a match, and alone it is tried only where a line begins.
+  @short_word "(?:(?<![A-Za-z0-9])(?:(?<=[_.-])(?i:pwd)|(?!PWD)(?i:pwd)|(?i:pw))|" <>
+                "(?<=[_.-])(?i:pass)|" <>
+                "(?<![A-Za-z0-9])(?i:pass)(?==)|(?<=[\"'`])(?i:pass)(?=\\\\*[\"'`]))"
+  @short_line "(?m:^)[ \\t]*(?:[-*][ \\t]+)?(?i:pass)"
+  @short "(?:" <> @short_word <> "|" <> @short_line <> ")"
 
   # Markdown emphasis that may close round a name (`**Password**:`,
   # `_password_:`).
@@ -127,9 +131,6 @@ defmodule Joseph.Secrets.Rules do
   # A secret's name: one of the words or a capitalised name ending in KEY
   # (`X-SIGNING-KEY`, `STRIPE_KEY`).
   @name "(?:(?i:#{@words})|(?<![a-z])KEY)" <> @name_end
-
-  # A short name, with the same Markdown.
-  @short_name @short <> @name_end
 
   # A value under a short name or a short option that is no secret: one
   # that begins with a number or a count (`2314`, `12,345`, `8080:80`,
@@ -145,7 +146,7 @@ defmodule Joseph.Secrets.Rules do
   # words of a sentence, at least one of them a word no password is made
   # of: "the token: refresh on expiry" is prose, "the password: x7#q" is
   # not.
-  @article "(?<art>(?<![\\w])(?i:the|an|a|my|our|your|this|that|its|their)[ \\t]+)"
+  @article "(?<![\\w])(?i:the|an|a|my|our|your|this|that|its|their)[ \\t]+\\z"
   @prose "\\A(?=[\\s\\S]*\\b(?:on|in|at|to|for|of|and|or|but|the|a|an|with|from|after|before|" <>
            "by|is|are|was|were|be|been|when|if|then|not|into|over|until|via|per|as|it|its|" <>
            "this|that|so|we|you|they|need|needs|should|will|can)\\b)" <>
@@ -280,7 +281,10 @@ defmodule Joseph.Secrets.Rules do
         # After `:` or a spaced `=` (`lop`) the value runs to the end of
         # the line; after a bare `=` it is a word. After an article ("the
         # token: refresh on expiry") a value of plain words is prose.
-        regex: @article <> "?" <> named(@name),
+        # The scanner looks for the article before the name it found
+        # (`article_pattern/0`), which costs less than an article in the
+        # pattern, tried at nearly every letter.
+        regex: named(@name),
         keywords: ["pass", "secret", "token", "credential", "key"],
         secret: ["q", "qt", "s", "br", "l", "w"],
         extend: :named,
@@ -292,13 +296,23 @@ defmodule Joseph.Secrets.Rules do
         id: "joseph-short-secret",
         # The same after a short name (`pw: x`, `DB_PASS=x`), whose value
         # must look like a secret.
-        regex: named(@short_name),
+        regex: named(@short_word <> @name_end),
         keywords: ["pass", "pw"],
         secret: ["q", "qt", "s", "br", "l", "w"],
         extend: :named,
         allow: :empty,
         reject: @plain_value,
         query: :skip
+      },
+      %{
+        id: "joseph-short-secret-line",
+        # The same after `pass` as the first word of a line.
+        regex: named(@short_line <> @name_end),
+        keywords: ["pass"],
+        secret: ["q", "qt", "s", "br", "l", "w"],
+        extend: :named,
+        allow: :empty,
+        reject: @plain_value
       },
       %{
         id: "joseph-secret-option",
@@ -755,6 +769,9 @@ defmodule Joseph.Secrets.Rules do
       secret: ["q", "s", "w"]
     }
   end
+
+  @doc "A pattern for an article, or a word like one, at the end of what stands before a name."
+  def article_pattern, do: @article
 
   @doc """
   A pattern that matches a whole name, such as a JSON member's, that is

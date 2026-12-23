@@ -34,6 +34,8 @@ A token broken inside a second column is missed. So is a password of lower-case 
 
 ### Bounds and the version
 
+From 100 KB on, the rules run four at a time, each over one form of the text in a process of its own, linked to the scan's, so that 1 MB of source is masked within the second (about 0.5 s on this machine, 1 s of work in all). The findings are merged as before, so the order does not matter. A pattern whose match may begin with white space at any place costs the most, because PCRE tries it at each one; that is why `pass` at the start of a line has a rule of its own and why the article before a name is looked for only once a name is found (`Joseph.Secrets.Rules.article_pattern/0`).
+
 Every scan is bounded and fails closed: a text over 1 MB is not scanned, every pattern runs with a PCRE match limit, and `mask/2` scans in a process of its own with a deadline (a second unless `:timeout` says otherwise) and a heap limit; on any of these `masked/2` gives a `[withheld: ...]` placeholder and `secret?/2` says yes.
 `version/0` is a hash of `RuleSet.fingerprint/2`: the gitleaks JSON, the rule definitions, the source of `rules.ex`, `rule_set.ex`, `rule.ex`, `scanner.ex`, `json.ex` and `secrets.ex` (`RuleSet.sources/0`, so every pattern, limit and piece of logic), and the versions of PCRE, the Unicode tables and Jason, so no number needs bumping by hand.
 
