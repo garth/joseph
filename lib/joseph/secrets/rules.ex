@@ -35,6 +35,9 @@ defmodule Joseph.Secrets.Rules do
     * `:allow` (optional), values that are left alone: `:empty` is an
       empty value, `null`, `nil`, `none`, `true`, `false` or a marker
     * `:marker` (optional), `:key` for `[private key redacted]`
+    * `:gate` (optional), a short pattern with no repeats that the text
+      as written must hold, as well as a keyword, for the rule to run, so
+      that other texts stay quiet and are not scanned
 
   A value in quotes runs to the same quote with the same number of
   backslashes before it, so a value whose quotes JSON escaped once or
@@ -388,9 +391,11 @@ defmodule Joseph.Secrets.Rules do
         # the same login, as it is printed: two groups of four from the
         # code's alphabet in capitals (`7K3M-QX9Z`), wherever it is. It
         # needs a digit, and a letter after the dash, so that a ticket's
-        # key (`TEST-1234`) and a range (`2025-2026`) stay.
+        # key (`TEST-1234`) and a range (`2025-2026`) stay. It has no
+        # keyword, so its gate keeps it from texts without such a code.
         regex: "(?<![0-9A-Za-z-])(?<c>#{@code_group}-#{@code_group})(?![0-9A-Za-z-])",
         keywords: [],
+        gate: "#{@code_group}-#{@code_group}",
         secret: ["c"],
         require: "\\A(?=[^0-9]*[0-9])[^-]*-.*[A-Z]"
       },
@@ -565,11 +570,12 @@ defmodule Joseph.Secrets.Rules do
           {"secret", @record_secret, []},
           {"short", @record_short, [reject: @plain_value]}
         ],
-        {form, regex, keywords} <- [
+        {form, regex, keywords, gate} <- [
           {"json",
            @record_name_key <>
              "\\\\*[\"'](?<pn>#{name})\\\\*[\"'][ \\t]*,[ \\t]*" <>
-             @record_value_key <> "(?:" <> @double <> "|" <> @single <> ")", ["val", "content"]},
+             @record_value_key <> "(?:" <> @double <> "|" <> @single <> ")", ["val", "content"],
+           "(?i:name|key|variable|label)"},
           {"json-value-first",
            @record_value_key <>
              "(?:" <>
@@ -577,17 +583,19 @@ defmodule Joseph.Secrets.Rules do
              "|" <>
              @single <>
              ")[ \\t]*,[ \\t]*" <>
-             @record_name_key <> "\\\\*[\"'](?<pn>#{name})\\\\*[\"']", ["val", "content"]},
+             @record_name_key <> "\\\\*[\"'](?<pn>#{name})\\\\*[\"']", ["val", "content"],
+           "(?i:name|key|variable|label)"},
           {"yaml",
            "(?:-[ \\t]+)?(?<![A-Za-z0-9_.-])(?i:name|key)[ \\t]*:[ \\t]*(?<yq>\\\\*[\"']|)(?<pn>#{name})\\k<yq>" <>
              "[ \\t\\\\]*\\r?\\n[ \\t]*(?i:value)[ \\t]*:[ \\t]*(?:" <>
-             @double <> "|" <> @single <> "|" <> @line <> ")", ["value"]}
+             @double <> "|" <> @single <> "|" <> @line <> ")", ["value"], "(?i:name|key)"}
         ] do
       Map.merge(
         %{
           id: "joseph-record-#{kind}-#{form}",
           regex: regex,
           keywords: keywords,
+          gate: gate,
           secret: ["q", "qt", "s", "l"],
           allow: :empty
         },

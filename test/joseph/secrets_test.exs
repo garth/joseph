@@ -715,6 +715,23 @@ defmodule Joseph.SecretsTest do
 
   # Gaps the security reviews of PR #241 found.
   describe "after the reviews of PR #241" do
+    # A text in which no rule can run is not scanned, which keeps a check
+    # of a widget's many short strings quick. The login code's rule and
+    # the record rules made every id, date and `value` key a scan.
+    test "a text no rule can match stays quiet" do
+      for text <- ["w-17", "hero-fire", "2026-12-23T22:46:36Z", "$value", "values", "content"] do
+        assert Joseph.Secrets.Scanner.quiet?(text), text
+      end
+
+      for text <- [
+            "code 7K3M-QX9Z",
+            ~s({"name":"DB_PASSWORD","value":"x"}),
+            "- name: TOKEN\n  value: x"
+          ] do
+        refute Joseph.Secrets.Scanner.quiet?(text), text
+      end
+    end
+
     test "a password with an & in it is masked whole, and a query's next parameter stays" do
       for text <- ["x --password=Tr0ub4dor&3xKq9Zv", "password=Tr0ub4dor&3xKq9Zv ok"],
           shape <- shapes(text) do

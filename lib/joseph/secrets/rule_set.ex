@@ -209,6 +209,7 @@ defmodule Joseph.Secrets.RuleSet do
       prose: definition[:prose] && compile!(definition.prose),
       query: definition[:query],
       allow: definition[:allow],
+      gate: definition[:gate] && compile!(definition.gate),
       keywords: Enum.map(definition.keywords, &fold/1),
       marker: definition[:marker] || :plain
     }

@@ -210,6 +210,15 @@ defmodule Joseph.Secrets.Scanner do
   defp break("t"), do: "\t"
 
   # The indexes of the rules whose keywords `text` holds, in order.
+  # A rule runs on a text that holds one of its keywords, or on every
+  # text when it has none, and only then if the text as written holds its
+  # gate, when it has one: a short pattern with no repeats of its own. So
+  # a text in which no rule is open is quiet and is not scanned at all.
+  defp open?(%{gate: nil}, _text), do: true
+
+  defp open?(%{gate: gate}, text),
+    do: :re.run(text, gate, [{:capture, :none}, {:match_limit, @match_limit}]) != :nomatch
+
   defp active(set, text) do
     folded = RuleSet.fold(text)
 
@@ -234,6 +243,7 @@ defmodule Joseph.Secrets.Scanner do
     |> Enum.flat_map(&Map.get(set.by_keyword, &1, []))
     |> Kernel.++(set.always)
     |> Enum.uniq()
+    |> Enum.filter(&open?(elem(set.rules, &1), text))
     |> Enum.sort()
   end
 

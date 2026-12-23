@@ -19,6 +19,7 @@ defmodule Joseph.Secrets.Rule do
     :prose,
     :query,
     :allow,
+    :gate,
     prefix: 0,
     keywords: [],
     allowlists: [],
