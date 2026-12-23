@@ -16,13 +16,31 @@ defmodule Joseph.Schedules.StoreTest do
     topic = "schedules-#{unique}"
     Phoenix.PubSub.subscribe(Joseph.PubSub, topic)
 
-    opts = [name: nil, dir: dir, topic: topic, poll_interval: context[:poll_interval]]
+    # Each file is opened by a helper process, given a second by default.
+    # With the whole suite running, a helper can take longer than that, and
+    # the file then reads as one that cannot be opened: a schedule kept that
+    # should have gone, or a problem logged again. These tests are not about
+    # that, so they wait as long as it takes.
+    opts = [
+      name: nil,
+      dir: dir,
+      topic: topic,
+      poll_interval: context[:poll_interval],
+      open_timeout: 30_000
+    ]
     {:ok, dir: dir, opts: opts}
   end
 
   defp start(opts), do: start_supervised!({Store, opts})
 
-  defp put(dir, name, text), do: File.write!(Path.join(dir, name), text)
+  # Written as the vault writes, to a temporary file and then renamed: a
+  # store that polls could otherwise read the file between `File.write!/2`
+  # emptying it and writing it, and see it removed and added again.
+  defp put(dir, name, text) do
+    temporary = Path.join(dir, ".#{name}.#{System.unique_integer([:positive])}.tmp")
+    File.write!(temporary, text)
+    File.rename!(temporary, Path.join(dir, name))
+  end
 
   test "reads the folder when it starts", %{dir: dir, opts: opts} do
     put(dir, "nightly.md", @good)
@@ -115,7 +133,12 @@ defmodule Joseph.Schedules.StoreTest do
        %{dir: dir, opts: opts} do
     put(dir, "nightly.md", @good)
     put(dir, "weekly.md", @good)
-    store = start(opts)
+
+    # A capture holds what every process logs while it runs, and other
+    # tests' stores log "Schedule file ..." lines too, so this store's
+    # lines carry a label of its own and only those are looked at.
+    label = "Schedule #{System.unique_integer([:positive])}"
+    store = start(Keyword.put(opts, :label, label))
     assert_received {:schedules_changed, %{added: ["nightly", "weekly"]}}
 
     put(dir, "nightly.md", "---\nevery: 6h\n---\n")
@@ -124,14 +147,11 @@ defmodule Joseph.Schedules.StoreTest do
     assert %{removed: ["nightly"], problems: %{"nightly.md" => [_]}} = changes
     assert_received {:schedules_changed, %{removed: ["nightly"]}}
     assert [%{id: "weekly"}] = Store.list(store)
-    assert log =~ "nightly.md"
+    assert log =~ "#{label} file nightly.md is not in use"
 
     # The same problem is not logged at every reading.
-    # Only schedule lines count: a warning from another test running at the
-    # same time can land in the capture, and is not this store's.
     again = capture_log(fn -> Store.reload(store) end)
-    refute again =~ "nightly.md"
-    refute again =~ "Schedule file"
+    refute again =~ "#{label} file"
     refute_received {:schedules_changed, _}
 
     put(dir, "nightly.md", @good)
