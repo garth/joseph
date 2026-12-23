@@ -1247,4 +1247,18 @@ defmodule Joseph.MessagesReviewTest do
       assert Repo.get(Message, m.id).input_seq
     end
   end
+
+  test "N8: with no wait limit a task that asks does not wait for good", %{joseph: joseph} do
+    policy("limits:\n  peer_reply_wait: 0")
+    {author, reviewer} = pair(joseph)
+    stop_grace(0)
+    :ok = Sessions.signal(reviewer.id, "turn_started")
+    send!(reviewer, author, "Is the retry unbounded?", %{expects_reply: true})
+    :ok = Sessions.signal(reviewer.id, "turn_ended", %{"last_assistant_message" => "Waiting."})
+
+    refute Messages.awaiting_reply?(reviewer.id)
+    refute Sessions.get_session(reviewer.id).attention == "awaiting_peer"
+    assert given(reviewer) =~ "Your turn ended"
+    assert [_] = events(reviewer, "stopped_without_report")
+  end
 end

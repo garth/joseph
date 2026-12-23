@@ -235,7 +235,7 @@ Some habits are built into Joseph's own instructions, so a fresh install and an 
 | `limits.chain_hops`, `limits.chain_messages_per_hour`, `limits.identical_messages`, `limits.chain_wall_time` | When a chain of messages between two tasks is paused for Joseph to decide: after `12` hops, `60` messages in an hour, `3` messages in a row from one task with the same words (taken as a loop), or `4h` from its first message. The messages an hour and the identical messages are counted over the two tasks' link as well as over the chain. While a chain is paused, every new message between the two tasks waits for Joseph. |
 | `limits.task_messages_per_day` | How many messages one task may send in 24 hours. Default `200`. A send over it is refused and Joseph is told. |
 | `limits.task_wall_time` | How long a task may stay open before Joseph is told, once. Default `8h`. Nothing is stopped. |
-| `limits.peer_reply_wait` | How long a task waits for a peer's reply before Joseph is told. Default `30m`. |
+| `limits.peer_reply_wait` | How long a task waits for a peer's reply before Joseph is told, counted from when the question reached the peer. Default `30m`. `0` means a task does not wait: a turn that ends with no report after a question gets the ordinary reminder. |
 | `limits.chain_join_window` | How long a chain of messages takes in a message that is no reply: within it of the link's latest message, a task's next message to the same peer carries that message's chain on, so that starting a new chain does not reset the chain limits. Default `30m`. `0` makes such a message start a new chain. |
 | `links.across_repositories` | Whether Joseph may link two tasks that work on different repositories. Default `false`. |
 

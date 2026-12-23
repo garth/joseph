@@ -1721,9 +1721,20 @@ defmodule Joseph.Messages do
   link since, and the chain has not ended; nobody else (Joseph, say) has
   given the task an input since, which would set it going again; and
   Joseph has not been told that the reply is late (`peer_no_reply`).
+  Never with `limits.peer_reply_wait` at 0: a wait with no limit would
+  never end, so the task's stop is treated as any other.
   """
-  def awaiting_reply?(session_id),
-    do: Repo.exists?(from [message: m] in unanswered(), where: m.from_id == ^session_id)
+  def awaiting_reply?(session_id) do
+    wait_limited?() and
+      Repo.exists?(from [message: m] in unanswered(), where: m.from_id == ^session_id)
+  end
+
+  defp wait_limited? do
+    case Preferences.policy() do
+      {:ok, policy} -> Policy.limit(policy, :peer_reply_wait) != 0
+      _error -> true
+    end
+  end
 
   # The questions sent to a peer that still wait for an answer, with the
   # message as `:message`, its chain as `:chain` and the peer as `:peer`.
