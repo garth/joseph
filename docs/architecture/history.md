@@ -74,6 +74,7 @@ A brief or message sent to a task goes to it as written. `start_task` and `send_
 `get_task` withholds an event JSON cannot encode rather than failing.
 `test/joseph/mcp/no_raw_text_test.exs` puts secrets in a conversation and a task, resets, and calls every tool Joseph has, which must be given arguments there when one is added.
 The screen and harness message in a `task_blocked` or `task_stalled` report, the worker's last message (and the earlier one) in a `stopped_without_report` report and the harness's error message in a `turn_failed` one are masked, then shortened, before the event is written (`screen_tail/1`, `unreported_stop/3` and `turn_failed/2` in the session server).
+Since the review of PR #172 an adapter's `screen_tail/1` gives the whole screen and `Joseph.Harness.screen_tail/1` masks it before it keeps the last 40 lines, so a private key whose first line is above the cut is still found.
 Since the review of PR #172, a report that carries text read back from a log is masked too (`Joseph.Tasks`): the open question `report_open_questions/1` tells a new conversation of, the last note in a `task_no_progress` report, the notes in a `task_progress_batch` and, in an `input_undelivered` report, each input's body, sender and key, unless the input goes back to the session that sent it.
 A live report (a question, a note marked important, a task's outcome) still reaches Joseph as written, by design.
 

@@ -109,9 +109,6 @@ defmodule Joseph.Harness.OpenCode do
 
   @permissions ~w(auto ask)
 
-  # How many lines from the end of the screen go into a report.
-  @screen_lines 40
-
   # How many times a draft left in the composer is cleared before a
   # message is typed over it.
   @clear_tries 3
@@ -278,7 +275,6 @@ defmodule Joseph.Harness.OpenCode do
         |> String.split("\n")
         |> Enum.map(&String.trim_trailing/1)
         |> Enum.reject(&(String.trim(&1) == ""))
-        |> Enum.take(-@screen_lines)
         |> Enum.join("\n")
 
       _ ->

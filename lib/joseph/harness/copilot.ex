@@ -154,9 +154,6 @@ defmodule Joseph.Harness.Copilot do
   # The notification types that mean Copilot waits for a person.
   @waiting ~w(permission_prompt elicitation_dialog elicitation_url_dialog user_input_requested)
 
-  # How many lines from the end of the screen go into a report.
-  @screen_lines 40
-
   @permissions ~w(allow-tools allow-all ask)
 
   # Copilot's own rules for a force push. A rule ending `:*` matches a
@@ -326,7 +323,6 @@ defmodule Joseph.Harness.Copilot do
         |> String.split("\n")
         |> Enum.map(&String.trim_trailing/1)
         |> Enum.reject(&(&1 == ""))
-        |> Enum.take(-@screen_lines)
         |> Enum.join("\n")
 
       _ ->

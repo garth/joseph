@@ -109,9 +109,6 @@ defmodule Joseph.Harness.Codex do
                            view_image goals tool_suggest skill_mcp_dependency_install
                            memories)
 
-  # How many lines from the end of the screen go into a report.
-  @screen_lines 40
-
   # The prefix of the provisional ID a session has until Codex reports its own.
   @pending "pending-"
 
@@ -262,7 +259,6 @@ defmodule Joseph.Harness.Codex do
         |> String.split("\n")
         |> Enum.map(&String.trim_trailing/1)
         |> Enum.reject(&(&1 == ""))
-        |> Enum.take(-@screen_lines)
         |> Enum.join("\n")
 
       _ ->

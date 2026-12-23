@@ -47,7 +47,7 @@ defmodule Joseph.Harness.ClaudeCode do
   A `Notification` whose type says Claude Code is waiting for a person (a
   permission prompt the `PermissionRequest` hook did not settle, or a
   form an MCP server put up) is what `waiting_at/2` picks out, and
-  `screen_tail/1` gives the end of the screen to go with it.
+  `screen_tail/1` gives the screen, whose end goes with it.
 
   A session's `model` and `effort` are passed as `--model` and `--effort`,
   at launch and again at each resume. Without them Claude Code uses its
@@ -116,9 +116,6 @@ defmodule Joseph.Harness.ClaudeCode do
 
   # The notification types that mean Claude Code waits for a person.
   @waiting ~w(permission_prompt elicitation_dialog elicitation_url_dialog agent_needs_input)
-
-  # How many lines from the end of the screen go into a report.
-  @screen_lines 40
 
   @impl true
   def start(session, brief, context) do
@@ -281,7 +278,6 @@ defmodule Joseph.Harness.ClaudeCode do
         |> String.split("\n")
         |> Enum.map(&String.trim_trailing/1)
         |> Enum.reject(&(&1 == ""))
-        |> Enum.take(-@screen_lines)
         |> Enum.join("\n")
 
       _ ->
