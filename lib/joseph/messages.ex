@@ -1991,6 +1991,9 @@ defmodule Joseph.Messages do
     end
   end
 
+  # A notice from the server to a task: `:ok` once it is queued, or the
+  # error, so that a caller that records the notice as sent does so only
+  # then.
   defp notice(session_id, key, body) do
     case Sessions.send_input(session_id, %{body: body, sender: "server", idempotency_key: key}) do
       {:ok, _input} ->
@@ -1998,6 +2001,7 @@ defmodule Joseph.Messages do
 
       {:error, reason} ->
         Logger.info("A notice to #{session_id} was not queued: #{inspect(reason)}")
+        {:error, reason}
     end
   end
 

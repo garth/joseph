@@ -767,4 +767,64 @@ defmodule Joseph.MessagesReviewTest do
     # A zero-width joiner in an emoji is left as it is.
     assert Messages.escape_tags("<3 \u{1F469}\u200D\u{1F4BB}") == "<3 \u{1F469}\u200D\u{1F4BB}"
   end
+
+  # Stops `task`'s process and makes the crash budget refuse a new one, so
+  # that every call to the task fails with `{:error, :crash_loop}` until
+  # the returned function is called.
+  defp unreachable(task) do
+    [{pid, _}] = Registry.lookup(Joseph.Sessions.Registry, task.id)
+    ref = Process.monitor(pid)
+    :ok = DynamicSupervisor.terminate_child(Joseph.Sessions.Supervisor, pid)
+    assert_receive {:DOWN, ^ref, _, _, _}
+    wait_until(fn -> Registry.lookup(Joseph.Sessions.Registry, task.id) == [] end)
+
+    holder = spawn(fn -> Process.sleep(:infinity) end)
+    :ets.insert(Joseph.Sessions.CrashBudget, {{:giving_up, task.id}, holder})
+    assert Sessions.ensure_started(task.id) == {:error, :crash_loop}
+
+    fn ->
+      :ets.delete(Joseph.Sessions.CrashBudget, {:giving_up, task.id})
+      Process.exit(holder, :kill)
+    end
+  end
+
+  defp wait_until(fun, tries \\ 100) do
+    cond do
+      fun.() -> :ok
+      tries == 0 -> flunk("the condition never held")
+      true -> Process.sleep(10) && wait_until(fun, tries - 1)
+    end
+  end
+
+  test "N6: an undelivered notice that could not be queued is tried again", %{joseph: joseph} do
+    a = task(joseph, "a", {"repo", "app"})
+    b = task(joseph, "b", "scratch")
+    link = link!(joseph, a, b)
+    {:ok, _} = Sessions.set_status(a.id, "failed")
+    _ = flush()
+
+    chain =
+      Repo.insert!(%Chain{link_id: link.id, status: "active", started_at: DateTime.utc_now()})
+
+    message =
+      Repo.insert!(%Message{
+        chain_id: chain.id,
+        hop: 1,
+        from_id: b.id,
+        to_id: a.id,
+        link_id: link.id,
+        body: "Lost.",
+        state: "undelivered",
+        input_seq: 99
+      })
+
+    reachable = unreachable(b)
+    Messages.report_undelivered(a.id)
+    assert %Message{undelivered_reported_at: nil} = Repo.get(Message, message.id)
+
+    reachable.()
+    Messages.check(DateTime.add(DateTime.utc_now(), 120))
+    assert Repo.get(Message, message.id).undelivered_reported_at
+    assert Enum.any?(Sessions.list_inputs(b.id), &(&1.body =~ "were not delivered"))
+  end
 end
