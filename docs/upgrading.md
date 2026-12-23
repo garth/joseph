@@ -4,6 +4,11 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 23 December 2026: workspaces whose folders have gone
+
+- A task's scratch area or worktree whose folder was removed by something other than the server, such as an agent running `git worktree remove` to take its branch, used to stay listed until the task's archive grace period ended. The server now looks for such folders a minute after it starts and at every hourly sweep, marks the workspace removed, prunes git's record of a worktree and notes it in the task's log. The archived task's card then says its files have been removed. A workspace that a task still open is using is left alone, and so is one whose parent folder has gone too, since its disk may only be unmounted. Nothing needs doing: the first start after the update puts right the rows left over from before.
+- The Nix build has a new version of a dependency, Mint 1.12.1, so a host that pins the flake builds the release's dependencies again.
+
 ## 21 December 2026: open a workspace in a terminal
 
 - Each row of the workspaces overlay has a terminal button beside the VS Code one, **Open in terminal**. It copies an SSH command that opens a shell in that folder, for you to paste into your own terminal (see [Opening a workspace in a terminal](using.md#opening-a-workspace-in-a-terminal)).
