@@ -92,6 +92,26 @@ defmodule Joseph.Topics.BackfillTest do
       refute batch["message"] =~ "notify_user"
     end
 
+    # Review of PR #172, finding 16.
+    test "leaves out a topic name admitted under older rules", %{joseph: joseph} do
+      Topics.tag_task(running_session(%{parent_id: joseph.id}).id, ["Fitness log"])
+
+      Joseph.Repo.insert!(%Joseph.Topics.Topic{
+        session_id: joseph.id,
+        name: "Mail pwd: swordfish",
+        key: "mail pwd: swordfish",
+        colour: 2
+      })
+
+      old_message(joseph, :user, "One.")
+      old_message(joseph, :joseph, "Two.")
+      Masks.sweep()
+
+      assert {:ok, %{asked: 2}} = Backfill.run(later())
+      assert [batch] = backfills(joseph)
+      refute inspect(batch) =~ "swordfish"
+    end
+
     test "sends a message with no masked copy as not yet checked, never as written", %{
       joseph: joseph
     } do

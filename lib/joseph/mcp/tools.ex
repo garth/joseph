@@ -1186,7 +1186,9 @@ defmodule Joseph.MCP.Tools do
   defp result({:ok, {:history, result}}), do: {:ok, result}
   defp result({:ok, {:widgets, result}}), do: {:ok, result}
   defp result({:ok, {:workspace_icons, result}}), do: {:ok, result}
-  defp result({:ok, {:topics, result}}), do: {:ok, result}
+  # Topic names were checked for secrets when they were written, with the
+  # rules as they were then, so they are masked again with today's.
+  defp result({:ok, {:topics, result}}), do: {:ok, Secrets.masked_strings(result)}
   defp result({:ok, {:memory, text}}), do: {:ok, %{result: text}}
   defp result({:ok, {:repos, repos}}), do: {:ok, %{repos: Enum.map(repos, &repo/1)}}
   defp result({:ok, {:usage, usage}}), do: {:ok, usage}

@@ -171,7 +171,7 @@ defmodule Joseph.Topics do
         {:error,
          "this conversation already has #{map_size(existing)} topics, and a conversation has " <>
            "#{@max_per_conversation} at most. Use one of these: " <>
-           Enum.join(Enum.sort(Map.values(existing)), ", ")}
+           shown(Enum.sort(Map.values(existing)))}
       else
         {:ok, resolved}
       end
@@ -575,6 +575,10 @@ defmodule Joseph.Topics do
     |> MapSet.new()
   end
 
+  # The names listed in a refusal, masked with today's rules: each was
+  # checked when it was written, with the rules as they were then.
+  defp shown(names), do: Enum.map_join(names, ", ", &Joseph.Secrets.masked/1)
+
   defp known(existing, from) do
     case Map.get(existing, from |> String.split() |> Enum.join(" ") |> key()) do
       nil ->
@@ -582,7 +586,7 @@ defmodule Joseph.Topics do
 
         {:error,
          "this conversation has no topic #{inspect(from)}. Its topics are: " <>
-           if(names == [], do: "none yet", else: Enum.join(names, ", "))}
+           if(names == [], do: "none yet", else: shown(names))}
 
       topic ->
         {:ok, topic}
