@@ -177,12 +177,16 @@ defmodule Joseph.Secrets.Rules do
   # The names of long options that take a secret.
   @option_words "pass(?:word|wd|phrase)|secret|token|api[_-]?key|apikey|credentials?|cookie"
 
-  # An option that turns a secret off or asks for one, and so takes no
-  # value: `--no-password`, `--skip-password`, `--without-password`,
-  # `--disable-password`, `--ignore-password`, `--ask-password`,
-  # `--prompt-password`, with the word at the start of the option or
-  # after a `-` or `_` (`--mysql-skip-password`).
-  @option_off "(?!(?i:(?:[a-z0-9]+[_-])*(?:no|skip|without|disable|ignore|ask|prompt)[_-]))"
+  # An option that turns a secret off, and so takes no value:
+  # `--no-password`, `--skip-password`, `--without-password`,
+  # `--disable-password`, `--ignore-password`, with the word at the start
+  # of the option or after a `-` or `_` (`--mysql-skip-password`). The
+  # word must come straight before the secret's word, which ends the
+  # option: `--disable-auth-token x` and `--skip-verify-token x` take a
+  # token. An option that asks for a secret (`--ask-password`,
+  # `--prompt-token`) may be given one, so it is not one of these.
+  @option_off "(?!(?i:(?:[a-z0-9]+[_-])*(?:no|skip|without|disable|ignore)[_-]" <>
+                "(?:#{@option_words})(?![\\w.-])))"
 
   # Short option names, whose value is masked only when it looks like a
   # secret (`--pass 2` is a count).

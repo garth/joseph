@@ -637,7 +637,6 @@ defmodule Joseph.SecretsTest do
       for text <- [
             "mysql --skip-password inventory",
             "mysql --no-password inventory",
-            "tool --ask-password inventory",
             "tool --without-password inventory",
             "tool --db-skip-password inventory"
           ],
@@ -711,6 +710,32 @@ defmodule Joseph.SecretsTest do
       # A path that only looks like one, and words near "login", stay.
       assert mask("see /login/link/short and login, user-name") ==
                "see /login/link/short and login, user-name"
+    end
+  end
+
+  # Gaps the security reviews of PR #241 found.
+  describe "after the reviews of PR #241" do
+    test "an option is off only when the word that turns it off comes straight before the secret's" do
+      value = "abcDEF123456"
+
+      for option <- ~w(--disable-ssl-password --ask-password --prompt-api-key --prompt_token
+                       --disable-auth-token --ignore-errors-token --skip-verify-token --ask-token
+                       --no-cache-token),
+          text <- shapes("tool #{option} #{value}") do
+        refute mask(text) =~ value, text
+      end
+
+      for option <- ~w(--ask-token --disable-auth-token --prompt-api-key) do
+        refute mask(Jason.encode!(%{"args" => ["tool", option, value]})) =~ value, option
+
+        assert Secrets.mask_data(%{"argv" => ["tool", option, value]}) ==
+                 {:ok, %{"argv" => ["tool", option, "[redacted]"]}}
+      end
+
+      for option <- ~w(--skip-password --mysql-skip-password --no-token --disable-password
+                       --ignore_password --without-api-key) do
+        assert mask("tool #{option} inventory") == "tool #{option} inventory"
+      end
     end
   end
 
