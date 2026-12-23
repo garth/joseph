@@ -324,6 +324,35 @@ defmodule Joseph.InputDeliveryTest do
                Enum.filter(reports(coordinator), &(&1["type"] == "input_undelivered"))
     end
 
+    # Review of PR #172, finding 2: the bodies went upstream as stored, to
+    # whichever conversation of Joseph's was open by then.
+    test "only the sender's own input goes back as written; any other is masked",
+         %{coordinator: coordinator} do
+      task = task(coordinator)
+      {:ok, _} = Tasks.send_to_task(coordinator, task.id, "mine, password: hunter2")
+
+      {:ok, _} =
+        Sessions.send_input(task.id, %{body: "the user's, password: hunter3", sender: "user"})
+
+      {:ok, _} =
+        Sessions.send_input(task.id, %{
+          body: "an old conversation's, password: hunter4",
+          sender: "session/#{Ecto.UUID.generate()}",
+          idempotency_key: "key password: hunter5"
+        })
+
+      assert {:ok, %Session{status: "failed"}} = Tasks.fail_task(task, "could not")
+
+      assert [%{"payload" => %{"inputs" => [mine, users, old]}}] =
+               Enum.filter(reports(coordinator), &(&1["type"] == "input_undelivered"))
+
+      assert mine["body"] == "mine, password: hunter2"
+      assert users["body"] == "the user's, password: [redacted]"
+      assert old["body"] == "an old conversation's, password: [redacted]"
+      refute Jason.encode!(old) =~ "hunter"
+      assert %{"seq" => _, "was" => "queued"} = old
+    end
+
     test "an agent that dies in its turn does the same", %{coordinator: coordinator} do
       task = task(coordinator)
       {:ok, _} = Tasks.send_to_task(coordinator, task.id, "unread")

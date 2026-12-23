@@ -410,6 +410,19 @@ defmodule Joseph.TasksTest do
       assert [_] = question_reports(fresh.id)
     end
 
+    # Review of PR #172, finding 1: the question went to the new
+    # conversation as stored, secrets and all.
+    test "a question told to a new conversation is masked", %{coordinator: coordinator} do
+      task = start_running_task(coordinator)
+      {:ok, _} = Tasks.request_input(task, "May I use this?\npassword: hunter2")
+      {:ok, _} = Sessions.cancel(coordinator.id)
+
+      {:ok, fresh} = Joseph.Coordinator.ensure_started()
+
+      assert [%{"question" => "May I use this?\npassword: [redacted]"}] =
+               question_reports(fresh.id)
+    end
+
     # Round 2, finding 3: two questions at once were recorded in one order
     # and could be reported in the other.
     test "a question and its report are one step, so reports keep the questions' order",
