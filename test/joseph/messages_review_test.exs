@@ -134,10 +134,13 @@ defmodule Joseph.MessagesReviewTest do
     on_exit(fn -> Application.put_env(:joseph, :unreported_stop_grace, nil) end)
   end
 
-  # Moves every chain's start past limits.chain_join_window, so that the
-  # next message that is no reply starts a chain of its own.
+  # Moves every chain's start, and every message, past
+  # limits.chain_join_window, so that the next message that is no reply
+  # starts a chain of its own.
   defp age_chains do
-    Repo.update_all(Chain, set: [started_at: DateTime.add(DateTime.utc_now(), -31 * 60)])
+    past = DateTime.add(DateTime.utc_now(), -31 * 60)
+    Repo.update_all(Chain, set: [started_at: past])
+    Repo.update_all(Message, set: [inserted_at: past])
   end
 
   defp chain_id("c_" <> id), do: String.to_integer(id)
@@ -881,5 +884,38 @@ defmodule Joseph.MessagesReviewTest do
     assert third not in [occ_id, second]
     assert [%{task_id: x_id}] = Messages.list_peers(Sessions.get_session(third))
     assert x_id == x.id
+  end
+
+  test "N11: the join window runs from the chain's latest message, so a slow loop stays in one chain",
+       %{joseph: joseph} do
+    policy("limits:\n  chain_hops: 3")
+    a = task(joseph, "a", {"repo", "app"})
+    b = task(joseph, "b", "scratch")
+    link!(joseph, a, b)
+
+    # Each answers a turn late, when the chain began more than the window
+    # ago but its latest message is recent.
+    sent =
+      for {from, to} <- [{a, b}, {b, a}, {a, b}] do
+        Repo.update_all(Chain, set: [started_at: DateTime.add(DateTime.utc_now(), -31 * 60)])
+        sent = turn(from, fn -> send!(from, to, "next from #{from.name}") end)
+        _ = take(to)
+        sent
+      end
+
+    assert Enum.map(sent, &{&1.chain, &1.hop}) == [{"c_1", 1}, {"c_1", 2}, {"c_1", 3}]
+
+    Repo.update_all(Chain, set: [started_at: DateTime.add(DateTime.utc_now(), -31 * 60)])
+
+    assert %{chain: "c_1", hop: 4, state: "held", limit: "chain_hops"} =
+             turn(b, fn -> send!(b, a, "and again") end)
+
+    assert "chain_paused" in report_types(joseph)
+    {:ok, _} = Messages.end_chain(joseph, "c_1", "a loop")
+
+    # Once the chain's latest message is older than the window, a message
+    # that is no reply starts a new chain.
+    Repo.update_all(Message, set: [inserted_at: DateTime.add(DateTime.utc_now(), -31 * 60)])
+    assert %{chain: "c_2", hop: 1} = send!(a, b, "a new subject")
   end
 end

@@ -10,7 +10,7 @@ The notes are kept as they were written, so an older one can name a page that ha
 - Workers have two new tools, `send_message` and `list_peers`. Joseph has `link_tasks`, `unlink_tasks`, `resume_chain` and `end_chain`, and `start_task` takes `peers` and `peer_purpose`. Agents started before the update get the new tools and instructions at their next start; Joseph gets them in its next conversation.
 - `AGENTS.md` takes `limits:` and `links.across_repositories` ([Delegation policy](configuration.md#delegation-policy-agentsmd)). Left out, the defaults apply, and links between tasks on different repositories are off. Nothing needs doing.
 - Any text that imitates the server's `<joseph-message>` envelope is now escaped in every input, as `<joseph-attachments>` already was. In a peer's message, every tag that begins `joseph-` is escaped.
-- The limits count over each link as well as each chain, and a message that is no reply carries on the link's latest chain for 30 minutes (`limits.chain_join_window`), so two tasks cannot get round the limits by starting new chains. While one chain is paused, every new message between the two tasks waits for Joseph.
+- The limits count over each link as well as each chain, and a message that is no reply carries on the chain of the link's latest message while that message is less than 30 minutes old (`limits.chain_join_window`), so two tasks cannot get round the limits by starting new chains. While one chain is paused, every new message between the two tasks waits for Joseph.
 - A task that waited for its peer past `limits.peer_reply_wait` is marked `peer_no_reply` and counts as needing a look, as does a task with a paused chain.
 
 ## 23 December 2026: workspaces whose folders have gone

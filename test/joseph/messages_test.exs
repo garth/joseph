@@ -511,9 +511,9 @@ defmodule Joseph.MessagesTest do
       assert second.chain == first.chain
       assert second.hop == 2
 
-      # A new turn begun by something else carries on the link's latest
-      # chain while it is younger than limits.chain_join_window, and
-      # starts a new chain after that.
+      # A new turn begun by something else carries on the chain of the
+      # link's latest message while that is younger than
+      # limits.chain_join_window, and starts a new chain after that.
       _ = take(a)
       {:ok, _} = Sessions.send_input(a.id, %{body: "Next.", sender: "user"})
       assert given(a) == "Next."
@@ -702,10 +702,13 @@ defmodule Joseph.MessagesTest do
 
   defp chain_id("c_" <> id), do: String.to_integer(id)
 
-  # Moves the chain's start `seconds` into the past.
+  # Moves the chain's start, and its messages, `seconds` into the past.
   defp age_chain(ref, seconds) do
-    Repo.update_all(from(c in Chain, where: c.id == ^chain_id(ref)),
-      set: [started_at: DateTime.add(DateTime.utc_now(), -seconds)]
+    past = DateTime.add(DateTime.utc_now(), -seconds)
+    Repo.update_all(from(c in Chain, where: c.id == ^chain_id(ref)), set: [started_at: past])
+
+    Repo.update_all(from(m in Joseph.Messages.Message, where: m.chain_id == ^chain_id(ref)),
+      set: [inserted_at: past]
     )
   end
 end

@@ -236,7 +236,7 @@ Some habits are built into Joseph's own instructions, so a fresh install and an 
 | `limits.task_messages_per_day` | How many messages one task may send in 24 hours. Default `200`. A send over it is refused and Joseph is told. |
 | `limits.task_wall_time` | How long a task may stay open before Joseph is told, once. Default `8h`. Nothing is stopped. |
 | `limits.peer_reply_wait` | How long a task waits for a peer's reply before Joseph is told. Default `30m`. |
-| `limits.chain_join_window` | How long a chain of messages takes in a message that is no reply: within it, a task's next message to the same peer carries the link's latest chain on, so that starting a new chain does not reset the chain limits. Default `30m`. `0` makes such a message start a new chain. |
+| `limits.chain_join_window` | How long a chain of messages takes in a message that is no reply: within it of the link's latest message, a task's next message to the same peer carries that message's chain on, so that starting a new chain does not reset the chain limits. Default `30m`. `0` makes such a message start a new chain. |
 | `links.across_repositories` | Whether Joseph may link two tasks that work on different repositories. Default `false`. |
 
 The limits are there to catch loops and wasted time. A duration is written `30m`, `12h`, `7d` or `90s`, or as a number of seconds, and `0` turns any limit off. They hold whatever workspaces the tasks are in. A link across repositories lets a task that may push to one project be steered by what a task on another one sends it, so keep it off unless you often ask for work that spans projects. Joseph then links such tasks only when your request spans both.

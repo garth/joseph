@@ -34,8 +34,8 @@ defmodule Joseph.Messages do
   **Chains.** A message with `reply_to` joins that message's chain at the
   next hop. One without it continues the chain of the latest message from
   that peer that the sender was given in its current turn, failing that
-  the link's latest chain while it is younger than
-  `limits.chain_join_window`, and otherwise starts a chain at hop 1. A
+  the chain of the link's latest message while that message is younger
+  than `limits.chain_join_window`, and otherwise starts a chain at hop 1. A
   chain pauses when a send would break one of its limits
   (`limits.chain_hops`, `limits.chain_messages_per_hour`,
   `limits.identical_messages`, `limits.chain_wall_time`), counted for the
@@ -867,9 +867,12 @@ defmodule Joseph.Messages do
     )
   end
 
-  # The link's latest chain that Joseph has not ended, while it is younger
-  # than `limits.chain_join_window`: a message that is no reply carries it
-  # on, so that a new chain is not a way round the limits.
+  # The chain of the link's latest message, among the chains Joseph has
+  # not ended, while that message is younger than
+  # `limits.chain_join_window`: a message that is no reply carries it on,
+  # so that a new chain is not a way round the limits. The window runs from
+  # the chain's latest message, not its start, so a loop slow enough to
+  # outlast it stays in one chain and meets its hops and wall time.
   defp latest_chain(link, policy, now) do
     case Policy.limit(policy, :chain_join_window) do
       0 ->
@@ -879,10 +882,13 @@ defmodule Joseph.Messages do
         since = DateTime.add(now, -window)
 
         Repo.one(
-          from c in Chain,
-            where: c.link_id == ^link.id and c.status != "ended" and c.started_at > ^since,
-            order_by: [desc: c.id],
-            limit: 1
+          from m in Message,
+            join: c in Chain,
+            on: c.id == m.chain_id,
+            where: m.link_id == ^link.id and c.status != "ended" and m.inserted_at > ^since,
+            order_by: [desc: m.id],
+            limit: 1,
+            select: c
         )
     end
   end
