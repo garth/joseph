@@ -89,6 +89,45 @@ defmodule Joseph.MCP.MemoryToolsTest do
     refute text =~ "swordfish"
   end
 
+  # R3: the file was cut to its range and its lines numbered before the
+  # masking, which then saw neither the key's BEGIN line nor a name at the
+  # start of its line.
+  test "a memory file is masked before its range is cut and its lines numbered", ctx do
+    key =
+      "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEF\nq7Lw2Zr9Xk4Tn8Vb3Mc6Jd1Hs5Gf\n" <>
+        "Yp0Ru7We2Qa9Zx4Cv8Bn3Mk6Lj1H\n-----END PRIVATE KEY-----\n"
+
+    File.mkdir_p!(Memory.dir(:joseph))
+
+    view = fn content, args ->
+      File.write!(Path.join(Memory.dir(:joseph), "deploys.md"), content)
+      args = Map.merge(%{command: "view", path: "/memories/deploys.md"}, args)
+      assert {:ok, text} = memory(ctx.coordinator, args)
+      text
+    end
+
+    for range <- [[1, 8], [2, 3], [3, 3], [3, 4], [4, -1]] do
+      text = view.("deploys\n" <> key <> "the end", %{view_range: range})
+      refute text =~ ~r/MIIEvQ|q7Lw2Z|Yp0Ru7/, inspect(range)
+    end
+
+    # The lines after a secret of several lines are numbered as they are
+    # in the masked text.
+    assert view.("deploys\n" <> key <> "the end", %{view_range: [2, 3]}) =~
+             "     2\t[private key redacted]\n     3\tthe end"
+
+    for content <- [
+          "pass: kq8zR2m1xx",
+          "password: |\n  kq8zR2m1xx\nport: 1",
+          "- name: DB_PASSWORD\n  value: kq8zR2m1xx",
+          "Password:\nkq8zR2m1xx"
+        ] do
+      refute view.(content, %{}) =~ "kq8zR2m1xx", content
+    end
+
+    assert view.("pass: kq8zR2m1xx\nport: 1", %{}) =~ "     1\tpass: [redacted]\n     2\tport: 1"
+  end
+
   describe "who has it" do
     test "Joseph and a worker on a repository; not a worker elsewhere", ctx do
       assert "memory" in tool_names(ctx.coordinator)

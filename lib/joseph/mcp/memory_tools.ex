@@ -277,9 +277,15 @@ defmodule Joseph.MCP.MemoryTools do
   defp count(1), do: "1 memory"
   defp count(n), do: "#{n} memories"
 
+  # A file with a secret is refused when it is written, but one written
+  # under older rules, restored or edited by hand may hold one. The whole
+  # file is masked before the range is cut from it and its lines are
+  # numbered: a line of a private key alone, or a name behind a number and
+  # a tab, no longer looks like what it is. A secret of several lines
+  # becomes one line, so the numbers are those of the masked text.
   defp view_file(scope, file, role, range) do
     with {:ok, content} <- Memory.read(scope, file) do
-      lines = String.split(content, "\n")
+      lines = content |> Joseph.Secrets.masked() |> String.split("\n")
       total = length(lines)
 
       {first, last} =

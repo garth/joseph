@@ -1249,8 +1249,8 @@ defmodule Joseph.MCP.Tools do
   # Topic names were checked for secrets when they were written, with the
   # rules as they were then, so they are masked again with today's.
   defp result({:ok, {:topics, result}}), do: {:ok, Secrets.masked_strings(result)}
-  # A memory file with a secret is refused when it is written, but one
-  # written under older rules, restored or edited by hand is read masked.
+  # A memory file is masked whole as it is read
+  # (`Joseph.MCP.MemoryTools`), and a listing or a refusal is masked here.
   defp result({:ok, {:memory, text}}), do: {:ok, %{result: Secrets.masked(text)}}
   defp result({:ok, {:repos, repos}}), do: {:ok, %{repos: Enum.map(repos, &repo/1)}}
   defp result({:ok, {:usage, usage}}), do: {:ok, usage}
