@@ -1154,4 +1154,74 @@ defmodule Joseph.SecretsTest do
       {"in a query", "https://x.example/a?t=#{secret}&b=1"}
     ]
   end
+
+  # Second review of PR #241, R6: an agent's own program breaks a word that
+  # is wider than its text area, and nothing marks the row as broken.
+  describe "a screen's rows" do
+    @broken "ghp_" <> "R7kQ2mZx9LbT4vNw8YcD1sHf6JpG3aEu5XtK"
+
+    defp rows(text), do: Secrets.masked(text, rows: true)
+
+    test "a token broken over two rows is masked in both, and the words round it stay" do
+      for at <- [4, 12, 22, 38],
+          {first, rest} = String.split_at(@broken, at),
+          {before, next, border} <- [
+            {"$ curl https://example.org/hooks/incoming/build/", "", ""},
+            {"  $ curl https://example.org/hooks/incoming/build/", "  ", ""},
+            {"│ $ curl https://example.org/hooks/incoming/build/", "│ ", " │"},
+            {"  ┃  $ curl https://example.org/hooks/incoming/build/", "  ┃  ", ""}
+          ] do
+        text =
+          "Above it.\n#{before}#{first}#{border}\n#{next}#{rest} --verbose#{border}\nBelow it."
+
+        assert rows(text) ==
+                 "Above it.\n#{before}[redacted]#{border}\n#{next}[redacted] --verbose#{border}\nBelow it."
+      end
+    end
+
+    test "a value is masked over as many rows as it fills" do
+      value = String.duplicate("Zq8Lm2Xv7Tn4Rb9K", 8)
+
+      parts =
+        for <<part::binary-size(40) <- binary_part(value, 0, 120)>>, do: part
+
+      text =
+        "export API_TOKEN=" <> Enum.join(parts, "\n") <> "\nZq8Lm2 done"
+
+      assert rows(text) ==
+               "export API_TOKEN=[redacted]\n[redacted]\n[redacted]\n[redacted] done"
+    end
+
+    test "so is a token broken beside another column" do
+      {first, rest} = String.split_at(@broken, 22)
+
+      text =
+        "  ┃  $ curl https://example.org/#{first}     Context\n" <>
+          "  ┃  #{rest} -v                             15 tokens"
+
+      assert rows(text) ==
+               "  ┃  $ curl https://example.org/[redacted]     Context\n" <>
+                 "  ┃  [redacted] -v                             15 tokens"
+    end
+
+    test "a row that begins with a name of its own is no rest of a value" do
+      text = "  DB_PASSWORD=hunter2horse9\n  API_HOST=example.org\n  user: bob"
+      assert rows(text) == "  DB_PASSWORD=[redacted]\n  API_HOST=example.org\n  user: bob"
+    end
+
+    test "prose and code are left as they are" do
+      for text <- [
+            "  Reading lib/joseph/secrets.ex and running\n  the tests of the token budget module",
+            "      when is_binary(token)\n      when byte_size(id) in 1..64 do",
+            "Whether `text` holds a secret: masking would change it, or it could not\nbe scanned in full.",
+            File.read!("lib/joseph/secrets/scanner.ex")
+          ] do
+        assert rows(text) == Secrets.masked(text)
+      end
+    end
+
+    test "a screen that cannot be scanned in full is withheld" do
+      assert rows(String.duplicate("a", Secrets.max_bytes() + 1)) =~ "[withheld: "
+    end
+  end
 end

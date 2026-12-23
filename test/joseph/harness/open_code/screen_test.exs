@@ -28,6 +28,34 @@ defmodule Joseph.Harness.OpenCode.ScreenTest do
            }
   end
 
+  # Second review of PR #241, R6: the rows of the question were joined
+  # with a space and not masked at all.
+  test "a token in the question is masked, on one row or broken over two" do
+    token = "ghp_" <> "R7kQ2mZx9LbT4vNw8YcD1sHf6JpG3aEu5XtK"
+    {first, rest} = String.split_at(token, 22)
+
+    [above, row, below] =
+      String.split(screen("permission"), ~r/^.*\$ echo plain.*$/m, include_captures: true)
+
+    with_command = &String.replace(row, ~r/\$ echo plain/, &1)
+
+    whole = above <> with_command.("$ curl https://e.org/" <> token) <> below
+    assert %{message: message} = Screen.waiting(whole)
+    assert message =~ "$ curl"
+    refute message =~ first
+
+    broken =
+      above <>
+        with_command.("$ curl https://e.org/" <> first) <>
+        "\n" <> with_command.(rest <> " -v") <> below
+
+    assert %{message: message} = Screen.waiting(broken)
+    assert message =~ "$ curl"
+    assert message =~ "-v"
+    refute message =~ first
+    refute message =~ rest
+  end
+
   test "a screen with no composer is a dialog that waits at nothing known" do
     assert Screen.state("Loading…\n") == :dialog
     assert Screen.waiting("Loading…\n") == nil

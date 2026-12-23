@@ -252,12 +252,7 @@ defmodule Joseph.Harness.Codex do
   # Codex sends no notification when it stops at a dialog, so the server
   # reads the screen for one (see `Joseph.Harness.Codex.Screen.waiting/1`).
   @impl true
-  def screen_waiting(session) do
-    case Tmux.capture(session, escapes: true) do
-      {:ok, screen} -> Screen.waiting(screen)
-      {:error, _reason} -> nil
-    end
-  end
+  def screen_waiting(session), do: Tmux.waiting(session, &Screen.waiting/1)
 
   @impl true
   def screen_tail(session) do

@@ -52,6 +52,30 @@ defmodule Joseph.Secrets.Scanner do
   end
 
   @doc """
+  `text`, the rows of a screen, masked as `mask/1` masks it, and with it a
+  secret that runs over from one row to the next.
+
+  A program that draws its own screen breaks a word that is wider than
+  its text area itself, and tmux, which joins the rows it wrapped, knows
+  nothing of that. So the rows are read a second time with the break
+  taken out wherever a word may go on: the first row ends in a word and
+  reaches as far to the right as the second (or ends in a hyphen, where
+  some programs break), and the second begins with one. The indentation
+  and the border of a box go with the break. Of what the second reading
+  finds, only what crosses a break or follows one in the same word
+  counts, and it ends where the word does, so the rest of the row stays.
+  """
+  def mask_rows(text) when is_binary(text) do
+    text = valid(text)
+
+    if Json.document?(text),
+      do: {:ok, scan(text, 0)},
+      else: {:ok, replace(text, merge(spans(text) ++ row_spans(text) ++ column_spans(text)))}
+  catch
+    {__MODULE__, reason} -> {:error, reason}
+  end
+
+  @doc """
   Whether `text` can be left as it is without running a rule: it holds
   none of the rules' keywords and is not a JSON document, whose strings
   may hide a keyword behind JSON's escapes.
@@ -155,31 +179,198 @@ defmodule Joseph.Secrets.Scanner do
     end
   end
 
-  defp text_rules(text) do
+  defp text_rules(text), do: replace(text, spans(text))
+
+  # What the rules find in `text`, merged.
+  defp spans(text) do
     set = RuleSet.get()
 
     case active(set, text) do
       [] ->
-        text
+        []
 
       indexes ->
         rules = Enum.map(indexes, &elem(set.rules, &1))
         view = unescape_breaks(text)
         ctx = %{set: set, text: view, newlines: newlines(view, rules)}
 
-        spans =
-          ctx
-          |> views([
-            literal_breaks(text, view),
-            unemphasise(view, false),
-            unemphasise(view, true)
-          ])
-          |> Enum.flat_map(fn ctx -> Enum.flat_map(rules, &findings(&1, ctx)) end)
-          |> merge()
-
-        replace(text, spans)
+        ctx
+        |> views([
+          literal_breaks(text, view),
+          unemphasise(view, false),
+          unemphasise(view, true)
+        ])
+        |> Enum.flat_map(fn ctx -> Enum.flat_map(rules, &findings(&1, ctx)) end)
+        |> merge()
     end
   end
+
+  ## A screen's rows
+
+  # A row that may hold the start or the rest of a broken word: the word
+  # at its end, with the border of a box after it, and the word at its
+  # beginning, after the indentation and any border.
+  @row_end ~r/[^\s"'`│┃║|]+(?=\s*[│┃║|]?\s*\z)/u
+  @row_start ~r/\A[\s│┃║⎿└]*\K[^\s"'`│┃║|]+/u
+
+  # A second row that begins with a name of its own (`user: bob`, `A=b`).
+  # The `=` that ends a base64 text is none.
+  @row_name ~r/\A[\w.-]+(?::(?:\s|\z)|=(?![=\s]|\z))/
+
+  # The first column of a row with something else beside it.
+  @column ~r/\A[\s│┃║⎿└]*[^\s│┃║⎿└].*?(?=\s{3,}\S)/u
+
+  # How far right a row must reach for its last word to be a broken one.
+  @row_width 20
+
+  # The least length of a broken word, both parts together.
+  @broken_word 16
+
+  # What the rules find when the rows' broken words are whole, as spans of
+  # `text`: a finding that crosses a break is cut into one for each row.
+  defp row_spans(text), do: row_spans(text, String.split(text, "\n"))
+
+  # The same with only the first column of each row read, for a program
+  # that draws another beside its text, when a row has one.
+  defp column_spans(text) do
+    rows = String.split(text, "\n")
+    columns = Enum.map(rows, &first_column/1)
+    if columns == rows, do: [], else: row_spans(text, Enum.zip(rows, columns))
+  end
+
+  defp first_column(row) do
+    case Regex.run(@column, row) do
+      [column] -> column
+      nil -> row
+    end
+  end
+
+  defp row_spans(text, rows) do
+    case breaks(rows) do
+      [] ->
+        []
+
+      breaks ->
+        {parts, at} =
+          Enum.reduce(breaks, {[], 0}, fn %{from: from, to: to}, {parts, at} ->
+            {[binary_part(text, at, from - at) | parts], to}
+          end)
+
+        joined = [binary_part(text, at, byte_size(text) - at) | parts]
+
+        # Where each break was, in the joined text, with the bytes taken
+        # out before it.
+        {breaks, _taken} =
+          Enum.map_reduce(breaks, 0, fn break, taken ->
+            {Map.merge(break, %{at: break.from - taken, before: taken}),
+             taken + break.to - break.from}
+          end)
+
+        joined
+        |> Enum.reverse()
+        |> IO.iodata_to_binary()
+        |> spans()
+        |> Enum.flat_map(&row_span(&1, breaks))
+    end
+  end
+
+  defp row_span({from, to, marker}, breaks) do
+    crossed = Enum.filter(breaks, &(from < &1.at and to > &1.at))
+    begun = Enum.find(breaks, &(from >= &1.at and from < &1.at + &1.word))
+
+    # Where the finding begins, in `text`: in a word that goes on from the
+    # row before, or in the row above the first break it crosses.
+    start =
+      case {begun, crossed} do
+        {%{} = begun, _crossed} -> from + begun.before + begun.to - begun.from
+        {nil, [first | _]} -> from + first.before
+        {nil, []} -> nil
+      end
+
+    case crossed do
+      _ when is_nil(start) ->
+        []
+
+      [] ->
+        [{start, start + to - from, marker}]
+
+      crossed ->
+        for {from, to} <- row_parts(start, to, crossed), to > from, do: {from, to, marker}
+    end
+  end
+
+  # The finding's part in each row, up to the end of the broken word. It
+  # goes on past a row only when the word is all the row holds, and never
+  # into a row that begins with a name of its own.
+  defp row_parts(start, _to, [%{named: true} = break | _]), do: [{start, break.from}]
+
+  defp row_parts(start, to, [break | rest]) do
+    case rest do
+      [next | _] when next.at <= break.at + break.word ->
+        [{start, break.from} | row_parts(break.to, to, rest)]
+
+      _ ->
+        [{start, break.from}, {break.to, break.to + min(to - break.at, break.word)}]
+    end
+  end
+
+  # The breaks to take out: from the end of a row's last word to the start
+  # of the next row's first, with that word's length and whether it is a
+  # name.
+  defp breaks(rows) do
+    {rows, _at} =
+      Enum.map_reduce(rows, 0, fn
+        {row, column}, at -> {{column, at}, at + byte_size(row) + 1}
+        row, at -> {{row, at}, at + byte_size(row) + 1}
+      end)
+
+    rows
+    |> Enum.zip(Enum.drop(rows, 1))
+    |> Enum.flat_map(fn {{row, at}, {next, next_at}} ->
+      with [{last, last_length}] <- Regex.run(@row_end, row, return: :index),
+           [{first, first_length}] <- Regex.run(@row_start, next, return: :index),
+           true <- broken?(binary_part(row, 0, last + last_length), next),
+           true <-
+             token_like?(
+               binary_part(row, last, last_length),
+               binary_part(next, first, first_length)
+             ) do
+        rest = binary_part(next, first, byte_size(next) - first)
+
+        [
+          %{
+            from: at + last + last_length,
+            to: next_at + first,
+            word: first_length,
+            named: Regex.match?(@row_name, rest)
+          }
+        ]
+      else
+        _ -> []
+      end
+    end)
+  end
+
+  defp broken?(row, next) do
+    width = String.length(row)
+
+    width >= @row_width and
+      (String.ends_with?(row, "-") or width >= next |> drop_border() |> String.length())
+  end
+
+  # Whether two parts can be one token, a name or an address before it
+  # included: long, with a digit or letters of both cases, and with no
+  # punctuation of prose or code at the break.
+  defp token_like?(last, first) do
+    word = last <> first
+
+    byte_size(word) >= @broken_word and
+      Regex.match?(~r/[\w+\/=%~-]\z|\S{20}\.\z/, last) and
+      Regex.match?(~r/\A[\w+\/=%~.@-]/, first) and
+      Regex.match?(~r/\d|[a-z].*[A-Z]|[A-Z].*[a-z]/, word)
+  end
+
+  defp drop_border(row), do: String.replace(row, ~r/\s*[│┃║|]?\s*\z/u, "")
 
   # The views of the text the rules run over: the text as written, the
   # text with backslashes read as they stand (`literal_breaks/2`) and,

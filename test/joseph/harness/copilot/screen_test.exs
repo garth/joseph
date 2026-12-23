@@ -59,6 +59,26 @@ defmodule Joseph.Harness.Copilot.ScreenTest do
     assert message =~ "[private key redacted]"
   end
 
+  # Second review of PR #241, R6.
+  test "a token broken over two rows inside the box is masked" do
+    {first, rest} = String.split_at("ghp_" <> "R7kQ2mZx9LbT4vNw8YcD1sHf6JpG3aEu5XtK", 22)
+
+    text = """
+    ╭──────────────────────────────────────────────╮
+    │ Do you want to open https://e.org/#{first} │
+    │ #{rest} now?                      │
+    │                                              │
+    │ ❯ 1. Yes                                     │
+    │   2. No (Esc)                                │
+    ╰──────────────────────────────────────────────╯
+    """
+
+    assert %{kind: "dialog", message: message} = Screen.waiting(text)
+    assert message =~ "Do you want to open"
+    refute message =~ first
+    refute message =~ rest
+  end
+
   test "another dialog is named for what it says" do
     rule = String.duplicate("─", 40)
 

@@ -610,7 +610,7 @@ defmodule Joseph.Harness do
          true <- exports?(adapter, :screen_tail, 1),
          screen when is_binary(screen) <- text(adapter.screen_tail(session)) do
       screen
-      |> Joseph.Secrets.masked()
+      |> Joseph.Secrets.masked(rows: true)
       |> String.split("\n")
       |> Enum.take(-@screen_lines)
       |> Enum.join("\n")

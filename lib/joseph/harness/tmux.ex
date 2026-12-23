@@ -322,6 +322,26 @@ defmodule Joseph.Harness.Tmux do
     tmux(["capture-pane", "-p"] ++ escapes ++ join ++ ["-t", pane(session)])
   end
 
+  @doc """
+  What `read`, an adapter's reader of dialogs, makes of the session's
+  screen, or `nil`. The rows as they show say whether a dialog is there;
+  its message is read again with the lines the pane wrapped whole, so that
+  a token over two rows is one word for the masking.
+  """
+  def waiting(%Session{} = session, read) when is_function(read, 1) do
+    with {:ok, screen} <- capture(session, escapes: true),
+         %{kind: kind} = waiting <- read.(screen) do
+      with {:ok, joined} <- capture(session, escapes: true, join: true),
+           %{kind: ^kind, message: message} when is_binary(message) <- read.(joined) do
+        %{waiting | message: message}
+      else
+        _ -> waiting
+      end
+    else
+      _ -> nil
+    end
+  end
+
   @doc "Whether the program in the session's pane has asked for pastes to be bracketed."
   def bracketed_paste?(%Session{} = session) do
     match?(

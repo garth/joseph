@@ -531,7 +531,7 @@ defmodule Joseph.Tasks do
     case Harness.screen(task) do
       {:ok, %{text: text} = screen} ->
         {text, _full} =
-          text |> Secrets.masked() |> Joseph.Transcript.shorten(@screen_chars)
+          text |> Secrets.masked(rows: true) |> Joseph.Transcript.shorten(@screen_chars)
 
         %{screen: %{text: text, state: screen[:state]}, screen_unavailable: nil}
 

@@ -24,6 +24,14 @@ An allowlist that reads the whole line runs once for each line, rule and list, h
 A text that is one whole JSON object or array is decoded with Jason (`Joseph.Secrets.Json`, member order kept, JSON inside its strings three levels down): the value under a secret's name goes whole, so does the `value`, `val` or `content` beside a `name`, `key`, `variable` or `label` that names one (a label or variable with no space in it), and the second of a pair of strings whose first is a header's, a cookie's or a variable's in capitals (`[["DB_PASS", "..."]]`). A label, a `content` and a pair are often plain words, so there the value must look like a secret as well: `["PASS", "FAIL"]`, `["Authorization", "Content-Type"]` and `{"label": "Token", "value": "12.4k left"}` stay. Beside a short name such as `DB_PASS` or `PGPASS` it is a value that looks like a secret, and beside a header's, a cookie's or a session's name (`{"name": "Cookie", "value": "..."}`, as in a HAR file) the value as under that name, an Authorization header keeps a scheme it knows, and the document is printed again only if something changed, pretty only if it was.
 There is no JSON parser of its own, and an item after a secret's name in an array is not taken as its value.
 
+### A screen's rows
+
+`masked/2` with `rows: true` (`Joseph.Secrets.Scanner.mask_rows/1`) masks the rows of a terminal. An agent's program breaks a word wider than its text area itself, puts its own indentation or box border on the next row, and leaves nothing for tmux to join. So the rows are scanned as they are and once more with such breaks taken out, and a finding of the second scan is masked in each row up to the end of the broken word. A break is taken out when the first row is at least 20 characters wide and as wide as the next (or ends in a hyphen), and the two parts together look like a token: 16 characters or more, with a digit or letters of both cases, and no punctuation of prose at the break. A row that begins with a name of its own (`API_HOST=`) is not taken as the rest of a value.
+
+A third scan does the same with only the first column of each row, which ends at three spaces or more, because OpenCode draws a sidebar beside its text on a wide pane.
+
+A token broken inside a second column is missed. So is a password of lower-case letters alone, with no name beside it on its row, since it does not look like a token. When a secret ends exactly at the end of a full row, the first word of the next row is masked with it.
+
 ### Bounds and the version
 
 Every scan is bounded and fails closed: a text over 1 MB is not scanned, every pattern runs with a PCRE match limit, and `mask/2` scans in a process of its own with a deadline (a second unless `:timeout` says otherwise) and a heap limit; on any of these `masked/2` gives a `[withheld: ...]` placeholder and `secret?/2` says yes.

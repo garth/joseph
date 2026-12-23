@@ -140,6 +140,26 @@ defmodule Joseph.Harness.Codex.ScreenTest do
       assert message =~ "[private key redacted]"
     end
 
+    # Second review of PR #241, R6: Codex breaks a word wider than the
+    # dialog itself, and the two rows were joined with a space.
+    test "masks a token broken over two rows of the question" do
+      {first, rest} = String.split_at("ghp_" <> "R7kQ2mZx9LbT4vNw8YcD1sHf6JpG3aEu5XtK", 22)
+
+      screen = """
+        Would you like to run curl https://example.org/hook?key=#{first}
+        #{rest} now?
+
+      #{@marker} 1. Yes, proceed (y)
+        2. No, and tell Codex what to do differently (esc)
+      """
+
+      assert %{kind: "approval_prompt", message: message} = Screen.waiting(screen)
+      assert message =~ "Would you like to run curl"
+      assert message =~ "now?"
+      refute message =~ first
+      refute message =~ rest
+    end
+
     test "names a dialog it does not know by what it says" do
       screen = """
         Choose a status line provider

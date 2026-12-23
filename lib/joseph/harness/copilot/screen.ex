@@ -462,7 +462,7 @@ defmodule Joseph.Harness.Copilot.Screen do
   end
 
   defp masked_lines(lines),
-    do: lines |> Enum.join("\n") |> Joseph.Secrets.masked() |> String.split("\n")
+    do: lines |> Enum.join("\n") |> Joseph.Secrets.masked(rows: true) |> String.split("\n")
 
   @doc "A line or a screen without its control sequences."
   def plain(text), do: String.replace(text, @sequence, "")

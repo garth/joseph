@@ -26,7 +26,7 @@ defmodule Joseph.Secrets do
   It catches what has a known shape or a name that marks it. A secret
   with neither, such as "the password is hunter2", comes through, and so
   does one that is encoded (base64, hex, percent-encoding) or split over
-  lines. It over-masks by design: after `token:` the rest of the line
+  lines, unless they are read as a screen's rows (`:rows`). It over-masks by design: after `token:` the rest of the line
   goes, and a quote that never closes takes the rest of the text.
   """
 
@@ -50,14 +50,21 @@ defmodule Joseph.Secrets do
   @doc """
   `text` with its secrets replaced, as `{:ok, masked}`, or `{:error,
   reason}` when it could not be scanned in full: `:too_large`,
-  `:match_limit`, `:timeout` or `:error`. Options: `:timeout`, in
-  milliseconds.
+  `:match_limit`, `:timeout` or `:error`. Options:
+
+    * `:timeout`, in milliseconds;
+    * `:rows`, true for the rows of a screen: a secret broken over two
+      rows or more is found as well (see `Joseph.Secrets.Scanner.mask_rows/1`).
   """
   def mask(text, opts \\ []) when is_binary(text) do
+    level = Keyword.get(opts, :level, 0)
+    rows? = Keyword.get(opts, :rows, false)
+    scan = if rows?, do: &Scanner.mask_rows/1, else: &Scanner.mask(&1, level)
+
     cond do
       byte_size(text) > @max_bytes -> {:error, :too_large}
-      Scanner.quiet?(text) -> {:ok, text}
-      true -> bounded(text, Keyword.get(opts, :timeout, @timeout), Keyword.get(opts, :level, 0))
+      not rows? and Scanner.quiet?(text) -> {:ok, text}
+      true -> bounded(text, Keyword.get(opts, :timeout, @timeout), scan)
     end
   end
 
@@ -134,13 +141,13 @@ defmodule Joseph.Secrets do
   # The scan in a process of its own, killed at the deadline or when its
   # heap passes the limit. Nothing links it to the caller, so a fault in
   # it cannot reach the caller, and the caller needs no supervisor.
-  defp bounded(text, timeout, level) do
+  defp bounded(text, timeout, scan) do
     parent = self()
     ref = make_ref()
 
     {pid, monitor} =
       :erlang.spawn_opt(
-        fn -> send(parent, {ref, Scanner.mask(text, level)}) end,
+        fn -> send(parent, {ref, scan.(text)}) end,
         [:monitor, {:max_heap_size, %{size: @max_heap, kill: true, error_logger: false}}]
       )
 
