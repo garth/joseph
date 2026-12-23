@@ -369,6 +369,25 @@ defmodule Joseph.PushTest do
       assert log =~ "is not on the public internet"
     end
 
+    # A push service can take the request and never finish its answer.
+    test "a push service that never finishes is stopped, tried again, and holds up nobody" do
+      Application.put_env(:joseph, :push_send_within, 300)
+      on_exit(fn -> Application.delete_env(:joseph, :push_send_within) end)
+
+      devices = for name <- ~w(hangs laptop phone tablet), do: subscribed(name)
+      ids = for d <- devices, do: d.id
+
+      push_service(self(), fn path ->
+        if path == "/hangs", do: Process.sleep(:infinity), else: 201
+      end)
+
+      telling = Task.async(fn -> Push.tell(%{title: "Hello"}, %{apps: [], browsers: ids}) end)
+      for path <- ~w(/laptop /phone /tablet), do: assert_receive({:pushed, ^path}, 200)
+
+      assert {:ok, %{browsers: [left]}} = Task.yield(telling, 5_000) || Task.shutdown(telling)
+      assert left == hd(ids)
+    end
+
     test "a name that cannot be looked up is tried again" do
       :ok = Push.subscribe(device(), subscription(browser(), "https://unknown.example/x"))
 
@@ -933,6 +952,32 @@ defmodule Joseph.PushTest do
       Agent.update(down, fn _ -> false end)
       assert eventually(fn -> alerted?(phone) end)
       refute_received {:pushed, "/tablet"}
+    end
+
+    test "a push service that never finishes its answer keeps the notice from no other device" do
+      Application.put_env(:joseph, :push_send_within, 200)
+      on_exit(fn -> Application.delete_env(:joseph, :push_send_within) end)
+      for name <- ~w(hangs laptop), do: subscribed(name)
+      {:ok, hangs} = Agent.start_link(fn -> true end)
+      tasks()
+
+      push_service(self(), fn path ->
+        if path == "/hangs" and Agent.get_and_update(hangs, &{&1, false}),
+          do: Process.sleep(:infinity),
+          else: 201
+      end)
+
+      start_supervised!(
+        {Notifier, name: :hung_notifier, alert_grace: 0, alert_interval: 0, alert_retries: [20]}
+      )
+
+      phone = device("Phone")
+      assert_receive {:pushed, "/hangs"}, 1_000
+      assert_receive {:pushed, "/laptop"}, 1_000
+      # Once more to the one that hung, and to it alone.
+      assert_receive {:pushed, "/hangs"}, 2_000
+      assert eventually(fn -> alerted?(phone) end)
+      refute_received {:pushed, "/laptop"}
     end
 
     test "a notice that could not start is sent when it can" do

@@ -140,9 +140,9 @@ defmodule Joseph.Push do
 
   @doc """
   The browsers' part of `notify/2`: sends the notification to each
-  subscription's push service, one after another, each with a time
-  limit. Returns how many were accepted, 0 when it failed before any
-  was, which is logged.
+  subscription's push service, a few at a time, each with a time limit
+  for the whole of it. Returns how many were accepted, 0 when it failed
+  before any was, which is logged.
   """
   def to_browsers(notification, opts \\ []) do
     web_push(notification, opts)
@@ -158,8 +158,9 @@ defmodule Joseph.Push do
   ids of the devices whose `:apps` and whose `:browsers` to tell, and what
   is returned is the same, with those that are left: the apps when their
   outbox could not be written, and the browsers whose push service could
-  not be reached, or answered 429 or 5xx. A refusal is final, and a
-  device with no app or no subscription is not left.
+  not be reached, answered 429 or 5xx, or did not finish in time. A
+  refusal is final, and a device with no app or no subscription is not
+  left.
 
   The browsers are told even when their device has been logged out since:
   a login someone else made must not be able to keep its notice from the
@@ -275,8 +276,17 @@ defmodule Joseph.Push do
     end
   end
 
-  # Sends to each once. Returns how many were accepted, and the
-  # subscriptions whose push service may answer later.
+  # The most one send may take, from looking the push service up to the
+  # end of its answer, in milliseconds. `:receive_timeout` is only the
+  # longest silence, which a service that sends a byte now and then never
+  # reaches.
+  @send_within 20_000
+
+  # Sends to each once, a few at a time, so that a push service that
+  # hangs holds up none of the others. One that is not done in
+  # `@send_within` is stopped and counts as not reached. Returns how many
+  # were accepted, and the subscriptions whose push service may answer
+  # later.
   defp deliver_each([], _payload), do: {0, []}
 
   defp deliver_each(subscriptions, payload) do
@@ -284,18 +294,45 @@ defmodule Joseph.Push do
     # a subscription, and is tried again.
     key = key()
 
+    results =
+      Task.async_stream(subscriptions, &deliver_one(&1, payload, key),
+        max_concurrency: 8,
+        timeout: Application.get_env(:joseph, :push_send_within, @send_within),
+        on_timeout: :kill_task
+      )
+
     {sent, again} =
-      Enum.reduce(subscriptions, {0, []}, fn subscription, {count, again} ->
-        case deliver_one(subscription, payload, key) do
+      subscriptions
+      |> Enum.zip(results)
+      |> Enum.reduce({0, []}, fn {subscription, result}, {count, again} ->
+        case answer(result) do
           :ok ->
             {count + 1, again}
 
           {:error, reason} ->
+            # Done here and not in the task, which may be stopped at any
+            # moment.
+            if reason == :gone, do: forget(subscription)
             if transient?(reason), do: {count, [subscription | again]}, else: {count, again}
         end
       end)
 
     {sent, Enum.reverse(again)}
+  end
+
+  defp answer({:ok, answer}), do: answer
+
+  defp answer({:exit, reason}) do
+    Logger.warning("Push not sent, as its push service did not finish: #{inspect(reason)}")
+    {:error, reason}
+  end
+
+  # The browser has dropped the subscription. Failing to delete it costs
+  # one more refusal next time, and nothing else.
+  defp forget(subscription) do
+    Repo.delete_all(from s in Subscription, where: s.id == ^subscription.id)
+  rescue
+    error -> Logger.warning("Push subscription not deleted: #{Exception.message(error)}")
   end
 
   defp transient?(:gone), do: false
@@ -315,6 +352,11 @@ defmodule Joseph.Push do
       )
 
       {:error, :unsendable}
+  catch
+    # Such as a connection pool that is gone.
+    :exit, reason ->
+      Logger.warning("Push not sent: #{Exception.format_exit(reason)}")
+      {:error, reason}
   end
 
   defp allowed(subscription) do
@@ -361,9 +403,7 @@ defmodule Joseph.Push do
       {:ok, %Req.Response{status: status}} when status in 200..299 ->
         :ok
 
-      # The browser has dropped the subscription.
       {:ok, %Req.Response{status: status}} when status in [404, 410] ->
-        Repo.delete(subscription)
         {:error, :gone}
 
       {:ok, %Req.Response{status: status, body: body}} ->
