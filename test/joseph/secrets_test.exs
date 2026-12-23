@@ -715,6 +715,30 @@ defmodule Joseph.SecretsTest do
 
   # Gaps the security reviews of PR #241 found.
   describe "after the reviews of PR #241" do
+    test "a query value is masked whatever punctuation follows it" do
+      for after_value <- ~w(| ” … —then \)—see \)]\(y\) \)[b]\(x\) ） \)\( @x 🙂 \)-next ,then !),
+          url = "https://example.com/a?sid=abc123def456#{after_value}",
+          shape <- shapes("see #{url} now") do
+        masked = mask(shape)
+        refute masked =~ "abc123def456", shape
+        assert masked =~ "[redacted]", shape
+      end
+
+      assert mask("[a](https://x.example/?sid=abc123def456)](y)") ==
+               "[a](https://x.example/?sid=[redacted])](y)"
+
+      assert mask("| https://x.example/?sid=abc123def456| next |") ==
+               "| https://x.example/?sid=[redacted]| next |"
+
+      # A bracket inside the value does not end it.
+      assert mask("https://x.example/?token=Zx81kQ)pLm2Rt7Yw4 ok") ==
+               "https://x.example/?token=[redacted] ok"
+
+      for text <- ["https://x.example/?key=value.", "https://x.example/?token=abc)"] do
+        assert mask(text) == text
+      end
+    end
+
     test "a name/value record outside a whole JSON document is masked" do
       secret = "Tr0ub4dor&3xyz"
 

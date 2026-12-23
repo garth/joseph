@@ -211,10 +211,17 @@ defmodule Joseph.Secrets.Rules do
   @table_plain "\\A(?:[+-]?[0-9][0-9,._]*%?|[A-Z]+(?:_[A-Z0-9]+)*|[^()]*\\([^()]*\\)[^()]*|" <>
                  ":[a-z_]\\w*|[A-Z]\\w*(?:\\.[A-Z]\\w*)+|(?i:#{@table_words}))\\z"
 
+  # The characters of a query value: those an address leaves unescaped,
+  # with `$ ( ) @` and without the separators. One that ends the value is
+  # never prose's punctuation, so a full stop or the closing bracket of a
+  # Markdown link after an address stays out of it.
+  @query_chars "A-Za-z0-9%._~+/=:$()@-"
+  @query_end "A-Za-z0-9%_~+/=-"
+
   # A query value that can be a secret: six characters or more with a
   # letter, and a digit or sixteen characters (`?key=value`, `?auth=1` and
   # `?token=abc` stay).
-  @query_value "\\A(?=[\\s\\S]*[A-Za-z])(?=[\\s\\S]*[0-9]|[\\s\\S]{16})[A-Za-z0-9%._~+/=:-]{6,}\\z"
+  @query_value "\\A(?=[\\s\\S]*[A-Za-z])(?=[\\s\\S]*[0-9]|[\\s\\S]{16})[#{@query_chars}]{6,}\\z"
 
   # Cookie attributes, which begin no cookie of their own
   # (`Set-Cookie: SameSite=Lax is required`).
@@ -414,15 +421,17 @@ defmodule Joseph.Secrets.Rules do
         # A query or path parameter that carries a secret: a signature, a
         # token, a key, a password, a session or a code (`?sig=`,
         # `&X-Amz-Signature=`, `?key=`, `;jsessionid=`), whose value looks
-        # like one (`@query_value`). The value does not end with prose's
-        # punctuation, so the closing bracket of a Markdown link or a full
-        # stop after the address stays out of it.
+        # like one (`@query_value`). The value is what an address may
+        # hold (`@query_chars`), so whatever follows it, a table's pipe, a
+        # dash or a quotation mark, stays out of it and does not undo the
+        # match; a bracket inside it (`?token=Zx81kQ)pLm2`) does not end
+        # it.
         regex:
           "[?&;#](?i:sig|signature|x-amz-signature|x-amz-credential|x-amz-security-token|" <>
             "x-goog-signature|x-goog-credential|token|access_token|refresh_token|id_token|" <>
             "auth|key|api_key|apikey|api-key|secret|client_secret|password|passwd|pwd|pw|" <>
             "pass|code|session|sessionid|session_id|jsessionid|phpsessid|sid|jwt)" <>
-            "=(?<w>[^&#;\\s\"'<>`\\\\]*[^&#;\\s\"'<>`\\\\.,:!?)\\]}*])",
+            "=(?<w>[#{@query_chars}]*[#{@query_end}])",
         keywords: ~w(sig= signature= credential= token= auth= key= secret= password= passwd=
                      pwd= pw= pass= code= session= sessionid= session_id= sessid= sid= jwt=),
         secret: ["w"],
