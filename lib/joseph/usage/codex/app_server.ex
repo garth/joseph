@@ -325,7 +325,12 @@ defmodule Joseph.Usage.Codex.AppServer do
   # The shell's own `kill`, since not every system has the program.
   defp signal(name, target) do
     sh = System.find_executable("sh") || "/bin/sh"
-    {_out, status} = System.cmd(sh, ["-c", ~s(kill -#{name} -- "$1" 2>/dev/null), "sh", target])
+
+    {_out, status} =
+      System.cmd(sh, ["-c", ~s(kill -#{name} -- "$1" 2>/dev/null), "sh", target],
+        env: Joseph.ServerEnv.child()
+      )
+
     status
   end
 

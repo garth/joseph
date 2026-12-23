@@ -144,29 +144,21 @@ defmodule Joseph.Application do
     end
   end
 
-  # What a scrub cannot reach: tmux's own process and the agents started
-  # before the server stopped handing its variables on keep them until
-  # they exit. Said once at boot, by name only, with how to end it.
+  # What a scrub cannot reach: tmux's own process, the agents started
+  # before the server stopped handing its variables on, and what those
+  # agents started, keep them until they exit. Said once at boot, by name
+  # only, with how to end it.
   defp report_holders do
     case Joseph.Harness.Tmux.holders() do
-      {:ok, []} ->
-        :ok
+      {:ok, holders, unread} ->
+        if holders != [], do: Logger.error(holders_text(holders))
 
-      {:ok, holders} ->
-        names = holders |> Enum.flat_map(& &1.names) |> Enum.uniq() |> Enum.sort()
-
-        which =
-          Enum.map_join(holders, ", ", fn
-            %{session: nil, pid: pid} -> "tmux's own process (#{pid})"
-            %{session: session, pid: pid} -> "#{session} (#{pid})"
-          end)
-
-        Logger.error(
-          "Processes in tmux still hold the server's variables #{Enum.join(names, ", ")}: " <>
-            "#{which}. They keep them until they exit. To end it, stop the service, " <>
-            "run `tmux -L #{Joseph.Harness.Tmux.socket()} kill-server` as its user, and start it again " <>
-            "(the agents are stopped and resumed); see docs/upgrading.md"
-        )
+        if unread != [] do
+          Logger.warning(
+            "Could not read the environment of #{length(unread)} of tmux's processes, which may " <>
+              "hold the server's variables: #{Enum.join(unread, ", ")}"
+          )
+        end
 
       {:error, reason} ->
         Logger.warning(
@@ -175,6 +167,26 @@ defmodule Joseph.Application do
     end
   rescue
     error -> Logger.warning("Could not check tmux's processes: #{Exception.message(error)}")
+  end
+
+  @doc false
+  # The error for `Joseph.Harness.Tmux.holders/1`'s answer.
+  def holders_text(holders) do
+    names = holders |> Enum.flat_map(& &1.names) |> Enum.uniq() |> Enum.sort()
+
+    which =
+      Enum.map_join(holders, ", ", fn
+        %{kind: :tmux, pid: pid} -> "tmux's own process (#{pid})"
+        %{kind: :agent, session: session, pid: pid} -> "#{session} (#{pid})"
+        %{kind: :program, session: nil, pid: pid} -> "a program an agent left running (#{pid})"
+        %{kind: :program, session: session, pid: pid} -> "a program of #{session} (#{pid})"
+      end)
+
+    "Processes started in tmux still hold the server's variables #{Enum.join(names, ", ")}: " <>
+      "#{which}. They keep them until they exit. To end it, stop the service, " <>
+      "run `tmux -L #{Joseph.Harness.Tmux.socket()} kill-server` as its user, end any program " <>
+      "listed that is still running, and start the service again " <>
+      "(the agents are stopped and resumed); see docs/upgrading.md"
   end
 
   # Tests call the notifier's functions themselves.

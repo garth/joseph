@@ -43,7 +43,7 @@ defmodule Joseph.Harness.Tmux do
 
       error ->
         # A launcher that never ran still holds the environment.
-        with [_sh, path] <- argv, @launcher <- Path.basename(path), do: File.rm(path)
+        with [_sh, path] <- argv, @launcher <- Path.basename(path), do: discard(path)
         error
     end
   end
@@ -51,17 +51,19 @@ defmodule Joseph.Harness.Tmux do
   # How long a launcher has to remove itself once tmux has started it.
   @launch_wait_ms 10_000
   @launch_poll_ms 10
+  @no_file [{:error, :enoent}, {:error, :enotdir}]
 
   # The launcher removes itself as it starts. One still there after
   # `@launch_wait_ms` never ran, or could not remove itself and ran
   # nothing (`launcher/3`), and it holds the session's token: the
-  # session is ended and the file removed, and the start has failed.
+  # session is ended and the file removed, and the start has failed. A
+  # file that cannot be looked for is not taken to be gone.
   defp launched(session, path) do
-    if within?(fn -> not File.exists?(path) end, @launch_wait_ms, @launch_poll_ms) do
+    if within?(fn -> File.lstat(path) in @no_file end, @launch_wait_ms, @launch_poll_ms) do
       :ok
     else
       kill_session(session, 2)
-      File.rm(path)
+      discard(path)
 
       Logger.error(
         "The launcher of #{name(session)} did not remove itself, so the agent was not started"
@@ -69,6 +71,21 @@ defmodule Joseph.Harness.Tmux do
 
       {:error, :launcher_left}
     end
+  end
+
+  # Removes a file with a session's token in it. In a folder that lets
+  # nothing be removed the file can still be emptied, and one that cannot
+  # be either is worth an error, since the token stays good for as long as
+  # the server's key does.
+  defp discard(path) do
+    with {:error, reason} = error when error not in @no_file <- File.rm(path),
+         {:error, _} <- File.write(path, "", [:raw]) do
+      Logger.error(
+        "Could not remove #{path} (#{inspect(reason)}), which holds a session's token: delete it by hand"
+      )
+    end
+
+    :ok
   end
 
   defp within?(done?, wait, poll) do
@@ -104,9 +121,14 @@ defmodule Joseph.Harness.Tmux do
   left on disk for the agent's life or after it. If it cannot remove
   itself it says so and runs nothing, and `start/3`, which waits for it
   to go, then fails; `remove_launcher/1` removes one that never ran.
+
+  Git's numbered settings are exported afresh when the operator has made
+  one of them the server's alone (`Joseph.ServerEnv.git_env/1`), unless
+  `env` has a set of its own.
   """
   def launcher(runtime_dir, argv, env) do
     path = Path.join(runtime_dir, @launcher)
+    env = if env["GIT_CONFIG_COUNT"], do: env, else: Map.merge(Joseph.ServerEnv.git_env(), env)
 
     exports =
       for {key, value} <- Enum.sort(env), value != nil do
@@ -129,8 +151,7 @@ defmodule Joseph.Harness.Tmux do
 
   @doc "Removes the launcher in `runtime_dir` if it is still there."
   def remove_launcher(runtime_dir) do
-    File.rm(Path.join(runtime_dir, @launcher))
-    :ok
+    discard(Path.join(runtime_dir, @launcher))
   end
 
   defp shell_quote(text), do: "'" <> String.replace(text, "'", "'\\''") <> "'"
@@ -138,7 +159,7 @@ defmodule Joseph.Harness.Tmux do
   @doc """
   Takes every variable of the server's own (`Joseph.ServerEnv`) out of
   the environment the running tmux server keeps for the sessions it
-  starts. A tmux server keeps the environment of whoever started it and
+  starts, and of what it keeps for each session besides. A tmux server keeps the environment of whoever started it and
   outlives the Joseph server, so one started by an earlier release, or
   before the server's variables were kept from it, still holds them.
   The launcher removes them from each agent anyway; this is so that the
@@ -157,18 +178,38 @@ defmodule Joseph.Harness.Tmux do
   time.
   """
   def scrub(timeout \\ 5_000) do
-    with {:ok, output} <- tmux_within(["show-environment", "-g"], timeout),
+    with {:ok, global} <- scrub_table(["-g"], timeout),
+         {:ok, output} <- tmux_within(["list-sessions", "-F", "\#{session_name}"], timeout) do
+      output
+      |> String.split("\n", trim: true)
+      |> Enum.reduce_while({:ok, global}, fn session, {:ok, names} ->
+        # A session that ended in the meantime has nothing left to scrub.
+        case scrub_table(["-t", "=" <> session], timeout) do
+          {:ok, more} ->
+            {:cont, {:ok, Enum.uniq(names ++ more)}}
+
+          error ->
+            if probe_result(error) == :gone, do: {:cont, {:ok, names}}, else: {:halt, error}
+        end
+      end)
+    else
+      error -> if probe_result(error) == :gone, do: {:ok, []}, else: error
+    end
+  end
+
+  defp scrub_table(table, timeout) do
+    with {:ok, output} <- tmux_within(["show-environment" | table], timeout),
          [_ | _] = names <- own_names(output),
          {:ok, _} <-
            names
-           |> Enum.map(&["set-environment", "-g", "-u", &1])
+           |> Enum.map(&(["set-environment"] ++ table ++ ["-u", &1]))
            |> Enum.intersperse([";"])
            |> List.flatten()
            |> tmux_within(timeout) do
       {:ok, names}
     else
       [] -> {:ok, []}
-      {:error, _} = error -> if probe_result(error) == :gone, do: {:ok, []}, else: error
+      {:error, _} = error -> error
     end
   end
 
@@ -177,56 +218,190 @@ defmodule Joseph.Harness.Tmux do
 
   @doc """
   The processes of the server's tmux that still hold variables of the
-  server's own in their environment, which `scrub/1` cannot reach: the
-  tmux server's process, which keeps the environment it was started
-  with until it exits, and each pane's agent that was started before
-  the server stopped handing them on, which keeps them for its life.
+  server's own in their environment, which `scrub/1` cannot reach. Each
+  keeps the environment it was started with until it exits. They are
+  given as `%{pid: pid, kind: kind, session: name | nil, names: names}`,
+  with only the names, never the values:
 
-  Gives `{:ok, holders}`, each `%{pid: pid, session: name | nil,
-  names: names}` (`session` is nil for tmux's own process), with only
-  the names, never the values, or `{:error, reason}`. A tmux server that
-  is not running holds nothing. A process whose environment cannot be
-  read is left out.
+    * `:tmux`, tmux's own process;
+    * `:agent`, a pane's process;
+    * `:program`, anything an agent has started, whether it is still under
+      the pane or has left it (`setsid`, `nohup`, a daemon), which outlives
+      the agent and even tmux. One that has left is known by the `TMUX`
+      variable it inherited, and its session is then not known.
+
+  The first two hold a variable when they have its name. An agent also
+  starts programs that have such names of their own, such as `joseph mcp`
+  or a project's development server, so a `:program` counts only for a
+  variable that has the value this server has now.
+
+  Gives `{:ok, holders, unread}`, where `unread` are the process IDs under
+  tmux whose environment could not be read, or `{:error, reason}`.
   """
   def holders(timeout \\ 5_000) do
-    case tmux_within(["list-panes", "-a", "-F", "\#{pid} \#{pane_pid} \#{session_name}"], timeout) do
+    with {:ok, server} <- server_pid(timeout),
+         {:ok, panes} <- panes(server, timeout) do
+      parents = parents()
+      known = Map.new(panes, fn {pid, session} -> {pid, {:agent, session}} end)
+      known = if server, do: Map.put(known, server, {:tmux, nil}), else: known
+      server_only = Joseph.ServerEnv.server_only()
+      current = current(server_only)
+
+      {holders, unread} =
+        for pid <- Enum.sort(Map.keys(parents)),
+            to_string(pid) != System.pid(),
+            reduce: {[], []} do
+          {holders, unread} ->
+            place = known[pid] || under(pid, parents, known)
+
+            case held(pid, place, server_only, current) do
+              :unread ->
+                {holders, [pid | unread]}
+
+              {_kind, _session, []} ->
+                {holders, unread}
+
+              {kind, session, names} ->
+                {[%{pid: pid, kind: kind, session: session, names: names} | holders], unread}
+            end
+        end
+
+      {:ok, Enum.reverse(holders), Enum.reverse(unread)}
+    end
+  end
+
+  # tmux's own process, or nil when it is not running. Asked for by
+  # itself, since a server may have no panes.
+  defp server_pid(timeout) do
+    case tmux_within(["display-message", "-p", "\#{pid}"], timeout) do
+      {:ok, output} -> {:ok, output |> String.trim() |> String.to_integer()}
+      error -> if probe_result(error) == :gone, do: {:ok, nil}, else: error
+    end
+  end
+
+  defp panes(nil, _timeout), do: {:ok, []}
+
+  defp panes(_server, timeout) do
+    case tmux_within(["list-panes", "-a", "-F", "\#{pane_pid} \#{session_name}"], timeout) do
       {:ok, output} ->
-        server_only = Joseph.ServerEnv.server_only()
+        {:ok,
+         for line <- String.split(output, "\n", trim: true) do
+           [pid, session] = String.split(line, " ", parts: 2)
+           {String.to_integer(pid), session}
+         end}
 
-        rows =
-          for line <- String.split(output, "\n", trim: true),
-              [server, pane, session] <- [String.split(line, " ", parts: 3)],
-              do: {server, pane, session}
-
-        servers = rows |> Enum.map(&elem(&1, 0)) |> Enum.uniq() |> Enum.map(&{&1, nil})
-        panes = Enum.map(rows, fn {_server, pane, session} -> {pane, session} end)
-
-        holders =
-          for {pid, session} <- servers ++ panes,
-              names = held(pid, server_only),
-              names != [],
-              do: %{pid: String.to_integer(pid), session: session, names: names}
-
-        {:ok, holders}
+      {:error, {:tmux, "no current target" <> _}} ->
+        {:ok, []}
 
       error ->
         if probe_result(error) == :gone, do: {:ok, []}, else: error
     end
   end
 
-  defp held(pid, server_only) do
+  # Each process on the machine with its parent.
+  defp parents do
+    for name <- File.ls!("/proc"),
+        {pid, ""} <- [Integer.parse(name)],
+        {:ok, stat} <- [File.read("/proc/#{pid}/stat")],
+        # The name of the program, in brackets, can hold anything.
+        [_state, parent | _] <- [stat |> String.split(")") |> List.last() |> String.split()],
+        into: %{},
+        do: {pid, String.to_integer(parent)}
+  end
+
+  # What a process is below: a pane, tmux itself, or neither (nil).
+  defp under(pid, parents, known) do
+    case parents[pid] do
+      parent when parent in [nil, 0, 1] ->
+        nil
+
+      parent ->
+        case known[parent] do
+          nil -> under(parent, Map.delete(parents, pid), known)
+          {_kind, session} -> {:program, session}
+        end
+    end
+  end
+
+  defp held(pid, place, server_only, current) do
     case File.read("/proc/#{pid}/environ") do
       {:ok, environ} ->
-        for entry <- String.split(environ, <<0>>, trim: true),
-            [name | _] = String.split(entry, "=", parts: 2),
-            name not in @agent_names,
-            Joseph.ServerEnv.own?(name, server_only),
-            uniq: true,
-            do: name
+        env =
+          for entry <- String.split(environ, <<0>>, trim: true),
+              [name, value] <- [String.split(entry, "=", parts: 2)],
+              into: %{},
+              do: {name, value}
 
-      {:error, _} ->
-        []
+        case place || if(ours?(env["TMUX"]), do: {:program, nil}) do
+          nil -> {nil, nil, []}
+          {:program, session} -> {:program, session, same(env, current)}
+          {kind, session} -> {kind, session, named(env, server_only)}
+        end
+
+      # It has ended, or is nothing to do with tmux as far as can be told.
+      {:error, reason} when reason in [:enoent, :esrch] or place == nil ->
+        {nil, nil, []}
+
+      {:error, _reason} ->
+        :unread
     end
+  end
+
+  # Whether `TMUX` (the socket's path, then two numbers) is this server's.
+  defp ours?(nil), do: false
+  defp ours?(tmux), do: tmux |> String.split(",") |> hd() |> Path.basename() == socket()
+
+  defp named(env, server_only) do
+    names =
+      for {name, _value} <- env,
+          name not in @agent_names,
+          not Joseph.ServerEnv.git?(name),
+          Joseph.ServerEnv.own?(name, server_only),
+          do: name
+
+    Enum.sort(names ++ private_git(env, server_only))
+  end
+
+  # A clean agent has numbered settings for git as well, under the same
+  # names, so these are told by what they say.
+  defp private_git(env, server_only) do
+    if Enum.any?(server_only, &Joseph.ServerEnv.git?/1) do
+      passed_on = Joseph.ServerEnv.git_settings()
+
+      for {"GIT_CONFIG_VALUE_" <> n = name, value} <- env,
+          key = env["GIT_CONFIG_KEY_" <> n],
+          key != "core.hooksPath",
+          {key, value} not in passed_on,
+          do: name
+    else
+      []
+    end
+  end
+
+  # A shorter value, such as `true` or a port, says nothing of where a
+  # program got it.
+  @telling 8
+
+  # The server's variables as they are now, for telling whether a program
+  # has them from the server. The release's are left out, since the
+  # `joseph` command has the same ones, and so are git's numbered settings
+  # that are passed on.
+  defp current(server_only) do
+    key = Application.get_env(:joseph, JosephWeb.Endpoint, [])[:secret_key_base]
+
+    for {name, value} <- Map.put(System.get_env(), "SECRET_KEY_BASE", key || ""),
+        byte_size(value) >= @telling,
+        name not in @agent_names,
+        name not in Joseph.ServerEnv.runtime(),
+        not String.starts_with?(name, "RELEASE_"),
+        name in server_only or
+          (not Joseph.ServerEnv.git?(name) and Joseph.ServerEnv.own?(name, server_only)),
+        into: %{},
+        do: {name, value}
+  end
+
+  defp same(env, current) do
+    for {name, value} <- env, current[name] == value, do: name
   end
 
   # `show-environment` prints `NAME=value`, and `-NAME` for a variable
@@ -390,7 +565,8 @@ defmodule Joseph.Harness.Tmux do
 
   defp shell(script, pid) do
     System.cmd(System.find_executable("sh") || "/bin/sh", ["-c", script, "sh", to_string(pid)],
-      stderr_to_stdout: true
+      stderr_to_stdout: true,
+      env: Joseph.ServerEnv.child()
     )
   end
 
@@ -405,7 +581,7 @@ defmodule Joseph.Harness.Tmux do
 
     try do
       runtime = Path.join(Joseph.Paths.get(:runtime), id)
-      Enum.each([@launcher | names], &File.rm(Path.join(runtime, &1)))
+      Enum.each([@launcher | names], &discard(Path.join(runtime, &1)))
     rescue
       _ -> :ok
     end

@@ -339,7 +339,10 @@ defmodule Joseph.VerifiedFile.Opener do
   def kill(%{port: port, os_pid: os_pid}) do
     if running?(port, os_pid) do
       try do
-        System.cmd("kill", ["-KILL", "--", "-#{os_pid}", "#{os_pid}"], stderr_to_stdout: true)
+        System.cmd("kill", ["-KILL", "--", "-#{os_pid}", "#{os_pid}"],
+          stderr_to_stdout: true,
+          env: Joseph.ServerEnv.child()
+        )
       rescue
         _error -> :ok
       end

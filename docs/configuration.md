@@ -164,7 +164,7 @@ Taken out:
 
 - every variable whose name begins `JOSEPH_`, `PHX_` or `RELEASE_`, which covers every setting in the table above with such a name and everything the release's start script exports about the release, `RELEASE_COOKIE` included;
 - `SECRET_KEY_BASE`, `DATABASE_PATH`, `PORT`, `POOL_SIZE` and `DNS_CLUSTER_QUERY`;
-- each name in `serverOnlyEnvironment` (`JOSEPH_SERVER_ONLY_ENV`, names split by commas or spaces), and the numbered `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>` settings that Copilot and OpenCode pass on whenever either of the pair is one of those;
+- each name in `serverOnlyEnvironment` (`JOSEPH_SERVER_ONLY_ENV`, names split by commas or spaces), and with it, when it is one of git's numbered variables (`GIT_CONFIG_KEY_<n>`, `GIT_CONFIG_VALUE_<n>`), the whole of that setting, while git's other numbered settings are passed on under new numbers;
 - `BINDIR`, `ROOTDIR`, `EMU` and `PROGNAME`, which the release's start script exports for its Erlang runtime;
 - what systemd gives the unit: `INVOCATION_ID`, `JOURNAL_STREAM`, `SYSTEMD_EXEC_PID`, `NOTIFY_SOCKET`, `LISTEN_PID`, `LISTEN_FDS`, `LISTEN_FDNAMES`, `WATCHDOG_PID`, `WATCHDOG_USEC`, `CREDENTIALS_DIRECTORY`, `RUNTIME_DIRECTORY`, `STATE_DIRECTORY`, `CACHE_DIRECTORY`, `LOGS_DIRECTORY`, `CONFIGURATION_DIRECTORY`, `MEMORY_PRESSURE_WATCH`, `MEMORY_PRESSURE_WRITE`, `IO_PRESSURE_WATCH`, `IO_PRESSURE_WRITE`, `FDSTORE`, `PIDFILE`, `MAINPID`, `MANAGERPID`, `SERVICE_RESULT`, `EXIT_CODE`, `EXIT_STATUS`, the `MONITOR_*` five (`MONITOR_SERVICE_RESULT`, `MONITOR_EXIT_CODE`, `MONITOR_EXIT_STATUS`, `MONITOR_INVOCATION_ID`, `MONITOR_UNIT`) and the `TRIGGER_*` four (`TRIGGER_UNIT`, `TRIGGER_PATH`, `TRIGGER_TIMER_REALTIME_USEC`, `TRIGGER_TIMER_MONOTONIC_USEC`).
 

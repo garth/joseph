@@ -222,6 +222,71 @@ defmodule Joseph.ServerEnvTest do
              }
     end
 
+    # Git exits with 128 when a numbered variable is missing, so taking
+    # out only the ones listed would stop git in everything the server
+    # starts.
+    test "git still runs, without the private setting, whichever of its names is listed" do
+      private = %{
+        "GIT_CONFIG_COUNT" => "3",
+        "GIT_CONFIG_KEY_0" => "user.name",
+        "GIT_CONFIG_VALUE_0" => "Server",
+        "GIT_CONFIG_KEY_1" => "http.extraHeader",
+        "GIT_CONFIG_VALUE_1" => "Authorization: Bearer made-up",
+        "GIT_CONFIG_KEY_2" => "user.email",
+        "GIT_CONFIG_VALUE_2" => "server@example.com"
+      }
+
+      put_env(private)
+
+      for {listed, kept} <- [
+            {"GIT_CONFIG_VALUE_1", ["user.name=Server", "user.email=server@example.com"]},
+            {"GIT_CONFIG_KEY_1", ["user.name=Server", "user.email=server@example.com"]},
+            {"GIT_CONFIG_COUNT", []}
+          ] do
+        put_env(%{"JOSEPH_SERVER_ONLY_ENV" => listed})
+
+        assert {output, 0} =
+                 Command.run("git", ["config", "--list", "--show-scope"], timeout: 5_000)
+
+        given = for "command\t" <> setting <- String.split(output, "\n", trim: true), do: setting
+        assert given == kept, "with #{listed} listed"
+
+        assert {env, 0} = System.cmd("env", ["-0"], env: ServerEnv.child())
+        refute env =~ "made-up"
+      end
+    end
+
+    test "git settings the caller numbers itself are the only ones" do
+      put_env(%{
+        "JOSEPH_SERVER_ONLY_ENV" => "GIT_CONFIG_VALUE_0",
+        "GIT_CONFIG_COUNT" => "2",
+        "GIT_CONFIG_KEY_0" => "http.extraHeader",
+        "GIT_CONFIG_VALUE_0" => "made-up",
+        "GIT_CONFIG_KEY_1" => "user.name",
+        "GIT_CONFIG_VALUE_1" => "Server"
+      })
+
+      given = %{
+        "GIT_CONFIG_COUNT" => "1",
+        "GIT_CONFIG_KEY_0" => "core.hooksPath",
+        "GIT_CONFIG_VALUE_0" => "/h"
+      }
+
+      assert {output, 0} = System.cmd("env", ["-0"], env: ServerEnv.child(given))
+      assert output |> parse() |> Map.filter(fn {name, _} -> ServerEnv.git?(name) end) == given
+    end
+
+    test "git settings are left as they are when none is listed" do
+      put_env(%{
+        "JOSEPH_SERVER_ONLY_ENV" => "SERVICE_API_TOKEN",
+        "GIT_CONFIG_COUNT" => "1",
+        "GIT_CONFIG_KEY_0" => "user.name",
+        "GIT_CONFIG_VALUE_0" => "Server"
+      })
+
+      refute Enum.any?(ServerEnv.child(), fn {name, _} -> ServerEnv.git?(name) end)
+    end
+
     test "port/1 is the same for a port" do
       put_env(%{"SECRET_KEY_BASE" => "made-up"})
 
@@ -309,6 +374,36 @@ defmodule Joseph.ServerEnvTest do
       env = parse(output)
       refute Map.has_key?(env, "SERVICE_API_TOKEN")
       assert env["DOCKER_HOST"] == "unix:///made/up.sock"
+    end
+
+    test "it numbers git's settings afresh when one is the server's alone", %{dir: dir} do
+      settings = %{
+        "GIT_CONFIG_COUNT" => "2",
+        "GIT_CONFIG_KEY_0" => "http.extraHeader",
+        "GIT_CONFIG_VALUE_0" => "Authorization: Bearer made-up",
+        "GIT_CONFIG_KEY_1" => "user.name",
+        "GIT_CONFIG_VALUE_1" => "Server"
+      }
+
+      put_env(Map.put(settings, "JOSEPH_SERVER_ONLY_ENV", "GIT_CONFIG_VALUE_0"))
+      # What tmux kept of them, in the environment the launcher starts in.
+      kept = for {name, value} <- settings, do: "#{name}=#{value}"
+
+      run = fn argv ->
+        System.cmd("env", ["-i", "PATH=#{System.get_env("PATH")}"] ++ kept ++ argv)
+      end
+
+      assert {output, 0} = run.(Tmux.launcher(dir, ["env", "-0"], @agent))
+
+      assert output |> parse() |> Map.filter(fn {name, _} -> ServerEnv.git?(name) end) == %{
+               "GIT_CONFIG_COUNT" => "1",
+               "GIT_CONFIG_KEY_0" => "user.name",
+               "GIT_CONFIG_VALUE_0" => "Server"
+             }
+
+      hooks = Joseph.Harness.Copilot.git_hooks_env("/h")
+      assert {output, 0} = run.(Tmux.launcher(dir, ["env", "-0"], Map.merge(@agent, hooks)))
+      assert output |> parse() |> Map.filter(fn {name, _} -> ServerEnv.git?(name) end) == hooks
     end
 
     # The token would stay on disk for the agent's life: the launcher
@@ -449,7 +544,7 @@ defmodule Joseph.ServerEnvTest do
       :ok = Tmux.start(session, argv, cwd)
       assert wait_for(fn -> File.exists?(out) end)
 
-      assert {:ok, holders} = Tmux.holders()
+      assert {:ok, holders, []} = Tmux.holders()
       by_session = Map.new(holders, &{&1.session, &1})
 
       assert %{names: server_names} = by_session[nil]
@@ -467,8 +562,103 @@ defmodule Joseph.ServerEnvTest do
       end
     end
 
+    # What an agent starts outlives it, and tmux with it. A program is
+    # told by a value the server has now: one with a setting of its own
+    # under such a name, as a project's development server has, is not.
+    test "holders/1 names what an agent left running, by the server's values",
+         %{socket: socket, dir: dir} do
+      put_env(%{"JOSEPH_SOME_LATER_SECRET" => "made-up-later-secret"})
+      tmux_holding(socket, %{"JOSEPH_SOME_LATER_SECRET" => "made-up-later-secret"})
+
+      # Beside the agent, not under it: `setsid -f` gives it to init.
+      left = fn name, value ->
+        path = Path.join(dir, name)
+        script = ~s(setsid -f sh -c 'echo $$ > "$1"; exec sleep 600' sh "$1"; exec sleep 600)
+        env = if value, do: ["env", "JOSEPH_SOME_LATER_SECRET=#{value}"], else: []
+        argv = env ++ ["sh", "-c", script, "sh", path]
+        {_, 0} = tmux(socket, ["new-session", "-d", "-s", name] ++ argv)
+
+        pid =
+          wait_for(fn ->
+            with {:ok, pid} <- File.read(path),
+                 {n, _} <- Integer.parse(pid),
+                 do: n,
+                 else: (_ -> nil)
+          end)
+
+        on_exit(fn -> System.cmd("kill", ["-KILL", to_string(pid)], stderr_to_stdout: true) end)
+        pid
+      end
+
+      daemon = left.("left", nil)
+      own = left.("own", "a-value-of-its-own")
+      {_, 0} = tmux(socket, ["kill-session", "-t", "left"])
+
+      assert {:ok, holders, []} = Tmux.holders()
+
+      assert %{kind: :program, session: nil, names: ["JOSEPH_SOME_LATER_SECRET"]} =
+               Enum.find(holders, &(&1.pid == daemon))
+
+      refute Enum.find(holders, &(&1.pid == own))
+
+      assert Joseph.Application.holders_text(holders) =~
+               "a program an agent left running (#{daemon})"
+
+      # It is still there, and still found, once tmux is gone.
+      {_, 0} = tmux(socket, ["kill-server"])
+      assert wait_for(fn -> match?({:ok, [%{pid: ^daemon}], _}, Tmux.holders()) end)
+    end
+
+    test "holders/1 finds tmux's own process when it has no sessions", %{socket: socket} do
+      env = ["-i", "JOSEPH_SOME_SETTING=made-up"] ++ bare()
+      args = [Tmux.executable(), "-L", socket, "-f", "/dev/null"]
+
+      {_, 0} =
+        System.cmd("env", env ++ args ++ ["start-server", ";", "set", "-g", "exit-empty", "off"])
+
+      assert {:ok, [%{kind: :tmux, names: ["JOSEPH_SOME_SETTING"]}], []} = Tmux.holders()
+    end
+
     test "holders/1 finds nothing when tmux is not running" do
-      assert {:ok, []} = Tmux.holders()
+      assert {:ok, [], []} = Tmux.holders()
+    end
+
+    test "a launcher that cannot remove itself fails the start and leaves no token",
+         %{session: session, cwd: cwd, dir: dir} do
+      runtime = Path.join(dir, "runtime")
+      File.mkdir_p!(runtime)
+      marker = Path.join(dir, "ran")
+      [_sh, path] = argv = Tmux.launcher(runtime, ["touch", marker], @agent)
+      File.chmod!(runtime, 0o500)
+      on_exit(fn -> File.chmod(runtime, 0o700) end)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert Tmux.start(session, argv, cwd) == {:error, :launcher_left}
+        end)
+
+      assert log =~ "did not remove itself"
+      refute File.exists?(marker)
+      # It cannot be removed, so it was emptied.
+      assert File.read!(path) == ""
+    end
+
+    # A folder that cannot be looked into says nothing of the launcher.
+    test "a launcher that cannot be looked for is not taken to have run",
+         %{session: session, cwd: cwd, dir: dir} do
+      runtime = Path.join(dir, "runtime")
+      File.mkdir_p!(runtime)
+      argv = Tmux.launcher(runtime, ["true"], @agent)
+      File.chmod!(runtime, 0o000)
+      on_exit(fn -> File.chmod(runtime, 0o700) end)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert Tmux.start(session, argv, cwd) == {:error, :launcher_left}
+        end)
+
+      assert log =~ "delete it by hand"
+      refute log =~ @agent["JOSEPH_MCP_TOKEN"]
     end
 
     test "an agent started in a tmux server that keeps them does not get them",
@@ -545,6 +735,29 @@ defmodule Joseph.ServerEnvTest do
       assert Tmux.scrub() == {:ok, decoy}
     end
 
+    test "scrub/0 takes them out of what tmux keeps for one session", %{socket: socket} do
+      tmux_holding(socket, @task)
+      {_, 0} = tmux(socket, ["set-environment", "-t", "holder", "SECRET_KEY_BASE", "made-up"])
+
+      assert {:ok, removed} = Tmux.scrub()
+      assert "SECRET_KEY_BASE" in removed
+      {output, 0} = tmux(socket, ["show-environment", "-t", "holder"])
+      refute output =~ "SECRET_KEY_BASE="
+    end
+
+    test "scrub/0 takes git's whole set when one of it is the server's alone", %{socket: socket} do
+      put_env(%{"JOSEPH_SERVER_ONLY_ENV" => "GIT_CONFIG_VALUE_0"})
+
+      tmux_holding(socket, %{
+        "GIT_CONFIG_COUNT" => "1",
+        "GIT_CONFIG_KEY_0" => "http.extraHeader",
+        "GIT_CONFIG_VALUE_0" => "made-up"
+      })
+
+      assert {:ok, removed} = Tmux.scrub()
+      assert Enum.sort(removed) == ~w(GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0)
+    end
+
     # A shell cannot unset these, so this is what takes them away.
     test "scrub/0 takes out a name of the server's that is not a shell identifier",
          %{socket: socket} do
@@ -594,6 +807,36 @@ defmodule Joseph.ServerEnvTest do
       XDG_RUNTIME_DIR XDG_DATA_HOME XDG_CONFIG_HOME
       MIX_ESBUILD_PATH MIX_TAILWIND_PATH
     )
+
+    # A program started any other way gets the server's whole environment.
+    test "every program the code starts is started without them" do
+      starts =
+        for path <- Path.wildcard("lib/**/*.ex"),
+            {:ok, ast} = path |> File.read!() |> Code.string_to_quoted(),
+            {_, found} =
+              Macro.prewalk(ast, [], fn
+                {{:., _, [{:__aliases__, _, [module]}, name]}, meta, args} = node, found
+                when {module, name} in [{:System, :cmd}, {:System, :shell}, {:Port, :open}] and
+                       is_list(args) ->
+                  {node, [{meta[:line], Macro.to_string(args)} | found]}
+
+                node, found ->
+                  {node, found}
+              end),
+            {line, args} <- found,
+            do: {"#{path}:#{line}", args}
+
+      # `Joseph.Command` puts it in the options it passes on.
+      {command, others} =
+        Enum.split_with(starts, fn {at, _} -> at =~ "lib/joseph/command.ex:" end)
+
+      assert command != [] and length(others) > 5
+
+      # Codex's server gets `state.env`, which its `init/1` makes the same way.
+      for {at, args} <- others,
+          not (at =~ "codex/app_server.ex:" and args =~ "env: state.env"),
+          do: assert(args =~ "ServerEnv.", at)
+    end
 
     test "every variable the code reads by name is the server's own or shared on purpose" do
       files =

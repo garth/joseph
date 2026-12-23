@@ -136,7 +136,7 @@ defmodule Joseph.Harness.Copilot.Headless do
         {:error, {:dd, :not_found}}
 
       dd ->
-        case System.cmd(dd, args, stderr_to_stdout: true) do
+        case System.cmd(dd, args, stderr_to_stdout: true, env: Joseph.ServerEnv.child()) do
           {_output, 0} -> {:ok, dd}
           {output, status} -> {:error, {:dd, {status, String.slice(String.trim(output), 0, 200)}}}
         end
