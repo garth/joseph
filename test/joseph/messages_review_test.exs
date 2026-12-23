@@ -918,4 +918,33 @@ defmodule Joseph.MessagesReviewTest do
     Repo.update_all(Message, set: [inserted_at: DateTime.add(DateTime.utc_now(), -31 * 60)])
     assert %{chain: "c_2", hop: 1} = send!(a, b, "a new subject")
   end
+
+  test "N1: each resume of a pause over the link raises the link's limit, whichever chain paused",
+       %{joseph: joseph} do
+    policy("limits:\n  chain_messages_per_hour: 2\n  chain_join_window: 0")
+    a = task(joseph, "a", {"repo", "app"})
+    b = task(joseph, "b", "scratch")
+    link!(joseph, a, b)
+
+    paused =
+      for n <- 1..9, reduce: [] do
+        paused ->
+          sent = send!(a, b, "message #{n}")
+
+          if sent.state == "held" do
+            # Every message starts a chain of its own, so each pause is on
+            # another chain than the last.
+            assert %{limit: "chain_messages_per_hour", chain: chain} = sent
+            assert {:ok, %{extended_by: 2, delivered: 1}} = Messages.resume_chain(joseph, chain)
+            paused ++ [n]
+          else
+            paused
+          end
+      end
+
+    # The limit over the link goes 2, 4, 6, 8: a resume by the policy's
+    # figure lets that many more through.
+    assert paused == [3, 5, 7, 9]
+    assert Enum.count(report_types(joseph), &(&1 == "chain_paused")) == 4
+  end
 end

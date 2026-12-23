@@ -987,14 +987,17 @@ defmodule Joseph.Messages do
   end
 
   # The link as a scope for the counts: what Joseph has raised each limit
-  # by on any of its chains, and when Joseph last decided one of them.
+  # by over all of its chains, and when Joseph last decided one of them.
+  # The raises add up, since the counts over the link take in every
+  # message on it: a resume of a pause over the link raises the link's
+  # limit by its figure whichever chain paused.
   defp whole_link(%Link{} = link) do
     chains =
       Repo.all(from c in Chain, where: c.link_id == ^link.id, select: {c.extended, c.decided_at})
 
     extended =
       Enum.reduce(chains, %{}, fn {extended, _at}, acc ->
-        Map.merge(acc, extended || %{}, fn _name, a, b -> max(a, b) end)
+        Map.merge(acc, extended || %{}, fn _name, a, b -> a + b end)
       end)
 
     decided =
@@ -1095,8 +1098,8 @@ defmodule Joseph.Messages do
   end
 
   # A limit as it stands for a chain, or for the link: the policy's, with
-  # what Joseph added when it resumed the chain (for the link, the most it
-  # added to any of its chains). 0 is off, whatever was added.
+  # what Joseph added when it resumed the chain (for the link, what it
+  # added to all of its chains). 0 is off, whatever was added.
   defp in_force(scope, policy, name) do
     extended =
       case scope do
