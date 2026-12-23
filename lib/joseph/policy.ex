@@ -39,6 +39,15 @@ defmodule Joseph.Policy do
     * `workspaces.git_mode`: the git mode of a repository that names none
       in the server's configuration: `branch`, `direct` or `mixed` (the
       default). See `Joseph.Workspaces`.
+    * `limits`: the limits on messages between linked tasks
+      (`Joseph.Messages`), each a whole number or, for a time, a duration
+      such as `4h`. `0` turns one off. `peers_per_task` (4),
+      `chain_hops` (12), `chain_messages_per_hour` (60),
+      `identical_messages` (3), `chain_wall_time` (4h),
+      `task_messages_per_day` (200), `task_wall_time` (8h),
+      `peer_reply_wait` (30m) and `chain_join_window` (30m).
+    * `links.across_repositories`: whether Joseph may link two tasks on
+      different repositories. Off unless it is `true`.
 
   A model or effort its harness does not take makes the file invalid, so a
   slip is found when the file is read and not when a task is launched.
@@ -71,10 +80,32 @@ defmodule Joseph.Policy do
             scratch_ttl: 7 * 24 * 60 * 60,
             repo_finish: "pull-request",
             git_mode: "mixed",
+            limits: %{},
+            across_repositories: false,
             body: "",
             version: nil
 
   @type t :: %__MODULE__{}
+
+  # The limits on messages (`Joseph.Messages`): each one's name under
+  # `limits:`, whether it is a count or a time, and its default.
+  @limits [
+    peers_per_task: {:count, 4},
+    chain_hops: {:count, 12},
+    chain_messages_per_hour: {:count, 60},
+    identical_messages: {:count, 3},
+    chain_wall_time: {:duration, 4 * 60 * 60},
+    task_messages_per_day: {:count, 200},
+    task_wall_time: {:duration, 8 * 60 * 60},
+    peer_reply_wait: {:duration, 30 * 60},
+    chain_join_window: {:duration, 30 * 60}
+  ]
+
+  @doc "The default limits on messages, by name, with times in seconds."
+  def default_limits, do: Map.new(@limits, fn {name, {_kind, default}} -> {name, default} end)
+
+  @doc "The limit `name` of `policy`, the default where the policy has none."
+  def limit(%__MODULE__{limits: limits}, name), do: Map.get(limits, name, default_limits()[name])
 
   def path, do: Path.join(Paths.get(:config), "AGENTS.md")
 
@@ -102,6 +133,8 @@ defmodule Joseph.Policy do
       delegation = section(data, "delegation")
       workspaces = section(data, "workspaces")
       coordinator = section(data, "coordinator")
+      limits = section(data, "limits")
+      links = section(data, "links")
       defaults = %__MODULE__{}
 
       default_harness = string(delegation, "delegation.default_harness", defaults.default_harness)
@@ -121,7 +154,10 @@ defmodule Joseph.Policy do
         scratch_ttl: duration(workspaces, "workspaces.scratch_ttl", defaults.scratch_ttl),
         repo_finish:
           one_of(workspaces, "workspaces.repo_finish", @repo_finish, defaults.repo_finish),
-        git_mode: one_of(workspaces, "workspaces.git_mode", @git_modes, defaults.git_mode)
+        git_mode: one_of(workspaces, "workspaces.git_mode", @git_modes, defaults.git_mode),
+        limits: limits(limits),
+        across_repositories:
+          one_of(links, "links.across_repositories", [true, false], defaults.across_repositories)
       ]
 
       case for {_field, {:error, problem}} <- fields, do: problem do
@@ -263,6 +299,24 @@ defmodule Joseph.Policy do
     if value in allowed,
       do: {:ok, value},
       else: {:error, "#{name} must be one of #{Enum.join(allowed, ", ")}, not #{inspect(value)}"}
+  end
+
+  defp limits(section) do
+    fields =
+      for {name, {kind, default}} <- @limits do
+        key = "limits.#{name}"
+
+        {name,
+         if(kind == :count,
+           do: count(section, key, default),
+           else: duration(section, key, default)
+         )}
+      end
+
+    case for {_name, {:error, problem}} <- fields, do: problem do
+      [] -> {:ok, Map.new(fields, fn {name, {:ok, value}} -> {name, value} end)}
+      problems -> {:error, Enum.join(problems, "; ")}
+    end
   end
 
   defp count(section, name, default) do

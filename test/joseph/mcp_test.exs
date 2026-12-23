@@ -64,7 +64,7 @@ defmodule Joseph.MCPTest do
   end
 
   describe "tools by role" do
-    test "Joseph gets task, schedule, history, memory, widget and icon tools and the phone's location only",
+    test "Joseph gets task, link, schedule, history, memory, widget and icon tools and the phone's location only",
          %{
            coordinator: coordinator
          } do
@@ -77,13 +77,15 @@ defmodule Joseph.MCPTest do
                   widget_schema create_widget update_widget delete_widget restore_widget
                   set_widget_data append_widget_data remove_widget_data arrange_widgets
                   list_widgets get_widget apply_widget_request set_workspace_icon
-                  clear_workspace_icon)
+                  clear_workspace_icon link_tasks unlink_tasks resume_chain end_chain)
     end
 
-    test "a worker gets reporting tools, and reads and asks for widgets", %{worker: worker} do
+    test "a worker gets reporting tools, reads and asks for widgets, and messages its peers", %{
+      worker: worker
+    } do
       assert tool_names(worker) ==
                ~w(report_progress request_input complete_task fail_task
-                  widget_schema get_widget request_widget_change)
+                  widget_schema get_widget request_widget_change send_message list_peers)
     end
 
     test "the phone's location is asked for by Joseph's session and nobody else", %{
@@ -325,7 +327,7 @@ defmodule Joseph.MCPTest do
       assert [%{"id" => 1}, %{"id" => 2, "result" => %{"tools" => tools}}, %{"id" => 3} = call] =
                replies
 
-      assert length(tools) == 7
+      assert length(tools) == 9
       assert call["result"]["isError"] == false
       assert List.last(Sessions.list_events(worker.id)).type == "progress"
     end

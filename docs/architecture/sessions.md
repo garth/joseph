@@ -36,6 +36,7 @@ A session in a turn whose log and terminal (`last_output/1`, tmux's `window_acti
 A turn the harness says failed (Claude Code's `StopFailure` hook, the `turn_failed` signal) leaves the session idle and sends a `turn_failed` report upstream at once with the error, with no reminder and the same limit of one report for each message from someone else.
 A notification that says the agent waits at a prompt in its terminal (`Joseph.Harness.waiting_at/2`), or a prompt its screen shows on two checks in a row (`Joseph.Harness.screen_waiting/1`, for a harness or a prompt with no such notification), with no permission request open, sends a `task_blocked` report with the end of the screen (`screen_tail/1`), once in a turn for each kind.
 All of these set the session's `attention`, which any change of status clears, and which `list_tasks`, `get_task` (with `last_activity_at`) and the web UI show.
+A worker whose turn ends with no report while it waits for a peer's reply is marked `attention: awaiting_peer` instead of being reminded ([messages.md](messages.md)); `Joseph.Sessions` leaves that mark out of the tasks that need looking at, and the page shows no warning for it.
 Tests turn both off in `config/test.exs` (`:unreported_stop_grace` and `:stall_after`) and switch them on where they test them.
 
 ### Closed sessions, cancels and stops

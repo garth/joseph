@@ -129,6 +129,11 @@ defmodule Joseph.Harness.Codex do
       await tools.mcp__joseph__request_input({question: "..."})  // you need an answer first
       await tools.mcp__joseph__fail_task({reason: "..."})        // you cannot finish
 
+  The tools for linked tasks are called the same way:
+
+      await tools.mcp__joseph__send_message({to: "...", body: "..."})
+      await tools.mcp__joseph__list_peers({})
+
   The joseph tools may be missing from the exec tool's description. They are on the tools \
   object all the same, and ALL_TOOLS lists them with their descriptions.
 
@@ -144,7 +149,9 @@ defmodule Joseph.Harness.Codex do
   @worker_closing """
   Before a turn of yours ends, check that you called complete_task, request_input or \
   fail_task in it, and if you did not, call one now: a reply left in the terminal is never \
-  seen. In complete_task, put the result itself in outcome, not an account of the work. \
+  seen. The one turn that may end without them is one that sent a peer a message with \
+  expects_reply: true and now waits for its answer. In complete_task, put the result itself \
+  in outcome, not an account of the work. \
   A question asked with request_input stays open until it is answered, even if \
   you do more work in the same turn after asking, so do not ask it again.
   """
