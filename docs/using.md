@@ -315,7 +315,7 @@ versions, run the tests, and open a PR if they pass.
 | `id` | the file's name | May be left out. If given, it has to match the file's name. |
 | `overlap` | `skip` | What to do when the last run is still going. |
 | `missed` | `run-once` | What to do about runs that fell while the server was down. |
-| `report` | `digest` | How Joseph tells you about a run. |
+| `report` | `digest` | How Joseph tells you about a run: `digest` is a line or two from Joseph, `interrupt` tells you at once, and `silent-unless-attention` speaks only when the run fails or needs you. |
 | `paused` | `false` | `true` keeps the schedule from firing. |
 
 Add, edit or delete a file at any time. The server reads the folder again every five seconds, so there is nothing to restart and nothing to rebuild; schedules are never part of the NixOS configuration. The files may equally arrive through whatever syncs the vault.

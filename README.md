@@ -68,11 +68,11 @@ The screenshots below come from a development server filled with made-up demo da
 
 Pre-MVP, and in daily use on its own development: work on this repository is done by tasks that Joseph starts from a brief and reports on, each on a task branch with a pull request.
 
-Phase 1 (the core loop) is built, and so is part of Phase 2 (everyday use): the vault, schedules, memory, history and widgets. Not built yet: the `ops` session, messaging between sessions, inbox events, digests, the approvals UI and `ask_user`. [MVP scope and roadmap](docs/design-spec.md#mvp-scope-and-roadmap) in the design spec is kept up to date with what is built, and [docs/upgrading.md](docs/upgrading.md) says what each update changed. The next section describes the design as a whole, including the parts that are not built.
+Phase 1 (the core loop) is built, and so is part of Phase 2 (everyday use): the vault, schedules, memory, history and widgets. Not built yet: messaging between sessions, the approvals UI and `ask_user`. [MVP scope and roadmap](docs/design-spec.md#mvp-scope-and-roadmap) in the design spec is kept up to date with what is built, and [docs/upgrading.md](docs/upgrading.md) says what each update changed. The next section describes the design as a whole, including the parts that are not built.
 
 ## How it fits together
 
-- **Sessions** are the unit of everything. Joseph's conversation with you, each worker task and long-running sessions such as `ops` share one model: an append-only, numbered event stream plus an input queue, owned by the server.
+- **Sessions** are the unit of everything. Joseph's conversation with you, and each worker task share one model: an append-only, numbered event stream plus an input queue, owned by the server.
 - **Clients** (web app, phone, voice, agents over MCP) attach to sessions, replay from a sequence number and send input. They hold no state.
 - **Joseph**, the agent, has no shell, file or browser tools. It can only start, message, inspect and cancel sessions, so all work is delegated. Its policy lives in an AGENTS.md whose YAML front matter the server enforces.
 - **Workers** run on the host as the user the server runs as, behind a small harness adapter, and report back through the same MCP server.

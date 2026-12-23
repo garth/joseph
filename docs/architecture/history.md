@@ -77,7 +77,7 @@ The screen and harness message in a `task_blocked` or `task_stalled` report, the
 
 ## Reading a task's log
 
-Reading a task's log: `read_task_log` (Joseph and `ops`) gives a page of what a task did and said, and what its terminal shows now.
+Reading a task's log: `read_task_log` (Joseph) gives a page of what a task did and said, and what its terminal shows now.
 `Joseph.Tasks.read_log/3` checks who may read (a session's own descendants; Joseph's session in use, every task; never a session of kind `coordinator`), asks the adapter's optional `transcript/2` and `screen/1`, and passes the entries through `Joseph.Transcript`, which numbers them, keeps the window asked for, shortens long entries and takes out secrets with `Joseph.Secrets.masked/2`, which withholds a text it cannot scan in full; the screen goes through it too.
 `Joseph.Harness.ClaudeCode.Transcript` reads Claude Code's transcript, found under its `projects` folder by the native session ID alone, never by a path from a hook or an agent.
 The transcript's format is not a documented interface, so check that module when Claude Code is updated.
