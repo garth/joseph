@@ -346,8 +346,11 @@ class ConnectionService : Service() {
             Protocol.After.FORGET -> {
                 Log.i(TAG, "The server refused this app's key, so it is forgotten")
                 identity.forget()
-                // What the server sent is the logged-out device's.
+                // What the server sent is the logged-out device's. The
+                // app says itself that it was logged out, since a login
+                // warning the server had for it went with the device.
                 notices.clear()
+                notices.loggedOut()
                 Connection.set(Connection.State.OFF)
                 stopSelf()
             }

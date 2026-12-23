@@ -25,6 +25,8 @@
     <string name="notices_decisions_about">A task that waits for you to allow or refuse something</string>
     <string name="notices_access">Phone access</string>
     <string name="notices_access_about">Says when Joseph has read something from this phone, such as where it is</string>
+    <string name="notices_logged_out">This phone was logged out of Joseph</string>
+    <string name="notices_logged_out_body">Another browser logged it out in Settings. If that was not you, someone else may be logged in: log in again and check Logged-in browsers in Settings.</string>
     <string name="notices_location_read">Joseph read this phone\'s location</string>
     <string name="notices_location_read_count">%1$d times in the last hour</string>
     <string name="location_allow">Let Joseph ask this phone where it is? Joseph asks only when it needs to, and the phone shows a notification each time. Nothing is tracked. A place Joseph is given goes to the model it runs on and stays in what Joseph has read and said.</string>

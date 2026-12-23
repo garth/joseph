@@ -145,6 +145,39 @@ class Notices(private val context: Context) {
         return true
     }
 
+    /**
+     * Tells the user that the server has logged this phone out, which it
+     * does when another browser logs it out in Settings. It is the app's
+     * own word, shown after [clear], since a login warning the server had
+     * queued for this phone is deleted with the phone's device, and
+     * someone who logged in elsewhere may have logged the phone out
+     * before the warning reached it. Its press opens the app, at the
+     * login page.
+     */
+    fun loggedOut() {
+        if (!allowed()) return
+        val open = PendingIntent.getActivity(
+            context,
+            0,
+            Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val text = context.getString(R.string.notices_logged_out_body)
+        val notification = Notification.Builder(context, MESSAGES)
+            .setSmallIcon(R.drawable.ic_stat_joseph)
+            .setContentTitle(context.getString(R.string.notices_logged_out))
+            .setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .setShowWhen(true)
+            .setCategory(Notification.CATEGORY_STATUS)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .build()
+        manager.notify(LOGGED_OUT, notification)
+    }
+
     /** Clears the notification with the tag, every one of the category, or all of them. */
     fun dismiss(dismissal: Protocol.Message.Dismiss) {
         if (dismissal.all) clear()
@@ -179,5 +212,8 @@ class Notices(private val context: Context) {
 
         /** The app's own word that the phone's location was read, each with a tag of its own. */
         private const val READ = 3
+
+        /** The app's own word that the server logged the phone out. */
+        private const val LOGGED_OUT = 4
     }
 }
