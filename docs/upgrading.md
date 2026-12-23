@@ -11,7 +11,7 @@ The notes are kept as they were written, so an older one can name a page that ha
 - `AGENTS.md` takes `limits:` and `links.across_repositories` ([Delegation policy](configuration.md#delegation-policy-agentsmd)). Left out, the defaults apply, and links between tasks on different repositories are off. Nothing needs doing.
 - Any text that imitates the server's `<joseph-message>` envelope is now escaped in every input, as `<joseph-attachments>` already was. In a peer's message, every tag that begins `joseph-` is escaped.
 - The limits count over each link as well as each chain, and a message that is no reply carries on the chain of the link's latest message while that message is less than 30 minutes old (`limits.chain_join_window`), so two tasks cannot get round the limits by starting new chains. While one chain is paused, every new message between the two tasks waits for Joseph, and when Joseph resumes or ends it the waiting messages go in order, each checked against the limits again, so a backlog that breaks one pauses its chain again.
-- A task that waited for its peer past `limits.peer_reply_wait` is marked `peer_no_reply` and counts as needing a look, as does a task with a paused chain.
+- A task that waited for its peer past `limits.peer_reply_wait`, counted from when its question reached the peer, is marked `peer_no_reply` and counts as needing a look, as does a task with a paused chain. With `peer_reply_wait: 0` a task does not wait for a reply at all.
 
 ## 23 December 2026: workspaces whose folders have gone
 

@@ -1964,6 +1964,10 @@ defmodule Joseph.Messages do
     :ok
   end
 
+  # Questions whose reply has not come within the wait, counted from when
+  # the question reached the peer: one held, or not yet handed over, is not
+  # waited on, as the peer has not seen it. Joseph gets one report for each
+  # task and peer, about the latest question, with how many there are.
   defp no_reply(policy, now) do
     case Policy.limit(policy, :peer_reply_wait) do
       0 ->
@@ -1973,34 +1977,44 @@ defmodule Joseph.Messages do
         cutoff = DateTime.add(now, -wait)
         closed = Session.closed_statuses()
 
-        waiting =
-          Repo.all(
-            from [message: m, chain: c, peer: peer] in unanswered(),
-              join: s in Session,
-              on: s.id == m.from_id,
-              where: m.inserted_at < ^cutoff and s.status not in ^closed,
-              select: {m, c, s, peer}
-          )
+        Repo.all(
+          from [message: m, chain: c, peer: peer] in unanswered(),
+            join: s in Session,
+            on: s.id == m.from_id,
+            join: i in Input,
+            on: i.session_id == m.to_id and i.seq == m.input_seq,
+            where: i.state == "delivered" and i.updated_at < ^cutoff and s.status not in ^closed,
+            order_by: m.id,
+            select: {m, c, s, peer, i.updated_at}
+        )
+        |> Enum.group_by(fn {_m, _c, sender, peer, _at} -> {sender.id, peer.id} end)
+        |> Enum.each(fn {_pair, questions} ->
+          no_reply_report(questions, now)
+        end)
+    end
+  end
 
-        for {message, chain, sender, peer} <- waiting do
-          payload = %{
-            peer: %{id: peer.id, name: peer.name},
-            message: Message.ref(message),
-            chain: Chain.ref(chain),
-            chain_status: chain.status,
-            minutes: div(DateTime.diff(now, message.inserted_at), 60)
-          }
+  defp no_reply_report(questions, now) do
+    {message, chain, sender, peer, delivered_at} = List.last(questions)
 
-          case report(sender, "peer_no_reply", payload, "peer_no_reply:#{message.id}") do
-            :ok ->
-              message |> Ecto.Changeset.change(no_reply_reported_at: now) |> Repo.update!()
-              # A sender idle for the reply has nothing to wait for now.
-              Sessions.peer_wait_over(sender.id)
+    payload = %{
+      peer: %{id: peer.id, name: peer.name},
+      message: Message.ref(message),
+      messages: length(questions),
+      chain: Chain.ref(chain),
+      chain_status: chain.status,
+      minutes: div(DateTime.diff(now, delivered_at), 60)
+    }
 
-            _ ->
-              :ok
-          end
-        end
+    case report(sender, "peer_no_reply", payload, "peer_no_reply:#{message.id}") do
+      :ok ->
+        ids = for {m, _c, _s, _p, _at} <- questions, do: m.id
+        Repo.update_all(from(m in Message, where: m.id in ^ids), set: [no_reply_reported_at: now])
+        # A sender idle for the reply has nothing to wait for now.
+        Sessions.peer_wait_over(sender.id)
+
+      _ ->
+        :ok
     end
   end
 

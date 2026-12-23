@@ -1248,6 +1248,77 @@ defmodule Joseph.MessagesReviewTest do
     end
   end
 
+  describe "N9: a reply is waited for only once the question has reached the peer" do
+    test "a question held in a paused chain is not reported as unanswered", %{joseph: joseph} do
+      policy("limits:\n  chain_hops: 1")
+      {author, reviewer} = pair(joseph)
+      stop_grace(0)
+      first = send!(reviewer, author, "one")
+      _ = take(author)
+      :ok = Sessions.signal(reviewer.id, "turn_started")
+
+      held =
+        send!(reviewer, author, "Is it capped?", %{reply_to: first.message, expects_reply: true})
+
+      assert %{state: "held"} = held
+      :ok = Sessions.signal(reviewer.id, "turn_ended", %{"last_assistant_message" => "Waiting."})
+
+      Messages.check(DateTime.add(DateTime.utc_now(), 31 * 60))
+      refute "peer_no_reply" in report_types(joseph)
+      refute Sessions.get_session(reviewer.id).attention == "peer_no_reply"
+    end
+
+    test "the wait is counted from the delivery, not from the send", %{joseph: joseph} do
+      policy("limits:\n  chain_hops: 1")
+      {author, reviewer} = pair(joseph)
+      first = send!(reviewer, author, "one")
+      _ = take(author)
+
+      held =
+        send!(reviewer, author, "Is it capped?", %{reply_to: first.message, expects_reply: true})
+
+      assert %{state: "held"} = held
+      # It waited 40 minutes on hold before Joseph resumed the chain.
+      past = DateTime.add(DateTime.utc_now(), -40 * 60)
+
+      Repo.update_all(from(m in Message, where: m.id == ^mid(held.message)),
+        set: [inserted_at: past]
+      )
+
+      assert {:ok, %{delivered: 1}} = Messages.resume_chain(joseph, held.chain)
+      assert given(author) =~ "Is it capped?"
+
+      Messages.check(DateTime.add(DateTime.utc_now(), 5 * 60))
+      refute "peer_no_reply" in report_types(joseph)
+
+      Messages.check(DateTime.add(DateTime.utc_now(), 31 * 60))
+      assert "peer_no_reply" in report_types(joseph)
+    end
+
+    test "Joseph gets one report for the questions a task sent one peer", %{joseph: joseph} do
+      {author, reviewer} = pair(joseph)
+      stop_grace(0)
+      :ok = Sessions.signal(reviewer.id, "turn_started")
+      one = send!(reviewer, author, "Is the retry unbounded?", %{expects_reply: true})
+      two = send!(reviewer, author, "And is it logged?", %{expects_reply: true})
+      :ok = Sessions.signal(reviewer.id, "turn_ended", %{"last_assistant_message" => "Waiting."})
+      assert take(author) =~ "retry unbounded"
+      assert given(author) =~ "is it logged"
+
+      Messages.check(DateTime.add(DateTime.utc_now(), 31 * 60))
+
+      assert [%{"payload" => %{"message" => ref, "messages" => 2}}] =
+               Enum.filter(reports(joseph), &(&1["type"] == "peer_no_reply"))
+
+      assert ref == two.message
+
+      for asked <- [one, two],
+          do: assert(Repo.get!(Message, mid(asked.message)).no_reply_reported_at)
+
+      assert %Session{attention: "peer_no_reply"} = Sessions.get_session(reviewer.id)
+    end
+  end
+
   test "N8: with no wait limit a task that asks does not wait for good", %{joseph: joseph} do
     policy("limits:\n  peer_reply_wait: 0")
     {author, reviewer} = pair(joseph)
