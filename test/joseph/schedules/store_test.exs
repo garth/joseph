@@ -28,6 +28,7 @@ defmodule Joseph.Schedules.StoreTest do
       poll_interval: context[:poll_interval],
       open_timeout: 30_000
     ]
+
     {:ok, dir: dir, opts: opts}
   end
 
