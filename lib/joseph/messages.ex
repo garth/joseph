@@ -696,13 +696,25 @@ defmodule Joseph.Messages do
 
   defp body(_other), do: {:error, :empty_body}
 
+  # The start of a tag of the server's: `<`, then any spacing, a slash or
+  # none and spacing again, then `joseph-`. Spacing is any white space,
+  # Unicode's included (U+00A0, U+3000), and the invisible format
+  # characters (U+200B, U+2060, U+FEFF, the direction marks), which may
+  # also stand between the letters of the name.
+  @server_tag Regex.compile!(
+                "<(?=[\\s\\p{Z}\\p{Cf}]*/?[\\s\\p{Z}\\p{Cf}]*" <>
+                  Enum.map_join(String.graphemes("joseph-"), "\\p{Cf}*", &Regex.escape/1) <> ")",
+                "iu"
+              )
+
   @doc """
   Makes every tag of the server's in `text`, opening or closing, with
   space before or after its slash or none (`<joseph-reply-to>`,
   `<joseph-topic>`, `< /joseph-message>`), begin `&lt;`, so that a peer's
-  text can pass for none of them.
+  text can pass for none of them. The spacing may be any Unicode white
+  space or an invisible character such as U+200B or U+FEFF.
   """
-  def escape_tags(text), do: Regex.replace(~r/<(?=\s*\/?\s*joseph-)/i, text, "&lt;")
+  def escape_tags(text), do: Regex.replace(@server_tag, text, "&lt;")
 
   defp find_peer(caller, to) when is_binary(to) and to != "" do
     to = String.trim(to)

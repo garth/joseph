@@ -76,6 +76,16 @@ defmodule Joseph.Attachments do
   @name_length 255
   @stored_length 100
 
+  # The start of the block's tags and of a peer message's envelope, with
+  # any spacing, Unicode's and the invisible characters included, as in
+  # `Joseph.Messages.escape_tags/1`.
+  @tag Regex.compile!(
+         "<(?=[\\s\\p{Z}\\p{Cf}]*/?[\\s\\p{Z}\\p{Cf}]*" <>
+           Enum.map_join(String.graphemes("joseph-"), "\\p{Cf}*", &Regex.escape/1) <>
+           "\\p{Cf}*(?:attachments|message))",
+         "iu"
+       )
+
   ## Limits
 
   @doc """
@@ -577,10 +587,11 @@ defmodule Joseph.Attachments do
   `text` with every `<joseph-attachments` and `</joseph-attachments` in it
   rewritten to begin `&lt;`, so that nothing in it opens or closes a block,
   and the same for `<joseph-message`, the envelope of a peer's message
-  (`Joseph.Messages`), so that no input can pass for one.
+  (`Joseph.Messages`), so that no input can pass for one. Unicode white
+  space and invisible characters such as U+200B count as spacing, as in
+  `Joseph.Messages.escape_tags/1`.
   """
-  def escape(text) when is_binary(text),
-    do: Regex.replace(~r/<(?=\s*\/?\s*joseph-(?:attachments|message))/i, text, "&lt;")
+  def escape(text) when is_binary(text), do: Regex.replace(@tag, text, "&lt;")
 
   @doc "The block that lists `attachments`, as the moduledoc shows it."
   def block(attachments) do
