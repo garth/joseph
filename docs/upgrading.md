@@ -4,6 +4,13 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 23 December 2026: more secrets masked in what agents read
+
+- Text that reaches an agent, a notification or a model is now masked before it is cut, in every place the reviews of the history masking found it was not: open questions told to a new conversation, reports, quotes in replies and reactions, screens, task logs, schedules, topic names, memory files, dictation, and the names of tasks in messages between tasks. The web pages still show text as it was written.
+- New rules find this server's own login link and login code, name/value records in prose and YAML (`- name: DB_PASSWORD` with `value: ...` under it), and a token that an agent's program broke over two rows of its screen.
+- The rules' version has changed, so the server masks the whole history again after the first start. It does that in the background, and until it is done agents get placeholders for what has not been masked yet. Nothing needs doing.
+- A schedule that sends to a session gives its prompt unmasked, so keep passwords and tokens out of such a prompt ([Schedules](using.md#schedules)).
+
 ## 23 December 2026: messages between tasks
 
 - Tasks can now message each other once Joseph has linked them, as [Tasks that message each other](using.md#tasks-that-message-each-other) describes. This is phase 1 of [the messaging plan](inter-session-messaging-plan.md). Three tables are new, `session_links`, `message_chains` and `messages`, and the migration makes them at the next start.
