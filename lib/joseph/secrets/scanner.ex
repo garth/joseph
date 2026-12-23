@@ -144,7 +144,7 @@ defmodule Joseph.Secrets.Scanner do
 
         spans =
           ctx
-          |> views(unemphasise(view))
+          |> views([unemphasise(view, false), unemphasise(view, true)])
           |> Enum.flat_map(fn ctx -> Enum.flat_map(rules, &findings(&1, ctx)) end)
           |> merge()
 
@@ -154,12 +154,16 @@ defmodule Joseph.Secrets.Scanner do
 
   # The views of the text the rules run over: the text as written and,
   # when it has Markdown's underscores round a word, the text with them
-  # taken out. Both keep every byte where it was, so their findings are
-  # merged as they are. The rules read the text as written too because a
-  # token may itself end with an underscore (a Google API key's last
-  # character can be one), which the second view would cut off.
-  defp views(ctx, view) when view == ctx.text, do: [ctx]
-  defp views(ctx, view), do: [ctx, %{ctx | text: view}]
+  # taken out, and the same with the first underscore after a word kept.
+  # All keep every byte where it was, so their findings are merged as
+  # they are. A token may itself end with an underscore (a Google API
+  # key's last character can be one): as written, it is followed by the
+  # emphasis's own underscore, which the rule's end does not allow, and
+  # with the emphasis taken out it loses its last character, so only the
+  # third view holds it whole (`_AIza..._` + `_`).
+  defp views(ctx, views) do
+    [ctx | for(view <- Enum.uniq(views), view != ctx.text, do: %{ctx | text: view})]
+  end
 
   # The text the rules read: each of JSON's escaped line breaks and tabs
   # (`\\n`, `\\r`, `\\t`, after an even number of backslashes) written as a
@@ -179,13 +183,19 @@ defmodule Joseph.Secrets.Scanner do
   # The text with Markdown's underscores round a word (`_x_`, `__x__`)
   # written as spaces, keeping every byte where it was, so that a token
   # in italics starts and ends a word as the patterns need. An underscore
-  # inside a name (`snake_case`, `DB_PASS`) stays.
-  defp unemphasise(text) do
+  # inside a name (`snake_case`, `DB_PASS`) stays. Underscores round a
+  # word in quotes count too, as in a JSON string (`"_x_"`). With
+  # `keep_last`, the first of the underscores after a word stays, as a
+  # token's own, which is why four may close a word (`___x_` + `___`).
+  defp unemphasise(text, keep_last) do
     if String.contains?(text, "_") do
       Regex.replace(
-        ~r/(?:(?<=\A|[\s(\[*>])_{1,3}(?=[A-Za-z0-9])|(?<=[A-Za-z0-9])_{1,3}(?=\z|[\s.,;:!?)\]*]))/,
+        ~r/(?:(?<=\A|[\s(\[*>"'`])(_{1,3})(?=[A-Za-z0-9])|(?<=[A-Za-z0-9])(_{1,4})(?=\z|[\s.,;:!?)\]*"'`\\]))/,
         text,
-        fn underscores -> String.duplicate(" ", byte_size(underscores)) end
+        fn
+          _all, "", "_" <> rest when keep_last -> "_" <> String.duplicate(" ", byte_size(rest))
+          all, _opening, _closing -> String.duplicate(" ", byte_size(all))
+        end
       )
     else
       text

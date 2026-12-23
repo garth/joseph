@@ -715,6 +715,19 @@ defmodule Joseph.SecretsTest do
 
   # Gaps the security reviews of PR #241 found.
   describe "after the reviews of PR #241" do
+    test "a Google API key that ends with an underscore goes whole in underscore emphasis" do
+      key = "AIza" <> token("SyD", 31) <> "_"
+
+      for text <- ["_#{key}_", "__#{key}__", "_the key is #{key}_", "___#{key}___", "x _#{key}_."],
+          text <- shapes(text) do
+        refute mask(text) =~ String.slice(key, 0, 20), text
+      end
+
+      assert mask("_#{key}_") == "_[redacted]_"
+      assert mask("__#{key}__ and _#{key}_") == "__[redacted]__ and _[redacted]_"
+      assert mask("_snake_case_ and __init__") == "_snake_case_ and __init__"
+    end
+
     test "an option is off only when the word that turns it off comes straight before the secret's" do
       value = "abcDEF123456"
 
