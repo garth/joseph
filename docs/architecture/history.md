@@ -52,7 +52,7 @@ Only events of Joseph's sessions of the types `input_queued`, `user_notified`, `
 A copy has a `kind` (`user`, `reaction`, `report`, `joseph`, `joseph_reaction`, `compact_failed`), `folded` for messages, `withheld` when a string was, and `version`, `Joseph.Secrets.version/0` with a hash of `masks.ex` (`@projection`), so any change to that module re-masks the history.
 Reads fail closed: `swap/1` gives an event with no copy of the current version as `[not yet checked for secrets]`, keeping only its type and whether its sender is the user, and a search does not see it.
 One event cannot hold up the others: an event whose copy cannot be made gets one that withholds everything, marked `error`, and `write/2` (which `put/1` and `step/2` use) writes a batch again one row at a time when the database refuses it, giving up after three refusals in a row, and names the events it could not write (`:failed`) and those whose copy withholds for a reason in `retried/0` (`timeout`, `error`; `:retry`), which the masker and the sweep make again.
-Such a copy counts its tries in `withheld` (`timeout`, then `timeout:2` and so on; `tried_again/0`), and after `max_tries/0` (8: the first, five live retries and two sweeps) it stays withheld until the version changes.
+Such a copy counts its tries in `withheld` (`timeout`, then `timeout:2` and so on; `tried_again/0`), across both reasons, so one that fails by turns for a timeout and an error (`timeout`, `error:2`) counts on, and after `max_tries/0` (8: the first, five live retries and two sweeps) it stays withheld until the version changes.
 
 ### The masker and the sweep
 
