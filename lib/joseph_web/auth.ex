@@ -124,10 +124,12 @@ defmodule JosephWeb.Auth do
   # its place.
   #
   # A login counts as shown when the browser says the notice is on
-  # screen: the page sends the ids it shows (`"logins_shown"`), and the
-  # Visibility hook sends them back as `"logins_seen"` once the page is
-  # visible (`Joseph.Auth.logins_seen/2`). A page in the background, or
-  # one whose connection is lost first, leaves them for the next.
+  # screen: the page sends the ids and the text it shows
+  # (`"logins_shown"`), and the Visibility hook sends the ids back as
+  # `"logins_seen"` once the page is visible and still shows that text
+  # (`Joseph.Auth.logins_seen/2`). A page in the background, one whose
+  # notice was replaced there, or one whose connection is lost first,
+  # leaves them for the next.
   #
   # The page also claims this browser's push subscription for this
   # device (the PushClaim hook): a browser that lost its cookie and
@@ -194,7 +196,10 @@ defmodule JosephWeb.Auth do
     socket
     |> Phoenix.Component.assign(new_logins: devices, new_logins_notice: notice)
     |> Phoenix.LiveView.put_flash(:info, notice)
-    |> Phoenix.LiveView.push_event("logins_shown", %{ids: Enum.map(devices, & &1.id)})
+    |> Phoenix.LiveView.push_event("logins_shown", %{
+      ids: Enum.map(devices, & &1.id),
+      notice: notice
+    })
   end
 
   @doc """

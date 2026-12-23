@@ -64,7 +64,9 @@ defmodule JosephWeb.NewDeviceNoticeTest do
 
     {:ok, view, _html} = live(conn, ~p"/")
     assert notice(view) =~ "reported as Chrome on Linux"
-    assert_push_event view, "logins_shown", %{ids: [^id]}
+    assert_push_event view, "logins_shown", %{ids: [^id], notice: text}
+    # The browser finds this text on the page before it says so.
+    assert notice(view) =~ text
     render_hook(element(view, "#app"), "logins_seen", %{"ids" => [id]})
 
     {:ok, again, _html} = live(conn, ~p"/")

@@ -12,9 +12,20 @@ function setup(visibilityState) {
     pushEvent: (name, payload) => pushed.push([name, payload]),
     handleEvent: (name, fn) => { handlers[name] = fn },
   }
-  const doc = {visibilityState}
+  // #flash-info, whose text also holds the button that closes it.
+  const page = {flash: null}
+  const doc = {
+    visibilityState,
+    getElementById: id => id === "flash-info" && page.flash !== null
+      ? {textContent: `\n  ${page.flash}\n  Close`}
+      : null,
+  }
   const check = loginsSeen(hook, doc)
-  return {pushed, doc, check, shown: ids => handlers.logins_shown({ids})}
+  const shown = ids => {
+    page.flash = `New logins: ${ids.join(", ")}.`
+    handlers.logins_shown({ids, notice: page.flash})
+  }
+  return {pushed, page, doc, check, shown}
 }
 
 test("a page on screen says at once that it showed the logins", () => {
@@ -48,4 +59,26 @@ test("nothing goes back when nothing was shown", () => {
   const {pushed, check} = setup("visible")
   check()
   assert.deepEqual(pushed, [])
+})
+
+test("a notice another message replaced in the background was not seen", () => {
+  const {pushed, page, doc, check, shown} = setup("hidden")
+  shown(["a"])
+  page.flash = "Settings saved."
+  doc.visibilityState = "visible"
+  check()
+  assert.deepEqual(pushed, [])
+})
+
+test("a notice that is gone when the page comes on screen was not seen", () => {
+  const {pushed, page, doc, check, shown} = setup("hidden")
+  shown(["a"])
+  page.flash = null
+  doc.visibilityState = "visible"
+  check()
+  assert.deepEqual(pushed, [])
+
+  // And a later one is.
+  shown(["b"])
+  assert.deepEqual(pushed, [["logins_seen", {ids: ["b"]}]])
 })
