@@ -7,7 +7,7 @@ The notes are kept as they were written, so an older one can name a page that ha
 ## 21 December 2026: open a workspace in a terminal
 
 - Each row of the workspaces overlay has a terminal button beside the VS Code one, **Open in terminal**. It copies an SSH command that opens a shell in that folder, for you to paste into your own terminal (see [Opening a workspace in a terminal](using.md#opening-a-workspace-in-a-terminal)).
-- The NixOS module now sets `JOSEPH_SSH_DESTINATION` to `user@host` from `services.joseph.user` and `services.joseph.host`. With the default user that is `joseph@<host>`, which logs in only if your SSH key is in that account's `authorized_keys`. To log in as yourself or under another host name, set `services.joseph.sshDestination`, such as `"garth@joseph"`.
+- The NixOS module sets `JOSEPH_SSH_DESTINATION` from the new option `services.joseph.sshDestination`. Left unset, the option's default is `${cfg.user}@${cfg.host}`, the service's user at `services.joseph.host`. A host that runs the service as the account you log in with, such as `user = "garth"` and `host = "joseph.tail.llia.ms"`, gets `garth@joseph.tail.llia.ms` and needs no change. With the default `joseph` user, the command logs in only if your SSH key is in that account's `authorized_keys`: set `services.joseph.sshDestination`, such as `"garth@joseph"`, to log in as yourself or under another host name.
 
 ## 21 December 2026: permission notifications say only what kind of tool
 
