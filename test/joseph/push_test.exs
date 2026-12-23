@@ -177,6 +177,89 @@ defmodule Joseph.PushTest do
       assert {:error, :invalid_subscription} = Push.subscribe(device, bad_key)
     end
 
+    test "an address that no public push service can have is not taken" do
+      device = device()
+
+      for address <- [
+            "https://127.0.0.1/x",
+            "https://192.168.1.10/x",
+            "https://[::1]/x",
+            "https://2130706433/x",
+            "https://0x7f.1/x",
+            "https://127.1/x",
+            "https://localhost/x",
+            "https://router/x",
+            "https://db.localhost/x",
+            "https://nas.local/x",
+            "https://NAS.Local/x",
+            "https://nas.local./x",
+            "https://metadata.google.internal/x",
+            "https://joseph.tail1234.ts.net/x",
+            "https://push.example:8443/x",
+            "https://user@push.example/x",
+            "https://push.example\\@127.0.0.1/x"
+          ] do
+        assert {address, {:error, :invalid_subscription}} ==
+                 {address, Push.subscribe(device, subscription(browser(), address))}
+      end
+
+      for address <- [
+            "https://fcm.googleapis.com/fcm/send/a:b",
+            "https://updates.push.services.mozilla.com/wpush/v2/a",
+            "https://web.push.apple.com/a",
+            "https://wns2-par02p.notify.windows.com/w/?token=a"
+          ] do
+        assert {address, :ok} ==
+                 {address, Push.subscribe(device, subscription(browser(), address))}
+      end
+    end
+
+    # The server's own answer when two devices claim one new subscription
+    # at the same moment, over two real connections.
+    test "two devices claiming one new subscription at once leave one row" do
+      alias Ecto.Adapters.SQL.Sandbox
+      endpoint = "https://push.example/claimed-at-once"
+      browser = browser()
+
+      devices =
+        Sandbox.unboxed_run(Repo, fn ->
+          for name <- ~w(One Two) do
+            Repo.insert!(%Auth.Device{
+              name: name,
+              method: "link",
+              token_hash: :crypto.strong_rand_bytes(32),
+              last_seen_at: DateTime.utc_now()
+            })
+          end
+        end)
+
+      on_exit(fn ->
+        Sandbox.unboxed_run(Repo, fn ->
+          Repo.delete_all(from s in Subscription, where: s.endpoint == ^endpoint)
+          for device <- devices, do: Repo.delete!(device)
+        end)
+      end)
+
+      for _ <- 1..20 do
+        results =
+          devices
+          |> Enum.map(fn device ->
+            Task.async(fn ->
+              Sandbox.unboxed_run(Repo, fn ->
+                Push.subscribe(device, subscription(browser, endpoint))
+              end)
+            end)
+          end)
+          |> Task.await_many(20_000)
+
+        assert results == [:ok, :ok]
+
+        Sandbox.unboxed_run(Repo, fn ->
+          assert {1, _} = Repo.delete_all(from s in Subscription, where: s.endpoint == ^endpoint)
+        end)
+      end
+    end
+
     test "a key that is the right length but no point on the curve is not taken" do
       not_a_point = Message.b64(<<4>> <> :binary.copy(<<0>>, 64))
       bad = put_in(subscription(browser()), ["keys", "p256dh"], not_a_point)
@@ -223,6 +306,55 @@ defmodule Joseph.PushTest do
   end
 
   describe "notify/2" do
+    test "nothing is posted to a name that points inside, and it is not tried again" do
+      test = self()
+
+      Req.Test.stub(Joseph.Push, fn conn ->
+        send(test, {:posted, conn.host})
+        Plug.Conn.send_resp(conn, 201, "")
+      end)
+
+      :ok = Push.subscribe(device(), subscription(browser(), "https://inside.example/x"))
+      :ok = Push.subscribe(device(), subscription(browser(), "https://push.example/x"))
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert Push.notify(%{title: "Hello"}, retries: [60_000]) == 1
+        end)
+
+      assert log =~ "is not on the public internet"
+      assert_received {:posted, "push.example"}
+      refute_received {:posted, _}
+    end
+
+    test "a name that cannot be looked up is tried again" do
+      :ok = Push.subscribe(device(), subscription(browser(), "https://unknown.example/x"))
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert Push.notify(%{title: "Hello"}, retries: [1]) == 0
+        end)
+
+      assert log |> String.split("could not be looked up: :nxdomain") |> length() == 3
+    end
+
+    test "a redirect is not followed" do
+      test = self()
+
+      Req.Test.stub(Joseph.Push, fn conn ->
+        send(test, {:asked, conn.host})
+
+        conn
+        |> Plug.Conn.put_resp_header("location", "https://127.0.0.1/inside")
+        |> Plug.Conn.send_resp(302, "")
+      end)
+
+      :ok = Push.subscribe(device(), subscription(browser()))
+      ExUnit.CaptureLog.capture_log(fn -> assert Push.notify(%{title: "Hello"}) == 0 end)
+      assert_received {:asked, "push.example"}
+      refute_received {:asked, _}
+    end
+
     test "sends each subscribed device a message it can read" do
       browser = browser()
       :ok = Push.subscribe(device(), subscription(browser))

@@ -10,6 +10,8 @@ defmodule JosephWeb.Auth do
   import Plug.Conn
   import Phoenix.Controller
 
+  require Logger
+
   alias Joseph.Auth
 
   @session_key "device_token"
@@ -166,7 +168,13 @@ defmodule JosephWeb.Auth do
     end)
     |> Phoenix.LiveView.attach_hook(:push_claim, :handle_event, fn
       "push_claim", subscription, socket ->
-        Joseph.Push.subscribe(socket.assigns.current_device, subscription)
+        with {:error, _} <- Joseph.Push.subscribe(socket.assigns.current_device, subscription) do
+          Logger.warning(
+            "The push subscription of device #{Auth.short_id(socket.assigns.current_device)} " <>
+              "was refused, so it gets no notifications. Settings on it says so."
+          )
+        end
+
         {:halt, socket}
 
       "logins_seen", %{"ids" => ids}, socket when is_list(ids) ->

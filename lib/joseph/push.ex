@@ -21,7 +21,7 @@ defmodule Joseph.Push do
   require Logger
 
   alias Joseph.Auth.Device
-  alias Joseph.Push.{Key, Message, Subscription}
+  alias Joseph.Push.{Endpoint, Key, Message, Subscription}
   alias Joseph.Repo
 
   @doc "The server's public key, in the form a browser's `subscribe` takes."
@@ -29,8 +29,9 @@ defmodule Joseph.Push do
 
   @doc """
   Records a device's subscription, as the browser's
-  `PushSubscription.toJSON()` gives it. The address must be an HTTPS one,
-  and the browser's key a point on the curve that can be encrypted for.
+  `PushSubscription.toJSON()` gives it. The address must be one a public
+  push service can have (`Joseph.Push.Endpoint`), and the browser's key a
+  point on the curve that can be encrypted for.
 
   A subscription another device already has is moved to this one only
   when the keys given are its keys: the browser that holds it, logged in
@@ -43,7 +44,7 @@ defmodule Joseph.Push do
         "keys" => %{"p256dh" => p256dh, "auth" => auth}
       })
       when is_binary(endpoint) and is_binary(p256dh) and is_binary(auth) do
-    with %URI{scheme: "https", host: host} when is_binary(host) <- URI.parse(endpoint),
+    with true <- Endpoint.well_formed?(endpoint),
          {:ok, <<_::binary-size(65)>> = point} <- Base.url_decode64(p256dh, padding: false),
          true <- Message.valid_key?(point),
          {:ok, <<_::binary-size(16)>>} <- Base.url_decode64(auth, padding: false) do
@@ -299,13 +300,14 @@ defmodule Joseph.Push do
 
   defp transient?(:gone), do: false
   defp transient?(:unsendable), do: false
+  defp transient?(:not_public), do: false
   defp transient?(status) when is_integer(status), do: status == 429 or status >= 500
   defp transient?(_transport_error), do: true
 
   # One subscription that cannot be encrypted for or sent to, such as a
   # row from before its key was checked, costs the others nothing.
   defp deliver_one(subscription, payload, key) do
-    deliver(subscription, payload, key)
+    with :ok <- allowed(subscription), do: deliver(subscription, payload, key)
   rescue
     error ->
       Logger.warning(
@@ -313,6 +315,20 @@ defmodule Joseph.Push do
       )
 
       {:error, :unsendable}
+  end
+
+  defp allowed(subscription) do
+    with {:error, reason} <- Endpoint.check(subscription.endpoint) do
+      Logger.warning(
+        "Push not sent to one subscription, whose push service's address " <>
+          if(reason == :not_public,
+            do: "is not on the public internet",
+            else: "could not be looked up: #{inspect(reason)}"
+          )
+      )
+
+      {:error, reason}
+    end
   end
 
   defp deliver(subscription, payload, key) do
@@ -334,6 +350,9 @@ defmodule Joseph.Push do
            Message.authorization(subscription.endpoint, contact(), public, private)}
         ],
         retry: false,
+        # No push service redirects, and one that did could name an
+        # address that was not checked.
+        redirect: false,
         receive_timeout: 10_000
       ]
       |> Keyword.merge(Application.get_env(:joseph, :push_req_options, []))

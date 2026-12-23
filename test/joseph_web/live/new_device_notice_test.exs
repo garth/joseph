@@ -156,5 +156,21 @@ defmodule JosephWeb.NewDeviceNoticeTest do
 
     assert id == device.id
     refute id == old.id
+
+    # With other keys it is not this browser's, and the log says so.
+    {other, _private} = Joseph.Push.Message.generate_key()
+    :ok = Joseph.Push.subscribe(old, put_in(subscription["endpoint"], "https://push.example/old"))
+
+    refused =
+      subscription
+      |> put_in(["endpoint"], "https://push.example/old")
+      |> put_in(["keys", "p256dh"], Joseph.Push.Message.b64(other))
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        render_hook(element(view, "#push-claim"), "push_claim", refused)
+      end)
+
+    assert log =~ "push subscription of device #{Joseph.Auth.short_id(device)} was refused"
   end
 end

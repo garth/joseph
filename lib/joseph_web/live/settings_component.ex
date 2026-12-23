@@ -419,7 +419,7 @@ defmodule JosephWeb.SettingsComponent do
               Turn off
             </.action>
             <.action
-              :if={@push_state in ["off", "failed"]}
+              :if={@push_state in ["off", "failed", "refused"]}
               id="push-enable"
               variant="primary"
               phx-click="push_enable"
@@ -922,11 +922,28 @@ defmodule JosephWeb.SettingsComponent do
     {:noreply, socket}
   end
 
-  # The browser reports what it can do: "on", "off", or why not.
+  # The browser reports what it can do: "on", "off", or why not. A browser
+  # that is on gives its subscription, and is on only if the server has it
+  # for this device: one the server refuses would otherwise look on and
+  # get nothing.
+  defp settings_event("push_state", %{"state" => "on"} = report, socket) do
+    device = socket.assigns.current_device
+
+    held? =
+      case report do
+        %{"subscription" => subscription} -> Push.subscribe(device, subscription) == :ok
+        # A page from before the update does not send it.
+        _ -> Push.subscribed?(device)
+      end
+
+    {:noreply,
+     socket |> assign(:push_state, if(held?, do: "on", else: "refused")) |> view_phone()}
+  end
+
   defp settings_event("push_state", %{"state" => state}, socket) do
     device = socket.assigns.current_device
     # A browser that has lost its subscription is no use to send to.
-    if state != "on" and Push.subscribed?(device), do: Push.unsubscribe(device)
+    if Push.subscribed?(device), do: Push.unsubscribe(device)
     {:noreply, socket |> assign(:push_state, state) |> view_phone()}
   end
 
@@ -1445,6 +1462,10 @@ defmodule JosephWeb.SettingsComponent do
 
   # In the Android app the section is drawn from `app_push/4`.
   defp push_text("app"), do: ""
+
+  defp push_text("refused"),
+    do:
+      "This browser has notifications on, but the server did not accept its subscription, so none arrive here. Turn them on again."
 
   defp push_text("failed"), do: "Turning notifications on did not work. Try again."
   defp push_text(_other), do: "Off."
