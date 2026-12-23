@@ -1946,22 +1946,37 @@ defmodule Joseph.Messages do
   and tasks open past `limits.task_wall_time` reported once
   (`task_long_running`).
   """
+  #
+  # Each check runs on its own, so that one that fails, or exits because a
+  # session's process did not answer in time, does not cut short the rest;
+  # the next tick tries it again.
   def check(now \\ DateTime.utc_now()) do
-    end_closed_links()
-    stranded(now)
-    undelivered(now)
+    guarded(:end_closed_links, fn -> end_closed_links() end)
+    guarded(:stranded, fn -> stranded(now) end)
+    guarded(:undelivered, fn -> undelivered(now) end)
 
     case Preferences.policy() do
       {:ok, policy} ->
-        no_reply(policy, now)
-        still_paused(now)
-        long_running(policy, now)
+        guarded(:no_reply, fn -> no_reply(policy, now) end)
+        guarded(:wait_over, fn -> wait_over() end)
+        guarded(:still_paused, fn -> still_paused(now) end)
+        guarded(:long_running, fn -> long_running(policy, now) end)
 
       _ ->
         :ok
     end
 
     :ok
+  end
+
+  defp guarded(name, fun) do
+    fun.()
+  catch
+    kind, reason ->
+      Logger.error(
+        "The #{name} check of the links between tasks failed: " <>
+          Exception.format_banner(kind, reason, __STACKTRACE__)
+      )
   end
 
   # Questions whose reply has not come within the wait, counted from when
@@ -1989,7 +2004,7 @@ defmodule Joseph.Messages do
         )
         |> Enum.group_by(fn {_m, _c, sender, peer, _at} -> {sender.id, peer.id} end)
         |> Enum.each(fn {_pair, questions} ->
-          no_reply_report(questions, now)
+          guarded(:no_reply, fn -> no_reply_report(questions, now) end)
         end)
     end
   end
@@ -2016,6 +2031,26 @@ defmodule Joseph.Messages do
       _ ->
         :ok
     end
+  end
+
+  # Tasks still marked as waiting for a reply that Joseph has been told is
+  # late: the call that moves the mark failed when the report went, say
+  # because the task's process was busy. `peer_wait_over/1` moves it only
+  # if nothing is waited on any longer.
+  defp wait_over do
+    Repo.all(
+      from s in Session,
+        as: :session,
+        where:
+          s.kind == "worker" and s.status == "idle" and s.attention == "awaiting_peer" and
+            exists(
+              from m in Message,
+                where: m.from_id == parent_as(:session).id and not is_nil(m.no_reply_reported_at),
+                select: 1
+            ),
+        select: s.id
+    )
+    |> Enum.each(fn id -> guarded(:wait_over, fn -> Sessions.peer_wait_over(id) end) end)
   end
 
   defp still_paused(now) do

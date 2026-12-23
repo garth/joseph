@@ -1332,4 +1332,33 @@ defmodule Joseph.MessagesReviewTest do
     assert given(reviewer) =~ "Your turn ended"
     assert [_] = events(reviewer, "stopped_without_report")
   end
+
+  @tag timeout: 30_000
+  test "N10: a mark that a busy process could not move is moved at the next check",
+       %{joseph: joseph} do
+    {author, reviewer} = pair(joseph)
+    stop_grace(0)
+    ask(reviewer, author)
+    [{pid, _}] = Registry.lookup(Joseph.Sessions.Registry, reviewer.id)
+
+    # The reviewer's process is busy past the call's five seconds when the
+    # watch would move its mark.
+    :ok = :sys.suspend(pid)
+
+    try do
+      assert :ok = Messages.check(DateTime.add(DateTime.utc_now(), 31 * 60))
+    after
+      :sys.resume(pid)
+    end
+
+    assert "peer_no_reply" in report_types(joseph)
+    assert %Session{attention: "awaiting_peer"} = Sessions.get_session(reviewer.id)
+
+    Messages.check(DateTime.add(DateTime.utc_now(), 32 * 60))
+
+    assert %Session{status: "idle", attention: "peer_no_reply"} =
+             Sessions.get_session(reviewer.id)
+
+    assert [_] = Enum.filter(reports(joseph), &(&1["type"] == "peer_no_reply"))
+  end
 end

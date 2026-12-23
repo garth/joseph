@@ -22,11 +22,16 @@ defmodule Joseph.Messages.Watch do
 
   @impl true
   def handle_info(:check, every) do
+    # An exit, from a call that timed out, is caught as well as an error,
+    # so that the watch keeps its timer.
     try do
       Joseph.Messages.check()
-    rescue
-      error ->
-        Logger.error("Checking the links between tasks failed: #{Exception.message(error)}")
+    catch
+      kind, reason ->
+        Logger.error(
+          "Checking the links between tasks failed: " <>
+            Exception.format_banner(kind, reason, __STACKTRACE__)
+        )
     end
 
     Process.send_after(self(), :check, every)
