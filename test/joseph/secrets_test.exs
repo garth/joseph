@@ -948,6 +948,52 @@ defmodule Joseph.SecretsTest do
       end
     end
 
+    # R9: smaller faults in the value rules.
+    test "a value is masked whole, and what follows it stays" do
+      for {text, expected} <- [
+            {"https://x.test/?token=abc123!def456ghi&a=b",
+             "https://x.test/?token=[redacted]&a=b"},
+            {"https://x.test/?token=abc123de,f456ghi and",
+             "https://x.test/?token=[redacted] and"},
+            {"(https://x.test/?token=abc123de), and", "(https://x.test/?token=[redacted]), and"},
+            {"**https://x.test/?token=abc123de**", "**https://x.test/?token=[redacted]**"},
+            {"PASSWORD=hunter2&&make test", "PASSWORD=[redacted]&&make test"},
+            {"PASSWORD=hunter2&3x&&make test", "PASSWORD=[redacted]&&make test"},
+            {"x;jsessionid=a1b2c3d4", "x;jsessionid=[redacted]"},
+            # In a password escaped once, `\\\\n` is a backslash and an n.
+            {~S(password: Tr0ub\\nK9xyz end), "password: [redacted]"},
+            {~S(PASSWORD=Tr0ub\\tK9xyz make), "PASSWORD=[redacted] make"}
+          ] do
+        assert mask(text) == expected
+      end
+
+      # In JSON inside a JSON string it is a line break.
+      masked = mask(~S(log: {"o":"{\"p\":\"password: x7Qp9zLm\\nnext line\"}"}))
+      refute masked =~ "x7Qp9zLm"
+      assert masked =~ "nnext line"
+
+      for text <- ["a;key=itemgetter(1)", "sorted(a, b;key=operator.itemgetter1(x))"] do
+        assert mask(text) == text
+      end
+    end
+
+    test "a login link's token over two lines leaves the next line's words" do
+      token = 32 |> :crypto.strong_rand_bytes() |> Base.url_encode64(padding: false)
+
+      for first <- [4, 20, 42],
+          {head, tail} = String.split_at(token, first),
+          break <- ["\n", "\r\n", "\n    "] do
+        assert mask("GET /login/link/#{head}#{break}#{tail}\nreturns 200") ==
+                 "GET /login/link/[redacted]\nreturns 200"
+      end
+
+      # Most of a token, its end cut off.
+      assert mask("/login/link/#{String.slice(token, 0, 30)}") == "/login/link/[redacted]"
+
+      text = "GET /login/link/token\nreturns 200"
+      assert mask(text) == text
+    end
+
     # R2: the rules asked for a digit and for a letter after the dash,
     # which about one printed code in seventeen does not have.
     test "every code is masked where the text says it is one, whatever its groups hold" do

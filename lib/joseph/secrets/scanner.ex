@@ -169,7 +169,11 @@ defmodule Joseph.Secrets.Scanner do
 
         spans =
           ctx
-          |> views([unemphasise(view, false), unemphasise(view, true)])
+          |> views([
+            literal_breaks(text, view),
+            unemphasise(view, false),
+            unemphasise(view, true)
+          ])
           |> Enum.flat_map(fn ctx -> Enum.flat_map(rules, &findings(&1, ctx)) end)
           |> merge()
 
@@ -177,7 +181,8 @@ defmodule Joseph.Secrets.Scanner do
     end
   end
 
-  # The views of the text the rules run over: the text as written and,
+  # The views of the text the rules run over: the text as written, the
+  # text with backslashes read as they stand (`literal_breaks/2`) and,
   # when it has Markdown's underscores round a word, the text with them
   # taken out, and the same with the first underscore after a word kept.
   # All keep every byte where it was, so their findings are merged as
@@ -197,15 +202,33 @@ defmodule Joseph.Secrets.Scanner do
   # straight after `\\n` starts a word, as the patterns' `\\b` needs. A
   # break in JSON written into a JSON string (`\\\\n`) counts too, though
   # it may be a backslash and an `n`: what follows starts a word either
-  # way, as it does after any backslash.
-  defp unescape_breaks(text) do
+  # way, as it does after any backslash, and `literal_breaks/2` is for a
+  # value that holds one.
+  defp unescape_breaks(text, most \\ :any) do
     if String.contains?(text, ["\\n", "\\r", "\\t"]) do
-      Regex.replace(~r/(?<!\\)(\\+)([nrt])/, text, fn _all, run, char ->
-        binary_part(run, 0, byte_size(run) - 1) <> " " <> break(char)
+      Regex.replace(~r/(?<!\\)(\\+)([nrt])/, text, fn
+        all, run, _char when byte_size(run) > most -> all
+        _all, run, char -> binary_part(run, 0, byte_size(run) - 1) <> " " <> break(char)
       end)
     else
       text
     end
+  end
+
+  # The text with its breaks of two backslashes or more left as they are,
+  # when no JSON string holds them. The string whose break is written
+  # `\\\\n` stands in quotes written `\\"`, one backslash fewer, and so on
+  # up. With no such quote in the text, the `\\\\n` in
+  # `password: Tr0ub\\\\nK9xyz` is a backslash and an `n` of the password,
+  # escaped once, and the value goes on after it.
+  defp literal_breaks(text, view) do
+    ~r/(?<!\\)(\\{2,})[nrt]/
+    |> Regex.scan(text, capture: :all_but_first)
+    |> Enum.uniq()
+    |> Enum.any?(fn [run] ->
+      not Regex.match?(~r/(?<!\\)\\{#{byte_size(run) - 1}}["']/, text)
+    end)
+    |> if(do: unescape_breaks(text, 1), else: view)
   end
 
   # The text with Markdown's underscores round a word (`_x_`, `__x__`)
@@ -235,15 +258,6 @@ defmodule Joseph.Secrets.Scanner do
   defp break("t"), do: "\t"
 
   # The indexes of the rules whose keywords `text` holds, in order.
-  # A rule runs on a text that holds one of its keywords, or on every
-  # text when it has none, and only then if the text as written holds its
-  # gate, when it has one: a short pattern with no repeats of its own. So
-  # a text in which no rule is open is quiet and is not scanned at all.
-  defp open?(%{gate: nil}, _text), do: true
-
-  defp open?(%{gate: gate}, text),
-    do: :re.run(text, gate, [{:capture, :none}, {:match_limit, @match_limit}]) != :nomatch
-
   defp active(set, text) do
     folded = RuleSet.fold(text)
 
@@ -271,6 +285,15 @@ defmodule Joseph.Secrets.Scanner do
     |> Enum.filter(&open?(elem(set.rules, &1), text))
     |> Enum.sort()
   end
+
+  # A rule runs on a text that holds one of its keywords, or on every
+  # text when it has none, and only then if the text as written holds its
+  # gate, when it has one: a short pattern with no repeats of its own. So
+  # a text in which no rule is open is quiet and is not scanned at all.
+  defp open?(%{gate: nil}, _text), do: true
+
+  defp open?(%{gate: gate}, text),
+    do: :re.run(text, gate, [{:capture, :none}, {:match_limit, @match_limit}]) != :nomatch
 
   ## Gitleaks rules
 

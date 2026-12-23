@@ -197,10 +197,11 @@ defmodule Joseph.Secrets.Rules do
   @empty "(?<e>)(?=\\r?\\n|\\z)"
 
   # A value with no quotes after a bare `=`, as a shell or an address
-  # writes it: up to white space, a quote, `; , )`, an escape or an `&`
-  # that begins the next parameter of a query (`&next=`); an `&` that
-  # does not is part of the value (`password=Tr0ub4dor&3x`).
-  @word "(?<w>(?:[^\\s\"'`;,&)\\\\#{@hs_chars}]|\\\\(?![nrt\"'`\\\\])|&(?![A-Za-z0-9_.\\[\\]-]{0,64}=))+)"
+  # writes it: up to white space, a quote, `; , )`, an escape of one
+  # backslash (a longer one is the value's own backslash) or an `&`
+  # that begins the next parameter of a query (`&next=`) or the shell's
+  # `&&`; any other `&` is part of the value (`password=Tr0ub4dor&3x`).
+  @word "(?<w>(?:[^\\s\"'`;,&)\\\\#{@hs_chars}]|\\\\(?![nrt\"'`\\\\])|\\\\{2,}+(?![\"'`\\s])|&(?!&|[A-Za-z0-9_.\\[\\]-]{0,64}=))+)"
 
   # A marker this scanner wrote, standing alone as the value: left as it
   # is, so that masking twice changes nothing. A value that only begins
@@ -256,10 +257,10 @@ defmodule Joseph.Secrets.Rules do
                  ":[a-z_]\\w*|[A-Z]\\w*(?:\\.[A-Z]\\w*)+|(?i:#{@table_words}))\\z"
 
   # The characters of a query value: those an address leaves unescaped,
-  # with `$ ( ) @` and without the separators. One that ends the value is
+  # with `$ ( ) @ ! * ,` and without the separators. One that ends the value is
   # never prose's punctuation, so a full stop or the closing bracket of a
   # Markdown link after an address stays out of it.
-  @query_chars "A-Za-z0-9%._~+/=:$()@-"
+  @query_chars "A-Za-z0-9%._~+/=:$()@!*,-"
   @query_end "A-Za-z0-9%_~+/=-"
 
   # A query value that can be a secret: six characters or more with a
@@ -414,13 +415,15 @@ defmodule Joseph.Secrets.Rules do
         # The token of this server's own login link
         # (`/login/link/<token>`, `Joseph.Auth.create_login_link/1`),
         # which logs a browser in for five minutes: 43 characters of
-        # base64url. The slashes may be percent-encoded (`%2F`), and a
-        # token cut short by the end of a line goes on at the start of
-        # the next, as a terminal wraps it.
+        # base64url. The slashes may be percent-encoded (`%2F`). A token
+        # cut short by the end of a line goes on at the start of the next,
+        # as a terminal wraps it, when the two parts make 43 characters,
+        # so a word on the next line stays. Twenty characters or more of
+        # one whose rest is missing go too.
         regex:
           "(?:/|%2[Ff])login(?:/|%2[Ff])link(?:/|%2[Ff])" <>
             "(?<t>[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])" <>
-            "|[A-Za-z0-9_-]{4,42}\\\\*[ \\t]?\\r?\\n[ \\t]*[A-Za-z0-9_-]{1,39})",
+            "|#{wrapped_token(43)}|[A-Za-z0-9_-]{20,42}(?![A-Za-z0-9_-]))",
         keywords: ["login"],
         secret: ["t"]
       },
@@ -502,9 +505,9 @@ defmodule Joseph.Secrets.Rules do
         # hold (`@query_chars`), so whatever follows it, a table's pipe, a
         # dash or a quotation mark, stays out of it and does not undo the
         # match; a bracket inside it (`?token=Zx81kQ)pLm2`) does not end
-        # it.
+        # it. After a `;` a call is code (`;key=itemgetter(1)`).
         regex:
-          "[?&;#](?i:sig|signature|x-amz-signature|x-amz-credential|x-amz-security-token|" <>
+          "(?:[?&#]|;(?![A-Za-z0-9_-]{1,40}=[A-Za-z_][\\w.]*\\())(?i:sig|signature|x-amz-signature|x-amz-credential|x-amz-security-token|" <>
             "x-goog-signature|x-goog-credential|token|access_token|refresh_token|id_token|" <>
             "auth|key|api_key|apikey|api-key|secret|client_secret|password|passwd|pwd|pw|" <>
             "pass|code|session|sessionid|session_id|jsessionid|phpsessid|sid|jwt)" <>
@@ -609,6 +612,14 @@ defmodule Joseph.Secrets.Rules do
         allow: :empty
       }
     ] ++ records()
+  end
+
+  # A token of `length` characters over two lines, at least four of them
+  # on the first.
+  defp wrapped_token(length) do
+    Enum.map_join(4..(length - 1), "|", fn first ->
+      "[A-Za-z0-9_-]{#{first}}\\\\*[ \\t]?\\r?\\n[ \\t]*[A-Za-z0-9_-]{#{length - first}}(?![A-Za-z0-9_-])"
+    end)
   end
 
   # A name/value record is found by its layout alone: which member holds
