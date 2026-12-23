@@ -18,7 +18,9 @@ defmodule Joseph.Replies do
 
   `message_id` is the seq that `notify_user` returned for the message, as
   in a `user_reaction`, and the text is how the message began, on one
-  line, cut to 200 characters. The `input_queued` event keeps the
+  line, cut to 200 characters. The message is stored text that the reply
+  brings back into the agent's context, maybe long after it was written,
+  so it is masked whole (`Joseph.Secrets`) before it is cut. The `input_queued` event keeps the
   reference as `reply_to` (`payload/2`), which the conversation draws on
   the user's message, and from which `Joseph.Topics.project/1` files the
   reply under the topics of the message it answers.
@@ -41,7 +43,7 @@ defmodule Joseph.Replies do
   def resolve(session_id, seq) when is_integer(seq) do
     case Sessions.get_event(session_id, seq) do
       %Event{type: "user_notified", payload: payload} ->
-        {:ok, %{message: seq, quote: opening(payload["message"])}}
+        {:ok, %{message: seq, quote: payload["message"] |> masked() |> opening()}}
 
       _other ->
         :error
@@ -49,6 +51,9 @@ defmodule Joseph.Replies do
   end
 
   def resolve(_session_id, _seq), do: :error
+
+  defp masked(text) when is_binary(text), do: Joseph.Secrets.masked(text)
+  defp masked(other), do: other
 
   @doc """
   What an input from the user is given to the agent as, as

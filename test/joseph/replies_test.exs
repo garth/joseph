@@ -41,7 +41,31 @@ defmodule Joseph.RepliesTest do
     joseph.id |> Topics.of_messages([seq]) |> Map.get(seq, []) |> Enum.map(& &1.source)
   end
 
+  # A private key, which its rule finds only with its last line, so a cut
+  # at 200 characters leaves the start of its body unmasked.
+  defp private_key do
+    body = for _ <- 1..12, do: Base.encode64(:crypto.strong_rand_bytes(48))
+
+    {Enum.join(
+       ["-----BEGIN RSA PRIVATE KEY-----" | body] ++ ["-----END RSA PRIVATE KEY-----"],
+       "\n"
+     ), body}
+  end
+
   describe "a reply sent to Joseph" do
+    # Review of PR #172, finding 5: the quote was the stored message, cut
+    # and never masked.
+    test "quotes the message masked whole, and only then cut", %{joseph: joseph} do
+      {key, body} = private_key()
+      question = say(joseph, "Here is the key:\n" <> key)
+      :ok = Sessions.signal(joseph.id, "turn_ended")
+
+      {:ok, input} = Coordinator.send_message("Thanks", %{reply_to: question.seq})
+
+      assert input.body =~ "Here is the key: [private key redacted]</joseph-reply-to>"
+      for line <- body, chunk = String.slice(line, 0, 16), do: refute(input.body =~ chunk)
+    end
+
     test "keeps the reference in its event and gives the agent a line before the text", %{
       joseph: joseph
     } do

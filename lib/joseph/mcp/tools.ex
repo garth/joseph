@@ -1167,7 +1167,9 @@ defmodule Joseph.MCP.Tools do
 
   # A reaction quotes the start of the user's message, which an earlier
   # conversation may have written (the reaction names the latest message
-  # the agent was given), so it is masked like the rest of the history.
+  # the agent was given). `Joseph.Reactions` masks the whole message
+  # before it cuts the quote, and the rest is masked here, like the rest
+  # of the history.
   defp result({:ok, %Event{type: "reacted_to_user"} = event}),
     do: {:ok, %{event: %{event(event) | payload: Secrets.masked_strings(event.payload)}}}
 
