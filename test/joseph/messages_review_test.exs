@@ -857,7 +857,11 @@ defmodule Joseph.MessagesReviewTest do
     policy("delegation:\n  reuse: new\nlimits:\n  peers_per_task: 1")
 
     {:ok, occ} =
-      Tasks.start_task(joseph, %{brief: "first", name: "occ", workspace: %{type: "named", name: "notes"}})
+      Tasks.start_task(joseph, %{
+        brief: "first",
+        name: "occ",
+        workspace: %{type: "named", name: "notes"}
+      })
 
     occ_id = occ.id
     assert_receive {:harness, :start, ^occ_id, _}
@@ -946,5 +950,301 @@ defmodule Joseph.MessagesReviewTest do
     # figure lets that many more through.
     assert paused == [3, 5, 7, 9]
     assert Enum.count(report_types(joseph), &(&1 == "chain_paused")) == 4
+  end
+
+  defp mid("m_" <> id), do: String.to_integer(id)
+
+  # A message recorded and never handed over, as a server stopped between
+  # the two leaves it.
+  defp stranded!(link, chain, from, to, body, key) do
+    Repo.insert!(%Message{
+      chain_id: chain.id,
+      hop:
+        (Repo.one(from m in Message, where: m.chain_id == ^chain.id, select: max(m.hop)) || 0) + 1,
+      from_id: from.id,
+      to_id: to.id,
+      link_id: link.id,
+      body: body,
+      state: "queued",
+      key: key
+    })
+  end
+
+  describe "N3: messages held while a link is paused meet the limits when they go" do
+    test "ending the paused chain as a loop does not deliver the loop's backlog",
+         %{joseph: joseph} do
+      policy("limits:\n  identical_messages: 2\n  chain_hops: 3\n  chain_messages_per_hour: 4")
+      a = task(joseph, "a", {"repo", "app"})
+      b = task(joseph, "b", "scratch")
+      link!(joseph, a, b)
+
+      first = send!(a, b, "Thanks!")
+      _ = take(b)
+      assert %{state: "held", limit: "identical_messages"} = send!(a, b, "Thanks!")
+      age_chains()
+      later = for _ <- 1..8, do: send!(a, b, "Thanks!")
+      assert Enum.all?(later, &match?(%{chain: "c_2", state: "held"}, &1))
+
+      assert {:ok, %{cancelled: 1, delivered: 0, paused: "c_2"}} =
+               Messages.end_chain(joseph, first.chain, "a loop")
+
+      assert take(b) =~ "Joseph ended your chain c_1"
+      nothing_for(b)
+      assert Repo.get(Chain, 2).status == "paused"
+      assert Repo.get(Chain, 2).paused_reason == "identical_messages"
+      assert Repo.aggregate(from(m in Message, where: m.state == "held"), :count) == 8
+
+      assert [_, %{"chain" => "c_2", "loop" => true, "scope" => "link"}] =
+               for(%{"type" => "chain_paused"} = r <- reports(joseph), do: r["payload"])
+    end
+
+    test "a resume delivers the held messages until one breaks a limit again",
+         %{joseph: joseph} do
+      policy("limits:\n  chain_hops: 2")
+      a = task(joseph, "a", {"repo", "app"})
+      b = task(joseph, "b", "scratch")
+      link!(joseph, a, b)
+
+      first = send!(a, b, "1")
+
+      sent =
+        for n <- 2..6, reduce: [first] do
+          [last | _] = acc -> [send!(a, b, "#{n}", %{reply_to: last.message}) | acc]
+        end
+
+      assert [_one, _two, %{hop: 3, state: "held", limit: "chain_hops"} | rest] =
+               Enum.reverse(sent)
+
+      assert Enum.all?(rest, &(&1.state == "held"))
+
+      # The limit is now 4: hops 3 and 4 go, and hop 5 pauses the chain again.
+      assert {:ok, %{extended_by: 2, delivered: 2, paused: "c_1"}} =
+               Messages.resume_chain(joseph, first.chain)
+
+      states = Repo.all(from m in Message, order_by: m.hop, select: {m.hop, m.state})
+
+      assert states == [
+               {1, "queued"},
+               {2, "queued"},
+               {3, "queued"},
+               {4, "queued"},
+               {5, "held"},
+               {6, "held"}
+             ]
+
+      assert Enum.count(report_types(joseph), &(&1 == "chain_paused")) == 2
+    end
+
+    test "a late resume of a chain paused on its wall time does not pause it again at once",
+         %{joseph: joseph} do
+      policy("limits:\n  chain_wall_time: 1h")
+      a = task(joseph, "a", {"repo", "app"})
+      b = task(joseph, "b", "scratch")
+      link!(joseph, a, b)
+      first = send!(a, b, "1")
+      _ = take(b)
+
+      Repo.update_all(Chain, set: [started_at: DateTime.add(DateTime.utc_now(), -2 * 3600)])
+
+      assert %{state: "held", limit: "chain_wall_time"} =
+               send!(a, b, "2", %{reply_to: first.message})
+
+      # Joseph answers three hours after the chain began: the hour added
+      # counts from now.
+      Repo.update_all(Chain, set: [started_at: DateTime.add(DateTime.utc_now(), -3 * 3600)])
+      assert {:ok, %{delivered: 1} = resumed} = Messages.resume_chain(joseph, first.chain)
+      refute Map.has_key?(resumed, :paused)
+      assert given(b) =~ "\n2\n"
+    end
+  end
+
+  test "N4: a message that cannot be handed over at a release is reported to its sender",
+       %{joseph: joseph} do
+    policy("limits:\n  chain_hops: 1")
+    a = task(joseph, "a", {"repo", "app"})
+    b = task(joseph, "b", "scratch")
+    link!(joseph, a, b)
+    first = send!(a, b, "one")
+    _ = given(b)
+    :ok = Sessions.signal(b.id, "turn_started")
+    held = send!(a, b, "two", %{reply_to: first.message, expects_reply: true})
+    assert held.state == "held"
+    {:ok, _} = Tasks.complete_task(Sessions.get_session(b.id), %{outcome: "done"})
+
+    assert {:ok, %{delivered: 0}} = Messages.resume_chain(joseph, held.chain)
+    message = Repo.get(Message, mid(held.message))
+    assert message.state == "undelivered"
+    assert message.undelivered_reported_at
+
+    assert Enum.any?(
+             Sessions.list_inputs(a.id),
+             &(&1.body =~ "#{held.message} to \"b\"" and &1.body =~ "were not delivered")
+           )
+  end
+
+  describe "N5: a stranded message is handed over only as its chain allows" do
+    test "one whose chain ended is cancelled, its sender told, and a retry refused",
+         %{joseph: joseph} do
+      a = task(joseph, "a", {"repo", "app"})
+      b = task(joseph, "b", "scratch")
+      link = link!(joseph, a, b)
+
+      chain =
+        Repo.insert!(%Chain{link_id: link.id, status: "active", started_at: DateTime.utc_now()})
+
+      m = stranded!(link, chain, a, b, "Is it capped?", "k1")
+
+      {:ok, _} = Messages.end_chain(joseph, Chain.ref(chain), "enough")
+      _ = take(a)
+      _ = take(b)
+
+      assert {:error, {:chain_ended, "c_1", "enough"}} =
+               Messages.send_message(Sessions.get_session(a.id), %{
+                 to: b.id,
+                 body: "Is it capped?",
+                 key: "k1"
+               })
+
+      nothing_for(b)
+      assert Repo.get(Message, m.id).state == "cancelled"
+    end
+
+    test "the watch cancels one whose chain ended and tells its sender", %{joseph: joseph} do
+      a = task(joseph, "a", {"repo", "app"})
+      b = task(joseph, "b", "scratch")
+      link = link!(joseph, a, b)
+
+      chain =
+        Repo.insert!(%Chain{link_id: link.id, status: "active", started_at: DateTime.utc_now()})
+
+      m = stranded!(link, chain, a, b, "Is it capped?", "k1")
+
+      {:ok, _} = Messages.end_chain(joseph, Chain.ref(chain), "enough")
+      _ = take(a)
+      _ = take(b)
+      Messages.check(DateTime.add(DateTime.utc_now(), 3600))
+
+      assert take(a) =~ "m_#{m.id}"
+      nothing_for(b)
+      assert Repo.get(Message, m.id).state == "cancelled"
+    end
+
+    test "the watch marks one on a link that ended undelivered and tells its sender",
+         %{joseph: joseph} do
+      a = task(joseph, "a", {"repo", "app"})
+      b = task(joseph, "b", "scratch")
+      link = link!(joseph, a, b)
+
+      chain =
+        Repo.insert!(%Chain{link_id: link.id, status: "active", started_at: DateTime.utc_now()})
+
+      m = stranded!(link, chain, a, b, "Is it capped?", "k1")
+
+      {:ok, _} = Messages.unlink(joseph, a.id, b.id)
+      _ = take(a)
+      _ = take(b)
+      Messages.check(DateTime.add(DateTime.utc_now(), 3600))
+
+      assert take(a) =~ "m_#{m.id}"
+      message = Repo.get(Message, m.id)
+      assert message.state == "undelivered"
+      assert message.undelivered_reported_at
+    end
+
+    test "a retry while a chain of the link is paused holds it", %{joseph: joseph} do
+      policy("limits:\n  chain_hops: 1")
+      a = task(joseph, "a", {"repo", "app"})
+      b = task(joseph, "b", "scratch")
+      link = link!(joseph, a, b)
+
+      chain =
+        Repo.insert!(%Chain{link_id: link.id, status: "active", started_at: DateTime.utc_now()})
+
+      m = stranded!(link, chain, a, b, "Stranded.", "k1")
+
+      Repo.update_all(Chain,
+        set: [status: "paused", paused_reason: "chain_hops", paused_at: DateTime.utc_now()]
+      )
+
+      assert {:ok, %{state: "held", held: "chain_paused", limit: "chain_hops"}} =
+               Messages.send_message(Sessions.get_session(a.id), %{
+                 to: b.id,
+                 body: "Stranded.",
+                 key: "k1"
+               })
+
+      nothing_for(b)
+      assert %Message{state: "held", input_seq: nil} = Repo.get(Message, m.id)
+    end
+  end
+
+  describe "the order of a release" do
+    test "a hand-over that fails stops the release, and the watch goes on in order",
+         %{joseph: joseph} do
+      policy("limits:\n  chain_hops: 1")
+      a = task(joseph, "a", {"repo", "app"})
+      b = task(joseph, "b", "scratch")
+      link!(joseph, a, b)
+      first = send!(a, b, "one")
+      _ = given(b)
+      to_a = turn(b, fn -> send!(b, a, "two", %{reply_to: first.message}) end)
+      assert to_a.state == "held"
+      to_b = send!(a, b, "three")
+      assert to_b.state == "held"
+
+      reachable = unreachable(a)
+      assert {:ok, %{delivered: 0}} = Messages.resume_chain(joseph, first.chain, 5)
+      nothing_for(b)
+      assert Repo.get(Message, mid(to_b.message)).state == "held"
+
+      reachable.()
+      Messages.check(DateTime.add(DateTime.utc_now(), 120))
+      seqs = for ref <- [to_a.message, to_b.message], do: Repo.get(Message, mid(ref)).input_seq
+      assert Enum.all?(seqs, & &1)
+
+      [into_a, into_b] =
+        for {task, seq} <- Enum.zip([a, b], seqs),
+            do: Repo.get_by!(Input, session_id: task.id, seq: seq).inserted_at
+
+      assert DateTime.compare(into_a, into_b) == :lt
+    end
+
+    test "a message sent while held ones wait goes after them", %{joseph: joseph} do
+      policy("limits:\n  chain_hops: 1")
+      a = task(joseph, "a", {"repo", "app"})
+      b = task(joseph, "b", "scratch")
+      link!(joseph, a, b)
+      first = send!(a, b, "one")
+      _ = take(b)
+      held = send!(a, b, "two", %{reply_to: first.message})
+      assert held.state == "held"
+
+      # The moment between a resume's commit and its release.
+      Repo.update_all(Chain, set: [status: "active", extended: %{"chain_hops" => 5}])
+      policy("limits:\n  chain_hops: 1\n  chain_join_window: 0")
+
+      three = send!(a, b, "three")
+      assert three.state in ["queued", "delivered"]
+      assert take(b) =~ "\ntwo\n"
+      assert given(b) =~ "\nthree\n"
+    end
+
+    test "a stranded message of the paused chain goes at the release, in its turn",
+         %{joseph: joseph} do
+      policy("limits:\n  chain_hops: 1")
+      a = task(joseph, "a", {"repo", "app"})
+      b = task(joseph, "b", "scratch")
+      link = link!(joseph, a, b)
+      first = send!(a, b, "one")
+      _ = take(b)
+      held = send!(a, b, "two", %{reply_to: first.message})
+      assert %{state: "held", limit: "chain_hops"} = held
+      m = stranded!(link, Repo.get!(Chain, 1), a, b, "stranded", nil)
+
+      assert {:ok, %{delivered: 2}} = Messages.resume_chain(joseph, first.chain, 5)
+      assert take(b) =~ "\ntwo\n"
+      assert given(b) =~ "\nstranded\n"
+      assert Repo.get(Message, m.id).input_seq
+    end
   end
 end

@@ -116,8 +116,9 @@ defmodule Joseph.MCP.MessageTools do
           "it). The limit that tripped is raised for that chain by extend, in the " <>
           "limit's own unit (hops, messages or minutes for the wall time), or by the " <>
           "limit's own figure when extend is left out, and the held messages are " <>
-          "delivered in order. Resume one that a loop paused (loop: true) only when the " <>
-          "user has said so.",
+          "delivered in order, each checked against the limits again: one that breaks a " <>
+          "limit pauses its chain again, and the result's paused names it. Resume one " <>
+          "that a loop paused (loop: true) only when the user has said so.",
       inputSchema: %{
         type: "object",
         properties: %{
@@ -136,7 +137,8 @@ defmodule Joseph.MCP.MessageTools do
       description:
         "End a chain of messages: the messages held in it are not delivered, both tasks " <>
           "are told, and later messages in it are refused. The link stays, so the tasks " <>
-          "can start a new chain in a later turn.",
+          "can start a new chain in a later turn. Messages that other chains of the link " <>
+          "held are delivered, each checked against the limits as resume_chain does.",
       inputSchema: %{
         type: "object",
         properties: %{

@@ -613,6 +613,12 @@ defmodule Joseph.Messages do
           sent_event(caller, peer, message, "held", "chain_paused")
           {:ok, answer(message, chain)}
 
+        {:ok, {:behind, message}} ->
+          # Older messages on the link wait to be handed over: this one
+          # goes after them.
+          release(link, message.id)
+          settle(caller, peer, link, Repo.get!(Message, message.id))
+
         {:ok, {:paused, message, chain, figures}} ->
           sent_event(caller, peer, message, "held", "chain_paused")
           paused(caller, peer, chain, figures)
@@ -635,27 +641,81 @@ defmodule Joseph.Messages do
   # answer. A message that was recorded but never became an input of its
   # receiver's (the server stopped between the two, or the receiver's
   # process could not take it) is handed over now, which is what makes a
-  # repeat safe.
+  # repeat safe, but only as its link and chain allow: one whose link has
+  # ended is undelivered, one whose chain has ended is cancelled, and one
+  # on a link with a paused chain is held like any message sent then. The
+  # sender is told by the answer.
   defp repeat(caller, %Message{state: "queued", input_seq: nil} = message) do
-    case handover(message) do
-      {:ok, link, peer, chain} -> after_send(caller, peer, link, message, chain)
-      {:error, reason} -> {:error, reason}
+    link = Repo.get!(Link, message.link_id)
+    chain = Repo.get!(Chain, message.chain_id)
+    peer = Sessions.get_session(message.to_id)
+
+    cond do
+      link.ended_at ->
+        drop!(message, "undelivered", true)
+        {:error, :not_a_peer}
+
+      chain.status == "ended" ->
+        drop!(message, "cancelled", true)
+        {:error, {:chain_ended, Chain.ref(chain), chain.ended_reason}}
+
+      true ->
+        release(link, message.id)
+        message = Repo.get!(Message, message.id)
+
+        message =
+          if message.state == "queued" and is_nil(message.input_seq) and
+               paused_chain(link.id) do
+            message
+            |> Ecto.Changeset.change(state: "held", held_reason: "chain_paused")
+            |> Repo.update!()
+          else
+            message
+          end
+
+        settle(caller, peer, link, message)
     end
   end
 
   defp repeat(_caller, message), do: {:ok, answer(message)}
 
-  # What a stranded message needs to be handed over: its link, still open,
-  # its receiver and its chain. One whose link has ended is undelivered.
-  defp handover(%Message{} = message) do
-    link = Repo.get!(Link, message.link_id)
+  # The answer to a send whose message went through `release/2`: the
+  # input it became, or why it did not.
+  defp settle(caller, peer, link, %Message{} = message) do
+    chain = Repo.get!(Chain, message.chain_id)
 
-    if link.ended_at do
-      message |> Ecto.Changeset.change(state: "undelivered") |> Repo.update!()
-      {:error, :not_a_peer}
-    else
-      {:ok, link, Sessions.get_session(message.to_id), Repo.get!(Chain, message.chain_id)}
+    cond do
+      message.state == "queued" and not is_nil(message.input_seq) ->
+        after_send(caller, peer, link, message, chain)
+
+      message.state == "undelivered" ->
+        {:error, {:peer_closed, Sessions.get_session(message.to_id).status}}
+
+      message.state == "cancelled" ->
+        {:error, {:chain_ended, Chain.ref(chain), chain.ended_reason}}
+
+      paused = message.state == "held" && paused_chain(link.id) ->
+        sent_event(caller, peer, message, "held", "chain_paused")
+        {:ok, answer(message, paused)}
+
+      true ->
+        # Not handed over yet, behind a hand-over that failed for now:
+        # `check/1` tries again.
+        sent_event(caller, peer, message, "queued", nil)
+        {:ok, answer(message, chain, "queued", nil)}
     end
+  end
+
+  # A message that was never handed over, now `state` (`undelivered` or
+  # `cancelled`) because its link or chain ended first. `told?` says
+  # whether its sender knows already.
+  defp drop!(%Message{} = message, state, told?) do
+    message
+    |> Ecto.Changeset.change(
+      state: state,
+      undelivered_reported_at: if(told?, do: DateTime.utc_now())
+    )
+    |> Repo.update!()
   end
 
   @doc """
@@ -828,21 +888,15 @@ defmodule Joseph.Messages do
         paused = paused_chain(link.id) ->
           {:held, held.(), paused}
 
+        # Older messages on the link that have not been handed over yet
+        # (held ones about to be released, or one in the middle of its
+        # hand-over) go first: this one waits behind them and meets the
+        # limits when its turn comes, in `release/2`.
+        waiting?(link.id) ->
+          {:behind, held.()}
+
         figures = tripped(chain, link, attrs, peer, policy, now) ->
-          message = held.()
-
-          chain =
-            chain
-            |> Ecto.Changeset.change(
-              status: "paused",
-              paused_reason: figures.limit,
-              paused_at: now,
-              pauses: chain.pauses + 1,
-              reminded_at: nil
-            )
-            |> Repo.update!()
-
-          {:paused, message, chain, figures}
+          {:paused, held.(), pause!(chain, figures, now), figures}
 
         true ->
           message = Repo.insert!(struct(Message, Map.merge(attrs, %{state: "queued"})))
@@ -856,8 +910,31 @@ defmodule Joseph.Messages do
     end
   end
 
+  defp pause!(%Chain{} = chain, figures, now) do
+    chain
+    |> Ecto.Changeset.change(
+      status: "paused",
+      paused_reason: figures.limit,
+      paused_at: now,
+      pauses: chain.pauses + 1,
+      reminded_at: nil
+    )
+    |> Repo.update!()
+  end
+
+  # Whether the link has messages that have not been handed over: held,
+  # or recorded and not yet an input.
+  defp waiting?(link_id), do: Repo.exists?(waiting(link_id))
+
+  defp waiting(link_id) do
+    from m in Message,
+      where:
+        m.link_id == ^link_id and
+          (m.state == "held" or (m.state == "queued" and is_nil(m.input_seq)))
+  end
+
   # The link's chain that is paused, if one is. Only one can be: while it
-  # is, nothing on the link is checked against a limit.
+  # is, nothing on the link goes to its receiver.
   defp paused_chain(link_id) do
     Repo.one(
       from c in Chain,
@@ -1023,13 +1100,14 @@ defmodule Joseph.Messages do
             {:chain_messages_per_hour, scope} ->
               since = DateTime.add(now, -3600)
 
-              Repo.one(from m in scoped(scope), where: m.inserted_at > ^since, select: count()) +
-                1
+              Repo.one(
+                from m in scoped(scope, attrs), where: m.inserted_at > ^since, select: count()
+              ) + 1
 
             {:identical_messages, scope} ->
               earlier =
                 Repo.all(
-                  from m in scoped(scope),
+                  from m in scoped(scope, attrs),
                     where: m.from_id == ^attrs.from_id,
                     order_by: [desc: m.id],
                     limit: ^(limit - 1),
@@ -1059,6 +1137,11 @@ defmodule Joseph.Messages do
           }
     end
   end
+
+  # The messages a scope counts: those before the one checked, which is
+  # every message when it is a new one.
+  defp scoped(scope, %{before: before}), do: where(scoped(scope), [m], m.id < ^before)
+  defp scoped(scope, _attrs), do: scoped(scope)
 
   defp scoped({:chain, chain}), do: from(m in Message, where: m.chain_id == ^chain.id)
 
@@ -1118,7 +1201,7 @@ defmodule Joseph.Messages do
 
   # The message goes to the peer as an input, inside the envelope.
   defp after_send(caller, peer, link, message, chain) do
-    case deliver(message, chain, link, caller) do
+    case deliver(message, chain, link, caller, true) do
       {:ok, input} ->
         peer = Sessions.get_session(peer.id)
         held = if input.state == "queued" and Sessions.open_question(peer), do: "open_question"
@@ -1134,8 +1217,10 @@ defmodule Joseph.Messages do
   end
 
   # Queues `message` as an input of its receiver's. A receiver that has
-  # closed leaves it undelivered.
-  defp deliver(%Message{} = message, chain, link, sender) do
+  # closed leaves it undelivered, and `told?` says whether its sender
+  # knows that from the answer to its send; if not, `report_undelivered/2`
+  # tells it.
+  defp deliver(%Message{} = message, chain, link, sender, told?) do
     sender = sender || Sessions.get_session(message.from_id)
 
     result =
@@ -1159,7 +1244,7 @@ defmodule Joseph.Messages do
         {:ok, input}
 
       {:error, {:not_accepting_input, _status}} = error ->
-        message |> Ecto.Changeset.change(state: "undelivered") |> Repo.update!()
+        drop!(message, "undelivered", told?)
         error
 
       {:error, reason} ->
@@ -1308,9 +1393,11 @@ defmodule Joseph.Messages do
   Resumes the paused chain `ref` on behalf of Joseph's session `caller`:
   the limit that tripped is raised by `extend` (in its own unit, minutes
   for the wall time; by default the policy's figure again), and the
-  messages held on its link, in this chain or behind it in another, are
-  delivered in order. Returns `{:ok, result}` with the
-  chain, the limit, how much was added and how many messages went.
+  messages waiting on its link, in this chain or behind it in another, are
+  delivered in order, each checked against the limits again. Returns
+  `{:ok, result}` with the chain, the limit, how much was added, how many
+  messages went and, as `paused`, a chain that a held message paused
+  again.
   """
   def resume_chain(caller, ref, extend \\ nil)
 
@@ -1319,14 +1406,17 @@ defmodule Joseph.Messages do
          {:ok, policy} <- Preferences.policy(),
          {:ok, chain, added} <- resume(caller, id, extend, policy) do
       link = Repo.get!(Link, chain.link_id)
-      delivered = release(link)
+      released = release(link)
 
-      payload = %{
-        chain: Chain.ref(chain),
-        limit: chain.paused_reason,
-        extended_by: added,
-        delivered: delivered
-      }
+      payload =
+        %{
+          chain: Chain.ref(chain),
+          limit: chain.paused_reason,
+          extended_by: added,
+          delivered: released.delivered,
+          paused: released.paused && Chain.ref(released.paused)
+        }
+        |> Map.reject(fn {_key, value} -> is_nil(value) end)
 
       for id <- [link.a_id, link.b_id], do: append(id, "chain_resumed", caller, payload)
 
@@ -1336,26 +1426,126 @@ defmodule Joseph.Messages do
 
   def resume_chain(%Session{}, _ref, _extend), do: {:error, :not_joseph}
 
-  # Hands over, in the order they were sent, the messages held on `link`
-  # whose chains go on, once none of its chains is paused: those of the
-  # chain Joseph resumed and those that waited behind it in other chains.
-  # Returns how many became inputs. One that cannot yet is left held, for
-  # `check/1` to try again.
-  defp release(%Link{} = link) do
-    if paused_chain(link.id) do
-      0
-    else
-      Repo.all(
-        from m in Message,
-          join: c in Chain,
-          on: c.id == m.chain_id,
-          where: m.link_id == ^link.id and m.state == "held" and c.status == "active",
-          order_by: m.id,
-          select: {m, c}
+  # Hands over the messages waiting on `link`, in the order they were
+  # sent, while none of its chains is paused: those held while a chain was
+  # paused, in it or in another, those held behind them, and any recorded
+  # and never handed over. A held message meets the limits again first, as
+  # if it were sent now with only the messages before it counted, so a
+  # backlog that would break one pauses its chain again and stays held.
+  # A hand-over that fails for now stops the release, so that nothing
+  # overtakes the message, and `check/1` tries again; a receiver that has
+  # closed leaves the message undelivered, and its sender is told unless
+  # the message is `told`, the one whose sender is waiting for the answer.
+  # A message whose chain has ended is left for `check/1`.
+  #
+  # One release at a time on a link, under a lock, so that two cannot hand
+  # over its messages in turns. Returns how many became inputs and the
+  # chain that paused, if one did.
+  defp release(%Link{} = link, told \\ nil) do
+    result =
+      :global.trans(
+        {{__MODULE__, :release, link.id}, self()},
+        fn -> release_from(link, 0, told, %{delivered: 0, paused: nil, undelivered: []}) end,
+        [node()]
       )
-      |> Enum.count(fn {message, chain} ->
-        match?({:ok, _input}, deliver(message, chain, link, nil))
-      end)
+
+    for receiver <- Enum.uniq(result.undelivered), do: report_undelivered(receiver)
+    Map.delete(result, :undelivered)
+  end
+
+  defp release_from(link, after_id, told, acc) do
+    link = Repo.get!(Link, link.id)
+
+    next =
+      if is_nil(link.ended_at) and is_nil(paused_chain(link.id)) do
+        Repo.one(
+          from m in waiting(link.id),
+            join: c in Chain,
+            on: c.id == m.chain_id,
+            where: m.id > ^after_id,
+            order_by: m.id,
+            limit: 1,
+            select: {m, c}
+        )
+      end
+
+    case next && hand_over(link, next, told) do
+      nil ->
+        acc
+
+      :delivered ->
+        release_from(link, elem(next, 0).id, told, %{acc | delivered: acc.delivered + 1})
+
+      :skipped ->
+        release_from(link, elem(next, 0).id, told, acc)
+
+      {:undelivered, receiver} ->
+        release_from(link, elem(next, 0).id, told, %{
+          acc
+          | undelivered: [receiver | acc.undelivered]
+        })
+
+      {:paused, chain} ->
+        %{acc | paused: chain}
+
+      :failed ->
+        acc
+    end
+  end
+
+  defp hand_over(link, {message, chain}, told) do
+    cond do
+      chain.status == "ended" ->
+        :skipped
+
+      message.state == "held" ->
+        case recheck(link, message) do
+          {:paused, chain, figures} ->
+            sender = Sessions.get_session(message.from_id)
+            paused(sender, Sessions.get_session(message.to_id), chain, figures)
+            {:paused, chain}
+
+          {:go, chain} ->
+            delivered(deliver(message, chain, link, nil, message.id == told), message)
+        end
+
+      true ->
+        delivered(deliver(message, chain, link, nil, message.id == told), message)
+    end
+  end
+
+  defp delivered({:ok, _input}, _message), do: :delivered
+  defp delivered({:error, {:not_accepting_input, _}}, message), do: {:undelivered, message.to_id}
+  defp delivered({:error, _reason}, _message), do: :failed
+
+  # A held message checked against the limits as they stand, with only the
+  # messages before it counted: its chain pauses if it would break one.
+  # In one immediate transaction, as at a send.
+  defp recheck(link, %Message{} = message) do
+    case Preferences.policy() do
+      {:ok, policy} ->
+        now = DateTime.utc_now()
+        peer = Sessions.get_session(message.to_id)
+
+        attrs = %{
+          hop: message.hop,
+          from_id: message.from_id,
+          body: message.body,
+          before: message.id
+        }
+
+        Repo.transaction(fn ->
+          chain = Repo.get!(Chain, message.chain_id)
+
+          case tripped(chain, link, attrs, peer, policy, now) do
+            nil -> {:go, chain}
+            figures -> {:paused, pause!(chain, figures, now), figures}
+          end
+        end)
+        |> elem(1)
+
+      _error ->
+        {:go, Repo.get!(Chain, message.chain_id)}
     end
   end
 
@@ -1366,7 +1556,7 @@ defmodule Joseph.Messages do
           Repo.rollback({:unknown_chain, Chain.ref(id)})
 
         %Chain{status: "paused"} = chain ->
-          {name, added} = extension(chain.paused_reason, extend, policy)
+          {name, added} = extension(chain, extend, policy)
 
           extended =
             if name,
@@ -1401,14 +1591,22 @@ defmodule Joseph.Messages do
   # What resuming adds to the limit that tripped, in the limit's own unit
   # (seconds for the wall time, which `extend` gives in minutes). A chain
   # paused for its receiver's refused completions has no limit to raise.
-  defp extension(reason, extend, policy) do
+  # The wall time is raised from now: the time the chain waited for Joseph
+  # past its limit is added too, or the held message would pause it again
+  # at once.
+  defp extension(%Chain{paused_reason: reason} = chain, extend, policy) do
     case Enum.find(@chain_limits, &(to_string(&1) == reason)) do
       nil ->
         {nil, 0}
 
       :chain_wall_time ->
-        {reason,
-         if(positive?(extend), do: extend * 60, else: Policy.limit(policy, :chain_wall_time))}
+        more = if positive?(extend), do: extend * 60, else: Policy.limit(policy, :chain_wall_time)
+
+        over =
+          DateTime.diff(DateTime.utc_now(), chain.started_at) -
+            in_force({:chain, chain}, policy, :chain_wall_time)
+
+        {reason, more + max(over, 0)}
 
       name ->
         {reason, if(positive?(extend), do: extend, else: Policy.limit(policy, name))}
@@ -1421,7 +1619,8 @@ defmodule Joseph.Messages do
   Ends the chain `ref` on behalf of Joseph's session `caller`, with
   `reason`: its held messages are cancelled, both tasks are told, and
   later messages in it are refused. The link stays, and the messages held
-  on it in other chains are delivered. Returns
+  on it in other chains are delivered as `resume_chain/3` delivers them.
+  Returns
   `{:ok, result}`; a chain already ended is left as it is.
   """
   def end_chain(%Session{kind: "coordinator"} = caller, ref, reason) do
@@ -1467,14 +1666,17 @@ defmodule Joseph.Messages do
 
           # Messages of the link's other chains that waited behind this
           # one go now.
-          released = if changed?, do: release(link), else: 0
+          released = if changed?, do: release(link), else: %{delivered: 0, paused: nil}
 
-          payload = %{
-            chain: Chain.ref(chain),
-            reason: chain.ended_reason,
-            cancelled: length(held),
-            delivered: released
-          }
+          payload =
+            %{
+              chain: Chain.ref(chain),
+              reason: chain.ended_reason,
+              cancelled: length(held),
+              delivered: released.delivered,
+              paused: released.paused && Chain.ref(released.paused)
+            }
+            |> Map.reject(fn {_key, value} -> is_nil(value) end)
 
           if changed? do
             for id <- [link.a_id, link.b_id] do
@@ -1913,7 +2115,7 @@ defmodule Joseph.Messages do
     Repo.all(
       from m in Message,
         where:
-          m.to_id == ^receiver_id and m.state == "undelivered" and not is_nil(m.input_seq) and
+          m.to_id == ^receiver_id and m.state == "undelivered" and
             is_nil(m.undelivered_reported_at),
         order_by: m.id
     )
@@ -1947,15 +2149,16 @@ defmodule Joseph.Messages do
   end
 
   # The senders of undelivered messages that no notice has reached yet,
-  # because the server stopped before it went.
+  # because the server stopped before it went or the sender could not
+  # take it then.
   defp undelivered(now) do
     cutoff = DateTime.add(now, -@stranded_after)
 
     Repo.all(
       from m in Message,
         where:
-          m.state == "undelivered" and not is_nil(m.input_seq) and
-            is_nil(m.undelivered_reported_at) and m.updated_at < ^cutoff,
+          m.state == "undelivered" and is_nil(m.undelivered_reported_at) and
+            m.updated_at < ^cutoff,
         distinct: true,
         select: m.to_id
     )
@@ -1964,8 +2167,10 @@ defmodule Joseph.Messages do
 
   # Messages recorded and never handed over: the server stopped between
   # the two, or the receiver's process could not take the message then, or
-  # a chain was resumed and the hand-over failed. Each is tried again, as
-  # a repeated send with its key would be.
+  # a release stopped at a hand-over that failed. A link with any is
+  # released again, which hands them over in order once no chain of it is
+  # paused. One whose link or chain has ended since is undelivered or
+  # cancelled, and its sender told.
   defp stranded(now) do
     cutoff = DateTime.add(now, -@stranded_after)
 
@@ -1976,15 +2181,55 @@ defmodule Joseph.Messages do
         join: l in Link,
         on: l.id == m.link_id,
         where:
-          m.updated_at < ^cutoff and c.status == "active" and is_nil(l.ended_at) and
-            ((m.state == "queued" and is_nil(m.input_seq)) or m.state == "held"),
+          m.state == "queued" and is_nil(m.input_seq) and m.updated_at < ^cutoff and
+            (not is_nil(l.ended_at) or c.status == "ended"),
         order_by: m.id,
         select: {m, c, l}
     )
-    |> Enum.each(fn {message, chain, link} ->
-      unless message.state == "held" and paused_chain(link.id),
-        do: deliver(message, chain, link, nil)
-    end)
+    |> Enum.each(fn {message, chain, link} -> lost(message, chain, link) end)
+
+    Repo.all(
+      from l in Link,
+        as: :link,
+        where:
+          is_nil(l.ended_at) and
+            exists(
+              from m in Message,
+                where:
+                  m.link_id == parent_as(:link).id and m.updated_at < ^cutoff and
+                    (m.state == "held" or (m.state == "queued" and is_nil(m.input_seq))),
+                select: 1
+            )
+    )
+    |> Enum.each(&release/1)
+  end
+
+  # A message never handed over whose link or chain ended first. Its
+  # sender is told, and once the notice is queued the message is marked:
+  # until then the watch tries again.
+  defp lost(message, chain, link) do
+    {state, why} =
+      if link.ended_at,
+        do: {"undelivered", "your link to that task ended (#{link.ended_reason})"},
+        else: {"cancelled", "Joseph ended its chain #{Chain.ref(chain)} (#{chain.ended_reason})"}
+
+    sender = Sessions.get_session(message.from_id)
+    receiver = Sessions.get_session(message.to_id)
+
+    told =
+      if sender && not Session.closed?(sender) do
+        notice(
+          sender.id,
+          "lost:#{message.id}",
+          @server_opening <>
+            " Your message #{Message.ref(message)} to #{inspect(receiver.name)} (task " <>
+            "#{receiver.id}) was not delivered: #{why} before it could be handed over."
+        )
+      else
+        :ok
+      end
+
+    if told == :ok, do: drop!(message, state, true)
   end
 
   ## Helpers
