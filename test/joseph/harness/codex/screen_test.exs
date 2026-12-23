@@ -117,6 +117,29 @@ defmodule Joseph.Harness.Codex.ScreenTest do
              }
     end
 
+    # First review of PR #241, M3: the question was cut to its last lines
+    # before it was masked, which took a key's first line away.
+    test "masks a private key above the answers before it keeps the last lines" do
+      body =
+        for i <- 1..25,
+            do: "  b3BlbnNzaC1rZXktdjEAAAAABG5vbmU" <> String.duplicate(<<?a + i>>, 32)
+
+      screen = """
+        Approve writing this file
+
+        -----BEGIN RSA PRIVATE KEY-----
+      #{Enum.join(body, "\n")}
+        -----END RSA PRIVATE KEY-----
+
+      #{@marker} 1. Yes, proceed (y)
+        2. No, and tell Codex what to do differently (esc)
+      """
+
+      assert %{kind: "approval_prompt", message: message} = Screen.waiting(screen)
+      refute message =~ "b3BlbnNzaC1rZXk"
+      assert message =~ "[private key redacted]"
+    end
+
     test "names a dialog it does not know by what it says" do
       screen = """
         Choose a status line provider

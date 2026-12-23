@@ -111,10 +111,13 @@ defmodule Joseph.Harness.Codex.Screen do
   end
 
   # The paragraph nearest above the answers that asks something, or failing
-  # that the nearest paragraph, as one line.
+  # that the nearest paragraph, as one line. What is above the answers is
+  # masked whole before it is cut, so that a private key whose first line
+  # is above the cut is still found.
   defp question(above) do
     paragraphs =
       above
+      |> masked_lines()
       |> Enum.take(-@question_lines)
       |> Enum.chunk_by(&(String.trim(&1) == ""))
       |> Enum.reject(fn [line | _] -> String.trim(line) == "" end)
@@ -127,6 +130,9 @@ defmodule Joseph.Harness.Codex.Screen do
       text -> String.replace(text, ~r/\s+/u, " ")
     end
   end
+
+  defp masked_lines(lines),
+    do: lines |> Enum.join("\n") |> Joseph.Secrets.masked() |> String.split("\n")
 
   @doc "A line or a screen without its control sequences."
   def plain(text), do: String.replace(text, @sequence, "")

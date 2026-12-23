@@ -436,10 +436,13 @@ defmodule Joseph.Harness.Copilot.Screen do
   end
 
   # The dialog's title and the paragraph nearest above the answers that
-  # asks something, as one line.
+  # asks something, as one line. What is above the answers is masked
+  # whole before it is cut, so that a private key whose first line is
+  # above the cut is still found.
   defp question(above, _text) do
     paragraphs =
       above
+      |> masked_lines()
       |> Enum.take(-@question_lines)
       |> Enum.map(&if(&1 =~ ~r/^[─╭╰]/u, do: "", else: &1))
       |> Enum.chunk_by(&(String.trim(&1) == ""))
@@ -457,6 +460,9 @@ defmodule Joseph.Harness.Copilot.Screen do
       parts -> parts |> Enum.join(": ") |> String.replace(~r/\s+/u, " ")
     end
   end
+
+  defp masked_lines(lines),
+    do: lines |> Enum.join("\n") |> Joseph.Secrets.masked() |> String.split("\n")
 
   @doc "A line or a screen without its control sequences."
   def plain(text), do: String.replace(text, @sequence, "")
