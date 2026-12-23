@@ -29,6 +29,19 @@ defmodule Joseph.PushTest do
     device
   end
 
+  defp eventually(fun, tries \\ 100) do
+    cond do
+      fun.() -> true
+      tries == 0 -> false
+      true -> Process.sleep(20) && eventually(fun, tries - 1)
+    end
+  end
+
+  defp logged_in_at(device, at) do
+    Repo.update_all(from(d in Auth.Device, where: d.id == ^device.id), set: [inserted_at: at])
+    %{device | inserted_at: at}
+  end
+
   # Reads a message the way a browser does (RFC 8291).
   defp decrypt(body, browser) do
     <<salt::binary-size(16), 4096::32, 65, server_public::binary-size(65), rest::binary>> = body
@@ -120,6 +133,44 @@ defmodule Joseph.PushTest do
 
       bad_key = put_in(subscription(browser), ["keys", "p256dh"], "short")
       assert {:error, :invalid_subscription} = Push.subscribe(device, bad_key)
+    end
+
+    test "a key that is the right length but no point on the curve is not taken" do
+      not_a_point = Message.b64(<<4>> <> :binary.copy(<<0>>, 64))
+      bad = put_in(subscription(browser()), ["keys", "p256dh"], not_a_point)
+
+      assert {:error, :invalid_subscription} = Push.subscribe(device(), bad)
+      assert Repo.all(Subscription) == []
+    end
+
+    # The address alone is no proof of holding a subscription: another
+    # device that learnt it could otherwise take the notifications, or
+    # spoil them with keys of its own.
+    test "another device's subscription moves only with its own keys" do
+      owner = device("Owner")
+      other = device("Other")
+      browser = browser()
+      :ok = Push.subscribe(owner, subscription(browser))
+
+      assert {:error, :invalid_subscription} = Push.subscribe(other, subscription(browser()))
+      assert [%Subscription{device_id: device_id} = held] = Repo.all(Subscription)
+      assert device_id == owner.id
+      assert held.p256dh == Message.b64(browser.public)
+
+      # The browser itself, logged in again as another device, has them.
+      assert :ok = Push.subscribe(other, subscription(browser))
+      assert [%Subscription{device_id: device_id}] = Repo.all(Subscription)
+      assert device_id == other.id
+    end
+
+    test "a device may give its own subscription new keys" do
+      device = device()
+      :ok = Push.subscribe(device, subscription(browser()))
+      renewed = browser()
+
+      assert :ok = Push.subscribe(device, subscription(renewed))
+      assert [%Subscription{p256dh: p256dh}] = Repo.all(Subscription)
+      assert p256dh == Message.b64(renewed.public)
     end
 
     test "the server's key is made once" do
@@ -252,6 +303,30 @@ defmodule Joseph.PushTest do
       assert Push.notify(%{title: "x"}) == 0
     end
 
+    test "a subscription that cannot be encrypted for costs the others nothing" do
+      good = device("Good")
+      :ok = Push.subscribe(good, subscription(browser(), "https://push.example/good"))
+
+      # As a row from before keys were checked could be.
+      Repo.insert!(%Subscription{
+        device_id: device("Bad").id,
+        endpoint: "https://push.example/bad",
+        p256dh: Message.b64(<<4>> <> :binary.copy(<<0>>, 64)),
+        auth: Message.b64(:crypto.strong_rand_bytes(16))
+      })
+
+      test = self()
+
+      Req.Test.stub(Push, fn conn ->
+        send(test, {:pushed, conn.request_path})
+        Plug.Conn.send_resp(conn, 201, "")
+      end)
+
+      assert Push.notify(%{title: "x"}) == 1
+      assert_received {:pushed, "/good"}
+      refute_received {:pushed, "/bad"}
+    end
+
     test "forgets a subscription the browser has dropped" do
       :ok = Push.subscribe(device(), subscription(browser()))
       Req.Test.stub(Push, &Plug.Conn.send_resp(&1, 410, "gone"))
@@ -345,13 +420,13 @@ defmodule Joseph.PushTest do
          alert_grace: 0,
          alert_interval: 0,
          deliver: fn notification, _seen_in -> send(test, {:delivered, notification}) end,
-         alert: fn notification, devices -> send(test, {:alerted, notification, devices}) end}
+         alert: fn notification, to -> send(test, {:alerted, notification, to}) end}
       )
 
       link = Auth.create_login_link()
       {:ok, new, device_token} = Auth.log_in_with_code(link.code, "Chrome on Linux")
 
-      assert_receive {:alerted, notification, [%Auth.Device{id: id}]}
+      assert_receive {:alerted, notification, [except: [%Auth.Device{id: id}], logged_in_at: _]}
       assert id == new.id
 
       # How and when are the server's own; the name is what the browser
@@ -363,7 +438,8 @@ defmodule Joseph.PushTest do
       at = Calendar.strftime(new.inserted_at, "%H:%M UTC on %-d %B")
 
       assert notification.body ==
-               "At #{at}, from a browser reported as Chrome on Linux. " <>
+               "At #{at}, from a browser reported as Chrome on Linux " <>
+                 "(ID #{String.slice(new.id, 0, 8)}). " <>
                  "If this was not you, log it out in Settings."
 
       # Nothing that would let whoever reads the notification log in.
@@ -377,12 +453,30 @@ defmodule Joseph.PushTest do
     end
 
     test "the time of a new device's login is on the user's clock when a browser has said where" do
-      {:ok, _} = Auth.report_time_zone(device("Laptop"), "Europe/Vienna")
+      laptop = logged_in_at(device("Laptop"), ~U[2026-12-01 09:00:00.000000Z])
+      {:ok, _} = Auth.report_time_zone(laptop, "Europe/Vienna")
 
       new = %{device("Phone") | inserted_at: ~U[2026-12-15 13:32:10.000000Z], method: "password"}
 
       assert %{title: "New login with the password", body: body} = Notifier.notification(new)
-      assert body =~ "At 14:32 CET on 15 December, from a browser reported as Phone."
+      assert body =~ "At 14:32 CET on 15 December, from a browser reported as Phone (ID "
+    end
+
+    # The clock a login is told on must not be one it could set: the new
+    # device's own report, or a later device's, does not count.
+    test "the time of a login is not on a clock the new device or a later one reported" do
+      laptop = logged_in_at(device("Laptop"), ~U[2026-12-01 09:00:00.000000Z])
+      {:ok, _} = Auth.report_time_zone(laptop, "Europe/Vienna")
+
+      new = logged_in_at(device("Phone"), ~U[2026-12-15 13:32:10.000000Z])
+      {:ok, _} = Auth.report_time_zone(new, "Pacific/Kiritimati")
+      later = logged_in_at(device("Tablet"), ~U[2026-12-15 13:40:00.000000Z])
+      {:ok, _} = Auth.report_time_zone(later, "America/Los_Angeles")
+
+      assert Auth.login_time(new) == "14:32 CET on 15 December"
+
+      # With no device before it that has said, the configured zone or UTC.
+      assert Auth.login_time(laptop) == "09:00 UTC on 1 December"
     end
 
     test "logins close together are one notification, and the next waits its turn" do
@@ -393,24 +487,117 @@ defmodule Joseph.PushTest do
          name: :burst_notifier,
          alert_grace: 100,
          alert_interval: 400,
-         alert: fn notification, devices -> send(test, {:alerted, notification, devices}) end}
+         alert: fn notification, to -> send(test, {:alerted, notification, to}) end}
       )
 
       first = device("Chrome on Linux")
       second = device("Firefox on Windows")
 
-      assert_receive {:alerted, notification, [%{id: a}, %{id: b}]}, 1_000
+      assert_receive {:alerted, notification, [except: [%{id: a}, %{id: b}], logged_in_at: _]},
+                     1_000
+
       assert {a, b} == {first.id, second.id}
       assert notification.title == "2 new logins"
 
+      # The first was logged in when the second logged in.
+      assert_receive {:alerted, %{title: "New login with a login link"} = told,
+                      [device: %{id: ^a}, logged_in_at: at]}
+
+      assert told.tag == "login-#{b}"
+      assert at == second.inserted_at
+
       assert notification.body =~
-               ~r/\AIf one was not you, log it out in Settings\. With a login link at .*, from a browser reported as Chrome on Linux\. With a login link at .*, from a browser reported as Firefox on Windows\.\z/
+               ~r/\AIf one was not you, log it out in Settings\. With a login link at .*, from a browser reported as Chrome on Linux \(ID [0-9a-f]{8}\)\. With a login link at .*, from a browser reported as Firefox on Windows \(ID [0-9a-f]{8}\)\.\z/
 
       sent = System.monotonic_time(:millisecond)
       third = device("Safari on iOS")
-      assert_receive {:alerted, %{title: "New login with a login link"}, [%{id: c}]}, 1_000
+
+      assert_receive {:alerted, %{title: "New login with a login link"},
+                      [except: [%{id: c}], logged_in_at: _]},
+                     1_000
+
       assert c == third.id
       assert System.monotonic_time(:millisecond) - sent >= 300
+    end
+
+    test "each new device of a batch is told of those after it, and the others of them all" do
+      before = device("Laptop")
+      [a, b, c] = for name <- ["A", "B", "C"], do: device(name)
+
+      assert [others, to_a, to_b] = Notifier.login_alerts([a, b, c])
+
+      assert others.notification.title == "3 new logins"
+      assert others.to == [except: [a, b, c], logged_in_at: a.inserted_at]
+
+      assert to_a.notification.title == "2 new logins"
+      assert to_a.notification.body =~ "reported as B"
+      assert to_a.notification.body =~ "reported as C"
+      refute to_a.notification.body =~ "reported as A"
+      assert to_a.to == [device: a, logged_in_at: b.inserted_at]
+
+      assert to_b.notification.tag == "login-#{c.id}"
+      assert to_b.to == [device: b, logged_in_at: c.inserted_at]
+
+      # One device alone is told to the others only.
+      assert [%{to: [except: [^before], logged_in_at: _]}] = Notifier.login_alerts([before])
+    end
+
+    test "a login is marked as told of once it has been" do
+      test = self()
+
+      start_supervised!(
+        {Notifier,
+         name: :marking_notifier,
+         alert_grace: 0,
+         alert_interval: 0,
+         alert: fn notification, to -> send(test, {:alerted, notification, to}) end}
+      )
+
+      phone = device("Phone")
+      assert_receive {:alerted, _, [except: [%{id: id}], logged_in_at: _]}
+      assert id == phone.id
+      assert eventually(fn -> Repo.get!(Auth.Device, phone.id).alerted_at != nil end)
+      assert Auth.unalerted_logins() == []
+    end
+
+    # A server that stopped between the login and the notice tells of it
+    # when it starts again, and not of what it had told or is too old.
+    test "a login not told of before a restart is told of when the notifier starts" do
+      told = device("Told")
+      Auth.mark_alerted([told])
+      old = logged_in_at(device("Old"), DateTime.add(DateTime.utc_now(), -25, :hour))
+      missed = device("Missed")
+      test = self()
+
+      start_supervised!(
+        {Notifier,
+         name: :replaying_notifier,
+         replay: true,
+         alert_grace: 0,
+         alert_interval: 0,
+         alert: fn notification, to -> send(test, {:alerted, notification, to}) end}
+      )
+
+      assert_receive {:alerted, notification, [except: [%{id: id}], logged_in_at: _]}
+      assert id == missed.id
+      assert notification.tag == "login-#{missed.id}"
+      refute_receive {:alerted, _, _}, 100
+
+      assert eventually(fn -> Repo.get!(Auth.Device, missed.id).alerted_at != nil end)
+      assert Repo.get!(Auth.Device, old.id).alerted_at == nil
+
+      # Without the option, as the tests' notifiers start, nothing is replayed.
+      Repo.update_all(from(d in Auth.Device, where: d.id == ^missed.id), set: [alerted_at: nil])
+
+      start_supervised!(
+        {Notifier,
+         name: :quiet_notifier,
+         alert_grace: 0,
+         alert: fn notification, to -> send(test, {:alerted, notification, to}) end},
+        id: :quiet
+      )
+
+      refute_receive {:alerted, _, _}, 100
     end
 
     test "a new device is told to the others at once, even while a page is in use" do
@@ -427,12 +614,14 @@ defmodule Joseph.PushTest do
          name: :present_notifier,
          alert_grace: 0,
          deliver: fn notification, _seen_in -> send(test, {:delivered, notification}) end,
-         alert: fn notification, devices -> send(test, {:alerted, notification, devices}) end}
+         alert: fn notification, to -> send(test, {:alerted, notification, to}) end}
       )
 
       phone = device("Phone")
 
-      assert_receive {:alerted, %{title: "New login with a login link"}, [%Auth.Device{id: id}]}
+      assert_receive {:alerted, %{title: "New login with a login link"},
+                      [except: [%Auth.Device{id: id}], logged_in_at: _]}
+
       assert id == phone.id
     end
 
@@ -511,7 +700,8 @@ defmodule Joseph.PushTest do
     # page claims it (JosephWeb.Auth), and it is not told of itself.
     test "a browser that logged in again and claimed its subscription is not told of itself" do
       old = device("Chrome on Linux")
-      :ok = Push.subscribe(old, subscription(browser(), "https://push.example/same-browser"))
+      chrome = browser()
+      :ok = Push.subscribe(old, subscription(chrome, "https://push.example/same-browser"))
       laptop = device("Laptop")
       :ok = Push.subscribe(laptop, subscription(browser(), "https://push.example/laptop"))
       test = self()
@@ -529,7 +719,7 @@ defmodule Joseph.PushTest do
       again = device("Chrome on Linux")
 
       :ok =
-        Push.subscribe(again, subscription(browser(), "https://push.example/same-browser"))
+        Push.subscribe(again, subscription(chrome, "https://push.example/same-browser"))
 
       assert_receive {:pushed, "/laptop"}, 5_000
       refute_receive {:pushed, "/same-browser"}, 200

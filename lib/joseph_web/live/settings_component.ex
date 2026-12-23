@@ -117,6 +117,12 @@ defmodule JosephWeb.SettingsComponent do
         do: load_phones(socket),
         else: socket
 
+    # Another device logged in (`JosephWeb.Auth` passes it on).
+    socket =
+      if :devices in (assigns[:changed] || []) and socket.assigns.open,
+        do: assign(socket, :devices, Auth.list_devices()),
+        else: socket
+
     {:ok, socket}
   end
 
@@ -589,9 +595,13 @@ defmodule JosephWeb.SettingsComponent do
                     this browser
                   </span>
                 </p>
+                <%!-- The time and ID are those a login's notice gives
+                     (`Joseph.Auth.login_line/1`), to find it by. --%>
                 <p class="text-xs text-ink-muted">
-                  Logged in {Auth.how(device)} ·
-                  last used
+                  Logged in {Auth.how(device)} at
+                  <span id={"device-#{device.id}-login"}>{Auth.login_time(device)}</span>
+                  · <span id={"device-#{device.id}-id"}>ID {Auth.short_id(device)}</span>
+                  · last used
                   <.clock
                     id={"device-#{device.id}-seen"}
                     at={device.last_seen_at || device.inserted_at}

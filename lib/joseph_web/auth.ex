@@ -123,6 +123,12 @@ defmodule JosephWeb.Auth do
   # that come while one notice is still up are added to it, not put in
   # its place.
   #
+  # A login counts as shown when the browser says the notice is on
+  # screen: the page sends the ids it shows (`"logins_shown"`), and the
+  # Visibility hook sends them back as `"logins_seen"` once the page is
+  # visible (`Joseph.Auth.logins_seen/2`). A page in the background, or
+  # one whose connection is lost first, leaves them for the next.
+  #
   # The page also claims this browser's push subscription for this
   # device (the PushClaim hook): a browser that lost its cookie and
   # logged in again keeps its subscription, which the server still has
@@ -144,7 +150,13 @@ defmodule JosephWeb.Auth do
         {:halt, socket}
 
       {:device_logged_in, %Auth.Device{} = device}, socket ->
-        Auth.mark_logins_seen(own, device.inserted_at)
+        # Settings, if open, lists the device the notice names, so that
+        # it can be logged out at once.
+        Phoenix.LiveView.send_update(JosephWeb.SettingsComponent,
+          id: JosephWeb.SettingsComponent.id(),
+          changed: [:devices]
+        )
+
         {:halt, show_logins(socket, [device])}
 
       _message, socket ->
@@ -153,6 +165,10 @@ defmodule JosephWeb.Auth do
     |> Phoenix.LiveView.attach_hook(:push_claim, :handle_event, fn
       "push_claim", subscription, socket ->
         Joseph.Push.subscribe(socket.assigns.current_device, subscription)
+        {:halt, socket}
+
+      "logins_seen", %{"ids" => ids}, socket when is_list(ids) ->
+        Auth.logins_seen(socket.assigns.current_device, Enum.filter(ids, &is_binary/1))
         {:halt, socket}
 
       _event, _params, socket ->
@@ -178,6 +194,7 @@ defmodule JosephWeb.Auth do
     socket
     |> Phoenix.Component.assign(new_logins: devices, new_logins_notice: notice)
     |> Phoenix.LiveView.put_flash(:info, notice)
+    |> Phoenix.LiveView.push_event("logins_shown", %{ids: Enum.map(devices, & &1.id)})
   end
 
   @doc """

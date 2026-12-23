@@ -3,6 +3,7 @@ defmodule JosephWeb.NewDeviceNoticeTest do
   # opened later says what it missed.
   use JosephWeb.ConnCase
 
+  import JosephWeb.OverlayHelpers, only: [found?: 3, text: 3]
   import Phoenix.LiveViewTest
 
   alias Joseph.Auth
@@ -27,7 +28,7 @@ defmodule JosephWeb.NewDeviceNoticeTest do
     text = notice(view)
 
     assert text =~
-             ~r/New login with a login code at \d\d:\d\d UTC on \d+ \w+, from a browser reported as Joseph app on Android\./
+             ~r/New login with a login code at \d\d:\d\d UTC on \d+ \w+, from a browser reported as Joseph app on Android \(ID [0-9a-f]{8}\)\./
 
     assert text =~ "open Settings and log it out under Logged-in browsers"
     refute text =~ device_token
@@ -40,7 +41,8 @@ defmodule JosephWeb.NewDeviceNoticeTest do
     :ok = Auth.set_password("correct horse battery")
     {:ok, _device, _} = Auth.log_in_with_password("correct horse battery", "Firefox on Windows")
 
-    assert notice(view) =~ ~r/New login with the password at .*reported as Firefox on Windows\./
+    assert notice(view) =~
+             ~r/New login with the password at .*reported as Firefox on Windows \(ID [0-9a-f]{8}\)\./
   end
 
   test "a second login while the first is still shown is added to it", %{conn: conn} do
@@ -51,18 +53,72 @@ defmodule JosephWeb.NewDeviceNoticeTest do
 
     text = notice(view)
     assert text =~ "2 new logins: with a login code at "
-    assert text =~ "reported as Chrome on Linux; with a login code at "
-    assert text =~ "reported as Safari on iOS. If one was not you"
+    assert text =~ ~r/reported as Chrome on Linux \(ID [0-9a-f]{8}\); with a login code at /
+    assert text =~ ~r/reported as Safari on iOS \(ID [0-9a-f]{8}\)\. If one was not you/
   end
 
-  test "a page opened after a login it missed shows it, and only once", %{conn: conn} do
+  test "a page opened after a login it missed shows it, and only once it was on screen",
+       %{conn: conn} do
+    {:ok, chrome, _} = Auth.log_in_with_code(Auth.create_login_link().code, "Chrome on Linux")
+    id = chrome.id
+
+    {:ok, view, _html} = live(conn, ~p"/")
+    assert notice(view) =~ "reported as Chrome on Linux"
+    assert_push_event view, "logins_shown", %{ids: [^id]}
+    render_hook(element(view, "#app"), "logins_seen", %{"ids" => [id]})
+
+    {:ok, again, _html} = live(conn, ~p"/")
+    refute has_element?(again, "#flash-info")
+  end
+
+  # A page in the background, or one that lost its connection before the
+  # notice reached it, did not show it, so the next page does.
+  test "a page that never said the notice was on screen leaves it for the next",
+       %{conn: conn} do
     {:ok, _, _} = Auth.log_in_with_code(Auth.create_login_link().code, "Chrome on Linux")
 
     {:ok, view, _html} = live(conn, ~p"/")
     assert notice(view) =~ "reported as Chrome on Linux"
 
     {:ok, again, _html} = live(conn, ~p"/")
-    refute has_element?(again, "#flash-info")
+    assert notice(again) =~ "reported as Chrome on Linux"
+  end
+
+  test "a login told to an open page is shown again by the next until it is seen",
+       %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/")
+    {:ok, safari, _} = Auth.log_in_with_code(Auth.create_login_link().code, "Safari on iOS")
+    id = safari.id
+    assert notice(view) =~ "reported as Safari on iOS"
+    assert_push_event view, "logins_shown", %{ids: [^id]}
+
+    {:ok, again, _html} = live(conn, ~p"/")
+    assert notice(again) =~ "reported as Safari on iOS"
+
+    render_hook(element(again, "#app"), "logins_seen", %{"ids" => [id]})
+    {:ok, third, _html} = live(conn, ~p"/")
+    refute has_element?(third, "#flash-info")
+  end
+
+  # The notice names a login by its time and ID, and Settings lists the
+  # browsers with the same, so the one to log out can be found even when
+  # two report the same name. An open list gains the new one at once.
+  test "an open Settings lists a new login with the time and ID its notice gives",
+       %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/?settings=1")
+    render(view)
+    assert found?(view, "settings", "#settings-panel")
+
+    {:ok, chrome, _} = Auth.log_in_with_code(Auth.create_login_link().code, "Chrome on Linux")
+    text = notice(view)
+
+    assert found?(view, "settings", "#device-#{chrome.id}")
+    login = text(view, "settings", "#device-#{chrome.id}-login")
+    id = text(view, "settings", "#device-#{chrome.id}-id")
+
+    assert login == Auth.login_time(chrome)
+    assert id == "ID #{String.slice(chrome.id, 0, 8)}"
+    assert text =~ "at #{login}, from a browser reported as Chrome on Linux (#{id})"
   end
 
   test "a device's own page says nothing of its own login", %{conn: conn, device: device} do
@@ -82,7 +138,8 @@ defmodule JosephWeb.NewDeviceNoticeTest do
     subscription = %{
       "endpoint" => "https://push.example/same-browser",
       "keys" => %{
-        "p256dh" => Base.url_encode64(<<4>> <> :crypto.strong_rand_bytes(64), padding: false),
+        "p256dh" =>
+          Base.url_encode64(elem(:crypto.generate_key(:ecdh, :prime256v1), 0), padding: false),
         "auth" => Base.url_encode64(:crypto.strong_rand_bytes(16), padding: false)
       }
     }

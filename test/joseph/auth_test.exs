@@ -345,7 +345,8 @@ defmodule Joseph.AuthTest do
       at = Calendar.strftime(device.inserted_at, "%H:%M UTC on %-d %B")
 
       assert Auth.login_line(device) ==
-               "with a login link at #{at}, from a browser reported as Chrome on Linux"
+               "with a login link at #{at}, from a browser reported as Chrome on Linux " <>
+                 "(ID #{String.slice(id, 0, 8)})"
     end
 
     test "is announced when it logs in with the code, as the app does" do
@@ -353,7 +354,9 @@ defmodule Joseph.AuthTest do
         Auth.log_in_with_code(Auth.create_login_link().code, "Joseph app on Android")
 
       assert_receive {:device_logged_in, %Device{id: ^id, method: "code"} = device}
-      assert Auth.login_line(device) =~ ~r/\Awith a login code at .*Joseph app on Android\z/
+
+      assert Auth.login_line(device) =~
+               ~r/\Awith a login code at .*Joseph app on Android \(ID [0-9a-f]{8}\)\z/
     end
 
     test "is announced when a link is pasted where the code goes" do
@@ -368,7 +371,9 @@ defmodule Joseph.AuthTest do
       {:ok, %Device{id: id}, _} = Auth.log_in_with_password("correct horse battery", "Safari")
 
       assert_receive {:device_logged_in, %Device{id: ^id, method: "password"} = device}
-      assert Auth.login_line(device) =~ ~r/\Awith the password at .*reported as Safari\z/
+
+      assert Auth.login_line(device) =~
+               ~r/\Awith the password at .*reported as Safari \(ID [0-9a-f]{8}\)\z/
     end
 
     test "nothing is announced for a login that fails" do
@@ -414,7 +419,7 @@ defmodule Joseph.AuthTest do
   end
 
   describe "unseen_logins/1" do
-    test "gives the other devices' logins of the last day once, oldest first" do
+    test "gives the other devices' logins of the last day, oldest first, until they are seen" do
       {:ok, mine, _} = Auth.log_in_with_code(Auth.create_login_link().code, "Mine")
       assert Auth.unseen_logins(mine) == []
 
@@ -422,11 +427,44 @@ defmodule Joseph.AuthTest do
       {:ok, second, _} = Auth.log_in_with_code(Auth.create_login_link().code, "Second")
       :ok = Auth.revoke_device(second.id)
 
-      mine = Repo.get!(Device, mine.id)
+      assert Enum.map(Auth.unseen_logins(mine), & &1.id) == [first.id, second.id]
+      # Giving them is not showing them.
       assert Enum.map(Auth.unseen_logins(mine), & &1.id) == [first.id, second.id]
 
-      mine = Repo.get!(Device, mine.id)
-      assert Auth.unseen_logins(mine) == []
+      :ok = Auth.logins_seen(mine, [first.id, second.id])
+      assert Auth.unseen_logins(Repo.get!(Device, mine.id)) == []
+    end
+
+    # The mark is an instant, so it moves only past logins that were all
+    # shown: one seen out of order, or beside another at the same
+    # instant, does not take an unseen one with it.
+    test "the mark moves only past logins that were all seen" do
+      {:ok, mine, _} = Auth.log_in_with_code(Auth.create_login_link().code, "Mine")
+
+      [a, b, c] =
+        for name <- ~w(A B C),
+            do: elem(Auth.log_in_with_code(Auth.create_login_link().code, name), 1)
+
+      ago = fn seconds -> DateTime.add(DateTime.utc_now(), -seconds, :second) end
+      Repo.update_all(from(d in Device, where: d.id == ^mine.id), set: [inserted_at: ago.(10)])
+      Repo.update_all(from(d in Device, where: d.id == ^a.id), set: [inserted_at: ago.(3)])
+      same = ago.(2)
+      Repo.update_all(from(d in Device, where: d.id in ^[b.id, c.id]), set: [inserted_at: same])
+
+      unseen = fn ->
+        mine.id |> then(&Repo.get!(Device, &1)) |> Auth.unseen_logins() |> Enum.map(& &1.id)
+      end
+
+      # Only the later of two told apart: nothing moves.
+      :ok = Auth.logins_seen(mine, [b.id])
+      assert unseen.() == [a.id | Enum.sort([b.id, c.id])]
+
+      # The first and one of a pair at one instant: past the first only.
+      :ok = Auth.logins_seen(mine, [a.id, c.id])
+      assert unseen.() == Enum.sort([b.id, c.id])
+
+      :ok = Auth.logins_seen(mine, [b.id, c.id, "not-a-login"])
+      assert Repo.get!(Device, mine.id).logins_seen_at == same
     end
 
     test "leaves out what came before the device and what is more than a day old" do

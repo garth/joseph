@@ -29,7 +29,14 @@ defmodule Joseph.Push do
 
   @doc """
   Records a device's subscription, as the browser's
-  `PushSubscription.toJSON()` gives it. The address must be an HTTPS one.
+  `PushSubscription.toJSON()` gives it. The address must be an HTTPS one,
+  and the browser's key a point on the curve that can be encrypted for.
+
+  A subscription another device already has is moved to this one only
+  when the keys given are its keys: the browser that holds it, logged in
+  again under a new device, can give them, and a device that has learnt
+  only the address cannot, so it cannot take another's notifications or
+  break them with keys of its own.
   """
   def subscribe(%Device{id: device_id}, %{
         "endpoint" => endpoint,
@@ -37,21 +44,43 @@ defmodule Joseph.Push do
       })
       when is_binary(endpoint) and is_binary(p256dh) and is_binary(auth) do
     with %URI{scheme: "https", host: host} when is_binary(host) <- URI.parse(endpoint),
-         {:ok, <<_::binary-size(65)>>} <- Base.url_decode64(p256dh, padding: false),
+         {:ok, <<_::binary-size(65)>> = point} <- Base.url_decode64(p256dh, padding: false),
+         true <- Message.valid_key?(point),
          {:ok, <<_::binary-size(16)>>} <- Base.url_decode64(auth, padding: false) do
-      Repo.insert!(
-        %Subscription{device_id: device_id, endpoint: endpoint, p256dh: p256dh, auth: auth},
-        on_conflict: {:replace, [:device_id, :p256dh, :auth, :updated_at]},
-        conflict_target: :endpoint
-      )
-
-      :ok
+      record(%Subscription{device_id: device_id, endpoint: endpoint, p256dh: p256dh, auth: auth})
     else
       _ -> {:error, :invalid_subscription}
     end
   end
 
   def subscribe(_device, _subscription), do: {:error, :invalid_subscription}
+
+  defp record(%Subscription{} = subscription) do
+    Repo.transact(fn ->
+      case Repo.get_by(Subscription, endpoint: subscription.endpoint) do
+        nil ->
+          {:ok, Repo.insert!(subscription)}
+
+        %Subscription{device_id: device_id} = held when device_id == subscription.device_id ->
+          held
+          |> Ecto.Changeset.change(p256dh: subscription.p256dh, auth: subscription.auth)
+          |> Repo.update()
+
+        held ->
+          if same_keys?(held, subscription),
+            do: held |> Ecto.Changeset.change(device_id: subscription.device_id) |> Repo.update(),
+            else: {:error, :invalid_subscription}
+      end
+    end)
+    |> case do
+      {:ok, _} -> :ok
+      {:error, _} -> {:error, :invalid_subscription}
+    end
+  end
+
+  defp same_keys?(a, b) do
+    Plug.Crypto.secure_compare(a.p256dh, b.p256dh) and Plug.Crypto.secure_compare(a.auth, b.auth)
+  end
 
   @doc "Forgets a device's subscriptions."
   def unsubscribe(%Device{id: device_id}) do
@@ -192,7 +221,7 @@ defmodule Joseph.Push do
   defp deliver_all(subscriptions, payload, retries, sent) do
     {sent_now, again} =
       Enum.reduce(subscriptions, {0, []}, fn subscription, {count, again} ->
-        case deliver(subscription, payload) do
+        case deliver_one(subscription, payload) do
           :ok ->
             {count + 1, again}
 
@@ -216,8 +245,22 @@ defmodule Joseph.Push do
   end
 
   defp transient?(:gone), do: false
+  defp transient?(:unsendable), do: false
   defp transient?(status) when is_integer(status), do: status == 429 or status >= 500
   defp transient?(_transport_error), do: true
+
+  # One subscription that cannot be encrypted for or sent to, such as a
+  # row from before its key was checked, costs the others nothing.
+  defp deliver_one(subscription, payload) do
+    deliver(subscription, payload)
+  rescue
+    error ->
+      Logger.warning(
+        "Push not sent to one subscription: #{Exception.format_banner(:error, error)}"
+      )
+
+      {:error, :unsendable}
+  end
 
   defp deliver(subscription, payload) do
     key = key()

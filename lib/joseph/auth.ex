@@ -334,6 +334,26 @@ defmodule Joseph.Auth do
     )
   end
 
+  @doc """
+  The zone reported most recently by a device that was logged in before
+  `device` logged in, or `nil`. A device's own report, or one from a
+  device that logged in after it, does not count: the clock on which a
+  login is told to the user must not be one that login could set.
+  """
+  def time_zone_before(%Device{id: id, inserted_at: %DateTime{} = at}) do
+    Repo.one(
+      from d in Device,
+        where:
+          d.id != ^id and d.inserted_at < ^at and (is_nil(d.revoked_at) or d.revoked_at > ^at) and
+            not is_nil(d.time_zone),
+        order_by: [desc: d.time_zone_at, desc: d.id],
+        limit: 1,
+        select: d.time_zone
+    )
+  end
+
+  def time_zone_before(%Device{}), do: nil
+
   @doc "Devices that can still log in, most recently used first."
   def list_devices do
     Repo.all(
@@ -404,13 +424,26 @@ defmodule Joseph.Auth do
   @doc """
   A login in a line, for a notice to the user, beginning with what the
   server knows for certain: `with the password at 14:32 CET on 15
-  December, from a browser reported as Chrome on Linux`. The name is what
-  the browser said of itself (see the moduledoc), masked like any text
-  that goes into a notification. Nothing else about the login is in it:
-  no token, code or address.
+  December, from a browser reported as Chrome on Linux (ID 3f2a9c1b)`.
+  The name is what the browser said of itself (see the moduledoc), masked
+  like any text that goes into a notification. The ID (`short_id/1`) is
+  the server's, and the list of logged-in browsers in Settings shows it
+  beside the same time, so two browsers that report the same name can be
+  told apart there. Nothing else about the login is in it: no token, code
+  or address.
   """
-  def login_line(%Device{} = device),
+  def login_line(%Device{id: nil} = device),
     do: "#{how(device)} at #{login_time(device)}, #{reported_as(device)}"
+
+  def login_line(%Device{} = device),
+    do: "#{how(device)} at #{login_time(device)}, #{reported_as(device)} (ID #{short_id(device)})"
+
+  @doc """
+  The first eight characters of a device's id, which the notices of a
+  login and the list of logged-in browsers show to match one to the
+  other. It is no secret: the id is not what logs a browser in.
+  """
+  def short_id(%Device{id: id}) when is_binary(id), do: String.slice(id, 0, 8)
 
   @doc """
   Where a login came from, as its browser told it: `from a browser
@@ -424,16 +457,16 @@ defmodule Joseph.Auth do
   end
 
   @doc """
-  When a device logged in, on the user's clock as far as the server
-  knows their zone (`Joseph.Schedules.Zone.of_user/1`), and in UTC when
-  it does not: `14:32 CET on 15 December`.
+  When a device logged in, on the user's clock as the devices logged in
+  before it last reported it (`Joseph.Schedules.Zone.before_login/1`),
+  or in the configured zone, or in UTC: `14:32 CET on 15 December`.
   """
   def login_time(%Device{} = device) do
     at = device.inserted_at || DateTime.utc_now()
 
     local =
       try do
-        {zone, _source} = Joseph.Schedules.Zone.of_user()
+        {zone, _source} = Joseph.Schedules.Zone.before_login(device)
         Joseph.Schedules.Zone.local(at, zone)
       rescue
         _ -> at
@@ -449,16 +482,13 @@ defmodule Joseph.Auth do
 
   @doc """
   The other devices that logged in after `device` and in the last day,
-  and that it has not been told of, oldest first; they are marked as told
-  as they are returned. A device is told of a login when one of its
-  pages shows it (`JosephWeb.Auth`), so a page opened after a login it
-  missed, or connected again after one, still shows it. Devices since
-  logged out are included: one that logged in and out again is still a
-  login the user should know of.
+  and that it has not said it was shown, oldest first, those logged out
+  since among them. Nothing is marked here: a page that is in the
+  background, or loses its connection before the notice reaches it, has
+  shown nothing, so a page says what it showed with `logins_seen/2`
+  once it is on screen.
   """
-  def unseen_logins(%Device{id: id} = device) do
-    now = DateTime.utc_now()
-
+  def unseen_logins(%Device{id: id} = device, now \\ DateTime.utc_now()) do
     since =
       Enum.max(
         [
@@ -468,26 +498,71 @@ defmodule Joseph.Auth do
         DateTime
       )
 
-    logins =
-      Repo.all(
-        from d in Device,
-          where: d.id != ^id and d.inserted_at > ^since and d.inserted_at <= ^now,
-          order_by: [asc: d.inserted_at]
-      )
-
-    # Nothing to mark when there was nothing to show: the window moves
-    # on by itself, and a page opened is not a write.
-    if logins != [], do: mark_logins_seen(device, List.last(logins).inserted_at)
-    logins
+    Repo.all(
+      from d in Device,
+        where: d.id != ^id and d.inserted_at > ^since and d.inserted_at <= ^now,
+        order_by: [asc: d.inserted_at, asc: d.id]
+    )
   end
 
-  @doc "Records that `device` has been told of every login up to `at`."
-  def mark_logins_seen(%Device{id: id}, at \\ DateTime.utc_now()) do
+  @doc """
+  Records that a page of `device` has shown the logins of the devices
+  `ids`, on screen. The device's mark (`logins_seen_at`) moves past the
+  unseen logins, oldest first, as far as each of them is among `ids`, and
+  stops at the first that is not, so a login shown later or out of order
+  is not skipped. Logins at the same instant are passed together or not
+  at all, since the mark is an instant. Ids that are not unseen logins
+  are ignored.
+  """
+  def logins_seen(%Device{} = device, ids) when is_list(ids) do
+    seen = MapSet.new(ids)
+    # The page's own copy of the device may be old; the mark is the row's.
+    device = Repo.get(Device, device.id) || device
+
+    mark =
+      device
+      |> unseen_logins()
+      |> Enum.chunk_by(& &1.inserted_at)
+      |> Enum.take_while(fn group -> Enum.all?(group, &MapSet.member?(seen, &1.id)) end)
+      |> List.last()
+
+    if mark, do: mark_logins_seen(device, hd(mark).inserted_at)
+    :ok
+  end
+
+  # Records that `device` has been shown every login up to `at`.
+  defp mark_logins_seen(%Device{id: id}, at) do
     Repo.update_all(
       from(d in Device,
         where: d.id == ^id and (is_nil(d.logins_seen_at) or d.logins_seen_at < ^at)
       ),
       set: [logins_seen_at: at]
+    )
+
+    :ok
+  end
+
+  @doc """
+  The devices whose logins the others have not been told of
+  (`Joseph.Push.Notifier`), from the last day, oldest first, those since
+  logged out among them.
+  """
+  def unalerted_logins(now \\ DateTime.utc_now()) do
+    since = DateTime.add(now, -@unseen_window_hours, :hour)
+
+    Repo.all(
+      from d in Device,
+        where: is_nil(d.alerted_at) and d.inserted_at > ^since,
+        order_by: [asc: d.inserted_at, asc: d.id]
+    )
+  end
+
+  @doc "Records that the others have been told of these devices' logins."
+  def mark_alerted(devices, at \\ DateTime.utc_now()) do
+    ids = Enum.map(devices, & &1.id)
+
+    Repo.update_all(from(d in Device, where: d.id in ^ids and is_nil(d.alerted_at)),
+      set: [alerted_at: at]
     )
 
     :ok

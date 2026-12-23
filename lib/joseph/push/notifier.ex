@@ -48,14 +48,21 @@ defmodule Joseph.Push.Notifier do
   device that was logged in when the first of them logged in is, even
   one logged out since (`Joseph.Push.to_browsers/2`'s `:logged_in_at`),
   and a push service that does not answer is tried again for a few
-  minutes. The Android apps are told as well, through their outbox, with
-  the category `"login"`, which reading the conversation does not take
-  back. An app whose device has been logged out since is not told: the
-  outbox hands nothing to the app of a device that is logged out.
-  Both settings are under `config :joseph, :login_alert`. What is
-  gathered lives in this process, so a restart in those seconds loses
-  the notification; the pages still show the login when they connect
-  (`Joseph.Auth.unseen_logins/1`).
+  minutes. Each of the new devices is told of those that logged in after
+  it, which it was there for (`login_alerts/1`). The Android apps are
+  told as well, through their outbox, with the category `"login"`, which
+  reading the conversation does not take back. An app whose device has
+  been logged out since is not told: the outbox hands nothing to the app
+  of a device that is logged out. Both settings are under `config
+  :joseph, :login_alert`.
+
+  A device's login is marked as told of (`alerted_at`) once its
+  notifications are queued for the apps and the browsers' task has
+  started. One the server had not told of when it stopped is told of
+  when it starts again, if it was in the last day. The browsers' retries
+  run in that task, so a restart while they run loses those. The pages
+  show the login when they connect, whatever happened to the
+  notification (`Joseph.Auth.unseen_logins/1`).
 
   A notification passes through the push service of the user's browser
   and shows on a locked screen, so its text is masked as an agent's copy
@@ -96,11 +103,13 @@ defmodule Joseph.Push.Notifier do
   `{:tag, tag}` or `{:category, category}`; by default it is
   `Joseph.Push.withdraw/1`. `opts[:prune_every]` is how often what the
   apps' outbox has kept long enough is deleted, an hour unless given, and
-  `nil` for never. `opts[:alert]` is the function that tells the other
-  devices of new ones, given the notification and the new devices,
-  oldest first; by default it queues it for the apps on the other
-  devices and sends it, in a task, to the browsers of the devices logged
-  in before them. `opts[:alert_grace]` and `opts[:alert_interval]`
+  `nil` for never. `opts[:alert]` is the function that tells devices of
+  new ones, called for each entry of `login_alerts/1` with its
+  notification and its `to`; by default it queues it for the apps of
+  those devices and sends it, in a task, to their browsers.
+  `opts[:replay]`, which the application's notifier is started with, has
+  it tell at once of the logins of the last day that a run before had
+  not told of (`Joseph.Auth.unalerted_logins/1`). `opts[:alert_grace]` and `opts[:alert_interval]`
   override the `:grace` and `:interval` of `config :joseph,
   :login_alert`. `opts[:name]` names the process.
   """
@@ -119,30 +128,31 @@ defmodule Joseph.Push.Notifier do
 
     config = Application.get_env(:joseph, :login_alert, [])
 
-    {:ok,
-     %{
-       deliver: Keyword.get(opts, :deliver, &deliver/2),
-       withdraw: Keyword.get(opts, :withdraw, &Push.withdraw/1),
-       prune_every: prune_every,
-       alert: Keyword.get(opts, :alert, &alert_later/2),
-       alert_grace: Keyword.get(opts, :alert_grace, Keyword.get(config, :grace, 10_000)),
-       alert_interval: Keyword.get(opts, :alert_interval, Keyword.get(config, :interval, 60_000)),
-       held: [],
-       timer: nil,
-       # The requests a catch-up that was only about requests stood for,
-       # while any of them is still open. Its notification is taken back
-       # when the last is decided.
-       catch_up: nil,
-       # Whether a notification for a message may still be showing
-       # somewhere. Nothing remembers across a restart, so it starts as
-       # yes, and the first look at the conversation clears whatever is.
-       showing: true,
-       # New devices not told of yet, newest first; the timer that sends
-       # them; when the last notice of a login went.
-       logins: [],
-       alert_timer: nil,
-       alerted_at: nil
-     }}
+    state = %{
+      deliver: Keyword.get(opts, :deliver, &deliver/2),
+      withdraw: Keyword.get(opts, :withdraw, &Push.withdraw/1),
+      prune_every: prune_every,
+      alert: Keyword.get(opts, :alert, &alert_later/2),
+      alert_grace: Keyword.get(opts, :alert_grace, Keyword.get(config, :grace, 10_000)),
+      alert_interval: Keyword.get(opts, :alert_interval, Keyword.get(config, :interval, 60_000)),
+      held: [],
+      timer: nil,
+      # The requests a catch-up that was only about requests stood for,
+      # while any of them is still open. Its notification is taken back
+      # when the last is decided.
+      catch_up: nil,
+      # Whether a notification for a message may still be showing
+      # somewhere. Nothing remembers across a restart, so it starts as
+      # yes, and the first look at the conversation clears whatever is.
+      showing: true,
+      # New devices not told of yet, newest first; the timer that sends
+      # them; when the last notice of a login went.
+      logins: [],
+      alert_timer: nil,
+      alerted_at: nil
+    }
+
+    {:ok, if(Keyword.get(opts, :replay, false), do: replay(state), else: state)}
   end
 
   @impl true
@@ -170,12 +180,20 @@ defmodule Joseph.Push.Notifier do
   # Gathered for a moment and sent, whoever is present: see the
   # moduledoc.
   def handle_info({:device_logged_in, %Device{} = device}, state) do
-    {:noreply, schedule_alert(%{state | logins: [device | state.logins]})}
+    if Enum.any?(state.logins, &(&1.id == device.id)),
+      do: {:noreply, state},
+      else: {:noreply, schedule_alert(%{state | logins: [device | state.logins]})}
   end
 
   def handle_info(:alert, state) do
     devices = Enum.reverse(state.logins)
-    if devices != [], do: state.alert.(notification(devices), devices)
+
+    if devices != [] do
+      for %{notification: notification, to: to} <- login_alerts(devices),
+          do: state.alert.(notification, to)
+
+      mark_alerted(devices)
+    end
 
     {:noreply,
      %{state | logins: [], alert_timer: nil, alerted_at: System.monotonic_time(:millisecond)}}
@@ -239,6 +257,50 @@ defmodule Joseph.Push.Notifier do
     else
       %{state | catch_up: left}
     end
+  end
+
+  # The logins a run of the server before this one had not told of yet,
+  # gathered again as if they had just happened.
+  defp replay(state) do
+    case Auth.unalerted_logins() do
+      [] -> state
+      devices -> schedule_alert(%{state | logins: Enum.reverse(devices)})
+    end
+  rescue
+    error ->
+      Logger.warning("Logins not told of before were not looked for: #{Exception.message(error)}")
+      state
+  end
+
+  defp mark_alerted(devices) do
+    Auth.mark_alerted(devices)
+  rescue
+    error -> Logger.warning("Logins not marked as told of: #{Exception.message(error)}")
+  end
+
+  @doc """
+  Who is told what of the new `devices`, oldest first, as a list of
+  `%{notification: notification, to: to}`, where `to` is the options
+  `Joseph.Push.to_browsers/2` takes. The devices logged in before the
+  first of them are told of them all. Each of them is told of those that
+  logged in after it, since it was logged in when they did, and of
+  nothing before it, which is its own login or one it was not there for.
+  """
+  def login_alerts([%Device{} = first | _] = devices) do
+    others = %{
+      notification: notification(devices),
+      to: [except: devices, logged_in_at: first.inserted_at]
+    }
+
+    each =
+      for {device, i} <- Enum.with_index(devices),
+          [%Device{} = next | _] = later <- [Enum.drop(devices, i + 1)],
+          do: %{
+            notification: notification(later),
+            to: [device: device, logged_in_at: next.inserted_at]
+          }
+
+    [others | each]
   end
 
   defp schedule_alert(%{alert_timer: nil} = state) do
@@ -407,7 +469,8 @@ defmodule Joseph.Push.Notifier do
       title: "New login #{Auth.how(device)}",
       body:
         String.slice(
-          "At #{Auth.login_time(device)}, #{Auth.reported_as(device)}. " <>
+          "At #{Auth.login_time(device)}, #{Auth.reported_as(device)} " <>
+            "(ID #{Auth.short_id(device)}). " <>
             "If this was not you, log it out in Settings.",
           0,
           @body_chars
@@ -466,20 +529,16 @@ defmodule Joseph.Push.Notifier do
   # A notice of a login is worth trying again for a few minutes.
   @alert_retries [2_000, 10_000, 30_000, 120_000]
 
-  # The apps on the other devices are queued it here, as in `deliver/2`.
-  # Their outbox keeps it until the app has it, so it needs no retries,
-  # and it hands nothing to the app of a device logged out since. The
-  # browsers' part goes to the devices logged in before the first new
-  # one.
-  defp alert_later(notification, [%Device{} = first | _] = devices) do
-    Push.to_apps(notification, except: devices)
+  # The apps of the devices `to` names are queued it here, as in
+  # `deliver/2`. Their outbox keeps it until the app has it, so it needs
+  # no retries, and it hands nothing to the app of a device logged out
+  # since, so they take no `:logged_in_at`. The browsers' part goes to
+  # the devices logged in at that time.
+  defp alert_later(notification, to) do
+    Push.to_apps(notification, Keyword.take(to, [:device, :except]))
 
     Task.Supervisor.start_child(Joseph.Push.TaskSupervisor, fn ->
-      Push.to_browsers(notification,
-        except: devices,
-        logged_in_at: first.inserted_at,
-        retries: @alert_retries
-      )
+      Push.to_browsers(notification, Keyword.put(to, :retries, @alert_retries))
     end)
   end
 
