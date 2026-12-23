@@ -572,6 +572,63 @@ defmodule Joseph.Workspaces do
     end
   end
 
+  @doc """
+  Marks removed every scratch area and task branch's worktree whose
+  directory has gone without its row saying so, and returns them. A
+  directory can go behind the server's back: an agent that runs
+  `git worktree remove` to take a branch into another worktree, a person
+  tidying up, or a server stopped half way through a removal. Until the
+  row says so it is listed as live, and a restore from a backup finds
+  rows that point at nothing. A workspace that a session still open is
+  working in is left to that session.
+
+  Each one is put right under its lock, as `occupy/2` does: git's record
+  of a worktree is pruned and the sessions that used it are told. A
+  directory whose parent is missing too is left alone, since the disk
+  that holds it may only be unmounted, and so is a worktree that git
+  still holds after the prune. The `Joseph.Workspaces.Sweeper` runs this
+  a minute after the server starts and with every sweep after that.
+  """
+  def sweep_missing do
+    closed = Session.closed_statuses()
+
+    candidates =
+      Repo.all(
+        from w in Workspace,
+          as: :workspace,
+          where: w.type in ["scratch", "repo"] and is_nil(w.removed_at),
+          where: is_nil(w.lane) or w.lane != "direct",
+          where:
+            not exists(
+              from s in Session,
+                where: s.workspace_id == parent_as(:workspace).id and s.status not in ^closed
+            ),
+          order_by: [w.inserted_at, w.id]
+      )
+
+    for workspace <- candidates,
+        gone?(workspace),
+        {:ok, workspace} <- [put_right_if_missing(workspace)],
+        do: workspace
+  end
+
+  defp gone?(%Workspace{path: path} = workspace) when is_binary(path),
+    do: missing?(workspace) and File.dir?(Path.dirname(path))
+
+  defp gone?(_workspace), do: false
+
+  defp put_right_if_missing(workspace) do
+    locked(workspace, fn ->
+      case get(workspace.id) do
+        %Workspace{removed_at: nil} = current ->
+          if gone?(current), do: put_right_missing(current), else: :present
+
+        _removed ->
+          :already_removed
+      end
+    end)
+  end
+
   defp ever_used?(workspace) do
     Repo.exists?(from s in Session, where: s.workspace_id == ^workspace.id)
   end

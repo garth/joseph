@@ -912,6 +912,81 @@ defmodule Joseph.ArchiveGraceTest do
     end
   end
 
+  describe "a directory that went behind the server's back" do
+    test "a worktree removed with git is marked removed and its files gone",
+         %{source: source, coordinator: coordinator} do
+      {:ok, task} =
+        Tasks.start_task(coordinator, %{brief: "a", workspace: %{type: "repo", repo: "app"}})
+
+      workspace = Workspaces.get(task.workspace_id)
+      archived = finish_and_archive(coordinator, task)
+      assert Cleanup.removal_due(archived) != nil
+
+      # An agent elsewhere takes the branch, as one did on joseph.
+      git!(source, ["worktree", "remove", "--force", workspace.path])
+      refute File.exists?(workspace.path)
+
+      assert [%Workspace{id: id, removed_at: %DateTime{}}] = Workspaces.sweep_missing()
+      assert id == workspace.id
+      refute Enum.any?(Workspaces.list(), &(&1.id == workspace.id))
+      refute git!(source, ["worktree", "list", "--porcelain"]) =~ workspace.path
+      assert last_event(task, "workspace_removed").payload["reason"] == "missing"
+
+      # Well inside the grace period, the session no longer keeps files.
+      assert Cleanup.settle_gone() == [task.id]
+
+      assert %Session{files_removed_at: %DateTime{}, cleaned_up_at: %DateTime{}} =
+               session = Sessions.get_session(task.id)
+
+      assert Cleanup.removal_due(session) == nil
+
+      # Once only.
+      assert Workspaces.sweep_missing() == []
+      assert Cleanup.settle_gone() == []
+      assert Cleanup.sweep(days_later(8)) == []
+    end
+
+    test "the sweeper puts a deleted scratch area right", %{coordinator: coordinator} do
+      {:ok, task} = Tasks.start_task(coordinator, %{brief: "a"})
+      workspace = Workspaces.get(task.workspace_id)
+      finish_and_archive(coordinator, task)
+      File.rm_rf!(workspace.path)
+
+      level = Logger.level()
+      Logger.configure(level: :info)
+      on_exit(fn -> Logger.configure(level: level) end)
+
+      log = capture_log(fn -> Joseph.Workspaces.Sweeper.handle_info(:sweep, :timer.hours(1)) end)
+      assert log =~ "Workspace #{workspace.path} was gone"
+      assert %Workspace{removed_at: %DateTime{}} = Workspaces.get(workspace.id)
+      assert %Session{files_removed_at: %DateTime{}} = Sessions.get_session(task.id)
+    end
+
+    test "leaves a workspace that is there, in use, or on a missing disk",
+         %{coordinator: coordinator} do
+      # There.
+      {:ok, kept} = Tasks.start_task(coordinator, %{brief: "a"})
+      finish_and_archive(coordinator, kept)
+
+      # Gone, but a task still open works there.
+      {:ok, open} = Tasks.start_task(coordinator, %{brief: "b"})
+      open_workspace = Workspaces.get(open.workspace_id)
+      File.rm_rf!(open_workspace.path)
+
+      # Gone with its parent, as on a disk that is not mounted.
+      {:ok, unmounted} = Workspaces.create(%{type: "scratch"})
+      gone = Path.join([System.tmp_dir!(), "joseph-test", "unmounted-#{unmounted.id}", "area"])
+
+      Repo.update_all(from(w in Workspace, where: w.id == ^unmounted.id), set: [path: gone])
+
+      assert Workspaces.sweep_missing() == []
+      assert Workspaces.get(kept.workspace_id).removed_at == nil
+      assert Workspaces.get(open.workspace_id).removed_at == nil
+      assert Workspaces.get(unmounted.id).removed_at == nil
+      assert Cleanup.settle_gone() == []
+    end
+  end
+
   describe "the migrations' backfills" do
     alias Joseph.Repo.Migrations.{SessionsBranch, SessionsFilesRemovedAt}
 

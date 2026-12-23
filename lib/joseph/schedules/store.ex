@@ -22,8 +22,11 @@ defmodule Joseph.Schedules.Store do
   under `:added`, `:changed` and `:removed`, and the current `:problems`.
 
   Options: `:name`; `:dir`, a folder to read in place of the vault's;
-  `:poll_interval`, where `nil` leaves reading to `reload/1`; and
-  `:topic`.
+  `:poll_interval`, where `nil` leaves reading to `reload/1`; `:topic`;
+  and `:open_timeout`, how long in milliseconds a file's open may take
+  (`Joseph.VerifiedFile`'s one second unless given). A file whose open
+  takes longer is one that cannot be read this time, which tests on a
+  busy machine give more time.
 
   The same store holds the subscriptions (`Joseph.Subscriptions`), with
   `:folder` (the vault folder, default `:schedules`), `:parser` (a module
@@ -69,6 +72,7 @@ defmodule Joseph.Schedules.Store do
       parser: Keyword.get(opts, :parser, Schedule),
       event: Keyword.get(opts, :event, :schedules_changed),
       label: Keyword.get(opts, :label, "Schedule"),
+      read_opts: read_opts(opts[:open_timeout]),
       schedules: %{},
       problems: %{}
     }
@@ -96,6 +100,11 @@ defmodule Joseph.Schedules.Store do
     {:noreply, wait(state)}
   end
 
+  defp read_opts(nil), do: [backup: true]
+
+  defp read_opts(timeout) when is_integer(timeout) and timeout > 0,
+    do: [backup: true, open_timeout: timeout, timeout: max(timeout, 5_000)]
+
   defp wait(%{interval: nil} = state), do: state
 
   defp wait(%{interval: interval} = state) do
@@ -105,7 +114,7 @@ defmodule Joseph.Schedules.Store do
 
   defp read(state) do
     {schedules, problems, unreadable} =
-      scan(state.dir || Vault.location(state.folder), state.parser)
+      scan(state.dir || Vault.location(state.folder), state.parser, state.read_opts)
 
     schedules = keep_unreadable(schedules, state.schedules, unreadable)
 
@@ -169,13 +178,13 @@ defmodule Joseph.Schedules.Store do
   # the names of the files that could not be read (`:folder` when the
   # folder itself could not). A folder that does not exist yet holds no
   # schedules.
-  defp scan(dir, parser) do
+  defp scan(dir, parser, read_opts) do
     case File.ls(dir) do
       {:ok, names} ->
         names
         |> Enum.filter(&(Path.extname(&1) == ".md" and not String.starts_with?(&1, ".")))
         |> Enum.reduce({%{}, %{}, []}, fn name, {schedules, problems, unreadable} ->
-          case read_file(dir, name, parser) do
+          case read_file(dir, name, parser, read_opts) do
             {:ok, schedule} ->
               {Map.put(schedules, schedule.id, schedule), problems, unreadable}
 
@@ -205,7 +214,7 @@ defmodule Joseph.Schedules.Store do
   # large it grows after it was looked at. A link is refused, as
   # everywhere in the vault: it could lead to any file the server's user
   # can read.
-  defp read_file(dir, name, parser) do
+  defp read_file(dir, name, parser, read_opts) do
     path = Path.join(dir, name)
 
     case File.lstat(path) do
@@ -213,7 +222,7 @@ defmodule Joseph.Schedules.Store do
         too_large()
 
       {:ok, %File.Stat{type: :regular}} ->
-        case VerifiedFile.read_whole(dir, [name], @max_size, backup: true) do
+        case VerifiedFile.read_whole(dir, [name], @max_size, read_opts) do
           {:ok, text} -> parse(parser, name, text)
           {:error, {:too_large, _size}} -> too_large()
           {:error, :not_found} -> refused(path)

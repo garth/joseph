@@ -210,7 +210,47 @@ defmodule Joseph.Sessions.Cleanup do
 
     ended = for {id, archived_at} <- due, match?({:claimed, _}, run(id, archived_at, now)), do: id
     retry(now)
+    settle_gone()
     ended ++ sweep_for_space(now)
+  end
+
+  @doc """
+  Marks gone the files of archived sessions whose scratch area or worktree
+  has been removed already, whatever is left of their grace period, and
+  returns their IDs. A workspace goes before its time when its directory
+  was found missing (`Joseph.Workspaces.sweep_missing/0`), and there is
+  then nothing for the session to keep or for an unarchive to bring back.
+  Each is checked under the session's lock, in the archive it was found
+  in, as a removal is.
+  """
+  def settle_gone do
+    found =
+      Repo.all(
+        from s in Session,
+          join: w in Workspace,
+          on: w.id == s.workspace_id,
+          where: s.status == "archived" and is_nil(s.files_removed_at),
+          where: w.type in ["scratch", "repo"] and not is_nil(w.removed_at),
+          where: is_nil(w.lane) or w.lane != "direct",
+          order_by: [s.archived_at, s.id],
+          select: {s.id, s.archived_at}
+      )
+
+    for {id, archived_at} <- found,
+        locked(id, config(:lock_tries, 5), fn -> settle(id, archived_at) end) == :gone,
+        do: id
+  end
+
+  defp settle(session_id, archived_at) do
+    with %Session{} = session <- current(session_id, archived_at),
+         %Workspace{removed_at: %DateTime{}} <- Workspaces.get(session.workspace_id) do
+      claim(session)
+      # The workspace's own `workspace_removed` event has told the session.
+      files_removed(session, false)
+      :gone
+    else
+      _ -> :skipped
+    end
   end
 
   # The sessions whose files were taken over and are not yet all gone, each
