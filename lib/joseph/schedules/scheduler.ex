@@ -57,6 +57,7 @@ defmodule Joseph.Schedules.Scheduler do
   alias Joseph.Repo
   alias Joseph.Schedules
   alias Joseph.Schedules.{Schedule, State, Timing, Zone}
+  alias Joseph.Secrets
   alias Joseph.Sessions
   alias Joseph.Sessions.Session
   alias Joseph.Tasks
@@ -345,7 +346,10 @@ defmodule Joseph.Schedules.Scheduler do
     |> Ecto.Changeset.change(%{
       next_run_at: usec(Timing.next(schedule, from)),
       last_run_at: usec(now),
-      last_outcome: "failed: " <> String.slice(error, 0, 200),
+      # Masked whole before it is cut, for the error names what the
+      # schedule's file says, and a secret cut in two is found in neither
+      # half. The tools mask it again when they give it.
+      last_outcome: "failed: " <> (error |> Secrets.masked() |> String.slice(0, 200)),
       failure_count: failures
     })
     |> Repo.update!()
