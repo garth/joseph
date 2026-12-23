@@ -61,6 +61,7 @@ Records of how a feature was planned, kept as they were written. Each begins wit
 | [push-to-talk-plan.md](push-to-talk-plan.md) | Phase 1 (a key in the page) and the app's bridge built; the Flic Duo planned, waiting for the button |
 | [android-phone-plan.md](android-phone-plan.md) | The connection, notifications, the adb address and "where am I now" are built; the location track is deferred |
 | [subscriptions-plan.md](subscriptions-plan.md) | Proposal of 16 December 2026 for subscriptions: an MQTT topic filter plus an action, so a message can start a task or wake Joseph. Only notifications are built (19 December 2026) |
+| [worker-user-plan.md](worker-user-plan.md) | Proposal of 23 December 2026 for running tasks as a different Unix user from the server (issue #198), in phases, with the decisions it needs. Not built |
 | [agent-usage-sources.md](agent-usage-sources.md) | Research of 11 December 2026 into where each harness's usage figures can be read; phase 1 of plan usage is built on it |
 
 ## Elsewhere in the repository
