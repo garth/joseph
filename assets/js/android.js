@@ -54,11 +54,13 @@
 //                                       for none; sent when a message box
 //                                       comes or goes and when the choice
 //                                       changes
-//   app -> page   {type: "ptt", down, source}
+//   app -> page   {type: "ptt", down, source, key}
 //                                       a push-to-talk button went down
 //                                       (true) or came up (false); source
 //                                       is "key" for a key the app caught,
-//                                       "flic" for a Flic button
+//                                       "flic" for a Flic button; key, on a
+//                                       press of a key the app caught,
+//                                       names it (from 0.3.1)
 //
 // A file's url is an address on this server that the app answers itself,
 // so the bytes come straight from the phone and are then uploaded like

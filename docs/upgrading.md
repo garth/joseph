@@ -21,6 +21,16 @@ The notes are kept as they were written, so an older one can name a page that ha
 - The vault has a new folder, `subscriptions/`, and the database three new tables, `subscription_states`, `subscription_held` and `subscription_sent`, which the server makes when it starts.
 - The Nix build has a new dependency, `tortoise311`, so a host that pins the flake builds the release's dependencies again.
 
+## 19 December 2026: push-to-talk off until you choose a key, and fixes to the reload after an update
+
+- Push-to-talk is off on a device until you choose its key under "Push-to-talk on this device" in the settings. A device that used the old default (Right Option on a Mac, Right Control elsewhere, Volume down in the app) without choosing it has push-to-talk off after the update: choose the key once to have it back. The list marks that key "(suggested)". A key you chose before is kept.
+- A right-hand modifier chosen for push-to-talk counts only once it has been held alone for a quarter of a second, so Right Control+C and other shortcuts with it work as before.
+- While Right Control is held for push-to-talk, Shift+Enter in the message box is a new line again. It sent the message before.
+- Push-to-talk does nothing while a dialog, an overlay or the phone's menu is open over the page, and the Android app's presses are ignored while the settings wait for a key or once another key is chosen. The app's keys are offered only where the app could give the page its bridge. A right-hand modifier pressed while another modifier, such as Shift, is already held is a shortcut, and choosing Off now holds after a reload even when the browser could not store it.
+- Build and install the Android app again (version 0.3.1) so that its presses name the key: a press of the volume key you had chosen a moment before switching to the other one is then ignored. An older app still works as before.
+- The reload after an update now keeps what you typed on a task's page as well as on the dashboard, and each tab gets back its own text, where before a reload could bring back what another tab typed. Files chosen and not yet sent are still lost. The reload keeps the part of the address after `#`, even one added after the page was loaded, adds no second entry for the page to the browser's history, and a page that still gets the old files after its reload is not reloaded again.
+- At this update only, a page left open across it is not reloaded at once, because its script could not keep the text in a task's message box or tell one tab's text from another's. It reloads when you go to another page, or you can reload it yourself once you have sent what you typed. Until then it runs the script it had.
+
 ## 18 December 2026: a task's question is reported once
 
 - A task that asks the same question again before anyone has answered it no longer sends Joseph a second report, so you see the question once. If the first report never reached Joseph, as when the conversation was reset in between, the repeat is passed on to the new conversation. A different question asked while one is open is passed on as replacing the earlier one. Workers started after the update are also told that a question stays open while they do other work.
