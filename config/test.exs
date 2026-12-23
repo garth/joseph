@@ -104,6 +104,10 @@ config :joseph, :workspace_icons, backfill: nil, detect: false
 
 # Tests check widgets for stale data themselves (Joseph.Widgets.Stale.check/1).
 config :joseph, :widget_stale_check, nil
+
+# Tests run the checks of the links between tasks themselves
+# (Joseph.Messages.check/1).
+config :joseph, :messages_watch, nil
 config :joseph, :topic_settle_check, nil
 config :joseph, :topic_backfill, check: nil
 

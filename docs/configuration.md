@@ -193,6 +193,11 @@ workspaces:
   scratch_ttl: 7d
   repo_finish: pull-request # pull-request | push | none
   git_mode: mixed          # branch | direct | mixed
+limits:                    # messages between tasks; 0 turns one off
+  peers_per_task: 4
+  peer_reply_wait: 30m
+links:
+  across_repositories: false
 ---
 
 # How to coordinate
@@ -225,6 +230,14 @@ Some habits are built into Joseph's own instructions, so a fresh install and an 
 | `workspaces.scratch_ttl` | How long a scratch area is kept after its task has finished: `7d`, `12h`, `30m`. |
 | `workspaces.repo_finish` | How a task in a repository has to end: `pull-request` (the default), `push` or `none`. See below. |
 | `workspaces.git_mode` | The git mode of a repository that names none in the server's configuration: `branch`, `direct` or `mixed` (the default). See [Git modes](#git-modes). |
+| `limits.peers_per_task` | How many tasks one task can be linked to at once, for [messages between tasks](using.md#tasks-that-message-each-other). Default `4`. |
+| `limits.chain_hops`, `limits.chain_messages_per_hour`, `limits.identical_messages`, `limits.chain_wall_time` | When a chain of messages between two tasks is paused for Joseph to decide: after `12` hops, `60` messages in an hour, `3` messages in a row from one task with the same words (taken as a loop), or `4h` from its first message. |
+| `limits.task_messages_per_day` | How many messages one task may send in 24 hours. Default `200`. A send over it is refused and Joseph is told. |
+| `limits.task_wall_time` | How long a task may stay open before Joseph is told, once. Default `8h`. Nothing is stopped. |
+| `limits.peer_reply_wait` | How long a task waits for a peer's reply before Joseph is told. Default `30m`. |
+| `links.across_repositories` | Whether Joseph may link two tasks that work on different repositories. Default `false`. |
+
+The limits are there to catch loops and wasted time. A duration is written `30m`, `12h`, `7d` or `90s`, or as a number of seconds, and `0` turns any limit off. They hold whatever workspaces the tasks are in. A link across repositories lets a task that may push to one project be steered by what a task on another one sends it, so keep it off unless you often ask for work that spans projects. Joseph then links such tasks only when your request spans both.
 
 Joseph chooses where each task works:
 

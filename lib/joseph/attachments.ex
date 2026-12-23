@@ -526,6 +526,10 @@ defmodule Joseph.Attachments do
   `:text`, and `:attachments` becomes a list of plain maps, both of which
   the session's `input_queued` event records (`payload/2`).
   """
+  # A peer's message is the server's envelope, whose body
+  # `Joseph.Messages` has escaped already, so the envelope stays whole.
+  def prepare(%{message_id: id} = attrs) when is_integer(id), do: attrs
+
   def prepare(%{body: text} = attrs) when is_binary(text) do
     attachments = for %Attachment{} = attachment <- List.wrap(attrs[:attachments]), do: attachment
     body = compose(text, attachments)
@@ -571,10 +575,12 @@ defmodule Joseph.Attachments do
 
   @doc """
   `text` with every `<joseph-attachments` and `</joseph-attachments` in it
-  rewritten to begin `&lt;`, so that nothing in it opens or closes a block.
+  rewritten to begin `&lt;`, so that nothing in it opens or closes a block,
+  and the same for `<joseph-message`, the envelope of a peer's message
+  (`Joseph.Messages`), so that no input can pass for one.
   """
   def escape(text) when is_binary(text),
-    do: Regex.replace(~r/<(?=\/?\s*joseph-attachments)/i, text, "&lt;")
+    do: Regex.replace(~r/<(?=\/?\s*joseph-(?:attachments|message))/i, text, "&lt;")
 
   @doc "The block that lists `attachments`, as the moduledoc shows it."
   def block(attachments) do

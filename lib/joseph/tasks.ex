@@ -16,6 +16,7 @@ defmodule Joseph.Tasks do
   alias Joseph.Artefacts
   alias Joseph.Attachments
   alias Joseph.Harness
+  alias Joseph.Messages
   alias Joseph.Policy
   alias Joseph.Preferences
   alias Joseph.Projects
@@ -96,6 +97,8 @@ defmodule Joseph.Tasks do
          :ok <- Harness.check(settings.harness, settings.model, settings.effort),
          :ok <- check_progress(attrs[:progress]),
          spec = attrs[:workspace] || %{type: policy.default_workspace},
+         peers = List.wrap(attrs[:peers]),
+         :ok <- Messages.check_peers(caller, peers, spec, attrs[:peer_purpose]),
          {:ok, workspace} <-
            Workspaces.create(spec,
              name: attrs[:name],
@@ -106,6 +109,8 @@ defmodule Joseph.Tasks do
 
       case decide(policy, occupant, asked(attrs)) do
         {:join, rule} ->
+          brief = brief <> link_peers(caller, occupant, peers, attrs[:peer_purpose])
+
           with {:ok, input} <-
                  Sessions.send_input(occupant.id, %{
                    body: brief,
@@ -135,6 +140,7 @@ defmodule Joseph.Tasks do
           }
 
           with {:ok, task} <- create_in(workspace, session_attrs),
+               brief = brief <> link_peers(caller, task, peers, attrs[:peer_purpose]),
                {:ok, _input} <-
                  Sessions.send_input(task.id, %{
                    body: brief,
@@ -146,6 +152,28 @@ defmodule Joseph.Tasks do
           end
       end
     end
+  end
+
+  # Links a task to the peers `start_task` named, which were checked
+  # before the task was made, and gives the lines its brief ends with. A
+  # link refused all the same, by a grant made in between, is left out of
+  # them and written in Joseph's log.
+  defp link_peers(_caller, _task, [], _purpose), do: ""
+
+  defp link_peers(caller, task, peers, purpose) do
+    links =
+      Enum.flat_map(Enum.uniq(peers), fn peer ->
+        case Messages.link(caller, task.id, peer, purpose, brief: task.id) do
+          {:ok, link} ->
+            [link]
+
+          {:error, reason} ->
+            Logger.info("Task #{task.id} was not linked to #{peer}: #{inspect(reason)}")
+            []
+        end
+      end)
+
+    Messages.brief_lines(task, links)
   end
 
   defp check_progress(nil), do: :ok
@@ -829,6 +857,7 @@ defmodule Joseph.Tasks do
           payload =
             summary
             |> Map.put(:pr_url, pr_url)
+            |> Map.put(:messages, Joseph.Messages.summary(caller.id))
             |> flag(at_risk)
             |> suggest(workspace, suggestions)
 
@@ -1032,7 +1061,8 @@ defmodule Joseph.Tasks do
   end
 
   def fail_task(%Session{} = caller, reason) do
-    finish(caller, "failed", "task_failed", %{reason: reason}, [])
+    payload = %{reason: reason, messages: Joseph.Messages.summary(caller.id)}
+    finish(caller, "failed", "task_failed", payload, [])
   end
 
   @doc """
@@ -1192,7 +1222,27 @@ defmodule Joseph.Tasks do
       notify(target, session, "input_undelivered", payload, "undelivered:#{session.id}:#{seqs}")
     end
 
+    # The peers whose messages were among them are told as well. This
+    # often runs in the session's own process, and a peer closing at the
+    # same moment could be calling it, so the notices go from a process of
+    # their own.
+    Task.start(fn -> Joseph.Messages.report_undelivered(session, inputs, reason) end)
+
     :ok
+  end
+
+  @doc """
+  Sends Joseph a report about `session` of a kind that is for Joseph
+  whoever started the task: those of `Joseph.Messages`, such as
+  `chain_paused` and `peer_no_reply`, which only Joseph can act on.
+  Returns what `Joseph.Sessions.send_input/2` returns, or
+  `{:error, :no_joseph}`.
+  """
+  def report_to_joseph(%Session{} = session, type, payload, key) do
+    case coordinator_other_than(session) do
+      %Session{} = joseph -> notify(joseph, session, type, payload, key)
+      nil -> {:error, :no_joseph}
+    end
   end
 
   defp finish(caller, status, type, payload, artefacts, batch \\ []) do

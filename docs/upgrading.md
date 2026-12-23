@@ -4,6 +4,13 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 23 December 2026: messages between tasks
+
+- Tasks can now message each other once Joseph has linked them, as [Tasks that message each other](using.md#tasks-that-message-each-other) describes. This is phase 1 of [the messaging plan](inter-session-messaging-plan.md). Three tables are new, `session_links`, `message_chains` and `messages`, and the migration makes them at the next start.
+- Workers have two new tools, `send_message` and `list_peers`. Joseph has `link_tasks`, `unlink_tasks`, `resume_chain` and `end_chain`, and `start_task` takes `peers` and `peer_purpose`. Agents started before the update get the new tools and instructions at their next start; Joseph gets them in its next conversation.
+- `AGENTS.md` takes `limits:` and `links.across_repositories` ([Delegation policy](configuration.md#delegation-policy-agentsmd)). Left out, the defaults apply, and links between tasks on different repositories are off. Nothing needs doing.
+- Any text that imitates the server's `<joseph-message>` envelope is now escaped in every input, as `<joseph-attachments>` already was.
+
 ## 23 December 2026: workspaces whose folders have gone
 
 - A task's scratch area or worktree whose folder was removed by something other than the server, such as an agent running `git worktree remove` to take its branch, used to stay listed until the task's archive grace period ended. The server now looks for such folders a minute after it starts and at every hourly sweep, marks the workspace removed, prunes git's record of a worktree and notes it in the task's log. The archived task's card then says its files have been removed. A workspace that a task still open is using is left alone, and so is one whose parent folder has gone too, since its disk may only be unmounted. Nothing needs doing: the first start after the update puts right the rows left over from before.

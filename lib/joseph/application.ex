@@ -79,6 +79,7 @@ defmodule Joseph.Application do
         scheduler() ++
         usage() ++
         widget_stale() ++
+        messages_watch() ++
         topic_settle() ++
         topic_backfill() ++
         mqtt() ++
@@ -199,6 +200,15 @@ defmodule Joseph.Application do
     case Application.get_env(:joseph, :widget_stale_check, 60_000) do
       nil -> []
       every -> [{Joseph.Widgets.Stale, every}]
+    end
+  end
+
+  # The links between tasks are looked after this often
+  # (Joseph.Messages.Watch). Tests run the checks themselves.
+  defp messages_watch do
+    case Application.get_env(:joseph, :messages_watch, 60_000) do
+      nil -> []
+      every -> [{Joseph.Messages.Watch, every}]
     end
   end
 

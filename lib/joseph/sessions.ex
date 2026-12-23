@@ -236,13 +236,15 @@ defmodule Joseph.Sessions do
   @doc """
   How many sessions `list_sessions/1` would list with the same options, by
   status and by whether they need looking at: a list of
-  `{status, attention?, count}`.
+  `{status, attention?, count}`. A task that waits for its peer's reply
+  (`attention: awaiting_peer`) does not need looking at.
   """
+  @needs_look "(? IS NOT NULL AND ? != 'awaiting_peer')"
   def count_by_status(opts \\ []) do
     opts
     |> filtered()
-    |> group_by([s], [s.status, fragment("? IS NOT NULL", s.attention)])
-    |> select([s], {s.status, fragment("? IS NOT NULL", s.attention), count(s.id)})
+    |> group_by([s], [s.status, fragment(@needs_look, s.attention, s.attention)])
+    |> select([s], {s.status, fragment(@needs_look, s.attention, s.attention), count(s.id)})
     |> Repo.all()
     |> Enum.map(fn {status, attention, count} -> {status, attention in [true, 1], count} end)
   end
@@ -299,7 +301,12 @@ defmodule Joseph.Sessions do
 
     query =
       if opts[:attention],
-        do: where(query, [s], s.status == "waiting_input" or not is_nil(s.attention)),
+        do:
+          where(
+            query,
+            [s],
+            s.status == "waiting_input" or fragment(@needs_look, s.attention, s.attention)
+          ),
         else: query
 
     opts[:search] |> search_terms() |> Enum.reduce(query, &search_term/2)

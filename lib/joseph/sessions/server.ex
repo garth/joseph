@@ -709,7 +709,7 @@ defmodule Joseph.Sessions.Server do
        when status in @ready and permissions == %{} do
     case next_queued(state) do
       nil ->
-        state
+        hold_peer_message(state)
 
       input ->
         case hand_over(state, input) do
@@ -753,7 +753,41 @@ defmodule Joseph.Sessions.Server do
 
   defp maybe_deliver(state), do: state
 
+  # A message from a peer task (`Joseph.Messages`) is not delivered to a
+  # task that waits for the answer to its own question, so that it is not
+  # taken for the answer: inputs from anyone else go first, and the
+  # message waits until the question has been answered.
+  defp next_queued(%{session: %Session{status: "waiting_input"} = session} = state) do
+    query = queued_inputs(state.session.id)
+
+    query =
+      if Sessions.open_question(session),
+        do: from(i in query, as: :input, where: not exists(peer_message())),
+        else: query
+
+    Repo.one(limit(query, 1))
+  end
+
   defp next_queued(state), do: Repo.one(state.session.id |> queued_inputs() |> limit(1))
+
+  defp peer_message do
+    from m in Joseph.Messages.Message,
+      where: m.to_id == parent_as(:input).session_id and m.input_seq == parent_as(:input).seq,
+      select: 1
+  end
+
+  # Nothing could be delivered: if a peer's message is what waits, the log
+  # says so, once.
+  defp hold_peer_message(%{session: %Session{status: "waiting_input"}} = state) do
+    query = from(i in queued_inputs(state.session.id), as: :input, where: exists(peer_message()))
+
+    case Repo.one(limit(query, 1)) do
+      nil -> state
+      input -> note_held(state, input, :open_question)
+    end
+  end
+
+  defp hold_peer_message(state), do: state
 
   defp queue_input(state, changeset, attrs) do
     transact(state, &queue_input!(&1, changeset, attrs))
@@ -783,6 +817,18 @@ defmodule Joseph.Sessions.Server do
           |> Joseph.Topics.payload(attrs)
           |> Joseph.Replies.payload(attrs)
       })
+
+    # A peer's message names the input it became, which is how it is told
+    # from any other input (`next_queued/1`).
+    case attrs[:message_id] do
+      id when is_integer(id) ->
+        Repo.update_all(from(m in Joseph.Messages.Message, where: m.id == ^id),
+          set: [input_seq: input.seq]
+        )
+
+      _ ->
+        :ok
+    end
 
     {input, %{state | next_input_seq: input.seq + 1}}
   end
@@ -1257,8 +1303,15 @@ defmodule Joseph.Sessions.Server do
   # for input nor finished, and no input was waiting for it. The check is
   # put off for a moment: a reply that was typed in while the turn was
   # ending starts the next turn straight away, and that is no stop.
+  #
+  # A worker that has sent a peer a message with `expects_reply` and has
+  # not had the reply has not stopped: it waits, with `attention:
+  # awaiting_peer`, and the reply starts its next turn
+  # (`Joseph.Messages.awaiting_reply?/1`).
   defp watch_unreported_stop(%{session: %Session{kind: "worker", status: "idle"}} = state, data) do
-    schedule_stop_check(state, Harness.last_message(state.session, data))
+    if Joseph.Messages.awaiting_reply?(state.session.id),
+      do: set_attention!(state, "awaiting_peer"),
+      else: schedule_stop_check(state, Harness.last_message(state.session, data))
   end
 
   defp watch_unreported_stop(state, _data), do: state
