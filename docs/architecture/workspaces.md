@@ -37,6 +37,10 @@ The sweep also cleans up early, oldest archive first, the archives on a disk (th
 It measures each archive's disk before trying it and once more under the locks, and stops on a disk once it has room.
 While early removal is on (`Cleanup.early?/0`), an archived card says its files are kept until a date unless disk space runs low.
 `Joseph.Workspaces.Sweeper` runs both sweeps hourly and also removes scratch areas after their `ttl`, which waits for any grace period.
+Its first sweep comes a minute after the server starts, and every sweep begins with `Workspaces.sweep_missing/0`: a scratch area or task branch's worktree whose directory went behind the server's back (an agent's `git worktree remove`, a person tidying up, a stop half way through a removal) is put right under its lock, as `occupy/2` does it: git's record is pruned, the row gets `removed_at` and each session that used it gets `workspace_removed` with the reason `missing`.
+It leaves a workspace that a session still open uses, one whose parent directory is gone too (a disk that may only be unmounted) and a worktree git still holds after the prune.
+`Cleanup.settle_gone/0`, in the clean-up's sweep, then marks the files of the archived sessions that held it gone (`cleaned_up_at` and `files_removed_at`, with no `files_removed` event), whatever is left of their grace period, so their cards stop saying the files are kept.
+Before this, such a row stayed live until the session's grace period ended, and a restore from a backup in that time found rows pointing at nothing.
 Claude Code asks about trust for the repository a worktree belongs to, not the worktree, so the adapter marks the listed repository as trusted.
 
 ## How a repo task ends
