@@ -140,10 +140,14 @@ defmodule Joseph.Schedules.Zone do
   end
 
   @doc """
-  The zone to tell the user of `device`'s login in: the one last reported
-  by a device logged in before it (`Joseph.Auth.time_zone_before/1`),
-  then the configured one, then UTC, as `{zone, source}` like `of_user/1`.
+  The zone to tell the user of `device`'s login in: the one kept with the
+  login, which was the user's when it was made. A device from before that
+  was kept has the zone last reported by a device logged in before it
+  (`Joseph.Auth.time_zone_before/1`), then the configured one, then UTC.
+  As `{zone, source}`, like `of_user/1`.
   """
+  def before_login(%{login_zone: zone}) when is_binary(zone), do: {zone, :login}
+
   def before_login(device) do
     with nil <- reported_before(device),
          nil <- configured() do

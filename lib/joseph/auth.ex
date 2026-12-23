@@ -458,8 +458,10 @@ defmodule Joseph.Auth do
 
   @doc """
   When a device logged in, on the user's clock as the devices logged in
-  before it last reported it (`Joseph.Schedules.Zone.before_login/1`),
-  or in the configured zone, or in UTC: `14:32 CET on 15 December`.
+  before it had last reported it (`Joseph.Schedules.Zone.before_login/1`),
+  or in the configured zone, or in UTC: `14:32 CET on 15 December`. The
+  zone was set at the login, so the time in a notice stays the time in
+  Settings.
   """
   def login_time(%Device{} = device) do
     at = device.inserted_at || DateTime.utc_now()
@@ -489,72 +491,107 @@ defmodule Joseph.Auth do
   once it is on screen.
   """
   def unseen_logins(%Device{id: id} = device, now \\ DateTime.utc_now()) do
-    since =
-      Enum.max(
-        [
-          device.logins_seen_at || device.inserted_at,
-          DateTime.add(now, -@unseen_window_hours, :hour)
-        ],
-        DateTime
-      )
+    mark = device.logins_seen_seq || device.login_seq || 0
+    since = DateTime.add(now, -@unseen_window_hours, :hour)
 
     Repo.all(
       from d in Device,
-        where: d.id != ^id and d.inserted_at > ^since and d.inserted_at <= ^now,
-        order_by: [asc: d.inserted_at, asc: d.id]
+        where: d.id != ^id and d.login_seq > ^mark and d.inserted_at > ^since,
+        order_by: [asc: d.login_seq]
     )
   end
 
   @doc """
   Records that a page of `device` has shown the logins of the devices
-  `ids`, on screen. The device's mark (`logins_seen_at`) moves past the
+  `ids`, on screen. The device's mark (`logins_seen_seq`) moves past the
   unseen logins, oldest first, as far as each of them is among `ids`, and
   stops at the first that is not, so a login shown later or out of order
-  is not skipped. Logins at the same instant are passed together or not
-  at all, since the mark is an instant. Ids that are not unseen logins
-  are ignored.
+  is not skipped. The mark is a login's number and not its time, so a
+  login recorded after this one is beyond the mark whatever its time.
+  Ids that are not unseen logins are ignored.
   """
   def logins_seen(%Device{} = device, ids) when is_list(ids) do
     seen = MapSet.new(ids)
     # The page's own copy of the device may be old; the mark is the row's.
     device = Repo.get(Device, device.id) || device
 
-    mark =
-      device
-      |> unseen_logins()
-      |> Enum.chunk_by(& &1.inserted_at)
-      |> Enum.take_while(fn group -> Enum.all?(group, &MapSet.member?(seen, &1.id)) end)
-      |> List.last()
-
-    if mark, do: mark_logins_seen(device, hd(mark).inserted_at)
-    :ok
+    device
+    |> unseen_logins()
+    |> Enum.take_while(&MapSet.member?(seen, &1.id))
+    |> List.last()
+    |> case do
+      nil -> :ok
+      %Device{login_seq: seq} -> mark_logins_seen(device, seq)
+    end
   end
 
-  # Records that `device` has been shown every login up to `at`.
-  defp mark_logins_seen(%Device{id: id}, at) do
+  # Records that `device` has been shown every login up to number `seq`.
+  defp mark_logins_seen(%Device{id: id}, seq) do
     Repo.update_all(
       from(d in Device,
-        where: d.id == ^id and (is_nil(d.logins_seen_at) or d.logins_seen_at < ^at)
+        where: d.id == ^id and (is_nil(d.logins_seen_seq) or d.logins_seen_seq < ^seq)
       ),
-      set: [logins_seen_at: at]
+      set: [logins_seen_seq: seq]
     )
 
     :ok
   end
 
   @doc """
-  The devices whose logins the others have not been told of
-  (`Joseph.Push.Notifier`), from the last day, oldest first, those since
-  logged out among them.
+  Numbers the logins that have no number, after all the others and in
+  the order of their times. The release before the numbers left them so,
+  if it was run again for a while after the update.
   """
-  def unalerted_logins(now \\ DateTime.utc_now()) do
-    since = DateTime.add(now, -@unseen_window_hours, :hour)
+  def number_logins do
+    Repo.transact(fn ->
+      from(d in Device, where: is_nil(d.login_seq), order_by: [asc: d.inserted_at, asc: d.id])
+      |> Repo.all()
+      |> Enum.each(&(&1 |> Ecto.Changeset.change(login_seq: next_login_seq()) |> Repo.update!()))
+
+      {:ok, :ok}
+    end)
+
+    :ok
+  end
+
+  defp next_login_seq, do: (Repo.aggregate(Device, :max, :login_seq) || 0) + 1
+
+  @doc """
+  The devices whose logins the others have not been told of
+  (`Joseph.Push.Notifier`), oldest first, those since logged out among
+  them. There is no limit on their age: a login made just before the
+  server was off for days is still news.
+  """
+  def unalerted_logins do
+    Repo.all(
+      from d in Device,
+        where: is_nil(d.alerted_at) and not is_nil(d.login_seq),
+        order_by: [asc: d.login_seq]
+    )
+  end
+
+  @doc """
+  The devices that were there for at least one of `logins`: logged in
+  before the last of them, and not logged out before the first.
+  """
+  def there_for([%Device{} | _] = logins) do
+    last = logins |> Enum.map(& &1.login_seq) |> Enum.max()
+    first = logins |> Enum.map(& &1.inserted_at) |> Enum.min(DateTime)
 
     Repo.all(
       from d in Device,
-        where: is_nil(d.alerted_at) and d.inserted_at > ^since,
-        order_by: [asc: d.inserted_at, asc: d.id]
+        where: d.login_seq < ^last and (is_nil(d.revoked_at) or d.revoked_at > ^first),
+        order_by: [asc: d.login_seq]
     )
+  end
+
+  @doc """
+  Whether `device` was logged in when `login` was made: it had logged in
+  before it, and had not been logged out.
+  """
+  def there_for?(%Device{} = device, %Device{} = login) do
+    device.login_seq < login.login_seq and
+      (is_nil(device.revoked_at) or DateTime.after?(device.revoked_at, login.inserted_at))
   end
 
   @doc "Records that the others have been told of these devices' logins."
@@ -572,16 +609,41 @@ defmodule Joseph.Auth do
   defp create_device(name, method) do
     token = random_token()
 
-    device =
-      Repo.insert!(%Device{
-        name: name |> to_string() |> String.slice(0, 80),
-        method: method,
-        token_hash: hash(token),
-        last_seen_at: DateTime.utc_now()
-      })
+    zone = login_zone()
+
+    # The transaction holds the database's one write lock, so no two
+    # logins get the same number and none is recorded out of order.
+    {:ok, device} =
+      Repo.transact(fn ->
+        {:ok,
+         Repo.insert!(%Device{
+           name: name |> to_string() |> String.slice(0, 80),
+           method: method,
+           token_hash: hash(token),
+           last_seen_at: DateTime.utc_now(),
+           login_seq: next_login_seq(),
+           login_zone: zone
+         })}
+      end)
 
     announce(device)
     {:ok, device, token}
+  end
+
+  # The zone the login will be told in: the user's as the devices before
+  # it have reported it, or the configured one, or UTC. It is kept with
+  # the login, so that neither the new device nor a later report changes
+  # what time a login is said to have been at.
+  defp login_zone do
+    {zone, _source} = Joseph.Schedules.Zone.of_user()
+    zone
+  rescue
+    error ->
+      Logger.warning("No time zone for a new login: #{Exception.message(error)}")
+      nil
+  catch
+    # A database that does not answer must not stop the login here.
+    :exit, _ -> nil
   end
 
   # Telling the others must never be what stops a login.

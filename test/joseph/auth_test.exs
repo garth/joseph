@@ -435,9 +435,9 @@ defmodule Joseph.AuthTest do
       assert Auth.unseen_logins(Repo.get!(Device, mine.id)) == []
     end
 
-    # The mark is an instant, so it moves only past logins that were all
-    # shown: one seen out of order, or beside another at the same
-    # instant, does not take an unseen one with it.
+    # The mark moves only past logins that were all shown: one seen out
+    # of order does not take an unseen one with it, and two at the same
+    # instant are told apart.
     test "the mark moves only past logins that were all seen" do
       {:ok, mine, _} = Auth.log_in_with_code(Auth.create_login_link().code, "Mine")
 
@@ -445,26 +445,64 @@ defmodule Joseph.AuthTest do
         for name <- ~w(A B C),
             do: elem(Auth.log_in_with_code(Auth.create_login_link().code, name), 1)
 
-      ago = fn seconds -> DateTime.add(DateTime.utc_now(), -seconds, :second) end
-      Repo.update_all(from(d in Device, where: d.id == ^mine.id), set: [inserted_at: ago.(10)])
-      Repo.update_all(from(d in Device, where: d.id == ^a.id), set: [inserted_at: ago.(3)])
-      same = ago.(2)
+      same = DateTime.utc_now()
       Repo.update_all(from(d in Device, where: d.id in ^[b.id, c.id]), set: [inserted_at: same])
 
       unseen = fn ->
         mine.id |> then(&Repo.get!(Device, &1)) |> Auth.unseen_logins() |> Enum.map(& &1.id)
       end
 
-      # Only the later of two told apart: nothing moves.
+      # Only a later one: nothing moves.
       :ok = Auth.logins_seen(mine, [b.id])
-      assert unseen.() == [a.id | Enum.sort([b.id, c.id])]
+      assert unseen.() == [a.id, b.id, c.id]
 
-      # The first and one of a pair at one instant: past the first only.
+      # The first and the third: past the first only.
       :ok = Auth.logins_seen(mine, [a.id, c.id])
-      assert unseen.() == Enum.sort([b.id, c.id])
+      assert unseen.() == [b.id, c.id]
 
       :ok = Auth.logins_seen(mine, [b.id, c.id, "not-a-login"])
-      assert Repo.get!(Device, mine.id).logins_seen_at == same
+      assert unseen.() == []
+
+      # A page with an older notice does not take the mark back.
+      :ok = Auth.logins_seen(mine, [a.id])
+      assert unseen.() == []
+    end
+
+    test "logins the release before recorded without a number get the next ones" do
+      [mine, b, a] =
+        for name <- ~w(Mine B A),
+            do: elem(Auth.log_in_with_code(Auth.create_login_link().code, name), 1)
+
+      for {device, seconds} <- [{a, 10}, {b, 20}] do
+        at = DateTime.add(mine.inserted_at, seconds, :second)
+
+        Repo.update_all(from(d in Device, where: d.id == ^device.id),
+          set: [login_seq: nil, inserted_at: at]
+        )
+      end
+
+      :ok = Auth.number_logins()
+      mark = Repo.get!(Device, mine.id).login_seq
+      assert Repo.get!(Device, a.id).login_seq == mark + 1
+      assert Repo.get!(Device, b.id).login_seq == mark + 2
+    end
+
+    # The time is taken before the row is written, so a login can be
+    # recorded after another with a later time, or with the same one.
+    test "a login recorded after one that was seen is unseen, whatever its time" do
+      {:ok, mine, _} = Auth.log_in_with_code(Auth.create_login_link().code, "Mine")
+      {:ok, seen, _} = Auth.log_in_with_code(Auth.create_login_link().code, "Seen")
+      :ok = Auth.logins_seen(mine, [seen.id])
+
+      for seconds <- [0, -1] do
+        {:ok, late, _} = Auth.log_in_with_code(Auth.create_login_link().code, "Late")
+        at = DateTime.add(seen.inserted_at, seconds, :second)
+        Repo.update_all(from(d in Device, where: d.id == ^late.id), set: [inserted_at: at])
+
+        mine = Repo.get!(Device, mine.id)
+        assert Enum.map(Auth.unseen_logins(mine), & &1.id) == [late.id]
+        :ok = Auth.logins_seen(mine, [late.id])
+      end
     end
 
     test "leaves out what came before the device and what is more than a day old" do

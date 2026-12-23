@@ -91,11 +91,11 @@ defmodule Joseph.Phone.OutboxTest do
       one = phone()
       two = phone("Another phone")
 
-      assert Outbox.notify(message(), except: two) == 1
+      assert Outbox.notify(message(), devices: [one.id]) == 1
       assert [%{type: "notify"}] = Outbox.pending(one.id)
       assert Outbox.pending(two.id) == []
 
-      assert Outbox.notify(message("message-s-2"), except: [one, two]) == 0
+      assert Outbox.notify(message("message-s-2"), devices: []) == 0
       assert [_only] = Outbox.pending(one.id)
     end
 

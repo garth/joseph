@@ -94,8 +94,7 @@ defmodule Joseph.Push do
 
   @doc """
   Sends a notification to every subscribed device that is still logged
-  in, or only to `opts[:device]`, or to every one but `opts[:except]` (a
-  device or a list of them). `notification` has a `:title`, and
+  in, or only to `opts[:device]`. `notification` has a `:title`, and
   optionally a `:body`, the `:url` to open when it is pressed, and a
   `:tag` (a later notification with the same tag replaces the earlier
   one).
@@ -111,13 +110,6 @@ defmodule Joseph.Push do
   The apps come first and the two do not depend on each other: a push
   service that is slow or refuses, or a browser's subscription that
   cannot be read, costs the apps nothing, and the other way round.
-
-  `opts[:logged_in_at]` sends to the browsers of the devices that were
-  logged in at that time in place of those logged in now, so that a
-  device logged out since is still told. It is for the notice of a new
-  login, which a login made by someone else must not be able to keep
-  from the user's devices by logging them out first. The apps do not
-  take it: an app is reached only while its device is logged in.
 
   `opts[:retries]` is a list of waits in milliseconds: a push service
   that could not be reached, or answered 429 or 5xx, is tried again
@@ -160,6 +152,68 @@ defmodule Joseph.Push do
   end
 
   @doc """
+  Tells devices of something they must hear of, a new login
+  (`Joseph.Push.Notifier`), and says which were not told. `to` has the
+  ids of the devices whose `:apps` and whose `:browsers` to tell, and what
+  is returned is the same, with those that are left: the apps when their
+  outbox could not be written, and the browsers whose push service could
+  not be reached, or answered 429 or 5xx. A refusal is final, and a
+  device with no app or no subscription is not left.
+
+  The browsers are told even when their device has been logged out since:
+  a login someone else made must not be able to keep its notice from the
+  user's devices by logging them out first. An app is reached only while
+  its device is logged in.
+  """
+  def tell(notification, %{apps: apps, browsers: browsers}) do
+    %{apps: tell_apps(notification, apps), browsers: tell_browsers(notification, browsers)}
+  end
+
+  defp tell_apps(_notification, []), do: []
+
+  defp tell_apps(notification, ids) do
+    left_on_failure(ids, "Notification not queued for the apps", fn ->
+      Joseph.Phone.Outbox.notify(notification, devices: ids)
+      []
+    end)
+  end
+
+  defp tell_browsers(_notification, []), do: []
+
+  defp tell_browsers(notification, ids) do
+    left_on_failure(ids, "Push not sent", fn ->
+      {_sent, again} =
+        from(s in Subscription, where: s.device_id in ^ids)
+        |> Repo.all()
+        |> deliver_each(encode(notification))
+
+      again |> Enum.map(& &1.device_id) |> Enum.uniq()
+    end)
+  end
+
+  defp left_on_failure(ids, what, fun) do
+    fun.()
+  rescue
+    error ->
+      Logger.warning("#{what}: #{Exception.message(error)}")
+      ids
+  catch
+    :exit, reason ->
+      Logger.warning("#{what}: #{Exception.format_exit(reason)}")
+      ids
+  end
+
+  @doc """
+  The ids of the devices a notification can reach: those with a push
+  subscription, logged out or not, and those whose app is sent
+  notifications.
+  """
+  def reachable do
+    browsers = Repo.all(from s in Subscription, select: s.device_id)
+    MapSet.new(browsers ++ Joseph.Phone.Outbox.reachable())
+  end
+
+  @doc """
   Takes back notifications that no longer matter: the one with a tag
   (`{:tag, tag}`) or all of a category (`{:category, category}`). Only
   the Android apps can be reached this way. A browser's notification
@@ -175,37 +229,22 @@ defmodule Joseph.Push do
       0
   end
 
+  defp encode(notification),
+    do: notification |> Map.take([:title, :body, :url, :tag]) |> Jason.encode!()
+
   defp web_push(notification, opts) do
-    payload = notification |> Map.take([:title, :body, :url, :tag]) |> Jason.encode!()
+    payload = encode(notification)
 
     query =
       from s in Subscription,
         join: d in Device,
-        on: d.id == s.device_id
-
-    query =
-      case opts[:logged_in_at] do
-        %DateTime{} = at ->
-          where(
-            query,
-            [_s, d],
-            d.inserted_at <= ^at and (is_nil(d.revoked_at) or d.revoked_at > ^at)
-          )
-
-        nil ->
-          where(query, [_s, d], is_nil(d.revoked_at))
-      end
+        on: d.id == s.device_id,
+        where: is_nil(d.revoked_at)
 
     query =
       case opts[:device] do
         %Device{id: id} -> where(query, [s], s.device_id == ^id)
         nil -> query
-      end
-
-    query =
-      case opts[:except] |> List.wrap() |> Enum.map(& &1.id) do
-        [] -> query
-        ids -> where(query, [s], s.device_id not in ^ids)
       end
 
     seen_in = opts[:seen_in] || []
@@ -219,18 +258,9 @@ defmodule Joseph.Push do
   # Sends to each, and again to those whose push service may answer
   # later, for as long as there are waits left.
   defp deliver_all(subscriptions, payload, retries, sent) do
-    {sent_now, again} =
-      Enum.reduce(subscriptions, {0, []}, fn subscription, {count, again} ->
-        case deliver_one(subscription, payload) do
-          :ok ->
-            {count + 1, again}
+    {sent_now, again} = deliver_each(subscriptions, payload)
 
-          {:error, reason} ->
-            if transient?(reason), do: {count, [subscription | again]}, else: {count, again}
-        end
-      end)
-
-    case {Enum.reverse(again), retries} do
+    case {again, retries} do
       {[], _} ->
         sent + sent_now
 
@@ -244,6 +274,29 @@ defmodule Joseph.Push do
     end
   end
 
+  # Sends to each once. Returns how many were accepted, and the
+  # subscriptions whose push service may answer later.
+  defp deliver_each([], _payload), do: {0, []}
+
+  defp deliver_each(subscriptions, payload) do
+    # Read once and here: a database that does not answer is no fault of
+    # a subscription, and is tried again.
+    key = key()
+
+    {sent, again} =
+      Enum.reduce(subscriptions, {0, []}, fn subscription, {count, again} ->
+        case deliver_one(subscription, payload, key) do
+          :ok ->
+            {count + 1, again}
+
+          {:error, reason} ->
+            if transient?(reason), do: {count, [subscription | again]}, else: {count, again}
+        end
+      end)
+
+    {sent, Enum.reverse(again)}
+  end
+
   defp transient?(:gone), do: false
   defp transient?(:unsendable), do: false
   defp transient?(status) when is_integer(status), do: status == 429 or status >= 500
@@ -251,8 +304,8 @@ defmodule Joseph.Push do
 
   # One subscription that cannot be encrypted for or sent to, such as a
   # row from before its key was checked, costs the others nothing.
-  defp deliver_one(subscription, payload) do
-    deliver(subscription, payload)
+  defp deliver_one(subscription, payload, key) do
+    deliver(subscription, payload, key)
   rescue
     error ->
       Logger.warning(
@@ -262,8 +315,7 @@ defmodule Joseph.Push do
       {:error, :unsendable}
   end
 
-  defp deliver(subscription, payload) do
-    key = key()
+  defp deliver(subscription, payload, key) do
     public = Base.url_decode64!(key.public_key, padding: false)
     private = Base.url_decode64!(key.private_key, padding: false)
     p256dh = Base.url_decode64!(subscription.p256dh, padding: false)
