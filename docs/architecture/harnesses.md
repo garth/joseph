@@ -9,6 +9,7 @@ The operator's guide to Codex, Copilot and OpenCode is [harnesses.md](../harness
 ## The behaviour and Claude Code: `Joseph.Harness`
 
 `Joseph.Harness`: the adapter behaviour, and `Joseph.Harness.ClaudeCode`, which runs Claude Code in tmux on the host.
+The command is `claude`, or what `JOSEPH_CLAUDE_COMMAND` names (`config/runtime.exs`, outside tests); the flake's NixOS module sets it to its pinned package's store path (`services.joseph.claude.package`).
 Every adapter starts its agent with `Joseph.Harness.Tmux.launcher/3`, a `launch.sh` that exports the session's environment and runs the command: `Tmux.start/3` takes no environment, so the token is never on tmux's command line or in its session environment.
 The launcher is written with `Joseph.PrivateFile` (made 0600 inside a 0700 folder of its own beside the path, so no other user can open it under any umask, then renamed into place, so a link at its name is replaced) and removes itself as it starts; `Tmux.stop/2` kills the agent (`Tmux.kill/1` sends `KILL` to the pane's process group when the hangup does not end it, and answers `:ok` only once tmux has no such session and the group has gone; a harness's `stop/1` passes the answer on) and removes it and the other files named that hold the token (`mcp.json` for Claude Code and Copilot).
 Claude Code hooks run `joseph signal` at turn boundaries.

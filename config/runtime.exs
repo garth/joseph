@@ -77,6 +77,15 @@ if config_env() != :test do
   end
 end
 
+# The Claude Code command, when it is not `claude` on the PATH: the NixOS
+# module names the package's (services.joseph.claude.package).
+if config_env() != :test do
+  case System.get_env("JOSEPH_CLAUDE_COMMAND") do
+    command when command in [nil, ""] -> :ok
+    command -> config :joseph, Joseph.Harness.ClaudeCode, command: command
+  end
+end
+
 # OpenAI's Codex CLI, GitHub Copilot CLI and OpenCode as harnesses beside
 # Claude Code, `codex`, `copilot` and `opencode`. Each is offered when its
 # command is named (JOSEPH_CODEX_COMMAND, JOSEPH_COPILOT_COMMAND,

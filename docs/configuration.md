@@ -10,6 +10,10 @@ The options of `services.joseph`. [Install on NixOS](setup.md#install-on-nixos) 
 | --- | --- | --- |
 | `enable` | `false` | Runs the server as a systemd service. |
 | `package` | the flake's package | The Joseph release. |
+| `claude.package` | the flake's `claude-code` | The Claude Code package, added to the `PATH` and run as the harness's command (`JOSEPH_CLAUDE_COMMAND`). The flake pins it to a version Joseph needs: see [Harness versions](setup.md#harness-versions). `null` looks for `claude` on the `PATH`, and is the default when `nix/module.nix` is imported without the flake. |
+| `gh.package` | `pkgs.gh` | GitHub's CLI, added to the `PATH`. Workers open their pull requests with it and the server looks up a task's pull request with it. `null` leaves it to a `gh` the user has installed. |
+| `installHarnesses` | `true` | Also put `claude.package`, the packages of the other harnesses that are turned on and `gh.package` on the system `PATH`, so that the service's user can log in to each with the build the server runs. |
+| `nginx.enable` | `false` | Put nginx in front of the web app as the virtual host `host`, with the websockets and hour-long timeouts it needs. The certificate goes on `services.nginx.virtualHosts.<host>` and is yours to give, and so is opening port 443. See [Behind a reverse proxy](setup.md#behind-a-reverse-proxy). |
 | `user`, `group` | `joseph` | The account the server and every agent run as. The default is a system account made for Joseph, which has no Claude Code login. Name your own account to let agents work as you. |
 | `listenAddress` | `127.0.0.1` | The address the web app listens on. |
 | `port` | `4000` | The port the web app listens on. |
@@ -29,18 +33,18 @@ The options of `services.joseph`. [Install on NixOS](setup.md#install-on-nixos) 
 | `extraPackages` | `[ ]` | Packages added to the `PATH` of the server and its agents. |
 | `claude.autoCompactWindow` | `233000` | The auto-compact window in tokens for Claude Code sessions, passed as `CLAUDE_CODE_AUTO_COMPACT_WINDOW`. Claude Code compacts 33000 tokens below the window (20000 kept for the reply, a 13000 margin), so 233000 compacts at about 200000. Claude Code 2.1.331 sends no window for Opus 5.5 and Haiku 5.5, so without this they use the whole 1M window and compact at 967000. The least Claude Code accepts is 100000. The variable overrides `autoCompactWindow` in any settings file, `/autocompact` and `--autocompact`. `null` sets nothing. See [Compaction of Claude Code sessions](#compaction-of-claude-code-sessions). |
 | `codex.enable` | `true` | Offer OpenAI's Codex CLI as the harness `codex` when it is found. `false` never offers it. See [Codex](harnesses.md#codex). |
-| `codex.package` | `null` | The Codex package, added to the `PATH` and run as the harness's command. Unset, `codex` is looked for on the `PATH`. |
+| `codex.package` | the flake's `codex` | The Codex package, added to the `PATH` and run as the harness's command. The flake pins a newer release than nixpkgs has. `null` looks for `codex` on the `PATH`, and is the default when `nix/module.nix` is imported without the flake. |
 | `codex.models`, `codex.efforts` | `[ ]` | The models and effort levels a Codex session may ask for. Empty, they come from Codex's own catalogue for the account it is logged in with. |
 | `codex.sandbox` | `workspace-write` | The sandbox Codex workers run commands in: `read-only`, `workspace-write` or `danger-full-access`, or `null` for Codex's own setting. |
 | `codex.approvalPolicy` | `on-request` | When a Codex worker asks for approval: `on-request` or `never`, or `null` for Codex's own setting. |
 | `codex.approvalsReviewer` | `auto_review` | Who decides a Codex worker's approval requests: `auto_review`, Codex's automatic reviewer, or `user`, which sends each one to the web app. `null` leaves it to Codex. |
 | `copilot.enable` | `true` | Offer GitHub Copilot CLI as the harness `copilot` when it is found. `false` never offers it. See [GitHub Copilot](harnesses.md#github-copilot). |
-| `copilot.package` | `null` | The Copilot CLI package (`pkgs.github-copilot-cli`), added to the `PATH` and run as the harness's command. Unset, `copilot` is looked for on the `PATH`. |
+| `copilot.package` | `null` | The Copilot CLI package (`joseph.packages.${system}.github-copilot-cli`, or `pkgs.github-copilot-cli` with its licence allowed), added to the `PATH` and run as the harness's command. Unset, `copilot` is looked for on the `PATH`. |
 | `copilot.models`, `copilot.efforts` | `[ ]` | The models and effort levels a Copilot session may ask for. Empty, they are the ones Copilot lists for the account it is signed in with. |
 | `copilot.permissions` | `allow-tools` | How Copilot workers run: `allow-tools` (every tool and address without asking, files outside the task's folders asked about), `allow-all` (nothing asked) or `ask` (Copilot's own rules, which ask before most edits and commands). |
 | `copilot.blockForcePush` | `true` | Refuse Copilot workers a force push in every mode: `git push` with `--force`, `-f`, `--force-with-lease`, `--force-if-includes`, a `+` refspec or `--no-verify`, and, through git hooks of the server's, any push that would not fast-forward a remote branch, would change a remote tag or other ref that is not a branch, or would delete one. |
 | `opencode.enable` | `true` | Offer OpenCode as the harness `opencode` when it is found. `false` never offers it. See [OpenCode](harnesses.md#opencode). |
-| `opencode.package` | `null` | The OpenCode package (`pkgs.opencode`), added to the `PATH` and run as the harness's command. Unset, `opencode` is looked for on the `PATH`. |
+| `opencode.package` | `null` | The OpenCode package (`joseph.packages.${system}.opencode` or `pkgs.opencode`), added to the `PATH` and run as the harness's command. Unset, `opencode` is looked for on the `PATH`. |
 | `opencode.models`, `opencode.efforts` | `[ ]` | The models and effort levels an OpenCode session may ask for: models named `provider/model` as OpenCode names them, and efforts that are the models' variants. Empty, they are the ones OpenCode lists for the providers it is signed in to or has configured, local servers included (see [Local models](harnesses.md#local-models)). |
 | `opencode.permissions` | `auto` | How OpenCode workers run: `auto` (OpenCode's `--auto`, which allows whatever OpenCode's own rules do not refuse; no sandbox) or `ask` (OpenCode's own rules, with each question sent to the web app as a permission request). |
 | `opencode.blockForcePush` | `true` | Refuse OpenCode workers a force push in either mode, with the same checks as `copilot.blockForcePush` except Copilot's `--deny-tool` rules. |
@@ -123,6 +127,7 @@ The NixOS module sets these from its options. Set them yourself when running a r
 | `JOSEPH_MQTT_USERNAME`, `JOSEPH_MQTT_PASSWORD_FILE` | The broker user, and a file holding its password. The password is never logged. |
 | `JOSEPH_MQTT_CLIENT_ID` | The client ID the server connects with. `joseph` by default. |
 | `JOSEPH_COORDINATOR` | `0` stops Joseph's agent from starting with the server. The variable keeps an earlier name for Joseph. |
+| `JOSEPH_CLAUDE_COMMAND` | The Claude Code command. Without it, `claude` on the `PATH`. |
 | `JOSEPH_CODEX` | `0` or `false` never offers Codex as a harness. Otherwise it is offered when `codex` is on the `PATH` or `JOSEPH_CODEX_COMMAND` names it. |
 | `JOSEPH_CODEX_COMMAND` | The Codex command. |
 | `JOSEPH_CODEX_MODELS`, `JOSEPH_CODEX_EFFORTS` | The models and effort levels a Codex session may ask for, separated by commas. Without them, those Codex's catalogue lists. |

@@ -4,6 +4,13 @@ What each update changed and what it needs from you, newest first. Each note is 
 
 The notes are kept as they were written, so an older one can name a page that has since changed: the **History**, **Settings**, **Memory** and **Schedules** pages are overlays now, opened from the header.
 
+## 24 December 2026: the flake brings the harnesses, gh and the proxy
+
+- The flake now pins Claude Code (2.1.357) and Codex (0.177.0), which nixpkgs is behind on, and the flake's module runs them: `services.joseph.claude.package` and `codex.package` default to them. The server runs Claude Code from the store path it is given (`JOSEPH_CLAUDE_COMMAND`), not from whichever `claude` is first on the `PATH`. To keep a build of your own, set either option to it, or to `null` for the one on the `PATH`. See [Harness versions](setup.md#harness-versions).
+- `gh` is on the service's `PATH` (`gh.package`). Unless `installHarnesses = false`, the harness CLIs and `gh` are on the system `PATH` too, for the logins.
+- `services.joseph.nginx.enable = true;` sets up nginx in front of the app, with the websockets and timeouts it needs. The certificate stays on the virtual host. The module now warns when the app listens away from loopback with no `https://` address, and when the nginx virtual host has no certificate. See [Behind a reverse proxy](setup.md#behind-a-reverse-proxy).
+- What a host configuration can now drop: overlays of its own for Claude Code or Codex and their manifest; `claude-code` and `codex` in `environment.systemPackages` (and `github-copilot-cli` and `opencode`, once `copilot.package` and `opencode.package` are set to the flake's packages); `claude-code` and `github-copilot-cli` in `allowUnfreePredicate` when they come from the flake; an `ExecStartPost` of its own that copies the environment into tmux; and the `locations."/"` block of the nginx virtual host, once `nginx.enable` is set. Keeping them does no harm: the system `PATH` tolerates two copies, and two copies of the tmux script set the same values.
+
 ## 23 December 2026: more secrets masked in what agents read
 
 - Text that reaches an agent, a notification or a model is now masked before it is cut, in every place the reviews of the history masking found it was not: open questions told to a new conversation, reports, quotes in replies and reactions, screens, task logs, schedules, topic names, memory files, dictation, and the names of tasks in messages between tasks. The web pages still show text as it was written.

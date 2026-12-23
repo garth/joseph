@@ -174,6 +174,46 @@ let
     ${pkgs.coreutils}/bin/mv -f ${editorRunDir}/.id.new ${editorRunFile}
   '';
 
+  # The harness CLIs and gh, where they are set: on the PATH of the server,
+  # its agents and the editor's terminal, and with `installHarnesses` on
+  # the system's too.
+  harnessPackages =
+    lib.optional (cfg.claude.package != null) cfg.claude.package
+    ++ lib.optional (cfg.codex.enable && cfg.codex.package != null) cfg.codex.package
+    ++ lib.optional (cfg.copilot.enable && cfg.copilot.package != null) cfg.copilot.package
+    ++ lib.optional (cfg.opencode.enable && cfg.opencode.package != null) cfg.opencode.package
+    ++ lib.optional (cfg.gh.package != null) cfg.gh.package;
+
+  # services.joseph.nginx: the proxy's upstream, loopback when the server
+  # listens on every address.
+  upstreamHost =
+    if
+      builtins.elem cfg.listenAddress [
+        "0.0.0.0"
+        "::"
+      ]
+    then
+      "127.0.0.1"
+    else if lib.hasInfix ":" cfg.listenAddress then
+      "[${cfg.listenAddress}]"
+    else
+      cfg.listenAddress;
+
+  loopback =
+    builtins.elem cfg.listenAddress [
+      "localhost"
+      "::1"
+    ]
+    || lib.hasPrefix "127." cfg.listenAddress;
+
+  vhost = config.services.nginx.virtualHosts.${cfg.host} or { };
+  vhostTls =
+    (vhost.onlySSL or false)
+    || (vhost.forceSSL or false)
+    || (vhost.addSSL or false)
+    || (vhost.enableACME or false)
+    || (vhost.useACMEHost or null) != null;
+
   # A repository is given as a path, or as a set with a path and a mode.
   repoPath = repo: if builtins.isAttrs repo then repo.path else repo;
   repoMode = repo: if builtins.isAttrs repo then repo.mode else null;
@@ -638,11 +678,73 @@ in
     extraPackages = mkOption {
       type = types.listOf types.package;
       default = [ ];
-      example = lib.literalExpression "[ pkgs.claude-code ]";
+      example = lib.literalExpression "[ pkgs.nodejs ]";
       description = "Packages added to the PATH of the server and its agents.";
     };
 
+    installHarnesses = mkOption {
+      type = types.bool;
+      default = true;
+      description = ''
+        Whether to put the packages of the harnesses that are turned on
+        (`claude.package`, `codex.package`, `copilot.package`,
+        `opencode.package`) and `gh.package` on the system PATH too, so
+        that the user the server runs as can log in to each from a shell
+        (`sudo -u joseph -i claude`, `codex login`, `gh auth login`) with
+        the same build the server runs. They are on the PATH of the
+        server and its agents either way.
+      '';
+    };
+
+    gh = {
+      package = mkOption {
+        type = types.nullOr types.package;
+        default = pkgs.gh;
+        defaultText = lib.literalExpression "pkgs.gh";
+        description = ''
+          GitHub's CLI, on the PATH of the server and its agents. Workers
+          open their pull requests with it, and the server looks up the
+          address of a task's pull request with it.
+          It must be logged in (`gh auth login`) as the user the server
+          runs as. `null` leaves it to a `gh` on the user's own PATH.
+        '';
+      };
+    };
+
+    nginx = {
+      enable = mkOption {
+        type = types.bool;
+        default = false;
+        description = ''
+          Whether to put nginx in front of the web app, as the virtual
+          host `host`, passing everything on to `listenAddress` and
+          `port` with the websockets and timeouts the app needs. The
+          certificate is yours to give, on
+          `services.nginx.virtualHosts.<host>` (`enableACME` and
+          `forceSSL`, or `onlySSL` with `sslCertificate` and
+          `sslCertificateKey`), and so is opening port 443 in the
+          firewall. Set `url` to the `https://` address too.
+        '';
+      };
+    };
+
     claude = {
+      package = mkOption {
+        type = types.nullOr types.package;
+        default = null;
+        defaultText = lib.literalExpression "joseph.packages.\${system}.claude-code, from the flake's module; null in nix/module.nix alone";
+        example = lib.literalExpression "pkgs.claude-code";
+        description = ''
+          The Claude Code package. It is added to the PATH of the server
+          and its agents and is the command the harness runs. The flake's
+          module sets it to the flake's `claude-code`, which is pinned to
+          a version Joseph needs (`nix/harnesses/default.nix`). `null`
+          looks for `claude` on the PATH, the user's own profile
+          included. Claude Code must be logged in (`claude`, then
+          `/login`) as the user the server runs as.
+        '';
+      };
+
       autoCompactWindow = mkOption {
         type = types.nullOr (
           types.addCheck types.int (n: n >= 100000)
@@ -685,11 +787,14 @@ in
       package = mkOption {
         type = types.nullOr types.package;
         default = null;
+        defaultText = lib.literalExpression "joseph.packages.\${system}.codex, from the flake's module; null in nix/module.nix alone";
         example = lib.literalExpression "pkgs.codex";
         description = ''
           The Codex package. It is added to the PATH of the server and its
-          agents and is the command the harness runs. Left unset, `codex`
-          is looked for on the PATH.
+          agents and is the command the harness runs. The flake's module
+          sets it to the flake's `codex`, which is pinned to a newer
+          release than nixpkgs has (`nix/harnesses/default.nix`). `null`
+          looks for `codex` on the PATH.
         '';
       };
 
@@ -788,7 +893,9 @@ in
         description = ''
           The Copilot CLI package. It is added to the PATH of the server and
           its agents and is the command the harness runs. Left unset,
-          `copilot` is looked for on the PATH.
+          `copilot` is looked for on the PATH. The flake has one to set it
+          to, `joseph.packages.''${system}.github-copilot-cli`, whose
+          licence is not free but which the flake allows.
         '';
       };
 
@@ -881,7 +988,8 @@ in
         description = ''
           The OpenCode package. It is added to the PATH of the server and its
           agents and is the command the harness runs. Left unset, `opencode`
-          is looked for on the PATH.
+          is looked for on the PATH. The flake has one to set it to,
+          `joseph.packages.''${system}.opencode`.
         '';
       };
 
@@ -1343,7 +1451,8 @@ in
             export JOSEPH_MCP_SOCKET="''${JOSEPH_MCP_SOCKET:-/run/joseph/mcp.sock}"
             exec ${cfg.package}/bin/joseph "$@"
           '')
-        ];
+        ]
+        ++ lib.optionals cfg.installHarnesses harnessPackages;
 
         systemd.services.joseph = {
           description = "Joseph";
@@ -1358,9 +1467,7 @@ in
             pkgs.coreutils
             pkgs.jq
           ]
-          ++ lib.optional (cfg.codex.enable && cfg.codex.package != null) cfg.codex.package
-          ++ lib.optional (cfg.copilot.enable && cfg.copilot.package != null) cfg.copilot.package
-          ++ lib.optional (cfg.opencode.enable && cfg.opencode.package != null) cfg.opencode.package
+          ++ harnessPackages
           ++ cfg.extraPackages;
 
           environment = {
@@ -1384,6 +1491,9 @@ in
             RELEASE_TMP = "/run/joseph/release";
             RELEASE_DISTRIBUTION = "none";
             LANG = "C.UTF-8";
+          }
+          // lib.optionalAttrs (cfg.claude.package != null) {
+            JOSEPH_CLAUDE_COMMAND = lib.getExe cfg.claude.package;
           }
           // (
             if cfg.codex.enable then
@@ -1506,6 +1616,57 @@ in
         };
       }
 
+      {
+        warnings =
+          lib.optional (!loopback && !lib.hasPrefix "https://" (toString cfg.url)) ''
+            services.joseph listens on ${cfg.listenAddress}, which is not a loopback
+            address, and `url` is not an https:// address. The web app speaks plain
+            HTTP, so logins and session cookies cross the network unencrypted, and
+            browsers refuse notifications, the microphone and the installed app
+            outside a secure context. Put a proxy that handles HTTPS in front
+            (services.joseph.nginx.enable) and set `url` to its https:// address.
+          ''
+          ++ lib.optional (cfg.nginx.enable && !vhostTls) ''
+            services.joseph.nginx.enable is on, but services.nginx.virtualHosts."${cfg.host}"
+            has no certificate: set enableACME and forceSSL, or onlySSL with
+            sslCertificate and sslCertificateKey.
+          ''
+          ++ lib.optional (cfg.nginx.enable && !lib.hasPrefix "https://" (toString cfg.url)) ''
+            services.joseph.nginx.enable is on, but services.joseph.url is not an
+            https:// address. Set it to the address browsers use, such as
+            "https://${cfg.host}", or login links and the session cookie will be
+            made for plain HTTP.
+          '';
+
+        assertions = [
+          {
+            assertion = !cfg.nginx.enable || cfg.host != "localhost";
+            message = ''
+              services.joseph.nginx.enable needs services.joseph.host to be the
+              host name browsers use to reach the server, not "localhost".
+            '';
+          }
+        ];
+      }
+
+      (mkIf cfg.nginx.enable {
+        services.nginx = {
+          enable = true;
+          recommendedProxySettings = lib.mkDefault true;
+          recommendedTlsSettings = lib.mkDefault true;
+          virtualHosts.${cfg.host}.locations."/" = {
+            proxyPass = "http://${upstreamHost}:${toString cfg.port}";
+            # Pages, the terminal and dictation stay connected over
+            # websockets, for as long as a page is open.
+            proxyWebsockets = true;
+            extraConfig = ''
+              proxy_read_timeout 1h;
+              proxy_send_timeout 1h;
+            '';
+          };
+        };
+      })
+
       (mkIf (cfg.subscriptions.topics != [ ] || cfg.subscriptions.mqtt.url != null) {
         assertions = [
           {
@@ -1591,6 +1752,7 @@ in
             pkgs.coreutils
             pkgs.bashInteractive
           ]
+          ++ harnessPackages
           ++ cfg.extraPackages;
 
           # The editor's terminal gets what a task's shell gets: the

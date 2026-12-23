@@ -85,6 +85,18 @@ Retake them after a change to the pages they show.
 ## Nix
 
 Nix: `flake.nix`, `nix/package.nix` (the release) and `nix/module.nix` (`services.joseph`).
+`nix/harnesses/default.nix` is the overlay (`overlays.harnesses`) that pins Claude Code and Codex. Its names must not depend on the packages' versions: nixpkgs' by-name packages are built with `final.callPackage`, so an attribute set whose keys are worked out from `prev`'s versions recurses for ever. It always defines both names, and takes nixpkgs' package where that is as new as the pin. Claude Code is nixpkgs' derivation with `nix/harnesses/claude-code-manifest.json` as its `manifest`; Codex is the release tarball from GitHub, for x86_64 and aarch64. The comments at the top of the file say how to bump each. The flake's module sets `claude.package` and `codex.package` to them; `nix/module.nix` on its own leaves both `null`.
+
 `nix/tests/auto-compact-window.nix` is the flake check for `claude.autoCompactWindow` (`nix build .#checks.x86_64-linux.auto-compact-window`); the option reaches agents through the service environment and the `ExecStartPost` that copies it into the tmux server. That script runs tmux with only `HOME`, `PATH` and `TMUX_TMPDIR`, so the client never holds the unit's secrets. `nix/tests/server-env.nix` (`.#checks.x86_64-linux.server-env`) runs it with a tmux that records its environment, and runs the start script with a stand-in for the release: the cookie it picks, the private names it adds back to an `EnvironmentFile`'s `JOSEPH_SERVER_ONLY_ENV`, and the names it refuses.
+
+The flake checks, each run with `nix build .#checks.x86_64-linux.<name>`; `mix precommit` runs none of them:
+
+- `module`: evaluates the module with stand-in packages and checks the `PATH`, `JOSEPH_CLAUDE_COMMAND`, nginx and the warnings.
+- `auto-compact-window`: `claude.autoCompactWindow` in the service's environment.
+- `server-env`: described above.
+- `subscriptions`: the MQTT options.
+- `harnesses`: builds the pinned CLIs and runs `--version` on each.
+- `install` (`nix/tests/install.nix`): a NixOS VM with only the flake's module and `enable = true`, which must serve `/health` and have the harnesses and `gh` for logins. It needs KVM and takes a few minutes.
+
 After changing dependencies, update the `hash` in `nix/package.nix`.
 The flake only sees files git knows about.
