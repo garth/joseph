@@ -98,7 +98,8 @@ defmodule Joseph.Tasks do
          :ok <- check_progress(attrs[:progress]),
          spec = attrs[:workspace] || %{type: policy.default_workspace},
          peers = List.wrap(attrs[:peers]),
-         :ok <- check_peers(caller, peers, peer_target(spec), attrs[:peer_purpose]),
+         :ok <-
+           check_peers(caller, peers, peer_target(spec, policy, attrs), attrs[:peer_purpose]),
          {:ok, workspace} <-
            Workspaces.create(spec,
              name: attrs[:name],
@@ -161,10 +162,14 @@ defmodule Joseph.Tasks do
 
   # What the peers are checked against before anything is made: the task
   # in the named workspace the start would go to, whose own links count
-  # and which a peer may be linked to already, or else the new task.
-  defp peer_target(spec) do
+  # and which a peer may be linked to already, when the policy would have
+  # the start join it, or else the new task. A start that does join checks
+  # again against the task it joins, which is the one that counts if the
+  # policy's answer has changed in between.
+  defp peer_target(spec, policy, attrs) do
     with %Workspace{} = workspace <- Workspaces.existing(spec),
-         %Session{} = occupant <- Workspaces.active_session(workspace) do
+         %Session{} = occupant <- Workspaces.active_session(workspace),
+         {:join, _rule} <- decide(policy, occupant, asked(attrs)) do
       occupant
     else
       _none -> spec

@@ -827,4 +827,59 @@ defmodule Joseph.MessagesReviewTest do
     assert Repo.get(Message, message.id).undelivered_reported_at
     assert Enum.any?(Sessions.list_inputs(b.id), &(&1.body =~ "were not delivered"))
   end
+
+  # The paths of a test of its own, so that named workspaces can be made.
+  defp own_paths do
+    root = Path.join(System.tmp_dir!(), "jr-#{System.unique_integer([:positive])}")
+    paths = Application.get_env(:joseph, :paths)
+
+    Application.put_env(
+      :joseph,
+      :paths,
+      Keyword.merge(paths,
+        workspaces: Path.join(root, "workspaces"),
+        config: Path.join(root, "config")
+      )
+    )
+
+    on_exit(fn ->
+      Application.put_env(:joseph, :paths, paths)
+      File.rm_rf!(root)
+    end)
+  end
+
+  test "N2: start_task checks the peers against the new task when the policy starts one",
+       %{joseph: joseph} do
+    own_paths()
+    policy("delegation:\n  reuse: new\nlimits:\n  peers_per_task: 1")
+
+    {:ok, occ} =
+      Tasks.start_task(joseph, %{brief: "first", name: "occ", workspace: %{type: "named", name: "notes"}})
+
+    occ_id = occ.id
+    assert_receive {:harness, :start, ^occ_id, _}
+    turn(occ, fn -> :ok end)
+
+    start = fn name, peers ->
+      Tasks.start_task(joseph, %{
+        brief: "more work",
+        name: name,
+        workspace: %{type: "named", name: "notes"},
+        peers: peers,
+        peer_purpose: "work together"
+      })
+    end
+
+    # The occupant is another task than the new one.
+    assert {:ok, %Session{id: second}} = start.("second", [occ.id])
+    assert second != occ_id
+    assert [%{task_id: ^occ_id}] = Messages.list_peers(Sessions.get_session(second))
+
+    # The occupant has used its one link; the new task has room for one.
+    x = task(joseph, "x")
+    assert {:ok, %Session{id: third}} = start.("third", [x.id])
+    assert third not in [occ_id, second]
+    assert [%{task_id: x_id}] = Messages.list_peers(Sessions.get_session(third))
+    assert x_id == x.id
+  end
 end
