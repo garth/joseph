@@ -522,7 +522,67 @@ defmodule Joseph.Secrets.Rules do
         reject: @table_plain,
         allow: :empty
       }
-    ]
+    ] ++ records()
+  end
+
+  # A record's name, written as text: one that names a secret, a header
+  # or a cookie, whose value goes whatever it is, and one that is a short
+  # password name or a session's, whose value goes when it looks like a
+  # secret. The name characters before the word are bounded, and each
+  # match starts at a record's member, so no start costs more than that.
+  @record_secret "[A-Za-z0-9_.-]{0,64}?(?:(?i:#{@words})|(?<![a-z])KEY|" <>
+                   "(?i:(?:proxy[_-]?)?authori[sz]ation|cookies?))"
+  @record_short "[A-Za-z0-9_.-]{0,64}?(?:(?<=[_.-])|(?<![A-Za-z0-9_.-]))(?i:pgpass|pwd|pw|pass)|" <>
+                  "(?<![A-Za-z0-9_.-])(?i:session|sessionid|session_id|sessid|sid|jsessionid|" <>
+                  "phpsessid|login[_-]?code)"
+
+  # A member of a record in JSON or JavaScript, its name in quotes, which
+  # JSON may have escaped, or none, and its colon.
+  @record_member "\\\\*[\"'`]?[ \\t]*:[ \\t]*"
+  @record_name_key "(?<![A-Za-z0-9_])\\\\*[\"'`]?(?i:name|key|variable|label)" <> @record_member
+  @record_value_key "\\\\*[\"'`]?(?i:value|val|content)" <> @record_member
+
+  # Name/value records in a text that is not one whole JSON document,
+  # which `Joseph.Secrets.Json` reads: in prose, in a JSON string, in a
+  # text of several documents (`{"name": "DB_PASS", "value": "..."}`,
+  # the value first too), and in YAML as `kubectl get -o yaml` prints a
+  # container's environment (`- name: DB_PASSWORD` and `value: ...` on
+  # the next line), wherever the record begins, since the line that
+  # follows says it is one.
+  defp records do
+    for {kind, name, opts} <- [
+          {"secret", @record_secret, []},
+          {"short", @record_short, [reject: @plain_value]}
+        ],
+        {form, regex, keywords} <- [
+          {"json",
+           @record_name_key <>
+             "\\\\*[\"'](?<pn>#{name})\\\\*[\"'][ \\t]*,[ \\t]*" <>
+             @record_value_key <> "(?:" <> @double <> "|" <> @single <> ")", ["val", "content"]},
+          {"json-value-first",
+           @record_value_key <>
+             "(?:" <>
+             @double <>
+             "|" <>
+             @single <>
+             ")[ \\t]*,[ \\t]*" <>
+             @record_name_key <> "\\\\*[\"'](?<pn>#{name})\\\\*[\"']", ["val", "content"]},
+          {"yaml",
+           "(?:-[ \\t]+)?(?<![A-Za-z0-9_.-])(?i:name|key)[ \\t]*:[ \\t]*(?<yq>\\\\*[\"']|)(?<pn>#{name})\\k<yq>" <>
+             "[ \\t\\\\]*\\r?\\n[ \\t]*(?i:value)[ \\t]*:[ \\t]*(?:" <>
+             @double <> "|" <> @single <> "|" <> @line <> ")", ["value"]}
+        ] do
+      Map.merge(
+        %{
+          id: "joseph-record-#{kind}-#{form}",
+          regex: regex,
+          keywords: keywords,
+          secret: ["q", "qt", "s", "l"],
+          allow: :empty
+        },
+        Map.new(opts)
+      )
+    end
   end
 
   # The named-secret pattern after `name`, which is the group `nm`.

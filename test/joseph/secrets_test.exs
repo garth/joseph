@@ -715,6 +715,41 @@ defmodule Joseph.SecretsTest do
 
   # Gaps the security reviews of PR #241 found.
   describe "after the reviews of PR #241" do
+    test "a name/value record outside a whole JSON document is masked" do
+      secret = "Tr0ub4dor&3xyz"
+
+      for text <- [
+            ~s(env is {"name":"DB_PASSWORD","value":"#{secret}"} ok),
+            ~s(env is {"value": "#{secret}", "name": "DB_PASSWORD"} ok),
+            ~s(env is {name: 'API_TOKEN', value: '#{secret}'} ok),
+            ~s({"name":"DB_PASS","value":"#{secret}"}\n{"a":1}),
+            ~s(set {"key":"DB_PASS","val":"#{secret}"} and go),
+            "- name: DB_PASSWORD\n  value: #{secret}\n- name: PORT\n  value: \"80\"",
+            "env:\n  - name: \"GITHUB_TOKEN\"\n    value: \"#{secret}\"",
+            "- name: PGPASS\n  value: '#{secret}'"
+          ],
+          shape <- shapes(text) do
+        masked = mask(shape)
+        refute masked =~ "Tr0ub4dor", shape
+        assert masked =~ "[redacted]", shape
+      end
+
+      assert mask("- name: DB_PASSWORD\n  value: #{secret}\n- name: PORT\n  value: \"80\"") ==
+               "- name: DB_PASSWORD\n  value: [redacted]\n- name: PORT\n  value: \"80\""
+
+      # A record of a short name with a plain value, one that names no
+      # secret, and a value that is no record's stay.
+      for text <- [
+            ~s(x {"name":"DB_PASS","value":"2314"} y),
+            ~s(x {"name":"PORT","value":"8080"} y),
+            "- name: sessionid\n  value: none",
+            "- name: HOME\n  value: /root",
+            ~s(the name: "token" and the value: "refresh" are words)
+          ] do
+        assert mask(text) == text
+      end
+    end
+
     test "a JSON record's value is masked under the other names a record uses" do
       for {text, kept} <- [
             {~s({"key":"DB_PASS","val":"x7Qp9zLm"}), "x7Qp9zLm"},
